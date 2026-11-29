@@ -1,0 +1,2212 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Ban,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Crosshair,
+  Database,
+  ExternalLink,
+  Filter,
+  Globe,
+  HardDrive,
+  Laptop,
+  Lock,
+  Network,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  User,
+  UserCheck,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  fetchFortigateMonitorConfig,
+  fetchFortigateMonitorConnectors,
+  fetchFortigateMonitorHistory,
+  fetchFortigateMonitorLive,
+  FortigateMonitorAuthUser,
+  FortigateMonitorConfig,
+  FortigateMonitorHistoryData,
+  FortigateMonitorSnapshot,
+  FortigateMonitorTopUser,
+  FortigateMonitorTopWebsite,
+  FortigateMonitorVpnUser,
+  FortigateMonitorWanLink,
+  HelpdeskFortigateConnectorOption,
+  saveFortigateMonitorConfig,
+} from '../services/api';
+import { bindHelpdeskRamOwner, patchHelpdeskRamSnapshot } from '../services/helpdeskRamSession';
+import { getHelpdeskFortigateRamSnapshot } from '../services/helpdeskFortigateRamSession';
+import { isTabAllowed } from '../services/settingsStorage';
+import { AccessPolicy } from '../types';
+import { AuthUser } from '../context/AuthContext';
+import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
+
+interface HelpDeskFortigateMonitorViewProps {
+  isLightMode: boolean;
+  isEn: boolean;
+  effectivePolicy?: AccessPolicy | null;
+  currentUser?: AuthUser | null;
+  onNavigateToApiSettings?: () => void;
+  onNavigateToEndpointHelpdesk?: () => void;
+  onNavigateToFortigateInspector?: () => void;
+}
+
+type TimeRangeMode = 'live' | '1h' | '6h' | '24h' | '7d' | '30d' | 'custom';
+type LivePollInterval = 0 | 5000 | 10000 | 30000;
+
+interface LiveTrendPoint {
+  timestamp: string;
+  txBps: number | null;
+  rxBps: number | null;
+  authUsers: number;
+  vpnUsers: number;
+  activeSessions: number;
+  focusedUserBytes?: number;
+}
+
+const IPV4_REGEX =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+
+function formatBytes(bytes: number | null | undefined): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = n;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+}
+
+function formatBps(bps: number | null | undefined): string {
+  if (bps === null || bps === undefined || !Number.isFinite(bps)) return '—';
+  if (bps < 1000) return `${Math.round(bps)} bps`;
+  if (bps < 1_000_000) return `${(bps / 1000).toFixed(1)} Kbps`;
+  if (bps < 1_000_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`;
+  return `${(bps / 1_000_000_000).toFixed(2)} Gbps`;
+}
+
+function formatDuration(sec: number | null | undefined, isEn: boolean): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return '—';
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return isEn ? `${d}d ${h}h` : `${d} روز ${h} ساعت`;
+  if (h > 0) return isEn ? `${h}h ${m}m` : `${h} ساعت ${m} دقیقه`;
+  if (m > 0) return isEn ? `${m}m ${s % 60}s` : `${m} دقیقه`;
+  return isEn ? `${s}s` : `${s} ثانیه`;
+}
+
+function formatShortTime(iso: string, isEn: boolean, includeDate = false): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return iso;
+  try {
+    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+      ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
+      hour: '2-digit',
+      minute: '2-digit',
+      second: includeDate ? undefined : '2-digit',
+    });
+  } catch {
+    return d.toISOString().slice(11, 19);
+  }
+}
+
+function normalizeUserKey(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (clean.includes('\\')) return clean.split('\\').pop()!.trim().toLowerCase();
+  if (clean.includes('@')) return clean.split('@')[0].trim().toLowerCase();
+  return clean.toLowerCase();
+}
+
+export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorViewProps> = ({
+  isLightMode,
+  isEn,
+  effectivePolicy,
+  currentUser,
+  onNavigateToApiSettings,
+  onNavigateToEndpointHelpdesk,
+  onNavigateToFortigateInspector,
+}) => {
+  const isSuper = isUserSuperAdmin(currentUser, effectivePolicy);
+  const isDomAdmin = isUserDomainAdmin(currentUser);
+  const hasFull = isSuper || isDomAdmin;
+  const canAccessMonitor =
+    hasFull ||
+    (effectivePolicy?.canViewHelpdeskFortigateMonitor !== undefined
+      ? effectivePolicy.canViewHelpdeskFortigateMonitor === true
+      : effectivePolicy?.canViewHelpdeskFortigate === true) ||
+    isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy || undefined, currentUser);
+
+  const [connectors, setConnectors] = useState<HelpdeskFortigateConnectorOption[]>([]);
+  const [selectedConnectorId, setSelectedConnectorId] = useState<string>('');
+  const [selectedVdom, setSelectedVdom] = useState<string>('');
+  const [timeRange, setTimeRange] = useState<TimeRangeMode>('live');
+  const [customFrom, setCustomFrom] = useState<string>(() => {
+    const d = new Date(Date.now() - 24 * 3600 * 1000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  const [customTo, setCustomTo] = useState<string>(() => {
+    const d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  const [pollIntervalMs, setPollIntervalMs] = useState<LivePollInterval>(10000);
+
+  const [liveSnapshot, setLiveSnapshot] = useState<FortigateMonitorSnapshot | null>(null);
+  const [liveSeries, setLiveSeries] = useState<LiveTrendPoint[]>([]);
+  const [historyData, setHistoryData] = useState<FortigateMonitorHistoryData | null>(null);
+
+  const [loading, setLoading] = useState<boolean>(false);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Single-user focus mode
+  const [focusUser, setFocusUser] = useState<string>('');
+
+  // Filters inside tables
+  const [authSearch, setAuthSearch] = useState<string>('');
+  const [vpnSearch, setVpnSearch] = useState<string>('');
+  const [siteSearch, setSiteSearch] = useState<string>('');
+  const [userSearch, setUserSearch] = useState<string>('');
+  const [showAllInterfaces, setShowAllInterfaces] = useState<boolean>(false);
+  const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
+
+  // Daemon / Retention settings drawer
+  const [configDrawerOpen, setConfigDrawerOpen] = useState<boolean>(false);
+  const [daemonConfig, setDaemonConfig] = useState<FortigateMonitorConfig | null>(null);
+  const [canEditConfig, setCanEditConfig] = useState<boolean>(false);
+  const [savingConfig, setSavingConfig] = useState<boolean>(false);
+  const [configNotice, setConfigNotice] = useState<string | null>(null);
+
+  // Chart hover index
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  // Styling tokens (strict dark / light mode contrast)
+  const cardBg = isLightMode
+    ? 'bg-white border border-slate-200 shadow-xs'
+    : 'bg-slate-900/90 border border-slate-800';
+  const subSurface = isLightMode
+    ? 'bg-slate-50 border border-slate-200/80'
+    : 'bg-slate-950/70 border border-slate-800/80';
+  const textPrimary = isLightMode ? 'text-slate-900' : 'text-slate-100';
+  const textSecondary = isLightMode ? 'text-slate-600' : 'text-slate-400';
+  const inputCls = isLightMode
+    ? 'bg-white border border-slate-300 text-slate-900 placeholder-slate-400 focus:border-teal-600 focus:outline-none'
+    : 'bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:border-teal-400 focus:outline-none';
+  const tableRowHover = isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/50';
+  const dividerCls = isLightMode ? 'border-slate-200' : 'border-slate-800';
+
+  // Jump helper to Endpoint HelpDesk
+  const handleJumpToEndpointHelpdesk = useCallback(
+    (ipRaw: string) => {
+      const cleanIp = String(ipRaw || '').trim();
+      if (!cleanIp || !IPV4_REGEX.test(cleanIp) || !onNavigateToEndpointHelpdesk) return;
+      bindHelpdeskRamOwner(currentUser?.id || currentUser?.username || null);
+      const fgRam = getHelpdeskFortigateRamSnapshot();
+      const opUser = String(fgRam?.operatorUsername || currentUser?.username || '').trim();
+      const opPass = String(fgRam?.operatorPassword || '');
+      patchHelpdeskRamSnapshot({
+        targetIp: cleanIp,
+        ...(opUser ? { username: opUser } : {}),
+        ...(opPass ? { password: opPass } : {}),
+        activeSubTab: 'health',
+        healthError: null,
+      });
+      onNavigateToEndpointHelpdesk();
+    },
+    [currentUser?.id, currentUser?.username, onNavigateToEndpointHelpdesk]
+  );
+
+  // Load connectors & daemon config on mount
+  useEffect(() => {
+    if (!canAccessMonitor) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [connRes, cfgRes] = await Promise.all([
+          fetchFortigateMonitorConnectors(),
+          fetchFortigateMonitorConfig().catch(() => null),
+        ]);
+        if (cancelled) return;
+        const list = Array.isArray(connRes.connectors) ? connRes.connectors : [];
+        setConnectors(list);
+        if (list.length > 0) {
+          setSelectedConnectorId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0].id));
+        }
+        if (cfgRes?.config) {
+          setDaemonConfig(cfgRes.config);
+          setCanEditConfig(Boolean(cfgRes.canEditConfig));
+        }
+      } catch (err: any) {
+        if (!cancelled) setErrorMsg(err?.message || 'Failed to load FortiGate connectors');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canAccessMonitor]);
+
+  // Live poll runner
+  const runLivePoll = useCallback(
+    async (opts?: { persist?: boolean; isInitial?: boolean }) => {
+      if (!canAccessMonitor || !selectedConnectorId) return;
+      if (opts?.isInitial) setLoading(true);
+      else setRefreshing(true);
+      setErrorMsg(null);
+      try {
+        const res = await fetchFortigateMonitorLive({
+          connectorId: selectedConnectorId,
+          vdom: selectedVdom || undefined,
+          persist: Boolean(opts?.persist),
+        });
+        const snap = res.data;
+        setLiveSnapshot(snap);
+        setLiveSeries((prev) => {
+          const nextPt: LiveTrendPoint = {
+            timestamp: snap.collectedAt,
+            txBps: snap.wanSummary?.totalTxBps ?? null,
+            rxBps: snap.wanSummary?.totalRxBps ?? null,
+            authUsers: snap.counts?.authenticatedUsers ?? 0,
+            vpnUsers: snap.counts?.vpnUsers ?? 0,
+            activeSessions: snap.counts?.activeSessions ?? 0,
+          };
+          const merged = [...prev, nextPt];
+          return merged.slice(-45);
+        });
+      } catch (err: any) {
+        setErrorMsg(
+          isEn
+            ? err?.message || 'Failed to collect live FortiGate telemetry.'
+            : err?.errorFa || err?.message || 'خطا در دریافت تلمتری زنده فورتی‌گیت.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [canAccessMonitor, selectedConnectorId, selectedVdom, isEn]
+  );
+
+  // Historical query runner
+  const runHistoryFetch = useCallback(async () => {
+    if (!canAccessMonitor || !selectedConnectorId || timeRange === 'live') return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchFortigateMonitorHistory({
+        connectorId: selectedConnectorId,
+        vdom: selectedVdom || undefined,
+        range: timeRange,
+        ...(timeRange === 'custom'
+          ? {
+              from: new Date(customFrom).toISOString(),
+              to: new Date(customTo).toISOString(),
+            }
+          : {}),
+        ...(focusUser ? { focusUser } : {}),
+      });
+      setHistoryData(res.data);
+    } catch (err: any) {
+      setErrorMsg(
+        isEn
+          ? err?.message || 'Failed to load FortiGate historical telemetry.'
+          : err?.errorFa || err?.message || 'خطا در بازیابی تاریخچه تلمتری فورتی‌گیت.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    canAccessMonitor,
+    selectedConnectorId,
+    selectedVdom,
+    timeRange,
+    customFrom,
+    customTo,
+    focusUser,
+    isEn,
+  ]);
+
+  // Trigger fetch on connector / timeRange / focusUser changes
+  useEffect(() => {
+    if (!canAccessMonitor || !selectedConnectorId) return;
+    if (timeRange === 'live') {
+      setLiveSeries([]);
+      void runLivePoll({ isInitial: true });
+    } else {
+      void runHistoryFetch();
+    }
+  }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange]);
+
+  // Re-fetch history when focusUser changes in historical mode
+  useEffect(() => {
+    if (!canAccessMonitor || !selectedConnectorId || timeRange === 'live') return;
+    void runHistoryFetch();
+  }, [focusUser]);
+
+  // Auto-poll interval in Live mode (+ rapid baseline 2nd sample so delta Mbps populates immediately)
+  const needsBaselineDelta = useMemo(() => {
+    if (!liveSnapshot) return false;
+    return liveSnapshot.wanSummary.totalTxBps === null && liveSeries.length <= 1;
+  }, [liveSnapshot, liveSeries.length]);
+
+  useEffect(() => {
+    if (!canAccessMonitor || !selectedConnectorId || timeRange !== 'live') return;
+    if (!pollIntervalMs && !needsBaselineDelta) return;
+
+    const delay = needsBaselineDelta ? 1600 : pollIntervalMs;
+    if (!delay) return;
+    const timer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void runLivePoll({ isInitial: false });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [canAccessMonitor, selectedConnectorId, timeRange, pollIntervalMs, needsBaselineDelta, liveSeries.length, runLivePoll]);
+
+  const handleSaveDaemonConfig = async () => {
+    if (!daemonConfig || !canEditConfig) return;
+    setSavingConfig(true);
+    setConfigNotice(null);
+    try {
+      const res = await saveFortigateMonitorConfig({
+        autoCollectEnabled: daemonConfig.autoCollectEnabled,
+        pollIntervalSec: daemonConfig.pollIntervalSec,
+        retentionDays: daemonConfig.retentionDays,
+        vdom: daemonConfig.vdom,
+      });
+      setDaemonConfig(res.config);
+      setConfigNotice(
+        isEn
+          ? 'Background telemetry collector settings saved.'
+          : 'تنظیمات سرویس جمع‌آوری ۲۴/۷ و نگهداری ۳۰ روزه ذخیره شد.'
+      );
+    } catch (err: any) {
+      setConfigNotice(err?.message || 'Save failed');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  // Unified active snapshot & series depending on Live vs Historical mode
+  const activeSnapshot: FortigateMonitorSnapshot | null = useMemo(() => {
+    if (timeRange === 'live') return liveSnapshot;
+    return historyData?.latestSnapshot || liveSnapshot;
+  }, [timeRange, liveSnapshot, historyData]);
+
+  // All selectable users for Single-User Focus dropdown
+  const availableFocusUsers = useMemo(() => {
+    const list =
+      timeRange === 'live'
+        ? liveSnapshot?.topUsers || []
+        : historyData?.aggregatedTopUsers || liveSnapshot?.topUsers || [];
+    const seen = new Set<string>();
+    const out: Array<{ key: string; label: string; ip: string }> = [];
+    for (const u of list) {
+      if (!u.username || seen.has(u.key)) continue;
+      seen.add(u.key);
+      out.push({
+        key: u.username,
+        label: u.hostname ? `${u.username} (${u.hostname})` : u.username,
+        ip: u.primaryIp,
+      });
+    }
+    return out;
+  }, [timeRange, liveSnapshot, historyData]);
+
+  // Focused user resolved object (from live snapshot or historical aggregator)
+  const focusedUserKey = useMemo(() => normalizeUserKey(focusUser), [focusUser]);
+
+  const focusedLiveUser: FortigateMonitorTopUser | null = useMemo(() => {
+    if (!focusedUserKey) return null;
+    const pool =
+      timeRange === 'live'
+        ? liveSnapshot?.topUsers || []
+        : historyData?.aggregatedTopUsers || [];
+    return (
+      pool.find(
+        (u) =>
+          u.key === focusedUserKey ||
+          normalizeUserKey(u.username) === focusedUserKey ||
+          u.primaryIp === focusUser ||
+          (u.allIps || []).includes(focusUser)
+      ) || null
+    );
+  }, [focusedUserKey, focusUser, timeRange, liveSnapshot, historyData]);
+
+  // Filtered Auth Users, VPN Users, Top Users, Top Websites
+  const filteredAuthUsers = useMemo(() => {
+    const base: FortigateMonitorAuthUser[] = activeSnapshot?.authenticatedUsers || [];
+    const q = authSearch.trim().toLowerCase();
+    return base.filter((u) => {
+      if (focusedUserKey && normalizeUserKey(u.username) !== focusedUserKey && !u.allIps.includes(focusUser)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.ipAddress.toLowerCase().includes(q) ||
+        u.hostname.toLowerCase().includes(q) ||
+        u.method.toLowerCase().includes(q) ||
+        u.groups.some((g) => g.toLowerCase().includes(q))
+      );
+    });
+  }, [activeSnapshot, authSearch, focusedUserKey, focusUser]);
+
+  const filteredVpnUsers = useMemo(() => {
+    const base: FortigateMonitorVpnUser[] = activeSnapshot?.vpnUsers || [];
+    const q = vpnSearch.trim().toLowerCase();
+    return base.filter((u) => {
+      if (
+        focusedUserKey &&
+        normalizeUserKey(u.username) !== focusedUserKey &&
+        u.assignedTunnelIp !== focusUser &&
+        u.remotePublicIp !== focusUser
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.assignedTunnelIp.toLowerCase().includes(q) ||
+        u.remotePublicIp.toLowerCase().includes(q) ||
+        u.tunnelName.toLowerCase().includes(q) ||
+        u.userGroup.toLowerCase().includes(q)
+      );
+    });
+  }, [activeSnapshot, vpnSearch, focusedUserKey, focusUser]);
+
+  const displayedTopUsers = useMemo(() => {
+    const base: FortigateMonitorTopUser[] =
+      timeRange === 'live'
+        ? liveSnapshot?.topUsers || []
+        : historyData?.aggregatedTopUsers || [];
+    const q = userSearch.trim().toLowerCase();
+    return base.filter((u) => {
+      if (focusedUserKey && normalizeUserKey(u.username) !== focusedUserKey && u.primaryIp !== focusUser) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.primaryIp.toLowerCase().includes(q) ||
+        u.hostname.toLowerCase().includes(q) ||
+        u.vpnTunnelIp.toLowerCase().includes(q)
+      );
+    });
+  }, [timeRange, liveSnapshot, historyData, userSearch, focusedUserKey, focusUser]);
+
+  const displayedTopWebsites = useMemo(() => {
+    const q = siteSearch.trim().toLowerCase();
+    if (focusedUserKey) {
+      const userSites =
+        timeRange === 'live'
+          ? focusedLiveUser?.topSites || []
+          : historyData?.focusUserSummary?.topSites || focusedLiveUser?.topSites || [];
+      return userSites
+        .map<FortigateMonitorTopWebsite>((s) => ({
+          domain: s.domain,
+          category: s.category,
+          hits: s.hits,
+          blockedCount: s.blocked,
+          txBytes: Math.round(s.bytes / 2),
+          rxBytes: Math.round(s.bytes / 2),
+          totalBytes: s.bytes,
+          uniqueUsersCount: 1,
+          users: [focusedLiveUser?.username || focusUser],
+          lastSeen: s.lastSeen,
+          actionSummary:
+            s.blocked === 0 ? 'allowed' : s.blocked >= s.hits ? 'blocked' : 'mixed',
+        }))
+        .filter((s) => !q || s.domain.toLowerCase().includes(q) || s.category.toLowerCase().includes(q));
+    }
+
+    const base: FortigateMonitorTopWebsite[] =
+      timeRange === 'live'
+        ? liveSnapshot?.topWebsites || []
+        : historyData?.aggregatedTopWebsites || [];
+    return base.filter(
+      (s) =>
+        !q ||
+        s.domain.toLowerCase().includes(q) ||
+        s.category.toLowerCase().includes(q) ||
+        s.users.some((u) => u.toLowerCase().includes(q))
+    );
+  }, [focusedUserKey, focusUser, focusedLiveUser, timeRange, liveSnapshot, historyData, siteSearch]);
+
+  const displayedTopApps = useMemo(() => {
+    if (focusedUserKey) {
+      const uApps =
+        timeRange === 'live'
+          ? focusedLiveUser?.topApps || []
+          : historyData?.focusUserSummary?.topApps || focusedLiveUser?.topApps || [];
+      return uApps.map((a) => ({
+        name: a.name,
+        category: a.category,
+        sessionCount: a.sessions,
+        txBytes: Math.round(a.bytes / 2),
+        rxBytes: Math.round(a.bytes / 2),
+        totalBytes: a.bytes,
+        uniqueUsersCount: 1,
+      }));
+    }
+    return timeRange === 'live'
+      ? liveSnapshot?.topApplications || []
+      : historyData?.aggregatedTopApplications || [];
+  }, [focusedUserKey, focusedLiveUser, timeRange, liveSnapshot, historyData]);
+
+  const displayedInterfaces = useMemo(() => {
+    const list = activeSnapshot?.interfaces || [];
+    if (showAllInterfaces) return list;
+    const wans = list.filter((i) => i.isWan);
+    return wans.length > 0 ? wans : list.slice(0, 6);
+  }, [activeSnapshot, showAllInterfaces]);
+
+  const displayedBlocks = useMemo(() => {
+    const blocks = activeSnapshot?.security?.recentBlocks || [];
+    if (!focusedUserKey) return blocks;
+    return blocks.filter(
+      (b) =>
+        normalizeUserKey(b.username) === focusedUserKey ||
+        b.srcIp === focusUser ||
+        (focusedLiveUser?.allIps || []).includes(b.srcIp)
+    );
+  }, [activeSnapshot, focusedUserKey, focusUser, focusedLiveUser]);
+
+  // Build Chart Series points (either Live sliding window or Historical PostgreSQL series)
+  const chartSeries: Array<{
+    timestamp: string;
+    txBps: number | null;
+    rxBps: number | null;
+    authUsers: number;
+    vpnUsers: number;
+  }> = useMemo(() => {
+    if (timeRange === 'live') {
+      if (focusedUserKey && focusedLiveUser) {
+        return liveSeries.map((pt, idx) =>
+          idx === liveSeries.length - 1
+            ? {
+                ...pt,
+                txBps: focusedLiveUser.txBps,
+                rxBps: focusedLiveUser.rxBps,
+              }
+            : {
+                ...pt,
+                txBps: null,
+                rxBps: null,
+              }
+        );
+      }
+      return liveSeries;
+    }
+    return (historyData?.timeSeries || []).map((pt) => ({
+      timestamp: pt.timestamp,
+      txBps: pt.txBps,
+      rxBps: pt.rxBps,
+      authUsers: pt.authUsers,
+      vpnUsers: pt.vpnUsers,
+    }));
+  }, [timeRange, liveSeries, historyData, focusedUserKey, focusedLiveUser]);
+
+  // Render clickable IP helper
+  const renderIpButton = (ipRaw: string | null | undefined, subtle = false) => {
+    const ip = String(ipRaw || '').trim();
+    if (!ip || ip === '-' || ip === '0.0.0.0' || !IPV4_REGEX.test(ip) || !onNavigateToEndpointHelpdesk) {
+      return (
+        <span className="font-mono tabular-nums text-xs" dir="ltr">
+          {ip || '—'}
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleJumpToEndpointHelpdesk(ip);
+        }}
+        title={
+          isEn
+            ? `Open ${ip} in Endpoint Troubleshooting HelpDesk`
+            : `باز کردن ${ip} در بخش عیب‌یابی سیستم کاربر (HelpDesk)`
+        }
+        className={`inline-flex items-center gap-1 font-mono tabular-nums text-xs underline decoration-dotted underline-offset-2 transition cursor-pointer ${
+          subtle
+            ? isLightMode
+              ? 'text-teal-700 hover:text-teal-900'
+              : 'text-teal-300 hover:text-teal-200'
+            : isLightMode
+            ? 'text-sky-700 hover:text-sky-900 font-semibold'
+            : 'text-sky-300 hover:text-sky-200 font-semibold'
+        }`}
+        dir="ltr"
+      >
+        <span>{ip}</span>
+        <ExternalLink className="w-3 h-3 opacity-70" />
+      </button>
+    );
+  };
+
+  // RBAC Access Denied screen
+  if (!canAccessMonitor) {
+    return (
+      <div className="p-6 max-w-3xl mx-auto">
+        <div className={`rounded-xl p-6 text-center ${cardBg}`}>
+          <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+          <h2 className={`text-lg font-bold mb-2 ${textPrimary}`}>
+            {isEn ? 'Access Denied — FortiGate Monitor' : 'عدم دسترسی به مانیتور فورتی‌گیت'}
+          </h2>
+          <p className={`text-sm ${textSecondary}`}>
+            {isEn
+              ? 'Your Access Policy does not grant permission to view the FortiGate Monitor Dashboard (canViewHelpdeskFortigateMonitor). Please contact a Super Administrator.'
+              : 'پالیسی دسترسی حساب کاربری شما فاقد مجوز مشاهده داشبورد مانیتور فورتی‌گیت (canViewHelpdeskFortigateMonitor) است. لطفاً با مدیر ارشد سیستم هماهنگ کنید.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // SVG Throughput Chart geometry
+  const chartW = 760;
+  const chartH = 220;
+  const padL = 58;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const innerW = chartW - padL - padR;
+  const innerH = chartH - padT - padB;
+
+  const validRatePoints = chartSeries.filter((p) => p.txBps !== null || p.rxBps !== null);
+  const maxBpsVal = Math.max(
+    1_000_000,
+    ...chartSeries.map((p) => Math.max(p.txBps || 0, p.rxBps || 0))
+  );
+
+  const buildPolyline = (getter: (p: (typeof chartSeries)[number]) => number | null): string => {
+    if (chartSeries.length < 2) return '';
+    const pts: string[] = [];
+    chartSeries.forEach((p, i) => {
+      const val = getter(p);
+      if (val === null) return;
+      const x = padL + (i / Math.max(1, chartSeries.length - 1)) * innerW;
+      const y = padT + innerH - Math.min(1, Math.max(0, val / maxBpsVal)) * innerH;
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    });
+    return pts.join(' ');
+  };
+
+  const rxPolyline = buildPolyline((p) => p.rxBps);
+  const txPolyline = buildPolyline((p) => p.txBps);
+  const maxUserBytes = Math.max(1, ...displayedTopUsers.slice(0, 8).map((u) => u.totalBytes));
+
+  return (
+    <div className="space-y-5 pb-10">
+      {/* Top Header & Controls */}
+      <div className={`rounded-xl p-4 ${cardBg}`}>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Activity className="w-5 h-5 text-teal-500 shrink-0" />
+              <h1 className={`text-lg font-bold tracking-tight ${textPrimary}`}>
+                {isEn ? 'FortiGate Live Monitor & 30-Day Analytics' : 'مانیتور جامع فورتی‌گیت و تحلیل ترافیک ۳۰ روزه'}
+              </h1>
+              {activeSnapshot?.system?.hostname && (
+                <span className={`text-xs font-mono ${textSecondary}`}>
+                  {activeSnapshot.system.hostname}
+                  {activeSnapshot.system.model ? ` · ${activeSnapshot.system.model}` : ''}
+                  {activeSnapshot.system.version ? ` · FortiOS ${activeSnapshot.system.version}` : ''}
+                  {activeSnapshot.system.vdom ? ` · VDOM: ${activeSnapshot.system.vdom}` : ''}
+                </span>
+              )}
+            </div>
+            <p className={`text-xs ${textSecondary}`}>
+              {isEn
+                ? 'Real-time WAN bandwidth, authenticated & VPN users directory, top visited websites, single-user focus drilldown, and 30-day PostgreSQL retained history.'
+                : 'نمایش زنده پهنای باند اینترنت، کاربران اتن‌تیکیت و VPN با IP قابل کلیک، پربازدیدترین سایت‌ها، تمرکز روی تک‌کاربر و تاریخچه ۳۰ روزه ذخیره شده در PostgreSQL.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Connector selector */}
+            <select
+              value={selectedConnectorId}
+              onChange={(e) => setSelectedConnectorId(e.target.value)}
+              className={`px-3 py-2 rounded-lg text-xs font-medium min-w-[190px] ${inputCls}`}
+              aria-label={isEn ? 'FortiGate Connector' : 'کانکتور فورتی‌گیت'}
+            >
+              {connectors.length === 0 ? (
+                <option value="">
+                  {isEn ? 'No FortiGate connector configured' : 'کانکتور فورتی‌گیت یافت نشد'}
+                </option>
+              ) : (
+                connectors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.baseUrl})
+                  </option>
+                ))
+              )}
+            </select>
+
+            {/* Optional VDOM selector */}
+            {activeSnapshot?.system?.availableVdoms && activeSnapshot.system.availableVdoms.length > 1 && (
+              <select
+                value={selectedVdom}
+                onChange={(e) => setSelectedVdom(e.target.value)}
+                className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
+                aria-label="VDOM"
+              >
+                <option value="">{isEn ? 'Default VDOM' : 'VDOM پیش‌فرض'}</option>
+                {activeSnapshot.system.availableVdoms.map((vd) => (
+                  <option key={vd} value={vd}>
+                    {vd}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Auto-poll interval when in Live mode */}
+            {timeRange === 'live' && (
+              <select
+                value={pollIntervalMs}
+                onChange={(e) => setPollIntervalMs(Number(e.target.value) as LivePollInterval)}
+                className={`px-2.5 py-2 rounded-lg text-xs font-medium ${inputCls}`}
+                aria-label={isEn ? 'Live Refresh Interval' : 'بازه بروزرسانی زنده'}
+              >
+                <option value={5000}>{isEn ? 'Live · 5s' : 'زنده · ۵ ثانیه'}</option>
+                <option value={10000}>{isEn ? 'Live · 10s' : 'زنده · ۱۰ ثانیه'}</option>
+                <option value={30000}>{isEn ? 'Live · 30s' : 'زنده · ۳۰ ثانیه'}</option>
+                <option value={0}>{isEn ? 'Manual Only' : 'دستی'}</option>
+              </select>
+            )}
+
+            {/* Manual refresh */}
+            <button
+              type="button"
+              onClick={() => (timeRange === 'live' ? runLivePoll({ persist: true }) : runHistoryFetch())}
+              disabled={loading || refreshing || !selectedConnectorId}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
+              <span>{timeRange === 'live' ? (isEn ? 'Refresh & Save' : 'بروزرسانی و ذخیره') : (isEn ? 'Reload History' : 'بارگذاری تاریخچه')}</span>
+            </button>
+
+            {/* Background Daemon Settings */}
+            <button
+              type="button"
+              onClick={() => setConfigDrawerOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                isLightMode
+                  ? 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                  : 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{isEn ? '30d Collector' : 'جمع‌آوری ۳۰ روزه'}</span>
+            </button>
+
+            {onNavigateToFortigateInspector && (
+              <button
+                type="button"
+                onClick={onNavigateToFortigateInspector}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  isLightMode
+                    ? 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
+                    : 'border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-orange-400" />
+                <span>{isEn ? 'User/IP Inspector' : 'بازرس تک‌کاربر/IP'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Time Range Switcher + Single-User Focus Mode */}
+        <div className={`mt-4 pt-3 border-t ${dividerCls} flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3`}>
+          {/* Segmented Time Window */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`text-xs font-medium flex items-center gap-1 ${textSecondary}`}>
+              <Clock className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Window:' : 'بازه زمانی:'}</span>
+            </span>
+            <div className={`inline-flex flex-wrap items-center gap-1 p-1 rounded-lg ${isLightMode ? 'bg-slate-100' : 'bg-slate-950 border border-slate-800'}`}>
+              {(
+                [
+                  { id: 'live', labelEn: 'Live', labelFa: 'زنده' },
+                  { id: '1h', labelEn: '1H', labelFa: '۱ ساعت' },
+                  { id: '6h', labelEn: '6H', labelFa: '۶ ساعت' },
+                  { id: '24h', labelEn: '24H', labelFa: '۲۴ ساعت' },
+                  { id: '7d', labelEn: '7D', labelFa: '۷ روز' },
+                  { id: '30d', labelEn: '30D', labelFa: '۳۰ روز' },
+                  { id: 'custom', labelEn: 'Custom', labelFa: 'بازه دلخواه' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTimeRange(opt.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    timeRange === opt.id
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : isLightMode
+                      ? 'text-slate-600 hover:text-slate-900'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {isEn ? opt.labelEn : opt.labelFa}
+                </button>
+              ))}
+            </div>
+
+            {timeRange === 'custom' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="datetime-local"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className={`px-2 py-1 rounded-lg text-xs font-mono ${inputCls}`}
+                />
+                <span className={`text-xs ${textSecondary}`}>—</span>
+                <input
+                  type="datetime-local"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className={`px-2 py-1 rounded-lg text-xs font-mono ${inputCls}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void runHistoryFetch()}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                >
+                  {isEn ? 'Apply' : 'اعمال'}
+                </button>
+              </div>
+            )}
+
+            {timeRange !== 'live' && historyData && (
+              <span className={`text-xs font-mono tabular-nums ${textSecondary}`}>
+                {isEn
+                  ? `${historyData.snapshotCount} DB snapshots`
+                  : `${historyData.snapshotCount} اسنپ‌شات در دیتابیس`}
+              </span>
+            )}
+          </div>
+
+          {/* Single-User Focus Filter */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`text-xs font-medium flex items-center gap-1 ${textSecondary}`}>
+              <Crosshair className="w-3.5 h-3.5 text-amber-500" />
+              <span>{isEn ? 'Focus Dashboard on User:' : 'تمرکز کل داشبورد روی یک کاربر:'}</span>
+            </span>
+            <select
+              value={focusUser}
+              onChange={(e) => setFocusUser(e.target.value)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium min-w-[210px] ${inputCls}`}
+            >
+              <option value="">
+                {isEn ? 'All Users (Global Firewall Overview)' : 'همه کاربران (نمای کلی فایروال)'}
+              </option>
+              {availableFocusUsers.map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.label} {u.ip && u.ip !== '-' ? `— ${u.ip}` : ''}
+                </option>
+              ))}
+            </select>
+            {focusUser && (
+              <button
+                type="button"
+                onClick={() => setFocusUser('')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Exit User Focus' : 'بازگشت به نمای کلی'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 24/7 Collector Config Panel (Expandable) */}
+        {configDrawerOpen && daemonConfig && (
+          <div className={`mt-4 rounded-xl p-4 ${subSurface}`}>
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div>
+                <h3 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+                  <Server className="w-4 h-4 text-indigo-400" />
+                  <span>
+                    {isEn
+                      ? '24/7 Background Collector & 30-Day PostgreSQL Retention'
+                      : 'سرویس جمع‌آوری خودکار ۲۴/۷ پس‌زمینه و نگهداری ۳۰ روزه در دیتابیس PostgreSQL'}
+                  </span>
+                </h3>
+                <p className={`text-xs mt-0.5 ${textSecondary}`}>
+                  {isEn
+                    ? 'Runs continuously on the server even when all browser tabs are closed. Automatically purges snapshots older than retention period.'
+                    : 'این سرویس حتی زمانی که پنل در مرورگر بسته است، به‌صورت خودکار در سرور از طریق API فورتی‌گیت دیتا جمع‌آوری کرده و تا سقف بازه نگهداری حفظ می‌کند.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className={`flex items-center gap-2 text-xs font-medium ${textPrimary}`}>
+                  <input
+                    type="checkbox"
+                    checked={daemonConfig.autoCollectEnabled}
+                    disabled={!canEditConfig}
+                    onChange={(e) =>
+                      setDaemonConfig((prev) =>
+                        prev ? { ...prev, autoCollectEnabled: e.target.checked } : prev
+                      )
+                    }
+                    className="rounded border-slate-400"
+                  />
+                  <span>{isEn ? '24/7 Auto-Collect Enabled' : 'جمع‌آوری ۲۴/۷ فعال'}</span>
+                </label>
+
+                <label className={`flex items-center gap-1.5 text-xs ${textSecondary}`}>
+                  <span>{isEn ? 'Interval:' : 'بازه:'}</span>
+                  <select
+                    value={daemonConfig.pollIntervalSec}
+                    disabled={!canEditConfig}
+                    onChange={(e) =>
+                      setDaemonConfig((prev) =>
+                        prev ? { ...prev, pollIntervalSec: Number(e.target.value) } : prev
+                      )
+                    }
+                    className={`px-2 py-1 rounded text-xs font-mono ${inputCls}`}
+                  >
+                    <option value={60}>{isEn ? '1 min' : '۱ دقیقه'}</option>
+                    <option value={180}>{isEn ? '3 min' : '۳ دقیقه'}</option>
+                    <option value={300}>{isEn ? '5 min' : '۵ دقیقه'}</option>
+                    <option value={600}>{isEn ? '10 min' : '۱۰ دقیقه'}</option>
+                    <option value={900}>{isEn ? '15 min' : '۱۵ دقیقه'}</option>
+                  </select>
+                </label>
+
+                <label className={`flex items-center gap-1.5 text-xs ${textSecondary}`}>
+                  <span>{isEn ? 'Retention:' : 'مدت نگهداری:'}</span>
+                  <select
+                    value={daemonConfig.retentionDays}
+                    disabled={!canEditConfig}
+                    onChange={(e) =>
+                      setDaemonConfig((prev) =>
+                        prev ? { ...prev, retentionDays: Number(e.target.value) } : prev
+                      )
+                    }
+                    className={`px-2 py-1 rounded text-xs font-mono ${inputCls}`}
+                  >
+                    <option value={7}>{isEn ? '7 days' : '۷ روز'}</option>
+                    <option value={14}>{isEn ? '14 days' : '۱۴ روز'}</option>
+                    <option value={30}>{isEn ? '30 days' : '۳۰ روز'}</option>
+                    <option value={60}>{isEn ? '60 days' : '۶۰ روز'}</option>
+                  </select>
+                </label>
+
+                {canEditConfig && (
+                  <button
+                    type="button"
+                    onClick={handleSaveDaemonConfig}
+                    disabled={savingConfig}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white cursor-pointer"
+                  >
+                    {savingConfig ? (isEn ? 'Saving...' : 'در حال ذخیره...') : (isEn ? 'Save Settings' : 'ذخیره تنظیمات')}
+                  </button>
+                )}
+              </div>
+            </div>
+            {configNotice && (
+              <p className="mt-2 text-xs text-teal-400 font-medium">{configNotice}</p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Empty Connectors State */}
+      {connectors.length === 0 && !loading && (
+        <div className={`rounded-xl p-8 text-center ${cardBg}`}>
+          <Network className="w-10 h-10 text-amber-500 mx-auto mb-3" />
+          <h3 className={`text-base font-bold mb-1 ${textPrimary}`}>
+            {isEn ? 'No Enabled FortiGate API Connectors' : 'هیچ کانکتور فعال فورتی‌گیت تعریف نشده است'}
+          </h3>
+          <p className={`text-xs max-w-xl mx-auto mb-4 ${textSecondary}`}>
+            {isEn
+              ? 'Please add and test a FortiGate REST API connector in Settings -> API Integrations first so live bandwidth, users, VPN tunnels, and websites can be monitored.'
+              : 'ابتدا در بخش تنظیمات عمومی -> یکپارچه‌سازی API یک کانکتور فورتی‌گیت (FortiGate REST API) اضافه و تست کنید تا ترافیک، کاربران، VPN و سایت‌ها پایش شوند.'}
+          </p>
+          {onNavigateToApiSettings && (
+            <button
+              type="button"
+              onClick={onNavigateToApiSettings}
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white cursor-pointer"
+            >
+              {isEn ? 'Open API Settings' : 'ورود به تنظیمات API'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Explicit Error Alert */}
+      {errorMsg && (
+        <div className="rounded-xl p-4 border border-rose-500/40 bg-rose-500/10 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-rose-200 leading-relaxed">
+            <div className="font-bold text-rose-300 mb-0.5">
+              {isEn ? 'FortiGate API Connection Notice' : 'خطا در ارتباط با API فورتی‌گیت'}
+            </div>
+            <div>{errorMsg}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Single-User Focus Active Banner */}
+      {focusedUserKey && (
+        <div
+          className={`rounded-xl p-4 border ${
+            isLightMode ? 'bg-amber-50 border-amber-300' : 'bg-amber-500/10 border-amber-500/30'
+          } flex flex-col md:flex-row md:items-center md:justify-between gap-3`}
+        >
+          <div className="flex items-start gap-3">
+            <UserCheck className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+            <div>
+              <div className={`text-sm font-bold ${textPrimary}`}>
+                {isEn
+                  ? `Single-User Focus Mode: ${focusedLiveUser?.displayName || focusUser}`
+                  : `حالت تمرکز تک‌کاربر: ${focusedLiveUser?.displayName || focusUser}`}
+              </div>
+              <div className={`text-xs mt-1 flex flex-wrap items-center gap-3 ${textSecondary}`}>
+                <span>
+                  {isEn ? 'Primary IP:' : 'IP اصلی:'}{' '}
+                  {renderIpButton(
+                    focusedLiveUser?.primaryIp || historyData?.focusUserSummary?.primaryIp || '-'
+                  )}
+                </span>
+                {(focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp) && (
+                  <span>
+                    {isEn ? 'VPN Tunnel IP:' : 'IP تونل VPN:'}{' '}
+                    {renderIpButton(
+                      focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp
+                    )}
+                  </span>
+                )}
+                {(focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod) && (
+                  <span>
+                    {isEn ? 'Auth:' : 'احراز هویت:'}{' '}
+                    <strong className={textPrimary}>
+                      {focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod}
+                    </strong>
+                  </span>
+                )}
+                {focusedLiveUser?.groups && focusedLiveUser.groups.length > 0 && (
+                  <span>
+                    {isEn ? 'Groups:' : 'گروه‌ها:'} {focusedLiveUser.groups.join(', ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="text-xs font-mono tabular-nums text-amber-400">
+            {timeRange !== 'live' && historyData?.focusUserSummary
+              ? isEn
+                ? `${historyData.focusUserSummary.samplesCount} historical samples matched`
+                : `${historyData.focusUserSummary.samplesCount} نمونه تاریخی ثبت‌شده`
+              : isEn
+              ? 'Dashboard metrics & sites scoped to this user'
+              : 'تمام نمودارها، سایت‌ها و جدول‌ها برای این کاربر فیلتر شدند'}
+          </div>
+        </div>
+      )}
+
+      {/* Primary KPI Strip */}
+      {(activeSnapshot || loading) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {/* KPI 1: Internet / User Bandwidth */}
+          <div className={`rounded-xl p-4 ${cardBg}`}>
+            <div className={`text-xs font-medium mb-2 flex items-center justify-between ${textSecondary}`}>
+              <span>
+                {focusedUserKey
+                  ? isEn
+                    ? 'User Bandwidth & Volume'
+                    : 'پهنای باند و حجم کاربر'
+                  : isEn
+                  ? 'Internet / WAN Bandwidth'
+                  : 'پهنای باند کل اینترنت (WAN)'}
+              </span>
+              <Activity className="w-4 h-4 text-teal-500" />
+            </div>
+            {focusedUserKey ? (
+              <div className="space-y-1.5">
+                <div className={`text-xl font-bold font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                  {formatBytes(
+                    focusedLiveUser?.totalBytes ?? historyData?.focusUserSummary?.totalObservedBytes ?? 0
+                  )}
+                </div>
+                <div className={`text-xs font-mono tabular-nums flex items-center gap-3 ${textSecondary}`} dir="ltr">
+                  <span className="text-emerald-400">
+                    ↓{' '}
+                    {formatBps(
+                      timeRange === 'live'
+                        ? focusedLiveUser?.rxBps
+                        : historyData?.focusUserSummary?.peakRxBps
+                    )}
+                  </span>
+                  <span className="text-sky-400">
+                    ↑{' '}
+                    {formatBps(
+                      timeRange === 'live'
+                        ? focusedLiveUser?.txBps
+                        : historyData?.focusUserSummary?.peakTxBps
+                    )}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className={`text-xl font-bold font-mono tabular-nums flex items-center gap-2 ${textPrimary}`} dir="ltr">
+                  <span className="text-emerald-400">
+                    ↓ {formatBps(activeSnapshot?.wanSummary?.totalRxBps)}
+                  </span>
+                  <span className={textSecondary}>/</span>
+                  <span className="text-sky-400">
+                    ↑ {formatBps(activeSnapshot?.wanSummary?.totalTxBps)}
+                  </span>
+                </div>
+                <div className={`text-xs ${textSecondary} flex items-center justify-between`}>
+                  <span>
+                    {isEn ? 'WAN Links:' : 'لینک‌های اینترنت:'}{' '}
+                    <strong className={`font-mono tabular-nums ${textPrimary}`}>
+                      {activeSnapshot?.wanSummary?.upWanCount ?? 0}/
+                      {activeSnapshot?.wanSummary?.totalWanCount ?? 0}
+                    </strong>{' '}
+                    {isEn ? 'UP' : 'فعال'}
+                  </span>
+                  <span className="font-mono tabular-nums" dir="ltr">
+                    {formatBytes(
+                      (activeSnapshot?.wanSummary?.totalTxBytes || 0) +
+                        (activeSnapshot?.wanSummary?.totalRxBytes || 0)
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* KPI 2: Authenticated Users */}
+          <div className={`rounded-xl p-4 ${cardBg}`}>
+            <div className={`text-xs font-medium mb-2 flex items-center justify-between ${textSecondary}`}>
+              <span>{isEn ? 'Authenticated Users Now' : 'کاربران احرازهویت‌شده (Auth)'}</span>
+              <UserCheck className="w-4 h-4 text-sky-500" />
+            </div>
+            <div className={`text-2xl font-bold font-mono tabular-nums ${textPrimary}`}>
+              {focusedUserKey
+                ? (focusedLiveUser?.isAuthenticated || historyData?.focusUserSummary?.isAuthenticated
+                    ? isEn
+                      ? 'Authenticated'
+                      : 'متصل (Auth)'
+                    : isEn
+                    ? 'Unauthenticated'
+                    : 'بدون Auth')
+                : activeSnapshot?.counts?.authenticatedUsers ?? 0}
+            </div>
+            <div className={`text-xs mt-1.5 ${textSecondary}`}>
+              {focusedUserKey
+                ? `${isEn ? 'Method:' : 'روش:'} ${
+                    focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod || '—'
+                  }`
+                : isEn
+                ? `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · Firewall Auth: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`
+                : `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · فایروال: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`}
+            </div>
+          </div>
+
+          {/* KPI 3: VPN Connected Users */}
+          <div className={`rounded-xl p-4 ${cardBg}`}>
+            <div className={`text-xs font-medium mb-2 flex items-center justify-between ${textSecondary}`}>
+              <span>{isEn ? 'VPN Connected Users' : 'کاربران متصل به VPN'}</span>
+              <Lock className="w-4 h-4 text-violet-500" />
+            </div>
+            <div className={`text-2xl font-bold font-mono tabular-nums ${textPrimary}`}>
+              {focusedUserKey
+                ? (focusedLiveUser?.isVpnConnected || historyData?.focusUserSummary?.isVpnConnected
+                    ? isEn
+                      ? 'VPN Active'
+                      : 'متصل به VPN'
+                    : isEn
+                    ? 'Offline'
+                    : 'عدم اتصال VPN')
+                : activeSnapshot?.counts?.vpnUsers ?? 0}
+            </div>
+            <div className={`text-xs mt-1.5 ${textSecondary}`}>
+              {focusedUserKey
+                ? `${isEn ? 'Tunnel IP:' : 'IP تونل:'} ${
+                    focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp || '—'
+                  }`
+                : isEn
+                ? `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`
+                : `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`}
+            </div>
+          </div>
+
+          {/* KPI 4: Firewall Load / Sessions & Blocks */}
+          <div className={`rounded-xl p-4 ${cardBg}`}>
+            <div className={`text-xs font-medium mb-2 flex items-center justify-between ${textSecondary}`}>
+              <span>{isEn ? 'Sessions, System & Blocks' : 'نشست‌ها، منابع فایروال و بلاک‌ها'}</span>
+              <ShieldAlert className="w-4 h-4 text-amber-500" />
+            </div>
+            <div className={`text-xl font-bold font-mono tabular-nums flex items-center gap-3 ${textPrimary}`}>
+              <span>
+                {focusedUserKey
+                  ? focusedLiveUser?.sessionCount ?? historyData?.focusUserSummary?.maxSessions ?? 0
+                  : activeSnapshot?.system?.sessionCount ?? activeSnapshot?.counts?.activeSessions ?? 0}{' '}
+                <span className={`text-xs font-normal ${textSecondary}`}>
+                  {isEn ? 'sessions' : 'نشست'}
+                </span>
+              </span>
+              <span className="text-rose-400 text-sm">
+                {focusedUserKey
+                  ? focusedLiveUser?.blockedCount ?? historyData?.focusUserSummary?.totalBlockedCount ?? 0
+                  : activeSnapshot?.counts?.blockedEvents ?? 0}{' '}
+                <span className="text-xs font-normal">{isEn ? 'blocked' : 'مسدود'}</span>
+              </span>
+            </div>
+            <div className={`text-xs mt-1.5 font-mono tabular-nums ${textSecondary}`}>
+              {isEn ? 'CPU' : 'پردازنده'}:{' '}
+              {activeSnapshot?.system?.cpuPct !== null && activeSnapshot?.system?.cpuPct !== undefined
+                ? `${activeSnapshot.system.cpuPct}%`
+                : '—'}{' '}
+              · {isEn ? 'RAM' : 'حافظه'}:{' '}
+              {activeSnapshot?.system?.memoryPct !== null && activeSnapshot?.system?.memoryPct !== undefined
+                ? `${activeSnapshot.system.memoryPct}%`
+                : '—'}{' '}
+              · {isEn ? 'Banned' : 'بن‌شده'}: {activeSnapshot?.counts?.bannedIps ?? 0}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Charts Row: Bandwidth Time-Series + Top Bandwidth Users */}
+      {activeSnapshot && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          {/* Chart 1: WAN / Focused User Bandwidth Line Chart (7 cols) */}
+          <div className={`xl:col-span-7 rounded-xl p-4 flex flex-col justify-between ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className={`text-sm font-bold ${textPrimary}`}>
+                  {focusedUserKey
+                    ? isEn
+                      ? `Bandwidth Timeline — ${focusedLiveUser?.username || focusUser}`
+                      : `نمودار پهنای باند کاربر — ${focusedLiveUser?.username || focusUser}`
+                    : isEn
+                    ? 'Internet / WAN Bandwidth Utilization (TX / RX)'
+                    : 'نمودار مصرف پهنای باند اینترنت (ارسال / دریافت)'}
+                </h2>
+                <p className={`text-xs ${textSecondary}`}>
+                  {timeRange === 'live'
+                    ? validRatePoints.length < 2
+                      ? isEn
+                        ? 'Collecting consecutive FortiOS byte-counter samples to calculate authentic Mbps rate...'
+                        : 'در حال دریافت دومین نمونه شمارنده واقعی فورتی‌گیت برای محاسبه نرخ دقیق Mbps...'
+                      : isEn
+                      ? `${chartSeries.length} live samples (counter-delta verified)`
+                      : `${chartSeries.length} نمونه زنده واقعی (محاسبه از اختلاف شمارنده)`
+                    : isEn
+                    ? `${chartSeries.length} retained historical points (${timeRange})`
+                    : `${chartSeries.length} نقطه زمانی بازیابی‌شده از دیتابیس (${timeRange})`}
+                </p>
+              </div>
+              <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
+                <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-emerald-400 inline-block" />
+                  <span>{isEn ? 'Download (RX)' : 'دریافت (RX)'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-sky-400">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-sky-400 inline-block" />
+                  <span>{isEn ? 'Upload (TX)' : 'ارسال (TX)'}</span>
+                </span>
+              </div>
+            </div>
+
+            {chartSeries.length < 2 || validRatePoints.length === 0 ? (
+              <div className={`h-[220px] rounded-lg flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
+                {loading || refreshing
+                  ? isEn
+                    ? 'Sampling real FortiGate interface counters...'
+                    : 'در حال نمونه‌برداری واقعی از شمارنده‌های فورتی‌گیت...'
+                  : timeRange === 'live'
+                  ? isEn
+                    ? 'Waiting for next sample pair (no simulated curves shown).'
+                    : 'در انتظار دریافت نمونه بعدی برای رسم نمودار واقعی (داده ساختگی نمایش داده نمی‌شود).'
+                  : isEn
+                  ? 'No historical snapshots found in this time range yet. Keep the 24/7 collector running or click Refresh & Save.'
+                  : 'هنوز اسنپ‌شاتی در این بازه زمانی در دیتابیس ثبت نشده است. با دکمه بروزرسانی و ذخیره یا روشن بودن جمع‌آوری ۲۴/۷ ثبت می‌شود.'}
+              </div>
+            ) : (
+              <div className="relative" dir="ltr">
+                <svg
+                  viewBox={`0 0 ${chartW} ${chartH}`}
+                  className="w-full h-[220px] select-none overflow-visible"
+                  onMouseLeave={() => setHoverIdx(null)}
+                >
+                  {/* Grid lines */}
+                  {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+                    const y = padT + innerH * (1 - ratio);
+                    const tickVal = maxBpsVal * ratio;
+                    return (
+                      <g key={ratio}>
+                        <line
+                          x1={padL}
+                          y1={y}
+                          x2={chartW - padR}
+                          y2={y}
+                          stroke={isLightMode ? '#e2e8f0' : '#1e293b'}
+                          strokeDasharray="3 3"
+                        />
+                        <text
+                          x={padL - 6}
+                          y={y + 3}
+                          textAnchor="end"
+                          className={`text-[10px] font-mono ${isLightMode ? 'fill-slate-500' : 'fill-slate-400'}`}
+                        >
+                          {formatBps(tickVal).replace(' Mbps', 'M').replace(' Kbps', 'K')}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* RX & TX lines */}
+                  {rxPolyline && (
+                    <polyline
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="2.2"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={rxPolyline}
+                    />
+                  )}
+                  {txPolyline && (
+                    <polyline
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2.2"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={txPolyline}
+                    />
+                  )}
+
+                  {/* Hover vertical slices */}
+                  {chartSeries.map((pt, idx) => {
+                    const x = padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
+                    const sliceW = Math.max(8, innerW / Math.max(1, chartSeries.length));
+                    return (
+                      <g key={pt.timestamp + idx} onMouseEnter={() => setHoverIdx(idx)}>
+                        <rect
+                          x={x - sliceW / 2}
+                          y={padT}
+                          width={sliceW}
+                          height={innerH}
+                          fill="transparent"
+                        />
+                        {hoverIdx === idx && (
+                          <line
+                            x1={x}
+                            y1={padT}
+                            x2={x}
+                            y2={padT + innerH}
+                            stroke={isLightMode ? '#64748b' : '#94a3b8'}
+                            strokeDasharray="2 2"
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Start / Mid / End X-axis labels */}
+                  {[0, Math.floor(chartSeries.length / 2), chartSeries.length - 1]
+                    .filter((i, pos, arr) => chartSeries[i] && arr.indexOf(i) === pos)
+                    .map((idx) => {
+                      const x = padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
+                      return (
+                        <text
+                          key={idx}
+                          x={x}
+                          y={chartH - 6}
+                          textAnchor={idx === 0 ? 'start' : idx === chartSeries.length - 1 ? 'end' : 'middle'}
+                          className={`text-[10px] font-mono ${isLightMode ? 'fill-slate-500' : 'fill-slate-400'}`}
+                        >
+                          {formatShortTime(
+                            chartSeries[idx].timestamp,
+                            true,
+                            timeRange === '7d' || timeRange === '30d' || timeRange === 'custom'
+                          )}
+                        </text>
+                      );
+                    })}
+                </svg>
+
+                {hoverIdx !== null && chartSeries[hoverIdx] && (
+                  <div
+                    className={`mt-1 px-3 py-1.5 rounded-lg text-xs font-mono tabular-nums flex flex-wrap items-center justify-between gap-3 ${subSurface}`}
+                  >
+                    <span className={textSecondary}>
+                      {formatShortTime(chartSeries[hoverIdx].timestamp, isEn, true)}
+                    </span>
+                    <span className="text-emerald-400">
+                      RX: {formatBps(chartSeries[hoverIdx].rxBps)}
+                    </span>
+                    <span className="text-sky-400">
+                      TX: {formatBps(chartSeries[hoverIdx].txBps)}
+                    </span>
+                    <span className={textSecondary}>
+                      Auth: {chartSeries[hoverIdx].authUsers} · VPN: {chartSeries[hoverIdx].vpnUsers}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Chart 2: Top Bandwidth Users Bar Visualization (5 cols) */}
+          <div className={`xl:col-span-5 rounded-xl p-4 flex flex-col justify-between ${cardBg}`}>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className={`text-sm font-bold ${textPrimary}`}>
+                  {focusedUserKey
+                    ? isEn
+                      ? 'Top Sites Visited by Selected User'
+                      : 'پربازدیدترین سایت‌های این کاربر'
+                    : isEn
+                    ? 'Top Bandwidth Consumers'
+                    : 'کاربران دارای بیشترین مصرف پهنای باند'}
+                </h2>
+                <p className={`text-xs ${textSecondary}`}>
+                  {focusedUserKey
+                    ? isEn
+                      ? 'Ranked by hits and observed byte volume'
+                      : 'مرتب‌شده بر اساس تعداد درخواست و حجم ترافیک'
+                    : isEn
+                    ? 'Click username to focus · Click IP for Endpoint HelpDesk'
+                    : 'کلیک روی نام برای تمرکز · کلیک روی IP برای عیب‌یابی سیستم'}
+                </p>
+              </div>
+            </div>
+
+            {focusedUserKey ? (
+              displayedTopWebsites.length === 0 ? (
+                <div className={`h-[220px] rounded-lg flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
+                  {isEn ? 'No website records captured for this user yet.' : 'رکورد بازدید وب‌سایتی برای این کاربر در این بازه یافت نشد.'}
+                </div>
+              ) : (
+                <div className="space-y-2.5 overflow-y-auto max-h-[240px] pr-1">
+                  {displayedTopWebsites.slice(0, 7).map((site) => {
+                    const maxHits = Math.max(1, displayedTopWebsites[0]?.hits || 1);
+                    const pct = Math.max(6, Math.round((site.hits / maxHits) * 100));
+                    return (
+                      <div key={site.domain} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className={`font-mono truncate ${textPrimary}`} dir="ltr">
+                            {site.domain}
+                          </span>
+                          <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`}>
+                            {site.hits} {isEn ? 'hits' : 'بازدید'} · {formatBytes(site.totalBytes)}
+                          </span>
+                        </div>
+                        <div className={`h-2 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-100' : 'bg-slate-800'}`}>
+                          <div
+                            className={`h-full rounded-full ${
+                              site.blockedCount > 0 ? 'bg-rose-500' : 'bg-teal-500'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : displayedTopUsers.length === 0 ? (
+              <div className={`h-[220px] rounded-lg flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
+                {isEn ? 'No active user bandwidth data available.' : 'داده مصرف پهنای باند کاربران هنوز دریافت نشده است.'}
+              </div>
+            ) : (
+              <div className="space-y-2.5 overflow-y-auto max-h-[240px] pr-1">
+                {displayedTopUsers.slice(0, 7).map((u) => {
+                  const pct = Math.max(6, Math.round((u.totalBytes / maxUserBytes) * 100));
+                  return (
+                    <div key={u.key} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setFocusUser(u.username)}
+                            className={`font-semibold truncate hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
+                            title={isEn ? 'Focus dashboard on this user' : 'تمرکز داشبورد روی این کاربر'}
+                          >
+                            {u.username}
+                          </button>
+                          {renderIpButton(u.primaryIp, true)}
+                        </div>
+                        <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`} dir="ltr">
+                          {formatBytes(u.totalBytes)}
+                          {u.rxBps !== null || u.txBps !== null
+                            ? ` (${formatBps((u.rxBps || 0) + (u.txBps || 0))})`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className={`h-2 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-100' : 'bg-slate-800'}`}>
+                        <div
+                          className="h-full rounded-full bg-indigo-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* WAN / Internet Links Status Grid */}
+      {activeSnapshot && (
+        <div className={`rounded-xl p-4 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-teal-500" />
+              <h2 className={`text-sm font-bold ${textPrimary}`}>
+                {isEn ? 'Internet / WAN Links & Interface Bandwidth' : 'وضعیت لینک‌های اینترنت (WAN) و پهنای باند اینترفیس‌ها'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAllInterfaces((v) => !v)}
+              className={`text-xs font-medium underline decoration-dotted cursor-pointer ${textSecondary} hover:text-teal-400`}
+            >
+              {showAllInterfaces
+                ? isEn
+                  ? 'Show WAN Links Only'
+                  : 'نمایش فقط لینک‌های اینترنت (WAN)'
+                : isEn
+                ? `Show All Interfaces (${activeSnapshot.interfaces.length})`
+                : `نمایش تمام اینترفیس‌ها (${activeSnapshot.interfaces.length})`}
+            </button>
+          </div>
+
+          {displayedInterfaces.length === 0 ? (
+            <p className={`text-xs ${textSecondary}`}>
+              {isEn ? 'No interface telemetry returned by FortiGate.' : 'اطلاعات اینترفیس از فورتی‌گیت دریافت نشد.'}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {displayedInterfaces.map((iface: FortigateMonitorWanLink) => (
+                <div key={iface.name} className={`rounded-lg p-3 ${subSurface}`}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="min-w-0">
+                      <div className={`text-xs font-bold font-mono truncate ${textPrimary}`}>
+                        {iface.name}
+                        {iface.alias ? ` · ${iface.alias}` : ''}
+                      </div>
+                      <div className={`text-[11px] font-mono ${textSecondary}`} dir="ltr">
+                        {iface.ip || iface.role.toUpperCase()}
+                        {iface.speedMbps ? ` · ${iface.speedMbps} Mbps` : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold font-mono ${
+                        iface.linkUp ? 'text-emerald-500' : 'text-rose-500'
+                      }`}
+                    >
+                      {iface.linkUp ? 'UP' : 'DOWN'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums mt-2" dir="ltr">
+                    <div>
+                      <div className={`text-[10px] ${textSecondary}`}>RX ↓</div>
+                      <div className="text-emerald-400 font-semibold">{formatBps(iface.rxBps)}</div>
+                      <div className={`text-[10px] ${textSecondary}`}>{formatBytes(iface.rxBytes)}</div>
+                    </div>
+                    <div>
+                      <div className={`text-[10px] ${textSecondary}`}>TX ↑</div>
+                      <div className="text-sky-400 font-semibold">{formatBps(iface.txBps)}</div>
+                      <div className={`text-[10px] ${textSecondary}`}>{formatBytes(iface.txBytes)}</div>
+                    </div>
+                  </div>
+
+                  {iface.sdwanHealth && (
+                    <div className={`mt-2 pt-2 border-t ${dividerCls} text-[11px] font-mono tabular-nums flex items-center justify-between ${textSecondary}`}>
+                      <span>SD-WAN SLA:</span>
+                      <span>
+                        {iface.sdwanHealth.latencyMs !== null ? `${iface.sdwanHealth.latencyMs.toFixed(1)}ms` : '—'} ·{' '}
+                        {iface.sdwanHealth.packetLossPct !== null ? `${iface.sdwanHealth.packetLossPct}% loss` : '0% loss'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Authenticated Users & VPN Connected Users Directory (Side-by-Side) */}
+      {activeSnapshot && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-stretch">
+          {/* Panel A: Authenticated Users with Clickable IPs -> HelpDesk */}
+          <div className={`rounded-xl p-4 flex flex-col ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+                  <UserCheck className="w-4 h-4 text-sky-500" />
+                  <span>
+                    {isEn
+                      ? `Authenticated Users (${filteredAuthUsers.length})`
+                      : `کاربران احرازهویت‌شده (${filteredAuthUsers.length})`}
+                  </span>
+                </h2>
+                <p className={`text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'Click any IP address to jump directly to Endpoint Troubleshooting HelpDesk.'
+                    : 'روی آدرس IP هر کاربر کلیک کنید تا مستقیماً وارد صفحه عیب‌یابی سیستم کاربر (HelpDesk) شوید.'}
+                </p>
+              </div>
+              <div className="relative">
+                <Search className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-2.5' : 'right-2.5'} ${textSecondary}`} />
+                <input
+                  type="text"
+                  value={authSearch}
+                  onChange={(e) => setAuthSearch(e.target.value)}
+                  placeholder={isEn ? 'Filter user / IP...' : 'جستجوی کاربر / IP...'}
+                  className={`py-1.5 rounded-lg text-xs w-44 ${isEn ? 'pl-8 pr-2.5' : 'pr-8 pl-2.5'} ${inputCls}`}
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+              {filteredAuthUsers.length === 0 ? (
+                <div className={`py-10 text-center text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'No currently authenticated firewall/FSSO users matched.'
+                    : 'هیچ کاربر اتن‌تیکیت‌شده‌ای در این لحظه یافت نشد.'}
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${dividerCls} ${textSecondary}`}>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Username' : 'نام کاربری'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'IP Address' : 'آدرس IP'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Method / Group' : 'روش / گروه'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-right' : 'text-left'}`}>
+                        {isEn ? 'Traffic' : 'ترافیک'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${dividerCls}`}>
+                    {filteredAuthUsers.map((u) => (
+                      <tr key={`${u.key}|${u.ipAddress}`} className={tableRowHover}>
+                        <td className="py-2 pr-2">
+                          <button
+                            type="button"
+                            onClick={() => setFocusUser(u.username)}
+                            className={`font-semibold hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
+                            title={isEn ? 'Focus dashboard on this user' : 'تمرکز داشبورد روی این کاربر'}
+                          >
+                            {u.username}
+                          </button>
+                          {u.hostname && (
+                            <div className={`text-[11px] font-mono ${textSecondary}`}>{u.hostname}</div>
+                          )}
+                        </td>
+                        <td className="py-2">
+                          <div className="flex flex-col gap-0.5">
+                            {u.allIps.length > 0
+                              ? u.allIps.map((ip) => <div key={ip}>{renderIpButton(ip)}</div>)
+                              : renderIpButton(u.ipAddress)}
+                          </div>
+                        </td>
+                        <td className={`py-2 ${textSecondary}`}>
+                          <div>{u.method}</div>
+                          {u.groups.length > 0 && (
+                            <div className="text-[11px] truncate max-w-[160px]">{u.groups.join(', ')}</div>
+                          )}
+                        </td>
+                        <td className={`py-2 font-mono tabular-nums ${isEn ? 'text-right' : 'text-left'} ${textPrimary}`} dir="ltr">
+                          {formatBytes(u.totalBytes)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          {/* Panel B: VPN Connected Users with Visible & Clickable Tunnel/Remote IPs */}
+          <div className={`rounded-xl p-4 flex flex-col ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+                  <Lock className="w-4 h-4 text-violet-500" />
+                  <span>
+                    {isEn
+                      ? `VPN Connected Users (${filteredVpnUsers.length})`
+                      : `کاربران متصل به VPN (${filteredVpnUsers.length})`}
+                  </span>
+                </h2>
+                <p className={`text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'Active SSL-VPN & IPsec users with assigned tunnel IP (clickable) and remote public IP.'
+                    : 'کاربران فعال SSL-VPN و IPsec همراه با IP تونل داخلی (قابل کلیک) و IP عمومی مبدا.'}
+                </p>
+              </div>
+              <div className="relative">
+                <Search className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-2.5' : 'right-2.5'} ${textSecondary}`} />
+                <input
+                  type="text"
+                  value={vpnSearch}
+                  onChange={(e) => setVpnSearch(e.target.value)}
+                  placeholder={isEn ? 'Filter VPN user / IP...' : 'جستجوی کاربر / IP...'}
+                  className={`py-1.5 rounded-lg text-xs w-44 ${isEn ? 'pl-8 pr-2.5' : 'pr-8 pl-2.5'} ${inputCls}`}
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+              {filteredVpnUsers.length === 0 ? (
+                <div className={`py-10 text-center text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'No active VPN users detected right now.'
+                    : 'در حال حاضر کاربری به VPN متصل نیست.'}
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${dividerCls} ${textSecondary}`}>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'User & Tunnel' : 'کاربر و تونل'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Tunnel IP' : 'IP تونل'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Remote Public IP' : 'IP عمومی مبدا'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-right' : 'text-left'}`}>
+                        {isEn ? 'Traffic / Uptime' : 'ترافیک / مدت'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${dividerCls}`}>
+                    {filteredVpnUsers.map((v, idx) => (
+                      <tr key={`${v.key}|${v.assignedTunnelIp}|${idx}`} className={tableRowHover}>
+                        <td className="py-2 pr-2">
+                          <button
+                            type="button"
+                            onClick={() => setFocusUser(v.username)}
+                            className={`font-semibold hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
+                          >
+                            {v.username}
+                          </button>
+                          <div className={`text-[11px] ${textSecondary}`}>
+                            {v.tunnelName}
+                            {v.userGroup ? ` · ${v.userGroup}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-2">{renderIpButton(v.assignedTunnelIp)}</td>
+                        <td className={`py-2 font-mono tabular-nums ${textSecondary}`} dir="ltr">
+                          {v.remotePublicIp || '—'}
+                          {v.remotePort ? `:${v.remotePort}` : ''}
+                        </td>
+                        <td className={`py-2 font-mono tabular-nums ${isEn ? 'text-right' : 'text-left'}`} dir="ltr">
+                          <div className={textPrimary}>{formatBytes(v.totalBytes)}</div>
+                          <div className={`text-[11px] ${textSecondary}`}>
+                            {formatDuration(v.durationSec, isEn)}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top Visited Websites + Top Bandwidth Users Full Table */}
+      {activeSnapshot && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          {/* Top Visited Websites (7 cols) */}
+          <div className={`xl:col-span-7 rounded-xl p-4 flex flex-col ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+                  <Globe className="w-4 h-4 text-emerald-500" />
+                  <span>
+                    {focusedUserKey
+                      ? isEn
+                        ? `Websites Visited by ${focusedLiveUser?.username || focusUser} (${displayedTopWebsites.length})`
+                        : `سایت‌های دیده‌شده توسط ${focusedLiveUser?.username || focusUser} (${displayedTopWebsites.length})`
+                      : isEn
+                      ? `Top Visited / Seen Websites (${displayedTopWebsites.length})`
+                      : `بیشترین سایت‌ها و دامنه‌های دیده‌شده (${displayedTopWebsites.length})`}
+                  </span>
+                </h2>
+                <p className={`text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'Aggregated from FortiGate WebFilter, DNS UTM logs, Forward Traffic SNI/HTTP hosts, and live sessions.'
+                    : 'استخراج واقعی از لاگ‌های WebFilter، DNS، ترافیک HTTP/SNI و نشست‌های فعال فورتی‌گیت.'}
+                </p>
+              </div>
+              <div className="relative">
+                <Search className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-2.5' : 'right-2.5'} ${textSecondary}`} />
+                <input
+                  type="text"
+                  value={siteSearch}
+                  onChange={(e) => setSiteSearch(e.target.value)}
+                  placeholder={isEn ? 'Search domain / category...' : 'جستجوی دامنه / دسته...'}
+                  className={`py-1.5 rounded-lg text-xs w-48 ${isEn ? 'pl-8 pr-2.5' : 'pr-8 pl-2.5'} ${inputCls}`}
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+              {displayedTopWebsites.length === 0 ? (
+                <div className={`py-10 text-center text-xs ${textSecondary}`}>
+                  {isEn
+                    ? 'No website domains logged in FortiGate WebFilter/DNS logs for this scope.'
+                    : 'هیچ نام دامنه یا وب‌سایتی در لاگ‌های WebFilter/DNS فورتی‌گیت برای این محدوده یافت نشد.'}
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${dividerCls} ${textSecondary}`}>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Domain / Host' : 'دامنه / سایت'}
+                      </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Category' : 'دسته‌بندی'}
+                      </th>
+                      <th className={`py-2 font-semibold text-right`}>{isEn ? 'Hits' : 'تعداد'}</th>
+                      <th className={`py-2 font-semibold text-right`}>{isEn ? 'Blocked' : 'مسدود'}</th>
+                      <th className={`py-2 font-semibold text-right`}>{isEn ? 'Volume' : 'حجم'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${dividerCls}`}>
+                    {displayedTopWebsites.map((site) => (
+                      <tr key={site.domain} className={tableRowHover}>
+                        <td className="py-2 pr-2">
+                          <div className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
+                            {site.domain}
+                          </div>
+                          {site.users.length > 0 && !focusedUserKey && (
+                            <div className={`text-[11px] flex flex-wrap gap-1.5 mt-0.5 ${textSecondary}`}>
+                              {site.users.slice(0, 4).map((usr) => (
+                                <button
+                                  key={usr}
+                                  type="button"
+                                  onClick={() => setFocusUser(usr)}
+                                  className="hover:text-teal-400 underline decoration-dotted cursor-pointer"
+                                >
+                                  {usr}
+                                </button>
+                              ))}
+                              {site.uniqueUsersCount > 4 && <span>+{site.uniqueUsersCount - 4}</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`py-2 ${textSecondary}`}>{site.category}</td>
+                        <td className={`py-2 text-right font-mono tabular-nums ${textPrimary}`}>
+                          {site.hits}
+                        </td>
+                        <td
+                          className={`py-2 text-right font-mono tabular-nums ${
+                            site.blockedCount > 0 ? 'text-rose-400 font-bold' : textSecondary
+                          }`}
+                        >
+                          {site.blockedCount}
+                        </td>
+                        <td className={`py-2 text-right font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                          {formatBytes(site.totalBytes)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          {/* Top Applications & Security Alerts (5 cols) */}
+          <div className={`xl:col-span-5 rounded-xl p-4 flex flex-col gap-4 ${cardBg}`}>
+            <div>
+              <h2 className={`text-sm font-bold flex items-center gap-2 mb-2 ${textPrimary}`}>
+                <Sliders className="w-4 h-4 text-indigo-400" />
+                <span>
+                  {focusedUserKey
+                    ? isEn
+                      ? 'Top Applications (Selected User)'
+                      : 'پرمصرف‌ترین برنامه‌های این کاربر'
+                    : isEn
+                    ? 'Top Network Applications & Services'
+                    : 'پرمصرف‌ترین برنامه‌ها و سرویس‌ها'}
+                </span>
+              </h2>
+              {displayedTopApps.length === 0 ? (
+                <p className={`text-xs ${textSecondary}`}>
+                  {isEn ? 'No application data captured yet.' : 'اطلاعات برنامه/سرویس ثبت نشده است.'}
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-[175px] overflow-y-auto pr-1">
+                  {displayedTopApps.slice(0, 8).map((app) => (
+                    <div
+                      key={app.name}
+                      className={`flex items-center justify-between text-xs py-1 border-b last:border-b-0 ${dividerCls}`}
+                    >
+                      <div className="min-w-0">
+                        <span className={`font-semibold ${textPrimary}`}>{app.name}</span>
+                        {app.category && (
+                          <span className={`text-[11px] ml-1.5 ${textSecondary}`}>· {app.category}</span>
+                        )}
+                      </div>
+                      <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`} dir="ltr">
+                        {app.sessionCount}s · {formatBytes(app.totalBytes)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className={`pt-3 border-t ${dividerCls}`}>
+              <h2 className={`text-sm font-bold flex items-center gap-2 mb-2 ${textPrimary}`}>
+                <Ban className="w-4 h-4 text-rose-500" />
+                <span>
+                  {isEn
+                    ? `Security Blocks & Quarantined IPs (${displayedBlocks.length + (activeSnapshot.security?.bannedIps?.length || 0)})`
+                    : `هشدارهای امنیتی، مسدودسازی و IPهای قرنطینه (${displayedBlocks.length + (activeSnapshot.security?.bannedIps?.length || 0)})`}
+                </span>
+              </h2>
+              {activeSnapshot.security?.bannedIps && activeSnapshot.security.bannedIps.length > 0 && !focusedUserKey && (
+                <div className="mb-2 space-y-1">
+                  {activeSnapshot.security.bannedIps.slice(0, 5).map((b) => (
+                    <div
+                      key={b.ip}
+                      className="text-xs flex items-center justify-between text-rose-400 font-mono"
+                    >
+                      <span>BANNED: {renderIpButton(b.ip)}</span>
+                      <span className="truncate max-w-[180px]">{b.cause}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {displayedBlocks.length === 0 ? (
+                <p className={`text-xs ${textSecondary}`}>
+                  {isEn ? 'No recent WebFilter or Policy deny blocks.' : 'مورد مسدودسازی اخیری در این بازه ثبت نشده است.'}
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-[160px] overflow-y-auto pr-1">
+                  {displayedBlocks.slice(0, 12).map((blk, idx) => (
+                    <div key={`${blk.timestamp}|${idx}`} className={`text-xs py-1 border-b last:border-b-0 ${dividerCls}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-semibold ${textPrimary}`}>{blk.username}</span>
+                        <span className="text-[11px] font-mono text-rose-400">{blk.utmAction || blk.action}</span>
+                      </div>
+                      <div className={`text-[11px] font-mono flex items-center justify-between gap-2 ${textSecondary}`} dir="ltr">
+                        <span className="truncate">{blk.domain !== '-' ? blk.domain : blk.dstIp}</span>
+                        <span>{formatShortTime(blk.timestamp, true)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Top Users Directory Table */}
+      {activeSnapshot && (
+        <div className={`rounded-xl p-4 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
+                <Users className="w-4 h-4 text-teal-500" />
+                <span>
+                  {isEn
+                    ? `All Active & Top Bandwidth Users (${displayedTopUsers.length})`
+                    : `جدول کامل کاربران فعال و مصرف‌کنندگان پهنای باند (${displayedTopUsers.length})`}
+                </span>
+              </h2>
+              <p className={`text-xs ${textSecondary}`}>
+                {isEn
+                  ? 'Click any user to switch the entire dashboard into Single-User Focus mode, or click their IP to jump into Endpoint HelpDesk.'
+                  : 'با کلیک روی نام هر کاربر کل داشبورد به اطلاعات همان کاربر تغییر می‌یابد و با کلیک روی IP وارد هلپ‌دسک سیستم کاربر می‌شوید.'}
+              </p>
+            </div>
+            <div className="relative">
+              <Search className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-2.5' : 'right-2.5'} ${textSecondary}`} />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder={isEn ? 'Filter users...' : 'فیلتر کاربران...'}
+                className={`py-1.5 rounded-lg text-xs w-52 ${isEn ? 'pl-8 pr-2.5' : 'pr-8 pl-2.5'} ${inputCls}`}
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+            {displayedTopUsers.length === 0 ? (
+              <div className={`py-8 text-center text-xs ${textSecondary}`}>
+                {isEn ? 'No active user telemetry found.' : 'هیچ کاربری در این فیلتر یافت نشد.'}
+              </div>
+            ) : (
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b ${dividerCls} ${textSecondary}`}>
+                    <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                      {isEn ? 'User' : 'کاربر'}
+                    </th>
+                    <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                      {isEn ? 'IP Address' : 'آدرس IP'}
+                    </th>
+                    <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                      {isEn ? 'Auth / VPN Status' : 'وضعیت Auth / VPN'}
+                    </th>
+                    <th className={`py-2 font-semibold text-right`}>{isEn ? 'Sessions' : 'نشست‌ها'}</th>
+                    <th className={`py-2 font-semibold text-right`}>{isEn ? 'Download ↓' : 'دریافت ↓'}</th>
+                    <th className={`py-2 font-semibold text-right`}>{isEn ? 'Upload ↑' : 'ارسال ↑'}</th>
+                    <th className={`py-2 font-semibold text-right`}>{isEn ? 'Total Volume' : 'حجم کل'}</th>
+                    <th className={`py-2 font-semibold text-right`}>{isEn ? 'Focus' : 'تمرکز'}</th>
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${dividerCls}`}>
+                  {displayedTopUsers.map((u) => (
+                    <tr key={u.key} className={tableRowHover}>
+                      <td className="py-2 pr-2">
+                        <button
+                          type="button"
+                          onClick={() => setFocusUser(u.username)}
+                          className={`font-semibold hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
+                        >
+                          {u.username}
+                        </button>
+                        {u.hostname && (
+                          <div className={`text-[11px] font-mono ${textSecondary}`}>{u.hostname}</div>
+                        )}
+                      </td>
+                      <td className="py-2">{renderIpButton(u.primaryIp)}</td>
+                      <td className={`py-2 ${textSecondary}`}>
+                        <span>{u.isAuthenticated ? u.authMethod || 'Auth' : isEn ? 'No Auth' : 'بدون Auth'}</span>
+                        {' · '}
+                        <span className={u.isVpnConnected ? 'text-violet-400 font-semibold' : ''}>
+                          {u.isVpnConnected ? `VPN (${u.vpnTunnelIp || u.vpnType})` : isEn ? 'Local' : 'داخلی'}
+                        </span>
+                      </td>
+                      <td className={`py-2 text-right font-mono tabular-nums ${textPrimary}`}>{u.sessionCount}</td>
+                      <td className="py-2 text-right font-mono tabular-nums text-emerald-400" dir="ltr">
+                        {u.rxBps !== null ? formatBps(u.rxBps) : formatBytes(u.rxBytes)}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums text-sky-400" dir="ltr">
+                        {u.txBps !== null ? formatBps(u.txBps) : formatBytes(u.txBytes)}
+                      </td>
+                      <td className={`py-2 text-right font-mono tabular-nums font-semibold ${textPrimary}`} dir="ltr">
+                        {formatBytes(u.totalBytes)}
+                      </td>
+                      <td className="py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setFocusUser(focusUser === u.username ? '' : u.username)}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${
+                            focusedUserKey === u.key
+                              ? 'bg-amber-600 text-white'
+                              : isLightMode
+                              ? 'bg-slate-100 hover:bg-teal-100 text-slate-700'
+                              : 'bg-slate-800 hover:bg-teal-600/30 text-slate-200'
+                          }`}
+                        >
+                          {focusedUserKey === u.key
+                            ? isEn
+                              ? 'Focused'
+                              : 'متمرکز'
+                            : isEn
+                            ? 'Inspect'
+                            : 'نمایش'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Diagnostics Toggle Footer (FortiOS API health verification) */}
+      {activeSnapshot && activeSnapshot.diagnostics && activeSnapshot.diagnostics.length > 0 && (
+        <div className={`rounded-xl p-3 ${cardBg}`}>
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics((v) => !v)}
+            className={`w-full flex items-center justify-between text-xs font-medium cursor-pointer ${textSecondary}`}
+          >
+            <span>
+              {isEn
+                ? `FortiOS REST API Module Diagnostics (${activeSnapshot.diagnostics.filter((d) => d.ok).length}/${activeSnapshot.diagnostics.length} OK · collected in ${activeSnapshot.durationMs}ms)`
+                : `وضعیت واقعی ماژول‌های REST API فورتی‌گیت (${activeSnapshot.diagnostics.filter((d) => d.ok).length} از ${activeSnapshot.diagnostics.length} موفق · زمان جمع‌آوری ${activeSnapshot.durationMs}ms)`}
+            </span>
+            <span>{showDiagnostics ? '▲' : '▼'}</span>
+          </button>
+          {showDiagnostics && (
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+              {activeSnapshot.diagnostics.map((d, idx) => (
+                <div
+                  key={`${d.module}|${idx}`}
+                  className={`rounded-lg px-3 py-2 text-[11px] font-mono flex items-center justify-between gap-2 ${subSurface}`}
+                >
+                  <div className="min-w-0">
+                    <div className={d.ok ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                      {d.module} {d.cached ? '(cached)' : ''}
+                    </div>
+                    <div className={`truncate ${textSecondary}`}>{d.endpoint}</div>
+                    {d.error && <div className="text-rose-400 truncate">{d.error}</div>}
+                  </div>
+                  <div className={`text-right shrink-0 tabular-nums ${textSecondary}`}>
+                    <div>HTTP {d.httpCode ?? '—'}</div>
+                    <div>
+                      {d.recordCount} rows · {d.latencyMs}ms
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

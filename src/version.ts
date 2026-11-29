@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.516.0';
+export const APP_VERSION = '1.517.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.517.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'راه‌اندازی داشبورد فورتی‌گیت مانیتور با پایش زنده، جمع‌آوری ۲۴/۷، نگهداری ۳۰ روزه در دیتابیس، تمرکز تک‌کاربره و کنترل دسترسی کامل',
+    title_en: 'Launch FortiGate Monitor Dashboard with Live Telemetry, 24/7 Collector Daemon, 30-Day Database Retention, Single-User Focus & Full RBAC',
+    changes: [
+      'افزودن زیرمنوی «فورتی‌گیت مانیتور» (`helpdesk-fortigate-monitor`) در منوی هلپ‌دسک همراه با دسترسی اختصاصی `canViewHelpdeskFortigateMonitor` در سیاست‌های کنترل دسترسی (`AccessPolicyModal`، `AccessControlTab`، `settingsStorage`، `db.ts` و مسیرهای `/helpdesk/fortigate-monitor/*`).',
+      'پیاده‌سازی سرویس جمع‌آوری پس‌زمینه ۲۴/۷ (`server/fortigateMonitorService.ts`) و جداول PostgreSQL (`fortigate_monitor_config` و `fortigate_monitor_snapshots` با پاک‌سازی خودکار داده‌های بالای ۳۰ روز) جهت ثبت اسنپ‌شات‌های مصرف پهنای‌باند، وضعیت لینک‌های WAN و SD-WAN SLA، کاربران احرازشده، تونل‌های SSL-VPN / IPsec، وب‌سایت‌ها، اپلیکیشن‌ها و رویدادهای امنیتی حتی هنگام بسته بودن مرورگر.',
+      'طراحی داشبورد کامل `HelpDeskFortigateMonitorView.tsx` شامل نمودار تعاملی سرعت TX/RX، نمودار میله‌ای برترین کاربران و پربازدیدترین سایت‌ها، کارت‌های لینک اینترنت و SLA، فهرست کاربران احرازشده با قابلیت کلیک روی IP برای هدایت مستقیم به صفحه هلپ‌دسک، فهرست کاربران VPN با نمایش IP تونل و IP عمومی، جدول جامع کاربران فعال و حالت «تمرکز تک‌کاربره» (`Single-User Focus`) برای مشاهده آمار و تاریخچه دقیق یک کاربر مشخص.'
+    ],
+    changes_en: [
+      'Added the `FortiGate Monitor` submenu (`helpdesk-fortigate-monitor`) under HelpDesk with dedicated RBAC enforcement (`canViewHelpdeskFortigateMonitor`) across `AccessPolicyModal`, `AccessControlTab`, `settingsStorage`, `server/db.ts`, and `/helpdesk/fortigate-monitor/*` routes.',
+      'Implemented a 24/7 server-side collector daemon (`server/fortigateMonitorService.ts`) and PostgreSQL retention tables (`fortigate_monitor_config` and `fortigate_monitor_snapshots` with automatic >30-day purge) capturing real counter-delta WAN/SD-WAN bandwidth, authenticated users, SSL-VPN / IPsec tunnels, visited websites, applications, and security blocks even when the browser is closed.',
+      'Built `HelpDeskFortigateMonitorView.tsx` featuring live (`5s`/`10s`/`30s`/Manual) and historical (`1h`/`6h`/`24h`/`7d`/`30d`/`Custom`) windows, interactive TX/RX charts, top users/websites bar charts, WAN/SLA interface cards, authenticated & VPN user directories with clickable IPs jumping directly into Endpoint HelpDesk, security blocks, and Single-User Focus mode.'
+    ]
+  },
   {
     version: '1.516.0',
     releaseDate: '2026-11-29',

@@ -423,6 +423,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskGroups: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
+      canViewHelpdeskFortigateMonitor: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -817,7 +818,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
   // Helper renderers aligned with all 8 AccessPolicyModal tabs
   const getPermittedViewsSummary = (policy: AccessPolicy) => {
     const isSuper = policy.id === 'policy-super-admin' || (policy.priority || 0) >= 100;
-    const total = 21;
+    const total = 22;
     if (isSuper) {
       return { count: total, total, isSuper: true };
     }
@@ -840,6 +841,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskGroups === true) count++;
     if (policy.canViewHelpdeskSwitchLocator === true) count++;
     if (policy.canViewHelpdeskFortigate === true) count++;
+    if (policy.canViewHelpdeskFortigateMonitor === true) count++;
     if (policy.canViewCommunications === true) count++;
     if (policy.canViewSessionRecordings === true) count++;
     if (policy.canViewSettings === true) count++;
@@ -1118,8 +1120,9 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasAdGroup = isSuper || Boolean(policy.canViewHelpdeskGroups);
     const hasSwitchLocator = isSuper || Boolean(policy.canViewHelpdeskSwitchLocator);
     const hasFortigate = isSuper || Boolean(policy.canViewHelpdeskFortigate);
+    const hasFortigateMonitor = isSuper || Boolean(policy.canViewHelpdeskFortigateMonitor);
 
-    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasSwitchLocator && !hasFortigate) {
+    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
           {isEn ? 'Disabled' : 'غیرفعال'}
@@ -1170,6 +1173,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-orange-100 text-orange-800' : 'bg-orange-500/20 text-orange-300'
             }`}>
               FGT
+            </span>
+          )}
+          {hasFortigateMonitor && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/20 text-rose-300'
+            }`}>
+              FGT-M
             </span>
           )}
           {(isSuper || policy.canUnlockHelpdeskDomainUsers) && (
@@ -1402,6 +1412,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             isLight ? 'bg-orange-100 text-orange-800' : 'bg-orange-500/20 text-orange-300'
           }`}>
             FGT
+          </span>
+        )}
+        {(isSuper || policy.canViewHelpdeskFortigateMonitor) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/20 text-rose-300'
+          }`}>
+            FGT-M
           </span>
         )}
         {(isSuper || policy.canViewHelpdeskSwitchLocator) && (

@@ -157,6 +157,12 @@ import {
   HelpdeskGroupInspectStage,
   HelpdeskGroupSearchInput,
 } from './helpdeskGroupService';
+import {
+  checkFortigateMonitorRateLimit,
+  collectFortigateMonitorSnapshot,
+  queryFortigateMonitorHistoryOverview,
+  rescheduleFortigateMonitorDaemon,
+} from './fortigateMonitorService';
 import { ZipArchive } from 'archiver';
 import { runRetentionPurgeJob } from './logRetentionDaemon';
 import {
@@ -311,6 +317,9 @@ import {
   queryHelpdeskFortigateHistoryFromDb,
   deleteHelpdeskFortigateHistoryFromDb,
   clearHelpdeskFortigateHistoryFromDb,
+  getFortigateMonitorConfigFromDb,
+  saveFortigateMonitorConfigInDb,
+  purgeExpiredFortigateMonitorSnapshotsFromDb,
   HelpdeskExceptionRuleType,
   listHelpdeskExceptionsFromDb,
   createHelpdeskExceptionInDb,
@@ -7968,6 +7977,7 @@ async function resolveHelpdeskAuth(
     | 'switch_locator_history'
     | 'fortigate'
     | 'fortigate_history'
+    | 'fortigate_monitor'
     | 'power_control'
     | 'manage_exceptions'
     | 'send_message'
@@ -8042,7 +8052,13 @@ async function resolveHelpdeskAuth(
       ? effectivePolicy.canViewHelpdeskFortigate === true
       : canView && effectivePolicy?.canRunHelpdeskDiagnostics === true);
   const canManageFortigateHistory = canFortigate;
-  const canStatus = hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate;
+  const canFortigateMonitor =
+    hasFullHelpdeskAccess ||
+    (effectivePolicy?.canViewHelpdeskFortigateMonitor !== undefined
+      ? effectivePolicy.canViewHelpdeskFortigateMonitor === true
+      : effectivePolicy?.canViewHelpdeskFortigate === true);
+  const canStatus =
+    hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate || canFortigateMonitor;
   const canPowerControl = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canPowerControlHelpdeskEndpoints === true);
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
@@ -8110,6 +8126,8 @@ async function resolveHelpdeskAuth(
       ? canFortigate
       : requiredPerm === 'fortigate_history'
       ? canManageFortigateHistory
+      : requiredPerm === 'fortigate_monitor'
+      ? canFortigateMonitor
       : requiredPerm === 'manage_exceptions'
       ? canManageExceptions
       : requiredPerm === 'send_message'
@@ -8219,6 +8237,10 @@ async function resolveHelpdeskAuth(
       fortigate_history: {
         en: 'Access denied: Your policy does not permit managing FortiGate inspection history (canViewHelpdeskFortigate).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مدیریت تاریخچه پایش فورتی‌گیت است.',
+      },
+      fortigate_monitor: {
+        en: 'Access denied: Your policy does not permit accessing FortiGate Monitor Dashboard (canViewHelpdeskFortigateMonitor).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز ورود به داشبورد مانیتور فورتی‌گیت (canViewHelpdeskFortigateMonitor) است.',
       },
       power_control: {
         en: 'Access denied: Your policy does not permit remote workstation shutdown or restart (canPowerControlHelpdeskEndpoints).',
@@ -8383,6 +8405,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskGroups: canAdGroups,
       canViewHelpdeskSwitchLocator: canSwitchLocator,
       canViewHelpdeskFortigate: canFortigate,
+      canViewHelpdeskFortigateMonitor: canFortigateMonitor,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
       canViewHelpdeskEventViewer: canEventViewer,
@@ -10185,6 +10208,190 @@ apiRouter.delete('/helpdesk/fortigate/history', async (req: Request, res: Respon
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to clear FortiGate inspection history',
+    });
+  }
+});
+
+// ============================================================================
+// HelpDesk FortiGate Monitor Dashboard (Live Telemetry, 30-Day History & Config)
+// ============================================================================
+
+apiRouter.get('/helpdesk/fortigate-monitor/connectors', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectors = await listAvailableFortigateConnectors();
+    return res.json({ success: true, connectors });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load FortiGate API connectors',
+      errorFa: 'خطا در دریافت لیست کانکتورهای API فورتی‌گیت',
+    });
+  }
+});
+
+apiRouter.get('/helpdesk/fortigate-monitor/live', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const connectorId = String(req.query.connectorId || '').trim();
+  const vdom = String(req.query.vdom || '').trim();
+  const persist = req.query.persist === 'true' || req.query.persist === '1';
+
+  const rl = checkFortigateMonitorRateLimit(auth.actorName, connectorId || 'none');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableFortigateConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: 'No enabled FortiGate REST API connector found in Settings -> API.',
+          errorFa: 'هیچ کانکتور فعال فورتی‌گیت در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const data = await collectFortigateMonitorSnapshot({
+      connectorId: targetConnectorId,
+      vdom,
+      persist,
+      rateGuardMeta: {
+        limit: rl.limit,
+        remaining: rl.remaining,
+        windowSeconds: rl.windowSeconds,
+      },
+    });
+    return res.json({ success: true, data, rateLimit: rl });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to collect FortiGate monitor telemetry');
+    return res.status(/select|required|invalid/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.get('/helpdesk/fortigate-monitor/history', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    const connectorId = String(req.query.connectorId || '').trim();
+    const vdom = String(req.query.vdom || '').trim();
+    const range = String(req.query.range || '24h').trim();
+    const from = req.query.from ? String(req.query.from).trim() : undefined;
+    const to = req.query.to ? String(req.query.to).trim() : undefined;
+    const focusUser = req.query.focusUser ? String(req.query.focusUser).trim() : undefined;
+
+    const history = await queryFortigateMonitorHistoryOverview({
+      connectorId: connectorId || undefined,
+      vdom: vdom || undefined,
+      range,
+      from,
+      to,
+      focusUser,
+    });
+    return res.json({ success: true, data: history });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to query FortiGate monitor history',
+      errorFa: 'خطا در بازیابی تاریخچه ۳۰ روزه مانیتور فورتی‌گیت',
+    });
+  }
+});
+
+apiRouter.get('/helpdesk/fortigate-monitor/config', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    const config = await getFortigateMonitorConfigFromDb();
+    return res.json({
+      success: true,
+      config,
+      canEditConfig: Boolean(auth.isSuperAdmin || auth.hasFullHelpdeskAccess),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load FortiGate monitor collector config',
+      errorFa: 'خطا در دریافت تنظیمات سرویس جمع‌آوری فورتی‌گیت',
+    });
+  }
+});
+
+apiRouter.put('/helpdesk/fortigate-monitor/config', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  if (!auth.isSuperAdmin && !auth.hasFullHelpdeskAccess) {
+    return res.status(403).json({
+      success: false,
+      error: 'Only Super Administrators or Domain Admins can modify FortiGate Monitor daemon settings.',
+      errorFa: 'تغییر تنظیمات سرویس جمع‌آوری ۲۴/۷ فورتی‌گیت فقط توسط مدیر ارشد مجاز است.',
+    });
+  }
+  try {
+    const updated = await saveFortigateMonitorConfigInDb({
+      autoCollectEnabled:
+        req.body?.autoCollectEnabled !== undefined ? Boolean(req.body.autoCollectEnabled) : undefined,
+      pollIntervalSec:
+        req.body?.pollIntervalSec !== undefined ? Number(req.body.pollIntervalSec) : undefined,
+      retentionDays:
+        req.body?.retentionDays !== undefined ? Number(req.body.retentionDays) : undefined,
+      connectorIds: Array.isArray(req.body?.connectorIds) ? req.body.connectorIds : undefined,
+      vdom: req.body?.vdom !== undefined ? String(req.body.vdom || '') : undefined,
+      updatedBy: auth.actorName,
+    });
+    if (req.body?.retentionDays !== undefined) {
+      await purgeExpiredFortigateMonitorSnapshotsFromDb(updated.retentionDays).catch(() => {});
+    }
+    rescheduleFortigateMonitorDaemon(true);
+
+    await addPortalAuditLog({
+      category: 'system',
+      action: 'fortigate_monitor_config_update',
+      title: 'به‌روزرسانی تنظیمات جمع‌آوری خودکار فورتی‌گیت مانیتور',
+      title_en: 'Updated FortiGate Monitor Collector Configuration',
+      description: `کاربر ${auth.actorName} تنظیمات جمع‌آوری پس‌زمینه فورتی‌گیت را به‌روزرسانی کرد (بازه ${updated.pollIntervalSec} ثانیه، نگهداری ${updated.retentionDays} روز).`,
+      description_en: `Operator ${auth.actorName} updated FortiGate Monitor background collector (${updated.pollIntervalSec}s interval, ${updated.retentionDays}d retention).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: 'fortigate_monitor_config',
+      clientIp: auth.clientIp,
+      metadata: updated,
+    }).catch(() => {});
+
+    return res.json({ success: true, config: updated });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to save FortiGate monitor collector config',
+      errorFa: 'خطا در ذخیره تنظیمات سرویس جمع‌آوری فورتی‌گیت',
     });
   }
 });

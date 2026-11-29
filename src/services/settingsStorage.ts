@@ -224,6 +224,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskGroups: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
+    canViewHelpdeskFortigateMonitor: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -335,6 +336,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskGroups: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
+    canViewHelpdeskFortigateMonitor: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: true,
@@ -450,6 +452,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskGroups: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
+    canViewHelpdeskFortigateMonitor: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -1457,6 +1460,7 @@ export function getEffectiveUserPolicy(
         canViewHelpdeskGroups: true,
         canViewHelpdeskSwitchLocator: true,
         canViewHelpdeskFortigate: true,
+        canViewHelpdeskFortigateMonitor: true,
         canRunHelpdeskDiagnostics: true,
         canExecuteHelpdeskActions: true,
         canViewHelpdeskEventViewer: true,
@@ -1524,6 +1528,7 @@ export function getEffectiveUserPolicy(
     canViewHelpdeskGroups: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
+    canViewHelpdeskFortigateMonitor: false,
     canRunHelpdeskDiagnostics: false,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: false,
@@ -1627,6 +1632,13 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
         (policy?.canViewHelpdeskFortigate !== undefined
           ? Boolean(policy.canViewHelpdeskFortigate)
           : Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canRunHelpdeskDiagnostics)) ||
+        isUserDomainAdmin(user)
+      );
+    case 'helpdesk-fortigate-monitor':
+      return (
+        (policy?.canViewHelpdeskFortigateMonitor !== undefined
+          ? Boolean(policy.canViewHelpdeskFortigateMonitor)
+          : Boolean(policy?.canViewHelpdeskFortigate)) ||
         isUserDomainAdmin(user)
       );
     case 'communications':

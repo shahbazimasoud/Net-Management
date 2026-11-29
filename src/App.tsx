@@ -45,6 +45,7 @@ import { wipeHelpdeskGroupRamOnLogout } from './services/helpdeskGroupRamSession
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
+import { HelpDeskFortigateMonitorView } from './components/HelpDeskFortigateMonitorView';
 import { wipeHelpdeskFortigateRamOnLogout } from './services/helpdeskFortigateRamSession';
 import { NetworkToolsMenu } from './components/tools/NetworkToolsMenu';
 import { ToolsDock, StandardModalId, MinimizedStandardModal } from './components/tools/ToolsDock';
@@ -487,6 +488,7 @@ export default function App() {
         'helpdesk-groups',
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
+        'helpdesk-fortigate-monitor',
         'ports',
         'scanner',
         'templates',
@@ -2262,6 +2264,28 @@ export default function App() {
               onNavigateToEndpointHelpdesk={
                 isTabAllowed('helpdesk', effectivePolicy, user)
                   ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'helpdesk-fortigate-monitor' && (
+            <HelpDeskFortigateMonitorView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToApiSettings={
+                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+              }
+              onNavigateToEndpointHelpdesk={
+                isTabAllowed('helpdesk', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
+              onNavigateToFortigateInspector={
+                isTabAllowed('helpdesk-fortigate', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-fortigate')
                   : undefined
               }
             />

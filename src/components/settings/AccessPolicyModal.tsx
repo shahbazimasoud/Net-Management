@@ -257,6 +257,14 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             (initialPolicy.priority || 0) >= 100 ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
         ),
+      canViewHelpdeskFortigateMonitor:
+        initialPolicy.canViewHelpdeskFortigateMonitor ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskFortigate ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
+        ),
       canRunHelpdeskDiagnostics:
         initialPolicy.canRunHelpdeskDiagnostics ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -762,6 +770,14 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           Boolean(
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
+          ),
+        canViewHelpdeskFortigateMonitor:
+          initialPolicy.canViewHelpdeskFortigateMonitor ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskFortigate ||
               (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
           ),
         canRunHelpdeskDiagnostics:
@@ -1865,6 +1881,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskGroups: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
+        canViewHelpdeskFortigateMonitor: enabled,
         canViewCommunications: enabled,
         canSendCommunications: enabled,
         canSendAnnouncements: enabled,
@@ -1901,6 +1918,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskGroups: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
+        canViewHelpdeskFortigateMonitor: enabled,
         canRunHelpdeskDiagnostics: enabled,
         canExecuteHelpdeskActions: enabled,
         canViewHelpdeskEventViewer: enabled,
@@ -4297,6 +4315,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'به کارشناسان هلپ‌دسک امکان می‌دهد بدون داشتن دسترسی مستقیم ادمین به پنل فورتی‌گیت، وضعیت اینترنت کاربر، پهنای‌باند، پالیسی و مسیرهای VPN را عیب‌یابی کنند.',
                         practicalExampleEn: 'Enable for HelpDesk Engineers, Tier-2 Support, NOC Operators, and Administrators',
                         practicalExampleFa: 'برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲، اپراتورهای NOC و مدیران شبکه فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskFortigateMonitor',
+                        labelEn: 'HelpDesk (FortiGate Monitor Dashboard)',
+                        labelFa: 'هلپ‌دسک: داشبورد مانیتورینگ فورتی‌گیت (FortiGate Monitor)',
+                        descEn: 'Access to global & per-user FortiGate Monitor dashboard (WAN links, top bandwidth users, live authenticated & VPN users, top sites, and 30-day history)',
+                        descFa: 'دسترسی به داشبورد جامع و لحظه‌ای فورتی‌گیت مانیتور (نمودار پهنای‌باند اینترنت، پرمصرف‌ترین کاربران، کاربران احرازهویت‌شده و VPN، سایت‌های پربازدید و تاریخچه ۳۰ روزه)',
+                        icon: Activity,
+                        whatIsItEn: 'Controls visibility and backend authorization for the FortiGate Monitor real-time & 30-day historical dashboard under HelpDesk.',
+                        whatIsItFa: 'مجوز مشاهده و استفاده از صفحه فورتی‌گیت مانیتور برای رصد زنده وضعیت اینترنت‌ها، پرمصرف‌ترین کاربران، لیست کاربران احرازهویت‌شده و VPN و تاریخچه ۳۰ روزه.',
+                        whyNeededEn: 'Restricts firewall-wide user browsing analytics, live WAN traffic graphs, and connected VPN/Auth user rosters exclusively to authorized HelpDesk, NOC, or security staff.',
+                        whyNeededFa: 'دسترسی به آمار کلی فایروال، لیست کاربران آنلاین/VPN و سایت‌های پربازدید را منحصراً در اختیار کارشناسان مجاز هلپ‌دسک و NOC قرار می‌دهد.',
+                        practicalExampleEn: 'Enable for HelpDesk Leads, NOC Operators, Security Analysts, and Administrators',
+                        practicalExampleFa: 'برای سرپرستان هلپ‌دسک، اپراتورهای NOC، تیم امنیت و مدیران شبکه فعال شود',
                       },
                       {
                         key: 'canBulkConfigureDevices',
@@ -7131,6 +7163,17 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whatFa: 'مجوز مشاهده و استفاده از صفحه پایش فورتی‌گیت در زیرمنوی هلپ‌دسک برای بررسی وضعیت اینترنت، مصرف لحظه‌ای ترافیک، پالیسی‌های مچ‌شده و مسیرهای داخلی فورتی‌کلاینت.',
                         why: 'Lets HelpDesk engineers diagnose user internet auth, bandwidth usage, matched policies, and FortiClient VPN internal paths without direct FortiGate admin credentials.',
                         whyFa: 'به کارشناسان هلپ‌دسک امکان می‌دهد بدون دسترسی مستقیم ادمین به فورتی‌گیت، وضعیت اینترنت کاربر، پهنای‌باند، پالیسی و مسیرهای VPN را عیب‌یابی کنند.',
+                      },
+                      {
+                        key: 'canViewHelpdeskFortigateMonitor',
+                        labelEn: 'HelpDesk: FortiGate Monitor Dashboard (WAN, Users, VPN & 30d History)',
+                        labelFa: 'هلپ‌دسک: داشبورد فورتی‌گیت مانیتور (اینترنت، کاربران، VPN و تاریخچه ۳۰ روزه)',
+                        descEn: 'Access to global & per-user FortiGate Monitor dashboard including WAN bandwidth charts, active Auth/VPN rosters, top visited sites, and 30-day retained snapshots',
+                        descFa: 'دسترسی به داشبورد کلی و تک‌کاربره فورتی‌گیت مانیتور شامل نمودار وضعیت اینترنت‌ها، لیست کاربران احرازهویت‌شده و VPN، سایت‌های پربازدید و تاریخچه ۳۰ روزه',
+                        what: 'Controls visibility and backend authorization for the FortiGate Monitor real-time & 30-day historical dashboard under HelpDesk.',
+                        whatFa: 'مجوز مشاهده و استفاده از صفحه فورتی‌گیت مانیتور در زیرمنوی هلپ‌دسک برای پایش تجمیعی و تک‌کاربره وضعیت اینترنت، کاربران آنلاین و تاریخچه ۳۰ روزه.',
+                        why: 'Ensures only authorized HelpDesk, NOC, or security personnel can inspect organization-wide internet usage, connected VPN users, and visited domain analytics.',
+                        whyFa: 'از مشاهده غیرمجاز آمار ترافیک کاربران، لیست اتصالات VPN و سایت‌های پربازدید سازمان جلوگیری می‌کند.',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',
