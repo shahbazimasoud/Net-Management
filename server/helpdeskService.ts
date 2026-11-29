@@ -30189,23 +30189,28 @@ if ($loggedUser) {
 $offlineProfiles = New-Object System.Collections.Generic.List[object]
 $usersRoot2 = Join-Path $env:SystemDrive 'Users'
 $skipUsers = @('Public', 'Default', 'Default User', 'All Users', 'defaultuser0', 'WDAGUtilityAccount')
-foreach ($uDir in (Get-ChildItem -LiteralPath $usersRoot2 -Directory -ErrorAction SilentlyContinue | Where-Object { $skipUsers -notcontains $_.Name })) {
-  $locDir = Join-Path $uDir.FullName 'AppData\\Local\\Microsoft\\Credentials'
-  $roaDir = Join-Path $uDir.FullName 'AppData\\Roaming\\Microsoft\\Credentials'
-  $locFiles = if (Test-Path -LiteralPath $locDir) { @(Get-ChildItem -LiteralPath $locDir -File -Force -ErrorAction SilentlyContinue) } else { @() }
-  $roaFiles = if (Test-Path -LiteralPath $roaDir) { @(Get-ChildItem -LiteralPath $roaDir -File -Force -ErrorAction SilentlyContinue) } else { @() }
-  if ($locFiles.Count -gt 0 -or $roaFiles.Count -gt 0) {
-    $latestDt = $null
-    foreach ($f in ($locFiles + $roaFiles)) {
-      if (-not $latestDt -or $f.LastWriteTimeUtc -gt $latestDt) { $latestDt = $f.LastWriteTimeUtc }
+foreach ($uDir in @(Get-ChildItem -LiteralPath $usersRoot2 -Directory -ErrorAction SilentlyContinue | Where-Object { $skipUsers -notcontains $_.Name })) {
+  try {
+    $locDir = Join-Path $uDir.FullName 'AppData\\Local\\Microsoft\\Credentials'
+    $roaDir = Join-Path $uDir.FullName 'AppData\\Roaming\\Microsoft\\Credentials'
+    $locFiles = @(if (Test-Path -LiteralPath $locDir) { Get-ChildItem -LiteralPath $locDir -File -Force -ErrorAction SilentlyContinue })
+    $roaFiles = @(if (Test-Path -LiteralPath $roaDir) { Get-ChildItem -LiteralPath $roaDir -File -Force -ErrorAction SilentlyContinue })
+    if ($locFiles.Count -gt 0 -or $roaFiles.Count -gt 0) {
+      $latestDt = $null
+      foreach ($f in $locFiles) {
+        if ($f -and $f.LastWriteTimeUtc -and (-not $latestDt -or $f.LastWriteTimeUtc -gt $latestDt)) { $latestDt = $f.LastWriteTimeUtc }
+      }
+      foreach ($f in $roaFiles) {
+        if ($f -and $f.LastWriteTimeUtc -and (-not $latestDt -or $f.LastWriteTimeUtc -gt $latestDt)) { $latestDt = $f.LastWriteTimeUtc }
+      }
+      $offlineProfiles.Add([PSCustomObject]@{
+        osUser = $uDir.Name
+        localFileCount = $locFiles.Count
+        roamingFileCount = $roaFiles.Count
+        latestModifiedIso = if ($latestDt) { $latestDt.ToString('o') } else { $null }
+      })
     }
-    $offlineProfiles.Add([PSCustomObject]@{
-      osUser = $uDir.Name
-      localFileCount = $locFiles.Count
-      roamingFileCount = $roaFiles.Count
-      latestModifiedIso = if ($latestDt) { $latestDt.ToString('o') } else { $null }
-    })
-  }
+  } catch {}
 }
 
 [PSCustomObject]@{

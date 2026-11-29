@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.506.0';
+export const APP_VERSION = '1.506.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.506.1',
+    releaseDate: '2026-11-28',
+    type: 'patch',
+    title: 'رفع خطای PowerShell op_Addition روی FileInfo هنگام بررسی متادیتای کرندشیال‌ها',
+    title_en: 'Fix PowerShell FileInfo op_Addition Error During Credential Vault Metadata Inspection',
+    changes: [
+      'رفع باگ باز شدن خودکار آرایه تک‌عضوی (`Scalar Unwrapping`) در عبارت شرطی `if` پاورشل هنگام وجود دقیقاً یک فایل در پوشه متادیتای کرندشیال (`$locFiles + $roaFiles`) که باعث بروز خطای `Method invocation failed because [System.IO.FileInfo] does not contain a method named op_Addition` می‌شد.',
+      'اجباری‌سازی نوع آرایه با پوشش بیرونی `@(if ...)`، تفکیک حلقه بررسی فایل‌های `Local` و `Roaming` بدون عملگر `+` و افزودن محافظت خطای دسترسی برای هر پروفایل کاربری.'
+    ],
+    changes_en: [
+      'Fixed PowerShell single-element array unwrapping inside `if (Test-Path ...) { @(Get-ChildItem ...) }` during offline credential vault metadata scanning, which caused `[System.IO.FileInfo] does not contain a method named op_Addition` when evaluating `$locFiles + $roaFiles`.',
+      'Wrapped the conditional `Get-ChildItem` expressions externally with `@(if ...)`, iterated `Local` and `Roaming` file sets separately without `+`, and isolated per-profile filesystem checks inside `try/catch`.'
+    ]
+  },
   {
     version: '1.506.0',
     releaseDate: '2026-11-28',
