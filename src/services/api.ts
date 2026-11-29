@@ -12440,7 +12440,8 @@ export interface HelpdeskFortigateModuleDiagnostic {
     | 'policy_stats'
     | 'address_objects'
     | 'traffic_logs'
-    | 'auth_servers';
+    | 'auth_servers'
+    | 'dns_records';
   endpoint: string;
   ok: boolean;
   httpCode: number | null;
@@ -12602,6 +12603,9 @@ export interface HelpdeskFortigateInternalPathEntry {
   destinationIp: string;
   destinationHostname: string;
   destinationAddressLabel: string;
+  dnsRecords?: string[];
+  recordType?: string;
+  recordSource?: 'dns_log' | 'dns_db' | 'session_host' | 'cmdb' | 'vip' | 'device' | 'ptr';
   destinationPorts: number[];
   services: string[];
   applications: string[];
@@ -12739,6 +12743,15 @@ export interface HelpdeskFortigateInspectionResult {
     tunnels: HelpdeskFortigateVpnTunnel[];
     internalPaths: HelpdeskFortigateInternalPathEntry[];
     historicalInternalPaths: HelpdeskFortigateInternalPathEntry[];
+    configuredDnsServers?: string[];
+    filteredDnsServerFlowsCount?: number;
+    dnsServerQuerySummary?: Array<{
+      dnsServerIp: string;
+      dnsServerHostname: string;
+      queryCount: number;
+      txBytes: number;
+      rxBytes: number;
+    }>;
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;

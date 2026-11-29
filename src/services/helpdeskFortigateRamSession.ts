@@ -452,6 +452,9 @@ function mergeHistoricalVpnPaths(
         ...cur,
         destinationHostname: cur.destinationHostname || item.destinationHostname,
         destinationAddressLabel: cur.destinationAddressLabel || item.destinationAddressLabel,
+        dnsRecords: Array.from(new Set([...(cur.dnsRecords || []), ...(item.dnsRecords || [])])).slice(0, 10),
+        recordType: cur.recordType || item.recordType,
+        recordSource: cur.recordSource || item.recordSource,
         destinationPorts: Array.from(new Set([...(cur.destinationPorts || []), ...(item.destinationPorts || [])])).sort((a, b) => a - b),
         services: Array.from(new Set([...(cur.services || []), ...(item.services || [])])),
         applications: Array.from(new Set([...(cur.applications || []), ...(item.applications || [])])),
@@ -476,6 +479,9 @@ function mergeHistoricalVpnPaths(
         ...cur,
         destinationHostname: live.destinationHostname || cur.destinationHostname,
         destinationAddressLabel: live.destinationAddressLabel || cur.destinationAddressLabel,
+        dnsRecords: Array.from(new Set([...(live.dnsRecords || []), ...(cur.dnsRecords || [])])).slice(0, 10),
+        recordType: live.recordType || cur.recordType,
+        recordSource: live.recordSource || cur.recordSource,
         destinationPorts: Array.from(new Set([...(cur.destinationPorts || []), ...(live.destinationPorts || [])])).sort((a, b) => a - b),
         services: Array.from(new Set([...(cur.services || []), ...(live.services || [])])),
         applications: Array.from(new Set([...(cur.applications || []), ...(live.applications || [])])),
@@ -490,7 +496,7 @@ function mergeHistoricalVpnPaths(
   }
 
   return Array.from(map.values())
-    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .sort((a, b) => b.totalBytes - a.totalBytes || b.sessionCount - a.sessionCount)
     .slice(0, 40);
 }
 
@@ -739,6 +745,10 @@ function mergeLiveMetricsWithRetainedHistory(
     vpnStatus: {
       ...nextData.vpnStatus,
       historicalInternalPaths: mergedHistoricalVpnPaths,
+      configuredDnsServers:
+        nextData.vpnStatus?.configuredDnsServers && nextData.vpnStatus.configuredDnsServers.length > 0
+          ? nextData.vpnStatus.configuredDnsServers
+          : prevRef?.vpnStatus?.configuredDnsServers || [],
     },
     matchedPolicies: mergedPolicies,
     retainedTrafficLogs: mergedRetainedLogs,

@@ -38,7 +38,8 @@ export interface HelpdeskFortigateModuleDiagnostic {
     | 'policy_stats'
     | 'address_objects'
     | 'traffic_logs'
-    | 'auth_servers';
+    | 'auth_servers'
+    | 'dns_records';
   endpoint: string;
   ok: boolean;
   httpCode: number | null;
@@ -200,6 +201,9 @@ export interface HelpdeskFortigateInternalPathEntry {
   destinationIp: string;
   destinationHostname: string;
   destinationAddressLabel: string;
+  dnsRecords?: string[];
+  recordType?: string;
+  recordSource?: 'dns_log' | 'dns_db' | 'session_host' | 'cmdb' | 'vip' | 'device' | 'ptr';
   destinationPorts: number[];
   services: string[];
   applications: string[];
@@ -337,6 +341,15 @@ export interface HelpdeskFortigateInspectionResult {
     tunnels: HelpdeskFortigateVpnTunnel[];
     internalPaths: HelpdeskFortigateInternalPathEntry[];
     historicalInternalPaths: HelpdeskFortigateInternalPathEntry[];
+    configuredDnsServers?: string[];
+    filteredDnsServerFlowsCount?: number;
+    dnsServerQuerySummary?: Array<{
+      dnsServerIp: string;
+      dnsServerHostname: string;
+      queryCount: number;
+      txBytes: number;
+      rxBytes: number;
+    }>;
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;
@@ -501,6 +514,9 @@ interface StaticCmdbCacheEntry {
   availableVdoms: string[];
   policies: any[];
   addressMap: Map<string, { name: string; fqdn: string }>;
+  dnsDbByIp: Map<string, Array<{ fqdn: string; recordType: string; domain: string }>>;
+  vipByInternalIp: Map<string, Array<{ vipName: string; extIp: string }>>;
+  configuredDnsServers: Set<string>;
   authServers: HelpdeskFortigateAuthServerOption[];
   resolvedVdom: string;
 }
@@ -812,13 +828,18 @@ function extractNativeHostOrDomain(raw: any): string {
     raw?.hostname,
     raw?.sni,
     raw?.fqdn,
+    raw?.qname,
     raw?.dns_name,
+    raw?.dns_query,
+    raw?.dsthost,
+    raw?.host,
     raw?.domain,
     raw?.app_host,
     raw?.dstname,
+    raw?.server,
   ];
   for (const c of candidates) {
-    const s = String(c || '').trim();
+    const s = String(c || '').trim().replace(/\.$/, '');
     if (s && s !== '-' && !net.isIPv4(s) && !net.isIPv6(s)) {
       return s;
     }
@@ -827,7 +848,8 @@ function extractNativeHostOrDomain(raw: any): string {
   if (rawUrl) {
     try {
       const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
-      if (parsed.hostname && !net.isIPv4(parsed.hostname)) return parsed.hostname;
+      const h = parsed.hostname.replace(/\.$/, '');
+      if (h && !net.isIPv4(h) && !net.isIPv6(h)) return h;
     } catch {}
   }
   return '';
@@ -908,6 +930,130 @@ function findCmdbSubnetMatch(
     }
   }
   return bestMatch;
+}
+
+function buildDnsDatabaseByIpMap(
+  zones: any[]
+): Map<string, Array<{ fqdn: string; recordType: string; domain: string }>> {
+  const map = new Map<string, Array<{ fqdn: string; recordType: string; domain: string }>>();
+  for (const z of zones) {
+    if (!z || typeof z !== 'object') continue;
+    const domain = String(z.domain || z.name || '').trim().replace(/\.$/, '');
+    const entries = Array.isArray(z['dns-entries'])
+      ? z['dns-entries']
+      : Array.isArray(z.dns_entries)
+      ? z.dns_entries
+      : [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (String(entry.status || 'enable').toLowerCase() === 'disable') continue;
+      const ip = String(entry.ip || '').trim();
+      const rawHost = String(entry.hostname || '').trim().replace(/\.$/, '');
+      const recType = String(entry.type || 'A').trim().toUpperCase();
+      if (!net.isIPv4(ip) || !rawHost) continue;
+      const fqdn =
+        rawHost === '@'
+          ? domain
+          : rawHost.includes('.')
+          ? rawHost
+          : domain
+          ? `${rawHost}.${domain}`
+          : rawHost;
+      if (!fqdn || net.isIPv4(fqdn)) continue;
+      const list = map.get(ip) || [];
+      if (!list.some((x) => x.fqdn.toLowerCase() === fqdn.toLowerCase())) {
+        list.push({ fqdn, recordType: recType || 'A', domain });
+        map.set(ip, list);
+      }
+    }
+  }
+  return map;
+}
+
+function buildVipByInternalIpMap(
+  rows: any[]
+): Map<string, Array<{ vipName: string; extIp: string }>> {
+  const map = new Map<string, Array<{ vipName: string; extIp: string }>>();
+  for (const vip of rows) {
+    if (!vip || typeof vip !== 'object') continue;
+    const vipName = String(vip.name || vip.q_origin_key || '').trim();
+    const extIp = String(vip.extip || '').trim();
+    const mappedArr = Array.isArray(vip.mappedip)
+      ? vip.mappedip.map((m: any) => String(m?.range || m?.ip || m || '').trim())
+      : [String(vip.mappedip || '').trim()];
+    for (const mRange of mappedArr) {
+      const mIp = mRange.split(/[-/\s]/)[0].trim();
+      if (!net.isIPv4(mIp) || !vipName) continue;
+      const list = map.get(mIp) || [];
+      if (!list.some((x) => x.vipName === vipName)) {
+        list.push({ vipName, extIp });
+        map.set(mIp, list);
+      }
+    }
+  }
+  return map;
+}
+
+function extractConfiguredDnsServers(
+  sysDnsData: any,
+  sslSettingsData: any,
+  ipsecPhase1Rows: any[]
+): Set<string> {
+  const servers = new Set<string>();
+  const addIp = (val: unknown) => {
+    const clean = String(val || '').trim();
+    if (clean && clean !== '0.0.0.0' && net.isIPv4(clean)) {
+      servers.add(clean);
+    }
+  };
+  const sysRes = sysDnsData?.results && !Array.isArray(sysDnsData.results) ? sysDnsData.results : sysDnsData;
+  if (sysRes && typeof sysRes === 'object') {
+    addIp(sysRes.primary);
+    addIp(sysRes.secondary);
+  }
+  const sslRes =
+    sslSettingsData?.results && !Array.isArray(sslSettingsData.results)
+      ? sslSettingsData.results
+      : sslSettingsData;
+  if (sslRes && typeof sslRes === 'object') {
+    addIp(sslRes['dns-server1'] ?? sslRes.dns_server1);
+    addIp(sslRes['dns-server2'] ?? sslRes.dns_server2);
+    addIp(sslRes['wins-server1']);
+    addIp(sslRes['wins-server2']);
+  }
+  for (const p1 of ipsecPhase1Rows || []) {
+    if (!p1 || typeof p1 !== 'object') continue;
+    addIp(p1['ipv4-dns-server1']);
+    addIp(p1['ipv4-dns-server2']);
+    addIp(p1['ipv4-dns-server3']);
+  }
+  return servers;
+}
+
+function extractDnsLogResolvedIps(raw: any, srcIp: string, dstIp: string): string[] {
+  const found: string[] = [];
+  const pushIp = (cand: string) => {
+    const clean = cand.trim();
+    if (clean && clean !== '0.0.0.0' && net.isIPv4(clean) && !found.includes(clean)) {
+      found.push(clean);
+    }
+  };
+  const explicitFields = [raw?.ipaddr, raw?.resolved_ip, raw?.addr, raw?.rdata, raw?.data];
+  for (const field of explicitFields) {
+    const s = String(field || '').trim();
+    if (!s) continue;
+    for (const part of s.split(/[\s,;]+/)) {
+      const bare = part.split(/[:/]/)[0];
+      pushIp(bare);
+    }
+  }
+  if (found.length === 0 && typeof raw?.msg === 'string') {
+    const matches = raw.msg.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
+    for (const m of matches) {
+      if (m !== srcIp && m !== dstIp) pushIp(m);
+    }
+  }
+  return found;
 }
 
 function formatFortiLastUsed(rawVal: unknown): string | null {
@@ -1341,6 +1487,9 @@ async function executeFortigateInspectionCore(params: {
   let vdomListRes: any = null;
   let policyCmdbRows: any[] = [];
   let addressMap = new Map<string, { name: string; fqdn: string }>();
+  let dnsDbByIp = new Map<string, Array<{ fqdn: string; recordType: string; domain: string }>>();
+  let vipByInternalIp = new Map<string, Array<{ vipName: string; extIp: string }>>();
+  let configuredDnsServers = new Set<string>();
   let authServers: HelpdeskFortigateAuthServerOption[] = [];
 
   // Phase 1: Parallel fetch of live state + (when full/cache-miss) CMDB metadata
@@ -1386,6 +1535,9 @@ async function executeFortigateInspectionCore(params: {
     });
     policyCmdbRows = cachedStatic.policies;
     addressMap = cachedStatic.addressMap;
+    dnsDbByIp = cachedStatic.dnsDbByIp;
+    vipByInternalIp = cachedStatic.vipByInternalIp;
+    configuredDnsServers = cachedStatic.configuredDnsServers;
     authServers = cachedStatic.authServers;
 
     [fwAuthRes, fssoRes, deviceRes, bannedRes, sslVpnRes, ipsecVpnRes, broadSessionRes] =
@@ -1403,6 +1555,11 @@ async function executeFortigateInspectionCore(params: {
       polCmdbA,
       polStatsA,
       addrCmdbA,
+      dnsDbCmdbA,
+      vipCmdbA,
+      sysDnsCmdbA,
+      sslSettingsCmdbA,
+      ipsecP1CmdbA,
       ldapCmdbA,
       radiusCmdbA,
       sessA,
@@ -1426,6 +1583,30 @@ async function executeFortigateInspectionCore(params: {
         httpCode: null,
         latencyMs: 0,
       })),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/system/dns-database',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/firewall/vip',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/system/dns',
+        method: 'GET',
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/vpn.ssl/settings',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/vpn.ipsec/phase1-interface',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
       invokeExternalApiConnector<any>(connector.id, {
         relativePath: '/api/v2/cmdb/user/ldap',
         method: 'GET',
@@ -1451,6 +1632,30 @@ async function executeFortigateInspectionCore(params: {
 
     policyCmdbRows = extractResultsArray(polCmdbA.data);
     addressMap = buildCmdbAddressMap(extractResultsArray(addrCmdbA.data));
+    dnsDbByIp = dnsDbCmdbA?.ok
+      ? buildDnsDatabaseByIpMap(extractResultsArray(dnsDbCmdbA.data))
+      : new Map();
+    vipByInternalIp = vipCmdbA?.ok
+      ? buildVipByInternalIpMap(extractResultsArray(vipCmdbA.data))
+      : new Map();
+    configuredDnsServers = extractConfiguredDnsServers(
+      sysDnsCmdbA?.ok ? sysDnsCmdbA.data : null,
+      sslSettingsCmdbA?.ok ? sslSettingsCmdbA.data : null,
+      ipsecP1CmdbA?.ok ? extractResultsArray(ipsecP1CmdbA.data) : []
+    );
+
+    if (dnsDbCmdbA) {
+      let dbEntryCount = 0;
+      for (const arr of dnsDbByIp.values()) dbEntryCount += arr.length;
+      moduleDiagnostics.push({
+        module: 'dns_records',
+        endpoint: '/api/v2/cmdb/system/dns-database',
+        ok: Boolean(dnsDbCmdbA.ok),
+        httpCode: dnsDbCmdbA.httpCode ?? null,
+        latencyMs: dnsDbCmdbA.latencyMs || 0,
+        recordCount: dbEntryCount,
+      });
+    }
 
     for (const st of extractResultsArray(polStatsA.data)) {
       const pid = toNullableNumber(st?.policyid);
@@ -1499,6 +1704,9 @@ async function executeFortigateInspectionCore(params: {
         availableVdoms: availableVdomsFromResp,
         policies: policyCmdbRows,
         addressMap,
+        dnsDbByIp,
+        vipByInternalIp,
+        configuredDnsServers,
         authServers: srvList,
         resolvedVdom: vdom || String(sysStatusRes.data?.vdom || 'root'),
       });
@@ -1725,15 +1933,17 @@ async function executeFortigateInspectionCore(params: {
   // Re-run identity cross-referencing now that session lookups may have uncovered extra user<->IP links
   correlateIdentityFromTables();
 
-  // Query FortiGate's own Retained Traffic Logs (Disk -> Memory -> FortiAnalyzer) ONLY on full inspect
+  // Query FortiGate's own Retained Traffic Logs & DNS UTM Logs (Disk -> Memory -> FortiAnalyzer) ONLY on full inspect
   let rawRetainedLogRows: any[] = [];
+  let rawDnsUtmLogRows: any[] = [];
   let retainedLogSource: 'disk' | 'memory' | 'fortianalyzer' | 'none' | 'skipped_live_poll' =
     pollMode === 'live_metrics' ? 'skipped_live_poll' : 'none';
   let retainedLogError: string | undefined;
 
   if (pollMode === 'full') {
-    const primaryFilterIp = targetIp || Array.from(candidateIps)[0] || '';
-    const primaryFilterUser = targetUsername || '';
+    const primaryVpnIp = Array.from(vpnTunnelIps)[0] || '';
+    const primaryFilterIp = targetIp || primaryVpnIp || Array.from(candidateIps)[0] || '';
+    const primaryFilterUser = targetUsername || Array.from(candidateUsernames)[0] || '';
     const logFilterExpr = primaryFilterIp
       ? `srcip==${primaryFilterIp}`
       : primaryFilterUser
@@ -1819,17 +2029,44 @@ async function executeFortigateInspectionCore(params: {
       }
     }
 
-    // Explicitly query Policy Deny & UTM-Blocked rows on active log store so busy Accept logs never hide blocked attempts
+    // Explicitly query Policy Deny, UTM-Blocked, and UTM DNS logs (+ VPN tunnel IP forward logs if distinct from primaryFilterIp)
     const denyStore = activeLogSource || 'memory';
     const denyForwardPath = `/api/v2/log/${denyStore}/traffic/forward`;
-    const [denyRes, utmBlkRes, wfBlkRes] = await Promise.all([
+    const dnsLogPath = `/api/v2/log/${denyStore}/utm/dns`;
+    const vpnFilterExpr = primaryVpnIp && primaryVpnIp !== primaryFilterIp ? `srcip==${primaryVpnIp}` : '';
+    const dnsFilterExpr = vpnFilterExpr || logFilterExpr;
+
+    const [denyRes, utmBlkRes, wfBlkRes, vpnFwdRes, dnsUtmRes] = await Promise.all([
       callFg('traffic_logs', denyForwardPath, { rows: '120', filter: denyFilterExpr }).catch(() => null),
       callFg('traffic_logs', denyForwardPath, { rows: '80', filter: utmBlockFilterExpr }).catch(() => null),
       callFg('traffic_logs', `/api/v2/log/${denyStore}/utm/webfilter`, {
         rows: '80',
         ...(logFilterExpr ? { filter: logFilterExpr } : {}),
       }).catch(() => null),
+      vpnFilterExpr
+        ? callFg('traffic_logs', denyForwardPath, { rows: '180', filter: vpnFilterExpr }).catch(() => null)
+        : Promise.resolve(null),
+      callFg('dns_records', dnsLogPath, {
+        rows: '160',
+        ...(dnsFilterExpr ? { filter: dnsFilterExpr } : {}),
+      }).catch(() => null),
     ]);
+
+    if (vpnFwdRes?.ok) {
+      const vRows = extractResultsArray(vpnFwdRes.data);
+      if (vRows.length > 0) {
+        appendUniqueLogs(vRows);
+        if (retainedLogSource === 'none') retainedLogSource = denyStore;
+      }
+    }
+    if (dnsUtmRes?.ok) {
+      rawDnsUtmLogRows = extractResultsArray(dnsUtmRes.data);
+    } else if (dnsUtmRes && dnsUtmRes.httpCode === 400 && dnsFilterExpr) {
+      const fallbackDnsRes = await callFg('dns_records', dnsLogPath, { rows: '160' }).catch(() => null);
+      if (fallbackDnsRes?.ok) {
+        rawDnsUtmLogRows = extractResultsArray(fallbackDnsRes.data);
+      }
+    }
 
     if (denyRes?.ok) {
       const dRows = extractResultsArray(denyRes.data);
@@ -2062,26 +2299,118 @@ async function executeFortigateInspectionCore(params: {
     }
   }
 
+  // Index ALL FortiGate discovered endpoints/servers across the firewall (ipv4 -> hostname)
+  const deviceHostByIp = new Map<string, string>();
+  for (const row of rawDeviceRows) {
+    const dIp = String(row?.ipv4_address || row?.ip || row?.ipaddr || '').trim();
+    const dHost = String(row?.hostname || row?.host || '').trim().replace(/\.$/, '');
+    if (dIp && net.isIPv4(dIp) && dHost && !net.isIPv4(dHost) && !deviceHostByIp.has(dIp)) {
+      deviceHostByIp.set(dIp, dHost);
+    }
+  }
+
+  // Index authentic DNS resolutions from FortiGate UTM DNS logs (qname <-> resolved IPv4)
+  const dnsLogByIp = new Map<
+    string,
+    {
+      fqdns: Set<string>;
+      recordType: string;
+      lastSeen: string;
+      srcIp: string;
+      srcIntf: string;
+      dstIntf: string;
+      policyId: number | null;
+      policyName: string;
+      hits: number;
+    }
+  >();
+  for (const row of rawDnsUtmLogRows) {
+    if (!row || typeof row !== 'object') continue;
+    const dSrcIp = String(row?.srcip || row?.src || row?.saddr || '').trim();
+    const dDstIp = String(row?.dstip || row?.dst || row?.daddr || '').trim();
+    const dUser = extractScalarName(row?.user ?? row?.unauthuser ?? row?.username);
+    const matchesTarget =
+      (dSrcIp && (candidateIps.has(dSrcIp) || vpnTunnelIps.has(dSrcIp))) ||
+      (dUser && doesUsernameMatch(dUser, candidateUsernames));
+    if (!matchesTarget) continue;
+
+    const qname = String(row?.qname || row?.domain || row?.dhost || row?.hostname || '')
+      .trim()
+      .replace(/\.$/, '');
+    if (!qname || net.isIPv4(qname) || net.isIPv6(qname)) continue;
+
+    const qtype = String(row?.qtype || 'A').trim().toUpperCase();
+    const ts = parseLogTimestamp(row);
+    const resolvedIps = extractDnsLogResolvedIps(row, dSrcIp, dDstIp);
+    const dSrcIntf = extractScalarName(row?.srcintf) || '-';
+    const dDstIntf = extractScalarName(row?.dstintf) || '-';
+    const dPid = toNullableNumber(row?.policyid ?? row?.policy_id);
+    const dPolObj = dPid !== null ? policyMap.get(dPid) : null;
+    const dPolName =
+      extractScalarName(row?.policyname ?? dPolObj?.name) ||
+      (dPid !== null ? `Policy #${dPid}` : '');
+
+    for (const rIp of resolvedIps) {
+      if (configuredDnsServers.has(rIp) && qname.toLowerCase().includes('dns')) continue;
+      const entry = dnsLogByIp.get(rIp) || {
+        fqdns: new Set<string>(),
+        recordType: qtype ? `DNS ${qtype}` : 'DNS A',
+        lastSeen: ts,
+        srcIp: dSrcIp,
+        srcIntf: dSrcIntf,
+        dstIntf: dDstIntf,
+        policyId: dPid,
+        policyName: dPolName,
+        hits: 0,
+      };
+      entry.fqdns.add(qname);
+      entry.hits += 1;
+      if (ts !== '-' && (entry.lastSeen === '-' || ts > entry.lastSeen)) {
+        entry.lastSeen = ts;
+      }
+      dnsLogByIp.set(rIp, entry);
+    }
+  }
+
   // Enrich unresolved destination IPs (prioritizing internal VPN paths & top bytes) using real bounded Reverse DNS PTR
   const ipsNeedingPtr = new Set<string>();
+  const hasKnownRecord = (ip: string, nativeHost: string) =>
+    Boolean(
+      nativeHost ||
+        dnsLogByIp.has(ip) ||
+        dnsDbByIp.has(ip) ||
+        vipByInternalIp.has(ip) ||
+        addressMap.get(ip)?.fqdn ||
+        deviceHostByIp.has(ip)
+    );
+
   const sortedForPtr = [...matchedRawSessions].sort((a, b) => {
     const ab = toNumber(a?.sentbyte ?? a?.sent_bytes ?? a?.tx_bytes, 0) + toNumber(a?.rcvdbyte ?? a?.rcvd_bytes ?? a?.rx_bytes, 0);
     const bb = toNumber(b?.sentbyte ?? b?.sent_bytes ?? b?.tx_bytes, 0) + toNumber(b?.rcvdbyte ?? b?.rcvd_bytes ?? b?.rx_bytes, 0);
     return bb - ab;
   });
   for (const raw of sortedForPtr) {
-    if (ipsNeedingPtr.size >= 22) break;
+    if (ipsNeedingPtr.size >= 24) break;
+    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
     const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
     const nativeHost = extractNativeHostOrDomain(raw);
-    const cmdbAddr = dstIp ? addressMap.get(dstIp) : undefined;
-    if (dstIp && net.isIPv4(dstIp) && !nativeHost && !cmdbAddr?.fqdn) {
+    if (dstIp && net.isIPv4(dstIp) && !hasKnownRecord(dstIp, nativeHost)) {
       ipsNeedingPtr.add(dstIp);
+    }
+    if (srcIp && net.isIPv4(srcIp) && isPrivateOrInternalIpv4(srcIp) && !vpnTunnelIps.has(srcIp) && !hasKnownRecord(srcIp, '')) {
+      ipsNeedingPtr.add(srcIp);
     }
   }
   for (const item of matchedRawLogs) {
-    if (ipsNeedingPtr.size >= 34) break;
-    if (item.dstIp && net.isIPv4(item.dstIp) && !extractNativeHostOrDomain(item.raw) && !addressMap.get(item.dstIp)?.fqdn) {
+    if (ipsNeedingPtr.size >= 36) break;
+    if (item.dstIp && net.isIPv4(item.dstIp) && !hasKnownRecord(item.dstIp, extractNativeHostOrDomain(item.raw))) {
       ipsNeedingPtr.add(item.dstIp);
+    }
+  }
+  for (const dnsIp of configuredDnsServers) {
+    if (ipsNeedingPtr.size >= 40) break;
+    if (net.isIPv4(dnsIp) && !hasKnownRecord(dnsIp, '')) {
+      ipsNeedingPtr.add(dnsIp);
     }
   }
 
@@ -2095,14 +2424,108 @@ async function executeFortigateInspectionCore(params: {
     );
   }
 
-  const resolveDestinationInfo = (dstIp: string, rawObj: any): { host: string; label: string } => {
+  const resolveInternalRecordDetails = (
+    ip: string,
+    rawObj: any
+  ): {
+    host: string;
+    label: string;
+    dnsRecords: string[];
+    recordType?: string;
+    recordSource?: HelpdeskFortigateInternalPathEntry['recordSource'];
+  } => {
+    const recordsOrdered: string[] = [];
+    const seenLower = new Set<string>();
+    const addRec = (val: string) => {
+      const clean = String(val || '').trim().replace(/\.$/, '');
+      if (!clean || clean === '-' || net.isIPv4(clean) || net.isIPv6(clean)) return;
+      const low = clean.toLowerCase();
+      if (!seenLower.has(low)) {
+        seenLower.add(low);
+        recordsOrdered.push(clean);
+      }
+    };
+
     const nativeHost = extractNativeHostOrDomain(rawObj);
-    const exactCmdb = dstIp ? addressMap.get(dstIp) : undefined;
-    const cmdbMatch = exactCmdb || (dstIp ? findCmdbSubnetMatch(dstIp, addressMap) : undefined);
-    const ptr = dstIp ? ptrMap.get(dstIp) || '' : '';
-    const host = nativeHost || exactCmdb?.fqdn || ptr || '';
-    const label = cmdbMatch?.name && cmdbMatch.name !== dstIp && cmdbMatch.name !== host ? cmdbMatch.name : '';
-    return { host, label };
+    const dnsLogEntry = ip ? dnsLogByIp.get(ip) : undefined;
+    const dnsDbEntries = ip ? dnsDbByIp.get(ip) || [] : [];
+    const vipEntries = ip ? vipByInternalIp.get(ip) || [] : [];
+    const exactCmdb = ip ? addressMap.get(ip) : undefined;
+    const cmdbMatch = exactCmdb || (ip ? findCmdbSubnetMatch(ip, addressMap) : undefined);
+    const devHost = ip ? deviceHostByIp.get(ip) || '' : '';
+    const ptr = ip ? ptrMap.get(ip) || '' : '';
+
+    // 1. FortiGate DNS UTM logs (exact qname -> resolved IP)
+    if (dnsLogEntry) {
+      for (const fqdn of dnsLogEntry.fqdns) addRec(fqdn);
+    }
+    // 2. FortiGate Internal DNS Database records
+    for (const dbRec of dnsDbEntries) {
+      addRec(dbRec.fqdn);
+    }
+    // 3. Session / forward log native SNI / HTTP Host / dhost
+    if (nativeHost) {
+      addRec(nativeHost);
+    }
+    // 4. CMDB Firewall Address FQDN
+    if (exactCmdb?.fqdn) {
+      addRec(exactCmdb.fqdn);
+    }
+    // 5. Device inventory hostname
+    if (devHost) {
+      addRec(devHost);
+    }
+    // 6. Reverse DNS PTR
+    if (ptr) {
+      addRec(ptr);
+    }
+
+    let primarySource: HelpdeskFortigateInternalPathEntry['recordSource'] | undefined;
+    let primaryType: string | undefined;
+
+    if (dnsLogEntry && dnsLogEntry.fqdns.size > 0) {
+      primarySource = 'dns_log';
+      primaryType = dnsLogEntry.recordType || 'DNS A';
+    } else if (dnsDbEntries.length > 0) {
+      primarySource = 'dns_db';
+      primaryType = `DNS-DB (${dnsDbEntries[0].recordType || 'A'})`;
+    } else if (nativeHost) {
+      primarySource = 'session_host';
+      primaryType = rawObj?.sni ? 'SNI / TLS' : rawObj?.url ? 'HTTP Host' : 'Host Header';
+    } else if (exactCmdb?.fqdn) {
+      primarySource = 'cmdb';
+      primaryType = 'CMDB FQDN';
+    } else if (vipEntries.length > 0) {
+      primarySource = 'vip';
+      primaryType = 'VIP Map';
+    } else if (devHost) {
+      primarySource = 'device';
+      primaryType = 'Device Host';
+    } else if (ptr) {
+      primarySource = 'ptr';
+      primaryType = 'PTR';
+    } else if (cmdbMatch?.name && cmdbMatch.name !== ip) {
+      primarySource = 'cmdb';
+      primaryType = 'CMDB Object';
+    }
+
+    const host = recordsOrdered[0] || '';
+    const vipLabel = vipEntries[0]?.vipName || '';
+    const cmdbLabel = cmdbMatch?.name && cmdbMatch.name !== ip && cmdbMatch.name !== host ? cmdbMatch.name : '';
+    const label = cmdbLabel || (vipLabel && vipLabel !== host ? vipLabel : '');
+
+    return {
+      host,
+      label,
+      dnsRecords: recordsOrdered.slice(0, 8),
+      recordType: primaryType,
+      recordSource: primarySource,
+    };
+  };
+
+  const resolveDestinationInfo = (dstIp: string, rawObj: any): { host: string; label: string } => {
+    const details = resolveInternalRecordDetails(dstIp, rawObj);
+    return { host: details.host, label: details.label };
   };
 
   // Aggregate sessions, policies, apps, destinations, and VPN internal paths
@@ -2145,6 +2568,9 @@ async function executeFortigateInspectionCore(params: {
       destinationIp: string;
       destinationHostname: string;
       destinationAddressLabel: string;
+      dnsRecords: Set<string>;
+      recordType?: string;
+      recordSource?: HelpdeskFortigateInternalPathEntry['recordSource'];
       destinationPorts: Set<number>;
       services: Set<string>;
       applications: Set<string>;
@@ -2159,6 +2585,28 @@ async function executeFortigateInspectionCore(params: {
       rxBytes: number;
     }
   >();
+
+  const dnsResolverSummaryMap = new Map<
+    string,
+    {
+      dnsServerIp: string;
+      dnsServerHostname: string;
+      queryCount: number;
+      txBytes: number;
+      rxBytes: number;
+    }
+  >();
+  let filteredDnsServerFlowsCount = 0;
+
+  const isPureDnsResolverFlow = (targetPort: number | null, svc: string, appName: string): boolean => {
+    if (targetPort === 53) return true;
+    if (targetPort === null) {
+      const sU = svc.trim().toUpperCase();
+      const aU = appName.trim().toUpperCase();
+      if (sU === 'DNS' || aU === 'DNS') return true;
+    }
+    return false;
+  };
 
   const histDestAggMap = new Map<
     string,
@@ -2194,6 +2642,9 @@ async function executeFortigateInspectionCore(params: {
       destinationIp: string;
       destinationHostname: string;
       destinationAddressLabel: string;
+      dnsRecords: Set<string>;
+      recordType?: string;
+      recordSource?: HelpdeskFortigateInternalPathEntry['recordSource'];
       destinationPorts: Set<number>;
       services: Set<string>;
       applications: Set<string>;
@@ -2354,6 +2805,7 @@ async function executeFortigateInspectionCore(params: {
     appAggMap.set(appKey, aAgg);
 
     // FortiClient / VPN Internal Paths Accessed (outbound OR inbound via VPN tunnel interface/IP)
+    // Pure port-53 DNS resolver queries are separated into dnsResolverSummaryMap so the table displays actual internal records & servers
     const inboundInternalHost =
       isSslOrIpsecIntf &&
       vpnTunnelIps.has(dstIp) &&
@@ -2361,45 +2813,65 @@ async function executeFortigateInspectionCore(params: {
       Boolean(srcIp && isPrivateOrInternalIpv4(srcIp));
     const internalTargetIp = inboundInternalHost ? srcIp : isInternalDst ? dstIp : '';
     const tunnelPeerIp = inboundInternalHost ? dstIp : srcIp;
+    const pathPort = inboundInternalHost ? srcPort ?? dstPort : dstPort;
+
     if (isSslOrIpsecIntf && internalTargetIp) {
-      const internalTargetInfo = inboundInternalHost
-        ? resolveDestinationInfo(srcIp, raw)
-        : { host: dstHost, label: dstLabel };
-      const pKey = `${tunnelPeerIp}->${internalTargetIp}:${dstIntf}`;
-      const existingPath = internalPathMap.get(pKey) || {
-        destinationIp: internalTargetIp,
-        destinationHostname: internalTargetInfo.host,
-        destinationAddressLabel: internalTargetInfo.label,
-        destinationPorts: new Set<number>(),
-        services: new Set<string>(),
-        applications: new Set<string>(),
-        protocols: new Set<string>(),
-        srcTunnelIp: tunnelPeerIp,
-        srcInterface: srcIntf || '-',
-        dstInterface: dstIntf || '-',
-        policyIds: new Set<number>(),
-        policyNames: new Set<string>(),
-        sessionCount: 0,
-        txBytes: 0,
-        rxBytes: 0,
-      };
-      const pathPort = inboundInternalHost ? srcPort ?? dstPort : dstPort;
-      if (pathPort !== null) existingPath.destinationPorts.add(pathPort);
-      if (service) existingPath.services.add(service);
-      if (app) existingPath.applications.add(app);
-      if (protocol) existingPath.protocols.add(protocol);
-      if (pid !== null) existingPath.policyIds.add(pid);
-      if (policyName) existingPath.policyNames.add(policyName);
-      if (!existingPath.destinationHostname && internalTargetInfo.host) {
-        existingPath.destinationHostname = internalTargetInfo.host;
+      const internalTargetInfo = resolveInternalRecordDetails(internalTargetIp, inboundInternalHost ? {} : raw);
+      if (!inboundInternalHost && isPureDnsResolverFlow(pathPort, service, app)) {
+        filteredDnsServerFlowsCount += 1;
+        const dSum = dnsResolverSummaryMap.get(internalTargetIp) || {
+          dnsServerIp: internalTargetIp,
+          dnsServerHostname: internalTargetInfo.host || internalTargetInfo.label || '',
+          queryCount: 0,
+          txBytes: 0,
+          rxBytes: 0,
+        };
+        dSum.queryCount += 1;
+        dSum.txBytes += txBytes;
+        dSum.rxBytes += rxBytes;
+        dnsResolverSummaryMap.set(internalTargetIp, dSum);
+      } else {
+        const pKey = `${tunnelPeerIp}->${internalTargetIp}:${dstIntf}`;
+        const existingPath = internalPathMap.get(pKey) || {
+          destinationIp: internalTargetIp,
+          destinationHostname: internalTargetInfo.host,
+          destinationAddressLabel: internalTargetInfo.label,
+          dnsRecords: new Set<string>(internalTargetInfo.dnsRecords),
+          recordType: internalTargetInfo.recordType,
+          recordSource: internalTargetInfo.recordSource,
+          destinationPorts: new Set<number>(),
+          services: new Set<string>(),
+          applications: new Set<string>(),
+          protocols: new Set<string>(),
+          srcTunnelIp: tunnelPeerIp,
+          srcInterface: srcIntf || '-',
+          dstInterface: dstIntf || '-',
+          policyIds: new Set<number>(),
+          policyNames: new Set<string>(),
+          sessionCount: 0,
+          txBytes: 0,
+          rxBytes: 0,
+        };
+        if (pathPort !== null) existingPath.destinationPorts.add(pathPort);
+        if (service) existingPath.services.add(service);
+        if (app) existingPath.applications.add(app);
+        if (protocol) existingPath.protocols.add(protocol);
+        if (pid !== null) existingPath.policyIds.add(pid);
+        if (policyName) existingPath.policyNames.add(policyName);
+        for (const rec of internalTargetInfo.dnsRecords) existingPath.dnsRecords.add(rec);
+        if (!existingPath.destinationHostname && internalTargetInfo.host) {
+          existingPath.destinationHostname = internalTargetInfo.host;
+          existingPath.recordType = internalTargetInfo.recordType;
+          existingPath.recordSource = internalTargetInfo.recordSource;
+        }
+        if (!existingPath.destinationAddressLabel && internalTargetInfo.label) {
+          existingPath.destinationAddressLabel = internalTargetInfo.label;
+        }
+        existingPath.sessionCount += 1;
+        existingPath.txBytes += txBytes;
+        existingPath.rxBytes += rxBytes;
+        internalPathMap.set(pKey, existingPath);
       }
-      if (!existingPath.destinationAddressLabel && internalTargetInfo.label) {
-        existingPath.destinationAddressLabel = internalTargetInfo.label;
-      }
-      existingPath.sessionCount += 1;
-      existingPath.txBytes += txBytes;
-      existingPath.rxBytes += rxBytes;
-      internalPathMap.set(pKey, existingPath);
     }
   }
 
@@ -2513,38 +2985,64 @@ async function executeFortigateInspectionCore(params: {
     histAppAggMap.set(histAppKey, ha);
 
     if (isSslOrIpsecIntf && isInternalDst && dstIp) {
-      const pKey = `${srcIp}->${dstIp}:${dstIntf}`;
-      const hp = histInternalPathMap.get(pKey) || {
-        destinationIp: dstIp,
-        destinationHostname: dstHost,
-        destinationAddressLabel: dstLabel,
-        destinationPorts: new Set<number>(),
-        services: new Set<string>(),
-        applications: new Set<string>(),
-        protocols: new Set<string>(),
-        srcTunnelIp: srcIp || '-',
-        srcInterface: srcIntf || '-',
-        dstInterface: dstIntf || '-',
-        policyIds: new Set<number>(),
-        policyNames: new Set<string>(),
-        sessionCount: 0,
-        txBytes: 0,
-        rxBytes: 0,
-        lastSeen: ts,
-      };
-      if (dstPort !== null) hp.destinationPorts.add(dstPort);
-      if (service) hp.services.add(service);
-      if (app) hp.applications.add(app);
-      if (protocol) hp.protocols.add(protocol);
-      if (pid !== null) hp.policyIds.add(pid);
-      if (policyName) hp.policyNames.add(policyName);
-      if (!hp.destinationHostname && dstHost) hp.destinationHostname = dstHost;
-      if (!hp.destinationAddressLabel && dstLabel) hp.destinationAddressLabel = dstLabel;
-      hp.sessionCount += 1;
-      hp.txBytes += txBytes;
-      hp.rxBytes += rxBytes;
-      if (ts !== '-' && (hp.lastSeen === '-' || ts > hp.lastSeen)) hp.lastSeen = ts;
-      histInternalPathMap.set(pKey, hp);
+      const recDetails = resolveInternalRecordDetails(dstIp, raw);
+      if (isPureDnsResolverFlow(dstPort, service, app)) {
+        filteredDnsServerFlowsCount += 1;
+        const dSum = dnsResolverSummaryMap.get(dstIp) || {
+          dnsServerIp: dstIp,
+          dnsServerHostname: recDetails.host || recDetails.label || '',
+          queryCount: 0,
+          txBytes: 0,
+          rxBytes: 0,
+        };
+        dSum.queryCount += 1;
+        dSum.txBytes += txBytes;
+        dSum.rxBytes += rxBytes;
+        dnsResolverSummaryMap.set(dstIp, dSum);
+      } else {
+        const pKey = `${srcIp}->${dstIp}:${dstIntf}`;
+        const hp = histInternalPathMap.get(pKey) || {
+          destinationIp: dstIp,
+          destinationHostname: recDetails.host,
+          destinationAddressLabel: recDetails.label,
+          dnsRecords: new Set<string>(recDetails.dnsRecords),
+          recordType: recDetails.recordType,
+          recordSource: recDetails.recordSource,
+          destinationPorts: new Set<number>(),
+          services: new Set<string>(),
+          applications: new Set<string>(),
+          protocols: new Set<string>(),
+          srcTunnelIp: srcIp || '-',
+          srcInterface: srcIntf || '-',
+          dstInterface: dstIntf || '-',
+          policyIds: new Set<number>(),
+          policyNames: new Set<string>(),
+          sessionCount: 0,
+          txBytes: 0,
+          rxBytes: 0,
+          lastSeen: ts,
+        };
+        if (dstPort !== null) hp.destinationPorts.add(dstPort);
+        if (service) hp.services.add(service);
+        if (app) hp.applications.add(app);
+        if (protocol) hp.protocols.add(protocol);
+        if (pid !== null) hp.policyIds.add(pid);
+        if (policyName) hp.policyNames.add(policyName);
+        for (const rec of recDetails.dnsRecords) hp.dnsRecords.add(rec);
+        if (!hp.destinationHostname && recDetails.host) {
+          hp.destinationHostname = recDetails.host;
+          hp.recordType = recDetails.recordType;
+          hp.recordSource = recDetails.recordSource;
+        }
+        if (!hp.destinationAddressLabel && recDetails.label) {
+          hp.destinationAddressLabel = recDetails.label;
+        }
+        hp.sessionCount += 1;
+        hp.txBytes += txBytes;
+        hp.rxBytes += rxBytes;
+        if (ts !== '-' && (hp.lastSeen === '-' || ts > hp.lastSeen)) hp.lastSeen = ts;
+        histInternalPathMap.set(pKey, hp);
+      }
     }
 
     if (pid !== null) {
@@ -2570,6 +3068,47 @@ async function executeFortigateInspectionCore(params: {
       if (!hAgg.lastTs || (ts !== '-' && ts > hAgg.lastTs)) hAgg.lastTs = ts;
       policyHistAgg.set(pid, hAgg);
     }
+  }
+
+  // Correlate authentic internal DNS query resolutions (from FortiGate utm/dns logs) into Retained Internal Paths
+  // when the user resolved an internal private IP via VPN even if its short session is no longer in traffic/forward
+  for (const [resolvedIp, dEntry] of dnsLogByIp.entries()) {
+    if (!isPrivateOrInternalIpv4(resolvedIp) || configuredDnsServers.has(resolvedIp)) continue;
+    const isUserOnVpn =
+      matchedTunnels.length > 0 ||
+      vpnTunnelIps.has(dEntry.srcIp) ||
+      isVpnInterfaceName(dEntry.srcIntf, matchedTunnelNames);
+    if (!isUserOnVpn) continue;
+
+    // Check if this internal IP already exists in histInternalPathMap for this source
+    const alreadyExists = Array.from(histInternalPathMap.values()).some(
+      (h) => h.destinationIp === resolvedIp
+    );
+    if (alreadyExists) continue;
+
+    const recDetails = resolveInternalRecordDetails(resolvedIp, {});
+    const pKey = `${dEntry.srcIp || Array.from(vpnTunnelIps)[0] || '-'}->${resolvedIp}:${dEntry.dstIntf || 'dns'}`;
+    histInternalPathMap.set(pKey, {
+      destinationIp: resolvedIp,
+      destinationHostname: recDetails.host || Array.from(dEntry.fqdns)[0] || '',
+      destinationAddressLabel: recDetails.label,
+      dnsRecords: new Set<string>([...recDetails.dnsRecords, ...Array.from(dEntry.fqdns)]),
+      recordType: dEntry.recordType || recDetails.recordType || 'DNS A',
+      recordSource: 'dns_log',
+      destinationPorts: new Set<number>(),
+      services: new Set<string>(['DNS Resolved Record']),
+      applications: new Set<string>(),
+      protocols: new Set<string>(),
+      srcTunnelIp: dEntry.srcIp || Array.from(vpnTunnelIps)[0] || '-',
+      srcInterface: dEntry.srcIntf || '-',
+      dstInterface: dEntry.dstIntf || '-',
+      policyIds: dEntry.policyId !== null ? new Set([dEntry.policyId]) : new Set<number>(),
+      policyNames: dEntry.policyName ? new Set([dEntry.policyName]) : new Set<string>(),
+      sessionCount: dEntry.hits,
+      txBytes: 0,
+      rxBytes: 0,
+      lastSeen: dEntry.lastSeen,
+    });
   }
 
   sessions.sort((a, b) => b.totalBytes - a.totalBytes);
@@ -2713,6 +3252,9 @@ async function executeFortigateInspectionCore(params: {
       destinationIp: p.destinationIp,
       destinationHostname: p.destinationHostname,
       destinationAddressLabel: p.destinationAddressLabel,
+      dnsRecords: Array.from(p.dnsRecords),
+      ...(p.recordType ? { recordType: p.recordType } : {}),
+      ...(p.recordSource ? { recordSource: p.recordSource } : {}),
       destinationPorts: Array.from(p.destinationPorts).sort((a, b) => a - b),
       services: Array.from(p.services),
       applications: Array.from(p.applications),
@@ -2736,6 +3278,9 @@ async function executeFortigateInspectionCore(params: {
       destinationIp: p.destinationIp,
       destinationHostname: p.destinationHostname,
       destinationAddressLabel: p.destinationAddressLabel,
+      dnsRecords: Array.from(p.dnsRecords),
+      ...(p.recordType ? { recordType: p.recordType } : {}),
+      ...(p.recordSource ? { recordSource: p.recordSource } : {}),
       destinationPorts: Array.from(p.destinationPorts).sort((a, b) => a - b),
       services: Array.from(p.services),
       applications: Array.from(p.applications),
@@ -2751,8 +3296,12 @@ async function executeFortigateInspectionCore(params: {
       totalBytes: p.txBytes + p.rxBytes,
       lastSeen: p.lastSeen,
     }))
-    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .sort((a, b) => b.totalBytes - a.totalBytes || b.sessionCount - a.sessionCount)
     .slice(0, 40);
+
+  const dnsServerQuerySummary = Array.from(dnsResolverSummaryMap.values()).sort(
+    (a, b) => b.queryCount - a.queryCount
+  );
 
   const vpnTxBytes = matchedTunnels.reduce((sum, t) => sum + t.txBytes, 0);
   const vpnRxBytes = matchedTunnels.reduce((sum, t) => sum + t.rxBytes, 0);
@@ -2847,6 +3396,9 @@ async function executeFortigateInspectionCore(params: {
       tunnels: matchedTunnels,
       internalPaths,
       historicalInternalPaths,
+      configuredDnsServers: Array.from(configuredDnsServers),
+      filteredDnsServerFlowsCount,
+      dnsServerQuerySummary,
     },
     sessions: boundedSessions,
     sessionsTruncated,

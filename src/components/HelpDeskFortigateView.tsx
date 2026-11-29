@@ -2808,11 +2808,13 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
             )}
           </div>
 
-          {/* Internal Paths Accessed via FortiClient / VPN (Live vs Retained History + Full Host/DNS Records) */}
+          {/* Internal Paths Accessed via FortiClient / VPN (Live vs Retained History + Multi-Source DNS Records & Internal Servers) */}
           {(() => {
             const livePaths = ram.data.vpnStatus.internalPaths || [];
             const retainedPaths = ram.data.vpnStatus.historicalInternalPaths || [];
             const activePaths = vpnPathsViewMode === 'live' ? livePaths : retainedPaths;
+            const filteredDnsCount = ram.data.vpnStatus.filteredDnsServerFlowsCount || 0;
+            const dnsServerSummary = ram.data.vpnStatus.dnsServerQuerySummary || [];
             return (
               <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2822,16 +2824,16 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                       <h3 className={`text-sm font-bold ${textPrimary}`}>
                         {isEn
                           ? 'Internal Paths, DNS Records & Servers via FortiClient / VPN'
-                          : 'مسیرها، رکوردها و سرورهای داخلی از طریق فورتی‌کلاینت (VPN)'}
+                          : 'آدرس‌ها، رکوردهای DNS و سرورهای داخلی از طریق فورتی‌کلاینت (VPN)'}
                       </h3>
                       <p className={`text-[11px] ${textMuted}`}>
                         {vpnPathsViewMode === 'live'
                           ? isEn
-                            ? 'Live open VPN tunnel flows correlated with internal DNS/SNI/PTR records & CMDB address objects.'
-                            : 'نشست‌های باز هم‌اکنون تونل VPN همراه با رکوردهای DNS/SNI/PTR و آبجکت‌های آدرس CMDB فورتی‌گیت.'
+                            ? 'Live internal hostnames/DNS records & server IPs accessed over VPN (pure :53 DNS server queries filtered out).'
+                            : 'رکوردها، نام دامنه‌های داخلی و IP سرورهایی که کاربر هم‌اکنون در VPN می‌بیند (کوئری‌های خام پورت ۵۳ سرور DNS جدا شده است).'
                           : isEn
-                          ? 'Retained history of internal servers & records accessed over FortiClient/VPN (from FortiGate logs & session history).'
-                          : 'تاریخچه نگهداری‌شده مسیرها و رکوردهای داخلی مصرف‌شده در فورتی‌کلاینت (از لاگ‌های فورتی‌گیت و تاریخچه نشست).'}
+                          ? 'Retained history of resolved internal DNS records (UTM DNS log & DNS-DB) and servers accessed via FortiClient/VPN.'
+                          : 'تاریخچه رکوردهای DNS داخلی (لاگ DNS فورتی‌گیت و DNS-DB) و سرورهای داخلی مشاهده‌شده از طریق فورتی‌کلاینت.'}
                       </p>
                     </div>
                   </div>
@@ -2877,14 +2879,14 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     {vpnPathsViewMode === 'live'
                       ? ram.data.vpnStatus.hasActiveVpn
                         ? isEn
-                          ? 'User VPN is connected, but no active sessions to internal private IP destinations are open at this exact moment. Switch to "Retained History" above to see past internal destinations.'
-                          : 'VPN کاربر متصل است، اما در این لحظه سشن فعالی به سمت IPهای شبکه داخلی باز نیست. برای مشاهده مسیرهای قبلی روی تب «تاریخچه نگهداری‌شده» کلیک کنید.'
+                          ? 'User VPN is connected, but no active sessions to internal servers/records are open right now (pure DNS :53 resolver chatter is excluded). Check "Retained History" above.'
+                          : 'VPN کاربر متصل است، اما در این لحظه نشست فعالی به سمت سرورهای داخلی باز نیست (کوئری‌های خام پورت ۵۳ سرور DNS جدا شده است). تب «تاریخچه نگهداری‌شده» را بررسی کنید.'
                         : isEn
-                        ? 'No active VPN tunnel detected right now. Check "Retained History" above for past FortiClient internal paths.'
-                        : 'تونل VPN فعالی در این لحظه یافت نشد. برای مسیرهای قبلی تب «تاریخچه نگهداری‌شده» را بررسی کنید.'
+                        ? 'No active VPN tunnel detected right now. Check "Retained History" above for past FortiClient internal paths & DNS records.'
+                        : 'تونل VPN فعالی در این لحظه یافت نشد. برای مشاهده مسیرها و رکوردهای قبلی تب «تاریخچه نگهداری‌شده» را بررسی کنید.'
                       : isEn
-                      ? 'No retained VPN / FortiClient internal path history found for this user.'
-                      : 'هیچ مسیر داخلی در تاریخچه VPN / فورتی‌کلاینت برای این کاربر یافت نشد.'}
+                      ? 'No retained VPN / FortiClient internal servers or resolved internal DNS records found for this user.'
+                      : 'هیچ سرور داخلی یا رکورد DNS داخلی در تاریخچه VPN / فورتی‌کلاینت برای این کاربر یافت نشد.'}
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px]">
@@ -2896,7 +2898,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           } ${textMuted}`}
                         >
                           <th className="py-2 text-start font-medium">
-                            {isEn ? 'Internal Record / Hostname & IP' : 'رکورد / نام سرور داخلی و IP'}
+                            {isEn ? 'Internal DNS Record / Hostname & IP' : 'رکورد DNS / آدرس داخلی و IP'}
                           </th>
                           <th className="py-2 text-start font-medium">{isEn ? 'Ports & Services' : 'پورت‌ها و سرویس‌ها'}</th>
                           <th className="py-2 text-start font-medium">{isEn ? 'Tunnel -> Out Intf' : 'تونل -> اینترفیس مقصد'}</th>
@@ -2914,29 +2916,73 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                       </thead>
                       <tbody className="divide-y divide-slate-800/30">
                         {activePaths.map((p, idx) => {
-                          const hasHost = Boolean(p.destinationHostname);
-                          const hasCmdb = Boolean(p.destinationAddressLabel && p.destinationAddressLabel !== p.destinationHostname);
+                          const allRecords = Array.from(
+                            new Set([
+                              ...(p.destinationHostname ? [p.destinationHostname] : []),
+                              ...(p.dnsRecords || []),
+                            ].filter(Boolean))
+                          );
+                          const primaryRecord = allRecords[0] || '';
+                          const extraRecords = allRecords.slice(1, 5);
+                          const hasCmdb = Boolean(
+                            p.destinationAddressLabel &&
+                              !allRecords.some(
+                                (r) => r.toLowerCase() === p.destinationAddressLabel.toLowerCase()
+                              )
+                          );
+                          const combinedSvcApps = Array.from(
+                            new Set([...(p.applications || []), ...(p.services || [])].filter(Boolean))
+                          );
                           return (
                             <tr key={`${vpnPathsViewMode}-${p.srcTunnelIp}-${p.destinationIp}-${idx}`}>
                               <td className="py-2.5 font-mono" dir="ltr">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  {hasHost && (
-                                    <span className="font-bold text-amber-500">
-                                      {p.destinationHostname}
+                                  {primaryRecord ? (
+                                    <span
+                                      className={`font-bold ${
+                                        isLightMode ? 'text-amber-700' : 'text-amber-400'
+                                      }`}
+                                    >
+                                      {primaryRecord}
+                                    </span>
+                                  ) : !hasCmdb ? (
+                                    <span className={`text-[10px] italic ${textMuted}`}>
+                                      {isEn
+                                        ? 'No DNS/PTR/CMDB hostname logged'
+                                        : 'بدون نام ثبت‌شده در DNS/PTR/CMDB'}
+                                    </span>
+                                  ) : null}
+                                  {p.recordType && (
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[9px] font-semibold uppercase tracking-wide ${
+                                        isLightMode
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                      }`}
+                                    >
+                                      {p.recordType}
                                     </span>
                                   )}
                                   {hasCmdb && (
-                                    <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                        isLightMode
+                                          ? 'bg-indigo-50 text-indigo-700'
+                                          : 'bg-indigo-500/15 text-indigo-300'
+                                      }`}
+                                    >
                                       {p.destinationAddressLabel}
                                     </span>
                                   )}
-                                  {!hasHost && !hasCmdb && (
-                                    <span className={`text-[10px] italic ${textMuted}`}>
-                                      {isEn ? 'No PTR/CMDB record' : 'بدون رکورد DNS/CMDB'}
-                                    </span>
-                                  )}
                                 </div>
-                                <div className={`font-bold ${textPrimary}`}>
+                                {extraRecords.length > 0 && (
+                                  <div className={`mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] ${textSecondary}`}>
+                                    {extraRecords.map((rec) => (
+                                      <span key={rec}>{rec}</span>
+                                    ))}
+                                  </div>
+                                )}
+                                <div className={`mt-0.5 font-bold ${textPrimary}`}>
                                   {renderClickableIp(p.destinationIp)}
                                 </div>
                               </td>
@@ -2954,16 +3000,16 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                                       :{port}
                                     </span>
                                   ))}
-                                  {p.applications.slice(0, 4).map((app) => (
+                                  {combinedSvcApps.slice(0, 4).map((svcOrApp) => (
                                     <span
-                                      key={app}
+                                      key={svcOrApp}
                                       className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
                                         isLightMode
                                           ? 'bg-slate-100 text-slate-700'
                                           : 'bg-slate-800 text-slate-300'
                                       }`}
                                     >
-                                      {app}
+                                      {svcOrApp}
                                     </span>
                                   ))}
                                 </div>
@@ -2987,6 +3033,33 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                         })}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {(filteredDnsCount > 0 || dnsServerSummary.length > 0) && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${subSurfaceBg} ${textMuted}`}
+                  >
+                    <span>
+                      {isEn
+                        ? `Filtered ${filteredDnsCount} pure DNS-resolver (:53) queries so the table focuses on actual resolved records & internal servers:`
+                        : `${filteredDnsCount} کوئری خام پورت ۵۳ به سرورهای DNS از جدول بالا جدا شد تا فقط آدرس‌ها و سرورهای داخلی نمایش داده شوند:`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]" dir="ltr">
+                      {dnsServerSummary.slice(0, 4).map((ds) => (
+                        <span
+                          key={ds.dnsServerIp}
+                          className={`px-2 py-0.5 rounded border ${
+                            isLightMode
+                              ? 'bg-white border-slate-200 text-slate-700'
+                              : 'bg-slate-900 border-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {ds.dnsServerHostname ? `${ds.dnsServerHostname} (${ds.dnsServerIp})` : ds.dnsServerIp} ·{' '}
+                          {ds.queryCount}×
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

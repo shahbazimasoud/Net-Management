@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.515.0';
+export const APP_VERSION = '1.516.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.516.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'نمایش رکوردهای DNS داخلی و آدرس سرورهای واقعی در بخش VPN & FortiClient Internal Paths با حذف کوئری‌های خام سرور DNS',
+    title_en: 'Show Multi-Source Internal DNS Records, Hostnames & Accessed Internal Servers (With Pure Port-53 DNS Filtering) in FortiClient / VPN Internal Paths',
+    changes: [
+      'افزودن کوئری به جداول CMDB فورتی‌گیت شامل `/api/v2/cmdb/system/dns-database`، `/api/v2/cmdb/firewall/vip`، `/api/v2/cmdb/system/dns`، `/api/v2/cmdb/vpn.ssl/settings`، `/api/v2/cmdb/vpn.ipsec/phase1-interface` (با کش ۶۰ ثانیه‌ای) و لاگ‌های DNS یوتی‌ام (`/api/v2/log/{store}/utm/dns`) همراه با اندیس‌گذاری میزبان‌های `user/device/query` در `server/fortigateHelpdeskService.ts`.',
+      'جداسازی و فیلتر ترافیک خام کوئری‌های پورت ۵۳ به سمت سرورهای DNS (`dnsServerQuerySummary` و `filteredDnsServerFlowsCount`) تا جدول «آدرس‌ها، رکوردهای DNS و سرورهای داخلی از طریق فورتی‌کلاینت» صرفاً رکوردها/نام‌دامنه‌های واقعی و IP سرورهای داخلی قابل دسترس کاربر را نمایش دهد.',
+      'همبستگی خودکار رکوردهای DNS حل‌شده توسط کاربر روی تونل VPN با IP سرور داخلی مقصد و نمایش نوع منبع رکورد (`DNS A`، `DNS-DB`، `SNI / TLS`، `HTTP Host`، `VIP Map`، `CMDB FQDN`، `Device Host`، `PTR`) در `HelpDeskFortigateView.tsx` و حفظ آن در حافظه موقت (`helpdeskFortigateRamSession.ts`).'
+    ],
+    changes_en: [
+      'Added authenticated FortiGate CMDB queries (`/api/v2/cmdb/system/dns-database`, `/api/v2/cmdb/firewall/vip`, `/api/v2/cmdb/system/dns`, `/api/v2/cmdb/vpn.ssl/settings`, `/api/v2/cmdb/vpn.ipsec/phase1-interface` inside the 60s static cache), UTM DNS log resolution parsing (`/api/v2/log/{store}/utm/dns`), and full device-inventory hostname indexing in `server/fortigateHelpdeskService.ts`.',
+      'Filtered pure port-53 DNS resolver chatter out of `internalPaths` and `historicalInternalPaths` (summarized cleanly in `dnsServerQuerySummary`) so `Internal Paths, DNS Records & Servers via FortiClient / VPN` displays actual resolved internal FQDNs/DNS records and destination servers instead of internal DNS servers.',
+      'Enriched internal path entries with all correlated FQDNs (`dnsRecords`), `recordType`, and `recordSource` across RAM session live merges (`helpdeskFortigateRamSession.ts`) and rendered record-plus-clickable-IP rows cleanly in `HelpDeskFortigateView.tsx`.'
+    ]
+  },
   {
     version: '1.515.0',
     releaseDate: '2026-11-29',
