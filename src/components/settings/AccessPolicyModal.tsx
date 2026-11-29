@@ -250,6 +250,13 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             (initialPolicy.priority || 0) >= 100 ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
         ),
+      canViewHelpdeskFortigate:
+        initialPolicy.canViewHelpdeskFortigate ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
+        ),
       canRunHelpdeskDiagnostics:
         initialPolicy.canRunHelpdeskDiagnostics ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -745,6 +752,13 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           ),
         canViewHelpdeskSwitchLocator:
           initialPolicy.canViewHelpdeskSwitchLocator ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
+          ),
+        canViewHelpdeskFortigate:
+          initialPolicy.canViewHelpdeskFortigate ??
           Boolean(
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
@@ -1850,6 +1864,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskUsers: enabled,
         canViewHelpdeskGroups: enabled,
         canViewHelpdeskSwitchLocator: enabled,
+        canViewHelpdeskFortigate: enabled,
         canViewCommunications: enabled,
         canSendCommunications: enabled,
         canSendAnnouncements: enabled,
@@ -4264,6 +4279,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'امکان ردیابی پورت متصل و مسیر فیزیکی سیستم‌های کاربران بر اساس MAC را برای کارشناسان پشتیبانی و NOC بدون نیاز به دسترسی کامل مدیریت سوئیچ فراهم می‌کند.',
                         practicalExampleEn: 'Enable for HelpDesk Engineers, Field Network Technicians, NOC Staff, and Administrators',
                         practicalExampleFa: 'برای کارشناسان هلپ‌دسک، تکنسین‌های پسیو/شبکه، اپراتورهای NOC و مدیران سیستم فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskFortigate',
+                        labelEn: 'HelpDesk (FortiGate User & Traffic Inspector)',
+                        labelFa: 'هلپ‌دسک: پایش کاربر، ترافیک، پالیسی و VPN فورتی‌گیت',
+                        descEn: 'Access to FortiGate User, Bandwidth, Firewall Policy & FortiClient VPN Inspector via configured FortiGate API',
+                        descFa: 'دسترسی به صفحه استعلام کاربر و IP از فورتی‌گیت (احراز هویت اینترنت، مصرف پهنای‌باند، پالیسی‌ها و مسیرهای داخلی فورتی‌کلاینت)',
+                        icon: ShieldCheck,
+                        whatIsItEn: 'Controls visibility and backend API authorization for the FortiGate User, Traffic, Policy & VPN Inspector sub-page under HelpDesk.',
+                        whatIsItFa: 'مجوز مشاهده و استفاده از صفحه پایش فورتی‌گیت در زیرمنوی هلپ‌دسک برای بررسی وضعیت اینترنت، مصرف لحظه‌ای ترافیک، پالیسی‌های مچ‌شده و مسیرهای داخلی فورتی‌کلاینت.',
+                        whyNeededEn: 'Lets HelpDesk engineers diagnose user internet auth, bandwidth hogs, matched firewall policies, and FortiClient VPN internal paths without needing direct FortiGate firewall admin login.',
+                        whyNeededFa: 'به کارشناسان هلپ‌دسک امکان می‌دهد بدون داشتن دسترسی مستقیم ادمین به پنل فورتی‌گیت، وضعیت اینترنت کاربر، پهنای‌باند، پالیسی و مسیرهای VPN را عیب‌یابی کنند.',
+                        practicalExampleEn: 'Enable for HelpDesk Engineers, Tier-2 Support, NOC Operators, and Administrators',
+                        practicalExampleFa: 'برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲، اپراتورهای NOC و مدیران شبکه فعال شود',
                       },
                       {
                         key: 'canBulkConfigureDevices',

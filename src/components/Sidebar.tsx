@@ -84,6 +84,7 @@ export type ActiveTab =
   | 'helpdesk-users'
   | 'helpdesk-groups'
   | 'helpdesk-switch-locator'
+  | 'helpdesk-fortigate'
   | 'settings'
   | 'settings-groups'
   | 'settings-users'
@@ -296,6 +297,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_switch_locator',
           icon: Waypoints,
           badge: 'Port',
+        },
+        {
+          id: 'helpdesk-fortigate',
+          labelKey: 'tab_helpdesk_fortigate',
+          icon: ShieldCheck,
+          badge: 'FGT',
         },
       ],
     },

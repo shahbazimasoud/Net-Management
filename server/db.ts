@@ -318,6 +318,7 @@ export interface FallbackStore {
   helpdesk_user_history?: HelpdeskUserHistoryRecord[];
   helpdesk_group_history?: HelpdeskGroupHistoryRecord[];
   helpdesk_switch_locator_history?: HelpdeskSwitchLocatorHistoryRecord[];
+  helpdesk_fortigate_history?: HelpdeskFortigateHistoryRecord[];
   helpdesk_exceptions?: HelpdeskExceptionRecord[];
   external_api_integrations?: ExternalApiIntegrationRecord[];
 }
@@ -508,6 +509,37 @@ export interface HelpdeskSwitchLocatorHistoryRecord {
   traceStrategyUsed: 'fast_hop' | 'full_parallel';
   switchesScannedCount: number;
   switchesActiveCount: number;
+  durationMs: number;
+  status: 'success' | 'not_found' | 'failed';
+  errorMessage?: string;
+  actorName: string;
+  actorRole: string;
+  checkedAt: string;
+}
+
+export interface HelpdeskFortigateHistoryRecord {
+  id: string;
+  connectorId: string;
+  connectorName: string;
+  fortigateHost: string;
+  vdom: string;
+  targetIp: string;
+  targetUsername: string;
+  resolvedIp: string;
+  resolvedUsername: string;
+  deviceHostname: string;
+  deviceMac: string;
+  deviceOs: string;
+  isAuthenticated: boolean;
+  authMethod: string;
+  vpnActive: boolean;
+  vpnType: string;
+  vpnTunnelIp: string;
+  activeSessionCount: number;
+  matchedPolicyCount: number;
+  totalTxBytes: number;
+  totalRxBytes: number;
+  internalPathsCount: number;
   durationMs: number;
   status: 'success' | 'not_found' | 'failed';
   errorMessage?: string;
@@ -764,6 +796,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
     canViewHelpdeskSwitchLocator: true,
+    canViewHelpdeskFortigate: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -882,6 +915,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
     canViewHelpdeskSwitchLocator: false,
+    canViewHelpdeskFortigate: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: true,
@@ -1000,6 +1034,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
     canViewHelpdeskSwitchLocator: true,
+    canViewHelpdeskFortigate: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -2198,6 +2233,13 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
         const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
         pData.canViewHelpdeskSwitchLocator =
+          isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskFortigate === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskFortigate =
           isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics));
         changed = true;
       }
@@ -3460,6 +3502,18 @@ export async function initDatabase(): Promise<void> {
       `);
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_helpdesk_switch_locator_history_ts ON helpdesk_switch_locator_history(checked_at DESC)"
+      );
+
+      // 36b. HelpDesk FortiGate User & Traffic Inspection History (Non-Secret Metadata Only — Zero Passwords!)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS helpdesk_fortigate_history (
+          id VARCHAR(128) PRIMARY KEY,
+          data JSONB NOT NULL,
+          checked_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_helpdesk_fortigate_history_ts ON helpdesk_fortigate_history(checked_at DESC)"
       );
 
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
@@ -5472,6 +5526,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskUsers: false,
       canViewHelpdeskGroups: false,
       canViewHelpdeskSwitchLocator: false,
+      canViewHelpdeskFortigate: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -5861,6 +5916,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskUsers: true,
       canViewHelpdeskGroups: true,
       canViewHelpdeskSwitchLocator: true,
+      canViewHelpdeskFortigate: true,
       canRunHelpdeskDiagnostics: true,
       canExecuteHelpdeskActions: true,
       canViewHelpdeskEventViewer: true,
@@ -6011,6 +6067,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
     canViewHelpdeskSwitchLocator: false,
+    canViewHelpdeskFortigate: false,
     canRunHelpdeskDiagnostics: false,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: false,
@@ -17263,6 +17320,314 @@ export async function clearHelpdeskSwitchLocatorHistoryFromDb(
       }
     } catch (e: any) {
       console.warn('[DB] clearHelpdeskSwitchLocatorHistoryFromDb error:', e?.message || e);
+    }
+  }
+  return fbRemoved;
+}
+
+// ============================================================================
+// HelpDesk FortiGate Inspection History (PostgreSQL + FallbackStore)
+// ============================================================================
+
+async function ensureHelpdeskFortigateHistoryTable(): Promise<void> {
+  if (!isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS helpdesk_fortigate_history (
+      id VARCHAR(128) PRIMARY KEY,
+      data JSONB NOT NULL,
+      checked_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    "CREATE INDEX IF NOT EXISTS idx_helpdesk_fortigate_history_ts ON helpdesk_fortigate_history(checked_at DESC)"
+  );
+}
+
+export async function addHelpdeskFortigateHistoryInDb(
+  entry: Omit<HelpdeskFortigateHistoryRecord, 'id' | 'checkedAt'> & {
+    id?: string;
+    checkedAt?: string;
+  }
+): Promise<HelpdeskFortigateHistoryRecord> {
+  const rec: HelpdeskFortigateHistoryRecord = {
+    id: entry.id || `hdfgt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    connectorId: String(entry.connectorId || '').trim(),
+    connectorName: String(entry.connectorName || '').trim(),
+    fortigateHost: String(entry.fortigateHost || '').trim(),
+    vdom: String(entry.vdom || '').trim(),
+    targetIp: String(entry.targetIp || '').trim(),
+    targetUsername: String(entry.targetUsername || '').trim(),
+    resolvedIp: String(entry.resolvedIp || '').trim(),
+    resolvedUsername: String(entry.resolvedUsername || '').trim(),
+    deviceHostname: String(entry.deviceHostname || '').trim(),
+    deviceMac: String(entry.deviceMac || '').trim(),
+    deviceOs: String(entry.deviceOs || '').trim(),
+    isAuthenticated: Boolean(entry.isAuthenticated),
+    authMethod: String(entry.authMethod || '').trim(),
+    vpnActive: Boolean(entry.vpnActive),
+    vpnType: String(entry.vpnType || '').trim(),
+    vpnTunnelIp: String(entry.vpnTunnelIp || '').trim(),
+    activeSessionCount: Number(entry.activeSessionCount || 0),
+    matchedPolicyCount: Number(entry.matchedPolicyCount || 0),
+    totalTxBytes: Number(entry.totalTxBytes || 0),
+    totalRxBytes: Number(entry.totalRxBytes || 0),
+    internalPathsCount: Number(entry.internalPathsCount || 0),
+    durationMs: Number(entry.durationMs || 0),
+    status:
+      entry.status === 'failed'
+        ? 'failed'
+        : entry.status === 'not_found'
+        ? 'not_found'
+        : 'success',
+    errorMessage: entry.errorMessage ? String(entry.errorMessage).slice(0, 300) : '',
+    actorName: String(entry.actorName || '').trim(),
+    actorRole: String(entry.actorRole || '').trim(),
+    checkedAt: entry.checkedAt || new Date().toISOString(),
+  };
+
+  const store = loadFallbackStore();
+  if (!Array.isArray(store.helpdesk_fortigate_history)) {
+    store.helpdesk_fortigate_history = [];
+  }
+  store.helpdesk_fortigate_history.unshift(rec);
+  if (store.helpdesk_fortigate_history.length > 2000) {
+    store.helpdesk_fortigate_history = store.helpdesk_fortigate_history.slice(0, 2000);
+  }
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskFortigateHistoryTable();
+      await pool.query(
+        `INSERT INTO helpdesk_fortigate_history (id, data, checked_at)
+         VALUES ($1, $2::jsonb, $3::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, checked_at = EXCLUDED.checked_at`,
+        [rec.id, JSON.stringify(rec), rec.checkedAt]
+      );
+    } catch (e: any) {
+      console.warn('[DB] addHelpdeskFortigateHistoryInDb error:', e?.message || e);
+    }
+  }
+  return rec;
+}
+
+export async function queryHelpdeskFortigateHistoryFromDb(params: {
+  search?: string;
+  status?: 'all' | 'success' | 'not_found' | 'failed';
+  page?: number;
+  pageSize?: number;
+  actorAliases?: string[];
+}): Promise<{
+  items: HelpdeskFortigateHistoryRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+  stats: {
+    totalInspections: number;
+    uniqueTargets: number;
+    authenticatedCount: number;
+    vpnActiveCount: number;
+    failedCount: number;
+    lastCheckedAt: string | null;
+  };
+}> {
+  let allRecords: HelpdeskFortigateHistoryRecord[] = [];
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskFortigateHistoryTable();
+      const res = await pool.query(
+        `SELECT data FROM helpdesk_fortigate_history ORDER BY checked_at DESC LIMIT 2000`
+      );
+      allRecords = res.rows.map((r: any) => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data));
+      if (allRecords.length === 0) {
+        const fb = loadFallbackStore();
+        if (
+          Array.isArray(fb.helpdesk_fortigate_history) &&
+          fb.helpdesk_fortigate_history.length > 0
+        ) {
+          allRecords = fb.helpdesk_fortigate_history;
+          for (const item of allRecords.slice(0, 500)) {
+            if (item?.id) {
+              await pool.query(
+                `INSERT INTO helpdesk_fortigate_history (id, data, checked_at)
+                 VALUES ($1, $2::jsonb, $3::timestamptz)
+                 ON CONFLICT (id) DO NOTHING`,
+                [String(item.id), JSON.stringify(item), item.checkedAt || new Date().toISOString()]
+              );
+            }
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn('[DB] queryHelpdeskFortigateHistoryFromDb fallback:', e?.message || e);
+      const fb = loadFallbackStore();
+      allRecords = Array.isArray(fb.helpdesk_fortigate_history)
+        ? fb.helpdesk_fortigate_history
+        : [];
+    }
+  } else {
+    const fb = loadFallbackStore();
+    allRecords = Array.isArray(fb.helpdesk_fortigate_history)
+      ? fb.helpdesk_fortigate_history
+      : [];
+  }
+
+  allRecords = [...allRecords].sort(
+    (a, b) => new Date(b.checkedAt || 0).getTime() - new Date(a.checkedAt || 0).getTime()
+  );
+
+  const actorSet = normalizeActorMatchSet(params.actorAliases);
+  if (actorSet) {
+    allRecords = allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()));
+  }
+
+  const uniqueTargets = new Set<string>();
+  let authenticatedCount = 0;
+  let vpnActiveCount = 0;
+  let failedCount = 0;
+  for (const r of allRecords) {
+    const k = (r.resolvedUsername || r.resolvedIp || r.targetUsername || r.targetIp || '').toLowerCase();
+    if (k) uniqueTargets.add(k);
+    if (r.isAuthenticated) authenticatedCount++;
+    if (r.vpnActive) vpnActiveCount++;
+    if (r.status === 'failed') failedCount++;
+  }
+
+  const q = String(params.search || '').trim().toLowerCase();
+  const statusFilter = params.status || 'all';
+
+  const filtered = allRecords.filter((r) => {
+    if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+    if (!q) return true;
+    return (
+      String(r.targetIp || '').toLowerCase().includes(q) ||
+      String(r.targetUsername || '').toLowerCase().includes(q) ||
+      String(r.resolvedIp || '').toLowerCase().includes(q) ||
+      String(r.resolvedUsername || '').toLowerCase().includes(q) ||
+      String(r.connectorName || '').toLowerCase().includes(q) ||
+      String(r.deviceHostname || '').toLowerCase().includes(q) ||
+      String(r.vpnTunnelIp || '').toLowerCase().includes(q) ||
+      String(r.actorName || '').toLowerCase().includes(q)
+    );
+  });
+
+  const pageSize = Math.max(5, Math.min(100, Number(params.pageSize) || 15));
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.max(1, Math.min(totalPages, Number(params.page) || 1));
+  const start = (page - 1) * pageSize;
+
+  return {
+    items: filtered.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    stats: {
+      totalInspections: allRecords.length,
+      uniqueTargets: uniqueTargets.size,
+      authenticatedCount,
+      vpnActiveCount,
+      failedCount,
+      lastCheckedAt: allRecords[0]?.checkedAt || null,
+    },
+  };
+}
+
+export async function deleteHelpdeskFortigateHistoryFromDb(
+  id: string,
+  actorAliases?: string[]
+): Promise<{ deleted: boolean; forbidden?: boolean }> {
+  const actorSet = normalizeActorMatchSet(actorAliases);
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool && actorSet) {
+    try {
+      await ensureHelpdeskFortigateHistoryTable();
+      const chk = await pool.query(
+        `SELECT data FROM helpdesk_fortigate_history WHERE id = $1`,
+        [id]
+      );
+      if (chk.rows.length > 0) {
+        const rec =
+          typeof chk.rows[0].data === 'string' ? JSON.parse(chk.rows[0].data) : chk.rows[0].data;
+        const owner = String(rec?.actorName || '').trim().toLowerCase();
+        if (!actorSet.has(owner)) {
+          return { deleted: false, forbidden: true };
+        }
+      }
+    } catch {}
+  }
+
+  const store = loadFallbackStore();
+  const list: any[] = Array.isArray(store.helpdesk_fortigate_history)
+    ? store.helpdesk_fortigate_history
+    : [];
+  const fbMatch = list.find((h: any) => h.id === id);
+  if (
+    fbMatch &&
+    actorSet &&
+    !actorSet.has(String(fbMatch.actorName || '').trim().toLowerCase())
+  ) {
+    return { deleted: false, forbidden: true };
+  }
+
+  const beforeLen = list.length;
+  store.helpdesk_fortigate_history = list.filter((h: any) => h.id !== id);
+  saveFallbackStore(store);
+
+  let deletedInPg = false;
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskFortigateHistoryTable();
+      const res = await pool.query(`DELETE FROM helpdesk_fortigate_history WHERE id = $1`, [id]);
+      deletedInPg = (res.rowCount || 0) > 0;
+    } catch (e: any) {
+      console.warn('[DB] deleteHelpdeskFortigateHistoryFromDb error:', e?.message || e);
+    }
+  }
+  return { deleted: deletedInPg || store.helpdesk_fortigate_history.length < beforeLen };
+}
+
+export async function clearHelpdeskFortigateHistoryFromDb(
+  actorAliases?: string[]
+): Promise<number> {
+  const actorSet = normalizeActorMatchSet(actorAliases);
+  const store = loadFallbackStore();
+  const list: any[] = Array.isArray(store.helpdesk_fortigate_history)
+    ? store.helpdesk_fortigate_history
+    : [];
+  let fbRemoved = 0;
+
+  if (actorSet) {
+    store.helpdesk_fortigate_history = list.filter((h: any) => {
+      const owned = actorSet.has(String(h?.actorName || '').trim().toLowerCase());
+      if (owned) fbRemoved++;
+      return !owned;
+    });
+  } else {
+    fbRemoved = list.length;
+    store.helpdesk_fortigate_history = [];
+  }
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskFortigateHistoryTable();
+      if (actorSet) {
+        const res = await pool.query(
+          `DELETE FROM helpdesk_fortigate_history WHERE LOWER(COALESCE(data->>'actorName', '')) = ANY($1::text[])`,
+          [Array.from(actorSet)]
+        );
+        return Math.max(fbRemoved, res.rowCount || 0);
+      } else {
+        const res = await pool.query(`DELETE FROM helpdesk_fortigate_history`);
+        return Math.max(fbRemoved, res.rowCount || 0);
+      }
+    } catch (e: any) {
+      console.warn('[DB] clearHelpdeskFortigateHistoryFromDb error:', e?.message || e);
     }
   }
   return fbRemoved;

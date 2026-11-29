@@ -1,0 +1,599 @@
+import React, { useMemo, useState } from 'react';
+import { Activity, ArrowDownLeft, ArrowUpRight, Globe, Network, RefreshCw } from 'lucide-react';
+import { HelpdeskFortigateInspectionResult } from '../../services/api';
+import { FortigateBandwidthSample } from '../../services/helpdeskFortigateRamSession';
+
+export function formatBytesHuman(bytes: number | null | undefined): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`;
+}
+
+export function formatBitrateHuman(bps: number | null | undefined): string {
+  if (bps === null || bps === undefined || !Number.isFinite(bps)) return '—';
+  const n = Math.max(0, Number(bps));
+  if (n < 1000) return `${n.toFixed(0)} bps`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)} Kbps`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(2)} Mbps`;
+  return `${(n / 1_000_000_000).toFixed(2)} Gbps`;
+}
+
+interface FortigateTrafficChartsProps {
+  data: HelpdeskFortigateInspectionResult;
+  samples: FortigateBandwidthSample[];
+  isLightMode: boolean;
+  isEn: boolean;
+  autoPollMs: 0 | 5000 | 10000;
+  onMeasureNow: () => void;
+  onSetAutoPoll: (ms: 0 | 5000 | 10000) => void;
+  busy?: boolean;
+}
+
+export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
+  data,
+  samples,
+  isLightMode,
+  isEn,
+  autoPollMs,
+  onMeasureNow,
+  onSetAutoPoll,
+  busy = false,
+}) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const surfaceCls = isLightMode
+    ? 'bg-white border-slate-200 shadow-sm'
+    : 'bg-slate-900/90 border-slate-800 shadow-lg';
+  const innerCls = isLightMode
+    ? 'bg-slate-50 border-slate-200'
+    : 'bg-slate-950/70 border-slate-800';
+  const textPrimary = isLightMode ? 'text-slate-900' : 'text-slate-100';
+  const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
+
+  const ratePoints = useMemo(
+    () => samples.filter((s) => s.txBps !== null && s.rxBps !== null),
+    [samples]
+  );
+
+  const latestSample = samples.length > 0 ? samples[samples.length - 1] : null;
+  const latestRate = ratePoints.length > 0 ? ratePoints[ratePoints.length - 1] : null;
+
+  const peakTxBps = useMemo(
+    () => ratePoints.reduce((m, s) => Math.max(m, s.txBps || 0), 0),
+    [ratePoints]
+  );
+  const peakRxBps = useMemo(
+    () => ratePoints.reduce((m, s) => Math.max(m, s.rxBps || 0), 0),
+    [ratePoints]
+  );
+
+  // SVG chart dimensions
+  const chartW = 760;
+  const chartH = 230;
+  const padL = 62;
+  const padR = 18;
+  const padT = 18;
+  const padB = 34;
+  const plotW = chartW - padL - padR;
+  const plotH = chartH - padT - padB;
+
+  const maxY = useMemo(() => {
+    const peak = Math.max(1000, peakTxBps, peakRxBps);
+    return peak * 1.18;
+  }, [peakTxBps, peakRxBps]);
+
+  const txPoints = useMemo(() => {
+    if (ratePoints.length === 0) return [] as Array<{ x: number; y: number; s: FortigateBandwidthSample }>;
+    return ratePoints.map((s, idx) => {
+      const x =
+        ratePoints.length === 1
+          ? padL + plotW / 2
+          : padL + (idx / Math.max(1, ratePoints.length - 1)) * plotW;
+      const y = padT + plotH - (Math.max(0, s.txBps || 0) / maxY) * plotH;
+      return { x, y, s };
+    });
+  }, [ratePoints, maxY, plotW, plotH]);
+
+  const rxPoints = useMemo(() => {
+    if (ratePoints.length === 0) return [] as Array<{ x: number; y: number; s: FortigateBandwidthSample }>;
+    return ratePoints.map((s, idx) => {
+      const x =
+        ratePoints.length === 1
+          ? padL + plotW / 2
+          : padL + (idx / Math.max(1, ratePoints.length - 1)) * plotW;
+      const y = padT + plotH - (Math.max(0, s.rxBps || 0) / maxY) * plotH;
+      return { x, y, s };
+    });
+  }, [ratePoints, maxY, plotW, plotH]);
+
+  const buildPolyline = (pts: Array<{ x: number; y: number }>) =>
+    pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+
+  const buildAreaPath = (pts: Array<{ x: number; y: number }>) => {
+    if (pts.length < 2) return '';
+    const base = padT + plotH;
+    const linePart = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    return `${linePart} L ${pts[pts.length - 1].x.toFixed(1)} ${base} L ${pts[0].x.toFixed(1)} ${base} Z`;
+  };
+
+  const hoveredSample =
+    hoverIdx !== null && ratePoints[hoverIdx] ? ratePoints[hoverIdx] : latestRate;
+
+  const totalTx = Math.max(0, data.trafficSummary.totalTxBytes);
+  const totalRx = Math.max(0, data.trafficSummary.totalRxBytes);
+  const totalVol = Math.max(1, totalTx + totalRx);
+  const txShare = Math.round((totalTx / totalVol) * 100);
+  const rxShare = 100 - txShare;
+
+  const topApps = data.trafficSummary.topApplications || [];
+  const maxAppBytes = Math.max(1, ...topApps.map((a) => a.totalBytes));
+  const topDests = data.trafficSummary.topDestinations || [];
+  const maxDestBytes = Math.max(1, ...topDests.map((d) => d.totalBytes));
+
+  return (
+    <div className="space-y-5">
+      {/* Live Send / Receive Speed Chart Card */}
+      <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceCls}`}>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-teal-500 shrink-0" />
+              <h3 className={`text-sm font-bold ${textPrimary}`}>
+                {isEn
+                  ? 'Live Send (TX) & Receive (RX) Throughput Chart'
+                  : 'نمودار لحظه‌ای سرعت ارسال (Send / TX) و دریافت (Receive / RX)'}
+              </h3>
+            </div>
+            <p className={`text-xs mt-0.5 ${textMuted}`}>
+              {isEn
+                ? 'Calculated strictly from live FortiGate firewall session counter deltas between real polls.'
+                : 'محاسبه‌شده منحصراً از اختلاف شمارنده‌های واقعی سشن‌ها در فورتی‌گیت بین نمونه‌برداری‌های متوالی.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] font-medium ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+              }`}
+            >
+              {([0, 5000, 10000] as const).map((ms) => {
+                const active = autoPollMs === ms;
+                const label =
+                  ms === 0
+                    ? isEn
+                      ? 'Manual'
+                      : 'دستی'
+                    : ms === 5000
+                    ? isEn
+                      ? 'Auto 5s'
+                      : 'هر ۵ ثانیه'
+                    : isEn
+                    ? 'Auto 10s'
+                    : 'هر ۱۰ ثانیه';
+                return (
+                  <button
+                    key={ms}
+                    type="button"
+                    onClick={() => onSetAutoPoll(ms)}
+                    className={`px-2.5 py-1 rounded-md transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-teal-600 text-white font-semibold'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onMeasureNow}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                isLightMode
+                  ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-100'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-teal-500 ${busy ? 'animate-spin' : ''}`} />
+              <span>{isEn ? 'Sample Speed Now' : 'ثبت نمونه سرعت الان'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Live Speed Readout Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className={`rounded-lg border p-3 ${innerCls}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={textMuted}>
+                {isEn ? 'Current Send Speed (TX)' : 'سرعت ارسال فعلی (Send)'}
+              </span>
+              <ArrowUpRight className="w-4 h-4 text-sky-500" />
+            </div>
+            <div className={`mt-1 text-lg font-bold font-mono tabular-nums text-sky-500`} dir="ltr">
+              {formatBitrateHuman(hoveredSample?.txBps)}
+            </div>
+            <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
+              {isEn ? 'Peak:' : 'بیشینه:'} {formatBitrateHuman(peakTxBps)}
+            </div>
+          </div>
+
+          <div className={`rounded-lg border p-3 ${innerCls}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={textMuted}>
+                {isEn ? 'Current Receive Speed (RX)' : 'سرعت دریافت فعلی (Receive)'}
+              </span>
+              <ArrowDownLeft className="w-4 h-4 text-emerald-500" />
+            </div>
+            <div className={`mt-1 text-lg font-bold font-mono tabular-nums text-emerald-500`} dir="ltr">
+              {formatBitrateHuman(hoveredSample?.rxBps)}
+            </div>
+            <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
+              {isEn ? 'Peak:' : 'بیشینه:'} {formatBitrateHuman(peakRxBps)}
+            </div>
+          </div>
+
+          <div className={`rounded-lg border p-3 ${innerCls}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={textMuted}>
+                {isEn ? 'Cumulative Session Send' : 'حجم کل ارسال (TX)'}
+              </span>
+              <span className="text-[10px] font-mono font-semibold text-sky-500">{txShare}%</span>
+            </div>
+            <div className={`mt-1 text-lg font-bold font-mono tabular-nums ${textPrimary}`} dir="ltr">
+              {formatBytesHuman(data.trafficSummary.totalTxBytes)}
+            </div>
+            <div className={`text-[10px] ${textMuted}`}>
+              {isEn ? `${data.trafficSummary.activeSessionCount} active sessions` : `${data.trafficSummary.activeSessionCount} نشست فعال`}
+            </div>
+          </div>
+
+          <div className={`rounded-lg border p-3 ${innerCls}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={textMuted}>
+                {isEn ? 'Cumulative Session Receive' : 'حجم کل دریافت (RX)'}
+              </span>
+              <span className="text-[10px] font-mono font-semibold text-emerald-500">{rxShare}%</span>
+            </div>
+            <div className={`mt-1 text-lg font-bold font-mono tabular-nums ${textPrimary}`} dir="ltr">
+              {formatBytesHuman(data.trafficSummary.totalRxBytes)}
+            </div>
+            <div className={`text-[10px] ${textMuted}`}>
+              {isEn ? 'Total:' : 'مجموع:'}{' '}
+              <span className="font-mono" dir="ltr">
+                {formatBytesHuman(data.trafficSummary.totalBytes)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* SVG Chart Body or Awaiting 2nd Real Sample */}
+        {ratePoints.length < 1 ? (
+          <div className={`rounded-lg border border-dashed p-6 text-center space-y-2 ${innerCls}`}>
+            <Activity className={`w-6 h-6 mx-auto ${textMuted}`} />
+            <div className={`text-xs font-semibold ${textPrimary}`}>
+              {isEn
+                ? 'Baseline sample recorded — waiting for 2nd sample to compute real-time TX/RX speed'
+                : 'نمونه پایه ثبت شد — برای محاسبه سرعت لحظه‌ای (Send / Receive) حداقل به نمونه دوم نیاز است'}
+            </div>
+            <p className={`text-[11px] max-w-xl mx-auto ${textMuted}`}>
+              {isEn
+                ? `Click "Sample Speed Now" or select Auto 5s / Auto 10s above. Last baseline (${latestSample?.label || '-'}): TX ${formatBytesHuman(latestSample?.totalTxBytes)} · RX ${formatBytesHuman(latestSample?.totalRxBytes)}.`
+                : `روی «ثبت نمونه سرعت الان» کلیک کنید یا پایش خودکار ۵ یا ۱۰ ثانیه‌ای را فعال نمایید تا نمودار زنده رسم شود (ثبت اول در ساعت ${latestSample?.label || '-'}).`}
+            </p>
+          </div>
+        ) : (
+          <div className={`rounded-lg border p-3 ${innerCls}`} dir="ltr">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2 px-1">
+              <div className="flex items-center gap-4 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sky-500">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
+                  {isEn ? 'Send (TX)' : 'ارسال (TX)'}
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-500">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                  {isEn ? 'Receive (RX)' : 'دریافت (RX)'}
+                </span>
+              </div>
+              {hoveredSample && (
+                <div className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                  @{hoveredSample.label} · TX:{' '}
+                  <strong className="text-sky-500">{formatBitrateHuman(hoveredSample.txBps)}</strong> ·
+                  RX:{' '}
+                  <strong className="text-emerald-500">
+                    {formatBitrateHuman(hoveredSample.rxBps)}
+                  </strong>{' '}
+                  · {hoveredSample.activeSessionCount} sessions
+                </div>
+              )}
+            </div>
+
+            <svg
+              viewBox={`0 0 ${chartW} ${chartH}`}
+              className="w-full h-56 select-none overflow-visible"
+              onMouseLeave={() => setHoverIdx(null)}
+            >
+              <defs>
+                <linearGradient id="fgtTxGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.02" />
+                </linearGradient>
+                <linearGradient id="fgtRxGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10b981" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+
+              {/* Horizontal Gridlines & Y Labels */}
+              {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+                const y = padT + plotH * (1 - frac);
+                const val = maxY * frac;
+                return (
+                  <g key={frac}>
+                    <line
+                      x1={padL}
+                      y1={y}
+                      x2={chartW - padR}
+                      y2={y}
+                      stroke={isLightMode ? '#e2e8f0' : '#1e293b'}
+                      strokeDasharray="3 3"
+                    />
+                    <text
+                      x={padL - 8}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      fontSize="10"
+                      className="font-mono"
+                      fill={isLightMode ? '#64748b' : '#94a3b8'}
+                    >
+                      {formatBitrateHuman(val)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Area Fills */}
+              {rxPoints.length >= 2 && (
+                <path d={buildAreaPath(rxPoints)} fill="url(#fgtRxGrad)" />
+              )}
+              {txPoints.length >= 2 && (
+                <path d={buildAreaPath(txPoints)} fill="url(#fgtTxGrad)" />
+              )}
+
+              {/* Lines */}
+              {rxPoints.length >= 2 && (
+                <polyline
+                  fill="none"
+                  stroke="#10b981"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={buildPolyline(rxPoints)}
+                />
+              )}
+              {txPoints.length >= 2 && (
+                <polyline
+                  fill="none"
+                  stroke="#0ea5e9"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={buildPolyline(txPoints)}
+                />
+              )}
+
+              {/* Data Points + Interactive Columns */}
+              {ratePoints.map((s, idx) => {
+                const txP = txPoints[idx];
+                const rxP = rxPoints[idx];
+                const isHov = hoverIdx === idx;
+                const stepW = ratePoints.length > 1 ? plotW / (ratePoints.length - 1) : plotW;
+                return (
+                  <g
+                    key={s.timestampMs}
+                    onMouseEnter={() => setHoverIdx(idx)}
+                    className="cursor-crosshair"
+                  >
+                    <rect
+                      x={txP.x - stepW / 2}
+                      y={padT}
+                      width={Math.max(12, stepW)}
+                      height={plotH}
+                      fill="transparent"
+                    />
+                    {isHov && (
+                      <line
+                        x1={txP.x}
+                        y1={padT}
+                        x2={txP.x}
+                        y2={padT + plotH}
+                        stroke={isLightMode ? '#94a3b8' : '#475569'}
+                        strokeDasharray="2 2"
+                      />
+                    )}
+                    <circle
+                      cx={rxP.x}
+                      cy={rxP.y}
+                      r={isHov ? 5 : 3.2}
+                      fill="#10b981"
+                      stroke={isLightMode ? '#ffffff' : '#0f172a'}
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx={txP.x}
+                      cy={txP.y}
+                      r={isHov ? 5 : 3.2}
+                      fill="#0ea5e9"
+                      stroke={isLightMode ? '#ffffff' : '#0f172a'}
+                      strokeWidth="1.5"
+                    />
+                    {(idx === 0 ||
+                      idx === ratePoints.length - 1 ||
+                      idx % Math.max(1, Math.ceil(ratePoints.length / 6)) === 0) && (
+                      <text
+                        x={txP.x}
+                        y={padT + plotH + 18}
+                        textAnchor="middle"
+                        fontSize="10"
+                        className="font-mono"
+                        fill={isLightMode ? '#64748b' : '#94a3b8'}
+                      >
+                        {s.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        )}
+      </div>
+
+      {/* Breakdown Row: Top Applications & Top Destinations */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Top Applications Bandwidth Bar Chart */}
+        <div className={`rounded-xl border p-4 space-y-3 ${surfaceCls}`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-sky-500 shrink-0" />
+              <h4 className={`text-xs font-bold ${textPrimary}`}>
+                {isEn
+                  ? 'Top Applications / Services by Bandwidth'
+                  : 'پرمصرف‌ترین سرویس‌ها و اپلیکیشن‌ها (پهنای‌باند)'}
+              </h4>
+            </div>
+            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+              {topApps.length}
+            </span>
+          </div>
+
+          {topApps.length === 0 ? (
+            <div className={`rounded-lg border p-4 text-center text-xs ${innerCls} ${textMuted}`}>
+              {isEn
+                ? 'No active session applications observed on FortiGate for this user/IP.'
+                : 'هیچ سشن فعالی برای تفکیک مصرف سرویس‌ها روی فورتی‌گیت یافت نشد.'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {topApps.slice(0, 7).map((app) => {
+                const txPct = Math.max(2, Math.round((app.txBytes / maxAppBytes) * 100));
+                const rxPct = Math.max(2, Math.round((app.rxBytes / maxAppBytes) * 100));
+                const sumPct = Math.min(100, Math.round((app.totalBytes / maxAppBytes) * 100));
+                return (
+                  <div key={app.name} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className={`font-mono font-semibold truncate ${textPrimary}`} dir="ltr">
+                        {app.name}
+                      </span>
+                      <span className={`text-[11px] font-mono tabular-nums shrink-0 ${textMuted}`} dir="ltr">
+                        {formatBytesHuman(app.totalBytes)} ({app.sessionCount})
+                      </span>
+                    </div>
+                    <div
+                      className={`w-full h-2.5 rounded-full overflow-hidden flex ${
+                        isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                      }`}
+                    >
+                      <div
+                        className="h-full bg-emerald-500"
+                        style={{ width: `${Math.min(sumPct, rxPct)}%` }}
+                        title={`RX: ${formatBytesHuman(app.rxBytes)}`}
+                      />
+                      <div
+                        className="h-full bg-sky-500"
+                        style={{ width: `${Math.min(Math.max(0, sumPct - rxPct), txPct)}%` }}
+                        title={`TX: ${formatBytesHuman(app.txBytes)}`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Top Destinations Bandwidth Bar Chart */}
+        <div className={`rounded-xl border p-4 space-y-3 ${surfaceCls}`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Network className="w-4 h-4 text-teal-500 shrink-0" />
+              <h4 className={`text-xs font-bold ${textPrimary}`}>
+                {isEn
+                  ? 'Top Destinations Accessed (Internal vs External)'
+                  : 'پرمصرف‌ترین مقصدهای ترافیک (داخلی / اینترنت)'}
+              </h4>
+            </div>
+            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+              {topDests.length}
+            </span>
+          </div>
+
+          {topDests.length === 0 ? (
+            <div className={`rounded-lg border p-4 text-center text-xs ${innerCls} ${textMuted}`}>
+              {isEn
+                ? 'No destination flows recorded in current FortiGate sessions.'
+                : 'مقصد فعالی در سشن‌های فعلی فورتی‌گیت ثبت نشده است.'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {topDests.slice(0, 7).map((dest) => {
+                const widthPct = Math.max(4, Math.round((dest.totalBytes / maxDestBytes) * 100));
+                return (
+                  <div key={dest.dstIp} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase shrink-0 ${
+                            dest.isInternal
+                              ? isLightMode
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-amber-500/20 text-amber-300'
+                              : isLightMode
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-sky-500/20 text-sky-300'
+                          }`}
+                        >
+                          {dest.isInternal ? (isEn ? 'LAN/INT' : 'داخلی') : isEn ? 'WAN' : 'اینترنت'}
+                        </span>
+                        <span className={`font-mono font-semibold truncate ${textPrimary}`} dir="ltr">
+                          {dest.dstHostname ? `${dest.dstHostname} (${dest.dstIp})` : dest.dstIp}
+                        </span>
+                      </div>
+                      <span className={`text-[11px] font-mono tabular-nums shrink-0 ${textMuted}`} dir="ltr">
+                        {formatBytesHuman(dest.totalBytes)}
+                      </span>
+                    </div>
+                    <div
+                      className={`w-full h-2.5 rounded-full overflow-hidden ${
+                        isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                      }`}
+                    >
+                      <div
+                        className={`h-full rounded-full ${
+                          dest.isInternal ? 'bg-amber-500' : 'bg-teal-500'
+                        }`}
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

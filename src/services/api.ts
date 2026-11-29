@@ -1052,6 +1052,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskUsers?: boolean;
     canViewHelpdeskGroups?: boolean;
     canViewHelpdeskSwitchLocator?: boolean;
+    canViewHelpdeskFortigate?: boolean;
     canRunHelpdeskDiagnostics: boolean;
     canExecuteHelpdeskActions: boolean;
     canViewHelpdeskEventViewer: boolean;
@@ -12407,6 +12408,388 @@ export async function testExternalApiDraftApi(
   }
   return res.json();
 }
+
+// ============================================================================
+// HelpDesk FortiGate User, Bandwidth, Policy & FortiClient VPN Inspector API
+// ============================================================================
+
+export interface HelpdeskFortigateConnectorOption {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  authType: string;
+  verifySsl: boolean;
+  lastTestStatus: 'ok' | 'error' | 'untested';
+  lastTestedAt: string | null;
+  tags: string[];
+  description: string;
+}
+
+export interface HelpdeskFortigateModuleDiagnostic {
+  module:
+    | 'system'
+    | 'firewall_auth'
+    | 'fsso'
+    | 'devices'
+    | 'banned'
+    | 'ssl_vpn'
+    | 'ipsec_vpn'
+    | 'sessions'
+    | 'policies';
+  endpoint: string;
+  ok: boolean;
+  httpCode: number | null;
+  latencyMs: number;
+  recordCount: number;
+  error?: string;
+}
+
+export interface HelpdeskFortigateAuthRecord {
+  username: string;
+  groups: string[];
+  ipAddress: string;
+  sourceInterface: string;
+  method: string;
+  server: string;
+  durationSec: number | null;
+  expirySec: number | null;
+  txBytes: number;
+  rxBytes: number;
+  vdom: string;
+}
+
+export interface HelpdeskFortigateDetectedDevice {
+  ipAddress: string;
+  macAddress: string;
+  hostname: string;
+  osName: string;
+  osVersion: string;
+  hardwareVendor: string;
+  hardwareType: string;
+  detectedInterface: string;
+  username: string;
+  isOnline: boolean;
+  lastSeen: string | null;
+}
+
+export interface HelpdeskFortigateVpnTunnel {
+  vpnType: 'ssl_vpn_tunnel' | 'ssl_vpn_web' | 'ipsec_dialup' | 'ipsec_tunnel';
+  isFortiClientLikely: boolean;
+  tunnelName: string;
+  username: string;
+  userGroup: string;
+  assignedTunnelIp: string;
+  remotePublicIp: string;
+  remotePort: number | null;
+  twoFactorAuth: boolean | null;
+  status: string;
+  durationSec: number | null;
+  txBytes: number;
+  rxBytes: number;
+  phase2Selectors: Array<{
+    name: string;
+    status: string;
+    srcSubnet: string;
+    dstSubnet: string;
+  }>;
+}
+
+export interface HelpdeskFortigateMatchedPolicy {
+  policyId: number;
+  name: string;
+  vdom: string;
+  action: string;
+  status: string;
+  srcInterfaces: string[];
+  dstInterfaces: string[];
+  srcAddresses: string[];
+  dstAddresses: string[];
+  services: string[];
+  natEnabled: boolean | null;
+  profiles: {
+    av: string;
+    webFilter: string;
+    appControl: string;
+    ips: string;
+    sslInspection: string;
+  };
+  comments: string;
+  sessionCount: number;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+}
+
+export interface HelpdeskFortigateSessionEntry {
+  sessionId: string;
+  srcIp: string;
+  srcPort: number | null;
+  dstIp: string;
+  dstPort: number | null;
+  dstHostname: string;
+  protocol: string;
+  protocolNumber: number | null;
+  service: string;
+  application: string;
+  appCategory: string;
+  username: string;
+  srcInterface: string;
+  dstInterface: string;
+  policyId: number | null;
+  policyName: string;
+  natIp: string;
+  natPort: number | null;
+  isNat: boolean;
+  isVpnTraffic: boolean;
+  isInternalDestination: boolean;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+  txPackets: number;
+  rxPackets: number;
+  durationSec: number | null;
+  expirySec: number | null;
+}
+
+export interface HelpdeskFortigateInternalPathEntry {
+  destinationIp: string;
+  destinationHostname: string;
+  destinationPorts: number[];
+  services: string[];
+  applications: string[];
+  protocols: string[];
+  srcTunnelIp: string;
+  srcInterface: string;
+  dstInterface: string;
+  policyIds: number[];
+  policyNames: string[];
+  sessionCount: number;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+}
+
+export interface HelpdeskFortigateInspectionResult {
+  collectedAt: string;
+  durationMs: number;
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  query: {
+    targetIp: string;
+    targetUsername: string;
+    vdom: string;
+  };
+  resolvedIdentity: {
+    primaryIp: string;
+    primaryUsername: string;
+    discoveredIps: string[];
+    discoveredUsernames: string[];
+    vpnTunnelIps: string[];
+    isQuarantinedOrBanned: boolean;
+    bannedDetails: Array<{ ip: string; cause: string; remainingSec: number | null }>;
+  };
+  firewallSystem: {
+    hostname: string;
+    model: string;
+    serial: string;
+    version: string;
+    build: string;
+    vdom: string;
+    availableVdoms: string[];
+  };
+  internetAuth: {
+    isAuthenticated: boolean;
+    status: 'authenticated' | 'not_authenticated' | 'unavailable';
+    primaryMethod: string;
+    primaryGroups: string[];
+    records: HelpdeskFortigateAuthRecord[];
+  };
+  endpointDevices: HelpdeskFortigateDetectedDevice[];
+  trafficSummary: {
+    activeSessionCount: number;
+    totalTxBytes: number;
+    totalRxBytes: number;
+    totalBytes: number;
+    vpnTxBytes: number;
+    vpnRxBytes: number;
+    wanSessionCount: number;
+    internalSessionCount: number;
+    matchedPoliciesCount: number;
+    topDestinations: Array<{
+      dstIp: string;
+      dstHostname: string;
+      isInternal: boolean;
+      service: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+    }>;
+    topApplications: Array<{
+      name: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+    }>;
+  };
+  matchedPolicies: HelpdeskFortigateMatchedPolicy[];
+  vpnStatus: {
+    hasActiveVpn: boolean;
+    isFortiClientActive: boolean;
+    primaryVpnType: string;
+    tunnels: HelpdeskFortigateVpnTunnel[];
+    internalPaths: HelpdeskFortigateInternalPathEntry[];
+  };
+  sessions: HelpdeskFortigateSessionEntry[];
+  sessionsTruncated: boolean;
+  moduleDiagnostics: HelpdeskFortigateModuleDiagnostic[];
+}
+
+export interface HelpdeskFortigateHistoryItem {
+  id: string;
+  connectorId: string;
+  connectorName: string;
+  fortigateHost: string;
+  vdom: string;
+  targetIp: string;
+  targetUsername: string;
+  resolvedIp: string;
+  resolvedUsername: string;
+  deviceHostname: string;
+  deviceMac: string;
+  deviceOs: string;
+  isAuthenticated: boolean;
+  authMethod: string;
+  vpnActive: boolean;
+  vpnType: string;
+  vpnTunnelIp: string;
+  activeSessionCount: number;
+  matchedPolicyCount: number;
+  totalTxBytes: number;
+  totalRxBytes: number;
+  internalPathsCount: number;
+  durationMs: number;
+  status: 'success' | 'not_found' | 'failed';
+  errorMessage?: string;
+  actorName: string;
+  actorRole: string;
+  checkedAt: string;
+}
+
+export interface HelpdeskFortigateHistoryResponse {
+  success: boolean;
+  scope: 'all' | 'own';
+  items: HelpdeskFortigateHistoryItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  stats: {
+    totalInspections: number;
+    uniqueTargets: number;
+    authenticatedCount: number;
+    vpnActiveCount: number;
+    failedCount: number;
+    lastCheckedAt: string | null;
+  };
+}
+
+export async function fetchHelpdeskFortigateConnectors(): Promise<{
+  success: boolean;
+  connectors: HelpdeskFortigateConnectorOption[];
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/fortigate/connectors`, {
+    method: 'GET',
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to load FortiGate API connectors (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function inspectHelpdeskFortigate(payload: {
+  connectorId: string;
+  targetIp?: string;
+  targetUsername?: string;
+  vdom?: string;
+  operatorUsername: string;
+  operatorPassword: string;
+  skipHistory?: boolean;
+}): Promise<{
+  success: boolean;
+  historyId: string | null;
+  data: HelpdeskFortigateInspectionResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate/inspect`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `FortiGate user inspection failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchHelpdeskFortigateHistory(params?: {
+  search?: string;
+  status?: 'all' | 'success' | 'not_found' | 'failed';
+  page?: number;
+  pageSize?: number;
+}): Promise<HelpdeskFortigateHistoryResponse> {
+  const qs = new URLSearchParams();
+  if (params?.search) qs.set('search', params.search);
+  if (params?.status && params.status !== 'all') qs.set('status', params.status);
+  if (params?.page) qs.set('page', String(params.page));
+  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+  const q = qs.toString();
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate/history${q ? `?${q}` : ''}`,
+    { method: 'GET' }
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to load FortiGate inspection history (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function deleteHelpdeskFortigateHistoryItem(
+  id: string
+): Promise<{ success: boolean }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate/history/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to delete FortiGate history item (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function clearHelpdeskFortigateHistory(): Promise<{
+  success: boolean;
+  clearedCount: number;
+  scope: 'all' | 'own';
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/fortigate/history`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to clear FortiGate history (${res.status})`);
+  }
+  return res.json();
+}
+
 
 
 

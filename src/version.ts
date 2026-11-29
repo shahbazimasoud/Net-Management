@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.507.2';
+export const APP_VERSION = '1.508.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.508.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'افزودن صفحه جدید پایش فورتی‌گیت (کاربر، ترافیک، پالیسی و VPN) در زیرمنوی هلپ‌دسک',
+    title_en: 'Add Dedicated HelpDesk FortiGate User, Bandwidth, Policy & VPN Inspector Page',
+    changes: [
+      'افزودن زیرصفحه جدید «پایش فورتی‌گیت (کاربر، ترافیک و VPN)» (`helpdesk-fortigate`) در زیرمنوی هلپ‌دسک همراه با دسترسی RBAC اختصاصی (`canViewHelpdeskFortigate`)، ذخیره‌سازی تاریخچه در PostgreSQL (`helpdesk_fortigate_history`) و نگهداری امن نام کاربری/رمز اپراتور هلپ‌دسک منحصراً در RAM (`helpdeskFortigateRamSession`).',
+      'احراز هویت سرور-محور اپراتور هلپ‌دسک (اعتبارسنجی رمز عبور در بک‌اند برابر حساب محلی یا Active Directory LDAP بدون ذخیره یا ارسال رمز در تاریخچه و مرورگر) و دریافت داده‌های واقعی از کانکتورهای تعریف‌شده فورتی‌گیت (FortiOS 6.x و 7.x).',
+      'نمایش دسته‌بندی‌شده و مهندسی وضعیت احراز هویت اینترنت (Firewall Auth / FSSO / گروه کاربری / MAC / سیستم‌عامل)، نمودار گرافیکی زنده سرعت Send/Receive (محاسبه واقعی از دلتای کانترهای FortiOS) به همراه نمودار میله‌ای Top Apps/Destinations، پالیسی‌های مچ‌شده فایروال و سشن‌های فعال.',
+      'پایش اختصاصی وضعیت VPN و FortiClient (تفکیک SSL-VPN / IPsec) و استخراج خودکار مسیرهای داخلی و مقصدهای شبکه که کاربر هم‌اکنون از طریق تانل FortiClient به آن‌ها متصل است.'
+    ],
+    changes_en: [
+      'Added new HelpDesk sub-page "FortiGate User & Traffic" (`helpdesk-fortigate`) with dedicated RBAC permission (`canViewHelpdeskFortigate`), PostgreSQL inspection history (`helpdesk_fortigate_history`), and strictly RAM-only operator credential state (`helpdeskFortigateRamSession`).',
+      'Implemented server-side HelpDesk operator credential verification (against local account hashes or Active Directory LDAP bind) before querying live FortiGate API connectors (supporting both FortiOS 6.x and 7.x).',
+      'Delivered structured bilingual telemetry sections: Internet / Firewall / FSSO auth status & detected endpoint device, responsive live TX/RX speed area charts calculated strictly from real FortiOS session byte-counter deltas plus Top Applications & Top Destinations charts, matched CMDB firewall policies, and live session table.',
+      'Added dedicated VPN & FortiClient inspector tab separating SSL-VPN vs IPsec tunnels and extracting exact internal network paths/destinations actively traversed over the FortiClient tunnel.'
+    ]
+  },
   {
     version: '1.507.2',
     releaseDate: '2026-11-29',

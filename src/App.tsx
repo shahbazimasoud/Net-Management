@@ -44,6 +44,8 @@ import { HelpDeskGroupsView } from './components/HelpDeskGroupsView';
 import { wipeHelpdeskGroupRamOnLogout } from './services/helpdeskGroupRamSession';
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
+import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
+import { wipeHelpdeskFortigateRamOnLogout } from './services/helpdeskFortigateRamSession';
 import { NetworkToolsMenu } from './components/tools/NetworkToolsMenu';
 import { ToolsDock, StandardModalId, MinimizedStandardModal } from './components/tools/ToolsDock';
 import { NetworkToolId, ActiveToolState } from './components/tools/types';
@@ -484,6 +486,7 @@ export default function App() {
         'helpdesk-users',
         'helpdesk-groups',
         'helpdesk-switch-locator',
+        'helpdesk-fortigate',
         'ports',
         'scanner',
         'templates',
@@ -795,6 +798,7 @@ export default function App() {
       wipeHelpdeskUserRamOnLogout();
       wipeHelpdeskGroupRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
+      wipeHelpdeskFortigateRamOnLogout();
     }
   }, [isAuthenticated]);
 
@@ -2243,6 +2247,18 @@ export default function App() {
                   void openTerminal(targetDev, port);
                 }
               }}
+            />
+          )}
+
+          {activeTab === 'helpdesk-fortigate' && (
+            <HelpDeskFortigateView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToApiSettings={
+                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+              }
             />
           )}
 

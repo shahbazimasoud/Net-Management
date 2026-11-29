@@ -307,6 +307,10 @@ import {
   queryHelpdeskSwitchLocatorHistoryFromDb,
   deleteHelpdeskSwitchLocatorHistoryFromDb,
   clearHelpdeskSwitchLocatorHistoryFromDb,
+  addHelpdeskFortigateHistoryInDb,
+  queryHelpdeskFortigateHistoryFromDb,
+  deleteHelpdeskFortigateHistoryFromDb,
+  clearHelpdeskFortigateHistoryFromDb,
   HelpdeskExceptionRuleType,
   listHelpdeskExceptionsFromDb,
   createHelpdeskExceptionInDb,
@@ -693,6 +697,11 @@ import {
   syncServerNtp,
   isValidTimezone,
 } from './serverTimeManager';
+import {
+  listAvailableFortigateConnectors,
+  verifyHelpdeskOperatorCredentials,
+  inspectFortigateUserAndTraffic,
+} from './fortigateHelpdeskService';
 import {
   MAX_SCAN_IPS,
   DEFAULT_CONCURRENCY,
@@ -7954,6 +7963,8 @@ async function resolveHelpdeskAuth(
     | 'ad_group_history'
     | 'switch_locator'
     | 'switch_locator_history'
+    | 'fortigate'
+    | 'fortigate_history'
     | 'power_control'
     | 'manage_exceptions'
     | 'send_message'
@@ -8022,12 +8033,18 @@ async function resolveHelpdeskAuth(
       ? effectivePolicy.canViewHelpdeskSwitchLocator === true
       : canView && effectivePolicy?.canRunHelpdeskDiagnostics === true);
   const canManageSwitchLocatorHistory = canSwitchLocator;
-  const canStatus = hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator;
+  const canFortigate =
+    hasFullHelpdeskAccess ||
+    (effectivePolicy?.canViewHelpdeskFortigate !== undefined
+      ? effectivePolicy.canViewHelpdeskFortigate === true
+      : canView && effectivePolicy?.canRunHelpdeskDiagnostics === true);
+  const canManageFortigateHistory = canFortigate;
+  const canStatus = hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate;
   const canPowerControl = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canPowerControlHelpdeskEndpoints === true);
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
     hasFullHelpdeskAccess ||
-    ((canDiagnostics || canDomainUsers || canAdUsers || canAdGroups || canSwitchLocator) &&
+    ((canDiagnostics || canDomainUsers || canAdUsers || canAdGroups || canSwitchLocator || canFortigate) &&
       effectivePolicy?.canViewAllHelpdeskHistory === true);
   // Strict: Connection History across all operators is restricted exclusively to Super Admin
   const canViewAllConnectionHistory = Boolean(isSuperAdmin);
@@ -8084,6 +8101,10 @@ async function resolveHelpdeskAuth(
       ? canSwitchLocator
       : requiredPerm === 'switch_locator_history'
       ? canManageSwitchLocatorHistory
+      : requiredPerm === 'fortigate'
+      ? canFortigate
+      : requiredPerm === 'fortigate_history'
+      ? canManageFortigateHistory
       : requiredPerm === 'manage_exceptions'
       ? canManageExceptions
       : requiredPerm === 'send_message'
@@ -8182,6 +8203,14 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit managing Switch Port Locator history (canViewHelpdeskSwitchLocator).',
         fa: 'عدم دسترسی: پالیسی شما فاقد مجوز مدیریت تاریخچه ردیاب پورت سوئیچ است.',
       },
+      fortigate: {
+        en: 'Access denied: Your policy does not permit accessing FortiGate User & Traffic Inspector (canViewHelpdeskFortigate).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز استفاده از بخش پایش کاربر و ترافیک فورتی‌گیت (canViewHelpdeskFortigate) است.',
+      },
+      fortigate_history: {
+        en: 'Access denied: Your policy does not permit managing FortiGate inspection history (canViewHelpdeskFortigate).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مدیریت تاریخچه پایش فورتی‌گیت است.',
+      },
       power_control: {
         en: 'Access denied: Your policy does not permit remote workstation shutdown or restart (canPowerControlHelpdeskEndpoints).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز خاموش کردن یا ری‌استارت از راه دور سیستم (canPowerControlHelpdeskEndpoints) است.',
@@ -8221,6 +8250,7 @@ async function resolveHelpdeskAuth(
   if (
     req.method === 'POST' &&
     !reqPath.startsWith('/helpdesk/exceptions') &&
+    !reqPath.startsWith('/helpdesk/fortigate') &&
     String(req.body?.targetIp || '').trim().length > 0
   ) {
     const target = extractHelpdeskTargetFromBody(req.body);
@@ -8343,6 +8373,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskUsers: canAdUsers,
       canViewHelpdeskGroups: canAdGroups,
       canViewHelpdeskSwitchLocator: canSwitchLocator,
+      canViewHelpdeskFortigate: canFortigate,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
       canViewHelpdeskEventViewer: canEventViewer,
@@ -9670,6 +9701,334 @@ apiRouter.delete('/helpdesk/switch-locator/history', async (req: Request, res: R
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to clear Switch Locator history',
+    });
+  }
+});
+
+// ============================================================================
+// HelpDesk FortiGate User, Policy, Bandwidth & VPN/FortiClient Inspector
+// ============================================================================
+
+// GET /helpdesk/fortigate/connectors - Non-secret list of enabled FortiGate connectors from Settings -> API
+apiRouter.get('/helpdesk/fortigate/connectors', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'fortigate');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectors = await listAvailableFortigateConnectors();
+    return res.json({ success: true, connectors });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to list FortiGate API connectors',
+      errorFa: 'خطا در دریافت لیست کانکتورهای API فورتی‌گیت',
+    });
+  }
+});
+
+// POST /helpdesk/fortigate/inspect - Verify HelpDesk operator credentials and query live FortiGate REST API
+apiRouter.post('/helpdesk/fortigate/inspect', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+
+  const connectorId = String(req.body?.connectorId || '').trim();
+  const targetIp = String(req.body?.targetIp || '').trim();
+  const targetUsername = String(req.body?.targetUsername || '').trim();
+  const vdom = String(req.body?.vdom || '').trim();
+  const operatorUsername = String(req.body?.operatorUsername || '').trim();
+  const operatorPassword = String(req.body?.operatorPassword || '');
+  const skipHistory = req.body?.skipHistory === true;
+
+  // Step 1: Verify HelpDesk operator's own username & password (Local DB or Active Directory)
+  const opVerify = await verifyHelpdeskOperatorCredentials({
+    sessionUser: {
+      userId: auth.user.userId,
+      username: auth.user.username,
+      userType: auth.user.userType,
+    },
+    operatorUsername,
+    operatorPassword,
+    hasFullAccess: auth.hasFullHelpdeskAccess,
+  });
+
+  if (!opVerify.ok) {
+    const failOp = opVerify as { ok: false; status: number; error: string; errorFa: string };
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_fortigate_operator_auth_failed',
+      title: `خطای احراز هویت اپراتور در بخش فورتی‌گیت (${operatorUsername || auth.actorName})`,
+      title_en: `FortiGate HelpDesk Operator Auth Failed (${operatorUsername || auth.actorName})`,
+      description: failOp.errorFa,
+      description_en: failOp.error,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'denied',
+      severity: 'warning',
+      targetName: targetIp || targetUsername || 'FortiGate',
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.status(failOp.status).json({
+      success: false,
+      error: failOp.error,
+      errorFa: failOp.errorFa,
+    });
+  }
+
+  try {
+    const data = await inspectFortigateUserAndTraffic({
+      connectorId,
+      targetIp,
+      targetUsername,
+      vdom,
+    });
+
+    const hasFindings =
+      data.internetAuth.isAuthenticated ||
+      data.trafficSummary.activeSessionCount > 0 ||
+      data.vpnStatus.hasActiveVpn ||
+      data.endpointDevices.length > 0;
+    const historyStatus: 'success' | 'not_found' = hasFindings ? 'success' : 'not_found';
+
+    let savedHistoryId: string | null = null;
+    if (!skipHistory) {
+      const saved = await addHelpdeskFortigateHistoryInDb({
+        connectorId: data.connector.id,
+        connectorName: data.connector.name,
+        fortigateHost: data.firewallSystem.hostname || data.connector.baseUrl,
+        vdom: data.firewallSystem.vdom,
+        targetIp: data.query.targetIp,
+        targetUsername: data.query.targetUsername,
+        resolvedIp: data.resolvedIdentity.primaryIp,
+        resolvedUsername: data.resolvedIdentity.primaryUsername,
+        deviceHostname: data.endpointDevices[0]?.hostname || '',
+        deviceMac: data.endpointDevices[0]?.macAddress || '',
+        deviceOs: [data.endpointDevices[0]?.osName, data.endpointDevices[0]?.osVersion]
+          .filter(Boolean)
+          .join(' '),
+        isAuthenticated: data.internetAuth.isAuthenticated,
+        authMethod: data.internetAuth.primaryMethod,
+        vpnActive: data.vpnStatus.hasActiveVpn,
+        vpnType: data.vpnStatus.primaryVpnType,
+        vpnTunnelIp: data.resolvedIdentity.vpnTunnelIps[0] || '',
+        activeSessionCount: data.trafficSummary.activeSessionCount,
+        matchedPolicyCount: data.matchedPolicies.length,
+        totalTxBytes: data.trafficSummary.totalTxBytes,
+        totalRxBytes: data.trafficSummary.totalRxBytes,
+        internalPathsCount: data.vpnStatus.internalPaths.length,
+        durationMs: data.durationMs,
+        status: historyStatus,
+        errorMessage: '',
+        actorName: auth.actorName,
+        actorRole: auth.actorRole,
+      }).catch(() => null);
+      savedHistoryId = saved?.id || null;
+
+      await addPortalAuditLog({
+        category: 'helpdesk',
+        action: 'helpdesk_fortigate_inspect',
+        title: `پایش فورتی‌گیت برای ${data.query.targetUsername || data.query.targetIp} (اپراتور: ${opVerify.verifiedUsername})`,
+        title_en: `FortiGate User & Traffic Inspection: ${data.query.targetUsername || data.query.targetIp} (Operator: ${opVerify.verifiedUsername})`,
+        description: `وضعیت احراز هویت: ${data.internetAuth.isAuthenticated ? 'تاییدشده' : 'نامشخص/عدم احراز'} | نشست فعال: ${data.trafficSummary.activeSessionCount} | VPN: ${data.vpnStatus.hasActiveVpn ? data.vpnStatus.primaryVpnType : 'ندارد'} | مسیر داخلی VPN: ${data.vpnStatus.internalPaths.length}.`,
+        description_en: `Auth: ${data.internetAuth.status} | Active sessions: ${data.trafficSummary.activeSessionCount} | Matched policies: ${data.matchedPolicies.length} | VPN: ${data.vpnStatus.hasActiveVpn ? data.vpnStatus.primaryVpnType : 'None'} | Internal VPN paths: ${data.vpnStatus.internalPaths.length}.`,
+        userName: auth.actorName,
+        userRole: auth.actorRole,
+        status: 'success',
+        severity: 'info',
+        targetName: data.resolvedIdentity.primaryUsername || data.resolvedIdentity.primaryIp || data.connector.name,
+        clientIp: auth.clientIp,
+        metadata: {
+          connectorId: data.connector.id,
+          connectorName: data.connector.name,
+          verifiedVia: opVerify.verifiedVia,
+          targetIp: data.query.targetIp,
+          targetUsername: data.query.targetUsername,
+          sessions: data.trafficSummary.activeSessionCount,
+          vpnActive: data.vpnStatus.hasActiveVpn,
+        },
+      }).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      historyId: savedHistoryId,
+      data,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to inspect FortiGate user and traffic');
+    if (!skipHistory) {
+      await addHelpdeskFortigateHistoryInDb({
+        connectorId,
+        connectorName: '',
+        fortigateHost: '',
+        vdom,
+        targetIp,
+        targetUsername,
+        resolvedIp: targetIp,
+        resolvedUsername: targetUsername,
+        deviceHostname: '',
+        deviceMac: '',
+        deviceOs: '',
+        isAuthenticated: false,
+        authMethod: '',
+        vpnActive: false,
+        vpnType: '',
+        vpnTunnelIp: '',
+        activeSessionCount: 0,
+        matchedPolicyCount: 0,
+        totalTxBytes: 0,
+        totalRxBytes: 0,
+        internalPathsCount: 0,
+        durationMs: 0,
+        status: 'failed',
+        errorMessage: msg.slice(0, 300),
+        actorName: auth.actorName,
+        actorRole: auth.actorRole,
+      }).catch(() => {});
+    }
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_fortigate_inspect_failed',
+      title: `خطا در پایش فورتی‌گیت برای ${targetUsername || targetIp || 'Target'}`,
+      title_en: `FortiGate Inspection Failed: ${targetUsername || targetIp || 'Target'}`,
+      targetIp: targetIp || targetUsername,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|required|please/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+// GET /helpdesk/fortigate/history
+apiRouter.get('/helpdesk/fortigate/history', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'fortigate');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const actorAliases = canViewAll
+      ? undefined
+      : Array.from(
+          new Set(
+            [auth.actorName, auth.user?.username, auth.user?.fullName]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+    const rawStatus = String(req.query.status || 'all').trim().toLowerCase();
+    const status =
+      rawStatus === 'success' || rawStatus === 'not_found' || rawStatus === 'failed'
+        ? rawStatus
+        : 'all';
+    const result = await queryHelpdeskFortigateHistoryFromDb({
+      search: String(req.query.search || ''),
+      status,
+      page: Number(req.query.page || 1),
+      pageSize: Number(req.query.pageSize || 15),
+      actorAliases,
+    });
+    return res.json({ success: true, scope: canViewAll ? 'all' : 'own', ...result });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load FortiGate inspection history',
+      errorFa: 'خطا در دریافت تاریخچه پایش فورتی‌گیت',
+    });
+  }
+});
+
+// DELETE /helpdesk/fortigate/history/:id
+apiRouter.delete('/helpdesk/fortigate/history/:id', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'fortigate_history');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'History record ID is required' });
+    }
+    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const actorAliases = canViewAll
+      ? undefined
+      : Array.from(
+          new Set(
+            [auth.actorName, auth.user?.username, auth.user?.fullName]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+    const removed = await deleteHelpdeskFortigateHistoryFromDb(id, actorAliases);
+    if (removed.forbidden) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: You can only delete your own FortiGate inspection history records.',
+        errorFa: 'عدم دسترسی: شما فقط مجاز به حذف سوابق پایش مربوط به خودتان هستید.',
+      });
+    }
+    if (!removed.deleted) {
+      return res.status(404).json({ success: false, error: 'History record not found' });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to delete FortiGate inspection history record',
+    });
+  }
+});
+
+// DELETE /helpdesk/fortigate/history
+apiRouter.delete('/helpdesk/fortigate/history', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'fortigate_history');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const actorAliases = canViewAll
+      ? undefined
+      : Array.from(
+          new Set(
+            [auth.actorName, auth.user?.username, auth.user?.fullName]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+    const clearedCount = await clearHelpdeskFortigateHistoryFromDb(actorAliases);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_fortigate_history_clear_all',
+      title: canViewAll
+        ? `پاک‌سازی کامل تاریخچه پایش فورتی‌گیت (${clearedCount} رکورد)`
+        : `پاک‌سازی تاریخچه شخصی پایش فورتی‌گیت (${clearedCount} رکورد)`,
+      title_en: canViewAll
+        ? `Cleared All FortiGate Inspection History (${clearedCount} records)`
+        : `Cleared Own FortiGate Inspection History (${clearedCount} records)`,
+      description: `کاربر ${auth.actorName} ${canViewAll ? 'کل' : 'سوابق شخصی'} تاریخچه پایش فورتی‌گیت (${clearedCount} مورد) را پاک کرد.`,
+      description_en: `Operator ${auth.actorName} cleared ${clearedCount} ${canViewAll ? '' : 'own '}FortiGate inspection history records.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'warning',
+      targetName: 'helpdesk_fortigate_history',
+      clientIp: auth.clientIp,
+      metadata: { clearedCount, scope: canViewAll ? 'all' : 'own' },
+    }).catch(() => {});
+    return res.json({ success: true, clearedCount, scope: canViewAll ? 'all' : 'own' });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to clear FortiGate inspection history',
     });
   }
 });
