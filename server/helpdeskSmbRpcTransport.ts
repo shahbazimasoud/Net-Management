@@ -1181,6 +1181,7 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
   const runId = crypto.randomBytes(6).toString('hex');
   const svcName = `NetTopoHD_${runId}`;
   const psRelPath = `Temp\\nt_hd_${runId}.ps1`;
+  const startedRelPath = `Temp\\nt_hd_${runId}.started`;
   const outRelPath = `Temp\\nt_hd_${runId}.out`;
   const errRelPath = `Temp\\nt_hd_${runId}.err`;
   const doneRelPath = `Temp\\nt_hd_${runId}.done`;
@@ -1207,14 +1208,17 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
 
     // 1. Connect to ADMIN$ and stage the hardcoded allowlisted PowerShell script
     //    with atomic UTF-8 stdout/stderr/.done file capture inside PowerShell itself
-    //    (zero cmd.exe escaping hazards, zero partial-read races, and immune to 30s SCM timeout).
+    //    (compatible with PowerShell 2.0..5.1+, zero Session-0 console handle crashes).
     adminTreeId = await client.treeConnect('ADMIN$');
     const wrappedPs = [
       `$OutputEncoding = [System.Text.Encoding]::UTF8`,
-      `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
+      `try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}`,
+      `$__ntUtf8NoBom = New-Object System.Text.UTF8Encoding($false)`,
+      `$__ntStartedPath = "$env:SystemRoot\\${startedRelPath}"`,
       `$__ntOutPath = "$env:SystemRoot\\${outRelPath}"`,
       `$__ntErrPath = "$env:SystemRoot\\${errRelPath}"`,
       `$__ntDonePath = "$env:SystemRoot\\${doneRelPath}"`,
+      `try { [System.IO.File]::WriteAllText($__ntStartedPath, '1', $__ntUtf8NoBom) } catch {}`,
       `$__ntExit = 0`,
       `try {`,
       `  $__ntRes = & {`,
@@ -1229,15 +1233,15 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
       `      $__ntOut.Add([string]$__ntItem)`,
       `    }`,
       `  }`,
-      `  [System.IO.File]::WriteAllText($__ntOutPath, ($__ntOut -join "\`n"), [System.Text.UTF8Encoding]::new($false))`,
+      `  [System.IO.File]::WriteAllText($__ntOutPath, ($__ntOut -join "\`n"), $__ntUtf8NoBom)`,
       `  if ($__ntErr.Count -gt 0) {`,
-      `    [System.IO.File]::WriteAllText($__ntErrPath, ($__ntErr -join "\`n"), [System.Text.UTF8Encoding]::new($false))`,
+      `    [System.IO.File]::WriteAllText($__ntErrPath, ($__ntErr -join "\`n"), $__ntUtf8NoBom)`,
       `  }`,
       `} catch {`,
       `  $__ntExit = 1`,
-      `  [System.IO.File]::WriteAllText($__ntErrPath, ($_.Exception.Message | Out-String), [System.Text.UTF8Encoding]::new($false))`,
+      `  [System.IO.File]::WriteAllText($__ntErrPath, ($_.Exception.Message | Out-String), $__ntUtf8NoBom)`,
       `} finally {`,
-      `  [System.IO.File]::WriteAllText($__ntDonePath, [string]$__ntExit, [System.Text.UTF8Encoding]::new($false))`,
+      `  [System.IO.File]::WriteAllText($__ntDonePath, [string]$__ntExit, $__ntUtf8NoBom)`,
       `}`,
     ].join('\r\n');
 
@@ -1279,8 +1283,9 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     hScm = Buffer.from(scmRes.subarray(0, 20));
 
     // 4. RCreateServiceW (Opnum 12) — detached one-shot service executing only our staged allowlisted script
+    //    Use full powershell.exe path + -InputFormat None + /B + < NUL so Session-0 never blocks on stdin or console creation.
     const cmdLine =
-      `%COMSPEC% /Q /C start "" /MIN powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%SystemRoot%\\${psRelPath}"`;
+      `%COMSPEC% /Q /C start "" /B "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -InputFormat None -ExecutionPolicy Bypass -File "%SystemRoot%\\${psRelPath}" < NUL`;
 
     const svcNameNdr = encodeNdrUnicodeString(svcName); // [in, string] ref pointer -> no referentId
     const displayNameNdr = encodeNdrUnicodeString(`NetTopology HelpDesk Task (${runId})`, 0x00020000); // [in, string, unique]
@@ -1324,18 +1329,30 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     await rpcCall(0, 'RCloseServiceHandle', hScm).catch(() => {});
     hScm = null;
 
-    // 7. Poll ADMIN$\Temp\nt_hd_<id>.done until script finishes
+    // 7. Adaptive polling on ADMIN$\Temp\nt_hd_<id>.done until script finishes
     const deadline = Date.now() + timeoutMs;
     let doneBuf: Buffer | null = null;
+    let pollIdx = 0;
     while (Date.now() < deadline) {
       doneBuf = await client.readFileIfExists(adminTreeId, doneRelPath);
       if (doneBuf !== null) break;
-      await new Promise((r) => setTimeout(r, 400));
+      const delayMs = pollIdx < 10 ? 120 : pollIdx < 25 ? 220 : 350;
+      pollIdx++;
+      await new Promise((r) => setTimeout(r, delayMs));
     }
 
     if (doneBuf === null) {
+      const startedBuf = await client.readFileIfExists(adminTreeId, startedRelPath).catch(() => null);
+      const errPreviewBuf = await client.readFileIfExists(adminTreeId, errRelPath).catch(() => null);
+      const errPreview = errPreviewBuf ? errPreviewBuf.toString('utf-8').replace(/^\uFEFF/, '').trim().slice(0, 260) : '';
+      const sec = Math.round(timeoutMs / 1000);
+      if (!startedBuf) {
+        throw new Error(
+          `Domain Admin SMB/RPC command on ${opts.host} timed out after ${sec}s before PowerShell started (check Endpoint Antivirus / AppLocker / PowerShell policy blocking %SystemRoot%\\Temp scripts).${errPreview ? ` Details: ${errPreview}` : ''}`
+        );
+      }
       throw new Error(
-        `Domain Admin SMB/RPC command on ${opts.host} timed out after ${Math.round(timeoutMs / 1000)}s waiting for output.`
+        `Domain Admin SMB/RPC command on ${opts.host} timed out after ${sec}s waiting for output.${errPreview ? ` Partial error: ${errPreview}` : ''}`
       );
     }
 
@@ -1362,6 +1379,7 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     }
     if (adminTreeId !== null) {
       await client.deleteFileBestEffort(adminTreeId, psRelPath);
+      await client.deleteFileBestEffort(adminTreeId, startedRelPath);
       await client.deleteFileBestEffort(adminTreeId, outRelPath);
       await client.deleteFileBestEffort(adminTreeId, errRelPath);
       await client.deleteFileBestEffort(adminTreeId, doneRelPath);

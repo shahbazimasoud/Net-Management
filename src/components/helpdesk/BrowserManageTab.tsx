@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Globe,
@@ -112,10 +112,35 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => {
+    try {
+      a.remove();
+    } catch {}
+    URL.revokeObjectURL(url);
+  }, 4000);
+}
+
+interface CachedBookmarkBackupEntry {
+  result: HelpdeskBrowserBookmarkBackupResult;
+  htmlFilename: string;
+  htmlContent: string;
+  htmlUrl: string;
+  jsonFilename: string;
+  jsonContent: string;
+  jsonUrl: string;
+}
+
+function revokeBackupEntryUrls(entry: CachedBookmarkBackupEntry) {
+  try {
+    URL.revokeObjectURL(entry.htmlUrl);
+  } catch {}
+  try {
+    URL.revokeObjectURL(entry.jsonUrl);
+  } catch {}
 }
 
 interface PendingConfirmState {
@@ -187,11 +212,18 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
   const [selectedExtKeys, setSelectedExtKeys] = useState<string[]>([]);
   const [showUninstalledBrowsers, setShowUninstalledBrowsers] = useState(false);
 
-  // Bookmarks backup state
+  // Bookmarks backup state & synchronous Blob cache
   const [backingUpKey, setBackingUpKey] = useState<string | null>(null);
+  const [cachedBackups, setCachedBackups] = useState<Record<string, CachedBookmarkBackupEntry>>({});
+  const cachedBackupsRef = useRef<Record<string, CachedBookmarkBackupEntry>>({});
   const [backupNotice, setBackupNotice] = useState<{
     ok: boolean;
+    scopeKey: string;
     message: string;
+    htmlFilename?: string;
+    htmlUrl?: string;
+    jsonFilename?: string;
+    jsonUrl?: string;
   } | null>(null);
 
   // Form validation notice
@@ -203,7 +235,20 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
   const [confirmBlockPolicy, setConfirmBlockPolicy] = useState(false);
 
   useEffect(() => {
+    cachedBackupsRef.current = cachedBackups;
+  }, [cachedBackups]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(cachedBackupsRef.current).forEach(revokeBackupEntryUrls);
+    };
+  }, []);
+
+  useEffect(() => {
     setSelectedExtKeys([]);
+    setBackupNotice(null);
+    Object.values(cachedBackupsRef.current).forEach(revokeBackupEntryUrls);
+    setCachedBackups({});
     if (data?.proxy?.winInet) {
       const wi = data.proxy.winInet;
       if (wi.autoConfigUrl) {
@@ -347,6 +392,32 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
     format: 'html' | 'json',
     profile?: HelpdeskManagedProfileInfo
   ) => {
+    const scopeKey = profile ? profile.id : 'all';
+    const existing = cachedBackups[scopeKey];
+    if (existing) {
+      if (format === 'html') {
+        triggerFileDownload(existing.htmlFilename, existing.htmlContent, 'text/html;charset=utf-8');
+      } else {
+        triggerFileDownload(
+          existing.jsonFilename,
+          existing.jsonContent,
+          'application/json;charset=utf-8'
+        );
+      }
+      setBackupNotice({
+        ok: true,
+        scopeKey,
+        message: isEn
+          ? `Downloaded ${existing.result.totalBookmarks} bookmark(s) across ${existing.result.profilesExported} profile(s) as ${format.toUpperCase()}.`
+          : `فایل بکاپ (${format.toUpperCase()}) شامل ${existing.result.totalBookmarks} بوکمارک از ${existing.result.profilesExported} پروفایل با موفقیت دانلود شد.`,
+        htmlFilename: existing.htmlFilename,
+        htmlUrl: existing.htmlUrl,
+        jsonFilename: existing.jsonFilename,
+        jsonUrl: existing.jsonUrl,
+      });
+      return;
+    }
+
     const key = profile ? `${profile.id}:${format}` : `all:${format}`;
     setBackingUpKey(key);
     setBackupNotice(null);
@@ -359,6 +430,7 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
       if (!res) {
         setBackupNotice({
           ok: false,
+          scopeKey,
           message: isEn ? 'Bookmarks backup failed.' : 'پشتیبان‌گیری از بوکمارک‌ها ناموفق بود.',
         });
         return;
@@ -368,41 +440,66 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
       const cleanScope = scopeTag.replace(/[^a-zA-Z0-9._-]/g, '_');
       const dateTag = new Date().toISOString().slice(0, 10);
 
+      const htmlFilename = `bookmarks_${safeHost}_${cleanScope}_${dateTag}.html`;
+      const htmlContent =
+        res.netscapeHtml && res.netscapeHtml.trim().length > 0
+          ? res.netscapeHtml
+          : '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n</DL><p>\n';
+      const jsonFilename = `bookmarks_${safeHost}_${cleanScope}_${dateTag}.json`;
+      const jsonContent = JSON.stringify(
+        {
+          exportedAt: res.collectedAt,
+          hostname: res.hostname,
+          targetIp: res.targetIp,
+          totalBookmarks: res.totalBookmarks,
+          profilesExported: res.profilesExported,
+          bookmarks: res.bookmarks || [],
+          warnings: res.warnings || [],
+        },
+        null,
+        2
+      );
+
+      const entry: CachedBookmarkBackupEntry = {
+        result: res,
+        htmlFilename,
+        htmlContent,
+        htmlUrl: URL.createObjectURL(new Blob([htmlContent], { type: 'text/html;charset=utf-8' })),
+        jsonFilename,
+        jsonContent,
+        jsonUrl: URL.createObjectURL(
+          new Blob([jsonContent], { type: 'application/json;charset=utf-8' })
+        ),
+      };
+
+      setCachedBackups((prev) => {
+        if (prev[scopeKey]) revokeBackupEntryUrls(prev[scopeKey]);
+        return { ...prev, [scopeKey]: entry };
+      });
+
       if (format === 'html') {
-        triggerFileDownload(
-          `bookmarks_${safeHost}_${cleanScope}_${dateTag}.html`,
-          res.netscapeHtml,
-          'text/html;charset=utf-8'
-        );
+        triggerFileDownload(htmlFilename, htmlContent, 'text/html;charset=utf-8');
       } else {
-        triggerFileDownload(
-          `bookmarks_${safeHost}_${cleanScope}_${dateTag}.json`,
-          JSON.stringify(
-            {
-              exportedAt: res.collectedAt,
-              hostname: res.hostname,
-              targetIp: res.targetIp,
-              totalBookmarks: res.totalBookmarks,
-              profilesExported: res.profilesExported,
-              bookmarks: res.bookmarks,
-            },
-            null,
-            2
-          ),
-          'application/json;charset=utf-8'
-        );
+        triggerFileDownload(jsonFilename, jsonContent, 'application/json;charset=utf-8');
       }
+
       setBackupNotice({
         ok: true,
+        scopeKey,
         message: isEn
-          ? `Downloaded ${res.totalBookmarks} bookmark(s) across ${res.profilesExported} profile(s) as ${format.toUpperCase()}.`
-          : `فایل بکاپ (${format.toUpperCase()}) شامل ${res.totalBookmarks} بوکمارک از ${res.profilesExported} پروفایل با موفقیت دانلود شد.`,
+          ? `Prepared ${res.totalBookmarks} bookmark(s) across ${res.profilesExported} profile(s) (${format.toUpperCase()}). If browser blocked auto-download, use the direct save buttons:`
+          : `فایل بکاپ (${format.toUpperCase()}) شامل ${res.totalBookmarks} بوکمارک از ${res.profilesExported} پروفایل آماده شد. اگر مرورگر دانلود خودکار را مسدود کرد، از دکمه‌های ذخیره مستقیم استفاده کنید:`,
+        htmlFilename: entry.htmlFilename,
+        htmlUrl: entry.htmlUrl,
+        jsonFilename: entry.jsonFilename,
+        jsonUrl: entry.jsonUrl,
       });
     } catch (err: any) {
       setBackupNotice({
         ok: false,
+        scopeKey,
         message:
-          err?.message ||
+          (isEn ? err?.message : err?.errorFa || err?.message) ||
           (isEn ? 'Failed to backup browser bookmarks.' : 'خطا در بکاپ‌گیری بوکمارک‌های مرورگر.'),
       });
     } finally {
@@ -677,6 +774,24 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
 
               <button
                 type="button"
+                disabled={backingUpKey !== null}
+                onClick={() => handleBackupDownload('json')}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                  isLightMode
+                    ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                    : 'bg-teal-500/15 border-teal-500/35 text-teal-300 hover:bg-teal-500/25'
+                }`}
+              >
+                {backingUpKey === 'all:json' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileJson className="w-3.5 h-3.5" />
+                )}
+                <span>{isEn ? 'Backup All Bookmarks (JSON)' : 'بکاپ کل بوکمارک‌ها (JSON)'}</span>
+              </button>
+
+              <button
+                type="button"
                 disabled={!canExecuteActions || busyKey !== null}
                 onClick={() =>
                   openConfirmAction('clear_cache', {
@@ -761,7 +876,7 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
       )}
       {backupNotice && (
         <div
-          className={`rounded-xl border p-3.5 flex items-start gap-2.5 text-xs ${
+          className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs ${
             backupNotice.ok
               ? isLightMode
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -769,8 +884,30 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
               : 'bg-rose-500/10 border-rose-500/40 text-rose-500'
           }`}
         >
-          <Download className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="font-medium">{backupNotice.message}</div>
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <Download className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="font-medium break-words">{backupNotice.message}</div>
+          </div>
+          {backupNotice.ok && backupNotice.htmlUrl && backupNotice.jsonUrl && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href={backupNotice.htmlUrl}
+                download={backupNotice.htmlFilename}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition"
+              >
+                <Download className="w-3 h-3" />
+                <span>{isEn ? 'Save HTML' : 'ذخیره HTML'}</span>
+              </a>
+              <a
+                href={backupNotice.jsonUrl}
+                download={backupNotice.jsonFilename}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold transition"
+              >
+                <FileJson className="w-3 h-3" />
+                <span>{isEn ? 'Save JSON' : 'ذخیره JSON'}</span>
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -1562,8 +1699,9 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
                 {filteredProfiles.map((pr) => (
                   <div
                     key={pr.id}
-                    className={`rounded-xl border p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${subSurface}`}
+                    className={`rounded-xl border p-3.5 flex flex-col gap-2.5 ${subSurface}`}
                   >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -1634,39 +1772,76 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={!pr.hasBookmarksFile || backingUpKey !== null}
-                        onClick={() => handleBackupDownload('html', pr)}
-                        title={isEn ? 'Export Netscape HTML bookmarks file' : 'دانلود فایل استاندارد HTML بوکمارک‌ها'}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
-                          isLightMode
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                            : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
-                        }`}
-                      >
-                        {backingUpKey === `${pr.id}:html` ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Download className="w-3 h-3" />
-                        )}
-                        <span>{isEn ? 'Bookmarks .html' : 'بکاپ بوکمارک'}</span>
-                      </button>
+                      {cachedBackups[pr.id] ? (
+                        <>
+                          <a
+                            href={cachedBackups[pr.id].htmlUrl}
+                            download={cachedBackups[pr.id].htmlFilename}
+                            title={isEn ? 'Click to save Netscape HTML bookmarks' : 'کلیک برای ذخیره فایل HTML بوکمارک‌ها'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                              isLightMode
+                                ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-500'
+                                : 'bg-emerald-600 border-emerald-500 text-white hover:bg-emerald-500'
+                            }`}
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{isEn ? 'Save .html' : 'ذخیره HTML'}</span>
+                          </a>
+                          <a
+                            href={cachedBackups[pr.id].jsonUrl}
+                            download={cachedBackups[pr.id].jsonFilename}
+                            title={isEn ? 'Click to save JSON bookmarks' : 'کلیک برای ذخیره فایل JSON بوکمارک‌ها'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                              isLightMode
+                                ? 'bg-teal-600 border-teal-600 text-white hover:bg-teal-500'
+                                : 'bg-teal-600 border-teal-500 text-white hover:bg-teal-500'
+                            }`}
+                          >
+                            <FileJson className="w-3 h-3" />
+                            <span>{isEn ? 'Save JSON' : 'ذخیره JSON'}</span>
+                          </a>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!pr.hasBookmarksFile || backingUpKey !== null}
+                            onClick={() => handleBackupDownload('html', pr)}
+                            title={isEn ? 'Export Netscape HTML bookmarks file' : 'دانلود فایل استاندارد HTML بوکمارک‌ها'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+                              isLightMode
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                            }`}
+                          >
+                            {backingUpKey === `${pr.id}:html` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            <span>{isEn ? 'Bookmarks .html' : 'بکاپ بوکمارک'}</span>
+                          </button>
 
-                      <button
-                        type="button"
-                        disabled={!pr.hasBookmarksFile || backingUpKey !== null}
-                        onClick={() => handleBackupDownload('json', pr)}
-                        title={isEn ? 'Export Bookmarks as JSON' : 'خروجی JSON بوکمارک‌ها'}
-                        className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
-                          isLightMode
-                            ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
-                        }`}
-                      >
-                        <FileJson className="w-3 h-3 text-teal-500" />
-                        <span>JSON</span>
-                      </button>
+                          <button
+                            type="button"
+                            disabled={!pr.hasBookmarksFile || backingUpKey !== null}
+                            onClick={() => handleBackupDownload('json', pr)}
+                            title={isEn ? 'Export Bookmarks as JSON' : 'خروجی JSON بوکمارک‌ها'}
+                            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 ${
+                              isLightMode
+                                ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            {backingUpKey === `${pr.id}:json` ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-teal-500" />
+                            ) : (
+                              <FileJson className="w-3 h-3 text-teal-500" />
+                            )}
+                            <span>JSON</span>
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"
@@ -1772,6 +1947,26 @@ export const BrowserManageTab: React.FC<BrowserManageTabProps> = ({
                         </button>
                       )}
                     </div>
+                    </div>
+                    {backupNotice && backupNotice.scopeKey === pr.id && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                          backupNotice.ok
+                            ? isLightMode
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                            : 'bg-rose-500/10 border-rose-500/40 text-rose-500'
+                        }`}
+                      >
+                        <span className="font-medium break-words">{backupNotice.message}</span>
+                        {cachedBackups[pr.id] && (
+                          <span className="text-[10px] opacity-85">
+                            ({cachedBackups[pr.id].result.totalBookmarks}{' '}
+                            {isEn ? 'bookmarks ready' : 'بوکمارک آماده ذخیره'})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

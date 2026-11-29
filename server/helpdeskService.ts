@@ -867,8 +867,10 @@ class NativeWinRmSession {
 
   private rawPost(
     body: string,
-    authHeader?: string
+    authHeader?: string,
+    timeoutOverrideMs?: number
   ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+    const reqTimeout = Math.max(2500, timeoutOverrideMs || this.timeoutMs);
     return new Promise((resolve, reject) => {
       const lib = this.useHttps ? https : http;
       const bodyBuf = Buffer.from(body, 'utf-8');
@@ -889,7 +891,7 @@ class NativeWinRmSession {
           method: 'POST',
           headers,
           agent: this.agent,
-          timeout: this.timeoutMs,
+          timeout: reqTimeout,
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -905,7 +907,7 @@ class NativeWinRmSession {
       );
 
       req.on('timeout', () => {
-        req.destroy(new Error(`WinRM request to ${this.host}:${this.port} timed out after ${this.timeoutMs}ms`));
+        req.destroy(new Error(`WinRM request to ${this.host}:${this.port} timed out after ${reqTimeout}ms`));
       });
       req.on('error', (err) => reject(err));
       req.write(bodyBuf);
@@ -916,7 +918,8 @@ class NativeWinRmSession {
   private async tryNtlmOrNegotiateHandshake(
     scheme: 'NTLM' | 'Negotiate',
     envelopeXml: string,
-    domainOverride?: string
+    domainOverride?: string,
+    timeoutOverrideMs?: number
   ): Promise<{ ok: boolean; status: number; wwwAuth: string; serverNbDomain: string; body: string }> {
     const type1Buf = createNtlmType1Buffer(WINRM_NTLM_FLAGS);
     const step1Token =
@@ -924,7 +927,7 @@ class NativeWinRmSession {
         ? wrapSpnegoNegTokenInit(type1Buf).toString('base64')
         : type1Buf.toString('base64');
 
-    const type1Res = await this.rawPost('', `${scheme} ${step1Token}`);
+    const type1Res = await this.rawPost('', `${scheme} ${step1Token}`, timeoutOverrideMs);
     const wwwAuthRaw = type1Res.headers['www-authenticate'];
     const wwwAuth = Array.isArray(wwwAuthRaw) ? wwwAuthRaw.join(', ') : String(wwwAuthRaw || '');
 
@@ -943,7 +946,7 @@ class NativeWinRmSession {
         ? wrapSpnegoNegTokenResp(type3.type3Buf).toString('base64')
         : type3.type3Buf.toString('base64');
 
-    const authRes = await this.rawPost(envelopeXml, `${scheme} ${step3Token}`);
+    const authRes = await this.rawPost(envelopeXml, `${scheme} ${step3Token}`, timeoutOverrideMs);
     if (authRes.status >= 200 && authRes.status < 300) {
       this.authMode = scheme === 'Negotiate' ? 'negotiate' : 'ntlm';
       return { ok: true, status: authRes.status, wwwAuth, serverNbDomain: type3.serverNbDomain, body: authRes.body };
@@ -957,10 +960,10 @@ class NativeWinRmSession {
     };
   }
 
-  private async soapRequest(envelopeXml: string): Promise<string> {
+  private async soapRequest(envelopeXml: string, timeoutOverrideMs?: number): Promise<string> {
     if (this.authMode === 'basic') {
       const basic = `Basic ${Buffer.from(`${this.username}:${this.password}`).toString('base64')}`;
-      const r = await this.rawPost(envelopeXml, basic);
+      const r = await this.rawPost(envelopeXml, basic, timeoutOverrideMs);
       if (r.status === 401) {
         throw new Error('WinRM authentication failed (HTTP 401): Invalid username or password.');
       }
@@ -972,7 +975,7 @@ class NativeWinRmSession {
 
     // If NTLM/Negotiate already authenticated on keep-alive socket, send directly; if server asks 401 re-negotiate
     if (this.authMode === 'ntlm' || this.authMode === 'negotiate') {
-      const r = await this.rawPost(envelopeXml);
+      const r = await this.rawPost(envelopeXml, undefined, timeoutOverrideMs);
       if (r.status >= 200 && r.status < 300) return r.body;
       if (r.status !== 401) {
         throw new Error(`WinRM SOAP error (HTTP ${r.status}): ${extractSoapFault(r.body)}`);
@@ -983,11 +986,16 @@ class NativeWinRmSession {
     const canRetryWithServerDomain = !parsedCred.domain && !parsedCred.isUpn && !parsedCred.explicitLocal;
 
     // 1. Try NTLM directly (modern NTLMv2 with UPN + MsvAvTimestamp support)
-    const ntlmAttempt = await this.tryNtlmOrNegotiateHandshake('NTLM', envelopeXml);
+    const ntlmAttempt = await this.tryNtlmOrNegotiateHandshake('NTLM', envelopeXml, undefined, timeoutOverrideMs);
     if (ntlmAttempt.ok) return ntlmAttempt.body;
 
     if (ntlmAttempt.status === 401 && canRetryWithServerDomain && ntlmAttempt.serverNbDomain) {
-      const retryNtlm = await this.tryNtlmOrNegotiateHandshake('NTLM', envelopeXml, ntlmAttempt.serverNbDomain);
+      const retryNtlm = await this.tryNtlmOrNegotiateHandshake(
+        'NTLM',
+        envelopeXml,
+        ntlmAttempt.serverNbDomain,
+        timeoutOverrideMs
+      );
       if (retryNtlm.ok) return retryNtlm.body;
     }
     if (ntlmAttempt.status >= 400 && ntlmAttempt.status !== 401) {
@@ -996,11 +1004,16 @@ class NativeWinRmSession {
 
     // 2. Try SPNEGO Negotiate (default auth scheme on AD domain-joined Windows WinRM)
     if (ntlmAttempt.status === 401 && /negotiate/i.test(ntlmAttempt.wwwAuth)) {
-      const negAttempt = await this.tryNtlmOrNegotiateHandshake('Negotiate', envelopeXml);
+      const negAttempt = await this.tryNtlmOrNegotiateHandshake('Negotiate', envelopeXml, undefined, timeoutOverrideMs);
       if (negAttempt.ok) return negAttempt.body;
 
       if (negAttempt.status === 401 && canRetryWithServerDomain && negAttempt.serverNbDomain) {
-        const retryNeg = await this.tryNtlmOrNegotiateHandshake('Negotiate', envelopeXml, negAttempt.serverNbDomain);
+        const retryNeg = await this.tryNtlmOrNegotiateHandshake(
+          'Negotiate',
+          envelopeXml,
+          negAttempt.serverNbDomain,
+          timeoutOverrideMs
+        );
         if (retryNeg.ok) return retryNeg.body;
       }
       if (negAttempt.status >= 400 && negAttempt.status !== 401) {
@@ -1011,7 +1024,7 @@ class NativeWinRmSession {
     // 3. Fallback to Basic Auth if server advertises Basic
     if (ntlmAttempt.status === 401 && /basic/i.test(ntlmAttempt.wwwAuth)) {
       const basic = `Basic ${Buffer.from(`${this.username}:${this.password}`).toString('base64')}`;
-      const basicRes = await this.rawPost(envelopeXml, basic);
+      const basicRes = await this.rawPost(envelopeXml, basic, timeoutOverrideMs);
       if (basicRes.status === 401) {
         throw new Error('WinRM Basic authentication rejected (HTTP 401). Check credentials.');
       }
@@ -1066,7 +1079,9 @@ class NativeWinRmSession {
   </env:Body>
 </env:Envelope>`;
 
-    const createRes = await this.soapRequest(createXml);
+    // Bound initial shell handshake so unreachable/firewalled WinRM fails fast before SMB/RPC fallback
+    const handshakeTimeoutMs = Math.min(this.timeoutMs, 10000);
+    const createRes = await this.soapRequest(createXml, handshakeTimeoutMs);
     const shellIdMatch = createRes.match(/<[^>]*ShellId[^>]*>([^<]+)<\/[^>]*ShellId>/i);
     if (!shellIdMatch) {
       throw new Error(`WinRM failed to allocate remote shell: ${extractSoapFault(createRes)}`);
@@ -1099,7 +1114,7 @@ class NativeWinRmSession {
   </env:Body>
 </env:Envelope>`;
 
-      const cmdRes = await this.soapRequest(commandXml);
+      const cmdRes = await this.soapRequest(commandXml, Math.min(this.timeoutMs, 15000));
       const cmdIdMatch = cmdRes.match(/<[^>]*CommandId[^>]*>([^<]+)<\/[^>]*CommandId>/i);
       if (!cmdIdMatch) {
         throw new Error(`WinRM failed to launch command: ${extractSoapFault(cmdRes)}`);
@@ -1344,11 +1359,48 @@ function tcpPortOpen(host: string, port: number, timeoutMs = 2000): Promise<bool
   });
 }
 
+// Short-TTL in-memory cache of last verified transport per endpoint host
+// Eliminates repeated 2.2s port probes and 10-45s dead-WinRM waits on consecutive HelpDesk clicks
+const ENDPOINT_ROUTE_CACHE_TTL_MS = 3 * 60 * 1000;
+const endpointRouteCache = new Map<
+  string,
+  { protocol: HelpdeskResolvedProtocol; port: number; expiresAt: number }
+>();
+
+function getCachedEndpointRoute(host: string): { protocol: HelpdeskResolvedProtocol; port: number } | null {
+  const key = host.trim().toLowerCase();
+  const entry = endpointRouteCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    endpointRouteCache.delete(key);
+    return null;
+  }
+  return { protocol: entry.protocol, port: entry.port };
+}
+
+function setCachedEndpointRoute(host: string, protocol: HelpdeskResolvedProtocol, port: number): void {
+  const key = host.trim().toLowerCase();
+  if (endpointRouteCache.size > 500) {
+    const first = endpointRouteCache.keys().next().value;
+    if (first) endpointRouteCache.delete(first);
+  }
+  endpointRouteCache.set(key, {
+    protocol,
+    port,
+    expiresAt: Date.now() + ENDPOINT_ROUTE_CACHE_TTL_MS,
+  });
+}
+
+function clearCachedEndpointRoute(host: string): void {
+  endpointRouteCache.delete(host.trim().toLowerCase());
+}
+
 async function resolveConnectionRoute(input: HelpdeskTargetInput): Promise<{
   host: string;
   protocol: HelpdeskResolvedProtocol;
   port: number;
   jeaConfigName?: string;
+  fromCache?: boolean;
 }> {
   const host = validateTargetEndpointHost(input.targetIp);
   const jeaConfigName = validateJeaConfigName(input.jeaConfigName);
@@ -1367,18 +1419,67 @@ async function resolveConnectionRoute(input: HelpdeskTargetInput): Promise<{
     return { host, protocol: 'ssh', port: input.port || 22, jeaConfigName };
   }
 
-  // Adaptive negotiation: WinRM HTTPS (5986) -> WinRM HTTP (5985) -> Domain Admin SMB/RPC (445) -> OpenSSH (22)
-  const [p5986, p5985, p445, p22] = await Promise.all([
-    tcpPortOpen(host, 5986, 2200),
-    tcpPortOpen(host, 5985, 2200),
-    tcpPortOpen(host, 445, 2200),
-    tcpPortOpen(host, 22, 2200),
-  ]);
+  if (!jeaConfigName) {
+    const cached = getCachedEndpointRoute(host);
+    if (cached) {
+      return { host, protocol: cached.protocol, port: cached.port, jeaConfigName, fromCache: true };
+    }
+  }
 
-  if (p5986) return { host, protocol: 'winrm_https', port: 5986, jeaConfigName };
-  if (p5985) return { host, protocol: 'winrm_http', port: 5985, jeaConfigName };
-  if (p445) return { host, protocol: 'smb_rpc', port: 445, jeaConfigName };
-  if (p22) return { host, protocol: 'ssh', port: 22, jeaConfigName };
+  // Adaptive early-winner negotiation: WinRM HTTPS (5986) -> WinRM HTTP (5985) -> Domain Admin SMB/RPC (445) -> OpenSSH (22)
+  // Resolves immediately as soon as higher-priority ports are known instead of blocking on silently firewalled ports (e.g. 22).
+  const winner = await new Promise<{ protocol: HelpdeskResolvedProtocol; port: number } | null>((resolve) => {
+    const state: Record<'5986' | '5985' | '445' | '22', boolean | null> = {
+      '5986': null,
+      '5985': null,
+      '445': null,
+      '22': null,
+    };
+    let done = false;
+    const tryFinish = () => {
+      if (done) return;
+      if (state['5986'] === true) {
+        done = true;
+        return resolve({ protocol: 'winrm_https', port: 5986 });
+      }
+      if (state['5986'] === false && state['5985'] === true) {
+        done = true;
+        return resolve({ protocol: 'winrm_http', port: 5985 });
+      }
+      if (state['5986'] === false && state['5985'] === false && state['445'] === true) {
+        done = true;
+        return resolve({ protocol: 'smb_rpc', port: 445 });
+      }
+      if (
+        state['5986'] !== null &&
+        state['5985'] !== null &&
+        state['445'] !== null &&
+        state['22'] !== null
+      ) {
+        done = true;
+        if (state['22'] === true) return resolve({ protocol: 'ssh', port: 22 });
+        return resolve(null);
+      }
+    };
+
+    (
+      [
+        ['5986', 5986],
+        ['5985', 5985],
+        ['445', 445],
+        ['22', 22],
+      ] as const
+    ).forEach(([key, portNum]) => {
+      tcpPortOpen(host, portNum, 1000).then((open) => {
+        state[key] = open;
+        tryFinish();
+      });
+    });
+  });
+
+  if (winner) {
+    return { host, protocol: winner.protocol, port: winner.port, jeaConfigName };
+  }
 
   throw new Error(
     `Endpoint ${host} is unreachable on management ports (WinRM HTTPS 5986, WinRM HTTP 5985, Domain Admin SMB/RPC 445, SSH 22). Ensure the workstation is online and Windows Firewall permits WinRM, File & Printer Sharing (TCP 445 for Domain Admin), or OpenSSH.`
@@ -1404,13 +1505,13 @@ async function executeHardcodedScripts(
   }
 
   const requested = input.protocol || 'auto';
-  const route = await resolveConnectionRoute(input);
-  const timeoutMs = Math.max(5000, Math.min(300000, Number(input.timeoutMs) || 18000));
+  let route = await resolveConnectionRoute(input);
+  const timeoutMs = Math.max(5000, Math.min(300000, Number(input.timeoutMs) || 30000));
 
-  if (route.protocol === 'smb_rpc') {
+  const runViaSmbRpc = async (port: number) => {
     const smbRes = await runDomainAdminSmbRpcPowerShell({
       host: route.host,
-      port: route.port,
+      port,
       username,
       password,
       script: windowsPsScript,
@@ -1419,14 +1520,37 @@ async function executeHardcodedScripts(
     if (!smbRes.stdout.trim() && smbRes.stderr.trim()) {
       throw new Error(smbRes.stderr.trim().slice(0, 400));
     }
+    if (requested === 'auto' && !route.jeaConfigName) {
+      setCachedEndpointRoute(route.host, 'smb_rpc', port);
+    }
     return {
       host: route.host,
-      protocolUsed: 'smb_rpc',
-      portUsed: route.port,
-      osFamily: 'windows',
+      protocolUsed: 'smb_rpc' as const,
+      portUsed: port,
+      osFamily: 'windows' as const,
       stdout: smbRes.stdout,
       stderr: smbRes.stderr,
     };
+  };
+
+  if (route.protocol === 'smb_rpc') {
+    try {
+      return await runViaSmbRpc(route.port);
+    } catch (smbErr: any) {
+      if (route.fromCache) {
+        clearCachedEndpointRoute(route.host);
+        if (/Unable to connect|timed out|closed|ECONNREFUSED|EHOSTUNREACH/i.test(String(smbErr?.message || ''))) {
+          route = await resolveConnectionRoute({ ...input, protocol: 'auto' });
+          if (route.protocol === 'smb_rpc') {
+            return await runViaSmbRpc(route.port);
+          }
+        } else {
+          throw smbErr;
+        }
+      } else {
+        throw smbErr;
+      }
+    }
   }
 
   if (route.protocol === 'winrm_https' || route.protocol === 'winrm_http') {
@@ -1443,6 +1567,9 @@ async function executeHardcodedScripts(
       if (!res.stdout.trim() && res.stderr.trim()) {
         throw new Error(res.stderr.trim().slice(0, 400));
       }
+      if (requested === 'auto' && !route.jeaConfigName) {
+        setCachedEndpointRoute(route.host, route.protocol, route.port);
+      }
       return {
         host: route.host,
         protocolUsed: route.protocol,
@@ -1452,29 +1579,12 @@ async function executeHardcodedScripts(
         stderr: res.stderr,
       };
     } catch (winrmErr: any) {
+      clearCachedEndpointRoute(route.host);
       // Adaptive Domain Admin fallback in 'auto' mode: if WinRM rejects (e.g., AllowUnencrypted=false or Kerberos-only),
       // automatically retry over Domain Admin SMB2/DCERPC (TCP 445) when port 445 is open.
-      if (requested === 'auto' && !route.jeaConfigName && (await tcpPortOpen(route.host, 445, 1800))) {
+      if (requested === 'auto' && !route.jeaConfigName && (await tcpPortOpen(route.host, 445, 1000))) {
         try {
-          const smbRes = await runDomainAdminSmbRpcPowerShell({
-            host: route.host,
-            port: 445,
-            username,
-            password,
-            script: windowsPsScript,
-            timeoutMs,
-          });
-          if (!smbRes.stdout.trim() && smbRes.stderr.trim()) {
-            throw new Error(smbRes.stderr.trim().slice(0, 400));
-          }
-          return {
-            host: route.host,
-            protocolUsed: 'smb_rpc',
-            portUsed: 445,
-            osFamily: 'windows',
-            stdout: smbRes.stdout,
-            stderr: smbRes.stderr,
-          };
+          return await runViaSmbRpc(445);
         } catch (smbErr: any) {
           throw new Error(
             `WinRM (${route.port}) failed: ${winrmErr?.message || 'unknown'} | Domain Admin SMB/RPC (445) fallback also failed: ${smbErr?.message || 'unknown'}`
@@ -4771,18 +4881,22 @@ try {
   $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
   if ($cs -and $cs.UserName) { $loggedUser = [string]$cs.UserName }
 } catch {}
-if (-not $loggedUser) {
-  try {
-    $exp = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($exp) {
+try {
+  $exp = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($exp) {
+    if (-not $loggedUser) {
       $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue
       if ($own -and $own.User) {
         $loggedUser = if ($own.Domain) { "$($own.Domain)\\$($own.User)" } else { [string]$own.User }
       }
     }
-  } catch {}
-}
-if ($loggedUser) {
+    $sidObj = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+    if ($sidObj -and $sidObj.Sid) {
+      $userSid = [string]$sidObj.Sid
+    }
+  }
+} catch {}
+if (-not $userSid -and $loggedUser) {
   try {
     $nt = New-Object System.Security.Principal.NTAccount($loggedUser)
     $userSid = $nt.Translate([System.Security.Principal.SecurityIdentifier]).Value
@@ -20538,7 +20652,7 @@ print(json.dumps({
 PY`;
 
   const execRes = await executeHardcodedScripts(
-    { ...input, timeoutMs: Math.max(45000, input.timeoutMs || 45000) },
+    { ...input, timeoutMs: Math.max(90000, input.timeoutMs || 90000) },
     winPs,
     linuxSh
   );
@@ -21091,6 +21205,9 @@ if ($action -eq 'update_definitions') {
     $sc = Get-Service -Name $TargetSvc -ErrorAction Stop
     if ($Mode -eq 'stop') {
       if ($sc.Status -ne 'Stopped') {
+        if (-not $sc.CanStop -and $sc.Status -ne 'StopPending') {
+          throw "Service '$TargetSvc' reports CanStop=False (protected by Antivirus Self-Defense / Tamper Protection)."
+        }
         if ($sc.Status -ne 'StopPending') {
           $sc.Stop()
         }
@@ -21120,8 +21237,8 @@ if ($action -eq 'update_definitions') {
       } catch {}
       Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
       $rt = $false
-      for ($i = 0; $i -lt 14; $i++) {
-        Start-Sleep -Milliseconds 450
+      for ($i = 0; $i -lt 16; $i++) {
+        Start-Sleep -Milliseconds 300
         $after = Get-MpComputerStatus -ErrorAction SilentlyContinue
         if ($after -and [bool]$after.RealTimeProtectionEnabled) {
           $rt = $true
@@ -21146,8 +21263,8 @@ if ($action -eq 'update_definitions') {
       } else {
         Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
         $rt = $true
-        for ($i = 0; $i -lt 14; $i++) {
-          Start-Sleep -Milliseconds 450
+        for ($i = 0; $i -lt 16; $i++) {
+          Start-Sleep -Milliseconds 300
           $after = Get-MpComputerStatus -ErrorAction SilentlyContinue
           if ($after -and (-not [bool]$after.RealTimeProtectionEnabled)) {
             $rt = $false
@@ -21530,7 +21647,7 @@ PY`;
       timeoutMs:
         action === 'update_definitions'
           ? Math.max(120000, input.timeoutMs || 120000)
-          : Math.max(75000, input.timeoutMs || 75000),
+          : Math.max(90000, input.timeoutMs || 90000),
     },
     winPs,
     linuxSh
@@ -27082,10 +27199,14 @@ foreach ($pspec in $policySpecs) {
   }
 }
 
-# SQLite reader for Firefox moz_bookmarks COUNT only (NEVER reads moz_historyvisits)
+# Lazy SQLite helper for Firefox moz_bookmarks COUNT only (avoid spawning csc.exe unless Firefox DB exists)
 $winSqliteDll = Join-Path $env:SystemRoot 'System32\\winsqlite3.dll'
-$canWinSqlite = $false
-if (Test-Path -LiteralPath $winSqliteDll) {
+$script:canWinSqlite = $false
+$script:winSqliteChecked = $false
+function Ensure-WinSqliteHelper {
+  if ($script:winSqliteChecked) { return $script:canWinSqlite }
+  $script:winSqliteChecked = $true
+  if (-not (Test-Path -LiteralPath $winSqliteDll)) { return $false }
   try {
     if (-not ([System.Management.Automation.PSTypeName]'NetTopoWinSqlite').Type) {
       Add-Type -TypeDefinition @"
@@ -27110,13 +27231,15 @@ public static class NetTopoWinSqlite {
 }
 "@
     }
-    $canWinSqlite = $true
+    $script:canWinSqlite = $true
   } catch {}
+  return $script:canWinSqlite
 }
 
 function Count-FirefoxBookmarksOnly {
   param([string]$PlacesDb)
-  if (-not $canWinSqlite -or -not (Test-Path -LiteralPath $PlacesDb)) { return 0 }
+  if (-not (Test-Path -LiteralPath $PlacesDb)) { return 0 }
+  if (-not (Ensure-WinSqliteHelper)) { return 0 }
   $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ntbm_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
   $dbPtr = [IntPtr]::Zero
@@ -27815,7 +27938,7 @@ print(json.dumps({
 PYEOF`;
 
   const execRes = await executeHardcodedScripts(
-    { ...input, timeoutMs: Math.max(45000, Number(input.timeoutMs) || 45000) },
+    { ...input, timeoutMs: Math.max(90000, Number(input.timeoutMs) || 90000) },
     winPs,
     linuxSh
   );
@@ -28048,35 +28171,48 @@ function Convert-PrUsIso {
 }
 
 function Walk-ChromiumBookmarks {
-  param($Node, [string]$FolderPath, [string]$BrowserId, [string]$BrowserLbl, [string]$OsUser, [string]$ProfName)
-  if (-not $Node) { return }
-  if ($Node.type -eq 'url' -and $Node.url) {
-    $bookmarksOut.Add([PSCustomObject]@{
-      title = [string]$Node.name
-      url = [string]$Node.url
-      folderPath = $FolderPath
-      addedAt = Convert-WebKitUsIso ([string]$Node.date_added)
-      browser = $BrowserId
-      browserLabel = $BrowserLbl
-      osUser = $OsUser
-      profileName = $ProfName
-    })
-    return
-  }
-  if ($Node.children) {
-    $nextPath = if ($Node.name) {
-      if ($FolderPath) { "$FolderPath / $($Node.name)" } else { [string]$Node.name }
-    } else { $FolderPath }
-    foreach ($ch in $Node.children) {
-      Walk-ChromiumBookmarks -Node $ch -FolderPath $nextPath -BrowserId $BrowserId -BrowserLbl $BrowserLbl -OsUser $OsUser -ProfName $ProfName
+  param($RootNode, [string]$BrowserId, [string]$BrowserLbl, [string]$OsUser, [string]$ProfName)
+  if (-not $RootNode) { return }
+  $stack = New-Object System.Collections.Generic.Stack[object]
+  $stack.Push([PSCustomObject]@{ node = $RootNode; folder = '' })
+  while ($stack.Count -gt 0) {
+    $cur = $stack.Pop()
+    $nd = $cur.node
+    $fp = $cur.folder
+    if (-not $nd) { continue }
+    if ($nd.type -eq 'url' -and $nd.url) {
+      $bookmarksOut.Add([PSCustomObject]@{
+        title = [string]$nd.name
+        url = [string]$nd.url
+        folderPath = $fp
+        addedAt = Convert-WebKitUsIso ([string]$nd.date_added)
+        browser = $BrowserId
+        browserLabel = $BrowserLbl
+        osUser = $OsUser
+        profileName = $ProfName
+      })
+      continue
+    }
+    if ($nd.children) {
+      $nextPath = if ($nd.name) {
+        if ($fp) { "$fp / $($nd.name)" } else { [string]$nd.name }
+      } else { $fp }
+      $chArr = @($nd.children)
+      for ($i = $chArr.Count - 1; $i -ge 0; $i--) {
+        $stack.Push([PSCustomObject]@{ node = $chArr[$i]; folder = $nextPath })
+      }
     }
   }
 }
 
-# SQLite P/Invoke for Firefox moz_bookmarks ONLY (no history queries)
+# Lazy SQLite helper for Firefox moz_bookmarks ONLY (avoids csc.exe compilation when only Chromium backups run)
 $winSqliteDll = Join-Path $env:SystemRoot 'System32\\winsqlite3.dll'
-$canWinSqlite = $false
-if (Test-Path -LiteralPath $winSqliteDll) {
+$script:canWinSqliteBm = $false
+$script:winSqliteBmChecked = $false
+function Ensure-WinSqliteBm {
+  if ($script:winSqliteBmChecked) { return $script:canWinSqliteBm }
+  $script:winSqliteBmChecked = $true
+  if (-not (Test-Path -LiteralPath $winSqliteDll)) { return $false }
   try {
     if (-not ([System.Management.Automation.PSTypeName]'NetTopoWinSqliteBm').Type) {
       Add-Type -TypeDefinition @"
@@ -28115,8 +28251,9 @@ public static class NetTopoWinSqliteBm {
 }
 "@
     }
-    $canWinSqlite = $true
+    $script:canWinSqliteBm = $true
   } catch {}
+  return $script:canWinSqliteBm
 }
 
 $usersRoot = Join-Path $env:SystemDrive 'Users'
@@ -28182,7 +28319,7 @@ foreach ($uDir in $userDirs) {
       if ($bmObj -and $bmObj.roots) {
         $profCount++
         foreach ($rk in $bmObj.roots.PSObject.Properties) {
-          Walk-ChromiumBookmarks -Node $rk.Value -FolderPath '' -BrowserId $cp.browser -BrowserLbl $cp.label -OsUser $uName -ProfName $pName
+          Walk-ChromiumBookmarks -RootNode $rk.Value -BrowserId $cp.browser -BrowserLbl $cp.label -OsUser $uName -ProfName $pName
         }
       }
     }
@@ -28193,7 +28330,8 @@ foreach ($uDir in $userDirs) {
     foreach ($fp in (Get-ChildItem -LiteralPath $ffRoot -Directory -ErrorAction SilentlyContinue)) {
       if (-not (Matches-Filter -BrowserId 'firefox' -ProfPath $fp.FullName -OsUser $uName)) { continue }
       $places = Join-Path $fp.FullName 'places.sqlite'
-      if (-not (Test-Path -LiteralPath $places) -or -not $canWinSqlite) { continue }
+      if (-not (Test-Path -LiteralPath $places)) { continue }
+      if (-not (Ensure-WinSqliteBm)) { continue }
       $cleanName = ($fp.Name -replace '^[a-z0-9]+\\.', '')
       if (-not $cleanName) { $cleanName = $fp.Name }
 
@@ -28421,7 +28559,7 @@ print(json.dumps({
 PYEOF`;
 
   const execRes = await executeHardcodedScripts(
-    { ...input, timeoutMs: Math.max(45000, Number(input.timeoutMs) || 45000) },
+    { ...input, timeoutMs: Math.max(90000, Number(input.timeoutMs) || 90000) },
     winPs,
     linuxSh
   );
@@ -28758,11 +28896,12 @@ switch ($p.action) {
     $mode = [string]$p.proxyMode
     foreach ($tgt in $p.proxyTargets) {
       if ($tgt -eq 'wininet') {
-        $regPath = if ($userSid -and (Test-Path "Registry::HKEY_USERS\\$userSid\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")) {
+        $regPath = if ($userSid -and (Test-Path "Registry::HKEY_USERS\\$userSid\\Software\\Microsoft\\Windows\\CurrentVersion")) {
           "Registry::HKEY_USERS\\$userSid\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
         } else {
           'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
         }
+        Ensure-RegKey $regPath
         if ($mode -eq 'direct') {
           Set-ItemProperty -Path $regPath -Name 'ProxyEnable' -Value 0 -Type DWord
           Remove-ItemProperty -Path $regPath -Name 'AutoConfigURL' -ErrorAction SilentlyContinue
@@ -28783,11 +28922,6 @@ switch ($p.action) {
           Set-ItemProperty -Path $regPath -Name 'AutoDetect' -Value $(if ($p.proxyAutoDetect) { 1 } else { 0 }) -Type DWord
           $logs.Add("WinINet: PAC ($($p.proxyPacUrl))")
         }
-        try {
-          Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class NtWinInet { [DllImport(\`"wininet.dll\`")] public static extern bool InternetSetOption(IntPtr h, int o, IntPtr b, int l); }" -ErrorAction SilentlyContinue
-          [NtWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
-          [NtWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
-        } catch {}
         $itemsChanged++
       }
       elseif ($tgt -eq 'winhttp') {
@@ -29618,7 +29752,7 @@ print(json.dumps({
 PYEOF`;
 
   const execRes = await executeHardcodedScripts(
-    { ...input, timeoutMs: Math.max(45000, Number(input.timeoutMs) || 45000) },
+    { ...input, timeoutMs: Math.max(90000, Number(input.timeoutMs) || 90000) },
     winPs,
     linuxSh
   );

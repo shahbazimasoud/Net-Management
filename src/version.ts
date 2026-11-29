@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.512.0';
+export const APP_VERSION = '1.513.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.513.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'رفع کامل خطای تایم‌اوت ۴۵ ثانیه SMB/RPC، تسریع عملیات آنتی‌ویروس و تنظیم پروکسی مرورگر و اصلاح دانلود بکاپ بوکمارک‌ها (HTML و JSON)',
+    title_en: 'Fix HelpDesk SMB/RPC 45s Command Timeouts, Accelerate Antivirus & Browser Proxy Actions, and Fix HTML & JSON Bookmarks Downloads',
+    changes: [
+      'اصلاح ناسازگاری پاورشل در `helpdeskSmbRpcTransport.ts` با جایگزینی `[System.Text.UTF8Encoding]::new($false)` به `New-Object System.Text.UTF8Encoding($false)`، ایمن‌سازی `[Console]::OutputEncoding` در Session-0، افزودن `-InputFormat None < NUL` به دستور اجرا، ثبت فایل نشانگر شروع `.started` برای تشخیص دقیق‌تر و تغییر پولینگ به حالت تطبیقی (۱۲۰ تا ۳۵۰ میلی‌ثانیه).',
+      'افزودن کش سه‌دقیقه‌ای مسیر اتصال (`endpointRouteCache`) و تست موازی سریع‌تر پورت‌ها با برنده زودهنگام (`1000ms`) و محدودسازی تایم‌اوت هندشیک WinRM (`10–15s`) در `helpdeskService.ts` برای جلوگیری از انتظارهای مکرر قبل از انتقال به SMB/RPC.',
+      'رفع گلوگاه‌های کندی و تایم‌اوت در کنترل آنتی‌ویروس، تنظیم پروکسی مرورگر و بکاپ بوکمارک‌ها با حذف کامپایل غیرضروری `Add-Type`/`csc.exe` در `set_proxy`، بارگذاری تنبل `winsqlite3` فقط در حضور پروفایل فایرفاکس، پیمایش تکراری بوکمارک‌ها با `Stack`، بررسی سریع `CanStop` سرویس‌های محافظت‌شده و افزایش سقف زمان اجرا به `90–120` ثانیه.',
+      'اصلاح دانلود فایل‌های بوکمارک HTML و JSON در `BrowserManageTab.tsx` با تاخیر امن پاک‌سازی `Blob URL` (`4000ms`)، کش همگام در سطح پروفایل و کل سیستم، افزودن دکمه «بکاپ کل بوکمارک‌ها (JSON)»، نمایش دکمه‌های ذخیره مستقیم `<a download>` برای HTML و JSON جهت جلوگیری از مسدودسازی مرورگر و نمایش خطا/وضعیت بکاپ در کنار همان پروفایل.'
+    ],
+    changes_en: [
+      'Fixed PowerShell compatibility in `helpdeskSmbRpcTransport.ts` by replacing `.NET ::new()` syntax with PS 2.0–5.1+ compatible `New-Object System.Text.UTF8Encoding($false)`, guarding `[Console]::OutputEncoding` under Session-0, adding `-InputFormat None < NUL`, emitting `.started` diagnostics, and switching to adaptive polling (120–350ms).',
+      'Added a 3-minute host protocol cache (`endpointRouteCache`), early-winner TCP port probing (`1000ms`), and bounded `10s–15s` WinRM shell handshake timeouts in `helpdeskService.ts` so unreachable WinRM fails over immediately to SMB/RPC without stalling 45–90s.',
+      'Eliminated major delays and timeouts in Antivirus control, browser `set_proxy`, and bookmark backup by removing slow AV-flagged `Add-Type` (`csc.exe`) compilation from `set_proxy`, lazy-loading `winsqlite3` only when Firefox `places.sqlite` exists, replacing recursive Chromium walk with an iterative `Stack`, prioritizing local `GetOwnerSid` lookup, short-circuiting protected AV services with `CanStop`, and raising endpoint execution timeouts to `90–120s`.',
+      'Fixed HTML and JSON bookmarks downloads in `BrowserManageTab.tsx` by deferring Blob URL revocation (`4000ms`), caching prepared exports for synchronous re-downloads, adding a toolbar "Backup All Bookmarks (JSON)" button, rendering direct clickable `<a download>` save buttons in both the top banner and targeted profile cards, and showing inline per-profile backup notices.'
+    ]
+  },
   {
     version: '1.512.0',
     releaseDate: '2026-11-29',
