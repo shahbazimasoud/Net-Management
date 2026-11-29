@@ -57,10 +57,29 @@ import {
   wipeHelpdeskFortigateRamSession,
 } from '../services/helpdeskFortigateRamSession';
 import {
+  bindHelpdeskRamOwner,
+  patchHelpdeskRamSnapshot,
+} from '../services/helpdeskRamSession';
+import {
   FortigateTrafficCharts,
   formatBitrateHuman,
   formatBytesHuman,
 } from './helpdesk/FortigateTrafficCharts';
+
+const IPV4_REGEX = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+function isDeniedLogEntry(action?: string, utmAction?: string): boolean {
+  const act = String(action || '').toLowerCase();
+  const utm = String(utmAction || '').toLowerCase();
+  return (
+    act.includes('deny') ||
+    act.includes('block') ||
+    act.includes('drop') ||
+    utm.includes('block') ||
+    utm.includes('deny') ||
+    utm.includes('drop')
+  );
+}
 
 interface HelpDeskFortigateViewProps {
   isLightMode: boolean;
@@ -68,6 +87,7 @@ interface HelpDeskFortigateViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateToApiSettings?: () => void;
+  onNavigateToEndpointHelpdesk?: () => void;
 }
 
 function formatDateDisplay(iso: string | null | undefined, isEn: boolean): string {
@@ -105,6 +125,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   effectivePolicy,
   currentUser,
   onNavigateToApiSettings,
+  onNavigateToEndpointHelpdesk,
 }) => {
   const ram = useSyncExternalStore(
     subscribeHelpdeskFortigateRam,
@@ -371,21 +392,34 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   const retainedMatchedPolicies = useMemo(
     () =>
       (ram.data?.matchedPolicies || []).filter(
-        (p) => p.historicalSessionCount > 0 || p.matchSource === 'historical' || p.matchSource === 'both'
+        (p) =>
+          p.historicalSessionCount > 0 ||
+          p.sessionCount > 0 ||
+          (p.blockedCount || 0) > 0 ||
+          p.matchSource === 'historical' ||
+          p.matchSource === 'both'
       ),
     [ram.data?.matchedPolicies]
   );
+
+  const retainedActionStats = useMemo(() => {
+    const list = ram.data?.retainedTrafficLogs || [];
+    let denied = 0;
+    let allowed = 0;
+    let liveCaptured = 0;
+    for (const l of list) {
+      if (l.logSource === 'live_session') liveCaptured += 1;
+      if (isDeniedLogEntry(l.action, l.utmAction)) denied += 1;
+      else allowed += 1;
+    }
+    return { total: list.length, denied, allowed, liveCaptured };
+  }, [ram.data?.retainedTrafficLogs]);
 
   const filteredRetainedLogs = useMemo(() => {
     const list = ram.data?.retainedTrafficLogs || [];
     const q = retainedLogSearch.trim().toLowerCase();
     return list.filter((l) => {
-      const act = l.action.toLowerCase();
-      const isDeny =
-        act.includes('deny') ||
-        act.includes('block') ||
-        act.includes('drop') ||
-        l.utmAction.toLowerCase().includes('block');
+      const isDeny = isDeniedLogEntry(l.action, l.utmAction);
       if (retainedActionFilter === 'allowed' && isDeny) return false;
       if (retainedActionFilter === 'denied' && !isDeny) return false;
       if (!q) return true;
@@ -399,7 +433,8 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         String(l.policyId ?? '').includes(q) ||
         l.application.toLowerCase().includes(q) ||
         l.service.toLowerCase().includes(q) ||
-        l.username.toLowerCase().includes(q)
+        l.username.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q)
       );
     });
   }, [ram.data?.retainedTrafficLogs, retainedLogSearch, retainedActionFilter]);
@@ -537,6 +572,58 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     }
     return null;
   }, [ram.bandwidthSamples]);
+
+  const handleOpenIpInEndpointHelpdesk = useCallback(
+    (ipRaw: string) => {
+      const cleanIp = String(ipRaw || '').trim();
+      if (!cleanIp || cleanIp === '0.0.0.0' || !IPV4_REGEX.test(cleanIp) || !onNavigateToEndpointHelpdesk) {
+        return;
+      }
+      bindHelpdeskRamOwner(currentUser?.id || currentUser?.username || null);
+      const opUser = String(ram.operatorUsername || '').trim();
+      const opPass = String(ram.operatorPassword || '');
+      patchHelpdeskRamSnapshot({
+        targetIp: cleanIp,
+        ...(opUser ? { username: opUser } : {}),
+        ...(opPass ? { password: opPass } : {}),
+        activeSubTab: 'health',
+        healthError: null,
+      });
+      onNavigateToEndpointHelpdesk();
+    },
+    [currentUser?.id, currentUser?.username, onNavigateToEndpointHelpdesk, ram.operatorPassword, ram.operatorUsername]
+  );
+
+  const renderClickableIp = (
+    ipRaw: string | null | undefined,
+    extraClassName = '',
+    prefixText?: string
+  ) => {
+    const clean = String(ipRaw || '').trim();
+    if (!clean || clean === '-' || clean === '0.0.0.0' || !IPV4_REGEX.test(clean) || !onNavigateToEndpointHelpdesk) {
+      return (
+        <span className={extraClassName} dir="ltr">
+          {prefixText ? `${prefixText}${clean || '-'}` : clean || '-'}
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => handleOpenIpInEndpointHelpdesk(clean)}
+        title={
+          isEn
+            ? `Click to open ${clean} in On-Demand Target Workstation Session (uses operator username & password)`
+            : `برای ارسال ${clean} به صفحه On-Demand Target Workstation Session با نام کاربری و رمز اپراتور کلیک کنید`
+        }
+        className={`inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-sky-400 transition cursor-pointer ${extraClassName}`}
+        dir="ltr"
+      >
+        <span>{prefixText ? `${prefixText}${clean}` : clean}</span>
+        <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+      </button>
+    );
+  };
 
   // Consistent theme styling tokens
   const surfaceBg = isLightMode
@@ -996,7 +1083,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     className={`px-2 py-0.5 rounded-md border text-[11px] font-mono ${subSurfaceBg} ${textPrimary}`}
                     dir="ltr"
                   >
-                    IP: {ram.data.resolvedIdentity.primaryIp}
+                    {renderClickableIp(ram.data.resolvedIdentity.primaryIp, 'font-semibold', 'IP: ')}
                   </span>
                 )}
                 {ram.data.resolvedIdentity.vpnTunnelIps.map((vip) => (
@@ -1009,7 +1096,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     }`}
                     dir="ltr"
                   >
-                    VPN IP: {vip}
+                    {renderClickableIp(vip, 'font-semibold', 'VPN IP: ')}
                   </span>
                 ))}
                 {ram.data.resolvedIdentity.isQuarantinedOrBanned && (
@@ -1549,7 +1636,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                             {rec.username}
                           </td>
                           <td className={`py-2 font-mono ${textSecondary}`} dir="ltr">
-                            {rec.ipAddress} ({rec.sourceInterface})
+                            {renderClickableIp(rec.ipAddress)} ({rec.sourceInterface})
                           </td>
                           <td className="py-2">
                             <span
@@ -1643,7 +1730,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                         </div>
                       </div>
                       <div className={`text-xs font-mono ${textSecondary}`} dir="ltr">
-                        {dev.ipAddress}
+                        {renderClickableIp(dev.ipAddress, 'font-semibold')}
                       </div>
                     </div>
                   ))}
@@ -1697,6 +1784,9 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           busy={ram.loading || ram.polling}
           onMeasureNow={() => void runHelpdeskFortigateInspect({ isLivePoll: true })}
           onSetAutoPoll={(ms) => setHelpdeskFortigateAutoPoll(ms)}
+          onOpenIpInEndpointHelpdesk={
+            onNavigateToEndpointHelpdesk ? handleOpenIpInEndpointHelpdesk : undefined
+          }
         />
       )}
 
@@ -1942,10 +2032,16 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                                     {destDisplay}
                                   </div>
                                 )}
-                                <div className={`font-semibold ${textPrimary}`}>
-                                  {s.srcIp}
-                                  {s.srcPort ? `:${s.srcPort}` : ''} → {s.dstIp}
-                                  {s.dstPort ? `:${s.dstPort}` : ''}
+                                <div className={`font-semibold flex flex-wrap items-center gap-1 ${textPrimary}`} dir="ltr">
+                                  <span>
+                                    {renderClickableIp(s.srcIp)}
+                                    {s.srcPort ? `:${s.srcPort}` : ''}
+                                  </span>
+                                  <span>→</span>
+                                  <span>
+                                    {renderClickableIp(s.dstIp)}
+                                    {s.dstPort ? `:${s.dstPort}` : ''}
+                                  </span>
                                 </div>
                                 {s.isNat && (
                                   <div className={`text-[10px] ${textMuted}`}>
@@ -2035,9 +2131,20 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                               #{pol.policyId}
                             </td>
                             <td className="py-2.5">
-                              <div className={`font-semibold ${textPrimary}`}>{pol.name}</div>
+                              <div className={`font-semibold flex flex-wrap items-center gap-1.5 ${textPrimary}`}>
+                                <span>{pol.name}</span>
+                                {(pol.blockedCount || 0) > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-500 text-[10px] font-mono font-bold">
+                                    {pol.blockedCount} {isEn ? 'blocked' : 'مسدودی'}
+                                  </span>
+                                )}
+                              </div>
                               <div className={`text-[11px] font-mono ${textMuted}`} dir="ltr">
-                                {pol.srcInterfaces.join(',') || '*'} → {pol.dstInterfaces.join(',') || '*'} ({pol.action})
+                                {pol.srcInterfaces.join(',') || '*'} → {pol.dstInterfaces.join(',') || '*'} (
+                                <span className={pol.action.toLowerCase().includes('deny') ? 'text-rose-500 font-bold' : ''}>
+                                  {pol.action}
+                                </span>
+                                )
                               </div>
                             </td>
                             <td className="py-2.5">
@@ -2054,7 +2161,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                                     : 'لایو + تاریخچه'
                                   : isEn
                                   ? 'Retained History'
-                                  : 'تاریخچه فورتی‌گیت'}
+                                  : 'تاریخچه / ثبت‌شده'}
                               </span>
                             </td>
                             <td className={`py-2.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
@@ -2083,19 +2190,67 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                 )}
               </div>
 
-              {/* FortiGate Retained Traffic Logs Table */}
+              {/* FortiGate Retained Traffic Logs & Live-Captured History Table */}
               <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-indigo-500" />
-                    <h3 className={`text-sm font-bold ${textPrimary}`}>
-                      {isEn
-                        ? 'FortiGate Retained Traffic Logs (Memory / Disk)'
-                        : 'لاگ‌های ترافیک نگهداری‌شده داخل فورتی‌گیت (Memory / Disk Logs)'}
-                    </h3>
-                    <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
-                      ({filteredRetainedLogs.length}/{ram.data.retainedTrafficLogs?.length || 0})
-                    </span>
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Clock className="w-4 h-4 text-indigo-500" />
+                      <h3 className={`text-sm font-bold ${textPrimary}`}>
+                        {isEn
+                          ? 'Retained Traffic History & Blocked Policy Attempts'
+                          : 'تاریخچه ترافیک نگهداری‌شده (نشست‌های ثبت‌شده از لایو + لاگ مسدودیت و دیسک)'}
+                      </h3>
+                      <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                        ({filteredRetainedLogs.length}/{retainedActionStats.total})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setRetainedActionFilter('all')}
+                        className={`px-2 py-0.5 rounded border font-medium transition cursor-pointer ${
+                          retainedActionFilter === 'all'
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : `${subSurfaceBg} ${textSecondary}`
+                        }`}
+                      >
+                        {isEn ? `All (${retainedActionStats.total})` : `همه (${retainedActionStats.total})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRetainedActionFilter('allowed')}
+                        className={`px-2 py-0.5 rounded border font-medium transition cursor-pointer ${
+                          retainedActionFilter === 'allowed'
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : `${subSurfaceBg} text-emerald-500`
+                        }`}
+                      >
+                        {isEn ? `Allowed (${retainedActionStats.allowed})` : `مجاز (${retainedActionStats.allowed})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRetainedActionFilter('denied')}
+                        className={`px-2 py-0.5 rounded border font-medium transition cursor-pointer ${
+                          retainedActionFilter === 'denied'
+                            ? 'bg-rose-600 border-rose-600 text-white'
+                            : retainedActionStats.denied > 0
+                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-500'
+                            : `${subSurfaceBg} ${textMuted}`
+                        }`}
+                      >
+                        {isEn
+                          ? `Blocked by Policy / UTM (${retainedActionStats.denied})`
+                          : `مسدودشده توسط پالیسی (${retainedActionStats.denied})`}
+                      </button>
+                      {retainedActionStats.liveCaptured > 0 && (
+                        <span className="px-2 py-0.5 rounded border border-teal-500/30 bg-teal-500/10 text-teal-500 font-mono text-[10px]">
+                          {isEn
+                            ? `${retainedActionStats.liveCaptured} preserved from live`
+                            : `${retainedActionStats.liveCaptured} ذخیره از لایو`}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -2118,7 +2273,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   </div>
                 </div>
 
-                {!ram.data.retainedLogsMeta?.available ? (
+                {!ram.data.retainedLogsMeta?.available && retainedActionStats.total === 0 ? (
                   <div className={`rounded-lg border border-amber-500/30 bg-amber-500/5 p-5 text-xs space-y-1.5`}>
                     <div className="font-bold text-amber-500">
                       {isEn
@@ -2132,108 +2287,149 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           : 'این فورتی‌گیت برای مسیرهای /api/v2/log/disk و /memory پاسخی برنگرداند. فعال‌بودن Log Traffic در پالیسی‌ها و داشتن مجوز خواندن Log & Report (loggrp) در پروفایل REST API را بررسی کنید.')}
                     </div>
                   </div>
-                ) : filteredRetainedLogs.length === 0 ? (
-                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                    {isEn
-                      ? 'No retained traffic log rows matched this query/filter inside FortiGate storage.'
-                      : 'رکورد ترافیکی مطابق با فیلتر شما در حافظه نگهداری فورتی‌گیت یافت نشد.'}
-                  </div>
                 ) : (
-                  <div className="overflow-x-auto max-h-[520px]">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr
-                          className={`border-b text-[11px] ${
-                            isLightMode ? 'border-slate-200' : 'border-slate-800'
-                          } ${textMuted}`}
-                        >
-                          <th className="py-2 text-start font-medium">{isEn ? 'Time / Action' : 'زمان / اکشن'}</th>
-                          <th className="py-2 text-start font-medium">{isEn ? 'Destination Address / URL & IP' : 'آدرس مقصد / URL و IP'}</th>
-                          <th className="py-2 text-start font-medium">{isEn ? 'App / Service' : 'سرویس / اپلیکیشن'}</th>
-                          <th className="py-2 text-start font-medium">{isEn ? 'Policy / Intf' : 'پالیسی / اینترفیس'}</th>
-                          <th className="py-2 text-end font-medium">{isEn ? 'TX / RX' : 'ارسال / دریافت'}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/30">
-                        {filteredRetainedLogs.slice(0, 150).map((log, lIdx) => {
-                          const actLow = log.action.toLowerCase();
-                          const isDeny =
-                            actLow.includes('deny') ||
-                            actLow.includes('block') ||
-                            actLow.includes('drop') ||
-                            log.utmAction.toLowerCase().includes('block');
-                          const addrTitle = log.dstHostname || log.dstAddressLabel || '';
-                          return (
-                            <tr key={`${log.logId}-${lIdx}`}>
-                              <td className="py-2 font-mono text-[11px]" dir="ltr">
-                                <div className={textPrimary}>{log.timestamp}</div>
-                                <div className="flex items-center gap-1 mt-0.5">
-                                  <span
-                                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
-                                      isDeny
-                                        ? 'bg-rose-500/15 text-rose-500'
-                                        : 'bg-emerald-500/15 text-emerald-500'
-                                    }`}
-                                  >
-                                    {log.action}
-                                  </span>
-                                  <span className={`text-[9px] uppercase ${textMuted}`}>
-                                    {log.logSource}
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="py-2 font-mono text-[11px]" dir="ltr">
-                                {addrTitle && (
-                                  <div className="font-bold text-indigo-400 truncate max-w-[320px]">
-                                    {addrTitle}
-                                  </div>
-                                )}
-                                <div className={`font-semibold ${textPrimary}`}>
-                                  {log.srcIp}
-                                  {log.srcPort ? `:${log.srcPort}` : ''} → {log.dstIp}
-                                  {log.dstPort ? `:${log.dstPort}` : ''}
-                                </div>
-                                {log.url && (
-                                  <div className={`text-[10px] truncate max-w-[320px] ${textMuted}`}>
-                                    {log.url}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2">
-                                <div className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
-                                  {log.application}
-                                </div>
-                                <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
-                                  {log.service}
-                                </div>
-                              </td>
-                              <td className="py-2 text-[11px]">
-                                <div>
-                                  <span className="font-mono text-indigo-400 font-semibold" dir="ltr">
-                                    #{log.policyId ?? '-'}
-                                  </span>{' '}
-                                  <span className={textSecondary}>{log.policyName}</span>
-                                </div>
-                                <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
-                                  {log.srcInterface} → {log.dstInterface}
-                                </div>
-                              </td>
-                              <td className={`py-2 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
-                                <div>
-                                  {formatBytesHuman(log.txBytes)} / {formatBytesHuman(log.rxBytes)}
-                                </div>
-                                {log.durationSec !== null && (
-                                  <div className={`text-[10px] ${textMuted}`}>
-                                    {formatDurationHuman(log.durationSec, isEn)}
-                                  </div>
-                                )}
-                              </td>
+                  <>
+                    {ram.data.retainedLogsMeta?.error && (
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-500">
+                        {isEn
+                          ? `FortiGate disk/memory log note: ${ram.data.retainedLogsMeta.error} (showing sessions captured during live observation)`
+                          : `نکته لاگ فورتی‌گیت: ${ram.data.retainedLogsMeta.error} (نشست‌های ثبت‌شده در پایش لایو همچنان نمایش داده می‌شوند)`}
+                      </div>
+                    )}
+                    {filteredRetainedLogs.length === 0 ? (
+                      <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                        {retainedActionFilter === 'denied'
+                          ? isEn
+                            ? 'No policy-denied or UTM-blocked log entries were found for this user/IP in the retained FortiGate log window.'
+                            : 'در تاریخچه فعلی فورتی‌گیت، ترافیک مسدودشده‌ای (Deny / Block) برای این کاربر/IP ثبت نشده است (مطمئن شوید Log Violation Traffic / Implicit Deny روی پالیسی‌ها فعال است).'
+                          : isEn
+                          ? 'No retained traffic log rows matched this query/filter.'
+                          : 'رکورد ترافیکی مطابق با فیلتر جستجوی شما یافت نشد.'}
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto max-h-[520px]">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr
+                              className={`border-b text-[11px] ${
+                                isLightMode ? 'border-slate-200' : 'border-slate-800'
+                              } ${textMuted}`}
+                            >
+                              <th className="py-2 text-start font-medium">{isEn ? 'Time / Action' : 'زمان / اکشن'}</th>
+                              <th className="py-2 text-start font-medium">{isEn ? 'Source -> Destination Address / URL & IP' : 'مبدا -> آدرس مقصد / URL و IP'}</th>
+                              <th className="py-2 text-start font-medium">{isEn ? 'App / Service' : 'سرویس / اپلیکیشن'}</th>
+                              <th className="py-2 text-start font-medium">{isEn ? 'Policy / Intf' : 'پالیسی / اینترفیس'}</th>
+                              <th className="py-2 text-end font-medium">{isEn ? 'TX / RX' : 'ارسال / دریافت'}</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/30">
+                            {filteredRetainedLogs.slice(0, 180).map((log, lIdx) => {
+                              const isDeny = isDeniedLogEntry(log.action, log.utmAction);
+                              const addrTitle = log.dstHostname || log.dstAddressLabel || '';
+                              return (
+                                <tr
+                                  key={`${log.logId}-${lIdx}`}
+                                  className={isDeny ? 'bg-rose-500/5' : ''}
+                                >
+                                  <td className="py-2 font-mono text-[11px]" dir="ltr">
+                                    <div className={textPrimary}>{log.timestamp}</div>
+                                    <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                      <span
+                                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
+                                          isDeny
+                                            ? 'bg-rose-500/15 text-rose-500'
+                                            : 'bg-emerald-500/15 text-emerald-500'
+                                        }`}
+                                      >
+                                        {isDeny ? `${log.action} · BLOCKED` : log.action}
+                                      </span>
+                                      {log.utmAction && (
+                                        <span className="px-1 py-0.2 rounded bg-amber-500/15 text-amber-500 text-[9px] font-mono uppercase">
+                                          UTM:{log.utmAction}
+                                        </span>
+                                      )}
+                                      <span
+                                        className={`px-1 py-0.2 rounded text-[9px] uppercase ${
+                                          log.logSource === 'live_session'
+                                            ? 'bg-teal-500/15 text-teal-500 font-semibold'
+                                            : textMuted
+                                        }`}
+                                      >
+                                        {log.logSource === 'live_session'
+                                          ? isEn
+                                            ? 'LIVE-CAPTURED'
+                                            : 'ثبت از لایو'
+                                          : log.logSource}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-2 font-mono text-[11px]" dir="ltr">
+                                    {addrTitle && (
+                                      <div className="font-bold text-indigo-400 truncate max-w-[320px]">
+                                        {addrTitle}
+                                      </div>
+                                    )}
+                                    <div className={`font-semibold flex flex-wrap items-center gap-1 ${textPrimary}`}>
+                                      <span>
+                                        {renderClickableIp(log.srcIp)}
+                                        {log.srcPort ? `:${log.srcPort}` : ''}
+                                      </span>
+                                      <span>→</span>
+                                      <span>
+                                        {renderClickableIp(log.dstIp)}
+                                        {log.dstPort ? `:${log.dstPort}` : ''}
+                                      </span>
+                                    </div>
+                                    {log.url && (
+                                      <div className={`text-[10px] truncate max-w-[320px] ${textMuted}`}>
+                                        {log.url}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2">
+                                    <div className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
+                                      {log.application}
+                                    </div>
+                                    <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                      {log.service}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 text-[11px]">
+                                    <div>
+                                      <span
+                                        className={`font-mono font-semibold ${
+                                          isDeny ? 'text-rose-500' : 'text-indigo-400'
+                                        }`}
+                                        dir="ltr"
+                                      >
+                                        #{log.policyId ?? '-'}
+                                      </span>{' '}
+                                      <span className={isDeny ? 'text-rose-400 font-semibold' : textSecondary}>
+                                        {log.policyName}
+                                      </span>
+                                    </div>
+                                    <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                      {log.srcInterface} → {log.dstInterface}
+                                    </div>
+                                  </td>
+                                  <td className={`py-2 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                                    <div>
+                                      {formatBytesHuman(log.txBytes)} / {formatBytesHuman(log.rxBytes)}
+                                    </div>
+                                    {log.durationSec !== null && (
+                                      <div className={`text-[10px] ${textMuted}`}>
+                                        {formatDurationHuman(log.durationSec, isEn)}
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -2299,7 +2495,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           {isEn ? 'Assigned Tunnel IP' : 'آی‌پی تونل (Internal VIP)'}
                         </div>
                         <div className={`font-mono font-bold ${textPrimary}`} dir="ltr">
-                          {tun.assignedTunnelIp}
+                          {renderClickableIp(tun.assignedTunnelIp)}
                         </div>
                       </div>
                       <div>
@@ -2307,7 +2503,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           {isEn ? 'Remote Public IP' : 'آی‌پی مبدا اینترنت کاربر'}
                         </div>
                         <div className={`font-mono ${textSecondary}`} dir="ltr">
-                          {tun.remotePublicIp}
+                          {renderClickableIp(tun.remotePublicIp)}
                           {tun.remotePort ? `:${tun.remotePort}` : ''}
                         </div>
                       </div>
@@ -2479,7 +2675,9 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <div className={`font-bold ${textPrimary}`}>{p.destinationIp}</div>
+                                <div className={`font-bold ${textPrimary}`}>
+                                  {renderClickableIp(p.destinationIp)}
+                                </div>
                               </td>
                               <td className="py-2.5">
                                 <div className="flex flex-wrap gap-1" dir="ltr">
@@ -2510,7 +2708,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                                 </div>
                               </td>
                               <td className={`py-2.5 font-mono text-[11px] ${textSecondary}`} dir="ltr">
-                                {p.srcTunnelIp} ({p.srcInterface}) → {p.dstInterface}
+                                {renderClickableIp(p.srcTunnelIp)} ({p.srcInterface}) → {p.dstInterface}
                               </td>
                               <td className={`py-2.5 text-[11px] ${textSecondary}`}>
                                 {p.policyNames.join(', ') || '-'}
@@ -2688,7 +2886,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                       <td className="py-2.5 font-mono" dir="ltr">
                         <div className={`font-semibold ${textPrimary}`}>
                           {it.resolvedUsername || it.targetUsername || '-'} ·{' '}
-                          {it.resolvedIp || it.targetIp || '-'}
+                          {renderClickableIp(it.resolvedIp || it.targetIp || '-')}
                         </div>
                         {it.deviceHostname && (
                           <div className={`text-[10px] ${textMuted}`}>{it.deviceHostname}</div>

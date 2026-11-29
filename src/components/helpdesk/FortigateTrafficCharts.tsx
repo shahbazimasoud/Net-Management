@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowUpRight, Globe, History, Network, RefreshCw } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowUpRight, ExternalLink, Globe, History, Network, RefreshCw } from 'lucide-react';
 import { HelpdeskFortigateInspectionResult } from '../../services/api';
 import {
   FortigateBandwidthSample,
   FortigatePollIntervalMs,
 } from '../../services/helpdeskFortigateRamSession';
+
+const IPV4_REGEX = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 export function formatBytesHuman(bytes: number | null | undefined): string {
   const n = Number(bytes || 0);
@@ -36,6 +38,7 @@ interface FortigateTrafficChartsProps {
   autoPollMs: FortigatePollIntervalMs;
   onMeasureNow: () => void;
   onSetAutoPoll: (ms: FortigatePollIntervalMs) => void;
+  onOpenIpInEndpointHelpdesk?: (ip: string) => void;
   busy?: boolean;
 }
 
@@ -47,6 +50,7 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
   autoPollMs,
   onMeasureNow,
   onSetAutoPoll,
+  onOpenIpInEndpointHelpdesk,
   busy = false,
 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -587,26 +591,53 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                     </div>
                     {hosts.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 pt-0.5" dir="ltr">
-                        {hosts.map((h, hIdx) => (
-                          <span
-                            key={`${h.ip}-${h.port ?? hIdx}`}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono max-w-full ${
-                              isLightMode
-                                ? 'bg-slate-50 border-slate-200 text-slate-700'
-                                : 'bg-slate-950 border-slate-800 text-slate-300'
-                            }`}
-                          >
-                            {h.address && (
-                              <span className="font-semibold text-sky-500 truncate max-w-[190px]">
-                                {h.address}
-                              </span>
-                            )}
-                            <span className={h.address ? textMuted : `${textPrimary} font-semibold`}>
-                              {h.address ? `(${h.ip}${h.port ? `:${h.port}` : ''})` : `${h.ip}${h.port ? `:${h.port}` : ''}`}
+                        {hosts.map((h, hIdx) => {
+                          const canClickIp = Boolean(
+                            onOpenIpInEndpointHelpdesk && h.ip && h.ip !== '0.0.0.0' && IPV4_REGEX.test(h.ip.trim())
+                          );
+                          return (
+                            <span
+                              key={`${h.ip}-${h.port ?? hIdx}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono max-w-full ${
+                                isLightMode
+                                  ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                  : 'bg-slate-950 border-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {h.address && (
+                                <span className="font-semibold text-sky-500 truncate max-w-[190px]">
+                                  {h.address}
+                                </span>
+                              )}
+                              {canClickIp ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenIpInEndpointHelpdesk?.(h.ip)}
+                                  title={
+                                    isEn
+                                      ? `Open ${h.ip} in On-Demand Target Workstation Session (with operator credentials)`
+                                      : `باز کردن ${h.ip} در صفحه On-Demand Target Workstation Session با نام کاربری و رمز اپراتور`
+                                  }
+                                  className={`inline-flex items-center gap-0.5 underline decoration-dotted underline-offset-2 hover:text-sky-400 cursor-pointer ${
+                                    h.address ? textMuted : `${textPrimary} font-semibold`
+                                  }`}
+                                >
+                                  <span>
+                                    {h.address
+                                      ? `(${h.ip}${h.port ? `:${h.port}` : ''})`
+                                      : `${h.ip}${h.port ? `:${h.port}` : ''}`}
+                                  </span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                                </button>
+                              ) : (
+                                <span className={h.address ? textMuted : `${textPrimary} font-semibold`}>
+                                  {h.address ? `(${h.ip}${h.port ? `:${h.port}` : ''})` : `${h.ip}${h.port ? `:${h.port}` : ''}`}
+                                </span>
+                              )}
+                              <span className={textMuted}>· {formatBytesHuman(h.bytes)}</span>
                             </span>
-                            <span className={textMuted}>· {formatBytesHuman(h.bytes)}</span>
-                          </span>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -714,17 +745,55 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                                   {cmdbObjLabel}
                                 </span>
                               )}
-                              <span className={`ml-1.5 text-[11px] ${textMuted}`}>
-                                ({dest.dstIp}
-                                {portSuffix})
-                              </span>
+                              {onOpenIpInEndpointHelpdesk && dest.dstIp && IPV4_REGEX.test(dest.dstIp.trim()) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenIpInEndpointHelpdesk(dest.dstIp)}
+                                  title={
+                                    isEn
+                                      ? `Open ${dest.dstIp} in On-Demand Target Workstation Session`
+                                      : `باز کردن ${dest.dstIp} در صفحه On-Demand Target Workstation Session`
+                                  }
+                                  className={`ml-1.5 inline-flex items-center gap-0.5 text-[11px] underline decoration-dotted underline-offset-2 hover:text-sky-400 cursor-pointer ${textMuted}`}
+                                >
+                                  <span>
+                                    ({dest.dstIp}
+                                    {portSuffix})
+                                  </span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                                </button>
+                              ) : (
+                                <span className={`ml-1.5 text-[11px] ${textMuted}`}>
+                                  ({dest.dstIp}
+                                  {portSuffix})
+                                </span>
+                              )}
                             </>
                           ) : (
                             <>
-                              <span className={`font-semibold ${textPrimary}`}>
-                                {dest.dstIp}
-                                {portSuffix}
-                              </span>
+                              {onOpenIpInEndpointHelpdesk && dest.dstIp && IPV4_REGEX.test(dest.dstIp.trim()) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenIpInEndpointHelpdesk(dest.dstIp)}
+                                  title={
+                                    isEn
+                                      ? `Open ${dest.dstIp} in On-Demand Target Workstation Session`
+                                      : `باز کردن ${dest.dstIp} در صفحه On-Demand Target Workstation Session`
+                                  }
+                                  className={`inline-flex items-center gap-1 font-semibold underline decoration-dotted underline-offset-2 hover:text-sky-400 cursor-pointer ${textPrimary}`}
+                                >
+                                  <span>
+                                    {dest.dstIp}
+                                    {portSuffix}
+                                  </span>
+                                  <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
+                                </button>
+                              ) : (
+                                <span className={`font-semibold ${textPrimary}`}>
+                                  {dest.dstIp}
+                                  {portSuffix}
+                                </span>
+                              )}
                               <span className={`ml-1.5 text-[10px] ${textMuted}`}>
                                 · {dest.service}
                               </span>

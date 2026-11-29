@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.510.0';
+export const APP_VERSION = '1.511.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.511.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'حفظ سشن‌ها و پالیسی‌های لایو در تاریخچه نگهداری‌شده، نمایش تلاش‌های مسدودشده توسط پالیسی فایروال و انتقال مستقیم با کلیک روی IP به نشست Workstation',
+    title_en: 'Preserve Live Sessions & Matched Policies in Retained History, Explicit Policy/UTM Blocked Traffic Querying, and One-Click IP Handoff to On-Demand Target Workstation Session',
+    changes: [
+      'ادغام و نگهداری خودکار تمام سشن‌های فعال لایو (`Live Active Firewall Sessions`) و پالیسی‌های مچ‌شده (`Live Active Sessions & Policies`) در بخش «تاریخچه نگهداری‌شده در فورتی‌گیت» (`FortiGate Retained History`) به‌طوری که نشست‌ها و پالیسی‌های بسته‌شده پس از اتمام ارتباط ناپدید نشوند.',
+      'افزودن کوئری اختصاصی سمت سرور برای دریافت تلاش‌های مسدودشده توسط پالیسی فایروال و وب‌فیلتر (`action==deny`, `utmaction==block`, `utm/webfilter`)، تشخیص صحیح `Implicit Deny (#0)`، نمایش تعداد مسدودی‌ها روی پالیسی و دکمه‌های فیلتر سریع مجاز/مسدودشده.',
+      'کلیک‌پذیر کردن تمامی آدرس‌های IPv4 در صفحه پایش فورتی‌گیت (بنر هویت، احراز هویت، دستگاه‌ها، سشن‌های لایو، لاگ‌های نگهداری‌شده، تونل‌ها و مسیرهای VPN، اپلیکیشن‌ها و مقصدهای پرمصرف) برای انتقال مستقیم به صفحه «On-Demand Target Workstation Session» همراه با قرارگرفتن خودکار IP در فیلد هدف و پرشدن نام کاربری و رمز اپراتور منحصراً در RAM.'
+    ],
+    changes_en: [
+      'Preserved all observed live firewall sessions and matched policies inside FortiGate Retained History (Logs & Hits) across polls in RAM (`live_session` records) so closed flows and previously matched policies never vanish.',
+      'Added dedicated backend queries for policy-denied and UTM-blocked traffic (`action==deny`, `utmaction==block`, `utm/webfilter`), accurate `Implicit Deny (#0)` action resolution, blocked-attempt counts on policies, and quick filter pills for Allowed vs Blocked by Policy.',
+      'Made valid IPv4 addresses clickable across all FortiGate Inspector sections to jump directly to "On-Demand Target Workstation Session" (`helpdesk`), automatically populating Target Workstation IP / Hostname and handing over the HelpDesk operator username & password strictly via volatile RAM state.'
+    ]
+  },
   {
     version: '1.510.0',
     releaseDate: '2026-11-29',

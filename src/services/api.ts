@@ -12533,6 +12533,7 @@ export interface HelpdeskFortigateMatchedPolicy {
   fortigateHitCount: number | null;
   fortigateTotalBytes: number | null;
   fortigateLastUsed: string | null;
+  blockedCount?: number;
 }
 
 export interface HelpdeskFortigateSessionEntry {
@@ -12594,7 +12595,7 @@ export interface HelpdeskFortigateRetainedTrafficLog {
   rxBytes: number;
   totalBytes: number;
   durationSec: number | null;
-  logSource: 'disk' | 'memory' | 'fortianalyzer';
+  logSource: 'disk' | 'memory' | 'fortianalyzer' | 'live_session';
 }
 
 export interface HelpdeskFortigateInternalPathEntry {

@@ -2259,6 +2259,11 @@ export default function App() {
               onNavigateToApiSettings={
                 isSuperAdmin ? () => setActiveTab('general-settings') : undefined
               }
+              onNavigateToEndpointHelpdesk={
+                isTabAllowed('helpdesk', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
             />
           )}
 

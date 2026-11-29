@@ -131,6 +131,7 @@ export interface HelpdeskFortigateMatchedPolicy {
   fortigateHitCount: number | null;
   fortigateTotalBytes: number | null;
   fortigateLastUsed: string | null;
+  blockedCount?: number;
 }
 
 export interface HelpdeskFortigateSessionEntry {
@@ -192,7 +193,7 @@ export interface HelpdeskFortigateRetainedTrafficLog {
   rxBytes: number;
   totalBytes: number;
   durationSec: number | null;
-  logSource: 'disk' | 'memory' | 'fortianalyzer';
+  logSource: 'disk' | 'memory' | 'fortianalyzer' | 'live_session';
 }
 
 export interface HelpdeskFortigateInternalPathEntry {
@@ -1542,6 +1543,16 @@ async function executeFortigateInspectionCore(params: {
       : primaryFilterUser
       ? `user==${primaryFilterUser}`
       : '';
+    const denyFilterExpr = primaryFilterIp
+      ? `srcip==${primaryFilterIp};action==deny`
+      : primaryFilterUser
+      ? `user==${primaryFilterUser};action==deny`
+      : 'action==deny';
+    const utmBlockFilterExpr = primaryFilterIp
+      ? `srcip==${primaryFilterIp};utmaction==block`
+      : primaryFilterUser
+      ? `user==${primaryFilterUser};utmaction==block`
+      : 'utmaction==block';
 
     const logCandidates: Array<{
       source: 'disk' | 'memory' | 'fortianalyzer';
@@ -1552,6 +1563,39 @@ async function executeFortigateInspectionCore(params: {
       { source: 'fortianalyzer', path: '/api/v2/log/fortianalyzer/traffic/forward' },
     ];
 
+    const seenLogKeys = new Set<string>();
+    const appendUniqueLogs = (rows: any[], forceUtmBlock?: boolean) => {
+      for (const r of rows) {
+        if (!r || typeof r !== 'object') continue;
+        const normalizedRow = forceUtmBlock
+          ? {
+              ...r,
+              action: String(r?.action || 'blocked').toLowerCase() === 'blocked' ? 'utm-block' : String(r?.action || 'utm-block'),
+              utmaction: String(r?.utmaction || r?.action || 'blocked'),
+              dstip: r?.dstip || r?.dst || r?.daddr || '',
+              dhost: r?.dhost || r?.hostname || '',
+            }
+          : r;
+        const k = [
+          String(normalizedRow?.logid || ''),
+          String(normalizedRow?.eventtime || `${normalizedRow?.date || ''}_${normalizedRow?.time || ''}`),
+          String(normalizedRow?.sessionid || ''),
+          String(normalizedRow?.srcip || normalizedRow?.saddr || ''),
+          String(normalizedRow?.srcport || normalizedRow?.sport || ''),
+          String(normalizedRow?.dstip || normalizedRow?.daddr || ''),
+          String(normalizedRow?.dstport || normalizedRow?.dport || ''),
+          String(normalizedRow?.policyid ?? ''),
+          String(normalizedRow?.action || ''),
+          String(normalizedRow?.utmaction || ''),
+        ].join('|');
+        if (!seenLogKeys.has(k)) {
+          seenLogKeys.add(k);
+          rawRetainedLogRows.push(normalizedRow);
+        }
+      }
+    };
+
+    let activeLogSource: 'disk' | 'memory' | 'fortianalyzer' | null = null;
     for (const cand of logCandidates) {
       let logRes = await callFg(
         'traffic_logs',
@@ -1563,18 +1607,56 @@ async function executeFortigateInspectionCore(params: {
       }
       if (logRes.ok) {
         const rows = extractResultsArray(logRes.data);
-        if (rows.length > 0) {
-          rawRetainedLogRows = rows;
-          retainedLogSource = cand.source;
-          retainedLogError = undefined;
-          break;
-        }
-        // Source is readable (200 OK) even if 0 matching rows yet
+        if (!activeLogSource) activeLogSource = cand.source;
         if (retainedLogSource === 'none') {
           retainedLogSource = cand.source;
         }
+        if (rows.length > 0) {
+          appendUniqueLogs(rows);
+          retainedLogSource = cand.source;
+          retainedLogError = undefined;
+          activeLogSource = cand.source;
+          break;
+        }
       } else if (!retainedLogError && logRes.error && logRes.httpCode !== 404) {
         retainedLogError = `${cand.source}: ${logRes.error}`;
+      }
+    }
+
+    // Explicitly query Policy Deny & UTM-Blocked rows on active log store so busy Accept logs never hide blocked attempts
+    const denyStore = activeLogSource || 'memory';
+    const denyForwardPath = `/api/v2/log/${denyStore}/traffic/forward`;
+    const [denyRes, utmBlkRes, wfBlkRes] = await Promise.all([
+      callFg('traffic_logs', denyForwardPath, { rows: '120', filter: denyFilterExpr }).catch(() => null),
+      callFg('traffic_logs', denyForwardPath, { rows: '80', filter: utmBlockFilterExpr }).catch(() => null),
+      callFg('traffic_logs', `/api/v2/log/${denyStore}/utm/webfilter`, {
+        rows: '80',
+        ...(logFilterExpr ? { filter: logFilterExpr } : {}),
+      }).catch(() => null),
+    ]);
+
+    if (denyRes?.ok) {
+      const dRows = extractResultsArray(denyRes.data);
+      if (dRows.length > 0) {
+        appendUniqueLogs(dRows);
+        if (retainedLogSource === 'none') retainedLogSource = denyStore;
+      }
+    }
+    if (utmBlkRes?.ok) {
+      const uRows = extractResultsArray(utmBlkRes.data);
+      if (uRows.length > 0) {
+        appendUniqueLogs(uRows);
+        if (retainedLogSource === 'none') retainedLogSource = denyStore;
+      }
+    }
+    if (wfBlkRes?.ok) {
+      const wRows = extractResultsArray(wfBlkRes.data).filter((w: any) => {
+        const wa = String(w?.action || '').toLowerCase();
+        return wa.includes('block') || wa.includes('deny') || wa.includes('drop');
+      });
+      if (wRows.length > 0) {
+        appendUniqueLogs(wRows, true);
+        if (retainedLogSource === 'none') retainedLogSource = denyStore;
       }
     }
   }
@@ -1814,7 +1896,7 @@ async function executeFortigateInspectionCore(params: {
   const policyLiveAgg = new Map<number, { sessionCount: number; txBytes: number; rxBytes: number }>();
   const policyHistAgg = new Map<
     number,
-    { count: number; txBytes: number; rxBytes: number; lastTs: string | null }
+    { count: number; denyCount: number; txBytes: number; rxBytes: number; lastTs: string | null }
   >();
 
   const destAggMap = new Map<
@@ -2094,7 +2176,7 @@ async function executeFortigateInspectionCore(params: {
     const policyObj = pid !== null ? policyMap.get(pid) : null;
     const policyName =
       String(raw?.policyname || policyObj?.name || '').trim() ||
-      (pid !== null ? `Policy #${pid}` : 'Implicit / System');
+      (pid === 0 ? 'Implicit Deny (#0)' : pid !== null ? `Policy #${pid}` : 'Implicit / System');
     const ts = parseLogTimestamp(raw);
     const txBytes = toNumber(raw?.sentbyte ?? raw?.sent_bytes ?? raw?.tx_bytes, 0);
     const rxBytes = toNumber(raw?.rcvdbyte ?? raw?.rcvd_bytes ?? raw?.rx_bytes, 0);
@@ -2230,13 +2312,23 @@ async function executeFortigateInspectionCore(params: {
     }
 
     if (pid !== null) {
+      const actStr = String(raw?.action || '').toLowerCase();
+      const utmActStr = String(raw?.utmaction || '').toLowerCase();
+      const isRowBlocked =
+        actStr.includes('deny') ||
+        actStr.includes('block') ||
+        actStr.includes('drop') ||
+        utmActStr.includes('block') ||
+        utmActStr.includes('deny');
       const hAgg = policyHistAgg.get(pid) || {
         count: 0,
+        denyCount: 0,
         txBytes: 0,
         rxBytes: 0,
         lastTs: null as string | null,
       };
       hAgg.count += 1;
+      if (isRowBlocked) hAgg.denyCount += 1;
       hAgg.txBytes += txBytes;
       hAgg.rxBytes += rxBytes;
       if (!hAgg.lastTs || (ts !== '-' && ts > hAgg.lastTs)) hAgg.lastTs = ts;
@@ -2263,6 +2355,7 @@ async function executeFortigateInspectionCore(params: {
       const liveStats = policyLiveAgg.get(pid) || { sessionCount: 0, txBytes: 0, rxBytes: 0 };
       const histStats = policyHistAgg.get(pid) || {
         count: 0,
+        denyCount: 0,
         txBytes: 0,
         rxBytes: 0,
         lastTs: null,
@@ -2276,11 +2369,15 @@ async function executeFortigateInspectionCore(params: {
           ? 'live'
           : 'historical';
 
+      const resolvedPolicyAction =
+        String(p?.action || '').trim() ||
+        (pid === 0 || (histStats.denyCount > 0 && histStats.denyCount >= histStats.count) ? 'deny' : 'accept');
+
       return {
         policyId: pid,
-        name: String(p?.name || `Policy #${pid}`).trim(),
+        name: String(p?.name || (pid === 0 ? 'Implicit Deny (#0)' : `Policy #${pid}`)).trim(),
         vdom: firewallSystem.vdom,
-        action: String(p?.action || 'accept').trim(),
+        action: resolvedPolicyAction,
         status: String(p?.status || 'enable').trim(),
         srcInterfaces: toStringArray(p?.srcintf),
         dstInterfaces: toStringArray(p?.dstintf),
@@ -2308,6 +2405,7 @@ async function executeFortigateInspectionCore(params: {
         fortigateHitCount: fgStats ? fgStats.hitCount : null,
         fortigateTotalBytes: fgStats ? fgStats.bytes : null,
         fortigateLastUsed: fgStats ? fgStats.lastUsed : null,
+        blockedCount: histStats.denyCount,
       };
     })
     .sort((a, b) => b.totalBytes + (b.historicalTxBytes + b.historicalRxBytes) - (a.totalBytes + (a.historicalTxBytes + a.historicalRxBytes)));

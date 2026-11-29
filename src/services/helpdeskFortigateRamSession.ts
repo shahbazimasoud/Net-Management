@@ -395,10 +395,185 @@ function mergeHistoricalVpnPaths(
     .slice(0, 40);
 }
 
+function mergeRetainedTrafficLogs(
+  prevLogs: HelpdeskFortigateInspectionResult['retainedTrafficLogs'],
+  nextLogs: HelpdeskFortigateInspectionResult['retainedTrafficLogs'],
+  isLiveSkippedLogs: boolean,
+  liveSessions: HelpdeskFortigateInspectionResult['sessions'],
+  observedAt: string
+): HelpdeskFortigateInspectionResult['retainedTrafficLogs'] {
+  const map = new Map<
+    string,
+    HelpdeskFortigateInspectionResult['retainedTrafficLogs'][number]
+  >();
+
+  const getLogKey = (l: HelpdeskFortigateInspectionResult['retainedTrafficLogs'][number]): string => {
+    if (l.logSource === 'live_session') {
+      return l.logId;
+    }
+    return `fg:${l.logId || ''}|${l.timestamp}|${l.srcIp}:${l.srcPort ?? ''}|${l.dstIp}:${l.dstPort ?? ''}|${l.action}|${l.policyId ?? ''}`;
+  };
+
+  for (const prev of prevLogs || []) {
+    if (!prev) continue;
+    map.set(getLogKey(prev), { ...prev });
+  }
+
+  if (!isLiveSkippedLogs) {
+    for (const nxt of nextLogs || []) {
+      if (!nxt) continue;
+      const k = getLogKey(nxt);
+      const ex = map.get(k);
+      if (!ex) {
+        map.set(k, { ...nxt });
+      } else {
+        map.set(k, {
+          ...nxt,
+          dstHostname: nxt.dstHostname || ex.dstHostname,
+          dstAddressLabel: nxt.dstAddressLabel || ex.dstAddressLabel,
+          txBytes: Math.max(ex.txBytes, nxt.txBytes),
+          rxBytes: Math.max(ex.rxBytes, nxt.rxBytes),
+          totalBytes: Math.max(ex.totalBytes, nxt.totalBytes),
+        });
+      }
+    }
+  }
+
+  // Always record every active firewall session seen live into Retained History so closed flows never vanish
+  for (const s of liveSessions || []) {
+    if (!s) continue;
+    const liveKey = `live:${s.srcIp}:${s.srcPort ?? ''}->${s.dstIp}:${s.dstPort ?? ''}/${s.protocol}/${s.policyId ?? ''}`;
+    const ex = map.get(liveKey);
+    const txBytes = Math.max(ex?.txBytes || 0, Number(s.txBytes || 0));
+    const rxBytes = Math.max(ex?.rxBytes || 0, Number(s.rxBytes || 0));
+    map.set(liveKey, {
+      logId: liveKey,
+      timestamp: observedAt,
+      action: 'accept',
+      utmAction: ex?.utmAction || '',
+      srcIp: s.srcIp,
+      srcPort: s.srcPort,
+      dstIp: s.dstIp,
+      dstPort: s.dstPort,
+      dstHostname: s.dstHostname || ex?.dstHostname || '',
+      dstAddressLabel: s.dstAddressLabel || ex?.dstAddressLabel || '',
+      url: ex?.url || '',
+      protocol: s.protocol,
+      service: s.service,
+      application: s.application,
+      appCategory: s.appCategory,
+      username: s.username,
+      srcInterface: s.srcInterface,
+      dstInterface: s.dstInterface,
+      policyId: s.policyId,
+      policyName: s.policyName,
+      isVpnTraffic: s.isVpnTraffic,
+      isInternalDestination: s.isInternalDestination,
+      txBytes,
+      rxBytes,
+      totalBytes: Math.max(ex?.totalBytes || 0, txBytes + rxBytes),
+      durationSec: s.durationSec ?? ex?.durationSec ?? null,
+      logSource: 'live_session',
+    });
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    .slice(0, 400);
+}
+
+function mergeMatchedPoliciesWithHistory(
+  prevPolicies: HelpdeskFortigateInspectionResult['matchedPolicies'],
+  nextPolicies: HelpdeskFortigateInspectionResult['matchedPolicies'],
+  isLiveSkippedLogs: boolean,
+  observedAt: string
+): HelpdeskFortigateInspectionResult['matchedPolicies'] {
+  const prevMap = new Map(
+    (prevPolicies || []).map((p) => [p.policyId, p])
+  );
+  const nextIds = new Set((nextPolicies || []).map((p) => p.policyId));
+
+  const merged = (nextPolicies || []).map((np) => {
+    const oldP = prevMap.get(np.policyId);
+    const liveSeen = np.sessionCount > 0;
+    const prevHistCount = oldP ? Math.max(oldP.historicalSessionCount || 0, oldP.sessionCount > 0 ? oldP.sessionCount : 0) : 0;
+    const baseNextHist = isLiveSkippedLogs ? prevHistCount : Math.max(prevHistCount, np.historicalSessionCount || 0);
+    const mergedHistCount = Math.max(baseNextHist, liveSeen ? np.sessionCount : 0);
+
+    const mergedHistTx = Math.max(
+      oldP?.historicalTxBytes || 0,
+      isLiveSkippedLogs ? 0 : np.historicalTxBytes || 0,
+      liveSeen ? np.txBytes || 0 : 0
+    );
+    const mergedHistRx = Math.max(
+      oldP?.historicalRxBytes || 0,
+      isLiveSkippedLogs ? 0 : np.historicalRxBytes || 0,
+      liveSeen ? np.rxBytes || 0 : 0
+    );
+
+    const mergedLastTs = liveSeen
+      ? observedAt
+      : !isLiveSkippedLogs && np.lastHistoricalTimestamp
+      ? np.lastHistoricalTimestamp
+      : oldP?.lastHistoricalTimestamp || np.lastHistoricalTimestamp || null;
+
+    const matchSource: 'live' | 'historical' | 'both' =
+      liveSeen && (mergedHistCount > 0 || (oldP && (oldP.historicalSessionCount > 0 || oldP.sessionCount > 0)))
+        ? 'both'
+        : liveSeen
+        ? 'live'
+        : 'historical';
+
+    return {
+      ...np,
+      matchSource,
+      historicalSessionCount: mergedHistCount,
+      historicalTxBytes: mergedHistTx,
+      historicalRxBytes: mergedHistRx,
+      lastHistoricalTimestamp: mergedLastTs,
+      fortigateHitCount:
+        np.fortigateHitCount !== null && np.fortigateHitCount !== undefined
+          ? np.fortigateHitCount
+          : oldP?.fortigateHitCount ?? null,
+      fortigateTotalBytes:
+        np.fortigateTotalBytes !== null && np.fortigateTotalBytes !== undefined
+          ? np.fortigateTotalBytes
+          : oldP?.fortigateTotalBytes ?? null,
+      fortigateLastUsed: np.fortigateLastUsed || oldP?.fortigateLastUsed || null,
+      blockedCount: Math.max(oldP?.blockedCount || 0, np.blockedCount || 0),
+    };
+  });
+
+  // Preserve any previously matched policy (either from disk logs OR seen live earlier) even after live sessions close
+  for (const oldP of prevPolicies || []) {
+    if (!nextIds.has(oldP.policyId) && (oldP.historicalSessionCount > 0 || oldP.sessionCount > 0 || oldP.matchSource === 'historical' || oldP.matchSource === 'both')) {
+      merged.push({
+        ...oldP,
+        matchSource: 'historical',
+        historicalSessionCount: Math.max(oldP.historicalSessionCount || 0, oldP.sessionCount || 0),
+        historicalTxBytes: Math.max(oldP.historicalTxBytes || 0, oldP.txBytes || 0),
+        historicalRxBytes: Math.max(oldP.historicalRxBytes || 0, oldP.rxBytes || 0),
+        sessionCount: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        totalBytes: 0,
+        blockedCount: oldP.blockedCount ?? 0,
+      });
+    }
+  }
+
+  return merged.sort(
+    (a, b) =>
+      b.totalBytes +
+      (b.historicalTxBytes + b.historicalRxBytes) -
+      (a.totalBytes + (a.historicalTxBytes + a.historicalRxBytes))
+  );
+}
+
 /**
  * Preserves FortiGate's retained logs / policy hits across lightweight `live_metrics` polls AND
- * accumulates real live flows seen during the current inspection session so closed flows remain
- * inspectable in the Retained History views for Top Apps, Top Destinations, and VPN Internal Paths.
+ * accumulates real live flows seen during the current inspection session (including sessions and matched policies)
+ * so closed flows remain inspectable in Retained History views.
  */
 function mergeLiveMetricsWithRetainedHistory(
   prevData: HelpdeskFortigateInspectionResult | null,
@@ -406,6 +581,7 @@ function mergeLiveMetricsWithRetainedHistory(
   sameTargetQuery: boolean
 ): HelpdeskFortigateInspectionResult {
   const prevRef = sameTargetQuery ? prevData : null;
+  const isLiveSkippedLogs = nextData.retainedLogsMeta?.source === 'skipped_live_poll';
   const observedAt = nextData.collectedAt
     ? nextData.collectedAt.replace('T', ' ').slice(0, 19)
     : new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -431,70 +607,33 @@ function mergeLiveMetricsWithRetainedHistory(
     observedAt
   );
 
-  if (
-    !prevRef ||
-    nextData.retainedLogsMeta?.source !== 'skipped_live_poll'
-  ) {
-    return {
-      ...nextData,
-      trafficSummary: {
-        ...nextData.trafficSummary,
-        historicalTopDestinations: mergedHistoricalDestinations,
-        historicalTopApplications: mergedHistoricalApplications,
-      },
-      vpnStatus: {
-        ...nextData.vpnStatus,
-        historicalInternalPaths: mergedHistoricalVpnPaths,
-      },
-    };
-  }
+  const mergedRetainedLogs = mergeRetainedTrafficLogs(
+    prevRef?.retainedTrafficLogs || [],
+    nextData.retainedTrafficLogs || [],
+    Boolean(prevRef && isLiveSkippedLogs),
+    nextData.sessions || [],
+    observedAt
+  );
 
-  const prevPolicyMap = new Map(prevRef.matchedPolicies.map((p) => [p.policyId, p]));
-  const nextPolicyIds = new Set(nextData.matchedPolicies.map((p) => p.policyId));
+  const mergedPolicies = mergeMatchedPoliciesWithHistory(
+    prevRef?.matchedPolicies || [],
+    nextData.matchedPolicies || [],
+    Boolean(prevRef && isLiveSkippedLogs),
+    observedAt
+  );
 
-  const mergedPolicies = nextData.matchedPolicies.map((np) => {
-    const oldP = prevPolicyMap.get(np.policyId);
-    if (!oldP) return np;
-    const hasHist = oldP.historicalSessionCount > 0;
-    return {
-      ...np,
-      matchSource:
-        np.sessionCount > 0 && hasHist
-          ? ('both' as const)
-          : np.sessionCount > 0
-          ? ('live' as const)
-          : oldP.matchSource,
-      historicalSessionCount: oldP.historicalSessionCount,
-      historicalTxBytes: oldP.historicalTxBytes,
-      historicalRxBytes: oldP.historicalRxBytes,
-      lastHistoricalTimestamp: oldP.lastHistoricalTimestamp,
-      fortigateHitCount: oldP.fortigateHitCount,
-      fortigateTotalBytes: oldP.fortigateTotalBytes,
-      fortigateLastUsed: oldP.fortigateLastUsed,
-    };
-  });
-
-  for (const oldP of prevRef.matchedPolicies) {
-    if (!nextPolicyIds.has(oldP.policyId) && oldP.historicalSessionCount > 0) {
-      mergedPolicies.push({
-        ...oldP,
-        matchSource: 'historical',
-        sessionCount: 0,
-        txBytes: 0,
-        rxBytes: 0,
-        totalBytes: 0,
-      });
-    }
-  }
+  const baseMeta =
+    prevRef && isLiveSkippedLogs ? prevRef.retainedLogsMeta : nextData.retainedLogsMeta;
 
   return {
     ...nextData,
     authServers:
       nextData.authServers && nextData.authServers.length > 0
         ? nextData.authServers
-        : prevRef.authServers || [],
+        : prevRef?.authServers || [],
     trafficSummary: {
       ...nextData.trafficSummary,
+      matchedPoliciesCount: mergedPolicies.length,
       historicalTopDestinations: mergedHistoricalDestinations,
       historicalTopApplications: mergedHistoricalApplications,
     },
@@ -503,8 +642,12 @@ function mergeLiveMetricsWithRetainedHistory(
       historicalInternalPaths: mergedHistoricalVpnPaths,
     },
     matchedPolicies: mergedPolicies,
-    retainedTrafficLogs: prevRef.retainedTrafficLogs || [],
-    retainedLogsMeta: prevRef.retainedLogsMeta,
+    retainedTrafficLogs: mergedRetainedLogs,
+    retainedLogsMeta: {
+      ...baseMeta,
+      available: baseMeta.available || mergedRetainedLogs.length > 0,
+      recordCount: mergedRetainedLogs.length,
+    },
   };
 }
 
