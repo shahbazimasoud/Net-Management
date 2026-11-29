@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.514.0';
+export const APP_VERSION = '1.515.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.515.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'یکسان‌سازی فیلد DC (Optional) و اعتبارسنجی مجزای AD در بخش‌های On-Demand Target User و On-Demand Target Group',
+    title_en: 'Unify Optional DC & Separate RAM-Only AD Credentials Across On-Demand Target User and On-Demand Target Group Finders',
+    changes: [
+      'افزودن فیلد «دامین کنترلر (اختیاری)» (`DC (Optional)`) و گزینه «استفاده از نام کاربری/رمز دامین مجزا برای جستجو (فقط در RAM)» همراه با فیلدهای نام کاربری و رمز مجزا و دکمه نمایش/مخفی‌کردن رمز در بخش جستجوی Active Directory صفحه «پایش کاربر دامین» (`HelpDeskUsersView`) و صفحه «پایش گروه دامین» (`HelpDeskGroupsView`) با ساختار کاملاً یکسان با فرم پایش فورتی‌گیت.',
+      'به‌روزرسانی نشست حافظه موقت کاربران و گروه‌ها (`helpdeskUserRamSession` و `helpdeskGroupRamSession`) جهت استفاده از حساب مجزای AD و DC اختیاری هنگام جستجوی دایرکتوری بدون نیاز به تکمیل رمز کارت بالایی و پاک‌سازی کامل آن‌ها با دکمه Wipe.'
+    ],
+    changes_en: [
+      'Added identical `DC (Optional)` and `Use separate AD credentials for directory search (RAM only)` controls (with RAM-only username/password inputs and visibility toggle) inside the Active Directory directory finder panels of both `On-Demand Target User` (`HelpDeskUsersView`) and `On-Demand Target Group` (`HelpDeskGroupsView`), matching `HelpDeskFortigateView` 1:1.',
+      'Updated `helpdeskUserRamSession` and `helpdeskGroupRamSession` so directory searches can authenticate with the separate RAM-only AD credentials and optional DC override without requiring the top-card password, and clear all separate AD search fields on session wipe.'
+    ]
+  },
   {
     version: '1.514.0',
     releaseDate: '2026-11-29',

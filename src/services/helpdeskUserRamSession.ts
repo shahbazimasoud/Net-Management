@@ -83,6 +83,10 @@ export interface HelpdeskUserRamState {
   mailboxErrorFa: string | null;
 
   searchingUsers: boolean;
+  adSearchDomainController: string;
+  adUseSeparateCreds: boolean;
+  adSearchUsername: string;
+  adSearchPassword: string;
   searchError: string | null;
   searchErrorFa: string | null;
   searchResults: HelpdeskUserSearchHit[];
@@ -237,6 +241,10 @@ function createInitialHelpdeskUserRamState(): HelpdeskUserRamState {
     mailboxError: null,
     mailboxErrorFa: null,
     searchingUsers: false,
+    adSearchDomainController: '',
+    adUseSeparateCreds: false,
+    adSearchUsername: '',
+    adSearchPassword: '',
     searchError: null,
     searchErrorFa: null,
     searchResults: [],
@@ -568,18 +576,35 @@ function buildUserRequestPayload(
 
 export async function runHelpdeskUserSearch(queryOverride?: string): Promise<void> {
   const snap = ramState;
-  const creds = resolveEffectiveUserCredentials();
-  if (!creds.ok) {
-    const isExpired = 'expired' in creds && creds.expired;
-    patchHelpdeskUserRamSnapshot({
-      searchError: isExpired
-        ? 'Delegated RAM session expired after 30 minutes for security. Please re-enter domain password.'
-        : 'Privileged domain username & password are required first.',
-      searchErrorFa: isExpired
-        ? 'نشست رمز تفویض‌شده در حافظه RAM پس از ۳۰ دقیقه منقضی شد. لطفاً رمز عبور دامین را دوباره وارد کنید.'
-        : 'ابتدا نام کاربری و رمز عبور ادمین دامین را وارد کنید.',
-    });
-    return;
+  let searchAdminUsername = '';
+  let searchAdminPassword = '';
+
+  if (snap.adUseSeparateCreds) {
+    searchAdminUsername = snap.adSearchUsername.trim();
+    searchAdminPassword = snap.adSearchPassword;
+    if (!searchAdminUsername || !searchAdminPassword) {
+      patchHelpdeskUserRamSnapshot({
+        searchError: 'Separate AD username and password are required when separate directory credentials are enabled.',
+        searchErrorFa: 'در حالت استفاده از حساب دامین مجزا، وارد کردن نام کاربری و رمز عبور AD الزامی است.',
+      });
+      return;
+    }
+  } else {
+    const creds = resolveEffectiveUserCredentials();
+    if (!creds.ok) {
+      const isExpired = 'expired' in creds && creds.expired;
+      patchHelpdeskUserRamSnapshot({
+        searchError: isExpired
+          ? 'Delegated RAM session expired after 30 minutes for security. Please re-enter domain password.'
+          : 'Privileged domain username & password are required first (or enable separate AD credentials below).',
+        searchErrorFa: isExpired
+          ? 'نشست رمز تفویض‌شده در حافظه RAM پس از ۳۰ دقیقه منقضی شد. لطفاً رمز عبور دامین را دوباره وارد کنید.'
+          : 'ابتدا نام کاربری و رمز عبور ادمین دامین را وارد کنید (یا گزینه حساب دامین مجزا را در زیر فعال کنید).',
+      });
+      return;
+    }
+    searchAdminUsername = creds.adminUsername;
+    searchAdminPassword = creds.adminPassword;
   }
 
   patchHelpdeskUserRamSnapshot({
@@ -591,9 +616,10 @@ export async function runHelpdeskUserSearch(queryOverride?: string): Promise<voi
   try {
     const res = await searchHelpdeskDomainUsers({
       query: (queryOverride !== undefined ? queryOverride : snap.targetUsername).trim(),
-      adminUsername: creds.adminUsername,
-      adminPassword: creds.adminPassword,
-      domainController: snap.domainController.trim() || undefined,
+      adminUsername: searchAdminUsername,
+      adminPassword: searchAdminPassword,
+      domainController:
+        snap.adSearchDomainController.trim() || snap.domainController.trim() || undefined,
       ldapProtocol: snap.ldapProtocol,
       winrmProtocol: snap.winrmProtocol,
       limit: 50,

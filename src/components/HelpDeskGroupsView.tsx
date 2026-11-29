@@ -143,6 +143,7 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
   const ram = useSyncExternalStore(subscribeHelpdeskGroupRam, getHelpdeskGroupRamSnapshot);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [showAdSearchPassword, setShowAdSearchPassword] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [reinspectBanner, setReinspectBanner] = useState<{ targetGroup: string } | null>(null);
 
@@ -262,6 +263,9 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
 
   const isDelegatedSession = Boolean(ram.delegatedAuth?.active) && !ram.adminPassword;
   const canUseCurrentCreds = hasActiveHelpdeskGroupAuth(ram);
+  const canUseAdSearchCreds = ram.adUseSeparateCreds
+    ? Boolean(ram.adSearchUsername.trim() && ram.adSearchPassword)
+    : canUseCurrentCreds;
 
   useEffect(() => {
     if (isDelegatedSession && showPassword) {
@@ -1067,8 +1071,8 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
                 </div>
                 <p className={`mt-1 text-[11px] ${textMuted}`}>
                   {isEn
-                    ? 'Fill in "Privileged Domain Username" and "Domain Password (Ephemeral)" above first so the Search button is enabled.'
-                    : 'برای فعال شدن دکمه جستجو، ابتدا فیلدهای «نام کاربری دامین با سطح دسترسی» (Privileged Domain Username) و «رمز عبور دامین (موقت)» (Domain Password (Ephemeral)) را در کادر بالا تکمیل کنید.'}
+                    ? 'Uses your Privileged Domain Username & Password above (or custom AD credentials below, RAM-only) to find a domain group and fill Target AD Group.'
+                    : 'برای جستجوی گروه‌های Active Directory و قرارگرفتن خودکار در «نام گروه هدف»، از نام کاربری و رمز دامین بالا (یا حساب دامین مجزا در زیر، صرفاً در RAM) استفاده می‌شود.'}
                 </p>
               </div>
               {ram.searchMeta && (
@@ -1077,6 +1081,85 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
                 </span>
               )}
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <div className="flex items-center gap-2 min-w-[210px]">
+                <label className={`whitespace-nowrap ${textMuted}`}>
+                  {isEn ? 'DC (Optional):' : 'دامین کنترلر (اختیاری):'}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={ram.adSearchDomainController}
+                  onChange={(e) =>
+                    patchHelpdeskGroupRamSnapshot({ adSearchDomainController: e.target.value })
+                  }
+                  placeholder="dc01.corp.local"
+                  className={`flex-1 min-w-[140px] px-2.5 py-1 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                />
+              </div>
+
+              <label
+                className={`inline-flex items-center gap-1.5 cursor-pointer select-none ${
+                  isLightMode ? 'text-slate-700' : 'text-slate-300'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={ram.adUseSeparateCreds}
+                  onChange={(e) =>
+                    patchHelpdeskGroupRamSnapshot({
+                      adUseSeparateCreds: e.target.checked,
+                      searchError: null,
+                      searchErrorFa: null,
+                    })
+                  }
+                  className="rounded border-slate-400 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  {isEn
+                    ? 'Use separate AD credentials for directory search (RAM only)'
+                    : 'استفاده از نام کاربری/رمز دامین مجزا برای جستجو (فقط در RAM)'}
+                </span>
+              </label>
+            </div>
+
+            {ram.adUseSeparateCreds && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  dir="ltr"
+                  autoComplete="off"
+                  value={ram.adSearchUsername}
+                  onChange={(e) =>
+                    patchHelpdeskGroupRamSnapshot({ adSearchUsername: e.target.value })
+                  }
+                  placeholder={isEn ? 'AD Username (CORP\\helpdesk)' : 'نام کاربری دامین (CORP\\helpdesk)'}
+                  className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                />
+                <div className="relative">
+                  <input
+                    type={showAdSearchPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    autoComplete="new-password"
+                    value={ram.adSearchPassword}
+                    onChange={(e) =>
+                      patchHelpdeskGroupRamSnapshot({ adSearchPassword: e.target.value })
+                    }
+                    placeholder={isEn ? 'AD Password (RAM only)' : 'رمز عبور دامین (فقط RAM)'}
+                    className={`w-full px-3 py-1.5 pe-8 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdSearchPassword((v) => !v)}
+                    aria-label={isEn ? 'Toggle AD password visibility' : 'نمایش/مخفی کردن رمز AD'}
+                    className={`absolute inset-y-0 end-2 flex items-center cursor-pointer ${textMuted}`}
+                  >
+                    {showAdSearchPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -1099,7 +1182,7 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
               />
               <button
                 type="button"
-                disabled={!canInspectGroups || ram.searchingGroups || !canUseCurrentCreds}
+                disabled={!canInspectGroups || ram.searchingGroups || !canUseAdSearchCreds}
                 onClick={handleSearchDirectoryGroups}
                 className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
