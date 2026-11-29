@@ -1082,6 +1082,8 @@ export interface AccessPolicy {
   canSendHelpdeskMessage?: boolean;
   canViewAllHelpdeskHistory?: boolean;
   canViewHelpdeskBrowserHistory?: boolean;
+  canViewHelpdeskCredentials?: boolean;
+  canManageHelpdeskCredentials?: boolean;
 
   // 8c. HelpDesk Target Scope & Allow/Block Rules (All 3 HelpDesk Pages; empty / 'all' = permitted)
   targetHelpdeskIpScope?: 'all' | 'selected';

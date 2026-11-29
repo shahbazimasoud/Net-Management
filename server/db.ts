@@ -698,6 +698,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canSendHelpdeskMessage: false,
     canViewAllHelpdeskHistory: false,
     canViewHelpdeskBrowserHistory: false,
+    canViewHelpdeskCredentials: true,
+    canManageHelpdeskCredentials: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -814,6 +816,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canSendHelpdeskMessage: false,
     canViewAllHelpdeskHistory: false,
     canViewHelpdeskBrowserHistory: false,
+    canViewHelpdeskCredentials: false,
+    canManageHelpdeskCredentials: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -930,6 +934,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canSendHelpdeskMessage: true,
     canViewAllHelpdeskHistory: true,
     canViewHelpdeskBrowserHistory: true,
+    canViewHelpdeskCredentials: true,
+    canManageHelpdeskCredentials: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -2073,6 +2079,22 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
       if (pData.canViewHelpdeskBrowserHistory === undefined) {
         const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
         pData.canViewHelpdeskBrowserHistory = isSuper;
+        changed = true;
+      }
+      if (pData.canViewHelpdeskCredentials === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskCredentials =
+          isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics));
+        changed = true;
+      }
+      if (pData.canManageHelpdeskCredentials === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canManageHelpdeskCredentials =
+          isSuper ||
+          isHelpdesk ||
+          (Boolean(pData.canViewHelpdeskCredentials) && Boolean(pData.canExecuteHelpdeskActions));
         changed = true;
       }
       if (pData.canViewHelpdeskUsers === undefined) {
@@ -5344,6 +5366,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canSendHelpdeskMessage: false,
       canViewAllHelpdeskHistory: false,
       canViewHelpdeskBrowserHistory: false,
+      canViewHelpdeskCredentials: false,
+      canManageHelpdeskCredentials: false,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -5731,6 +5755,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canSendHelpdeskMessage: true,
       canViewAllHelpdeskHistory: true,
       canViewHelpdeskBrowserHistory: true,
+      canViewHelpdeskCredentials: true,
+      canManageHelpdeskCredentials: true,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -5879,6 +5905,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canSendHelpdeskMessage: false,
     canViewAllHelpdeskHistory: false,
     canViewHelpdeskBrowserHistory: false,
+    canViewHelpdeskCredentials: false,
+    canManageHelpdeskCredentials: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],

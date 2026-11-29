@@ -178,6 +178,9 @@ import {
   executeHelpdeskBrowserAction,
   HelpdeskBrowserManageActionPayload,
   HelpdeskBrowserVendor,
+  inspectEndpointCredentialsApi,
+  executeEndpointCredentialActionApi,
+  HelpdeskCredentialActionPayload,
 } from '../services/api';
 import {
   HelpdeskSubTab,
@@ -210,6 +213,7 @@ import { VirtualMemorySection } from './helpdesk/VirtualMemorySection';
 import { SwitchPortTab } from './helpdesk/SwitchPortTab';
 import { BrowserHistoryTab } from './helpdesk/BrowserHistoryTab';
 import { BrowserManageTab } from './helpdesk/BrowserManageTab';
+import { CredentialManagerTab } from './helpdesk/CredentialManagerTab';
 
 interface HelpDeskViewProps {
   isLightMode: boolean;
@@ -374,6 +378,28 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           isSuper ||
             (effectivePolicy?.canViewHelpdesk !== false &&
               effectivePolicy?.canViewHelpdeskBrowserHistory === true)
+        );
+  const [serverCanViewCredentials, setServerCanViewCredentials] = useState<boolean | null>(null);
+  const canViewCredentials =
+    serverCanViewCredentials !== null
+      ? serverCanViewCredentials
+      : Boolean(
+          hasElevatedHelpdesk ||
+            (effectivePolicy?.canViewHelpdesk !== false &&
+              (effectivePolicy?.canViewHelpdeskCredentials !== undefined
+                ? effectivePolicy.canViewHelpdeskCredentials === true
+                : effectivePolicy?.canRunHelpdeskDiagnostics === true))
+        );
+  const [serverCanManageCredentials, setServerCanManageCredentials] = useState<boolean | null>(null);
+  const canManageCredentials =
+    serverCanManageCredentials !== null
+      ? serverCanManageCredentials
+      : Boolean(
+          hasElevatedHelpdesk ||
+            (canViewCredentials &&
+              (effectivePolicy?.canManageHelpdeskCredentials !== undefined
+                ? effectivePolicy.canManageHelpdeskCredentials === true
+                : effectivePolicy?.canExecuteHelpdeskActions === true))
         );
 
   // Volatile JS RAM-Only Session State (preserved across sidebar page navigation, NEVER stored in localStorage or DB!)
@@ -816,6 +842,19 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setBrowserManageActionError = setRamField('browserManageActionError');
   const [browserManageBusyKey, setBrowserManageBusyKey] = useState<string | null>(null);
 
+  // Credential Manager (Zero-Password Windows Vault Metadata & Safe Cleanup)
+  const credentialsData = ram.credentialsData;
+  const setCredentialsData = setRamField('credentialsData');
+  const loadingCredentials = ram.loadingCredentials;
+  const setLoadingCredentials = setRamField('loadingCredentials');
+  const credentialsError = ram.credentialsError;
+  const setCredentialsError = setRamField('credentialsError');
+  const credentialsActionResult = ram.credentialsActionResult;
+  const setCredentialsActionResult = setRamField('credentialsActionResult');
+  const credentialsActionError = ram.credentialsActionError;
+  const setCredentialsActionError = setRamField('credentialsActionError');
+  const [credentialsBusyKey, setCredentialsBusyKey] = useState<string | null>(null);
+
   // Diagnostics Suite (13-Check Interactive Troubleshooter)
   const diagnosticsData = ram.diagnosticsData;
   const setDiagnosticsData = setRamField('diagnosticsData');
@@ -934,6 +973,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         if (typeof res.permissions?.canViewHelpdeskBrowserHistory === 'boolean') {
           setServerCanViewBrowserHistory(res.permissions.canViewHelpdeskBrowserHistory);
         }
+        if (typeof res.permissions?.canViewHelpdeskCredentials === 'boolean') {
+          setServerCanViewCredentials(res.permissions.canViewHelpdeskCredentials);
+        }
+        if (typeof res.permissions?.canManageHelpdeskCredentials === 'boolean') {
+          setServerCanManageCredentials(res.permissions.canManageHelpdeskCredentials);
+        }
         if (typeof res.permissions?.canViewAllConnectionHistory === 'boolean') {
           setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         }
@@ -948,7 +993,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     if (!canViewBrowserHistory && activeSubTab === 'browser_history') {
       setActiveSubTab('health');
     }
-  }, [canViewBrowserHistory, activeSubTab]);
+    if (!canViewCredentials && activeSubTab === 'credentials') {
+      setActiveSubTab('health');
+    }
+  }, [canViewBrowserHistory, canViewCredentials, activeSubTab]);
 
   // Hydrate proxy/gateway form inputs when remounting with an active network snapshot in RAM
   const syncNetworkFormDefaults = useCallback((netData: any) => {
@@ -1117,6 +1165,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     setSessionActionBusy(null);
     setPendingSessionConfirm(null);
     setSecurityAvBusyKey(null);
+    setBrowserManageBusyKey(null);
+    setCredentialsBusyKey(null);
     setIsRenamingComputer(false);
     setRenameInputValue('');
     setRenameRestartAfter(false);
@@ -3010,6 +3060,56 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       if (res.rateLimit) setRateLimit(res.rateLimit);
       return res.data;
     } finally {
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleInspectCredentials = async () => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setLoadingCredentials(true);
+    setCredentialsError(null);
+    try {
+      const res = await inspectEndpointCredentialsApi(payload);
+      setCredentialsData(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+    } catch (err: any) {
+      setCredentialsData(null);
+      setCredentialsError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to inspect endpoint Credential Manager.'
+            : 'خطا در بررسی متادیتای کرندشیال‌های سیستم کاربر.')
+      );
+    } finally {
+      setLoadingCredentials(false);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleExecuteCredentialAction = async (
+    actionPayload: HelpdeskCredentialActionPayload,
+    busyToken: string
+  ) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setCredentialsBusyKey(busyToken);
+    setCredentialsActionError(null);
+    setCredentialsActionResult(null);
+    try {
+      const res = await executeEndpointCredentialActionApi({ ...payload, ...actionPayload });
+      setCredentialsActionResult(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      await handleInspectCredentials();
+    } catch (err: any) {
+      setCredentialsActionError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Credential Manager cleanup operation failed.'
+            : 'اجرای عملیات پاک‌سازی کرندشیال ناموفق بود.')
+      );
+    } finally {
+      setCredentialsBusyKey(null);
       notifyHelpdeskAuditUpdated();
     }
   };
@@ -5708,6 +5808,16 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'Firewall & Antivirus',
             labelFa: 'فایروال و آنتی‌ویروس',
           },
+          ...(canViewCredentials
+            ? [
+                {
+                  id: 'credentials' as HelpdeskSubTab,
+                  icon: KeyRound,
+                  labelEn: 'Credentials',
+                  labelFa: 'کردنشیال',
+                },
+              ]
+            : []),
           {
             id: 'browser_manage' as HelpdeskSubTab,
             icon: AppWindow,
@@ -5780,6 +5890,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'services_startup' && (loadingServicesStartup || loadingMsconfigEnv)) ||
             (tab.id === 'region_fonts' && loadingRegionFonts) ||
             (tab.id === 'security_av' && loadingSecurityAv) ||
+            (tab.id === 'credentials' && loadingCredentials) ||
             (tab.id === 'browser_manage' && loadingBrowserManage) ||
             (tab.id === 'browser_history' && loadingBrowserHistory) ||
             (tab.id === 'maintenance' && (loadingGpo || loadingDomainUser || loadingDiskHealth)) ||
@@ -5801,6 +5912,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'services_startup' && Boolean(servicesStartupData || msconfigEnvData)) ||
             (tab.id === 'region_fonts' && Boolean(regionFontsData)) ||
             (tab.id === 'security_av' && Boolean(securityAvData)) ||
+            (tab.id === 'credentials' && Boolean(credentialsData)) ||
             (tab.id === 'browser_manage' && Boolean(browserManageData)) ||
             (tab.id === 'browser_history' && Boolean(browserHistoryData)) ||
             (tab.id === 'maintenance' && Boolean(gpoData || domainUserData || diskHealthData)) ||
@@ -5845,6 +5957,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     handleInspectRegionFonts();
                   } else if (tab.id === 'security_av' && !securityAvData && !loadingSecurityAv) {
                     handleInspectSecurityAv();
+                  } else if (tab.id === 'credentials' && canViewCredentials && !credentialsData && !loadingCredentials) {
+                    handleInspectCredentials();
                   } else if (tab.id === 'browser_manage' && !browserManageData && !loadingBrowserManage) {
                     handleInspectBrowserManage();
                   } else if (tab.id === 'browser_history' && canViewBrowserHistory && !browserHistoryData && !loadingBrowserHistory) {
@@ -16447,6 +16561,27 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           onToggleFirewallProfile={handleToggleFirewallProfile}
           onCreateFirewallRule={handleCreateFirewallRule}
           onManageFirewallRule={handleManageFirewallRule}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 6H: WINDOWS CREDENTIAL MANAGER (ZERO-PASSWORD METADATA)         */}
+      {/* =================================================================== */}
+      {activeSubTab === 'credentials' && canViewCredentials && (
+        <CredentialManagerTab
+          isLightMode={isLightMode}
+          isEn={isEn}
+          targetIp={targetIp}
+          hasCredentials={Boolean(username.trim() && password)}
+          canManageCredentials={canManageCredentials}
+          data={credentialsData}
+          loading={loadingCredentials}
+          error={credentialsError}
+          actionResult={credentialsActionResult}
+          actionError={credentialsActionError}
+          busyKey={credentialsBusyKey}
+          onInspect={handleInspectCredentials}
+          onExecuteAction={handleExecuteCredentialAction}
         />
       )}
 

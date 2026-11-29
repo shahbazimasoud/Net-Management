@@ -136,6 +136,9 @@ import {
   backupEndpointBrowserBookmarks,
   executeEndpointBrowserAction,
   HelpdeskBrowserManageActionType,
+  inspectEndpointCredentials,
+  executeEndpointCredentialAction,
+  HelpdeskCredentialActionType,
 } from './helpdeskService';
 import {
   inspectTargetDomainUser,
@@ -7955,6 +7958,8 @@ async function resolveHelpdeskAuth(
     | 'manage_exceptions'
     | 'send_message'
     | 'browser_history'
+    | 'credentials_view'
+    | 'credentials_manage'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8030,6 +8035,19 @@ async function resolveHelpdeskAuth(
   const canSendMessage = isSuperAdmin || (canView && effectivePolicy?.canSendHelpdeskMessage === true);
   // Strict: Web Browser History inspection is disabled by default for all roles except Super Admin unless explicitly enabled
   const canViewBrowserHistory = isSuperAdmin || (canView && effectivePolicy?.canViewHelpdeskBrowserHistory === true);
+  // HelpDesk Credential Manager (Zero-Password Metadata View + Targeted Cleanup)
+  const canViewCredentials =
+    hasFullHelpdeskAccess ||
+    (canView &&
+      (effectivePolicy?.canViewHelpdeskCredentials !== undefined
+        ? effectivePolicy.canViewHelpdeskCredentials === true
+        : effectivePolicy?.canRunHelpdeskDiagnostics === true));
+  const canManageCredentials =
+    hasFullHelpdeskAccess ||
+    (canViewCredentials &&
+      (effectivePolicy?.canManageHelpdeskCredentials !== undefined
+        ? effectivePolicy.canManageHelpdeskCredentials === true
+        : effectivePolicy?.canExecuteHelpdeskActions === true));
 
   const allowed =
     requiredPerm === 'status'
@@ -8072,6 +8090,10 @@ async function resolveHelpdeskAuth(
       ? canSendMessage
       : requiredPerm === 'browser_history'
       ? canViewBrowserHistory
+      : requiredPerm === 'credentials_view'
+      ? canViewCredentials
+      : requiredPerm === 'credentials_manage'
+      ? canManageCredentials
       : canPowerControl;
 
   if (!allowed) {
@@ -8175,6 +8197,14 @@ async function resolveHelpdeskAuth(
       browser_history: {
         en: 'Access denied: Inspecting workstation web browser history is restricted by default to Super Admin unless explicit RBAC permission (canViewHelpdeskBrowserHistory) is granted.',
         fa: 'عدم دسترسی: مشاهده تاریخچه مرورگر وب سیستم کاربران به صورت پیش‌فرض فقط برای سوپرادمین فعال است و برای سایر نقش‌ها نیازمند مجوز صریح (canViewHelpdeskBrowserHistory) در Access Policy می‌باشد.',
+      },
+      credentials_view: {
+        en: 'Access denied: Your policy does not permit viewing endpoint Credential Manager metadata (canViewHelpdeskCredentials).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده متادیتای کرندشیال‌های ویندوز کاربر (canViewHelpdeskCredentials) است.',
+      },
+      credentials_manage: {
+        en: 'Access denied: Your policy does not permit deleting cached credentials or purging auth caches (canManageHelpdeskCredentials).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز حذف کرندشیال‌ها و پاک‌سازی کش احراز هویت (canManageHelpdeskCredentials) است.',
       },
     };
 
@@ -8328,6 +8358,8 @@ async function resolveHelpdeskAuth(
       canViewAllHelpdeskHistory: canViewAllHistory,
       canViewAllConnectionHistory,
       canViewHelpdeskBrowserHistory: canViewBrowserHistory,
+      canViewHelpdeskCredentials: canViewCredentials,
+      canManageHelpdeskCredentials: canManageCredentials,
     },
   };
 }
@@ -13437,6 +13469,152 @@ apiRouter.post('/helpdesk/browser-manage/action', async (req: Request, res: Resp
       targetIp: target.targetIp,
       errorMsg: msg,
       metadata: { browserAction: rawAction },
+    });
+    return res.status(/invalid|blocked|required/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/credentials/inspect - Inspect active user's Windows Credential Manager metadata (Zero-Password mode) + stale vs pwdLastSet
+apiRouter.post('/helpdesk/credentials/inspect', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'credentials_view');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  try {
+    const data = await inspectEndpointCredentials(target);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_credentials_inspect',
+      title: `بررسی متادیتای کرندشیال‌های سیستم ${data.hostname || data.targetIp} (${data.totalCount} مورد، ${data.staleCount} قدیمی)`,
+      title_en: `HelpDesk Credential Metadata Inspected on ${data.hostname || data.targetIp} (${data.totalCount} entries, ${data.staleCount} stale)`,
+      details: `کاربر نشست: ${data.loggedInUser || 'N/A'} | روش: ${data.enumerationMethod} | بدون خواندن رمز عبور`,
+      details_en: `Session user: ${data.loggedInUser || 'N/A'} | Method: ${data.enumerationMethod} | Zero-password metadata only`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          targetIp: data.targetIp,
+          hostname: data.hostname,
+          loggedInUser: data.loggedInUser,
+          totalCount: data.totalCount,
+          staleCount: data.staleCount,
+          zeroPasswordGuarantee: true,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to inspect endpoint Credential Manager');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_credentials_inspect_failed',
+      title: `خطا در بررسی کرندشیال‌های سیستم ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Credential Inspect Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|blocked|required/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/credentials/action - Delete targeted credential or run targeted cleanup preset (stale / network+klist / office_m365)
+apiRouter.post('/helpdesk/credentials/action', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'credentials_manage');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rawAction = String(req.body?.action || '').trim() as HelpdeskCredentialActionType;
+  const actionRateMap: Record<HelpdeskCredentialActionType, HelpdeskWriteAction> = {
+    delete_single: 'cred_delete',
+    purge_stale: 'cred_purge_stale',
+    purge_network_auth: 'cred_purge_network',
+    purge_office_m365: 'cred_purge_office',
+  };
+  const rlAction = actionRateMap[rawAction];
+  if (!rlAction) {
+    return res.status(400).json({
+      success: false,
+      error: 'Invalid Credential Manager action.',
+      errorFa: 'عملیات درخواستی مدیریت کرندشیال نامعتبر است.',
+    });
+  }
+
+  const rl = checkAndRecordHelpdeskWriteRateLimit(auth.actorName, target.targetIp, rlAction);
+  if (!rl.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: rl.reason,
+      errorFa: rl.reasonFa,
+      rateLimit: rl.status,
+    });
+  }
+
+  try {
+    const data = await executeEndpointCredentialAction(target, {
+      action: rawAction,
+      targetName: req.body?.targetName ? String(req.body.targetName) : undefined,
+      includeSensitive: Boolean(req.body?.includeSensitive),
+      runKlistPurge: req.body?.runKlistPurge !== false,
+    });
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: `helpdesk_${rlAction}`,
+      title: `مدیریت کرندشیال (${rawAction}) روی ${data.targetIp}`,
+      title_en: `HelpDesk Credential Action (${rawAction}) on ${data.targetIp}`,
+      details: data.messageFa,
+      details_en: data.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'failed',
+      severity: data.deletedCount > 1 ? 'warning' : 'info',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          targetIp: data.targetIp,
+          loggedInUser: data.loggedInUser,
+          credAction: rawAction,
+          deletedCount: data.deletedCount,
+          deletedTargets: data.deletedTargets.slice(0, 40),
+          kerberosPurged: data.kerberosPurged,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to execute Credential Manager operation');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: `helpdesk_${rlAction}_failed`,
+      title: `خطا در عملیات کرندشیال (${rawAction}) روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Credential Action (${rawAction}) Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: { credAction: rawAction },
     });
     return res.status(/invalid|blocked|required/i.test(msg) ? 400 : 502).json({
       success: false,

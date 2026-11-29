@@ -110,7 +110,11 @@ export type HelpdeskWriteAction =
   | 'browser_repair_locks'
   | 'browser_clear_hsts'
   | 'browser_clear_policies'
-  | 'browser_remove_extension';
+  | 'browser_remove_extension'
+  | 'cred_delete'
+  | 'cred_purge_stale'
+  | 'cred_purge_network'
+  | 'cred_purge_office';
 
 export type HelpdeskProcessCategory =
   | 'user_app'
@@ -29661,6 +29665,1164 @@ PYEOF`;
       output: outStr,
     },
     rawOutput: outStr,
+    executedAt: new Date().toISOString(),
+  };
+}
+
+// ============================================================================
+// 19. MODULE 6H: ZERO-PASSWORD CREDENTIAL MANAGER METADATA & SAFE CLEANUP
+// ============================================================================
+
+export type HelpdeskCredentialCategory =
+  | 'network_smb'
+  | 'rdp'
+  | 'office_m365'
+  | 'app_generic'
+  | 'system_sensitive';
+
+export interface HelpdeskCredentialEntry {
+  id: string;
+  targetName: string;
+  targetAlias: string;
+  userName: string;
+  typeCode: number;
+  typeLabel: string;
+  persistCode: number;
+  persistLabel: string;
+  comment: string;
+  lastWrittenIso: string | null;
+  category: HelpdeskCredentialCategory;
+  isStale: boolean;
+  staleReason?: string;
+  isProtectedSystem: boolean;
+}
+
+export interface HelpdeskOfflineCredentialProfile {
+  osUser: string;
+  localFileCount: number;
+  roamingFileCount: number;
+  latestModifiedIso: string | null;
+}
+
+export interface HelpdeskActiveSmbMapping {
+  remote: string;
+  local: string;
+  status: string;
+}
+
+export interface HelpdeskCredentialsInspectResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  collectedAt: string;
+  loggedInUser: string;
+  userSid: string;
+  sessionState: 'active' | 'locked' | 'signed_out' | 'linux';
+  pwdLastSetIso: string | null;
+  accountSource: 'ad_domain' | 'local_sam' | 'unknown';
+  enumerationMethod: 'cred_enumerate_api' | 'cmdkey_fallback' | 'offline_metadata' | 'linux_unsupported';
+  zeroPasswordGuarantee: true;
+  totalCount: number;
+  staleCount: number;
+  entries: HelpdeskCredentialEntry[];
+  smbConnections: HelpdeskActiveSmbMapping[];
+  kerberosTicketCount: number;
+  offlineProfiles: HelpdeskOfflineCredentialProfile[];
+  warnings: string[];
+}
+
+export type HelpdeskCredentialActionType =
+  | 'delete_single'
+  | 'purge_stale'
+  | 'purge_network_auth'
+  | 'purge_office_m365';
+
+export interface HelpdeskCredentialActionPayload {
+  action: HelpdeskCredentialActionType;
+  targetName?: string;
+  includeSensitive?: boolean;
+  runKlistPurge?: boolean;
+}
+
+export interface HelpdeskCredentialActionResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  osFamily: 'windows' | 'linux';
+  action: HelpdeskWriteAction;
+  actionType: HelpdeskCredentialActionType;
+  success: boolean;
+  message: string;
+  messageFa: string;
+  loggedInUser: string;
+  deletedCount: number;
+  deletedTargets: string[];
+  failedTargets: Array<{ targetName: string; reason: string }>;
+  kerberosPurged: boolean;
+  warnings: string[];
+  executedAt: string;
+}
+
+function classifyCredentialEntry(
+  targetName: string,
+  typeCode: number
+): { category: HelpdeskCredentialCategory; isProtectedSystem: boolean } {
+  const t = String(targetName || '').trim();
+  const tl = t.toLowerCase();
+
+  if (
+    tl.startsWith('windowslive:') ||
+    tl.startsWith('microsoftaccount:') ||
+    tl.startsWith('ngc') ||
+    tl === 'sso_pop_device' ||
+    tl.startsWith('windows:interactive') ||
+    tl.includes('bitlocker') ||
+    tl.startsWith('virtualapp/didlogical') ||
+    tl.startsWith('aad:') ||
+    tl.includes('oneauth') ||
+    tl.startsWith('tokenbroker:')
+  ) {
+    return { category: 'system_sensitive', isProtectedSystem: true };
+  }
+
+  if (tl.startsWith('termsrv/') || tl.startsWith('termsrv:') || tl.includes(':target=termsrv/')) {
+    return { category: 'rdp', isProtectedSystem: false };
+  }
+
+  if (
+    tl.startsWith('microsoftoffice') ||
+    tl.startsWith('msteams') ||
+    tl.startsWith('teams') ||
+    tl.startsWith('onedrive') ||
+    tl.startsWith('sso_pop_user') ||
+    tl.startsWith('ms.outlook') ||
+    tl.startsWith('adal') ||
+    tl.startsWith('microsoft_oc') ||
+    tl.includes('office16') ||
+    tl.includes('office15')
+  ) {
+    return { category: 'office_m365', isProtectedSystem: false };
+  }
+
+  if (
+    tl.startsWith('domain:target=') ||
+    tl.startsWith('domain:batch=') ||
+    tl.startsWith('domain:interactive=') ||
+    tl.startsWith('\\\\') ||
+    tl.startsWith('cifs/') ||
+    typeCode === 2 ||
+    typeCode === 3 ||
+    typeCode === 4 ||
+    typeCode === 6
+  ) {
+    return { category: 'network_smb', isProtectedSystem: false };
+  }
+
+  return { category: 'app_generic', isProtectedSystem: false };
+}
+
+function getCredTypeLabel(code: number): string {
+  switch (code) {
+    case 1:
+      return 'Generic';
+    case 2:
+      return 'Domain Password';
+    case 3:
+      return 'Domain Certificate';
+    case 4:
+      return 'Domain Visible Password';
+    case 5:
+      return 'Generic Certificate';
+    case 6:
+      return 'Domain Extended';
+    default:
+      return 'Generic';
+  }
+}
+
+function getCredPersistLabel(code: number): string {
+  switch (code) {
+    case 1:
+      return 'Session (Logon)';
+    case 2:
+      return 'Local Machine';
+    case 3:
+      return 'Enterprise (Roaming)';
+    default:
+      return 'Local Machine';
+  }
+}
+
+function buildInteractiveCredEnumPs(nonce: string): string {
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+$resFile = Join-Path $env:TEMP 'NetTopo_Cred_${nonce}.json'
+$fallbackFile = 'C:\\Windows\\Temp\\NetTopo_Cred_${nonce}.json'
+$method = 'cred_enumerate_api'
+$items = New-Object System.Collections.Generic.List[object]
+$klistCount = 0
+$smbList = New-Object System.Collections.Generic.List[object]
+$errMsg = ''
+
+$csCode = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public class NetTopoCredMetaOnly {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct CREDENTIAL_META_ONLY {
+    public uint Flags;
+    public uint Type;
+    public IntPtr TargetName;
+    public IntPtr Comment;
+    public FILETIME LastWritten;
+    public uint CredentialBlobSize;
+    public IntPtr CredentialBlob;
+    public uint Persist;
+    public uint AttributeCount;
+    public IntPtr Attributes;
+    public IntPtr TargetAlias;
+    public IntPtr UserName;
+  }
+
+  [DllImport("advapi32.dll", EntryPoint = "CredEnumerateW", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CredEnumerateW(string filter, int flags, out int count, out IntPtr pCredentials);
+
+  [DllImport("advapi32.dll", EntryPoint = "CredFree", SetLastError = true)]
+  private static extern void CredFree(IntPtr buffer);
+
+  public static List<Dictionary<string, object>> EnumerateMetadataOnly() {
+    var result = new List<Dictionary<string, object>>();
+    int count = 0;
+    IntPtr credsPtr = IntPtr.Zero;
+    if (!CredEnumerateW(null, 0, out count, out credsPtr) || credsPtr == IntPtr.Zero) {
+      return result;
+    }
+    try {
+      int ptrSize = IntPtr.Size;
+      for (int i = 0; i < count; i++) {
+        IntPtr itemPtr = Marshal.ReadIntPtr(credsPtr, i * ptrSize);
+        if (itemPtr == IntPtr.Zero) continue;
+        var raw = (CREDENTIAL_META_ONLY)Marshal.PtrToStructure(itemPtr, typeof(CREDENTIAL_META_ONLY));
+        // SECURITY INVARIANT: Never read or dereference raw.CredentialBlob
+        string lwIso = null;
+        try {
+          long ft = (((long)raw.LastWritten.dwHighDateTime) << 32) | ((uint)raw.LastWritten.dwLowDateTime);
+          if (ft > 0) {
+            lwIso = DateTime.FromFileTimeUtc(ft).ToString("o");
+          }
+        } catch {}
+        var d = new Dictionary<string, object>();
+        d["targetName"] = raw.TargetName != IntPtr.Zero ? (Marshal.PtrToStringUni(raw.TargetName) ?? "") : "";
+        d["targetAlias"] = raw.TargetAlias != IntPtr.Zero ? (Marshal.PtrToStringUni(raw.TargetAlias) ?? "") : "";
+        d["userName"] = raw.UserName != IntPtr.Zero ? (Marshal.PtrToStringUni(raw.UserName) ?? "") : "";
+        d["comment"] = raw.Comment != IntPtr.Zero ? (Marshal.PtrToStringUni(raw.Comment) ?? "") : "";
+        d["typeCode"] = (int)raw.Type;
+        d["persistCode"] = (int)raw.Persist;
+        d["lastWrittenIso"] = lwIso;
+        result.Add(d);
+      }
+    } finally {
+      CredFree(credsPtr);
+    }
+    return result;
+  }
+}
+'@
+
+$apiOk = $false
+try {
+  if (-not ('NetTopoCredMetaOnly' -as [type])) {
+    Add-Type -TypeDefinition $csCode -Language CSharp -ErrorAction Stop | Out-Null
+  }
+  $rawCreds = [NetTopoCredMetaOnly]::EnumerateMetadataOnly()
+  foreach ($rc in $rawCreds) {
+    $items.Add([PSCustomObject]@{
+      targetName = [string]$rc['targetName']
+      targetAlias = [string]$rc['targetAlias']
+      userName = [string]$rc['userName']
+      comment = [string]$rc['comment']
+      typeCode = [int]$rc['typeCode']
+      persistCode = [int]$rc['persistCode']
+      lastWrittenIso = $rc['lastWrittenIso']
+    })
+  }
+  $apiOk = $true
+} catch {
+  $errMsg = $_.Exception.Message
+}
+
+if (-not $apiOk) {
+  $method = 'cmdkey_fallback'
+  try {
+    $cmdOut = & cmdkey.exe /list 2>&1
+    $curTgt = ''
+    $curType = 1
+    $curUser = ''
+    $curPersist = 2
+    foreach ($lnRaw in $cmdOut) {
+      $ln = [string]$lnRaw
+      if ($ln -match '^\\s*Target:\\s*(.+)$') {
+        if ($curTgt) {
+          $items.Add([PSCustomObject]@{ targetName = $curTgt; targetAlias = ''; userName = $curUser; comment = ''; typeCode = $curType; persistCode = $curPersist; lastWrittenIso = $null })
+        }
+        $curTgt = $matches[1].Trim()
+        $curType = 1; $curUser = ''; $curPersist = 2
+      } elseif ($ln -match '^\\s*Type:\\s*(.+)$') {
+        $tv = $matches[1].Trim().ToLower()
+        if ($tv -like '*domain password*') { $curType = 2 }
+        elseif ($tv -like '*domain certificate*') { $curType = 3 }
+        elseif ($tv -like '*domain visible*') { $curType = 4 }
+        elseif ($tv -like '*generic certificate*') { $curType = 5 }
+        else { $curType = 1 }
+      } elseif ($ln -match '^\\s*User:\\s*(.+)$') {
+        $curUser = $matches[1].Trim()
+      } elseif ($ln -match '^\\s*Persistence.*?:\\s*(.+)$') {
+        $pv = $matches[1].Trim().ToLower()
+        if ($pv -like '*logon*' -or $pv -like '*session*') { $curPersist = 1 }
+        elseif ($pv -like '*enterprise*') { $curPersist = 3 }
+        else { $curPersist = 2 }
+      }
+    }
+    if ($curTgt) {
+      $items.Add([PSCustomObject]@{ targetName = $curTgt; targetAlias = ''; userName = $curUser; comment = ''; typeCode = $curType; persistCode = $curPersist; lastWrittenIso = $null })
+    }
+  } catch {
+    if (-not $errMsg) { $errMsg = $_.Exception.Message }
+  }
+}
+
+try {
+  $klOut = & klist.exe 2>&1
+  foreach ($kln in $klOut) {
+    if ([string]$kln -match '^#\\d+>') { $klistCount++ }
+  }
+} catch {}
+
+try {
+  $nuOut = & net.exe use 2>&1
+  foreach ($nln in $nuOut) {
+    $s = [string]$nln
+    if ($s -match '^(\\S+)\\s+([A-Z]:)?\\s*(\\\\\\\\[^\\s]+)') {
+      $smbList.Add([PSCustomObject]@{
+        status = $matches[1].Trim()
+        local = if ($matches[2]) { $matches[2].Trim() } else { '' }
+        remote = $matches[3].Trim()
+      })
+    }
+  }
+} catch {}
+
+$payload = [PSCustomObject]@{
+  method = $method
+  entries = $items
+  kerberosTicketCount = $klistCount
+  smbConnections = $smbList
+  errMsg = $errMsg
+} | ConvertTo-Json -Depth 5 -Compress
+
+try {
+  [System.IO.File]::WriteAllText($resFile, $payload, (New-Object System.Text.UTF8Encoding($false)))
+} catch {
+  [System.IO.File]::WriteAllText($fallbackFile, $payload, (New-Object System.Text.UTF8Encoding($false)))
+}
+`;
+}
+
+export async function inspectEndpointCredentials(
+  input: HelpdeskTargetInput
+): Promise<HelpdeskCredentialsInspectResult> {
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const innerB64 = encodePowerShellBase64(buildInteractiveCredEnumPs(nonce));
+
+  const winPs = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'SilentlyContinue'
+${PS_HELPDESK_DETECT_LOGGED_USER}
+$hostname = [string]$env:COMPUTERNAME
+$warnings = New-Object System.Collections.Generic.List[string]
+
+$lockUi = @(Get-Process -Name 'LogonUI' -ErrorAction SilentlyContinue)
+$sessionState = if (-not $loggedUser) { 'signed_out' } elseif ($lockUi.Count -gt 0) { 'locked' } else { 'active' }
+
+$pwdLastSetIso = $null
+$accountSource = 'unknown'
+if ($loggedUser) {
+  $domPart = ''
+  $acctPart = $loggedUser
+  if ($loggedUser -match '^([^\\\\]+)\\\\(.+)$') {
+    $domPart = $matches[1].Trim()
+    $acctPart = $matches[2].Trim()
+  } elseif ($loggedUser -match '^([^@]+)@(.+)$') {
+    $acctPart = $matches[1].Trim()
+    $domPart = $matches[2].Trim()
+  }
+  $isDomUser = ($domPart -and ($domPart -ine $hostname) -and ($domPart -ine 'NT AUTHORITY'))
+  if ($isDomUser -and $acctPart) {
+    try {
+      $safeAcct = $acctPart -replace '[\\*\\(\\)\\x00]', ''
+      $ds = New-Object System.DirectoryServices.DirectorySearcher
+      $ds.Filter = "(&(objectCategory=person)(objectClass=user)(sAMAccountName=$safeAcct))"
+      $ds.PropertiesToLoad.Add('pwdlastset') | Out-Null
+      $sr = $ds.FindOne()
+      if ($sr -and $sr.Properties['pwdlastset'] -and $sr.Properties['pwdlastset'].Count -gt 0) {
+        $ftVal = [int64]$sr.Properties['pwdlastset'][0]
+        if ($ftVal -gt 0) {
+          $pwdLastSetIso = [DateTime]::FromFileTimeUtc($ftVal).ToString('o')
+          $accountSource = 'ad_domain'
+        }
+      }
+    } catch {}
+    if (-not $pwdLastSetIso) {
+      try {
+        $nuDom = & net.exe user $acctPart /domain 2>&1
+        foreach ($ln in $nuDom) {
+          $s = [string]$ln
+          if ($s -match 'Password last set\\s+(.+)$') {
+            $dtRaw = $matches[1].Trim()
+            $dtOut = [DateTime]::MinValue
+            if ([DateTime]::TryParse($dtRaw, [System.Globalization.CultureInfo]::CurrentCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$dtOut)) {
+              $pwdLastSetIso = $dtOut.ToUniversalTime().ToString('o')
+              $accountSource = 'ad_domain'
+            } elseif ([DateTime]::TryParse($dtRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$dtOut)) {
+              $pwdLastSetIso = $dtOut.ToUniversalTime().ToString('o')
+              $accountSource = 'ad_domain'
+            }
+            break
+          }
+        }
+      } catch {}
+    }
+  } elseif ($acctPart) {
+    try {
+      $adsiUser = [ADSI]("WinNT://$hostname/$acctPart,user")
+      if ($adsiUser -and $adsiUser.PasswordAge -ne $null) {
+        $secs = [double]($adsiUser.PasswordAge.Value)
+        if ($secs -ge 0) {
+          $pwdLastSetIso = [DateTime]::UtcNow.AddSeconds(-1.0 * $secs).ToString('o')
+          $accountSource = 'local_sam'
+        }
+      }
+    } catch {}
+  }
+}
+
+$entries = @()
+$smbConnections = @()
+$kerberosTicketCount = 0
+$enumerationMethod = 'offline_metadata'
+
+if ($loggedUser) {
+  $tName = 'NetTopo_CredEnum_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+  $profPath = ''
+  if ($userSid) {
+    try {
+      $pk = Get-ItemProperty -Path ("Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + $userSid) -ErrorAction SilentlyContinue
+      if ($pk -and $pk.ProfileImagePath) { $profPath = [string]$pk.ProfileImagePath }
+    } catch {}
+  }
+  $candFiles = New-Object System.Collections.Generic.List[string]
+  if ($profPath) {
+    $candFiles.Add((Join-Path $profPath 'AppData\\Local\\Temp\\NetTopo_Cred_${nonce}.json'))
+  }
+  $candFiles.Add('C:\\Windows\\Temp\\NetTopo_Cred_${nonce}.json')
+
+  try {
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ${innerB64}'
+    $pri = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive -RunLevel Limited
+    $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 25)
+    Register-ScheduledTask -TaskName $tName -Action $act -Principal $pri -Settings $st -Force | Out-Null
+    Start-ScheduledTask -TaskName $tName
+    for ($i = 0; $i -lt 40; $i++) {
+      Start-Sleep -Milliseconds 300
+      $ti = Get-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue
+      if (-not $ti -or $ti.State -ne 'Running') { break }
+    }
+
+    $foundRaw = $null
+    foreach ($cf in $candFiles) {
+      if (Test-Path -LiteralPath $cf) {
+        $foundRaw = [System.IO.File]::ReadAllText($cf, [System.Text.Encoding]::UTF8)
+        break
+      }
+    }
+    if (-not $foundRaw) {
+      $usersRoot = Join-Path $env:SystemDrive 'Users'
+      foreach ($ud in (Get-ChildItem -LiteralPath $usersRoot -Directory -ErrorAction SilentlyContinue)) {
+        $probeCf = Join-Path $ud.FullName 'AppData\\Local\\Temp\\NetTopo_Cred_${nonce}.json'
+        if (Test-Path -LiteralPath $probeCf) {
+          $candFiles.Add($probeCf)
+          $foundRaw = [System.IO.File]::ReadAllText($probeCf, [System.Text.Encoding]::UTF8)
+          break
+        }
+      }
+    }
+
+    if ($foundRaw) {
+      $taskObj = ConvertFrom-Json -InputObject $foundRaw
+      if ($taskObj.method) { $enumerationMethod = [string]$taskObj.method }
+      if ($taskObj.entries) { $entries = @($taskObj.entries) }
+      if ($taskObj.smbConnections) { $smbConnections = @($taskObj.smbConnections) }
+      if ($taskObj.kerberosTicketCount -ne $null) { $kerberosTicketCount = [int]$taskObj.kerberosTicketCount }
+      if ($taskObj.errMsg -and $enumerationMethod -eq 'cmdkey_fallback') {
+        $warnings.Add("CredEnumerate API fallback to cmdkey metadata: $($taskObj.errMsg)")
+      }
+    } else {
+      $warnings.Add("Interactive user session task did not return credential metadata for $loggedUser.")
+    }
+  } catch {
+    $warnings.Add("Could not enumerate interactive vault for $($loggedUser): $($_.Exception.Message)")
+  } finally {
+    Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    foreach ($cf in $candFiles) {
+      if (Test-Path -LiteralPath $cf) { Remove-Item -LiteralPath $cf -Force -ErrorAction SilentlyContinue }
+    }
+  }
+} else {
+  $warnings.Add('No interactive Windows user session is currently logged on; Windows Credential Manager vault can only be enumerated while a user session is active or locked.')
+}
+
+# Offline Credential Vault file counts & timestamps ONLY (NEVER reads file contents!)
+$offlineProfiles = New-Object System.Collections.Generic.List[object]
+$usersRoot2 = Join-Path $env:SystemDrive 'Users'
+$skipUsers = @('Public', 'Default', 'Default User', 'All Users', 'defaultuser0', 'WDAGUtilityAccount')
+foreach ($uDir in (Get-ChildItem -LiteralPath $usersRoot2 -Directory -ErrorAction SilentlyContinue | Where-Object { $skipUsers -notcontains $_.Name })) {
+  $locDir = Join-Path $uDir.FullName 'AppData\\Local\\Microsoft\\Credentials'
+  $roaDir = Join-Path $uDir.FullName 'AppData\\Roaming\\Microsoft\\Credentials'
+  $locFiles = if (Test-Path -LiteralPath $locDir) { @(Get-ChildItem -LiteralPath $locDir -File -Force -ErrorAction SilentlyContinue) } else { @() }
+  $roaFiles = if (Test-Path -LiteralPath $roaDir) { @(Get-ChildItem -LiteralPath $roaDir -File -Force -ErrorAction SilentlyContinue) } else { @() }
+  if ($locFiles.Count -gt 0 -or $roaFiles.Count -gt 0) {
+    $latestDt = $null
+    foreach ($f in ($locFiles + $roaFiles)) {
+      if (-not $latestDt -or $f.LastWriteTimeUtc -gt $latestDt) { $latestDt = $f.LastWriteTimeUtc }
+    }
+    $offlineProfiles.Add([PSCustomObject]@{
+      osUser = $uDir.Name
+      localFileCount = $locFiles.Count
+      roamingFileCount = $roaFiles.Count
+      latestModifiedIso = if ($latestDt) { $latestDt.ToString('o') } else { $null }
+    })
+  }
+}
+
+[PSCustomObject]@{
+  hostname = $hostname
+  loggedInUser = $loggedUser
+  userSid = $userSid
+  sessionState = $sessionState
+  pwdLastSetIso = $pwdLastSetIso
+  accountSource = $accountSource
+  enumerationMethod = $enumerationMethod
+  entries = $entries
+  smbConnections = $smbConnections
+  kerberosTicketCount = $kerberosTicketCount
+  offlineProfiles = $offlineProfiles
+  warnings = $warnings
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PYEOF'
+import json, os, socket, subprocess
+
+hostname = socket.gethostname()
+klist_tickets = 0
+try:
+    r = subprocess.run(["klist"], capture_output=True, text=True, timeout=3)
+    if r.returncode == 0:
+        klist_tickets = len([ln for ln in r.stdout.splitlines() if "krbtgt/" in ln or "Service principal" not in ln and "@" in ln and ":" in ln])
+except Exception:
+    pass
+
+print(json.dumps({
+    "hostname": hostname,
+    "loggedInUser": os.environ.get("USER") or "",
+    "userSid": "",
+    "sessionState": "linux",
+    "pwdLastSetIso": None,
+    "accountSource": "unknown",
+    "enumerationMethod": "linux_unsupported",
+    "entries": [],
+    "smbConnections": [],
+    "kerberosTicketCount": klist_tickets,
+    "offlineProfiles": [],
+    "warnings": ["Windows Credential Manager is only available on Windows endpoints. Linux hosts use PAM/Kerberos/keyring per-user."]
+}, ensure_ascii=True))
+PYEOF`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(45000, Number(input.timeoutMs) || 45000) },
+    winPs,
+    linuxSh
+  );
+
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'credential manager inspect');
+  const pwdLastSetIso: string | null = parsed?.pwdLastSetIso ? String(parsed.pwdLastSetIso) : null;
+  const pwdLastSetMs = pwdLastSetIso ? Date.parse(pwdLastSetIso) : NaN;
+
+  const rawEntries = Array.isArray(parsed?.entries)
+    ? parsed.entries
+    : parsed?.entries
+    ? [parsed.entries]
+    : [];
+
+  const entries: HelpdeskCredentialEntry[] = rawEntries
+    .map((raw: any, idx: number): HelpdeskCredentialEntry | null => {
+      const targetName = String(raw?.targetName || '').trim();
+      if (!targetName) return null;
+      const typeCode = Number(raw?.typeCode || 1);
+      const persistCode = Number(raw?.persistCode || 2);
+      const lastWrittenIso = raw?.lastWrittenIso ? String(raw.lastWrittenIso) : null;
+      const { category, isProtectedSystem } = classifyCredentialEntry(targetName, typeCode);
+
+      let isStale = false;
+      let staleReason: string | undefined;
+      if (lastWrittenIso && Number.isFinite(pwdLastSetMs)) {
+        const lwMs = Date.parse(lastWrittenIso);
+        // 60-second tolerance window around password reset timestamp
+        if (Number.isFinite(lwMs) && lwMs < pwdLastSetMs - 60000) {
+          isStale = true;
+          staleReason = 'last_written_before_password_change';
+        }
+      }
+
+      return {
+        id: `${idx}-${Buffer.from(targetName).toString('base64').slice(0, 18)}`,
+        targetName,
+        targetAlias: String(raw?.targetAlias || '').trim(),
+        userName: String(raw?.userName || '').trim(),
+        typeCode,
+        typeLabel: getCredTypeLabel(typeCode),
+        persistCode,
+        persistLabel: getCredPersistLabel(persistCode),
+        comment: String(raw?.comment || '').trim(),
+        lastWrittenIso,
+        category,
+        isStale,
+        ...(staleReason ? { staleReason } : {}),
+        isProtectedSystem,
+      };
+    })
+    .filter((x): x is HelpdeskCredentialEntry => Boolean(x));
+
+  const rawSmb = Array.isArray(parsed?.smbConnections)
+    ? parsed.smbConnections
+    : parsed?.smbConnections
+    ? [parsed.smbConnections]
+    : [];
+  const smbConnections: HelpdeskActiveSmbMapping[] = rawSmb.map((s: any) => ({
+    remote: String(s?.remote || ''),
+    local: String(s?.local || ''),
+    status: String(s?.status || ''),
+  }));
+
+  const rawOffline = Array.isArray(parsed?.offlineProfiles)
+    ? parsed.offlineProfiles
+    : parsed?.offlineProfiles
+    ? [parsed.offlineProfiles]
+    : [];
+  const offlineProfiles: HelpdeskOfflineCredentialProfile[] = rawOffline.map((o: any) => ({
+    osUser: String(o?.osUser || ''),
+    localFileCount: Math.max(0, Number(o?.localFileCount || 0)),
+    roamingFileCount: Math.max(0, Number(o?.roamingFileCount || 0)),
+    latestModifiedIso: o?.latestModifiedIso ? String(o.latestModifiedIso) : null,
+  }));
+
+  const warnings: string[] = Array.isArray(parsed?.warnings)
+    ? parsed.warnings.map((w: any) => String(w || '').trim()).filter(Boolean)
+    : [];
+
+  const sessionStateRaw = String(parsed?.sessionState || 'signed_out');
+  const sessionState: HelpdeskCredentialsInspectResult['sessionState'] =
+    sessionStateRaw === 'active' ||
+    sessionStateRaw === 'locked' ||
+    sessionStateRaw === 'signed_out' ||
+    sessionStateRaw === 'linux'
+      ? sessionStateRaw
+      : 'signed_out';
+
+  const enumMethodRaw = String(parsed?.enumerationMethod || 'offline_metadata');
+  const enumerationMethod: HelpdeskCredentialsInspectResult['enumerationMethod'] =
+    enumMethodRaw === 'cred_enumerate_api' ||
+    enumMethodRaw === 'cmdkey_fallback' ||
+    enumMethodRaw === 'offline_metadata' ||
+    enumMethodRaw === 'linux_unsupported'
+      ? enumMethodRaw
+      : 'offline_metadata';
+
+  const accountSourceRaw = String(parsed?.accountSource || 'unknown');
+  const accountSource: HelpdeskCredentialsInspectResult['accountSource'] =
+    accountSourceRaw === 'ad_domain' || accountSourceRaw === 'local_sam'
+      ? accountSourceRaw
+      : 'unknown';
+
+  const staleCount = entries.filter((e) => e.isStale).length;
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname: String(parsed?.hostname || execRes.host),
+    collectedAt: new Date().toISOString(),
+    loggedInUser: String(parsed?.loggedInUser || ''),
+    userSid: String(parsed?.userSid || ''),
+    sessionState,
+    pwdLastSetIso,
+    accountSource,
+    enumerationMethod,
+    zeroPasswordGuarantee: true,
+    totalCount: entries.length,
+    staleCount,
+    entries,
+    smbConnections,
+    kerberosTicketCount: Math.max(0, Number(parsed?.kerberosTicketCount || 0)),
+    offlineProfiles,
+    warnings,
+  };
+}
+
+function buildInteractiveCredActionPs(
+  nonce: string,
+  actionPayload: HelpdeskCredentialActionPayload,
+  pwdLastSetIso: string | null
+): string {
+  const payloadB64 = utf8Base64(
+    JSON.stringify({
+      action: actionPayload.action,
+      targetName: actionPayload.targetName ? String(actionPayload.targetName).trim() : '',
+      includeSensitive: Boolean(actionPayload.includeSensitive),
+      runKlistPurge: actionPayload.runKlistPurge !== false,
+      pwdLastSetIso: pwdLastSetIso || null,
+    })
+  );
+
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+$cfgJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payloadB64}'))
+$cfg = ConvertFrom-Json -InputObject $cfgJson
+$resFile = Join-Path $env:TEMP 'NetTopo_CredAct_${nonce}.json'
+$fallbackFile = 'C:\\Windows\\Temp\\NetTopo_CredAct_${nonce}.json'
+
+$deleted = New-Object System.Collections.Generic.List[string]
+$failed = New-Object System.Collections.Generic.List[object]
+$warns = New-Object System.Collections.Generic.List[string]
+$kerbPurged = $false
+
+$csCode = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public class NetTopoCredActMeta {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct CREDENTIAL_META_ONLY {
+    public uint Flags;
+    public uint Type;
+    public IntPtr TargetName;
+    public IntPtr Comment;
+    public FILETIME LastWritten;
+    public uint CredentialBlobSize;
+    public IntPtr CredentialBlob;
+    public uint Persist;
+    public uint AttributeCount;
+    public IntPtr Attributes;
+    public IntPtr TargetAlias;
+    public IntPtr UserName;
+  }
+
+  [DllImport("advapi32.dll", EntryPoint = "CredEnumerateW", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CredEnumerateW(string filter, int flags, out int count, out IntPtr pCredentials);
+
+  [DllImport("advapi32.dll", EntryPoint = "CredFree", SetLastError = true)]
+  private static extern void CredFree(IntPtr buffer);
+
+  public static List<Dictionary<string, object>> EnumerateMetadataOnly() {
+    var result = new List<Dictionary<string, object>>();
+    int count = 0;
+    IntPtr credsPtr = IntPtr.Zero;
+    if (!CredEnumerateW(null, 0, out count, out credsPtr) || credsPtr == IntPtr.Zero) {
+      return result;
+    }
+    try {
+      int ptrSize = IntPtr.Size;
+      for (int i = 0; i < count; i++) {
+        IntPtr itemPtr = Marshal.ReadIntPtr(credsPtr, i * ptrSize);
+        if (itemPtr == IntPtr.Zero) continue;
+        var raw = (CREDENTIAL_META_ONLY)Marshal.PtrToStructure(itemPtr, typeof(CREDENTIAL_META_ONLY));
+        string lwIso = null;
+        try {
+          long ft = (((long)raw.LastWritten.dwHighDateTime) << 32) | ((uint)raw.LastWritten.dwLowDateTime);
+          if (ft > 0) {
+            lwIso = DateTime.FromFileTimeUtc(ft).ToString("o");
+          }
+        } catch {}
+        var d = new Dictionary<string, object>();
+        d["targetName"] = raw.TargetName != IntPtr.Zero ? (Marshal.PtrToStringUni(raw.TargetName) ?? "") : "";
+        d["typeCode"] = (int)raw.Type;
+        d["lastWrittenIso"] = lwIso;
+        result.Add(d);
+      }
+    } finally {
+      CredFree(credsPtr);
+    }
+    return result;
+  }
+}
+'@
+
+$liveEntries = New-Object System.Collections.Generic.List[object]
+try {
+  if (-not ('NetTopoCredActMeta' -as [type])) {
+    Add-Type -TypeDefinition $csCode -Language CSharp -ErrorAction Stop | Out-Null
+  }
+  foreach ($rc in [NetTopoCredActMeta]::EnumerateMetadataOnly()) {
+    $liveEntries.Add([PSCustomObject]@{
+      targetName = [string]$rc['targetName']
+      typeCode = [int]$rc['typeCode']
+      lastWrittenIso = $rc['lastWrittenIso']
+    })
+  }
+} catch {
+  $cmdOut = & cmdkey.exe /list 2>&1
+  $curT = ''; $curType = 1
+  foreach ($lnRaw in $cmdOut) {
+    $ln = [string]$lnRaw
+    if ($ln -match '^\\s*Target:\\s*(.+)$') {
+      if ($curT) { $liveEntries.Add([PSCustomObject]@{ targetName = $curT; typeCode = $curType; lastWrittenIso = $null }) }
+      $curT = $matches[1].Trim(); $curType = 1
+    } elseif ($ln -match '^\\s*Type:\\s*(.+)$') {
+      $tv = $matches[1].Trim().ToLower()
+      if ($tv -like '*domain password*') { $curType = 2 }
+      elseif ($tv -like '*domain certificate*') { $curType = 3 }
+      elseif ($tv -like '*domain visible*') { $curType = 4 }
+      elseif ($tv -like '*generic certificate*') { $curType = 5 }
+      else { $curType = 1 }
+    }
+  }
+  if ($curT) { $liveEntries.Add([PSCustomObject]@{ targetName = $curT; typeCode = $curType; lastWrittenIso = $null }) }
+}
+
+function Test-IsSensitive([string]$t) {
+  $tl = $t.ToLower()
+  return (
+    $tl.StartsWith('windowslive:') -or
+    $tl.StartsWith('microsoftaccount:') -or
+    $tl.StartsWith('ngc') -or
+    ($tl -eq 'sso_pop_device') -or
+    $tl.StartsWith('windows:interactive') -or
+    $tl.Contains('bitlocker') -or
+    $tl.StartsWith('virtualapp/didlogical') -or
+    $tl.StartsWith('aad:') -or
+    $tl.Contains('oneauth') -or
+    $tl.StartsWith('tokenbroker:')
+  )
+}
+
+function Test-IsOffice([string]$t) {
+  $tl = $t.ToLower()
+  return (
+    $tl.StartsWith('microsoftoffice') -or
+    $tl.StartsWith('msteams') -or
+    $tl.StartsWith('teams') -or
+    $tl.StartsWith('onedrive') -or
+    $tl.StartsWith('sso_pop_user') -or
+    $tl.StartsWith('ms.outlook') -or
+    $tl.StartsWith('adal') -or
+    $tl.StartsWith('microsoft_oc') -or
+    $tl.Contains('office16') -or
+    $tl.Contains('office15')
+  )
+}
+
+function Test-IsNetworkSmb([string]$t, [int]$tc) {
+  $tl = $t.ToLower()
+  if (Test-IsSensitive $t) { return $false }
+  if ($tl.StartsWith('termsrv/') -or $tl.StartsWith('termsrv:') -or $tl.Contains(':target=termsrv/')) { return $false }
+  if (Test-IsOffice $t) { return $false }
+  return (
+    $tl.StartsWith('domain:target=') -or
+    $tl.StartsWith('domain:batch=') -or
+    $tl.StartsWith('domain:interactive=') -or
+    $tl.StartsWith('\\\\') -or
+    $tl.StartsWith('cifs/') -or
+    $tc -eq 2 -or $tc -eq 3 -or $tc -eq 4 -or $tc -eq 6
+  )
+}
+
+$targetsToDelete = New-Object System.Collections.Generic.List[string]
+$seen = New-Object System.Collections.Generic.HashSet[string]
+
+if ($cfg.action -eq 'delete_single') {
+  $reqTgt = [string]$cfg.targetName
+  $matched = $null
+  foreach ($le in $liveEntries) {
+    if ($le.targetName -ceq $reqTgt) { $matched = $le.targetName; break }
+  }
+  if (-not $matched) {
+    foreach ($le in $liveEntries) {
+      if ($le.targetName -ieq $reqTgt) { $matched = $le.targetName; break }
+    }
+  }
+  if ($matched) {
+    $targetsToDelete.Add($matched)
+  } else {
+    $failed.Add([PSCustomObject]@{ targetName = $reqTgt; reason = 'Credential target not found in active user vault.' })
+  }
+} elseif ($cfg.action -eq 'purge_stale') {
+  if (-not $cfg.pwdLastSetIso) {
+    $warns.Add('Cannot determine account password last-set timestamp (pwdLastSet); stale purge skipped.')
+  } else {
+    $pwdUtc = [DateTime]::Parse([string]$cfg.pwdLastSetIso).ToUniversalTime().AddSeconds(-60)
+    foreach ($le in $liveEntries) {
+      if (-not $le.lastWrittenIso) { continue }
+      if (-not $cfg.includeSensitive -and (Test-IsSensitive $le.targetName)) { continue }
+      try {
+        $lwUtc = [DateTime]::Parse([string]$le.lastWrittenIso).ToUniversalTime()
+        if ($lwUtc -lt $pwdUtc -and $seen.Add($le.targetName)) {
+          $targetsToDelete.Add($le.targetName)
+        }
+      } catch {}
+    }
+  }
+} elseif ($cfg.action -eq 'purge_network_auth') {
+  foreach ($le in $liveEntries) {
+    if ((Test-IsNetworkSmb $le.targetName $le.typeCode) -and $seen.Add($le.targetName)) {
+      $targetsToDelete.Add($le.targetName)
+    }
+  }
+} elseif ($cfg.action -eq 'purge_office_m365') {
+  foreach ($le in $liveEntries) {
+    if ((Test-IsOffice $le.targetName) -and $seen.Add($le.targetName)) {
+      $targetsToDelete.Add($le.targetName)
+    }
+  }
+}
+
+foreach ($tgt in $targetsToDelete) {
+  $cleanTgt = [string]$tgt
+  # cmdkey accepts /delete:Domain:target=... or /delete:LegacyGeneric:target=... or raw target name
+  $out = & cmdkey.exe ("/delete:$cleanTgt") 2>&1
+  if ($LASTEXITCODE -eq 0) {
+    $deleted.Add($cleanTgt)
+  } else {
+    $msg = ($out | Out-String).Trim()
+    if (-not $msg) { $msg = "cmdkey exit code $LASTEXITCODE" }
+    $failed.Add([PSCustomObject]@{ targetName = $cleanTgt; reason = $msg })
+  }
+}
+
+if ($cfg.action -eq 'purge_network_auth' -and $cfg.runKlistPurge) {
+  try {
+    $ko = & klist.exe purge 2>&1
+    if ($LASTEXITCODE -eq 0) { $kerbPurged = $true }
+    else { $warns.Add("klist purge returned code $($LASTEXITCODE): $(($ko | Out-String).Trim())") }
+  } catch {
+    $warns.Add("klist purge failed: $($_.Exception.Message)")
+  }
+}
+
+$outObj = [PSCustomObject]@{
+  deletedTargets = $deleted
+  failedTargets = $failed
+  kerberosPurged = $kerbPurged
+  warnings = $warns
+} | ConvertTo-Json -Depth 5 -Compress
+
+try {
+  [System.IO.File]::WriteAllText($resFile, $outObj, (New-Object System.Text.UTF8Encoding($false)))
+} catch {
+  [System.IO.File]::WriteAllText($fallbackFile, $outObj, (New-Object System.Text.UTF8Encoding($false)))
+}
+`;
+}
+
+export async function executeEndpointCredentialAction(
+  input: HelpdeskTargetInput,
+  actionPayload: HelpdeskCredentialActionPayload
+): Promise<HelpdeskCredentialActionResult> {
+  const actionType = actionPayload?.action;
+  const writeActionMap: Record<HelpdeskCredentialActionType, HelpdeskWriteAction> = {
+    delete_single: 'cred_delete',
+    purge_stale: 'cred_purge_stale',
+    purge_network_auth: 'cred_purge_network',
+    purge_office_m365: 'cred_purge_office',
+  };
+  const mappedWriteAction = writeActionMap[actionType];
+  if (!mappedWriteAction) {
+    throw new Error('Invalid Credential Manager action.');
+  }
+
+  let cleanTargetName = '';
+  if (actionType === 'delete_single') {
+    cleanTargetName = String(actionPayload?.targetName || '').trim();
+    if (!cleanTargetName || cleanTargetName.length > 512) {
+      throw new Error('A valid exact credential TargetName (1-512 characters) is required.');
+    }
+    if (/[\r\n\0]/.test(cleanTargetName)) {
+      throw new Error('Credential TargetName contains disallowed control characters.');
+    }
+  }
+
+  // First resolve pwdLastSet only when purging stale entries, or run unified Windows script
+  const nonce = crypto.randomBytes(8).toString('hex');
+  // Pre-build script without pwdLastSetIso? We can pass pwdLastSetIso dynamically OR let parent script pass it?
+  // Wait: encodePowerShellBase64 runs inside Node, while parent script runs on Windows!
+  // If action is purge_stale, resolve pwdLastSet via a fast pre-check OR let parent pass pwdLastSet via small helper!
+  // Let's handle pwdLastSet cleanly inside the parent script OR write it to a tiny user-accessible temp JSON in user's Temp?
+  // Even simpler: compute pwdLastSetIso right in winPs using inspect or query, OR resolve it in a quick call when purge_stale!
+  let pwdLastSetIso: string | null = null;
+  if (actionType === 'purge_stale') {
+    const inspectPre = await inspectEndpointCredentials(input);
+    pwdLastSetIso = inspectPre.pwdLastSetIso;
+    if (inspectPre.osFamily === 'linux') {
+      throw new Error('Windows Credential Manager operations are only supported on Windows endpoints.');
+    }
+    if (!inspectPre.loggedInUser) {
+      throw new Error('No interactive Windows user session is currently logged on to purge stale credentials.');
+    }
+    if (!pwdLastSetIso) {
+      throw new Error('Could not determine the active user password last-changed timestamp (pwdLastSet) to safely identify stale credentials.');
+    }
+  }
+
+  const innerB64 = encodePowerShellBase64(
+    buildInteractiveCredActionPs(
+      nonce,
+      { ...actionPayload, targetName: cleanTargetName },
+      pwdLastSetIso
+    )
+  );
+
+  const winPs = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+${PS_HELPDESK_DETECT_LOGGED_USER}
+if (-not $loggedUser) {
+  throw 'No interactive Windows user session is currently logged on. Windows Credential Manager cleanup requires an active or locked user session.'
+}
+
+$tName = 'NetTopo_CredAct_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$profPath = ''
+if ($userSid) {
+  try {
+    $pk = Get-ItemProperty -Path ("Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + $userSid) -ErrorAction SilentlyContinue
+    if ($pk -and $pk.ProfileImagePath) { $profPath = [string]$pk.ProfileImagePath }
+  } catch {}
+}
+$candFiles = New-Object System.Collections.Generic.List[string]
+if ($profPath) {
+  $candFiles.Add((Join-Path $profPath 'AppData\\Local\\Temp\\NetTopo_CredAct_${nonce}.json'))
+}
+$candFiles.Add('C:\\Windows\\Temp\\NetTopo_CredAct_${nonce}.json')
+
+try {
+  $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ${innerB64}'
+  $pri = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive -RunLevel Limited
+  $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 25)
+  Register-ScheduledTask -TaskName $tName -Action $act -Principal $pri -Settings $st -Force | Out-Null
+  Start-ScheduledTask -TaskName $tName
+  for ($i = 0; $i -lt 45; $i++) {
+    Start-Sleep -Milliseconds 300
+    $ti = Get-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue
+    if (-not $ti -or $ti.State -ne 'Running') { break }
+  }
+
+  $foundRaw = $null
+  foreach ($cf in $candFiles) {
+    if (Test-Path -LiteralPath $cf) {
+      $foundRaw = [System.IO.File]::ReadAllText($cf, [System.Text.Encoding]::UTF8)
+      break
+    }
+  }
+  if (-not $foundRaw) {
+    $usersRoot = Join-Path $env:SystemDrive 'Users'
+    foreach ($ud in (Get-ChildItem -LiteralPath $usersRoot -Directory -ErrorAction SilentlyContinue)) {
+      $probeCf = Join-Path $ud.FullName 'AppData\\Local\\Temp\\NetTopo_CredAct_${nonce}.json'
+      if (Test-Path -LiteralPath $probeCf) {
+        $candFiles.Add($probeCf)
+        $foundRaw = [System.IO.File]::ReadAllText($probeCf, [System.Text.Encoding]::UTF8)
+        break
+      }
+    }
+  }
+
+  if (-not $foundRaw) {
+    throw "Interactive credential cleanup task did not produce output for user $loggedUser."
+  }
+  $taskObj = ConvertFrom-Json -InputObject $foundRaw
+  [PSCustomObject]@{
+    loggedInUser = $loggedUser
+    deletedTargets = @($taskObj.deletedTargets)
+    failedTargets = @($taskObj.failedTargets)
+    kerberosPurged = [bool]$taskObj.kerberosPurged
+    warnings = @($taskObj.warnings)
+  } | ConvertTo-Json -Depth 6 -Compress
+} finally {
+  Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+  foreach ($cf in $candFiles) {
+    if (Test-Path -LiteralPath $cf) { Remove-Item -LiteralPath $cf -Force -ErrorAction SilentlyContinue }
+  }
+}
+`;
+
+  const linuxSh = `echo '{"error":"Windows Credential Manager is not applicable on Linux endpoints."}' >&2; exit 1`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(45000, Number(input.timeoutMs) || 45000) },
+    winPs,
+    linuxSh
+  );
+
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, `credential action (${actionType})`);
+  const deletedTargets: string[] = Array.isArray(parsed?.deletedTargets)
+    ? parsed.deletedTargets.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const failedTargets: Array<{ targetName: string; reason: string }> = Array.isArray(parsed?.failedTargets)
+    ? parsed.failedTargets
+        .map((f: any) => ({
+          targetName: String(f?.targetName || '').trim(),
+          reason: String(f?.reason || '').trim(),
+        }))
+        .filter((f: { targetName: string; reason: string }) => Boolean(f.targetName))
+    : [];
+  const warnings: string[] = Array.isArray(parsed?.warnings)
+    ? parsed.warnings.map((w: any) => String(w || '').trim()).filter(Boolean)
+    : [];
+  const kerberosPurged = Boolean(parsed?.kerberosPurged);
+  const loggedInUser = String(parsed?.loggedInUser || '');
+  const deletedCount = deletedTargets.length;
+  const success =
+    failedTargets.length === 0 && (deletedCount > 0 || kerberosPurged || actionType !== 'delete_single');
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    osFamily: execRes.osFamily,
+    action: mappedWriteAction,
+    actionType,
+    success,
+    loggedInUser,
+    deletedCount,
+    deletedTargets,
+    failedTargets,
+    kerberosPurged,
+    warnings,
+    message:
+      actionType === 'delete_single'
+        ? success
+          ? `Removed cached credential "${deletedTargets[0] || cleanTargetName}" from ${loggedInUser || execRes.host}.`
+          : `Failed to remove credential "${cleanTargetName}": ${failedTargets[0]?.reason || 'Not found'}`
+        : `Credential cleanup (${actionType}) completed for ${loggedInUser || execRes.host}: ${deletedCount} entry/entries removed${kerberosPurged ? ' + Kerberos ticket cache purged (klist purge)' : ''}${failedTargets.length ? ` (${failedTargets.length} failed)` : ''}.`,
+    messageFa:
+      actionType === 'delete_single'
+        ? success
+          ? `کرندشیال «${deletedTargets[0] || cleanTargetName}» از نشست کاربر ${loggedInUser || execRes.host} با موفقیت حذف شد.`
+          : `حذف کرندشیال «${cleanTargetName}» ناموفق بود: ${failedTargets[0]?.reason || 'یافت نشد'}`
+        : `عملیات پاک‌سازی کرندشیال (${actionType}) برای کاربر ${loggedInUser || execRes.host} انجام شد: ${deletedCount} مورد حذف شد${kerberosPurged ? ' + کش تیکت Kerberos پاک‌سازی شد (klist purge)' : ''}${failedTargets.length ? ` (${failedTargets.length} مورد خطا داشت)` : ''}.`,
     executedAt: new Date().toISOString(),
   };
 }

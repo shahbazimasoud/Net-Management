@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.505.0';
+export const APP_VERSION = '1.506.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.506.0',
+    releaseDate: '2026-11-28',
+    type: 'minor',
+    title: 'افزودن تب جدید «کردنشیال» (Credential Manager) بدون افشای رمز عبور و با تشخیص هوشمند کرندشیال‌های قدیمی در HelpDesk',
+    title_en: 'Add Zero-Password Credential Manager Tab ("کردنشیال") with Smart Stale Detection & Safe Auth Cache Cleanup in Agentless HelpDesk',
+    changes: [
+      'افزودن تب جدید «کردنشیال» (`credentials`) و کامپوننت `CredentialManagerTab.tsx` در صفحه `Agentless Endpoint HelpDesk` برای بررسی متادیتای `Windows Credential Manager` نشست کاربر فعال بدون استخراج، خواندن یا نمایش پسوردها (`Zero-Password Architecture`).',
+      'اجرای امن بازخوانی در نشست کاربر فعال از طریق تسک زمان‌بندی موقت (`LogonType Interactive / RunLevel Limited`) و فراخوانی مستقیم `CredEnumerateW` با صفر نگه‌داشتن و نادیده گرفتن کامل `CredentialBlob` (همراه با فالبک خودکار به متادیتای `cmdkey /list` در محیط‌های محدود) و پاک‌سازی فوری فایل موقت و تسک در بلوک `finally`.',
+      'تشخیص خودکار کرندشیال‌های قدیمی (`Stale`): مقایسه تاریخ `LastWritten` هر کرندشیال با زمان آخرین تغییر پسورد کاربر (`pwdLastSet` در اکتیو دایرکتوری یا `Local SAM`) و دسته‌بندی خودکار موارد (`Network/SMB`، `Office/M365/Teams`، `RDP`، `App/Generic` و برچسب هشدار روی موارد حساس سیستمی).',
+      'افزودن ۳ سناریوی پاک‌سازی هدفمند و سریع با پنجره پیش‌نمایش و تایید اجباری: ۱) حذف کرندشیال‌های قدیمی (`LastWritten < pwdLastSet`)، ۲) بازنشانی کش احراز هویت شبکه (`Domain/SMB`) همراه با `klist purge` برای تیکت‌های Kerberos، ۳) پاک‌سازی کش آفیس / Outlook / Teams، و امکان حذف تکی هر رکورد.',
+      'افزودن مجوزهای اختصاصی RBAC در دیتابیس PostgreSQL و پنجره `AccessPolicyModal` شامل `canViewHelpdeskCredentials` (مشاهده فقط‌خواندنی متادیتا) و `canManageHelpdeskCredentials` (اجرای حذف و پاک‌سازی کش) همراه با ثبت کامل در `Audit Log` و محدودکننده نرخ عملیات.'
+    ],
+    changes_en: [
+      'Added the dedicated `Credentials` / «کردنشیال» tab (`CredentialManagerTab.tsx`) inside `Agentless Endpoint HelpDesk` for zero-password inspection and targeted cleanup of cached Windows Credential Manager entries.',
+      'Implemented active user-session enumeration via an ephemeral Interactive Scheduled Task (`RunLevel Limited`) using P/Invoke `CredEnumerateW` that reads strictly target metadata (`TargetName`, `UserName`, `Type`, `Persist`, `LastWritten`) while never reading or dereferencing `CredentialBlob`, with graceful fallback to `cmdkey /list` metadata.',
+      'Added automated stale-credential detection comparing entry `LastWritten` timestamps against the user account `pwdLastSet` (AD Domain or Local SAM), auto-categorization (`Network / SMB`, `Office / M365 / Teams`, `RDP`, `App / Generic`, and `System / Protected` caution badges), and offline profile vault metadata counts when signed out.',
+      'Added confirmation-gated cleanup presets (`Clear Stale Credentials`, `Reset Network Auth Cache + klist purge`, `Clear Office / M365 / Teams`) alongside verified single-entry removal.',
+      'Added PostgreSQL-authoritative RBAC permissions (`canViewHelpdeskCredentials` and `canManageHelpdeskCredentials`) in `AccessPolicyModal`, `server/db.ts`, and `server/routes.ts` (`POST /api/helpdesk/credentials/inspect` and `/action`) with full audit logging and rate limiting.'
+    ]
+  },
   {
     version: '1.505.0',
     releaseDate: '2026-11-28',

@@ -298,6 +298,22 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canViewHelpdeskBrowserHistory:
         initialPolicy.canViewHelpdeskBrowserHistory ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      canViewHelpdeskCredentials:
+        initialPolicy.canViewHelpdeskCredentials ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.id === 'policy-helpdesk' ||
+            (initialPolicy.canViewHelpdesk !== false && initialPolicy.canRunHelpdeskDiagnostics === true)
+        ),
+      canManageHelpdeskCredentials:
+        initialPolicy.canManageHelpdeskCredentials ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.id === 'policy-helpdesk' ||
+            (initialPolicy.canViewHelpdesk !== false && initialPolicy.canExecuteHelpdeskActions === true)
+        ),
       targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
       allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
       blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -782,6 +798,22 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskBrowserHistory:
           initialPolicy.canViewHelpdeskBrowserHistory ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        canViewHelpdeskCredentials:
+          initialPolicy.canViewHelpdeskCredentials ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false && initialPolicy.canRunHelpdeskDiagnostics === true)
+          ),
+        canManageHelpdeskCredentials:
+          initialPolicy.canManageHelpdeskCredentials ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false && initialPolicy.canExecuteHelpdeskActions === true)
+          ),
         targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
         allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
         blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -1864,6 +1896,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canSendHelpdeskMessage: enabled,
         canViewAllHelpdeskHistory: enabled,
         canViewHelpdeskBrowserHistory: enabled,
+        canViewHelpdeskCredentials: enabled,
+        canManageHelpdeskCredentials: enabled,
         canBatchOperate: enabled,
         canViewSessionRecordings: enabled,
         canPlaybackSessionRecordings: enabled,
@@ -7207,6 +7241,28 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whatFa: 'مجوز ورود به تب «مرورگر وب» در HelpDesk و خواندن ایمن پایگاه‌داده تاریخچه مرورگرهای کاربران سیستم هدف.',
                         why: 'Web browsing history contains privacy-sensitive user activity and is locked by default for all non-Super-Admin roles unless explicitly granted.',
                         whyFa: 'تاریخچه وبگردی جزو اطلاعات حساس کاربران است؛ بنابراین طبق اصل حداقل دسترسی به صورت پیش‌فرض برای همه نقش‌ها به‌جز سوپرادمین مسدود می‌باشد.',
+                      },
+                      {
+                        key: 'canViewHelpdeskCredentials',
+                        labelEn: 'HelpDesk: Credential Manager Metadata View (Zero-Password Mode)',
+                        labelFa: 'هلپ‌دسک: مشاهده فهرست کرندشیال‌های ویندوز کاربر (بدون افشای رمز عبور)',
+                        descEn: 'Inspect cached Windows Credential Manager targets, usernames, timestamps, and stale-vs-pwdLastSet indicators without ever reading or displaying passwords.',
+                        descFa: 'مشاهده فهرست متادیتای کرندشیال‌های کش‌شده ویندوز (نام هدف، یوزرنیم، تاریخ تغییر و تشخیص کرندشیال‌های قدیمی پس از تغییر رمز) بدون خواندن یا نمایش پسوردها',
+                        what: 'Permits read-only enumeration of credential metadata (TargetName, UserName, LastWritten, Persistence) in the active user vault while strictly zeroing out secret blobs.',
+                        whatFa: 'مجوز مشاهده فهرست اهداف ذخیره‌شده در Credential Manager نشست کاربر فعال به‌صورت کاملاً بدون رمز عبور (Zero-Password).',
+                        why: 'Allows HelpDesk technicians to diagnose why users keep getting locked out or prompted for old passwords after a password change without any credential exposure.',
+                        whyFa: 'به کارشناسان هلپ‌دسک کمک می‌کند علت خطاهای رمز عبور قدیمی و قفل شدن اکانت پس از تغییر پسورد را بدون هیچ‌گونه ریسک افشای رمز شناسایی کنند.',
+                      },
+                      {
+                        key: 'canManageHelpdeskCredentials',
+                        labelEn: 'HelpDesk: Delete Stale Credentials & Purge Auth Cache (klist purge)',
+                        labelFa: 'هلپ‌دسک: حذف کرندشیال‌های قدیمی و پاک‌سازی کش احراز هویت (klist purge)',
+                        descEn: 'Delete targeted cached Windows credentials, clear stale entries older than last password change, purge SMB/Office auth caches, and flush Kerberos tickets.',
+                        descFa: 'مجوز حذف هدفمند کرندشیال‌های قدیمی ویندوز، پاک‌سازی کش نشست‌های شبکه/آفیس و بازنشانی تیکت‌های Kerberos (klist purge) با تایید صریح و ثبت در Audit Log',
+                        what: 'Authorizes deleting verified credential targets in the active user session and flushing Kerberos ticket cache with mandatory confirmation and rate-limiting.',
+                        whatFa: 'اجازه حذف کرندشیال‌های تاریخ‌گذشته یا مشکل‌ساز در Credential Manager کاربر و پاک‌سازی کش Kerberos تحت محدودیت نرخ و ممیزی کامل.',
+                        why: 'Separates read-only inspection from destructive credential cleanup so Tier-1 observers can view while only authorized HelpDesk operators can clear caches.',
+                        whyFa: 'امکان تفکیک دسترسی مشاهده فقط‌خواندنی از عملیات حذف را فراهم می‌کند تا فقط کارشناسان مجاز بتوانند کرندشیال‌ها را پاک‌سازی کنند.',
                       },
                       {
                         key: 'canBatchOperate',

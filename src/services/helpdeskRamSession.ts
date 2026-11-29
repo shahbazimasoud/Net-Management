@@ -25,6 +25,8 @@ import {
   HelpdeskSwitchPortResult,
   HelpdeskBrowserHistoryResult,
   HelpdeskBrowserManageInspectResult,
+  HelpdeskCredentialsInspectResult,
+  HelpdeskCredentialActionResult,
   HelpdeskConnectionPayload,
   HelpdeskDiagnosticCheckId,
   ALL_HELPDESK_DIAGNOSTIC_CHECKS,
@@ -46,6 +48,7 @@ export type HelpdeskSubTab =
   | 'services_startup'
   | 'region_fonts'
   | 'security_av'
+  | 'credentials'
   | 'browser_manage'
   | 'browser_history'
   | 'maintenance'
@@ -216,6 +219,13 @@ export interface HelpdeskRamState {
   browserManageActionResult: any | null;
   browserManageActionError: string | null;
 
+  // Tab 6H: Windows Credential Manager (Zero-Password Metadata + Targeted Cleanup)
+  credentialsData: HelpdeskCredentialsInspectResult | null;
+  loadingCredentials: boolean;
+  credentialsError: string | null;
+  credentialsActionResult: HelpdeskCredentialActionResult | null;
+  credentialsActionError: string | null;
+
   // Tab 1B / Disk, Drives, Shared Folders, Temp & Recycle Bin
   tempScanData: any | null;
   loadingTempScan: boolean;
@@ -372,6 +382,12 @@ function createInitialHelpdeskRamState(ownerUserId: string | null = null): Helpd
     browserManageError: null,
     browserManageActionResult: null,
     browserManageActionError: null,
+
+    credentialsData: null,
+    loadingCredentials: false,
+    credentialsError: null,
+    credentialsActionResult: null,
+    credentialsActionError: null,
 
     tempScanData: null,
     loadingTempScan: false,
@@ -608,6 +624,11 @@ export async function runHelpdeskSequentialConnect(options: {
     browserManageError: null,
     browserManageActionResult: null,
     browserManageActionError: null,
+    credentialsData: null,
+    loadingCredentials: false,
+    credentialsError: null,
+    credentialsActionResult: null,
+    credentialsActionError: null,
     tempScanData: null,
     tempError: null,
     loadingTempScan: false,

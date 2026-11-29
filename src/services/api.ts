@@ -1064,6 +1064,8 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewAllHelpdeskHistory: boolean;
     canViewAllConnectionHistory?: boolean;
     canViewHelpdeskBrowserHistory?: boolean;
+    canViewHelpdeskCredentials?: boolean;
+    canManageHelpdeskCredentials?: boolean;
   };
   rateLimit: {
     windowMinutes: number;
@@ -1800,6 +1802,131 @@ export async function executeHelpdeskBrowserAction(
     body: JSON.stringify(payload),
   });
   if (!res.ok) await parseErrorAndThrow(res, 'Failed to execute browser management action');
+  return res.json();
+}
+
+export type HelpdeskCredentialCategory =
+  | 'network_smb'
+  | 'rdp'
+  | 'office_m365'
+  | 'app_generic'
+  | 'system_sensitive';
+
+export interface HelpdeskCredentialEntry {
+  id: string;
+  targetName: string;
+  targetAlias: string;
+  userName: string;
+  typeCode: number;
+  typeLabel: string;
+  persistCode: number;
+  persistLabel: string;
+  comment: string;
+  lastWrittenIso: string | null;
+  category: HelpdeskCredentialCategory;
+  isStale: boolean;
+  staleReason?: string;
+  isProtectedSystem: boolean;
+}
+
+export interface HelpdeskOfflineCredentialProfile {
+  osUser: string;
+  localFileCount: number;
+  roamingFileCount: number;
+  latestModifiedIso: string | null;
+}
+
+export interface HelpdeskActiveSmbMapping {
+  remote: string;
+  local: string;
+  status: string;
+}
+
+export interface HelpdeskCredentialsInspectResult {
+  targetIp: string;
+  protocolUsed: string;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  collectedAt: string;
+  loggedInUser: string;
+  userSid: string;
+  sessionState: 'active' | 'locked' | 'signed_out' | 'linux';
+  pwdLastSetIso: string | null;
+  accountSource: 'ad_domain' | 'local_sam' | 'unknown';
+  enumerationMethod: 'cred_enumerate_api' | 'cmdkey_fallback' | 'offline_metadata' | 'linux_unsupported';
+  zeroPasswordGuarantee: true;
+  totalCount: number;
+  staleCount: number;
+  entries: HelpdeskCredentialEntry[];
+  smbConnections: HelpdeskActiveSmbMapping[];
+  kerberosTicketCount: number;
+  offlineProfiles: HelpdeskOfflineCredentialProfile[];
+  warnings: string[];
+}
+
+export type HelpdeskCredentialActionType =
+  | 'delete_single'
+  | 'purge_stale'
+  | 'purge_network_auth'
+  | 'purge_office_m365';
+
+export interface HelpdeskCredentialActionPayload {
+  action: HelpdeskCredentialActionType;
+  targetName?: string;
+  includeSensitive?: boolean;
+  runKlistPurge?: boolean;
+}
+
+export interface HelpdeskCredentialActionResult {
+  targetIp: string;
+  protocolUsed: string;
+  osFamily: 'windows' | 'linux';
+  action: string;
+  actionType: HelpdeskCredentialActionType;
+  success: boolean;
+  message: string;
+  messageFa: string;
+  loggedInUser: string;
+  deletedCount: number;
+  deletedTargets: string[];
+  failedTargets: Array<{ targetName: string; reason: string }>;
+  kerberosPurged: boolean;
+  warnings: string[];
+  executedAt: string;
+}
+
+export async function inspectEndpointCredentialsApi(
+  payload: HelpdeskConnectionPayload
+): Promise<{
+  success: boolean;
+  data: HelpdeskCredentialsInspectResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/credentials/inspect`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to inspect endpoint Credential Manager');
+  return res.json();
+}
+
+export async function executeEndpointCredentialActionApi(
+  payload: HelpdeskConnectionPayload & HelpdeskCredentialActionPayload
+): Promise<{
+  success: boolean;
+  data: HelpdeskCredentialActionResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/credentials/action`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to execute Credential Manager operation');
   return res.json();
 }
 
