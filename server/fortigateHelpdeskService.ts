@@ -592,6 +592,79 @@ function toNullableNumber(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+export function extractScalarName(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string' || typeof val === 'number') return String(val).trim();
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const s = extractScalarName(item);
+      if (s) return s;
+    }
+    return '';
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    for (const k of ['name', 'q_origin_key', 'interface', 'intf', 'value', 'member', 'id']) {
+      if (obj[k] !== undefined && obj[k] !== null && typeof obj[k] !== 'object') {
+        const s = String(obj[k]).trim();
+        if (s) return s;
+      }
+    }
+  }
+  return '';
+}
+
+export function extractSessionBytes(raw: any): { txBytes: number; rxBytes: number } {
+  const txBytes = toNumber(
+    raw?.sentbyte ??
+      raw?.sent_byte ??
+      raw?.sent_bytes ??
+      raw?.tx_bytes ??
+      raw?.tx_byte ??
+      raw?.bytes_sent ??
+      raw?.byte_sent ??
+      raw?.orig_bytes ??
+      raw?.out_bytes ??
+      raw?.outbyte,
+    0
+  );
+  const rxBytes = toNumber(
+    raw?.rcvdbyte ??
+      raw?.rcvd_byte ??
+      raw?.rcvd_bytes ??
+      raw?.rx_bytes ??
+      raw?.rx_byte ??
+      raw?.bytes_rcvd ??
+      raw?.byte_rcvd ??
+      raw?.reply_bytes ??
+      raw?.in_bytes ??
+      raw?.inbyte,
+    0
+  );
+  return { txBytes, rxBytes };
+}
+
+export function extractSessionId(raw: any): string {
+  const explicit = extractScalarName(raw?.ses_id ?? raw?.session_id ?? raw?.serial ?? raw?.id);
+  if (explicit) return explicit;
+  const src = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
+  const dst = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
+  const sport = String(raw?.sport ?? raw?.srcport ?? '').trim();
+  const dport = String(raw?.dport ?? raw?.dstport ?? '').trim();
+  const proto = String(raw?.proto ?? raw?.protocol ?? '').trim();
+  const pid = String(raw?.policyid ?? raw?.policy_id ?? '').trim();
+  return `${src}:${sport}->${dst}:${dport}/${proto}/${pid}`;
+}
+
+export function isVpnInterfaceName(name: string, matchedTunnelNames?: Set<string>): boolean {
+  const clean = String(name || '').trim();
+  if (!clean || clean === '-') return false;
+  const low = clean.toLowerCase();
+  if (matchedTunnelNames && matchedTunnelNames.has(low)) return true;
+  if (/^(?:ssl\.|ipsec|vpn|forticlient|fct[_-]|dialup|tun\d*)/i.test(clean)) return true;
+  return false;
+}
+
 function toStringArray(val: unknown): string[] {
   if (!val) return [];
   if (Array.isArray(val)) {
@@ -695,8 +768,8 @@ function resolveReadableAppAndService(raw: any, protocol: string, dstPort: numbe
   service: string;
   app: string;
 } {
-  const rawService = String(raw?.service || '').trim();
-  const rawApp = String(raw?.application || raw?.app || '').trim();
+  const rawService = extractScalarName(raw?.service);
+  const rawApp = extractScalarName(raw?.application ?? raw?.app ?? raw?.app_name);
   const portLabel = dstPort ? WELL_KNOWN_PORTS[dstPort] || '' : '';
   const protoBase = protocol && protocol !== 'IP' ? protocol : dstPort ? 'TCP/UDP' : 'IP';
 
@@ -1167,6 +1240,95 @@ async function executeFortigateInspectionCore(params: {
     }
   };
 
+  const fetchSessionsAdaptive = async (
+    extraQuery?: Record<string, string>,
+    suppressFailDiag = false
+  ): Promise<{ ok: boolean; data: any; httpCode: number | null; error?: string; latencyMs: number }> => {
+    const isTargeted = Boolean(extraQuery && Object.keys(extraQuery).length > 0);
+    const defaultCount = isTargeted ? '500' : '800';
+    const variants: Array<Record<string, string>> = [
+      { count: defaultCount, ip_version: 'ip4', ...(extraQuery || {}) },
+      { count: defaultCount, ...(extraQuery || {}) },
+      { count: '300', ...(extraQuery || {}) },
+      { count: '300', summary: 'true', ...(extraQuery || {}) },
+    ];
+
+    let lastResp: { ok: boolean; data: any; httpCode: number | null; error?: string; latencyMs: number } = {
+      ok: false,
+      data: null,
+      httpCode: null,
+      error: 'Session query failed',
+      latencyMs: 0,
+    };
+
+    for (let idx = 0; idx < variants.length; idx++) {
+      const q = variants[idx];
+      const mergedQuery = { ...(vdomQuery || {}), ...q };
+      try {
+        const resp = await invokeExternalApiConnector<any>(connector.id, {
+          relativePath: '/api/v2/monitor/firewall/session',
+          method: 'GET',
+          query: mergedQuery,
+        });
+        const fortiErr =
+          resp.data &&
+          typeof resp.data === 'object' &&
+          String((resp.data as any).status || '').toLowerCase() === 'error'
+            ? String((resp.data as any).cli_error || (resp.data as any).error || `FortiOS API error (${resp.httpCode})`)
+            : '';
+        const ok = resp.ok && !fortiErr;
+        if (ok) {
+          const rows = extractResultsArray(resp.data);
+          // Reject summary-only non-row responses when detailed session rows are available on another variant
+          if (rows.length > 0 || !q.summary) {
+            moduleDiagnostics.push({
+              module: 'sessions',
+              endpoint: `/api/v2/monitor/firewall/session${extraQuery?.srcip ? ' (srcip)' : extraQuery?.dstip ? ' (dstip)' : extraQuery?.username ? ' (user)' : ''}`,
+              ok: true,
+              httpCode: resp.httpCode,
+              latencyMs: resp.latencyMs,
+              recordCount: rows.length,
+            });
+            return { ok: true, data: resp.data, httpCode: resp.httpCode, latencyMs: resp.latencyMs };
+          }
+          lastResp = { ok: true, data: resp.data, httpCode: resp.httpCode, latencyMs: resp.latencyMs };
+          break;
+        }
+        lastResp = {
+          ok: false,
+          data: resp.data,
+          httpCode: resp.httpCode,
+          error: fortiErr || `HTTP ${resp.httpCode}`,
+          latencyMs: resp.latencyMs,
+        };
+        if (resp.httpCode === 401 || resp.httpCode === 403 || resp.httpCode === 404) {
+          break;
+        }
+      } catch (err: any) {
+        lastResp = {
+          ok: false,
+          data: null,
+          httpCode: null,
+          error: String(err?.message || 'Request failed'),
+          latencyMs: 0,
+        };
+      }
+    }
+
+    if (!suppressFailDiag) {
+      moduleDiagnostics.push({
+        module: 'sessions',
+        endpoint: '/api/v2/monitor/firewall/session',
+        ok: lastResp.ok,
+        httpCode: lastResp.httpCode,
+        latencyMs: lastResp.latencyMs,
+        recordCount: lastResp.ok ? extractResultsArray(lastResp.data).length : 0,
+        ...(lastResp.error && !lastResp.ok ? { error: lastResp.error } : {}),
+      });
+    }
+    return lastResp;
+  };
+
   // Check 60s static CMDB cache for lightweight live_metrics polls
   const staticCacheKey = `${connector.id}|${vdom || 'root'}`;
   const cachedStatic =
@@ -1193,12 +1355,8 @@ async function executeFortigateInspectionCore(params: {
     ),
     callFg('banned', '/api/v2/monitor/user/banned/select'),
     callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
-    callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec'),
-    callFg('sessions', '/api/v2/monitor/firewall/session', {
-      count: '800',
-      summary: 'true',
-      ip_version: 'ipboth',
-    }),
+    callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
+    fetchSessionsAdaptive(),
   ] as const;
 
   let fwAuthRes: Awaited<(typeof livePromises)[0]>;
@@ -1395,132 +1553,167 @@ async function executeFortigateInspectionCore(params: {
   const rawSslRows = extractResultsArray(sslVpnRes.data);
   const rawIpsecRows = extractResultsArray(ipsecVpnRes.data);
 
-  // Pass 1 cross-reference: auth -> IPs/users, device -> IPs/users, SSL/IPsec -> remote & tunnel IPs
-  for (const row of rawAuthRows) {
-    const rIp = String(row?.ipaddr || row?.ip || '').trim();
-    const rUser = String(row?.username || row?.user_name || row?.user || '').trim();
-    if ((targetIp && rIp === targetIp) || (candidateUsernames.size > 0 && doesUsernameMatch(rUser, candidateUsernames))) {
-      if (rIp && net.isIPv4(rIp)) candidateIps.add(rIp);
-      if (rUser) {
-        candidateUsernames.add(rUser.toLowerCase());
-        candidateUsernames.add(normalizeShortUsername(rUser).toLowerCase());
-      }
-    }
-  }
-
-  for (const row of rawDeviceRows) {
-    const dIp = String(row?.ipv4_address || row?.ip || row?.ipaddr || '').trim();
-    const dUser = String(row?.user || row?.username || '').trim();
-    if ((targetIp && dIp === targetIp) || (candidateUsernames.size > 0 && doesUsernameMatch(dUser, candidateUsernames))) {
-      if (dIp && net.isIPv4(dIp)) candidateIps.add(dIp);
-      if (dUser) {
-        candidateUsernames.add(dUser.toLowerCase());
-        candidateUsernames.add(normalizeShortUsername(dUser).toLowerCase());
-      }
-    }
-  }
-
-  for (const row of rawSslRows) {
-    const uName = String(row?.user_name || row?.username || row?.user || '').trim();
-    const remIp = String(row?.remote_host || row?.src || '').trim();
-    const subs = Array.isArray(row?.subsessions)
+  const getSslRowSubsessions = (row: any): any[] =>
+    Array.isArray(row?.subsessions)
       ? row.subsessions
       : Array.isArray(row?.subsession)
       ? row.subsession
       : [];
-    const subIps = subs.map((s: any) => String(s?.aip || s?.assigned_ip || '').trim()).filter(Boolean);
-    const directAip = String(row?.aip || row?.assigned_ip || '').trim();
-    if (directAip) subIps.push(directAip);
 
-    const ipHit =
-      (remIp && candidateIps.has(remIp)) || subIps.some((sip: string) => candidateIps.has(sip));
-    const userHit = candidateUsernames.size > 0 && doesUsernameMatch(uName, candidateUsernames);
-    if (ipHit || userHit) {
-      if (uName) {
-        candidateUsernames.add(uName.toLowerCase());
-        candidateUsernames.add(normalizeShortUsername(uName).toLowerCase());
+  const getSslRowAssignedIps = (row: any): string[] => {
+    const out: string[] = [];
+    const subs = getSslRowSubsessions(row);
+    for (const s of subs) {
+      for (const cand of [s?.aip, s?.assigned_ip, s?.ip, s?.tunnel_ip, s?.framed_ip, s?.virtual_ip]) {
+        const clean = String(cand || '').trim();
+        if (clean && net.isIPv4(clean)) out.push(clean);
       }
-      if (remIp && net.isIPv4(remIp)) candidateIps.add(remIp);
-      for (const sip of subIps) {
-        if (net.isIPv4(sip)) {
+    }
+    for (const cand of [row?.aip, row?.assigned_ip, row?.tunnel_ip, row?.framed_ip, row?.virtual_ip]) {
+      const clean = String(cand || '').trim();
+      if (clean && net.isIPv4(clean)) out.push(clean);
+    }
+    return Array.from(new Set(out));
+  };
+
+  const getIpsecRowSelectorIps = (row: any): string[] => {
+    const selectorIps: string[] = [];
+    const proxyList = Array.isArray(row?.proxyid) ? row.proxyid : [];
+    for (const p2 of proxyList) {
+      const srcs = Array.isArray(p2?.proxy_src) ? p2.proxy_src : [];
+      for (const s of srcs) {
+        const range = String(s?.subnet || s?.ip || '').split(/[\s/]/)[0].trim();
+        if (range && net.isIPv4(range)) selectorIps.push(range);
+      }
+    }
+    return selectorIps;
+  };
+
+  // Reusable identity cross-reference pass across auth, devices, SSL-VPN & IPsec tables
+  const correlateIdentityFromTables = () => {
+    for (const row of rawAuthRows) {
+      const rIp = String(row?.ipaddr || row?.ip || '').trim();
+      const rUser = extractScalarName(row?.username ?? row?.user_name ?? row?.user);
+      if (
+        (rIp && candidateIps.has(rIp)) ||
+        (candidateUsernames.size > 0 && doesUsernameMatch(rUser, candidateUsernames))
+      ) {
+        if (rIp && net.isIPv4(rIp)) candidateIps.add(rIp);
+        if (rUser) {
+          candidateUsernames.add(rUser.toLowerCase());
+          candidateUsernames.add(normalizeShortUsername(rUser).toLowerCase());
+        }
+      }
+    }
+
+    for (const row of rawDeviceRows) {
+      const dIp = String(row?.ipv4_address || row?.ip || row?.ipaddr || '').trim();
+      const dUser = extractScalarName(row?.user ?? row?.username);
+      if (
+        (dIp && candidateIps.has(dIp)) ||
+        (candidateUsernames.size > 0 && doesUsernameMatch(dUser, candidateUsernames))
+      ) {
+        if (dIp && net.isIPv4(dIp)) candidateIps.add(dIp);
+        if (dUser) {
+          candidateUsernames.add(dUser.toLowerCase());
+          candidateUsernames.add(normalizeShortUsername(dUser).toLowerCase());
+        }
+      }
+    }
+
+    for (const row of rawSslRows) {
+      const uName = extractScalarName(row?.user_name ?? row?.username ?? row?.user ?? row?.xauth_user);
+      const remIp = String(row?.remote_host || row?.src || row?.remote_ip || row?.client_ip || '').trim();
+      const subIps = getSslRowAssignedIps(row);
+
+      const ipHit =
+        (remIp && candidateIps.has(remIp)) || subIps.some((sip) => candidateIps.has(sip));
+      const userHit = candidateUsernames.size > 0 && doesUsernameMatch(uName, candidateUsernames);
+      if (ipHit || userHit) {
+        if (uName) {
+          candidateUsernames.add(uName.toLowerCase());
+          candidateUsernames.add(normalizeShortUsername(uName).toLowerCase());
+        }
+        if (remIp && net.isIPv4(remIp)) candidateIps.add(remIp);
+        for (const sip of subIps) {
           candidateIps.add(sip);
           vpnTunnelIps.add(sip);
         }
       }
     }
-  }
 
-  for (const row of rawIpsecRows) {
-    const xUser = String(row?.xauth_user || row?.xauthuser || row?.user || row?.username || '').trim();
-    const rgwy = String(row?.rgwy || row?.remote_gw || '').trim();
-    const dialupIp = String(row?.tun_id || row?.assigned_ip || '').trim();
-    const proxyList = Array.isArray(row?.proxyid) ? row.proxyid : [];
-    const selectorIps: string[] = [];
-    for (const p2 of proxyList) {
-      const srcs = Array.isArray(p2?.proxy_src) ? p2.proxy_src : [];
-      for (const s of srcs) {
-        const range = String(s?.subnet || s?.ip || '').split('/')[0].trim();
-        if (range && net.isIPv4(range)) selectorIps.push(range);
+    for (const row of rawIpsecRows) {
+      const xUser = extractScalarName(
+        row?.xauth_user ?? row?.xauthuser ?? row?.user ?? row?.username ?? row?.peerid
+      );
+      const rgwy = String(row?.rgwy || row?.remote_gw || '').trim();
+      const dialupIp = String(
+        row?.tun_id_str || row?.tun_id || row?.assigned_ip || row?.virtual_ip || ''
+      ).trim();
+      const selectorIps = getIpsecRowSelectorIps(row);
+      const ipHit =
+        (rgwy && candidateIps.has(rgwy)) ||
+        (dialupIp && candidateIps.has(dialupIp)) ||
+        selectorIps.some((ip) => candidateIps.has(ip));
+      const userHit = candidateUsernames.size > 0 && doesUsernameMatch(xUser, candidateUsernames);
+      if (ipHit || userHit) {
+        if (xUser) {
+          candidateUsernames.add(xUser.toLowerCase());
+          candidateUsernames.add(normalizeShortUsername(xUser).toLowerCase());
+        }
+        if (net.isIPv4(rgwy)) candidateIps.add(rgwy);
+        if (net.isIPv4(dialupIp)) {
+          candidateIps.add(dialupIp);
+          vpnTunnelIps.add(dialupIp);
+        }
+        for (const sip of selectorIps) {
+          candidateIps.add(sip);
+          vpnTunnelIps.add(sip);
+        }
       }
     }
-    const ipHit =
-      (rgwy && candidateIps.has(rgwy)) ||
-      (dialupIp && candidateIps.has(dialupIp)) ||
-      selectorIps.some((ip) => candidateIps.has(ip));
-    const userHit = candidateUsernames.size > 0 && doesUsernameMatch(xUser, candidateUsernames);
-    if (ipHit || userHit) {
-      if (xUser) {
-        candidateUsernames.add(xUser.toLowerCase());
-        candidateUsernames.add(normalizeShortUsername(xUser).toLowerCase());
-      }
-      if (net.isIPv4(rgwy)) candidateIps.add(rgwy);
-      if (net.isIPv4(dialupIp)) {
-        candidateIps.add(dialupIp);
-        vpnTunnelIps.add(dialupIp);
-      }
-      for (const sip of selectorIps) {
-        candidateIps.add(sip);
-        vpnTunnelIps.add(sip);
-      }
-    }
-  }
+  };
 
-  // Phase 2: Targeted session lookup for discovered IPs + (when pollMode === 'full') FortiGate retained traffic logs
+  correlateIdentityFromTables();
+
+  // Phase 2: Targeted session lookup for discovered IPs + targetUsername + (when pollMode === 'full') FortiGate retained traffic logs
   const rawSessionsMap = new Map<string, any>();
   const addRawSessions = (list: any[]) => {
     for (const s of list) {
       if (!s || typeof s !== 'object') continue;
-      const src = String(s.saddr || s.src || s.srcip || '');
-      const dst = String(s.daddr || s.dst || s.dstip || '');
-      const sport = String(s.sport ?? '');
-      const dport = String(s.dport ?? '');
-      const proto = String(s.proto ?? s.protocol ?? '');
-      const key = String(s.ses_id || s.session_id || `${src}:${sport}->${dst}:${dport}/${proto}/${s.policyid ?? ''}`);
+      const key = extractSessionId(s);
       if (!rawSessionsMap.has(key)) rawSessionsMap.set(key, s);
     }
   };
   addRawSessions(extractResultsArray(broadSessionRes.data));
 
+  const targetedCalls: Array<Promise<{ ok: boolean; data: any } | null>> = [];
   const targetedIpList = Array.from(candidateIps).slice(0, 4);
-  if (targetedIpList.length > 0) {
-    const targetedCalls = await Promise.all(
-      targetedIpList.map((ip) =>
-        callFg('sessions', '/api/v2/monitor/firewall/session', {
-          count: '500',
-          summary: 'true',
-          srcip: ip,
-        }).catch(() => null)
-      )
-    );
-    for (const tRes of targetedCalls) {
+  for (const ip of targetedIpList) {
+    targetedCalls.push(fetchSessionsAdaptive({ srcip: ip }, true).catch(() => null));
+  }
+  for (const ip of targetedIpList.slice(0, 2)) {
+    targetedCalls.push(fetchSessionsAdaptive({ count: '250', dstip: ip }, true).catch(() => null));
+  }
+  if (targetUsername) {
+    const shortU = normalizeShortUsername(targetUsername);
+    if (shortU) {
+      targetedCalls.push(
+        fetchSessionsAdaptive({ count: '400', username: shortU }, true).catch(() => null)
+      );
+    }
+  }
+  if (targetedCalls.length > 0) {
+    const tResults = await Promise.all(targetedCalls);
+    for (const tRes of tResults) {
       if (tRes?.ok) addRawSessions(extractResultsArray(tRes.data));
     }
   }
 
   for (const s of rawSessionsMap.values()) {
-    const sIp = String(s.saddr || s.src || s.srcip || '').trim();
-    const sUser = String(s.username || s.user || '').trim();
-    if (targetIp && sIp === targetIp && sUser) {
+    const sIp = String(s.saddr || s.src || s.srcip || s.src_ip || '').trim();
+    const sUser = extractScalarName(s.username ?? s.user ?? s.user_name ?? s.auth_user);
+    if (candidateIps.has(sIp) && sUser) {
       candidateUsernames.add(sUser.toLowerCase());
       candidateUsernames.add(normalizeShortUsername(sUser).toLowerCase());
     }
@@ -1528,6 +1721,9 @@ async function executeFortigateInspectionCore(params: {
       candidateIps.add(sIp);
     }
   }
+
+  // Re-run identity cross-referencing now that session lookups may have uncovered extra user<->IP links
+  correlateIdentityFromTables();
 
   // Query FortiGate's own Retained Traffic Logs (Disk -> Memory -> FortiAnalyzer) ONLY on full inspect
   let rawRetainedLogRows: any[] = [];
@@ -1732,36 +1928,44 @@ async function executeFortigateInspectionCore(params: {
 
   // Build VPN tunnels list
   const matchedTunnels: HelpdeskFortigateVpnTunnel[] = [];
+  const matchedTunnelNames = new Set<string>();
   for (const row of rawSslRows) {
-    const uName = String(row?.user_name || row?.username || row?.user || '').trim();
-    const remIp = String(row?.remote_host || row?.src || '').trim();
+    const uName = extractScalarName(row?.user_name ?? row?.username ?? row?.user ?? row?.xauth_user);
+    const remIp = String(row?.remote_host || row?.src || row?.remote_ip || row?.client_ip || '').trim();
     const subs =
-      Array.isArray(row?.subsessions) && row.subsessions.length > 0
-        ? row.subsessions
-        : Array.isArray(row?.subsession) && row.subsession.length > 0
-        ? row.subsession
-        : [row];
-    const anyIpMatch = subs.some((s: any) => {
-      const aip = String(s?.aip || s?.assigned_ip || '').trim();
-      return aip && candidateIps.has(aip);
-    });
+      getSslRowSubsessions(row).length > 0 ? getSslRowSubsessions(row) : [row];
+    const rowIps = getSslRowAssignedIps(row);
+    const anyIpMatch = rowIps.some((aip) => candidateIps.has(aip));
     const match =
       (remIp && candidateIps.has(remIp)) ||
       anyIpMatch ||
       (uName && doesUsernameMatch(uName, candidateUsernames));
     if (!match) continue;
 
+    matchedTunnelNames.add(`ssl.${(firewallSystem.vdom || 'root').toLowerCase()}`);
+
     for (const sub of subs) {
       const modeRaw = String(sub?.mode || row?.mode || 'tunnel').toLowerCase();
       const isWeb = modeRaw.includes('web');
-      const aip = String(sub?.aip || sub?.assigned_ip || row?.aip || '').trim();
+      const aip =
+        String(
+          sub?.aip ||
+            sub?.assigned_ip ||
+            sub?.ip ||
+            sub?.tunnel_ip ||
+            sub?.framed_ip ||
+            sub?.virtual_ip ||
+            row?.aip ||
+            row?.assigned_ip ||
+            ''
+        ).trim();
       if (aip && net.isIPv4(aip)) vpnTunnelIps.add(aip);
       matchedTunnels.push({
         vpnType: isWeb ? 'ssl_vpn_web' : 'ssl_vpn_tunnel',
         isFortiClientLikely: !isWeb,
         tunnelName: isWeb ? 'SSL-VPN Web Portal' : 'FortiClient SSL-VPN Tunnel',
         username: uName || '-',
-        userGroup: String(row?.group_name || '').trim(),
+        userGroup: extractScalarName(row?.group_name ?? row?.group),
         assignedTunnelIp: aip || '-',
         remotePublicIp: remIp || '-',
         remotePort: toNullableNumber(sub?.port || row?.port),
@@ -1776,12 +1980,17 @@ async function executeFortigateInspectionCore(params: {
   }
 
   for (const row of rawIpsecRows) {
-    const xUser = String(row?.xauth_user || row?.xauthuser || row?.user || row?.username || '').trim();
+    const xUser = extractScalarName(
+      row?.xauth_user ?? row?.xauthuser ?? row?.user ?? row?.username ?? row?.peerid
+    );
     const rgwy = String(row?.rgwy || row?.remote_gw || '').trim();
-    const dialupIp = String(row?.tun_id || row?.assigned_ip || '').trim();
+    const dialupIp = String(
+      row?.tun_id_str || row?.tun_id || row?.assigned_ip || row?.virtual_ip || ''
+    ).trim();
+    const selectorIps = getIpsecRowSelectorIps(row);
     const proxyList = Array.isArray(row?.proxyid) ? row.proxyid : [];
     const selectors = proxyList.map((p2: any) => ({
-      name: String(p2?.p2name || p2?.name || '-').trim(),
+      name: extractScalarName(p2?.p2name ?? p2?.name) || '-',
       status: String(p2?.status || 'up').trim(),
       srcSubnet: toStringArray(p2?.proxy_src?.map?.((x: any) => x?.subnet || x?.ip)).join(', ') || '-',
       dstSubnet: toStringArray(p2?.proxy_dst?.map?.((x: any) => x?.subnet || x?.ip)).join(', ') || '-',
@@ -1789,18 +1998,23 @@ async function executeFortigateInspectionCore(params: {
     const match =
       (rgwy && candidateIps.has(rgwy)) ||
       (dialupIp && candidateIps.has(dialupIp)) ||
+      selectorIps.some((ip) => candidateIps.has(ip)) ||
       (xUser && doesUsernameMatch(xUser, candidateUsernames));
     if (!match) continue;
-    const isDialup = Boolean(xUser || String(row?.name || '').includes('_'));
+    const tName = extractScalarName(row?.name) || 'IPsec VPN';
+    matchedTunnelNames.add(tName.toLowerCase());
+    if (row?.parent) matchedTunnelNames.add(String(row.parent).trim().toLowerCase());
     if (dialupIp && net.isIPv4(dialupIp)) vpnTunnelIps.add(dialupIp);
+    for (const sip of selectorIps) vpnTunnelIps.add(sip);
+    const isDialup = Boolean(xUser || selectorIps.length > 0 || tName.includes('_'));
 
     matchedTunnels.push({
       vpnType: isDialup ? 'ipsec_dialup' : 'ipsec_tunnel',
       isFortiClientLikely: isDialup,
-      tunnelName: String(row?.name || 'IPsec VPN').trim(),
+      tunnelName: tName,
       username: xUser || '-',
-      userGroup: String(row?.group || '').trim(),
-      assignedTunnelIp: dialupIp || '-',
+      userGroup: extractScalarName(row?.group),
+      assignedTunnelIp: dialupIp || selectorIps[0] || '-',
       remotePublicIp: rgwy || '-',
       remotePort: toNullableNumber(row?.rport),
       twoFactorAuth: null,
@@ -1824,7 +2038,7 @@ async function executeFortigateInspectionCore(params: {
   for (const raw of rawSessionsMap.values()) {
     const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
     const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
-    const sUser = String(raw?.username || raw?.user || '').trim();
+    const sUser = extractScalarName(raw?.username ?? raw?.user ?? raw?.user_name ?? raw?.auth_user);
     const matchesIp =
       (srcIp && (candidateIps.has(srcIp) || vpnTunnelIps.has(srcIp))) ||
       (dstIp && (candidateIps.has(dstIp) || vpnTunnelIps.has(dstIp)));
@@ -2004,24 +2218,26 @@ async function executeFortigateInspectionCore(params: {
   for (const raw of matchedRawSessions) {
     const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
     const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
-    const sUser = String(raw?.username || raw?.user || '').trim();
-    const srcIntf = String(raw?.srcintf || raw?.sintf || '').trim();
-    const dstIntf = String(raw?.dstintf || raw?.dintf || '').trim();
+    const sUser = extractScalarName(raw?.username ?? raw?.user ?? raw?.user_name ?? raw?.auth_user);
+    const srcIntf = extractScalarName(raw?.srcintf ?? raw?.sintf ?? raw?.src_intf);
+    const dstIntf = extractScalarName(raw?.dstintf ?? raw?.dintf ?? raw?.dst_intf);
 
-    const pid = toNullableNumber(raw?.policyid);
+    const pid = toNullableNumber(raw?.policyid ?? raw?.policy_id ?? raw?.policy);
     const policyObj = pid !== null ? policyMap.get(pid) : null;
     const policyName =
-      String(policyObj?.name || raw?.policyname || '').trim() ||
+      extractScalarName(policyObj?.name ?? raw?.policyname ?? raw?.policy_name) ||
       (pid !== null ? `Policy #${pid}` : 'Implicit / System');
 
-    const txBytes = toNumber(
-      raw?.sentbyte ?? raw?.sent_bytes ?? raw?.tx_bytes ?? raw?.orig_bytes ?? raw?.out_bytes,
-      0
-    );
-    const rxBytes = toNumber(
-      raw?.rcvdbyte ?? raw?.rcvd_bytes ?? raw?.rx_bytes ?? raw?.reply_bytes ?? raw?.in_bytes,
-      0
-    );
+    const { txBytes: rawTxBytes, rxBytes: rawRxBytes } = extractSessionBytes(raw);
+    const isSrcUserSide =
+      (srcIp && (candidateIps.has(srcIp) || vpnTunnelIps.has(srcIp))) ||
+      (sUser && doesUsernameMatch(sUser, candidateUsernames));
+    const isDstUserSide =
+      dstIp && (candidateIps.has(dstIp) || vpnTunnelIps.has(dstIp));
+    const flipDirection = !isSrcUserSide && Boolean(isDstUserSide);
+    const txBytes = flipDirection ? rawRxBytes : rawTxBytes;
+    const rxBytes = flipDirection ? rawTxBytes : rawRxBytes;
+
     const totBytes = txBytes + rxBytes;
     const protoNum = toNullableNumber(raw?.proto ?? raw?.protocol);
     const protocol = protocolNumberToName(
@@ -2032,12 +2248,15 @@ async function executeFortigateInspectionCore(params: {
     const srcPort = toNullableNumber(raw?.sport ?? raw?.srcport);
     const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
     const { service, app } = resolveReadableAppAndService(raw, protocol, dstPort);
-    const appCat = String(raw?.app_cat || raw?.appcat || '').trim();
-    const natIp = String(raw?.nat || raw?.natip || '').trim();
+    const appCat = extractScalarName(raw?.app_cat ?? raw?.appcat);
+    const natIp = extractScalarName(raw?.nat ?? raw?.natip);
     const isNat = Boolean(natIp && natIp !== srcIp && natIp !== '0.0.0.0');
 
     const isSslOrIpsecIntf =
-      /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) || vpnTunnelIps.has(srcIp);
+      isVpnInterfaceName(srcIntf, matchedTunnelNames) ||
+      isVpnInterfaceName(dstIntf, matchedTunnelNames) ||
+      vpnTunnelIps.has(srcIp) ||
+      vpnTunnelIps.has(dstIp);
     const isInternalDst = Boolean(dstIp && isPrivateOrInternalIpv4(dstIp));
 
     if (isInternalDst) internalSessionCount++;
@@ -2047,7 +2266,7 @@ async function executeFortigateInspectionCore(params: {
     totalRxBytes += rxBytes;
 
     sessions.push({
-      sessionId: String(raw?.ses_id || raw?.session_id || `${sessions.length + 1}`),
+      sessionId: extractSessionId(raw),
       srcIp: srcIp || '-',
       srcPort,
       dstIp: dstIp || '-',
@@ -2134,18 +2353,28 @@ async function executeFortigateInspectionCore(params: {
     }
     appAggMap.set(appKey, aAgg);
 
-    // FortiClient / VPN Internal Paths Accessed
-    if (isSslOrIpsecIntf && isInternalDst && dstIp) {
-      const pKey = `${srcIp}->${dstIp}:${dstIntf}`;
+    // FortiClient / VPN Internal Paths Accessed (outbound OR inbound via VPN tunnel interface/IP)
+    const inboundInternalHost =
+      isSslOrIpsecIntf &&
+      vpnTunnelIps.has(dstIp) &&
+      !vpnTunnelIps.has(srcIp) &&
+      Boolean(srcIp && isPrivateOrInternalIpv4(srcIp));
+    const internalTargetIp = inboundInternalHost ? srcIp : isInternalDst ? dstIp : '';
+    const tunnelPeerIp = inboundInternalHost ? dstIp : srcIp;
+    if (isSslOrIpsecIntf && internalTargetIp) {
+      const internalTargetInfo = inboundInternalHost
+        ? resolveDestinationInfo(srcIp, raw)
+        : { host: dstHost, label: dstLabel };
+      const pKey = `${tunnelPeerIp}->${internalTargetIp}:${dstIntf}`;
       const existingPath = internalPathMap.get(pKey) || {
-        destinationIp: dstIp,
-        destinationHostname: dstHost,
-        destinationAddressLabel: dstLabel,
+        destinationIp: internalTargetIp,
+        destinationHostname: internalTargetInfo.host,
+        destinationAddressLabel: internalTargetInfo.label,
         destinationPorts: new Set<number>(),
         services: new Set<string>(),
         applications: new Set<string>(),
         protocols: new Set<string>(),
-        srcTunnelIp: srcIp,
+        srcTunnelIp: tunnelPeerIp,
         srcInterface: srcIntf || '-',
         dstInterface: dstIntf || '-',
         policyIds: new Set<number>(),
@@ -2154,14 +2383,19 @@ async function executeFortigateInspectionCore(params: {
         txBytes: 0,
         rxBytes: 0,
       };
-      if (dstPort !== null) existingPath.destinationPorts.add(dstPort);
+      const pathPort = inboundInternalHost ? srcPort ?? dstPort : dstPort;
+      if (pathPort !== null) existingPath.destinationPorts.add(pathPort);
       if (service) existingPath.services.add(service);
       if (app) existingPath.applications.add(app);
       if (protocol) existingPath.protocols.add(protocol);
       if (pid !== null) existingPath.policyIds.add(pid);
       if (policyName) existingPath.policyNames.add(policyName);
-      if (!existingPath.destinationHostname && dstHost) existingPath.destinationHostname = dstHost;
-      if (!existingPath.destinationAddressLabel && dstLabel) existingPath.destinationAddressLabel = dstLabel;
+      if (!existingPath.destinationHostname && internalTargetInfo.host) {
+        existingPath.destinationHostname = internalTargetInfo.host;
+      }
+      if (!existingPath.destinationAddressLabel && internalTargetInfo.label) {
+        existingPath.destinationAddressLabel = internalTargetInfo.label;
+      }
       existingPath.sessionCount += 1;
       existingPath.txBytes += txBytes;
       existingPath.rxBytes += rxBytes;
@@ -2172,14 +2406,13 @@ async function executeFortigateInspectionCore(params: {
   // Normalize FortiGate Retained Traffic Logs & update historical policy counters
   const retainedTrafficLogs: HelpdeskFortigateRetainedTrafficLog[] = [];
   for (const { raw, srcIp, dstIp } of matchedRawLogs) {
-    const pid = toNullableNumber(raw?.policyid);
+    const pid = toNullableNumber(raw?.policyid ?? raw?.policy_id ?? raw?.policy);
     const policyObj = pid !== null ? policyMap.get(pid) : null;
     const policyName =
-      String(raw?.policyname || policyObj?.name || '').trim() ||
+      extractScalarName(raw?.policyname ?? policyObj?.name) ||
       (pid === 0 ? 'Implicit Deny (#0)' : pid !== null ? `Policy #${pid}` : 'Implicit / System');
     const ts = parseLogTimestamp(raw);
-    const txBytes = toNumber(raw?.sentbyte ?? raw?.sent_bytes ?? raw?.tx_bytes, 0);
-    const rxBytes = toNumber(raw?.rcvdbyte ?? raw?.rcvd_bytes ?? raw?.rx_bytes, 0);
+    const { txBytes, rxBytes } = extractSessionBytes(raw);
     const totBytes = txBytes + rxBytes;
     const protoNum = toNullableNumber(raw?.proto ?? raw?.protocol);
     const protocol = protocolNumberToName(
@@ -2188,12 +2421,15 @@ async function executeFortigateInspectionCore(params: {
     );
     const dstPort = toNullableNumber(raw?.dstport ?? raw?.dport);
     const srcPort = toNullableNumber(raw?.srcport ?? raw?.sport);
-    const srcIntf = String(raw?.srcintf || '-').trim();
-    const dstIntf = String(raw?.dstintf || '-').trim();
+    const srcIntf = extractScalarName(raw?.srcintf) || '-';
+    const dstIntf = extractScalarName(raw?.dstintf) || '-';
     const { service, app } = resolveReadableAppAndService(raw, protocol, dstPort);
     const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
     const isSslOrIpsecIntf =
-      /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) || vpnTunnelIps.has(srcIp);
+      isVpnInterfaceName(srcIntf, matchedTunnelNames) ||
+      isVpnInterfaceName(dstIntf, matchedTunnelNames) ||
+      vpnTunnelIps.has(srcIp) ||
+      vpnTunnelIps.has(dstIp);
     const isInternalDst = Boolean(dstIp && isPrivateOrInternalIpv4(dstIp));
 
     retainedTrafficLogs.push({
@@ -2212,7 +2448,7 @@ async function executeFortigateInspectionCore(params: {
       service,
       application: app,
       appCategory: String(raw?.appcat || raw?.app_cat || '').trim(),
-      username: String(raw?.user || raw?.unauthuser || raw?.username || '-').trim(),
+      username: extractScalarName(raw?.user ?? raw?.unauthuser ?? raw?.username) || '-',
       srcInterface: srcIntf,
       dstInterface: dstIntf,
       policyId: pid,

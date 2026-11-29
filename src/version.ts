@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.513.0';
+export const APP_VERSION = '1.514.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.514.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'افزودن مرورگر جستجوی کاربران دامین (AD) در فرم استعلام فورتی‌گیت و رفع کامل مشکلات نمودار سرعت TX/RX، نشست‌های لایو و مسیرهای زنده VPN/FortiClient',
+    title_en: 'Add Active Directory User Directory Finder to FortiGate Inspector and Fix Live TX/RX Throughput Chart, Live Active Sessions & Policies, and Live VPN/FortiClient Internal Paths',
+    changes: [
+      'افزودن لینک و پنل «جستجو در لیست کاربران دامین (Browse / Find AD Users)» با نگهداری اطلاعات هویت صرفاً در حافظه موقت (`RAM Only`) درون فرم `Operator Verification & Live FortiGate User/IP Lookup` همراه با جستجو از طریق نام کاربری/رمز اپراتور یا حساب دامین مجزا در صورت نیاز، پشتیبانی از فیلتر اختیاری DC و جایگذاری مستقیم در `Target Username` با مجوز اختصاصی `ad_user_search` در بک‌اند.',
+      'اصلاح الگوریتم محاسبه سرعت لحظه‌ای ارسال و دریافت (`appendRealBandwidthSample`) از اختلاف تجمعی کل به اختلاف دقیق سطح هر نشست (`sessionId` + سشن‌های کوتاه‌مدت جدید + فالبک واقعی شمارنده تونل VPN هنگام نبود شمارنده سشن) تا بسته شدن یک ارتباط باعث افت کاذب سرعت به صفر نشود، همراه با زمان‌بندی پول پایه ۱.۵ ثانیه‌ای اولیه و استقامت در برابر خطای لحظه‌ای شبکه.',
+      'اصلاح کوئری نشست‌های فورتی‌گیت (`fetchSessionsAdaptive`) جهت سازگاری کامل با FortiOS 6.x و 7.x با حذف پارامتر `ip_version=ipboth` و `summary=true` در دریافت جزئیات، پارس صحیح فیلدهای تودرتو (`extractScalarName`) و تنوع فیلدهای بایت (`extractSessionBytes`)، جستجوی هدفمند با `srcip`، `dstip` و `username` و استخراج کامل پالیسی‌ها و نشست‌های زنده.',
+      'اصلاح کامل پایش زنده مسیرهای داخلی VPN و فورتی‌کلاینت با افزودن فالبک `/api/v2/monitor/vpn/ipsec/select`، استخراج زیرشبکه‌ها و IPهای فاز ۲ IPsec و تطبیق دوطرفه مسیرهای داخلی (تونل به شبکه داخلی و برعکس) برای نمایش دقیق ترافیک و نام اینترفیس‌های دلخواه VPN.'
+    ],
+    changes_en: [
+      'Added a RAM-only "Browse / Find AD Users" directory picker to the `Operator Verification & Live FortiGate User/IP Lookup` form in `HelpDeskFortigateView.tsx` backed by the `ad_user_search` RBAC permission check, supporting operator or optional separate AD credentials and filling `Target Username` with one click.',
+      'Replaced raw aggregate byte subtraction with per-session delta tracking (`sessionBytesByKey`) plus monotonic VPN tunnel counter fallback in `helpdeskFortigateRamSession.ts` so closing flows never zero out live TX/RX speeds, paired with an automatic ~1.5s baseline-pair poll and transient poll-error resilience.',
+      'Updated `FortigateTrafficCharts.tsx` and `HelpDeskFortigateView.tsx` KPI cards and SVG chart to show clear live measurement state during initial pairing and single-point lollipop stems on the first rate sample before lines render.',
+      'Fixed live firewall sessions, matched policies, and VPN/FortiClient internal paths on FortiOS 6.x & 7.x (`server/fortigateHelpdeskService.ts`) by replacing invalid `ip_version=ipboth` / `summary=true` session queries with adaptive cascading probes, extracting nested FortiOS object scalars (`extractScalarName`) and byte aliases (`extractSessionBytes`), adding `/api/v2/monitor/vpn/ipsec/select` and Phase 2 selector IP matching, and matching bidirectional VPN flows and custom tunnel interface names.'
+    ]
+  },
   {
     version: '1.513.0',
     releaseDate: '2026-11-29',

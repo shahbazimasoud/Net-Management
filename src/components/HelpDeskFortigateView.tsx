@@ -51,6 +51,7 @@ import {
   bindHelpdeskFortigateRamOwner,
   getHelpdeskFortigateRamSnapshot,
   patchHelpdeskFortigateRamSnapshot,
+  runHelpdeskFortigateAdUserSearch,
   runHelpdeskFortigateInspect,
   setHelpdeskFortigateAutoPoll,
   subscribeHelpdeskFortigateRam,
@@ -133,6 +134,9 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   );
 
   const [showPassword, setShowPassword] = useState(false);
+  const [showUserBrowser, setShowUserBrowser] = useState(false);
+  const [adBrowserQuery, setAdBrowserQuery] = useState('');
+  const [showAdSearchPassword, setShowAdSearchPassword] = useState(false);
   const [connectorsLoading, setConnectorsLoading] = useState(false);
   const [connectorsError, setConnectorsError] = useState<string | null>(null);
   const [sessionSearch, setSessionSearch] = useState('');
@@ -233,39 +237,44 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   }, [canAccessFortigate, loadConnectors, isSuper]);
 
   const hasLoadedData = Boolean(ram.data);
+  const isBaselinePairPending = ram.bandwidthSamples.length === 1;
 
-  // Sequential, visibility-aware auto-poll scheduler (prevents request stacking & protects FortiGate CPU)
+  // Sequential, visibility-aware auto-poll scheduler (runs 1 quick ~1.5s baseline pair after first scan, then follows selected interval e.g. 5s)
   useEffect(() => {
     if (!ram.autoPollMs || !hasLoadedData || !ram.operatorPassword || !ram.connectorId) return;
     let cancelled = false;
     let timerId: number | undefined;
 
-    const scheduleNext = () => {
+    const scheduleNext = (delayOverrideMs?: number) => {
       if (cancelled) return;
+      const snap0 = getHelpdeskFortigateRamSnapshot();
+      const baseDelay = snap0.autoPollMs;
+      if (!baseDelay) return;
+      const waitMs = delayOverrideMs ?? baseDelay;
       timerId = window.setTimeout(async () => {
         if (cancelled) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          scheduleNext();
+          scheduleNext(baseDelay);
           return;
         }
         const snap = getHelpdeskFortigateRamSnapshot();
         if (!snap.loading && !snap.polling && snap.autoPollMs > 0) {
           await runHelpdeskFortigateInspect({ isLivePoll: true });
         }
-        scheduleNext();
-      }, ram.autoPollMs);
+        scheduleNext(getHelpdeskFortigateRamSnapshot().autoPollMs);
+      }, waitMs);
     };
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         const snap = getHelpdeskFortigateRamSnapshot();
         if (!snap.loading && !snap.polling && snap.autoPollMs > 0 && !timerId) {
-          scheduleNext();
+          scheduleNext(snap.autoPollMs);
         }
       }
     };
 
-    scheduleNext();
+    scheduleNext(isBaselinePairPending ? Math.min(1500, ram.autoPollMs) : ram.autoPollMs);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
@@ -276,7 +285,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [ram.autoPollMs, hasLoadedData, ram.operatorPassword, ram.connectorId]);
+  }, [ram.autoPollMs, hasLoadedData, isBaselinePairPending, ram.operatorPassword, ram.connectorId]);
 
   const loadFortigateHistory = useCallback(
     async (overrides?: {
@@ -324,6 +333,14 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     if (res && ram.activeSubTab === 'history') {
       loadFortigateHistory({ page: 1 });
     }
+  };
+
+  const canUseAdSearchCreds = ram.adUseSeparateCreds
+    ? Boolean(ram.adSearchUsername.trim() && ram.adSearchPassword)
+    : Boolean(ram.operatorUsername.trim() && ram.operatorPassword);
+
+  const handleSearchDirectoryUsers = async () => {
+    await runHelpdeskFortigateAdUserSearch(adBrowserQuery);
   };
 
   const handleDeleteHistoryItem = async (id: string) => {
@@ -696,9 +713,13 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       id: 'vpn_paths',
       label: isEn ? 'VPN & FortiClient Internal Paths' : 'VPN و مسیرهای داخلی فورتی‌کلاینت',
       icon: Network,
-      badge: ram.data?.vpnStatus.hasActiveVpn
-        ? ram.data.vpnStatus.internalPaths.length || ram.data.vpnStatus.tunnels.length
-        : undefined,
+      badge:
+        ram.data &&
+        (ram.data.vpnStatus.hasActiveVpn ||
+          ram.data.vpnStatus.internalPaths.length > 0 ||
+          ram.data.vpnStatus.tunnels.length > 0)
+          ? ram.data.vpnStatus.internalPaths.length || ram.data.vpnStatus.tunnels.length
+          : undefined,
     },
     {
       id: 'history',
@@ -825,19 +846,43 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={loadConnectors}
-            disabled={connectorsLoading}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
-              isLightMode
-                ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
-                : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
-            }`}
-          >
-            <RefreshCw className={`w-3 h-3 ${connectorsLoading ? 'animate-spin' : ''}`} />
-            <span>{isEn ? 'Reload Firewalls' : 'بروزرسانی لیست فایروال‌ها'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className={`text-[11px] flex flex-wrap items-center gap-2 ${textMuted}`}>
+              <span>
+                {isEn
+                  ? 'Domain credentials stay in RAM only'
+                  : 'رمز عبور دامین فقط در حافظه موقت (RAM) می‌ماند'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setShowUserBrowser((p) => !p)}
+                className="text-sky-500 hover:underline font-medium cursor-pointer"
+              >
+                {showUserBrowser
+                  ? isEn
+                    ? 'Hide AD User Browser'
+                    : 'بستن مرورگر کاربران دامین'
+                  : isEn
+                  ? 'Browse / Find AD Users'
+                  : 'جستجو در لیست کاربران دامین'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={loadConnectors}
+              disabled={connectorsLoading}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
+                isLightMode
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
+            >
+              <RefreshCw className={`w-3 h-3 ${connectorsLoading ? 'animate-spin' : ''}`} />
+              <span>{isEn ? 'Reload Firewalls' : 'بروزرسانی لیست فایروال‌ها'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Row 1: HelpDesk Operator Credentials + FortiGate Connector */}
@@ -998,6 +1043,211 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* AD User Directory Browser / Quick Finder */}
+        {showUserBrowser && (
+          <div className={`rounded-xl border p-3.5 space-y-3 ${subSurfaceBg}`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Search className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span className={textPrimary}>
+                    {isEn
+                      ? 'Active Directory User Directory Finder'
+                      : 'جستجو و انتخاب کاربر از Active Directory'}
+                  </span>
+                </div>
+                <p className={`mt-1 text-[11px] ${textMuted}`}>
+                  {isEn
+                    ? 'Uses your Operator Username & Password above (or custom AD credentials below, RAM-only) to find a domain account and fill Target Username.'
+                    : 'برای جستجوی کاربران Active Directory و قرارگرفتن خودکار در «نام کاربری هدف»، از نام کاربری و رمز اپراتور بالا (یا حساب دامین مجزا در زیر، صرفاً در RAM) استفاده می‌شود.'}
+                </p>
+              </div>
+              {ram.adSearchMeta && (
+                <span className={`text-[11px] font-mono ${textMuted}`} dir="ltr">
+                  {ram.adSearchMeta.domainName} ({ram.adSearchMeta.domainController})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <div className="flex items-center gap-2 min-w-[210px]">
+                <label className={`whitespace-nowrap ${textMuted}`}>
+                  {isEn ? 'DC (Optional):' : 'دامین کنترلر (اختیاری):'}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={ram.adDomainController}
+                  onChange={(e) =>
+                    patchHelpdeskFortigateRamSnapshot({ adDomainController: e.target.value })
+                  }
+                  placeholder="dc01.corp.local"
+                  className={`flex-1 min-w-[140px] px-2.5 py-1 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                />
+              </div>
+
+              <label className={`inline-flex items-center gap-1.5 cursor-pointer select-none ${textSecondary}`}>
+                <input
+                  type="checkbox"
+                  checked={ram.adUseSeparateCreds}
+                  onChange={(e) =>
+                    patchHelpdeskFortigateRamSnapshot({
+                      adUseSeparateCreds: e.target.checked,
+                      adSearchError: null,
+                      adSearchErrorFa: null,
+                    })
+                  }
+                  className="rounded border-slate-400 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  {isEn
+                    ? 'Use separate AD credentials for directory search (RAM only)'
+                    : 'استفاده از نام کاربری/رمز دامین مجزا برای جستجو (فقط در RAM)'}
+                </span>
+              </label>
+            </div>
+
+            {ram.adUseSeparateCreds && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  dir="ltr"
+                  autoComplete="off"
+                  value={ram.adSearchUsername}
+                  onChange={(e) =>
+                    patchHelpdeskFortigateRamSnapshot({ adSearchUsername: e.target.value })
+                  }
+                  placeholder={isEn ? 'AD Username (CORP\\helpdesk)' : 'نام کاربری دامین (CORP\\helpdesk)'}
+                  className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                />
+                <div className="relative">
+                  <input
+                    type={showAdSearchPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    autoComplete="new-password"
+                    value={ram.adSearchPassword}
+                    onChange={(e) =>
+                      patchHelpdeskFortigateRamSnapshot({ adSearchPassword: e.target.value })
+                    }
+                    placeholder={isEn ? 'AD Password (RAM only)' : 'رمز عبور دامین (فقط RAM)'}
+                    className={`w-full px-3 py-1.5 pe-8 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdSearchPassword((v) => !v)}
+                    aria-label={isEn ? 'Toggle AD password visibility' : 'نمایش/مخفی کردن رمز AD'}
+                    className={`absolute inset-y-0 end-2 flex items-center cursor-pointer ${textMuted}`}
+                  >
+                    {showAdSearchPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={adBrowserQuery}
+                onChange={(e) => setAdBrowserQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSearchDirectoryUsers();
+                  }
+                }}
+                placeholder={
+                  isEn
+                    ? 'Type part of username, display name, email, or department (leave empty for top 50 users)'
+                    : 'بخشی از نام کاربری، نام کامل، ایمیل یا دپارتمان را بنویسید (یا برای ۵۰ کاربر اول خالی بگذارید)'
+                }
+                className={`flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+              />
+              <button
+                type="button"
+                disabled={ram.adSearching || !canUseAdSearchCreds}
+                onClick={() => void handleSearchDirectoryUsers()}
+                className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                {ram.adSearching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                <span>{isEn ? 'Search AD Users' : 'جستجوی کاربران'}</span>
+              </button>
+            </div>
+
+            {ram.adSearchError && (
+              <div className="text-xs text-rose-500 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {isEn ? ram.adSearchError : ram.adSearchErrorFa || ram.adSearchError}
+              </div>
+            )}
+
+            {ram.adSearchResults.length > 0 && (
+              <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/30 border border-slate-700/30 rounded-lg">
+                {ram.adSearchResults.map((u) => (
+                  <button
+                    key={u.distinguishedName || u.samAccountName}
+                    type="button"
+                    onClick={() => {
+                      patchHelpdeskFortigateRamSnapshot({ targetUsername: u.samAccountName });
+                      setShowUserBrowser(false);
+                    }}
+                    className={`w-full text-start px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                      isLightMode ? 'hover:bg-sky-50' : 'hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`font-semibold ${textPrimary}`}>
+                          {u.displayName || u.samAccountName}
+                        </span>
+                        <span className="font-mono text-[11px] text-teal-500" dir="ltr">
+                          @{u.samAccountName}
+                        </span>
+                        {u.accountLocked && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[10px] font-semibold">
+                            {isEn ? 'Locked' : 'قفل‌شده'}
+                          </span>
+                        )}
+                        {!u.accountEnabled && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[10px] font-semibold">
+                            {isEn ? 'Disabled' : 'غیرفعال'}
+                          </span>
+                        )}
+                        {(u.department || u.jobTitle) && (
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded border ${subSurfaceBg} ${textMuted}`}>
+                            {[u.jobTitle, u.department].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                      <div className={`text-[11px] truncate ${textMuted}`}>
+                        {u.email ? `${u.email} · ` : ''}
+                        {u.organizationalUnit || u.distinguishedName}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-sky-500 shrink-0">
+                      {isEn ? 'Select User' : 'انتخاب کاربر'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!ram.adSearching &&
+              ram.adSearchMeta &&
+              ram.adSearchResults.length === 0 &&
+              !ram.adSearchError && (
+                <div className={`text-xs px-3 py-2 rounded-lg border ${subSurfaceBg} ${textMuted}`}>
+                  {isEn
+                    ? 'No Active Directory users matched your query.'
+                    : 'هیچ کاربری در اکتیو دایرکتوری با این عبارت یافت نشد.'}
+                </div>
+              )}
+          </div>
+        )}
 
         {/* VDOM quick selector & Hint Row */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
@@ -1281,11 +1531,15 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
               <div className={`text-base font-bold font-mono tabular-nums ${textPrimary}`} dir="ltr">
                 {formatBytesHuman(ram.data.trafficSummary.totalBytes)}
               </div>
-              <div className={`text-[11px] font-mono tabular-nums ${textMuted}`} dir="ltr">
+              <div className={`text-[11px] font-mono tabular-nums ${textMuted}`} dir={latestRateSample ? 'ltr' : undefined}>
                 {latestRateSample
                   ? `TX ${formatBitrateHuman(latestRateSample.txBps)} · RX ${formatBitrateHuman(
                       latestRateSample.rxBps
                     )}`
+                  : ram.autoPollMs > 0 || ram.polling || ram.loading
+                  ? isEn
+                    ? 'Measuring live TX/RX speed (~1.5s)...'
+                    : 'در حال محاسبه سرعت لحظه‌ای (~۱.۵ ثانیه)...'
                   : `TX ${formatBytesHuman(ram.data.trafficSummary.totalTxBytes)} · RX ${formatBytesHuman(
                       ram.data.trafficSummary.totalRxBytes
                     )}`}

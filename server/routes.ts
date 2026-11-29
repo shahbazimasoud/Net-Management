@@ -7959,6 +7959,7 @@ async function resolveHelpdeskAuth(
     | 'system_repair'
     | 'domain_user'
     | 'ad_user'
+    | 'ad_user_search'
     | 'ad_user_unlock'
     | 'ad_user_history'
     | 'ad_group'
@@ -8091,6 +8092,8 @@ async function resolveHelpdeskAuth(
       ? canDomainUsers
       : requiredPerm === 'ad_user'
       ? canAdUsers
+      : requiredPerm === 'ad_user_search'
+      ? canAdUsers || canFortigate
       : requiredPerm === 'ad_user_unlock'
       ? canUnlockAdUsers
       : requiredPerm === 'ad_user_history'
@@ -8180,6 +8183,10 @@ async function resolveHelpdeskAuth(
       ad_user: {
         en: 'Access denied: Your policy does not permit accessing Active Directory & User Support HelpDesk (canViewHelpdeskUsers).',
         fa: 'عدم دسترسی: پالیسی شما فاقد مجوز دسترسی به صفحه پشتیبانی کاربران اکتیو دایرکتوری (canViewHelpdeskUsers) است.',
+      },
+      ad_user_search: {
+        en: 'Access denied: Your policy does not permit browsing Active Directory users (requires canViewHelpdeskUsers or canViewHelpdeskFortigate).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز جستجو در کاربران اکتیو دایرکتوری (نیازمند دسترسی AD User یا FortiGate Inspector) است.',
       },
       ad_user_unlock: {
         en: 'Access denied: Your policy does not permit unlocking Active Directory user accounts (canUnlockHelpdeskDomainUsers).',
@@ -12450,7 +12457,7 @@ function extractHelpdeskUserInputFromBody(body: any): HelpdeskUserInspectInput {
 
 // POST /helpdesk/user/search - Wildcard search AD domain users for quick picker/autocomplete
 apiRouter.post('/helpdesk/user/search', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'ad_user');
+  const auth = await resolveHelpdeskAuth(req, 'ad_user_search');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }

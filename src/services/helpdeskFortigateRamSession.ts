@@ -1,7 +1,9 @@
 import {
   HelpdeskFortigateConnectorOption,
   HelpdeskFortigateInspectionResult,
+  HelpdeskUserSearchHit,
   inspectHelpdeskFortigate,
+  searchHelpdeskDomainUsers,
 } from './api';
 
 export type HelpdeskFortigateSubTab =
@@ -19,6 +21,10 @@ export interface FortigateBandwidthSample {
   txBps: number | null;
   rxBps: number | null;
   activeSessionCount: number;
+  sessionBytesByKey: Record<string, { tx: number; rx: number }>;
+  vpnTxBytes: number;
+  vpnRxBytes: number;
+  rateSource: 'sessions' | 'vpn_tunnel' | 'none';
 }
 
 export type FortigatePollIntervalMs = 0 | 2000 | 5000 | 10000;
@@ -35,6 +41,7 @@ export interface HelpdeskFortigateRamState {
   activeSubTab: HelpdeskFortigateSubTab;
   autoPollMs: FortigatePollIntervalMs;
   userManualPollOff: boolean;
+  consecutivePollErrors: number;
   loading: boolean;
   polling: boolean;
   error: string | null;
@@ -43,6 +50,17 @@ export interface HelpdeskFortigateRamState {
   bandwidthSamples: FortigateBandwidthSample[];
   lastHistoryId: string | null;
   rateLimit: any | null;
+
+  // Ephemeral RAM-only Active Directory user finder state
+  adDomainController: string;
+  adUseSeparateCreds: boolean;
+  adSearchUsername: string;
+  adSearchPassword: string;
+  adSearching: boolean;
+  adSearchError: string | null;
+  adSearchErrorFa: string | null;
+  adSearchResults: HelpdeskUserSearchHit[];
+  adSearchMeta: { domainController: string; domainName: string } | null;
 }
 
 function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
@@ -58,6 +76,7 @@ function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
     activeSubTab: 'overview',
     autoPollMs: 5000,
     userManualPollOff: false,
+    consecutivePollErrors: 0,
     loading: false,
     polling: false,
     error: null,
@@ -66,6 +85,15 @@ function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
     bandwidthSamples: [],
     lastHistoryId: null,
     rateLimit: null,
+    adDomainController: '',
+    adUseSeparateCreds: false,
+    adSearchUsername: '',
+    adSearchPassword: '',
+    adSearching: false,
+    adSearchError: null,
+    adSearchErrorFa: null,
+    adSearchResults: [],
+    adSearchMeta: null,
   };
 }
 
@@ -158,26 +186,93 @@ export function wipeHelpdeskFortigateRamOnLogout(): void {
   notifyListeners();
 }
 
-function appendRealBandwidthSample(
+export function appendRealBandwidthSample(
   prevSamples: FortigateBandwidthSample[],
   result: HelpdeskFortigateInspectionResult,
-  sameTargetQuery: boolean
+  sameTargetQuery: boolean,
+  nowMsOverride?: number
 ): FortigateBandwidthSample[] {
-  const nowMs = Date.now();
+  const nowMs = typeof nowMsOverride === 'number' ? nowMsOverride : Date.now();
   const baseSamples = sameTargetQuery ? prevSamples : [];
   const prev = baseSamples.length > 0 ? baseSamples[baseSamples.length - 1] : null;
   const currTx = Math.max(0, Number(result.trafficSummary.totalTxBytes || 0));
   const currRx = Math.max(0, Number(result.trafficSummary.totalRxBytes || 0));
 
+  const currSessionMap: Record<string, { tx: number; rx: number }> = {};
+  for (const s of result.sessions || []) {
+    if (!s?.sessionId) continue;
+    const sTx = Math.max(0, Number(s.txBytes || 0));
+    const sRx = Math.max(0, Number(s.rxBytes || 0));
+    const existing = currSessionMap[s.sessionId];
+    currSessionMap[s.sessionId] = existing
+      ? { tx: existing.tx + sTx, rx: existing.rx + sRx }
+      : { tx: sTx, rx: sRx };
+  }
+
+  const currVpnTunnelTx = (result.vpnStatus?.tunnels || []).reduce(
+    (sum, t) => sum + Math.max(0, Number(t.txBytes || 0)),
+    0
+  );
+  const currVpnTunnelRx = (result.vpnStatus?.tunnels || []).reduce(
+    (sum, t) => sum + Math.max(0, Number(t.rxBytes || 0)),
+    0
+  );
+
   let txBps: number | null = null;
   let rxBps: number | null = null;
+  let rateSource: 'sessions' | 'vpn_tunnel' | 'none' = 'none';
+
   if (prev) {
     const dtSec = (nowMs - prev.timestampMs) / 1000;
     if (dtSec >= 0.8) {
-      const deltaTx = Math.max(0, currTx - prev.totalTxBytes);
-      const deltaRx = Math.max(0, currRx - prev.totalRxBytes);
-      txBps = (deltaTx * 8) / dtSec;
-      rxBps = (deltaRx * 8) / dtSec;
+      let deltaTx = 0;
+      let deltaRx = 0;
+      const prevMap = prev.sessionBytesByKey || {};
+      const sessions = result.sessions || [];
+      const seenInDelta = new Set<string>();
+
+      for (const s of sessions) {
+        if (!s?.sessionId || seenInDelta.has(s.sessionId)) continue;
+        seenInDelta.add(s.sessionId);
+        const curEntry = currSessionMap[s.sessionId];
+        if (!curEntry) continue;
+        const prevEntry = prevMap[s.sessionId];
+        if (prevEntry) {
+          deltaTx += Math.max(0, curEntry.tx - prevEntry.tx);
+          deltaRx += Math.max(0, curEntry.rx - prevEntry.rx);
+        } else if (s.durationSec === null || s.durationSec === undefined || s.durationSec <= dtSec + 8) {
+          // Brand-new short session opened within this poll window -> include its transferred bytes
+          deltaTx += curEntry.tx;
+          deltaRx += curEntry.rx;
+        }
+      }
+
+      if (deltaTx > 0 || deltaRx > 0 || sessions.length > 0) {
+        txBps = (deltaTx * 8) / dtSec;
+        rxBps = (deltaRx * 8) / dtSec;
+        rateSource = 'sessions';
+      }
+
+      // Real fallback to monotonic VPN tunnel counter deltas when active session rows yielded 0 delta bytes
+      if (
+        deltaTx === 0 &&
+        deltaRx === 0 &&
+        (result.vpnStatus?.tunnels?.length || 0) > 0 &&
+        currVpnTunnelTx >= prev.vpnTxBytes &&
+        currVpnTunnelRx >= prev.vpnRxBytes &&
+        (currVpnTunnelTx > prev.vpnTxBytes || currVpnTunnelRx > prev.vpnRxBytes)
+      ) {
+        const vpnDeltaTx = currVpnTunnelTx - prev.vpnTxBytes;
+        const vpnDeltaRx = currVpnTunnelRx - prev.vpnRxBytes;
+        txBps = (vpnDeltaTx * 8) / dtSec;
+        rxBps = (vpnDeltaRx * 8) / dtSec;
+        rateSource = 'vpn_tunnel';
+      } else if (txBps === null && rxBps === null) {
+        // Explicit 0 bps measurement only if both previous & current real telemetry had valid counters
+        txBps = 0;
+        rxBps = 0;
+        rateSource = sessions.length > 0 ? 'sessions' : (result.vpnStatus?.tunnels?.length || 0) > 0 ? 'vpn_tunnel' : 'sessions';
+      }
     }
   }
 
@@ -194,6 +289,10 @@ function appendRealBandwidthSample(
       txBps,
       rxBps,
       activeSessionCount: Number(result.trafficSummary.activeSessionCount || 0),
+      sessionBytesByKey: currSessionMap,
+      vpnTxBytes: currVpnTunnelTx,
+      vpnRxBytes: currVpnTunnelRx,
+      rateSource,
     },
   ].slice(-30);
 }
@@ -758,6 +857,7 @@ export async function runHelpdeskFortigateInspect(opts?: {
     patchHelpdeskFortigateRamSnapshot((prev) => ({
       loading: false,
       polling: false,
+      consecutivePollErrors: 0,
       data: mergedPayload,
       bandwidthSamples: appendRealBandwidthSample(
         prev.bandwidthSamples,
@@ -772,15 +872,83 @@ export async function runHelpdeskFortigateInspect(opts?: {
     if (isCancelled()) return null;
     const msg = String(err?.message || 'Failed to inspect FortiGate user & traffic');
     const msgFa = String(err?.errorFa || msg);
-    patchHelpdeskFortigateRamSnapshot({
-      loading: false,
-      polling: false,
-      ...(isLivePoll ? { autoPollMs: 0 } : {}),
-      error: msg,
-      errorFa: msgFa,
+    const status = Number(err?.status || err?.statusCode || 0);
+    const isAuthOrRateFatal =
+      status === 401 ||
+      status === 403 ||
+      /unauthorized|forbidden|http\s*40[13]|invalid\s+password|rate\s+limit/i.test(msg);
+
+    patchHelpdeskFortigateRamSnapshot((prev) => {
+      const nextErrCount = isLivePoll ? prev.consecutivePollErrors + 1 : 0;
+      const shouldStopPoll = isLivePoll && (isAuthOrRateFatal || nextErrCount >= 3);
+      return {
+        loading: false,
+        polling: false,
+        consecutivePollErrors: nextErrCount,
+        ...(shouldStopPoll ? { autoPollMs: 0 } : {}),
+        error: msg,
+        errorFa: msgFa,
+      };
     });
     return null;
   } finally {
     if (isLivePoll) pollInFlight = false;
+  }
+}
+
+export async function runHelpdeskFortigateAdUserSearch(
+  query: string
+): Promise<HelpdeskUserSearchHit[]> {
+  const adminUsername = (
+    ramState.adUseSeparateCreds ? ramState.adSearchUsername : ramState.operatorUsername
+  ).trim();
+  const adminPassword = ramState.adUseSeparateCreds
+    ? ramState.adSearchPassword
+    : ramState.operatorPassword;
+
+  if (!adminUsername || !adminPassword) {
+    patchHelpdeskFortigateRamSnapshot({
+      adSearchError:
+        'Enter Operator Username and Password above (or separate AD credentials) to search Active Directory.',
+      adSearchErrorFa:
+        'برای جستجو در Active Directory ابتدا نام کاربری و رمز اپراتور بالا (یا حساب مجزای AD) را وارد کنید.',
+    });
+    return [];
+  }
+
+  patchHelpdeskFortigateRamSnapshot({
+    adSearching: true,
+    adSearchError: null,
+    adSearchErrorFa: null,
+  });
+
+  try {
+    const res = await searchHelpdeskDomainUsers({
+      query: String(query || '').trim() || undefined,
+      adminUsername,
+      adminPassword,
+      domainController: ramState.adDomainController.trim() || undefined,
+      ldapProtocol: 'auto',
+      limit: 50,
+    });
+    patchHelpdeskFortigateRamSnapshot({
+      adSearching: false,
+      adSearchResults: res.data.users || [],
+      adSearchMeta: {
+        domainController: res.data.domainController,
+        domainName: res.data.domainName,
+      },
+      rateLimit: res.rateLimit ?? ramState.rateLimit,
+    });
+    return res.data.users || [];
+  } catch (err: any) {
+    const msg = String(err?.message || 'Active Directory user search failed.');
+    const msgFa = String(err?.errorFa || err?.message || 'جستجوی کاربران در Active Directory ناموفق بود.');
+    patchHelpdeskFortigateRamSnapshot({
+      adSearching: false,
+      adSearchError: msg,
+      adSearchErrorFa: msgFa,
+    });
+    return [];
   }
 }

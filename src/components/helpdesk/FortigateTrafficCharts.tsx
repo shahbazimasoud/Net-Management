@@ -248,11 +248,17 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
               </span>
               <ArrowUpRight className="w-4 h-4 text-sky-500" />
             </div>
-            <div className={`mt-1 text-lg font-bold font-mono tabular-nums text-sky-500`} dir="ltr">
-              {formatBitrateHuman(hoveredSample?.txBps)}
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-sky-500" dir={ratePoints.length > 0 ? 'ltr' : undefined}>
+              {ratePoints.length > 0 && hoveredSample
+                ? formatBitrateHuman(hoveredSample.txBps)
+                : busy || autoPollMs > 0
+                ? isEn
+                  ? 'Measuring...'
+                  : 'در حال محاسبه...'
+                : '—'}
             </div>
             <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
-              {isEn ? 'Peak:' : 'بیشینه:'} {formatBitrateHuman(peakTxBps)}
+              {isEn ? 'Peak:' : 'بیشینه:'} {ratePoints.length > 0 ? formatBitrateHuman(peakTxBps) : '—'}
             </div>
           </div>
 
@@ -263,11 +269,17 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
               </span>
               <ArrowDownLeft className="w-4 h-4 text-emerald-500" />
             </div>
-            <div className={`mt-1 text-lg font-bold font-mono tabular-nums text-emerald-500`} dir="ltr">
-              {formatBitrateHuman(hoveredSample?.rxBps)}
+            <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-500" dir={ratePoints.length > 0 ? 'ltr' : undefined}>
+              {ratePoints.length > 0 && hoveredSample
+                ? formatBitrateHuman(hoveredSample.rxBps)
+                : busy || autoPollMs > 0
+                ? isEn
+                  ? 'Measuring...'
+                  : 'در حال محاسبه...'
+                : '—'}
             </div>
             <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
-              {isEn ? 'Peak:' : 'بیشینه:'} {formatBitrateHuman(peakRxBps)}
+              {isEn ? 'Peak:' : 'بیشینه:'} {ratePoints.length > 0 ? formatBitrateHuman(peakRxBps) : '—'}
             </div>
           </div>
 
@@ -308,16 +320,20 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
         {/* SVG Chart Body or Awaiting 2nd Real Sample */}
         {ratePoints.length < 1 ? (
           <div className={`rounded-lg border border-dashed p-6 text-center space-y-2 ${innerCls}`}>
-            <Activity className={`w-6 h-6 mx-auto ${textMuted}`} />
+            <Activity className={`w-6 h-6 mx-auto ${busy || autoPollMs > 0 ? 'text-teal-500 animate-pulse' : textMuted}`} />
             <div className={`text-xs font-semibold ${textPrimary}`}>
-              {isEn
-                ? 'Baseline sample recorded — waiting for 2nd sample to compute real-time TX/RX speed'
-                : 'نمونه پایه ثبت شد — برای محاسبه سرعت لحظه‌ای (Send / Receive) حداقل به نمونه دوم نیاز است'}
+              {busy || autoPollMs > 0
+                ? isEn
+                  ? 'Baseline counters captured — measuring live TX/RX speed from 2nd FortiGate poll...'
+                  : 'شمارنده پایه ثبت شد — در حال دریافت نمونه دوم برای محاسبه سرعت واقعی Send / Receive...'
+                : isEn
+                ? 'Baseline sample recorded — click "Sample Speed Now" to compute real-time TX/RX speed'
+                : 'نمونه پایه ثبت شد — برای محاسبه سرعت لحظه‌ای (Send / Receive) روی «ثبت نمونه سرعت الان» کلیک کنید'}
             </div>
             <p className={`text-[11px] max-w-xl mx-auto ${textMuted}`}>
               {isEn
-                ? `Click "Sample Speed Now" or select Auto 2s / 5s / 10s above (default: Auto 5s, paused automatically when tab is hidden). Last baseline (${latestSample?.label || '-'}): TX ${formatBytesHuman(latestSample?.totalTxBytes)} · RX ${formatBytesHuman(latestSample?.totalRxBytes)}.`
-                : `روی «ثبت نمونه سرعت الان» کلیک کنید یا پایش خودکار ۲، ۵ یا ۱۰ ثانیه‌ای را فعال نمایید (پیش‌فرض: هر ۵ ثانیه؛ در صورت مخفی‌شدن تب مرورگر به‌صورت خودکار متوقف می‌شود). ثبت اول در ساعت ${latestSample?.label || '-'}.`}
+                ? `Default Auto 5s keeps updating speed points (paused automatically when tab is hidden). Baseline (${latestSample?.label || '-'}): TX ${formatBytesHuman(latestSample?.totalTxBytes)} · RX ${formatBytesHuman(latestSample?.totalRxBytes)}.`
+                : `حالت پیش‌فرض «هر ۵ ثانیه» به‌صورت خودکار نمودار سرعت را بروز نگه می‌دارد (با مخفی‌شدن تب مرورگر متوقف می‌شود). نمونه پایه (${latestSample?.label || '-'}): ارسال ${formatBytesHuman(latestSample?.totalTxBytes)} · دریافت ${formatBytesHuman(latestSample?.totalRxBytes)}.`}
             </p>
           </div>
         ) : (
@@ -342,6 +358,7 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                     {formatBitrateHuman(hoveredSample.rxBps)}
                   </strong>{' '}
                   · {hoveredSample.activeSessionCount} sessions
+                  {hoveredSample.rateSource === 'vpn_tunnel' ? ' · VPN counters' : ''}
                 </div>
               )}
             </div>
@@ -390,6 +407,32 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                 );
               })}
 
+              {/* Single-point lollipop stems so the very first speed delta is clearly plotted */}
+              {ratePoints.length === 1 && txPoints[0] && rxPoints[0] && (
+                <g>
+                  <line
+                    x1={txPoints[0].x - 10}
+                    y1={padT + plotH}
+                    x2={txPoints[0].x - 10}
+                    y2={txPoints[0].y}
+                    stroke="#0ea5e9"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeOpacity="0.65"
+                  />
+                  <line
+                    x1={rxPoints[0].x + 10}
+                    y1={padT + plotH}
+                    x2={rxPoints[0].x + 10}
+                    y2={rxPoints[0].y}
+                    stroke="#10b981"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeOpacity="0.65"
+                  />
+                </g>
+              )}
+
               {/* Area Fills */}
               {rxPoints.length >= 2 && (
                 <path d={buildAreaPath(rxPoints)} fill="url(#fgtRxGrad)" />
@@ -424,6 +467,9 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
               {ratePoints.map((s, idx) => {
                 const txP = txPoints[idx];
                 const rxP = rxPoints[idx];
+                const isSingle = ratePoints.length === 1;
+                const txCx = isSingle ? txP.x - 10 : txP.x;
+                const rxCx = isSingle ? rxP.x + 10 : rxP.x;
                 const isHov = hoverIdx === idx;
                 const stepW = ratePoints.length > 1 ? plotW / (ratePoints.length - 1) : plotW;
                 return (
@@ -450,17 +496,17 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                       />
                     )}
                     <circle
-                      cx={rxP.x}
+                      cx={rxCx}
                       cy={rxP.y}
-                      r={isHov ? 5 : 3.2}
+                      r={isHov || isSingle ? 5 : 3.2}
                       fill="#10b981"
                       stroke={isLightMode ? '#ffffff' : '#0f172a'}
                       strokeWidth="1.5"
                     />
                     <circle
-                      cx={txP.x}
+                      cx={txCx}
                       cy={txP.y}
-                      r={isHov ? 5 : 3.2}
+                      r={isHov || isSingle ? 5 : 3.2}
                       fill="#0ea5e9"
                       stroke={isLightMode ? '#ffffff' : '#0f172a'}
                       strokeWidth="1.5"
