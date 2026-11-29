@@ -16157,7 +16157,9 @@ export async function updateHelpdeskUserHistoryMailboxInDb(params: {
 }): Promise<boolean> {
   const id = String(params.historyId || '').trim();
   if (!id) return false;
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
+  if (scopedOwn && !actorSet) return false;
 
   const applyPatch = (rec: HelpdeskUserHistoryRecord): HelpdeskUserHistoryRecord => ({
     ...rec,
@@ -16275,10 +16277,13 @@ export async function queryHelpdeskUserHistoryFromDb(params: {
     (a, b) => new Date(b.checkedAt || 0).getTime() - new Date(a.checkedAt || 0).getTime()
   );
 
-  // Enforce per-user scoping unless operator has Super Admin / full history permission
+  // Fail-closed per-operator scoping unless caller explicitly requests unscoped (Super Admin)
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
-  if (actorSet) {
-    allRecords = allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()));
+  if (scopedOwn) {
+    allRecords = actorSet
+      ? allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()))
+      : [];
   }
 
   const uniqueSet = new Set<string>();
@@ -16342,7 +16347,11 @@ export async function deleteHelpdeskUserHistoryFromDb(
   id: string,
   actorAliases?: string[]
 ): Promise<{ deleted: boolean; forbidden?: boolean }> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return { deleted: false, forbidden: true };
+  }
 
   await ensurePostgresConnection();
   if (isPostgresReady && pool && actorSet) {
@@ -16384,7 +16393,11 @@ export async function deleteHelpdeskUserHistoryFromDb(
 }
 
 export async function clearHelpdeskUserHistoryFromDb(actorAliases?: string[]): Promise<number> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return 0;
+  }
   const store = loadFallbackStore();
   const list: any[] = Array.isArray(store.helpdesk_user_history) ? store.helpdesk_user_history : [];
   let fbRemoved = 0;
@@ -16528,7 +16541,9 @@ export async function updateHelpdeskGroupHistoryMetricsInDb(params: {
 }): Promise<boolean> {
   const id = String(params.historyId || '').trim();
   if (!id) return false;
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
+  if (scopedOwn && !actorSet) return false;
 
   const applyPatch = (rec: HelpdeskGroupHistoryRecord): HelpdeskGroupHistoryRecord => ({
     ...rec,
@@ -16650,9 +16665,12 @@ export async function queryHelpdeskGroupHistoryFromDb(params: {
     (a, b) => new Date(b.checkedAt || 0).getTime() - new Date(a.checkedAt || 0).getTime()
   );
 
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
-  if (actorSet) {
-    allRecords = allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()));
+  if (scopedOwn) {
+    allRecords = actorSet
+      ? allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()))
+      : [];
   }
 
   const uniqueSet = new Set<string>();
@@ -16715,7 +16733,11 @@ export async function deleteHelpdeskGroupHistoryFromDb(
   id: string,
   actorAliases?: string[]
 ): Promise<{ deleted: boolean; forbidden?: boolean }> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return { deleted: false, forbidden: true };
+  }
 
   await ensurePostgresConnection();
   if (isPostgresReady && pool && actorSet) {
@@ -16757,7 +16779,11 @@ export async function deleteHelpdeskGroupHistoryFromDb(
 }
 
 export async function clearHelpdeskGroupHistoryFromDb(actorAliases?: string[]): Promise<number> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return 0;
+  }
   const store = loadFallbackStore();
   const list: any[] = Array.isArray(store.helpdesk_group_history) ? store.helpdesk_group_history : [];
   let fbRemoved = 0;
@@ -17165,9 +17191,12 @@ export async function queryHelpdeskSwitchLocatorHistoryFromDb(params: {
     (a, b) => new Date(b.checkedAt || 0).getTime() - new Date(a.checkedAt || 0).getTime()
   );
 
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
-  if (actorSet) {
-    allRecords = allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()));
+  if (scopedOwn) {
+    allRecords = actorSet
+      ? allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()))
+      : [];
   }
 
   const uniqueTargets = new Set<string>();
@@ -17231,7 +17260,11 @@ export async function deleteHelpdeskSwitchLocatorHistoryFromDb(
   id: string,
   actorAliases?: string[]
 ): Promise<{ deleted: boolean; forbidden?: boolean }> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return { deleted: false, forbidden: true };
+  }
 
   await ensurePostgresConnection();
   if (isPostgresReady && pool && actorSet) {
@@ -17285,7 +17318,11 @@ export async function deleteHelpdeskSwitchLocatorHistoryFromDb(
 export async function clearHelpdeskSwitchLocatorHistoryFromDb(
   actorAliases?: string[]
 ): Promise<number> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return 0;
+  }
   const store = loadFallbackStore();
   const list: any[] = Array.isArray(store.helpdesk_switch_locator_history)
     ? store.helpdesk_switch_locator_history
@@ -17478,9 +17515,12 @@ export async function queryHelpdeskFortigateHistoryFromDb(params: {
     (a, b) => new Date(b.checkedAt || 0).getTime() - new Date(a.checkedAt || 0).getTime()
   );
 
+  const scopedOwn = params.actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(params.actorAliases);
-  if (actorSet) {
-    allRecords = allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()));
+  if (scopedOwn) {
+    allRecords = actorSet
+      ? allRecords.filter((r) => actorSet.has(String(r.actorName || '').trim().toLowerCase()))
+      : [];
   }
 
   const uniqueTargets = new Set<string>();
@@ -17539,7 +17579,11 @@ export async function deleteHelpdeskFortigateHistoryFromDb(
   id: string,
   actorAliases?: string[]
 ): Promise<{ deleted: boolean; forbidden?: boolean }> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return { deleted: false, forbidden: true };
+  }
 
   await ensurePostgresConnection();
   if (isPostgresReady && pool && actorSet) {
@@ -17593,7 +17637,11 @@ export async function deleteHelpdeskFortigateHistoryFromDb(
 export async function clearHelpdeskFortigateHistoryFromDb(
   actorAliases?: string[]
 ): Promise<number> {
+  const scopedOwn = actorAliases !== undefined;
   const actorSet = normalizeActorMatchSet(actorAliases);
+  if (scopedOwn && !actorSet) {
+    return 0;
+  }
   const store = loadFallbackStore();
   const list: any[] = Array.isArray(store.helpdesk_fortigate_history)
     ? store.helpdesk_fortigate_history

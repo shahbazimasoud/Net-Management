@@ -131,8 +131,12 @@ export const HelpDeskSwitchLocatorView: React.FC<HelpDeskSwitchLocatorViewProps>
     let active = true;
     fetchHelpdeskStatus()
       .then((res) => {
-        if (active && res?.rateLimit) {
+        if (!active) return;
+        if (res?.rateLimit) {
           patchHelpdeskSwitchLocatorRamSnapshot({ rateLimit: res.rateLimit });
+        }
+        if (typeof res?.permissions?.canViewAllConnectionHistory === 'boolean') {
+          setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         }
       })
       .catch(() => {});

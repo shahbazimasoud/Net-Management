@@ -221,9 +221,16 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         if (res?.rateLimit) {
           patchHelpdeskFortigateRamSnapshot({ rateLimit: res.rateLimit });
         }
+        if (typeof res?.permissions?.canViewAllConnectionHistory === 'boolean') {
+          setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
+        } else {
+          setHistoryScope(isSuper ? 'all' : 'own');
+        }
       })
-      .catch(() => {});
-  }, [canAccessFortigate, loadConnectors]);
+      .catch(() => {
+        setHistoryScope(isSuper ? 'all' : 'own');
+      });
+  }, [canAccessFortigate, loadConnectors, isSuper]);
 
   const hasLoadedData = Boolean(ram.data);
 

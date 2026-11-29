@@ -1397,6 +1397,20 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             Sch
           </span>
         )}
+        {(isSuper || policy.canViewHelpdeskFortigate) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-orange-100 text-orange-800' : 'bg-orange-500/20 text-orange-300'
+          }`}>
+            FGT
+          </span>
+        )}
+        {(isSuper || policy.canViewHelpdeskSwitchLocator) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+            isLight ? 'bg-cyan-100 text-cyan-800' : 'bg-cyan-500/20 text-cyan-300'
+          }`}>
+            SW-P
+          </span>
+        )}
         <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono border ${
           isSuper || policy.canImportBackup
             ? isLight ? 'bg-amber-100 text-amber-800 border-amber-300 font-bold' : 'bg-amber-500/20 text-amber-300 border-amber-500/30 font-bold'

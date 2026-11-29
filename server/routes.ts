@@ -9571,12 +9571,13 @@ apiRouter.get('/helpdesk/switch-locator/history', async (req: Request, res: Resp
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    // Only Super Admin sees all operators' lookups; every other operator sees strictly their own
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -9617,12 +9618,12 @@ apiRouter.delete('/helpdesk/switch-locator/history/:id', async (req: Request, re
     if (!id) {
       return res.status(400).json({ success: false, error: 'History record ID is required' });
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -9668,12 +9669,12 @@ apiRouter.delete('/helpdesk/switch-locator/history', async (req: Request, res: R
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -10061,12 +10062,13 @@ apiRouter.get('/helpdesk/fortigate/history', async (req: Request, res: Response)
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    // Only Super Admin sees all operators' FortiGate inspections; every other user sees strictly their own
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -10104,12 +10106,12 @@ apiRouter.delete('/helpdesk/fortigate/history/:id', async (req: Request, res: Re
     if (!id) {
       return res.status(400).json({ success: false, error: 'History record ID is required' });
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -10141,12 +10143,12 @@ apiRouter.delete('/helpdesk/fortigate/history', async (req: Request, res: Respon
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -12644,12 +12646,12 @@ apiRouter.post('/helpdesk/user/mailbox', async (req: Request, res: Response) => 
     });
     const historyId = typeof req.body?.historyId === 'string' ? req.body.historyId.trim() : '';
     if (historyId) {
-      const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+      const canViewAll = Boolean(auth.isSuperAdmin);
       const actorAliases = canViewAll
         ? undefined
         : Array.from(
             new Set(
-              [auth.actorName, auth.user?.username, auth.user?.fullName]
+              [auth.actorName, auth.user?.username]
                 .map((s) => String(s || '').trim())
                 .filter(Boolean)
             )
@@ -12789,19 +12791,19 @@ apiRouter.post('/helpdesk/user/unlock', async (req: Request, res: Response) => {
   }
 });
 
-// GET /helpdesk/user/history - Paginated Target User check history (scoped per operator unless Super Admin or canViewAllHelpdeskHistory)
+// GET /helpdesk/user/history - Paginated Target User check history (strictly scoped per operator unless Super Admin)
 apiRouter.get('/helpdesk/user/history', async (req: Request, res: Response) => {
   try {
     const auth = await resolveHelpdeskAuth(req, 'ad_user');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -12839,12 +12841,12 @@ apiRouter.delete('/helpdesk/user/history/:id', async (req: Request, res: Respons
     if (!id) {
       return res.status(400).json({ success: false, error: 'History record ID is required' });
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -12890,12 +12892,12 @@ apiRouter.delete('/helpdesk/user/history', async (req: Request, res: Response) =
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -13057,14 +13059,12 @@ apiRouter.post('/helpdesk/group/inspect', async (req: Request, res: Response) =>
       const existingHistoryId =
         typeof req.body?.historyId === 'string' ? req.body.historyId.trim() : '';
       if (existingHistoryId && (input.stage === 'members' || input.stage === 'permissions')) {
-        const canViewAll = Boolean(
-          auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory
-        );
+        const canViewAll = Boolean(auth.isSuperAdmin);
         const actorAliases = canViewAll
           ? undefined
           : Array.from(
               new Set(
-                [auth.actorName, auth.user?.username, auth.user?.fullName]
+                [auth.actorName, auth.user?.username]
                   .map((s) => String(s || '').trim())
                   .filter(Boolean)
               )
@@ -13186,19 +13186,19 @@ apiRouter.post('/helpdesk/group/member-action', async (req: Request, res: Respon
   });
 });
 
-// GET /helpdesk/group/history - Paginated AD group check history (scoped per operator unless Super Admin or canViewAllHelpdeskHistory)
+// GET /helpdesk/group/history - Paginated AD group check history (strictly scoped per operator unless Super Admin)
 apiRouter.get('/helpdesk/group/history', async (req: Request, res: Response) => {
   try {
     const auth = await resolveHelpdeskAuth(req, 'ad_group');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -13239,12 +13239,12 @@ apiRouter.delete('/helpdesk/group/history/:id', async (req: Request, res: Respon
     if (!id) {
       return res.status(400).json({ success: false, error: 'History record ID is required' });
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )
@@ -13276,12 +13276,12 @@ apiRouter.delete('/helpdesk/group/history', async (req: Request, res: Response) 
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
-    const canViewAll = Boolean(auth.hasFullHelpdeskAccess || auth.permissions.canViewAllHelpdeskHistory);
+    const canViewAll = Boolean(auth.isSuperAdmin);
     const actorAliases = canViewAll
       ? undefined
       : Array.from(
           new Set(
-            [auth.actorName, auth.user?.username, auth.user?.fullName]
+            [auth.actorName, auth.user?.username]
               .map((s) => String(s || '').trim())
               .filter(Boolean)
           )

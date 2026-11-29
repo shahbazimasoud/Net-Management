@@ -414,7 +414,29 @@
 > 5. **Explicit Dual-Theme Semantic Badges**: Structural badges (`.port-mode-badge-trunk`, `.port-mode-badge-access`, `[data-badge="vlan-tag"]`, `.vendor-badge-*`) must enforce explicit, high-contrast background, border, and font rules in both Dark and Light modes.
 > 6. **Segmented Switchers, Toggle Pills, Checkboxes & Ban on Inline `#ffffff` / `!text-white` in Light Mode**: Inactive segmented switch buttons (`Card` / `Physical`, `Select` / `Cable`, `Schematic` / `Physical Topology`, filter pill bars), checkbox toggle pills (`Data Flow`, `Notes`), pastel toggle buttons (`Add Note`), and neutral toolbar toggles (`Show/Hide Toolbar`) sitting on light/lightened backgrounds MUST ALWAYS render crisp dark/black text & icons (`#0f172a` / `#000000`, or deep `#451a03` on pastel amber) in Light Mode — while ONLY active solid/gradient switched buttons keep `#FFFFFF`. Inline `style={{ color: '#ffffff' }}`, `!text-white`, unconditional `text-white` on inactive pills, and Light Mode white-forcing `.force-white-text` / `.toolbar-dark-*` overrides are STRICTLY FORBIDDEN on theme-adaptive controls (permitted only inside protected dark hardware widgets). Neutral `hover:text-white` on inactive pills must resolve to `#0f172a` on hover in `.theme-light`, and `<input type="checkbox">` must never be stripped of its checked fill by dark input overrides.
 
+---
 
+## 21. قانون قطعی حاکمیت دسترسی صفحات جدید و ایزوله‌سازی سخت‌گیرانه تاریخچه اپراتورها (Mandatory New-Page RBAC Exposure & Strict Super-Admin-Only Cross-Operator History Isolation)
 
-
-
+> [!CRITICAL]
+> **الزام دوتایی برای هر صفحه، زیرمنو یا ماژول جدید (NON-NEGOTIABLE GOVERNANCE & PER-OPERATOR HISTORY ISOLATION RULE)**
+> هر هوش مصنوعی یا توسعه‌دهنده‌ای که صفحه، زیرصفحه، تب، ابزار یا ماژول عملیاتی جدیدی در این سامانه ایجاد یا ویرایش می‌کند، **موظف است بدون نیاز به یادآوری مجدد کاربر، هر دو اصل زیر را از همان کامیت نخست به‌صورت کامل پیاده‌سازی نماید**:
+>
+> 1. **تعریف کامل دسترسی در Access Policy (هم در تب Navigation و هم در تب Global & Templates + کنترل بک‌اند)**:
+>    - برای هر صفحه یا زیرصفحه جدید باید یک کلید مجوز اختصاصی در تایپ‌ها و پالیسی‌های پایگاه داده PostgreSQL تعریف شود و کنترل روشن/خاموش کردن آن **حتماً هم‌زمان** در هر دو بخش:
+>      - تب **Navigation & Views** (`AccessPolicyModal`) و لیست سایدبار/مسیرها (`isTabAllowed`)، **و**
+>      - تب **Global & Templates** (`activeTab === 'global'` در `AccessPolicyModal` همراه با `setAllGlobalCapabilities` و نشانگر خلاصه در `AccessControlTab`)، **و**
+>      - گاردهای سمت سرور در `server/routes.ts` (`resolveHelpdeskAuth` یا میان‌افزار اختصاصی API) با کادر راهنمای سه‌بخشی `FieldInfoTooltip`
+>      تعبیه گردد تا مدیر سیستم بتواند دسترسی صفحه را هم از تب گلوبال و هم از تب ناوبری بدون هیچ خلأیی اعطا یا سلب کند.
+>
+> 2. **ایزوله‌سازی کامل تاریخچه استعلام‌ها و اتصالات به تفکیک اپراتور (Only Super Admin Sees All Operators' History)**:
+>    - هر صفحه‌ای که دارای بخش **تاریخچه (`Inspection History` / `Connection History` / `Check History` / `Lookup History`)** یا سوابق عملیات ثبت‌شده است، **باید از روز اول با فیلتر قطعی سمت سرور و دیتابیس (`actorAliases` در `routes.ts` و گارد fail-closed `if (scopedOwn && !actorSet)` در `server/db.ts`)** ایزوله شود:
+>      - تمامی کاربران و نقش‌های غیراز سوپرادمین (از جمله اپراتورهای عادی، دامین ادمین‌ها و رول‌های سفارشی) **منحصراً مجاز به مشاهده، جستجو، حذف تکی یا پاک‌سازی رکوردهای ثبت‌شده توسط خودشان** (`actorName` / `username`) هستند و به هیچ عنوان نباید تاریخچه سایر اپراتورها را ببینند یا حذف کنند (درخواست حذف رکورد دیگران باید `HTTP 403 Forbidden` برگرداند و آرایه خالی `actorAliases = []` باید fail-closed نتیجه صفر برگرداند).
+>      - مشاهده و مدیریت **همه رکوردهای سایر اپراتورها** منحصراً در انحصار **`Super Admin` (`auth.isSuperAdmin`)** است.
+>      - نام نمایشی (`fullName`) نباید به‌عنوان شناسه مالکیت استفاده شود تا احتمال تداخل نام دو اپراتور صفر باشد؛ و رابط کاربری (`historyScope`) باید بر اساس `canViewAllConnectionHistory` / `res.scope` سمت سرور وضعیت صحیح (`own` یا `all`) را نمایش دهد.
+>
+> ---
+>
+> **English Directive:**
+> 1. **Full RBAC Exposure in Both `Navigation` and `Global & Templates` Tabs**: Every new page, sub-page, view, or operational workspace MUST register a PostgreSQL-persisted permission boolean exposed synchronously inside BOTH the **Navigation & Views** tab AND the **Global & Templates** tab of `AccessPolicyModal` (including `Select All`/`Deselect All` helpers, 3-part `FieldInfoTooltip`, and `AccessControlTab` summary badges), enforced cleanly across `Sidebar`/`isTabAllowed` and backend Express route guards (`server/routes.ts`).
+> 2. **Strict Super-Admin-Only Cross-Operator History Visibility (Fail-Closed Per-Operator Isolation)**: Every page featuring an Inspection, Lookup, Check, or Connection History table/tab MUST enforce fail-closed server-side and database-layer per-operator isolation (`actorName`/`username` matching without `fullName` collisions; empty `actorAliases` strictly returning `0` rows / `403 Forbidden` via `scopedOwn && !actorSet` in `server/db.ts`). **ONLY `Super Admin` (`auth.isSuperAdmin`)** may view, delete, or clear other operators' history records (`scope: 'all'`); all other roles — including Domain Admins and custom policies — are strictly confined to their own records (`scope: 'own'`).

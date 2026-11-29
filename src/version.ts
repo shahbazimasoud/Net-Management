@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.511.0';
+export const APP_VERSION = '1.512.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.512.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'افزودن دسترسی پایش فورتی‌گیت و صفحات هلپ‌دسک در تب گلوبال Access Policy، انحصار مشاهده تاریخچه تمام اپراتورها برای سوپرادمین و تصویب قانون دائمی ۲۱',
+    title_en: 'Add FortiGate Inspector & HelpDesk Workspace Permissions in Access Policy Global Tab, Enforce Strict Super-Admin-Only Cross-Operator History Isolation, and Codify Permanent Rule 21',
+    changes: [
+      'افزودن مجوز دسترسی صفحه «پایش کاربر، پهنای‌باند، پالیسی و VPN فورتی‌گیت» (`canViewHelpdeskFortigate`) و سایر صفحات زیرمجموعه هلپ‌دسک (`Switch Locator`، `AD User Support`، `AD Group Support`) در تب «Global & Templates» پنجره `AccessPolicyModal` همراه با `Select All / Deselect All`، کادر راهنمای سه‌بخشی `FieldInfoTooltip` و نشانگرهای خلاصه در ستون `Global & DR` جدول `AccessControlTab`.',
+      'انحصار مشاهده، حذف و پاک‌سازی تاریخچه تمام اپراتورها در «تاریخچه پایش فورتی‌گیت» (`/helpdesk/fortigate/history`) و سایر بخش‌های تاریخچه هلپ‌دسک (`switch-locator`، `user`، `group`) منحصراً به نقش `Super Admin` (`auth.isSuperAdmin`)؛ تمامی کاربران دیگر (حتی دامین ادمین‌ها) صرفاً سوابق ثبت‌شده توسط خودشان را مشاهده و مدیریت می‌کنند.',
+      'افزودن گارد fail-closed (`if (scopedOwn && !actorSet)`) در توابع `server/db.ts`، حذف `fullName` از `actorAliases` جهت جلوگیری از تداخل نام نمایشی و همگام‌سازی `historyScope` در رابط کاربری با `canViewAllConnectionHistory`.',
+      'ثبت و تصویب **قانون قطعی ۲۱** در `AGENTS.md` و `GEMINI.md` جهت الزام همیشگی تعریف کنترل دسترسی دوگانه (Navigation + Global Tab + بک‌اند) برای هر صفحه جدید و ایزوله‌سازی پیش‌فرض تاریخچه هر اپراتور.'
+    ],
+    changes_en: [
+      'Exposed "HelpDesk: FortiGate User, Bandwidth, Policy & VPN Inspector" (`canViewHelpdeskFortigate`) and sibling HelpDesk sub-page controls (`canViewHelpdeskSwitchLocator`, `canViewHelpdeskUsers`, `canViewHelpdeskGroups`) inside the `Global & Templates` tab (`AccessPolicyModal.tsx`) synchronized with `Navigation & Views`, complete with 3-part `FieldInfoTooltip` guides and `Global & DR` summary badges (`AccessControlTab.tsx`).',
+      'Restricted cross-operator visibility and deletion on FortiGate Inspection History (`/helpdesk/fortigate/history`) and sibling HelpDesk history endpoints (`/helpdesk/switch-locator/history`, `/helpdesk/user/history`, `/helpdesk/group/history`) strictly to `Super Admin` (`auth.isSuperAdmin`), ensuring all other operators and Domain Admins strictly see and manage only their own inspection logs.',
+      'Hardened `server/db.ts` history queries, patches, deletions, and clears with fail-closed `scopedOwn && !actorSet` guards, dropped `fullName` from `actorAliases` matching to prevent display-name collisions, and synced frontend `historyScope` to `canViewAllConnectionHistory`.',
+      'Codified **Mandatory Rule 21** in both `AGENTS.md` and `GEMINI.md` requiring dual Access Policy governance (Navigation & Global tabs + backend guards) and strict per-operator history isolation on every new module.'
+    ]
+  },
   {
     version: '1.511.0',
     releaseDate: '2026-11-29',

@@ -244,9 +244,7 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
       (effectivePolicy?.canUnlockHelpdeskDomainUsers !== undefined
         ? effectivePolicy.canUnlockHelpdeskDomainUsers === true
         : effectivePolicy?.canExecuteHelpdeskActions === true));
-  const canViewAllHistory =
-    hasFull ||
-    (canInspectUsers && effectivePolicy?.canViewAllHelpdeskHistory === true);
+  const canViewAllHistory = isSuper;
   const canOpenGroupHelpdesk =
     Boolean(onNavigateToGroupHelpdesk) &&
     canInspectUsers &&
@@ -321,8 +319,8 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
         if (res?.rateLimit) {
           patchHelpdeskUserRamSnapshot({ rateLimit: res.rateLimit });
         }
-        if (typeof res?.permissions?.canViewAllHelpdeskHistory === 'boolean') {
-          setHistoryScope(res.permissions.canViewAllHelpdeskHistory ? 'all' : 'own');
+        if (typeof res?.permissions?.canViewAllConnectionHistory === 'boolean') {
+          setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         } else {
           setHistoryScope(canViewAllHistory ? 'all' : 'own');
         }
