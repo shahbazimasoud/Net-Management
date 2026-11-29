@@ -12436,16 +12436,22 @@ export interface HelpdeskFortigateModuleDiagnostic {
     | 'ssl_vpn'
     | 'ipsec_vpn'
     | 'sessions'
-    | 'policies';
+    | 'policies'
+    | 'policy_stats'
+    | 'address_objects'
+    | 'traffic_logs'
+    | 'auth_servers';
   endpoint: string;
   ok: boolean;
   httpCode: number | null;
   latencyMs: number;
   recordCount: number;
+  cached?: boolean;
   error?: string;
 }
 
 export interface HelpdeskFortigateAuthRecord {
+  id?: number | string | null;
   username: string;
   groups: string[];
   ipAddress: string;
@@ -12515,10 +12521,18 @@ export interface HelpdeskFortigateMatchedPolicy {
     sslInspection: string;
   };
   comments: string;
+  matchSource: 'live' | 'historical' | 'both';
   sessionCount: number;
   txBytes: number;
   rxBytes: number;
   totalBytes: number;
+  historicalSessionCount: number;
+  historicalTxBytes: number;
+  historicalRxBytes: number;
+  lastHistoricalTimestamp: string | null;
+  fortigateHitCount: number | null;
+  fortigateTotalBytes: number | null;
+  fortigateLastUsed: string | null;
 }
 
 export interface HelpdeskFortigateSessionEntry {
@@ -12528,6 +12542,7 @@ export interface HelpdeskFortigateSessionEntry {
   dstIp: string;
   dstPort: number | null;
   dstHostname: string;
+  dstAddressLabel: string;
   protocol: string;
   protocolNumber: number | null;
   service: string;
@@ -12552,9 +12567,40 @@ export interface HelpdeskFortigateSessionEntry {
   expirySec: number | null;
 }
 
+export interface HelpdeskFortigateRetainedTrafficLog {
+  logId: string;
+  timestamp: string;
+  action: string;
+  utmAction: string;
+  srcIp: string;
+  srcPort: number | null;
+  dstIp: string;
+  dstPort: number | null;
+  dstHostname: string;
+  dstAddressLabel: string;
+  url: string;
+  protocol: string;
+  service: string;
+  application: string;
+  appCategory: string;
+  username: string;
+  srcInterface: string;
+  dstInterface: string;
+  policyId: number | null;
+  policyName: string;
+  isVpnTraffic: boolean;
+  isInternalDestination: boolean;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+  durationSec: number | null;
+  logSource: 'disk' | 'memory' | 'fortianalyzer';
+}
+
 export interface HelpdeskFortigateInternalPathEntry {
   destinationIp: string;
   destinationHostname: string;
+  destinationAddressLabel: string;
   destinationPorts: number[];
   services: string[];
   applications: string[];
@@ -12570,9 +12616,16 @@ export interface HelpdeskFortigateInternalPathEntry {
   totalBytes: number;
 }
 
+export interface HelpdeskFortigateAuthServerOption {
+  name: string;
+  type: 'ldap' | 'radius';
+  serverHost?: string;
+}
+
 export interface HelpdeskFortigateInspectionResult {
   collectedAt: string;
   durationMs: number;
+  pollMode: 'full' | 'live_metrics';
   connector: {
     id: string;
     name: string;
@@ -12609,6 +12662,7 @@ export interface HelpdeskFortigateInspectionResult {
     primaryGroups: string[];
     records: HelpdeskFortigateAuthRecord[];
   };
+  authServers: HelpdeskFortigateAuthServerOption[];
   endpointDevices: HelpdeskFortigateDetectedDevice[];
   trafficSummary: {
     activeSessionCount: number;
@@ -12623,6 +12677,8 @@ export interface HelpdeskFortigateInspectionResult {
     topDestinations: Array<{
       dstIp: string;
       dstHostname: string;
+      dstAddressLabel: string;
+      samplePorts: number[];
       isInternal: boolean;
       service: string;
       sessionCount: number;
@@ -12636,6 +12692,12 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      topHosts: Array<{
+        ip: string;
+        address: string;
+        port: number | null;
+        bytes: number;
+      }>;
     }>;
   };
   matchedPolicies: HelpdeskFortigateMatchedPolicy[];
@@ -12648,7 +12710,21 @@ export interface HelpdeskFortigateInspectionResult {
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;
+  retainedTrafficLogs: HelpdeskFortigateRetainedTrafficLog[];
+  retainedLogsMeta: {
+    source: 'disk' | 'memory' | 'fortianalyzer' | 'none' | 'skipped_live_poll';
+    available: boolean;
+    recordCount: number;
+    truncated: boolean;
+    error?: string;
+  };
   moduleDiagnostics: HelpdeskFortigateModuleDiagnostic[];
+  rateGuard?: {
+    limit: number;
+    remaining: number;
+    windowSeconds: number;
+    coalesced: boolean;
+  };
 }
 
 export interface HelpdeskFortigateHistoryItem {
@@ -12720,6 +12796,7 @@ export async function inspectHelpdeskFortigate(payload: {
   operatorUsername: string;
   operatorPassword: string;
   skipHistory?: boolean;
+  pollMode?: 'full' | 'live_metrics';
 }): Promise<{
   success: boolean;
   historyId: string | null;
@@ -12737,6 +12814,39 @@ export async function inspectHelpdeskFortigate(payload: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, `FortiGate user inspection failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function triggerHelpdeskFortigateFirewallAuth(payload: {
+  connectorId: string;
+  action: 'authenticate' | 'deauthenticate';
+  targetIp: string;
+  username: string;
+  userPassword?: string;
+  authServer?: string;
+  vdom?: string;
+  authId?: number | string | null;
+  operatorUsername: string;
+  operatorPassword: string;
+}): Promise<{
+  success: boolean;
+  httpCode: number;
+  message: string;
+  messageFa: string;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate/firewall-auth`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `FortiGate firewall auth request failed (${res.status})`);
   }
   return res.json();
 }

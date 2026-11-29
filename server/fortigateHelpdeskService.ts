@@ -1,4 +1,5 @@
 import net from 'net';
+import dns from 'dns';
 import {
   findUserById,
   findUserByUsername,
@@ -33,16 +34,22 @@ export interface HelpdeskFortigateModuleDiagnostic {
     | 'ssl_vpn'
     | 'ipsec_vpn'
     | 'sessions'
-    | 'policies';
+    | 'policies'
+    | 'policy_stats'
+    | 'address_objects'
+    | 'traffic_logs'
+    | 'auth_servers';
   endpoint: string;
   ok: boolean;
   httpCode: number | null;
   latencyMs: number;
   recordCount: number;
+  cached?: boolean;
   error?: string;
 }
 
 export interface HelpdeskFortigateAuthRecord {
+  id?: number | string | null;
   username: string;
   groups: string[];
   ipAddress: string;
@@ -112,10 +119,18 @@ export interface HelpdeskFortigateMatchedPolicy {
     sslInspection: string;
   };
   comments: string;
+  matchSource: 'live' | 'historical' | 'both';
   sessionCount: number;
   txBytes: number;
   rxBytes: number;
   totalBytes: number;
+  historicalSessionCount: number;
+  historicalTxBytes: number;
+  historicalRxBytes: number;
+  lastHistoricalTimestamp: string | null;
+  fortigateHitCount: number | null;
+  fortigateTotalBytes: number | null;
+  fortigateLastUsed: string | null;
 }
 
 export interface HelpdeskFortigateSessionEntry {
@@ -125,6 +140,7 @@ export interface HelpdeskFortigateSessionEntry {
   dstIp: string;
   dstPort: number | null;
   dstHostname: string;
+  dstAddressLabel: string;
   protocol: string;
   protocolNumber: number | null;
   service: string;
@@ -149,9 +165,40 @@ export interface HelpdeskFortigateSessionEntry {
   expirySec: number | null;
 }
 
+export interface HelpdeskFortigateRetainedTrafficLog {
+  logId: string;
+  timestamp: string;
+  action: string;
+  utmAction: string;
+  srcIp: string;
+  srcPort: number | null;
+  dstIp: string;
+  dstPort: number | null;
+  dstHostname: string;
+  dstAddressLabel: string;
+  url: string;
+  protocol: string;
+  service: string;
+  application: string;
+  appCategory: string;
+  username: string;
+  srcInterface: string;
+  dstInterface: string;
+  policyId: number | null;
+  policyName: string;
+  isVpnTraffic: boolean;
+  isInternalDestination: boolean;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+  durationSec: number | null;
+  logSource: 'disk' | 'memory' | 'fortianalyzer';
+}
+
 export interface HelpdeskFortigateInternalPathEntry {
   destinationIp: string;
   destinationHostname: string;
+  destinationAddressLabel: string;
   destinationPorts: number[];
   services: string[];
   applications: string[];
@@ -167,9 +214,16 @@ export interface HelpdeskFortigateInternalPathEntry {
   totalBytes: number;
 }
 
+export interface HelpdeskFortigateAuthServerOption {
+  name: string;
+  type: 'ldap' | 'radius';
+  serverHost?: string;
+}
+
 export interface HelpdeskFortigateInspectionResult {
   collectedAt: string;
   durationMs: number;
+  pollMode: 'full' | 'live_metrics';
   connector: {
     id: string;
     name: string;
@@ -206,6 +260,7 @@ export interface HelpdeskFortigateInspectionResult {
     primaryGroups: string[];
     records: HelpdeskFortigateAuthRecord[];
   };
+  authServers: HelpdeskFortigateAuthServerOption[];
   endpointDevices: HelpdeskFortigateDetectedDevice[];
   trafficSummary: {
     activeSessionCount: number;
@@ -220,6 +275,8 @@ export interface HelpdeskFortigateInspectionResult {
     topDestinations: Array<{
       dstIp: string;
       dstHostname: string;
+      dstAddressLabel: string;
+      samplePorts: number[];
       isInternal: boolean;
       service: string;
       sessionCount: number;
@@ -233,6 +290,12 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      topHosts: Array<{
+        ip: string;
+        address: string;
+        port: number | null;
+        bytes: number;
+      }>;
     }>;
   };
   matchedPolicies: HelpdeskFortigateMatchedPolicy[];
@@ -245,8 +308,220 @@ export interface HelpdeskFortigateInspectionResult {
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;
+  retainedTrafficLogs: HelpdeskFortigateRetainedTrafficLog[];
+  retainedLogsMeta: {
+    source: 'disk' | 'memory' | 'fortianalyzer' | 'none' | 'skipped_live_poll';
+    available: boolean;
+    recordCount: number;
+    truncated: boolean;
+    error?: string;
+  };
   moduleDiagnostics: HelpdeskFortigateModuleDiagnostic[];
+  rateGuard?: {
+    limit: number;
+    remaining: number;
+    windowSeconds: number;
+    coalesced: boolean;
+  };
 }
+
+// ============================================================================
+// Anti-Flood Rate Limiting, Request Coalescing & Static CMDB Cache
+// ============================================================================
+
+export type FortigateRateCategory = 'live_metrics' | 'full' | 'firewall_auth';
+
+interface RateBucket {
+  timestamps: number[];
+  lastPollAt: number;
+}
+
+const RATE_BUCKETS = new Map<string, RateBucket>();
+
+const RATE_CONFIG: Record<
+  FortigateRateCategory,
+  { maxPerWindow: number; windowMs: number; minSpacingMs: number }
+> = {
+  // Supports continuous 2s live polling smoothly (~30/min) while stopping rapid-fire loops/scripts
+  live_metrics: { maxPerWindow: 42, windowMs: 60_000, minSpacingMs: 1100 },
+  // Full scans pull CMDB + disk/memory traffic logs -> tighter cap to protect FortiGate CPU
+  full: { maxPerWindow: 15, windowMs: 60_000, minSpacingMs: 700 },
+  // Explicit FortiGate auth injection/deauth -> strict cap to prevent credential guessing
+  firewall_auth: { maxPerWindow: 8, windowMs: 60_000, minSpacingMs: 1000 },
+};
+
+export function checkFortigateHelpdeskRateLimit(
+  actorKey: string,
+  connectorId: string,
+  category: FortigateRateCategory
+): {
+  allowed: boolean;
+  limit: number;
+  remaining: number;
+  windowSeconds: number;
+  retryAfterSec: number;
+  error?: string;
+  errorFa?: string;
+} {
+  const cfg = RATE_CONFIG[category];
+  const now = Date.now();
+  const key = `${category}|${actorKey.toLowerCase()}|${connectorId}`;
+  const bucket = RATE_BUCKETS.get(key) || { timestamps: [], lastPollAt: 0 };
+
+  bucket.timestamps = bucket.timestamps.filter((ts) => now - ts < cfg.windowMs);
+
+  // Enforce burst pacing gap (prevents tight browser/script loops from flooding FortiGate)
+  const sinceLast = now - bucket.lastPollAt;
+  if (bucket.lastPollAt > 0 && sinceLast < cfg.minSpacingMs) {
+    const waitSec = Math.max(1, Math.ceil((cfg.minSpacingMs - sinceLast) / 1000));
+    RATE_BUCKETS.set(key, bucket);
+    return {
+      allowed: false,
+      limit: cfg.maxPerWindow,
+      remaining: Math.max(0, cfg.maxPerWindow - bucket.timestamps.length),
+      windowSeconds: Math.round(cfg.windowMs / 1000),
+      retryAfterSec: waitSec,
+      error: `Request throttled to protect FortiGate firewall (${category === 'live_metrics' ? 'min ~1.2s interval between polls' : 'too fast'}). Retry in ${waitSec}s.`,
+      errorFa: `برای محافظت از CPU فورتی‌گیت در برابر ارسال درخواست‌های پشت‌سرهم، محدودیت سرعت اعمال شد. لطفاً ${waitSec} ثانیه دیگر تلاش کنید.`,
+    };
+  }
+
+  if (bucket.timestamps.length >= cfg.maxPerWindow) {
+    const oldest = bucket.timestamps[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + cfg.windowMs - now) / 1000));
+    RATE_BUCKETS.set(key, bucket);
+    return {
+      allowed: false,
+      limit: cfg.maxPerWindow,
+      remaining: 0,
+      windowSeconds: Math.round(cfg.windowMs / 1000),
+      retryAfterSec,
+      error: `FortiGate rate limit reached (${cfg.maxPerWindow} requests per ${Math.round(cfg.windowMs / 1000)}s). Auto-polling paused; retry in ${retryAfterSec}s.`,
+      errorFa: `سقف مجاز درخواست به فورتی‌گیت (${cfg.maxPerWindow} درخواست در ${Math.round(cfg.windowMs / 1000)} ثانیه) تکمیل شد. برای جلوگیری از فشار روی فایروال، پایش متوقف شد؛ ${retryAfterSec} ثانیه صبر کنید.`,
+    };
+  }
+
+  bucket.timestamps.push(now);
+  bucket.lastPollAt = now;
+  RATE_BUCKETS.set(key, bucket);
+
+  // Opportunistic prune so Map stays tiny
+  if (RATE_BUCKETS.size > 500) {
+    for (const [k, b] of RATE_BUCKETS.entries()) {
+      if (now - b.lastPollAt > 180_000) RATE_BUCKETS.delete(k);
+    }
+  }
+
+  return {
+    allowed: true,
+    limit: cfg.maxPerWindow,
+    remaining: Math.max(0, cfg.maxPerWindow - bucket.timestamps.length),
+    windowSeconds: Math.round(cfg.windowMs / 1000),
+    retryAfterSec: 0,
+  };
+}
+
+// Single-flight coalescing map + per-connector semaphore
+const INFLIGHT_INSPECTIONS = new Map<string, Promise<HelpdeskFortigateInspectionResult>>();
+const CONNECTOR_ACTIVE_BATCHES = new Map<string, number>();
+const CONNECTOR_WAITERS = new Map<string, Array<() => void>>();
+const MAX_CONCURRENT_BATCHES_PER_CONNECTOR = 3;
+
+async function acquireConnectorSlot(connectorId: string): Promise<() => void> {
+  const current = CONNECTOR_ACTIVE_BATCHES.get(connectorId) || 0;
+  if (current < MAX_CONCURRENT_BATCHES_PER_CONNECTOR) {
+    CONNECTOR_ACTIVE_BATCHES.set(connectorId, current + 1);
+    return () => {
+      const next = (CONNECTOR_ACTIVE_BATCHES.get(connectorId) || 1) - 1;
+      CONNECTOR_ACTIVE_BATCHES.set(connectorId, Math.max(0, next));
+      const queue = CONNECTOR_WAITERS.get(connectorId);
+      if (queue && queue.length > 0) {
+        const wake = queue.shift()!;
+        wake();
+      }
+    };
+  }
+
+  await new Promise<void>((resolve) => {
+    const queue = CONNECTOR_WAITERS.get(connectorId) || [];
+    queue.push(resolve);
+    CONNECTOR_WAITERS.set(connectorId, queue);
+  });
+  CONNECTOR_ACTIVE_BATCHES.set(
+    connectorId,
+    (CONNECTOR_ACTIVE_BATCHES.get(connectorId) || 0) + 1
+  );
+  return () => {
+    const next = (CONNECTOR_ACTIVE_BATCHES.get(connectorId) || 1) - 1;
+    CONNECTOR_ACTIVE_BATCHES.set(connectorId, Math.max(0, next));
+    const queue = CONNECTOR_WAITERS.get(connectorId);
+    if (queue && queue.length > 0) {
+      const wake = queue.shift()!;
+      wake();
+    }
+  };
+}
+
+// Short-lived 60s static CMDB cache per connector+vdom so 2s/5s live polls don't hammer heavy CMDB endpoints
+interface StaticCmdbCacheEntry {
+  cachedAt: number;
+  sysStatusData: any;
+  availableVdoms: string[];
+  policies: any[];
+  addressMap: Map<string, { name: string; fqdn: string }>;
+  authServers: HelpdeskFortigateAuthServerOption[];
+  resolvedVdom: string;
+}
+
+const STATIC_CMDB_CACHE = new Map<string, StaticCmdbCacheEntry>();
+const STATIC_CMDB_TTL_MS = 60_000;
+
+// Bounded real Reverse DNS PTR cache (5 min TTL)
+interface PtrCacheEntry {
+  hostname: string;
+  cachedAt: number;
+}
+const PTR_DNS_CACHE = new Map<string, PtrCacheEntry>();
+const PTR_DNS_TTL_MS = 5 * 60_000;
+
+async function reverseDnsBounded(ip: string): Promise<string> {
+  const clean = String(ip || '').trim();
+  if (!net.isIPv4(clean)) return '';
+  const now = Date.now();
+  const cached = PTR_DNS_CACHE.get(clean);
+  if (cached && now - cached.cachedAt < PTR_DNS_TTL_MS) {
+    return cached.hostname;
+  }
+
+  let resolved = '';
+  try {
+    const ptrPromise = dns.promises.reverse(clean);
+    const timeoutPromise = new Promise<string[]>((resolve) =>
+      setTimeout(() => resolve([]), 260)
+    );
+    const hosts = await Promise.race([ptrPromise, timeoutPromise]);
+    if (Array.isArray(hosts) && hosts.length > 0 && typeof hosts[0] === 'string') {
+      const candidate = hosts[0].trim().replace(/\.$/, '');
+      if (candidate && candidate !== clean && candidate.length <= 253) {
+        resolved = candidate;
+      }
+    }
+  } catch {
+    resolved = '';
+  }
+
+  PTR_DNS_CACHE.set(clean, { hostname: resolved, cachedAt: now });
+  if (PTR_DNS_CACHE.size > 2000) {
+    for (const [k, v] of PTR_DNS_CACHE.entries()) {
+      if (now - v.cachedAt > PTR_DNS_TTL_MS) PTR_DNS_CACHE.delete(k);
+    }
+  }
+  return resolved;
+}
+
+// ============================================================================
+// Pure Utility Parsers
+// ============================================================================
 
 function normalizeShortUsername(raw: string): string {
   const clean = String(raw || '').trim();
@@ -321,8 +596,10 @@ function extractResultsArray(payload: any): any[] {
     if (Array.isArray(payload.results.tunnels)) return payload.results.tunnels;
     if (Array.isArray(payload.results.sessions)) return payload.results.sessions;
     if (Array.isArray(payload.results.users)) return payload.results.users;
+    if (Array.isArray(payload.results.logs)) return payload.results.logs;
   }
   if (Array.isArray(payload.details)) return payload.details;
+  if (Array.isArray(payload.logs)) return payload.logs;
   return [];
 }
 
@@ -352,6 +629,88 @@ function doesUsernameMatch(candidateRaw: string, targetNames: Set<string>): bool
   return false;
 }
 
+function extractNativeHostOrDomain(raw: any): string {
+  const candidates = [
+    raw?.dhost,
+    raw?.hostname,
+    raw?.sni,
+    raw?.fqdn,
+    raw?.dns_name,
+    raw?.domain,
+    raw?.app_host,
+    raw?.dstname,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s && s !== '-' && !net.isIPv4(s) && !net.isIPv6(s)) {
+      return s;
+    }
+  }
+  const rawUrl = String(raw?.url || '').trim();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+      if (parsed.hostname && !net.isIPv4(parsed.hostname)) return parsed.hostname;
+    } catch {}
+  }
+  return '';
+}
+
+function buildCmdbAddressMap(rows: any[]): Map<string, { name: string; fqdn: string }> {
+  const map = new Map<string, { name: string; fqdn: string }>();
+  for (const obj of rows) {
+    if (!obj || typeof obj !== 'object') continue;
+    const name = String(obj.name || obj.q_origin_key || '').trim();
+    const fqdn = String(obj.fqdn || '').trim();
+    const subnet = String(obj.subnet || '').trim();
+    if (subnet) {
+      const parts = subnet.split(/\s+|\//);
+      const ipPart = String(parts[0] || '').trim();
+      const maskPart = String(parts[1] || '').trim();
+      // Single host /32 or 255.255.255.255 -> exact IP label
+      if (net.isIPv4(ipPart) && (maskPart === '255.255.255.255' || maskPart === '32' || !maskPart)) {
+        if (!map.has(ipPart)) map.set(ipPart, { name, fqdn });
+      }
+    }
+  }
+  return map;
+}
+
+function formatFortiLastUsed(rawVal: unknown): string | null {
+  if (rawVal === null || rawVal === undefined || rawVal === '') return null;
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+    // FortiOS epoch seconds
+    const ms = rawVal > 1e12 ? rawVal : rawVal * 1000;
+    return new Date(ms).toISOString();
+  }
+  const s = String(rawVal).trim();
+  if (/^\d+$/.test(s) && Number(s) > 0) {
+    const n = Number(s);
+    const ms = n > 1e12 ? n : n * 1000;
+    return new Date(ms).toISOString();
+  }
+  return s || null;
+}
+
+function parseLogTimestamp(raw: any): string {
+  const dateStr = String(raw?.date || '').trim();
+  const timeStr = String(raw?.time || '').trim();
+  if (dateStr && timeStr) {
+    return `${dateStr} ${timeStr}`;
+  }
+  const eventTime = toNullableNumber(raw?.eventtime);
+  if (eventTime && eventTime > 0) {
+    const ms = eventTime > 1e15 ? Math.floor(eventTime / 1e6) : eventTime > 1e12 ? eventTime : eventTime * 1000;
+    return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+  }
+  if (raw?.timestamp) return String(raw.timestamp).trim();
+  return '-';
+}
+
+// ============================================================================
+// Connectors & HelpDesk Operator Credential Verification
+// ============================================================================
+
 export async function listAvailableFortigateConnectors(): Promise<HelpdeskFortigateConnectorOption[]> {
   const all = await listExternalApiIntegrationsRawFromDb();
   return all
@@ -372,7 +731,7 @@ export async function listAvailableFortigateConnectors(): Promise<HelpdeskFortig
 
 /**
  * Verifies the HelpDesk operator's own username & password authentically against
- * Local PostgreSQL PBKDF2 hash or Active Directory LDAP bind before running FortiGate inspection.
+ * Local PostgreSQL PBKDF2 hash or Active Directory LDAP bind before running FortiGate actions.
  */
 export async function verifyHelpdeskOperatorCredentials(params: {
   sessionUser: {
@@ -383,7 +742,10 @@ export async function verifyHelpdeskOperatorCredentials(params: {
   operatorUsername: string;
   operatorPassword: string;
   hasFullAccess?: boolean;
-}): Promise<{ ok: true; verifiedVia: 'local' | 'ad'; verifiedUsername: string } | { ok: false; status: number; error: string; errorFa: string }> {
+}): Promise<
+  | { ok: true; verifiedVia: 'local' | 'ad'; verifiedUsername: string }
+  | { ok: false; status: number; error: string; errorFa: string }
+> {
   const cleanOpUser = String(params.operatorUsername || '').trim();
   const rawPass = String(params.operatorPassword || '');
 
@@ -391,16 +753,19 @@ export async function verifyHelpdeskOperatorCredentials(params: {
     return {
       ok: false,
       status: 400,
-      error: 'Operator username and password are required to run FortiGate inspection.',
-      errorFa: 'برای استعلام از فورتی‌گیت، وارد کردن نام کاربری و رمز عبور خود اپراتور الزامی است.',
+      error: 'Operator username and password are required to run FortiGate operations.',
+      errorFa: 'برای انجام عملیات در فورتی‌گیت، وارد کردن نام کاربری و رمز عبور خود اپراتور الزامی است.',
     };
   }
 
   const sessionShort = normalizeShortUsername(params.sessionUser.username).toLowerCase();
   const enteredShort = normalizeShortUsername(cleanOpUser).toLowerCase();
 
-  // Unless user is a full HelpDesk/Super Admin, the entered operator username must match their active logged-in session
-  if (!params.hasFullAccess && enteredShort !== sessionShort && cleanOpUser.toLowerCase() !== params.sessionUser.username.toLowerCase()) {
+  if (
+    !params.hasFullAccess &&
+    enteredShort !== sessionShort &&
+    cleanOpUser.toLowerCase() !== params.sessionUser.username.toLowerCase()
+  ) {
     return {
       ok: false,
       status: 403,
@@ -409,7 +774,6 @@ export async function verifyHelpdeskOperatorCredentials(params: {
     };
   }
 
-  // 1. Check local DB user record matching entered operator (or session user if short match)
   let localRecord =
     (await findUserByUsername(cleanOpUser)) ||
     (enteredShort ? await findUserByUsername(enteredShort) : null);
@@ -438,7 +802,6 @@ export async function verifyHelpdeskOperatorCredentials(params: {
     return { ok: true, verifiedVia: 'local', verifiedUsername: localRecord.username || cleanOpUser };
   }
 
-  // 2. Active Directory LDAP bind verification for AD operators
   const adConfig = await getActiveDirectoryConfig().catch(() => null as any);
   if (adConfig?.server && String(adConfig.server).trim()) {
     const domainHint = cleanOpUser.includes('@')
@@ -481,17 +844,28 @@ export async function verifyHelpdeskOperatorCredentials(params: {
   };
 }
 
+// ============================================================================
+// Core FortiGate Inspection Engine (With Single-Flight, CMDB Cache & DNS Enrichment)
+// ============================================================================
+
 export async function inspectFortigateUserAndTraffic(params: {
   connectorId: string;
   targetIp?: string;
   targetUsername?: string;
   vdom?: string;
+  pollMode?: 'full' | 'live_metrics';
+  rateGuardMeta?: {
+    limit: number;
+    remaining: number;
+    windowSeconds: number;
+  };
 }): Promise<HelpdeskFortigateInspectionResult> {
-  const startedAt = Date.now();
   const connectorId = String(params.connectorId || '').trim();
   const targetIp = String(params.targetIp || '').trim();
   const targetUsername = String(params.targetUsername || '').trim();
   const vdom = String(params.vdom || '').trim();
+  const pollMode: 'full' | 'live_metrics' =
+    params.pollMode === 'live_metrics' ? 'live_metrics' : 'full';
 
   if (!connectorId) {
     throw new Error('Please select a FortiGate API connector.');
@@ -502,6 +876,59 @@ export async function inspectFortigateUserAndTraffic(params: {
   if (targetIp && !net.isIPv4(targetIp)) {
     throw new Error(`Invalid target IPv4 address "${targetIp}".`);
   }
+
+  const flightKey = `${connectorId}|${vdom || 'default'}|${targetIp}|${targetUsername.toLowerCase()}|${pollMode}`;
+  const existingFlight = INFLIGHT_INSPECTIONS.get(flightKey);
+  if (existingFlight) {
+    const shared = await existingFlight;
+    return {
+      ...shared,
+      rateGuard: params.rateGuardMeta
+        ? { ...params.rateGuardMeta, coalesced: true }
+        : shared.rateGuard
+        ? { ...shared.rateGuard, coalesced: true }
+        : undefined,
+    };
+  }
+
+  const runPromise = (async (): Promise<HelpdeskFortigateInspectionResult> => {
+    const releaseSlot = await acquireConnectorSlot(connectorId);
+    try {
+      return await executeFortigateInspectionCore({
+        connectorId,
+        targetIp,
+        targetUsername,
+        vdom,
+        pollMode,
+        rateGuardMeta: params.rateGuardMeta,
+      });
+    } finally {
+      releaseSlot();
+    }
+  })();
+
+  INFLIGHT_INSPECTIONS.set(flightKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    INFLIGHT_INSPECTIONS.delete(flightKey);
+  }
+}
+
+async function executeFortigateInspectionCore(params: {
+  connectorId: string;
+  targetIp: string;
+  targetUsername: string;
+  vdom: string;
+  pollMode: 'full' | 'live_metrics';
+  rateGuardMeta?: {
+    limit: number;
+    remaining: number;
+    windowSeconds: number;
+  };
+}): Promise<HelpdeskFortigateInspectionResult> {
+  const startedAt = Date.now();
+  const { connectorId, targetIp, targetUsername, vdom, pollMode } = params;
 
   const connector = await getExternalApiIntegrationByIdOrSlugFromDb(connectorId);
   if (!connector || !connector.enabled || connector.provider !== 'fortigate') {
@@ -539,7 +966,9 @@ export async function inspectFortigateUserAndTraffic(params: {
       }
 
       const fortiErr =
-        resp.data && typeof resp.data === 'object' && String((resp.data as any).status || '').toLowerCase() === 'error'
+        resp.data &&
+        typeof resp.data === 'object' &&
+        String((resp.data as any).status || '').toLowerCase() === 'error'
           ? String((resp.data as any).cli_error || (resp.data as any).error || `FortiOS API error (${resp.httpCode})`)
           : '';
       const ok = resp.ok && !fortiErr;
@@ -577,21 +1006,22 @@ export async function inspectFortigateUserAndTraffic(params: {
     }
   };
 
-  // Phase 1: Parallel fetch of firewall identity, auth users, detected devices, VPNs, policies, banned users & broad session slice
-  const [
-    sysStatusRes,
-    vdomListRes,
-    fwAuthRes,
-    fssoRes,
-    deviceRes,
-    bannedRes,
-    sslVpnRes,
-    ipsecVpnRes,
-    policyCmdbRes,
-    broadSessionRes,
-  ] = await Promise.all([
-    callFg('system', '/api/v2/monitor/system/status'),
-    invokeExternalApiConnector<any>(connector.id, { relativePath: '/api/v2/cmdb/system/vdom', method: 'GET' }).catch(() => null),
+  // Check 60s static CMDB cache for lightweight live_metrics polls
+  const staticCacheKey = `${connector.id}|${vdom || 'root'}`;
+  const cachedStatic =
+    pollMode === 'live_metrics' ? STATIC_CMDB_CACHE.get(staticCacheKey) : undefined;
+  const useCachedStatic = Boolean(
+    cachedStatic && Date.now() - cachedStatic.cachedAt < STATIC_CMDB_TTL_MS
+  );
+
+  let sysStatusRes: { ok: boolean; data: any; httpCode: number | null; error?: string; latencyMs: number };
+  let vdomListRes: any = null;
+  let policyCmdbRows: any[] = [];
+  let addressMap = new Map<string, { name: string; fqdn: string }>();
+  let authServers: HelpdeskFortigateAuthServerOption[] = [];
+
+  // Phase 1: Parallel fetch of live state + (when full/cache-miss) CMDB metadata
+  const livePromises = [
     callFg('firewall_auth', '/api/v2/monitor/user/firewall/select', undefined, '/api/v2/monitor/user/firewall'),
     callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
     callFg(
@@ -603,44 +1033,191 @@ export async function inspectFortigateUserAndTraffic(params: {
     callFg('banned', '/api/v2/monitor/user/banned/select'),
     callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
     callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec'),
-    callFg('policies', '/api/v2/cmdb/firewall/policy'),
-    callFg(
-      'sessions',
-      '/api/v2/monitor/firewall/session',
-      { count: '800', summary: 'true', ip_version: 'ipboth' },
-      '/api/v2/monitor/firewall/session'
-    ),
-  ]);
+    callFg('sessions', '/api/v2/monitor/firewall/session', {
+      count: '800',
+      summary: 'true',
+      ip_version: 'ipboth',
+    }),
+  ] as const;
 
-  // If primary system check returned hard network/401 failure AND nothing else succeeded, throw clear error
-  if (!sysStatusRes.ok && moduleDiagnostics.every((d) => !d.ok)) {
-    throw new Error(sysStatusRes.error || 'Unable to query FortiGate REST API.');
+  let fwAuthRes: Awaited<(typeof livePromises)[0]>;
+  let fssoRes: Awaited<(typeof livePromises)[1]>;
+  let deviceRes: Awaited<(typeof livePromises)[2]>;
+  let bannedRes: Awaited<(typeof livePromises)[3]>;
+  let sslVpnRes: Awaited<(typeof livePromises)[4]>;
+  let ipsecVpnRes: Awaited<(typeof livePromises)[5]>;
+  let broadSessionRes: Awaited<(typeof livePromises)[6]>;
+  let policyStatsMap = new Map<number, { hitCount: number; bytes: number; lastUsed: string | null }>();
+
+  if (useCachedStatic && cachedStatic) {
+    sysStatusRes = {
+      ok: true,
+      data: cachedStatic.sysStatusData,
+      httpCode: 200,
+      latencyMs: 0,
+    };
+    moduleDiagnostics.push({
+      module: 'system',
+      endpoint: '/api/v2/monitor/system/status (cached)',
+      ok: true,
+      httpCode: 200,
+      latencyMs: 0,
+      recordCount: 1,
+      cached: true,
+    });
+    policyCmdbRows = cachedStatic.policies;
+    addressMap = cachedStatic.addressMap;
+    authServers = cachedStatic.authServers;
+
+    [fwAuthRes, fssoRes, deviceRes, bannedRes, sslVpnRes, ipsecVpnRes, broadSessionRes] =
+      await Promise.all(livePromises);
+  } else {
+    const [
+      sysStatusFetched,
+      vdomFetched,
+      fwA,
+      fssoA,
+      devA,
+      banA,
+      sslA,
+      ipsA,
+      polCmdbA,
+      polStatsA,
+      addrCmdbA,
+      ldapCmdbA,
+      radiusCmdbA,
+      sessA,
+    ] = await Promise.all([
+      callFg('system', '/api/v2/monitor/system/status'),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/system/vdom',
+        method: 'GET',
+      }).catch(() => null),
+      ...livePromises.slice(0, 6),
+      callFg('policies', '/api/v2/cmdb/firewall/policy'),
+      callFg('policy_stats', '/api/v2/monitor/firewall/policy').catch(() => ({
+        ok: false,
+        data: null,
+        httpCode: null,
+        latencyMs: 0,
+      })),
+      callFg('address_objects', '/api/v2/cmdb/firewall/address').catch(() => ({
+        ok: false,
+        data: null,
+        httpCode: null,
+        latencyMs: 0,
+      })),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/user/ldap',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/user/radius',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      livePromises[6],
+    ]);
+
+    sysStatusRes = sysStatusFetched;
+    vdomListRes = vdomFetched;
+    fwAuthRes = fwA;
+    fssoRes = fssoA;
+    deviceRes = devA;
+    bannedRes = banA;
+    sslVpnRes = sslA;
+    ipsecVpnRes = ipsA;
+    broadSessionRes = sessA;
+
+    policyCmdbRows = extractResultsArray(polCmdbA.data);
+    addressMap = buildCmdbAddressMap(extractResultsArray(addrCmdbA.data));
+
+    for (const st of extractResultsArray(polStatsA.data)) {
+      const pid = toNullableNumber(st?.policyid);
+      if (pid === null) continue;
+      policyStatsMap.set(pid, {
+        hitCount: toNumber(st?.hit_count ?? st?.hits, 0),
+        bytes: toNumber(st?.bytes, 0),
+        lastUsed: formatFortiLastUsed(st?.last_used),
+      });
+    }
+
+    const ldapList = ldapCmdbA?.ok ? extractResultsArray(ldapCmdbA.data) : [];
+    const radiusList = radiusCmdbA?.ok ? extractResultsArray(radiusCmdbA.data) : [];
+    const srvList: HelpdeskFortigateAuthServerOption[] = [];
+    for (const l of ldapList) {
+      const n = String(l?.name || '').trim();
+      if (n) srvList.push({ name: n, type: 'ldap', serverHost: String(l?.server || '').trim() });
+    }
+    for (const r of radiusList) {
+      const n = String(r?.name || '').trim();
+      if (n) srvList.push({ name: n, type: 'radius', serverHost: String(r?.server || '').trim() });
+    }
+    authServers = srvList;
+
+    if (ldapCmdbA || radiusCmdbA) {
+      moduleDiagnostics.push({
+        module: 'auth_servers',
+        endpoint: '/api/v2/cmdb/user/ldap|radius',
+        ok: Boolean(ldapCmdbA?.ok || radiusCmdbA?.ok),
+        httpCode: ldapCmdbA?.httpCode ?? radiusCmdbA?.httpCode ?? null,
+        latencyMs: Math.max(ldapCmdbA?.latencyMs || 0, radiusCmdbA?.latencyMs || 0),
+        recordCount: srvList.length,
+      });
+    }
+
+    const availableVdomsFromResp = vdomListRes?.ok
+      ? extractResultsArray(vdomListRes.data)
+          .map((v: any) => String(v?.name || '').trim())
+          .filter(Boolean)
+      : [];
+
+    if (sysStatusRes.ok || policyCmdbRows.length > 0) {
+      STATIC_CMDB_CACHE.set(staticCacheKey, {
+        cachedAt: Date.now(),
+        sysStatusData: sysStatusRes.data,
+        availableVdoms: availableVdomsFromResp,
+        policies: policyCmdbRows,
+        addressMap,
+        authServers: srvList,
+        resolvedVdom: vdom || String(sysStatusRes.data?.vdom || 'root'),
+      });
+    }
   }
 
-  // Parse system info
-  const sysJson: any = sysStatusRes.data || {};
-  const sysR = sysJson.results && typeof sysJson.results === 'object' ? sysJson.results : {};
-  const availableVdoms = extractResultsArray(vdomListRes?.data)
-    .map((v: any) => String(v?.name || v?.vdom || '').trim())
-    .filter(Boolean);
+  const anyModuleOk = moduleDiagnostics.some((m) => m.ok);
+  if (!anyModuleOk && !sysStatusRes.ok) {
+    throw new Error(
+      sysStatusRes.error ||
+        'Unable to reach FortiGate REST API. Verify connector IP/URL, API key, and Trusted Hosts.'
+    );
+  }
+
+  const sysData = sysStatusRes.data || {};
+  const sysRes = sysData?.results || {};
+  const availableVdoms = useCachedStatic && cachedStatic
+    ? cachedStatic.availableVdoms
+    : vdomListRes?.ok
+    ? extractResultsArray(vdomListRes.data)
+        .map((v: any) => String(v?.name || '').trim())
+        .filter(Boolean)
+    : [];
 
   const firewallSystem = {
-    hostname: String(sysR.hostname || connector.name || '').trim(),
-    model: String(
-      sysR.model ||
-        (sysR.model_name && sysR.model_number ? `${sysR.model_name}-${sysR.model_number}` : sysR.model_name || '')
-    ).trim(),
-    serial: String(sysJson.serial || sysR.serial || '').trim(),
-    version: String(sysJson.version || sysR.version || '').trim(),
-    build: String(sysJson.build || sysR.build || '').trim(),
-    vdom: vdom || String(sysJson.vdom || sysR.vdom || 'root').trim(),
+    hostname: String(sysRes?.hostname || sysData?.hostname || connector.name || '').trim(),
+    model: String(sysRes?.model_name || sysRes?.model || '').trim(),
+    serial: String(sysData?.serial || sysRes?.serial || '').trim(),
+    version: String(sysData?.version || '').trim(),
+    build: sysData?.build !== undefined && sysData?.build !== null ? String(sysData.build) : '',
+    vdom: vdom || String(sysData?.vdom || availableVdoms[0] || 'root'),
     availableVdoms,
   };
 
-  // Build seed match sets
+  // Seed identity correlation sets
   const candidateIps = new Set<string>();
-  const candidateUsernames = new Set<string>();
   const vpnTunnelIps = new Set<string>();
+  const candidateUsernames = new Set<string>();
 
   if (targetIp) candidateIps.add(targetIp);
   if (targetUsername) {
@@ -648,18 +1225,16 @@ export async function inspectFortigateUserAndTraffic(params: {
     candidateUsernames.add(normalizeShortUsername(targetUsername).toLowerCase());
   }
 
-  // Helper to collect raw auth records
   const rawAuthRows = [
-    ...extractResultsArray(fwAuthRes.data).map((r) => ({ ...r, _src: 'firewall_auth' })),
+    ...extractResultsArray(fwAuthRes.data).map((r) => ({ ...r, _src: 'firewall' })),
     ...extractResultsArray(fssoRes.data).map((r) => ({ ...r, _src: 'fsso' })),
   ];
-
-  // Seed discovery Pass 1: discover IPs/usernames from Auth Users & SSL/IPsec VPN & Detected Devices
-  const rawSslRows = extractResultsArray(sslVpnRes.data);
-  const rawIpsecRows = extractResultsArray(ipsecVpnRes.data);
   const rawDeviceRows = extractResultsArray(deviceRes.data);
   const rawBannedRows = extractResultsArray(bannedRes.data);
+  const rawSslRows = extractResultsArray(sslVpnRes.data);
+  const rawIpsecRows = extractResultsArray(ipsecVpnRes.data);
 
+  // Pass 1 cross-reference: auth -> IPs/users, device -> IPs/users, SSL/IPsec -> remote & tunnel IPs
   for (const row of rawAuthRows) {
     const rIp = String(row?.ipaddr || row?.ip || '').trim();
     const rUser = String(row?.username || row?.user_name || row?.user || '').trim();
@@ -749,7 +1324,7 @@ export async function inspectFortigateUserAndTraffic(params: {
     }
   }
 
-  // Phase 2: Targeted session lookup for discovered IPs (critical when FortiGate has > 800 total firewall sessions)
+  // Phase 2: Targeted session lookup for discovered IPs + (when pollMode === 'full') FortiGate retained traffic logs
   const rawSessionsMap = new Map<string, any>();
   const addRawSessions = (list: any[]) => {
     for (const s of list) {
@@ -781,7 +1356,6 @@ export async function inspectFortigateUserAndTraffic(params: {
     }
   }
 
-  // Also check if broad sessions reveal additional IP for targetUsername or username for targetIp
   for (const s of rawSessionsMap.values()) {
     const sIp = String(s.saddr || s.src || s.srcip || '').trim();
     const sUser = String(s.username || s.user || '').trim();
@@ -791,6 +1365,57 @@ export async function inspectFortigateUserAndTraffic(params: {
     }
     if (candidateUsernames.size > 0 && sUser && doesUsernameMatch(sUser, candidateUsernames) && net.isIPv4(sIp)) {
       candidateIps.add(sIp);
+    }
+  }
+
+  // Query FortiGate's own Retained Traffic Logs (Disk -> Memory -> FortiAnalyzer) ONLY on full inspect
+  let rawRetainedLogRows: any[] = [];
+  let retainedLogSource: 'disk' | 'memory' | 'fortianalyzer' | 'none' | 'skipped_live_poll' =
+    pollMode === 'live_metrics' ? 'skipped_live_poll' : 'none';
+  let retainedLogError: string | undefined;
+
+  if (pollMode === 'full') {
+    const primaryFilterIp = targetIp || Array.from(candidateIps)[0] || '';
+    const primaryFilterUser = targetUsername || '';
+    const logFilterExpr = primaryFilterIp
+      ? `srcip==${primaryFilterIp}`
+      : primaryFilterUser
+      ? `user==${primaryFilterUser}`
+      : '';
+
+    const logCandidates: Array<{
+      source: 'disk' | 'memory' | 'fortianalyzer';
+      path: string;
+    }> = [
+      { source: 'disk', path: '/api/v2/log/disk/traffic/forward' },
+      { source: 'memory', path: '/api/v2/log/memory/traffic/forward' },
+      { source: 'fortianalyzer', path: '/api/v2/log/fortianalyzer/traffic/forward' },
+    ];
+
+    for (const cand of logCandidates) {
+      let logRes = await callFg(
+        'traffic_logs',
+        cand.path,
+        logFilterExpr ? { rows: '250', filter: logFilterExpr } : { rows: '250' }
+      );
+      if (!logRes.ok && logFilterExpr && logRes.httpCode === 400) {
+        logRes = await callFg('traffic_logs', cand.path, { rows: '250' });
+      }
+      if (logRes.ok) {
+        const rows = extractResultsArray(logRes.data);
+        if (rows.length > 0) {
+          rawRetainedLogRows = rows;
+          retainedLogSource = cand.source;
+          retainedLogError = undefined;
+          break;
+        }
+        // Source is readable (200 OK) even if 0 matching rows yet
+        if (retainedLogSource === 'none') {
+          retainedLogSource = cand.source;
+        }
+      } else if (!retainedLogError && logRes.error && logRes.httpCode !== 404) {
+        retainedLogError = `${cand.source}: ${logRes.error}`;
+      }
     }
   }
 
@@ -805,6 +1430,7 @@ export async function inspectFortigateUserAndTraffic(params: {
     if (!match) continue;
     const groups = toStringArray(row?.user_group || row?.groups || row?.group);
     matchedAuthRecords.push({
+      id: row?.id ?? null,
       username: username || '-',
       groups,
       ipAddress: ipAddress || '-',
@@ -897,8 +1523,7 @@ export async function inspectFortigateUserAndTraffic(params: {
         assignedTunnelIp: aip || '-',
         remotePublicIp: remIp || '-',
         remotePort: toNullableNumber(sub?.port || row?.port),
-        twoFactorAuth:
-          row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
+        twoFactorAuth: row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
         status: 'up',
         durationSec: toNullableNumber(row?.duration ?? sub?.duration),
         txBytes: toNumber(sub?.out_bytes ?? row?.out_bytes ?? sub?.tx_bytes, 0),
@@ -947,22 +1572,97 @@ export async function inspectFortigateUserAndTraffic(params: {
 
   // Policy CMDB lookup map
   const policyMap = new Map<number, any>();
-  for (const p of extractResultsArray(policyCmdbRes.data)) {
+  for (const p of policyCmdbRows) {
     const pid = toNullableNumber(p?.policyid);
     if (pid !== null) policyMap.set(pid, p);
   }
 
-  // Filter and normalize active sessions for target IP(s), target username(s), or VPN tunnel IP(s)
+  // Build normalized active sessions + pre-collect unresolved destination IPs for bounded PTR DNS lookup
+  const matchedRawSessions: any[] = [];
+  for (const raw of rawSessionsMap.values()) {
+    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || '').trim();
+    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
+    const sUser = String(raw?.username || raw?.user || '').trim();
+    const matchesIp =
+      (srcIp && (candidateIps.has(srcIp) || vpnTunnelIps.has(srcIp))) ||
+      (dstIp && (candidateIps.has(dstIp) || vpnTunnelIps.has(dstIp)));
+    const matchesUser = sUser && doesUsernameMatch(sUser, candidateUsernames);
+    if (matchesIp || matchesUser) {
+      matchedRawSessions.push(raw);
+    }
+  }
+
+  const matchedRawLogs: Array<{ raw: any; srcIp: string; dstIp: string }> = [];
+  for (const raw of rawRetainedLogRows) {
+    const lSrcIp = String(raw?.srcip || raw?.src || '').trim();
+    const lDstIp = String(raw?.dstip || raw?.dst || '').trim();
+    const lUser = String(raw?.user || raw?.unauthuser || raw?.username || '').trim();
+    const matchesIp =
+      (lSrcIp && (candidateIps.has(lSrcIp) || vpnTunnelIps.has(lSrcIp))) ||
+      (lDstIp && (candidateIps.has(lDstIp) || vpnTunnelIps.has(lDstIp)));
+    const matchesUser = lUser && doesUsernameMatch(lUser, candidateUsernames);
+    if (matchesIp || matchesUser) {
+      matchedRawLogs.push({ raw, srcIp: lSrcIp, dstIp: lDstIp });
+    }
+  }
+
+  // Enrich top unresolved destination IPs using real bounded Reverse DNS PTR
+  const ipsNeedingPtr = new Set<string>();
+  const sortedForPtr = [...matchedRawSessions].sort((a, b) => {
+    const ab = toNumber(a?.sentbyte ?? a?.sent_bytes ?? a?.tx_bytes, 0) + toNumber(a?.rcvdbyte ?? a?.rcvd_bytes ?? a?.rx_bytes, 0);
+    const bb = toNumber(b?.sentbyte ?? b?.sent_bytes ?? b?.tx_bytes, 0) + toNumber(b?.rcvdbyte ?? b?.rcvd_bytes ?? b?.rx_bytes, 0);
+    return bb - ab;
+  });
+  for (const raw of sortedForPtr) {
+    if (ipsNeedingPtr.size >= 16) break;
+    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
+    const nativeHost = extractNativeHostOrDomain(raw);
+    const cmdbAddr = dstIp ? addressMap.get(dstIp) : undefined;
+    if (dstIp && net.isIPv4(dstIp) && !nativeHost && !cmdbAddr?.fqdn) {
+      ipsNeedingPtr.add(dstIp);
+    }
+  }
+  for (const item of matchedRawLogs) {
+    if (ipsNeedingPtr.size >= 24) break;
+    if (item.dstIp && net.isIPv4(item.dstIp) && !extractNativeHostOrDomain(item.raw) && !addressMap.get(item.dstIp)?.fqdn) {
+      ipsNeedingPtr.add(item.dstIp);
+    }
+  }
+
+  const ptrMap = new Map<string, string>();
+  if (ipsNeedingPtr.size > 0) {
+    await Promise.all(
+      Array.from(ipsNeedingPtr).map(async (ip) => {
+        const ptr = await reverseDnsBounded(ip);
+        if (ptr) ptrMap.set(ip, ptr);
+      })
+    );
+  }
+
+  const resolveDestinationInfo = (dstIp: string, rawObj: any): { host: string; label: string } => {
+    const nativeHost = extractNativeHostOrDomain(rawObj);
+    const cmdb = dstIp ? addressMap.get(dstIp) : undefined;
+    const ptr = dstIp ? ptrMap.get(dstIp) || '' : '';
+    const host = nativeHost || cmdb?.fqdn || ptr || '';
+    const label = cmdb?.name && cmdb.name !== dstIp && cmdb.name !== host ? cmdb.name : '';
+    return { host, label };
+  };
+
+  // Aggregate sessions, policies, apps, destinations, and VPN internal paths
   const sessions: HelpdeskFortigateSessionEntry[] = [];
-  const policyTrafficAgg = new Map<
+  const policyLiveAgg = new Map<number, { sessionCount: number; txBytes: number; rxBytes: number }>();
+  const policyHistAgg = new Map<
     number,
-    { sessionCount: number; txBytes: number; rxBytes: number }
+    { count: number; txBytes: number; rxBytes: number; lastTs: string | null }
   >();
+
   const destAggMap = new Map<
     string,
     {
       dstIp: string;
       dstHostname: string;
+      dstAddressLabel: string;
+      ports: Set<number>;
       isInternal: boolean;
       service: string;
       sessionCount: number;
@@ -970,15 +1670,24 @@ export async function inspectFortigateUserAndTraffic(params: {
       rxBytes: number;
     }
   >();
+
   const appAggMap = new Map<
     string,
-    { name: string; sessionCount: number; txBytes: number; rxBytes: number }
+    {
+      name: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      hosts: Map<string, { ip: string; address: string; port: number | null; bytes: number }>;
+    }
   >();
+
   const internalPathMap = new Map<
     string,
     {
       destinationIp: string;
       destinationHostname: string;
+      destinationAddressLabel: string;
       destinationPorts: Set<number>;
       services: Set<string>;
       applications: Set<string>;
@@ -999,17 +1708,12 @@ export async function inspectFortigateUserAndTraffic(params: {
   let wanSessionCount = 0;
   let internalSessionCount = 0;
 
-  for (const raw of rawSessionsMap.values()) {
+  for (const raw of matchedRawSessions) {
     const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || '').trim();
     const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
     const sUser = String(raw?.username || raw?.user || '').trim();
     const srcIntf = String(raw?.srcintf || raw?.sintf || '').trim();
     const dstIntf = String(raw?.dstintf || raw?.dintf || '').trim();
-
-    const matchesIp =
-      (srcIp && candidateIps.has(srcIp)) || (dstIp && candidateIps.has(dstIp));
-    const matchesUser = sUser && doesUsernameMatch(sUser, candidateUsernames);
-    if (!matchesIp && !matchesUser) continue;
 
     const pid = toNullableNumber(raw?.policyid);
     const policyObj = pid !== null ? policyMap.get(pid) : null;
@@ -1030,7 +1734,7 @@ export async function inspectFortigateUserAndTraffic(params: {
     const protocol = protocolNumberToName(protoNum, raw?.proto_name || raw?.protocol_name);
     const dstPort = toNullableNumber(raw?.dport);
     const srcPort = toNullableNumber(raw?.sport);
-    const dstHost = String(raw?.dhost || raw?.hostname || raw?.sni || '').trim();
+    const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
     const service = String(raw?.service || (dstPort ? `${protocol}/${dstPort}` : protocol)).trim();
     const app = String(raw?.application || raw?.app || service || protocol).trim();
     const appCat = String(raw?.app_cat || raw?.appcat || '').trim();
@@ -1038,8 +1742,7 @@ export async function inspectFortigateUserAndTraffic(params: {
     const isNat = Boolean(natIp && natIp !== srcIp && natIp !== '0.0.0.0');
 
     const isSslOrIpsecIntf =
-      /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) ||
-      vpnTunnelIps.has(srcIp);
+      /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) || vpnTunnelIps.has(srcIp);
     const isInternalDst = Boolean(dstIp && isPrivateOrInternalIpv4(dstIp));
 
     if (isInternalDst) internalSessionCount++;
@@ -1048,13 +1751,14 @@ export async function inspectFortigateUserAndTraffic(params: {
     totalTxBytes += txBytes;
     totalRxBytes += rxBytes;
 
-    const entry: HelpdeskFortigateSessionEntry = {
+    sessions.push({
       sessionId: String(raw?.ses_id || raw?.session_id || `${sessions.length + 1}`),
       srcIp: srcIp || '-',
       srcPort,
       dstIp: dstIp || '-',
       dstPort,
       dstHostname: dstHost,
+      dstAddressLabel: dstLabel,
       protocol,
       protocolNumber: protoNum,
       service,
@@ -1077,21 +1781,22 @@ export async function inspectFortigateUserAndTraffic(params: {
       rxPackets: toNumber(raw?.rcvdpkt ?? raw?.rx_packets, 0),
       durationSec: toNullableNumber(raw?.duration),
       expirySec: toNullableNumber(raw?.expiry),
-    };
-    sessions.push(entry);
+    });
 
     if (pid !== null) {
-      const agg = policyTrafficAgg.get(pid) || { sessionCount: 0, txBytes: 0, rxBytes: 0 };
+      const agg = policyLiveAgg.get(pid) || { sessionCount: 0, txBytes: 0, rxBytes: 0 };
       agg.sessionCount += 1;
       agg.txBytes += txBytes;
       agg.rxBytes += rxBytes;
-      policyTrafficAgg.set(pid, agg);
+      policyLiveAgg.set(pid, agg);
     }
 
     if (dstIp) {
       const dAgg = destAggMap.get(dstIp) || {
         dstIp,
         dstHostname: dstHost,
+        dstAddressLabel: dstLabel,
+        ports: new Set<number>(),
         isInternal: isInternalDst,
         service,
         sessionCount: 0,
@@ -1101,7 +1806,9 @@ export async function inspectFortigateUserAndTraffic(params: {
       dAgg.sessionCount += 1;
       dAgg.txBytes += txBytes;
       dAgg.rxBytes += rxBytes;
+      if (dstPort !== null) dAgg.ports.add(dstPort);
       if (!dAgg.dstHostname && dstHost) dAgg.dstHostname = dstHost;
+      if (!dAgg.dstAddressLabel && dstLabel) dAgg.dstAddressLabel = dstLabel;
       destAggMap.set(dstIp, dAgg);
     }
 
@@ -1111,10 +1818,25 @@ export async function inspectFortigateUserAndTraffic(params: {
       sessionCount: 0,
       txBytes: 0,
       rxBytes: 0,
+      hosts: new Map(),
     };
     aAgg.sessionCount += 1;
     aAgg.txBytes += txBytes;
     aAgg.rxBytes += rxBytes;
+    if (dstIp) {
+      const hKey = `${dstIp}:${dstPort ?? ''}`;
+      const existingHost = aAgg.hosts.get(hKey) || {
+        ip: dstIp,
+        address: dstHost || dstLabel || '',
+        port: dstPort,
+        bytes: 0,
+      };
+      existingHost.bytes += totBytes;
+      if (!existingHost.address && (dstHost || dstLabel)) {
+        existingHost.address = dstHost || dstLabel;
+      }
+      aAgg.hosts.set(hKey, existingHost);
+    }
     appAggMap.set(appKey, aAgg);
 
     // FortiClient / VPN Internal Paths Accessed
@@ -1123,6 +1845,7 @@ export async function inspectFortigateUserAndTraffic(params: {
       const existingPath = internalPathMap.get(pKey) || {
         destinationIp: dstIp,
         destinationHostname: dstHost,
+        destinationAddressLabel: dstLabel,
         destinationPorts: new Set<number>(),
         services: new Set<string>(),
         applications: new Set<string>(),
@@ -1143,6 +1866,7 @@ export async function inspectFortigateUserAndTraffic(params: {
       if (pid !== null) existingPath.policyIds.add(pid);
       if (policyName) existingPath.policyNames.add(policyName);
       if (!existingPath.destinationHostname && dstHost) existingPath.destinationHostname = dstHost;
+      if (!existingPath.destinationAddressLabel && dstLabel) existingPath.destinationAddressLabel = dstLabel;
       existingPath.sessionCount += 1;
       existingPath.txBytes += txBytes;
       existingPath.rxBytes += rxBytes;
@@ -1150,15 +1874,107 @@ export async function inspectFortigateUserAndTraffic(params: {
     }
   }
 
-  // Sort sessions descending by bytes so heaviest traffic flows surface first
+  // Normalize FortiGate Retained Traffic Logs & update historical policy counters
+  const retainedTrafficLogs: HelpdeskFortigateRetainedTrafficLog[] = [];
+  for (const { raw, srcIp, dstIp } of matchedRawLogs) {
+    const pid = toNullableNumber(raw?.policyid);
+    const policyObj = pid !== null ? policyMap.get(pid) : null;
+    const policyName =
+      String(raw?.policyname || policyObj?.name || '').trim() ||
+      (pid !== null ? `Policy #${pid}` : 'Implicit / System');
+    const ts = parseLogTimestamp(raw);
+    const txBytes = toNumber(raw?.sentbyte ?? raw?.sent_bytes ?? raw?.tx_bytes, 0);
+    const rxBytes = toNumber(raw?.rcvdbyte ?? raw?.rcvd_bytes ?? raw?.rx_bytes, 0);
+    const protoNum = toNullableNumber(raw?.proto ?? raw?.protocol);
+    const protocol = protocolNumberToName(protoNum, raw?.proto_name);
+    const dstPort = toNullableNumber(raw?.dstport ?? raw?.dport);
+    const srcPort = toNullableNumber(raw?.srcport ?? raw?.sport);
+    const srcIntf = String(raw?.srcintf || '-').trim();
+    const dstIntf = String(raw?.dstintf || '-').trim();
+    const service = String(raw?.service || (dstPort ? `${protocol}/${dstPort}` : protocol)).trim();
+    const app = String(raw?.app || raw?.application || service || protocol).trim();
+    const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
+    const isSslOrIpsecIntf =
+      /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) || vpnTunnelIps.has(srcIp);
+    const isInternalDst = Boolean(dstIp && isPrivateOrInternalIpv4(dstIp));
+
+    retainedTrafficLogs.push({
+      logId: String(raw?.logid || raw?.sessionid || `${retainedTrafficLogs.length + 1}`),
+      timestamp: ts,
+      action: String(raw?.action || 'unknown').trim(),
+      utmAction: String(raw?.utmaction || '').trim(),
+      srcIp: srcIp || '-',
+      srcPort,
+      dstIp: dstIp || '-',
+      dstPort,
+      dstHostname: dstHost,
+      dstAddressLabel: dstLabel,
+      url: String(raw?.url || '').trim(),
+      protocol,
+      service,
+      application: app,
+      appCategory: String(raw?.appcat || raw?.app_cat || '').trim(),
+      username: String(raw?.user || raw?.unauthuser || raw?.username || '-').trim(),
+      srcInterface: srcIntf,
+      dstInterface: dstIntf,
+      policyId: pid,
+      policyName,
+      isVpnTraffic: isSslOrIpsecIntf,
+      isInternalDestination: isInternalDst,
+      txBytes,
+      rxBytes,
+      totalBytes: txBytes + rxBytes,
+      durationSec: toNullableNumber(raw?.duration),
+      logSource: retainedLogSource === 'memory' || retainedLogSource === 'fortianalyzer' ? retainedLogSource : 'disk',
+    });
+
+    if (pid !== null) {
+      const hAgg = policyHistAgg.get(pid) || {
+        count: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        lastTs: null as string | null,
+      };
+      hAgg.count += 1;
+      hAgg.txBytes += txBytes;
+      hAgg.rxBytes += rxBytes;
+      if (!hAgg.lastTs || (ts !== '-' && ts > hAgg.lastTs)) hAgg.lastTs = ts;
+      policyHistAgg.set(pid, hAgg);
+    }
+  }
+
   sessions.sort((a, b) => b.totalBytes - a.totalBytes);
   const sessionsTruncated = sessions.length > 350;
   const boundedSessions = sessions.slice(0, 350);
 
-  // Build matched policies list sorted by total traffic
-  const matchedPolicies: HelpdeskFortigateMatchedPolicy[] = Array.from(policyTrafficAgg.entries())
-    .map(([pid, stats]) => {
-      const p = policyMap.get(pid);
+  retainedTrafficLogs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const logsTruncated = retainedTrafficLogs.length > 250;
+  const boundedRetainedLogs = retainedTrafficLogs.slice(0, 250);
+
+  // Merge Live-Matched Policies & Historical-Log-Matched Policies
+  const allMatchedPolicyIds = new Set<number>([
+    ...policyLiveAgg.keys(),
+    ...policyHistAgg.keys(),
+  ]);
+
+  const matchedPolicies: HelpdeskFortigateMatchedPolicy[] = Array.from(allMatchedPolicyIds)
+    .map((pid) => {
+      const liveStats = policyLiveAgg.get(pid) || { sessionCount: 0, txBytes: 0, rxBytes: 0 };
+      const histStats = policyHistAgg.get(pid) || {
+        count: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        lastTs: null,
+      };
+      const fgStats = policyStatsMap.get(pid);
+      const p = policyMap.get(pid) || {};
+      const matchSource: 'live' | 'historical' | 'both' =
+        liveStats.sessionCount > 0 && histStats.count > 0
+          ? 'both'
+          : liveStats.sessionCount > 0
+          ? 'live'
+          : 'historical';
+
       return {
         policyId: pid,
         name: String(p?.name || `Policy #${pid}`).trim(),
@@ -1179,21 +1995,49 @@ export async function inspectFortigateUserAndTraffic(params: {
           sslInspection: String(p?.['ssl-ssh-profile'] || '').trim(),
         },
         comments: String(p?.comments || '').trim(),
-        sessionCount: stats.sessionCount,
-        txBytes: stats.txBytes,
-        rxBytes: stats.rxBytes,
-        totalBytes: stats.txBytes + stats.rxBytes,
+        matchSource,
+        sessionCount: liveStats.sessionCount,
+        txBytes: liveStats.txBytes,
+        rxBytes: liveStats.rxBytes,
+        totalBytes: liveStats.txBytes + liveStats.rxBytes,
+        historicalSessionCount: histStats.count,
+        historicalTxBytes: histStats.txBytes,
+        historicalRxBytes: histStats.rxBytes,
+        lastHistoricalTimestamp: histStats.lastTs,
+        fortigateHitCount: fgStats ? fgStats.hitCount : null,
+        fortigateTotalBytes: fgStats ? fgStats.bytes : null,
+        fortigateLastUsed: fgStats ? fgStats.lastUsed : null,
       };
     })
-    .sort((a, b) => b.totalBytes - a.totalBytes);
+    .sort((a, b) => b.totalBytes + (b.historicalTxBytes + b.historicalRxBytes) - (a.totalBytes + (a.historicalTxBytes + a.historicalRxBytes)));
 
   const topDestinations = Array.from(destAggMap.values())
-    .map((d) => ({ ...d, totalBytes: d.txBytes + d.rxBytes }))
+    .map((d) => ({
+      dstIp: d.dstIp,
+      dstHostname: d.dstHostname,
+      dstAddressLabel: d.dstAddressLabel,
+      samplePorts: Array.from(d.ports).sort((a, b) => a - b).slice(0, 5),
+      isInternal: d.isInternal,
+      service: d.service,
+      sessionCount: d.sessionCount,
+      txBytes: d.txBytes,
+      rxBytes: d.rxBytes,
+      totalBytes: d.txBytes + d.rxBytes,
+    }))
     .sort((a, b) => b.totalBytes - a.totalBytes)
     .slice(0, 10);
 
   const topApplications = Array.from(appAggMap.values())
-    .map((a) => ({ ...a, totalBytes: a.txBytes + a.rxBytes }))
+    .map((a) => ({
+      name: a.name,
+      sessionCount: a.sessionCount,
+      txBytes: a.txBytes,
+      rxBytes: a.rxBytes,
+      totalBytes: a.txBytes + a.rxBytes,
+      topHosts: Array.from(a.hosts.values())
+        .sort((x, y) => y.bytes - x.bytes)
+        .slice(0, 3),
+    }))
     .sort((a, b) => b.totalBytes - a.totalBytes)
     .slice(0, 10);
 
@@ -1201,6 +2045,7 @@ export async function inspectFortigateUserAndTraffic(params: {
     .map((p) => ({
       destinationIp: p.destinationIp,
       destinationHostname: p.destinationHostname,
+      destinationAddressLabel: p.destinationAddressLabel,
       destinationPorts: Array.from(p.destinationPorts).sort((a, b) => a - b),
       services: Array.from(p.services),
       applications: Array.from(p.applications),
@@ -1244,6 +2089,7 @@ export async function inspectFortigateUserAndTraffic(params: {
   return {
     collectedAt: new Date().toISOString(),
     durationMs: Math.max(1, Date.now() - startedAt),
+    pollMode,
     connector: {
       id: connector.id,
       name: connector.name,
@@ -1272,13 +2118,19 @@ export async function inspectFortigateUserAndTraffic(params: {
     firewallSystem,
     internetAuth: {
       isAuthenticated,
-      status: !authAvailable && !isAuthenticated ? 'unavailable' : isAuthenticated ? 'authenticated' : 'not_authenticated',
+      status:
+        !authAvailable && !isAuthenticated
+          ? 'unavailable'
+          : isAuthenticated
+          ? 'authenticated'
+          : 'not_authenticated',
       primaryMethod:
         matchedAuthRecords[0]?.method ||
         (isAuthenticated ? 'Session Identity' : 'Not Authenticated'),
       primaryGroups: authGroups,
       records: matchedAuthRecords,
     },
+    authServers,
     endpointDevices: matchedDevices,
     trafficSummary: {
       activeSessionCount: sessions.length,
@@ -1303,6 +2155,189 @@ export async function inspectFortigateUserAndTraffic(params: {
     },
     sessions: boundedSessions,
     sessionsTruncated,
+    retainedTrafficLogs: boundedRetainedLogs,
+    retainedLogsMeta: {
+      source: retainedLogSource,
+      available:
+        retainedLogSource === 'disk' ||
+        retainedLogSource === 'memory' ||
+        retainedLogSource === 'fortianalyzer',
+      recordCount: retainedTrafficLogs.length,
+      truncated: logsTruncated,
+      ...(retainedLogError ? { error: retainedLogError } : {}),
+    },
     moduleDiagnostics,
+    ...(params.rateGuardMeta
+      ? { rateGuard: { ...params.rateGuardMeta, coalesced: false } }
+      : {}),
+  };
+}
+
+// ============================================================================
+// Interactive FortiGate Firewall User Authentication / De-authentication
+// ============================================================================
+
+export async function triggerFortigateFirewallAuth(params: {
+  connectorId: string;
+  action: 'authenticate' | 'deauthenticate';
+  targetIp: string;
+  username: string;
+  userPassword?: string;
+  authServer?: string;
+  vdom?: string;
+  authId?: number | string | null;
+}): Promise<{
+  ok: boolean;
+  httpCode: number;
+  message: string;
+  messageFa: string;
+}> {
+  const connectorId = String(params.connectorId || '').trim();
+  const targetIp = String(params.targetIp || '').trim();
+  const username = String(params.username || '').trim();
+  const userPassword = String(params.userPassword || '');
+  const authServer = String(params.authServer || '').trim();
+  const vdom = String(params.vdom || '').trim();
+
+  if (!connectorId) {
+    return {
+      ok: false,
+      httpCode: 400,
+      message: 'Please select a FortiGate API connector.',
+      messageFa: 'لطفاً ابتدا کانکتور فورتی‌گیت را انتخاب کنید.',
+    };
+  }
+  if (!targetIp || !net.isIPv4(targetIp)) {
+    return {
+      ok: false,
+      httpCode: 400,
+      message: 'A valid target IPv4 address is required for FortiGate firewall authentication.',
+      messageFa: 'برای احراز هویت در فایروال فورتی‌گیت، آدرس IPv4 معتبر کاربر الزامی است.',
+    };
+  }
+  if (params.action === 'authenticate' && !username) {
+    return {
+      ok: false,
+      httpCode: 400,
+      message: 'Target username is required to authenticate on FortiGate.',
+      messageFa: 'نام کاربری هدف برای احراز هویت روی فورتی‌گیت الزامی است.',
+    };
+  }
+
+  const connector = await getExternalApiIntegrationByIdOrSlugFromDb(connectorId);
+  if (!connector || !connector.enabled || connector.provider !== 'fortigate') {
+    return {
+      ok: false,
+      httpCode: 404,
+      message: 'Selected FortiGate API connector does not exist or is disabled.',
+      messageFa: 'کانکتور فورتی‌گیت انتخاب‌شده وجود ندارد یا غیرفعال است.',
+    };
+  }
+
+  const query = vdom ? { vdom } : undefined;
+
+  if (params.action === 'deauthenticate') {
+    const deauthBody =
+      params.authId !== undefined && params.authId !== null
+        ? { users: [{ id: Number(params.authId) || params.authId }] }
+        : { ip: targetIp, ...(username ? { username } : {}) };
+
+    const resp = await invokeExternalApiConnector<any>(connector.id, {
+      relativePath: '/api/v2/monitor/user/firewall/deauth',
+      method: 'POST',
+      query,
+      body: deauthBody,
+    });
+
+    const fortiErr =
+      resp.data && typeof resp.data === 'object' && String(resp.data.status || '').toLowerCase() === 'error'
+        ? String(resp.data.cli_error || resp.data.error || '')
+        : '';
+
+    if (resp.ok && !fortiErr) {
+      return {
+        ok: true,
+        httpCode: resp.httpCode,
+        message: `De-authenticated firewall user "${username || targetIp}" (${targetIp}) on FortiGate.`,
+        messageFa: `نشست احراز هویت کاربر «${username || targetIp}» (${targetIp}) در فورتی‌گیت با موفقیت لغو شد.`,
+      };
+    }
+
+    if (resp.httpCode === 401 || resp.httpCode === 403) {
+      return {
+        ok: false,
+        httpCode: resp.httpCode,
+        message: `FortiGate denied permission (HTTP ${resp.httpCode}): The REST API Admin profile lacks Read/Write access to Firewall User Authentication (authgrp).`,
+        messageFa: `عدم دسترسی روی فورتی‌گیت (HTTP ${resp.httpCode}): اکانت REST API Admin مجوز نوشتن (Read/Write) در بخش احراز هویت کاربران (authgrp) ندارد.`,
+      };
+    }
+
+    return {
+      ok: false,
+      httpCode: resp.httpCode || 502,
+      message: fortiErr || `FortiGate returned HTTP ${resp.httpCode} on firewall deauth.`,
+      messageFa: fortiErr
+        ? `خطای فورتی‌گیت هنگام لغو احراز هویت: ${fortiErr}`
+        : `فورتی‌گیت خطای HTTP ${resp.httpCode} برگرداند.`,
+    };
+  }
+
+  // Action: Authenticate user on FortiGate Firewall Auth / Captive table
+  const authPayload: Record<string, unknown> = {
+    ip: targetIp,
+    ipaddr: targetIp,
+    username,
+    ...(userPassword ? { password: userPassword } : {}),
+    ...(authServer ? { server: authServer } : {}),
+  };
+
+  const resp = await invokeExternalApiConnector<any>(connector.id, {
+    relativePath: '/api/v2/monitor/user/firewall/auth',
+    method: 'POST',
+    query,
+    body: authPayload,
+  });
+
+  const fortiErr =
+    resp.data && typeof resp.data === 'object' && String(resp.data.status || '').toLowerCase() === 'error'
+      ? String(resp.data.cli_error || resp.data.error || `FortiOS status=error (${resp.httpCode})`)
+      : '';
+
+  if (resp.ok && !fortiErr) {
+    return {
+      ok: true,
+      httpCode: resp.httpCode,
+      message: `Firewall authentication succeeded for "${username}" (${targetIp}) on FortiGate.`,
+      messageFa: `احراز هویت فایروال برای کاربر «${username}» با آی‌پی ${targetIp} در فورتی‌گیت با موفقیت ثبت شد.`,
+    };
+  }
+
+  if (resp.httpCode === 401 || resp.httpCode === 403) {
+    return {
+      ok: false,
+      httpCode: resp.httpCode,
+      message: `Permission denied on FortiGate (HTTP ${resp.httpCode}): Your REST API Admin profile requires Read/Write access to "User & Authentication" (authgrp) to authenticate users.`,
+      messageFa: `عدم دسترسی روی فورتی‌گیت (HTTP ${resp.httpCode}): پروفایل REST API Admin این فایروال مجوز تغییر (Read/Write) در بخش User & Authentication (authgrp) را ندارد.`,
+    };
+  }
+
+  if (resp.httpCode === 404 || resp.httpCode === 405) {
+    return {
+      ok: false,
+      httpCode: resp.httpCode,
+      message: `Endpoint not supported on this FortiOS firmware (HTTP ${resp.httpCode}): /api/v2/monitor/user/firewall/auth returned ${resp.httpCode}.`,
+      messageFa: `این نسخه FortiOS از متد احراز هویت مستقیم REST (/monitor/user/firewall/auth) پشتیبانی نمی‌کند یا مسیر غیرفعال است (HTTP ${resp.httpCode}).`,
+    };
+  }
+
+  return {
+    ok: false,
+    httpCode: resp.httpCode || 502,
+    message:
+      fortiErr ||
+      `FortiGate rejected firewall authentication (HTTP ${resp.httpCode}). Check user password, auth server/LDAP name, and Captive/Firewall Auth policy on the appliance.`,
+    messageFa: fortiErr
+      ? `فورتی‌گیت درخواست احراز هویت را رد کرد: ${fortiErr}`
+      : `فورتی‌گیت احراز هویت را رد کرد (HTTP ${resp.httpCode}). رمز کاربر هدف، نام سرور LDAP/RADIUS یا فعال‌بودن پالیسی احراز هویت روی فایروال را بررسی کنید.`,
   };
 }

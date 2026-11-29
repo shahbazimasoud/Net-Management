@@ -21,6 +21,8 @@ export interface FortigateBandwidthSample {
   activeSessionCount: number;
 }
 
+export type FortigatePollIntervalMs = 0 | 2000 | 5000 | 10000;
+
 export interface HelpdeskFortigateRamState {
   ownerUserId: string | null;
   operatorUsername: string;
@@ -31,7 +33,7 @@ export interface HelpdeskFortigateRamState {
   targetUsername: string;
   vdom: string;
   activeSubTab: HelpdeskFortigateSubTab;
-  autoPollMs: 0 | 5000 | 10000;
+  autoPollMs: FortigatePollIntervalMs;
   loading: boolean;
   polling: boolean;
   error: string | null;
@@ -53,7 +55,7 @@ function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
     targetUsername: '',
     vdom: '',
     activeSubTab: 'overview',
-    autoPollMs: 0,
+    autoPollMs: 5000,
     loading: false,
     polling: false,
     error: null,
@@ -67,6 +69,7 @@ function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
 
 let ramState: HelpdeskFortigateRamState = createInitialHelpdeskFortigateRamState();
 let activeRunToken = 0;
+let pollInFlight = false;
 const listeners = new Set<() => void>();
 
 function notifyListeners(): void {
@@ -105,6 +108,7 @@ export function bindHelpdeskFortigateRamOwner(
   const normalized = userId ? String(userId) : null;
   if (ramState.ownerUserId && ramState.ownerUserId !== normalized) {
     activeRunToken += 1;
+    pollInFlight = false;
     ramState = createInitialHelpdeskFortigateRamState();
     ramState.ownerUserId = normalized;
     if (defaultUsername) ramState.operatorUsername = String(defaultUsername).trim();
@@ -124,6 +128,7 @@ export function bindHelpdeskFortigateRamOwner(
 
 export function wipeHelpdeskFortigateRamSession(): void {
   activeRunToken += 1;
+  pollInFlight = false;
   const owner = ramState.ownerUserId;
   const connectors = ramState.connectors;
   const opUser = ramState.operatorUsername;
@@ -139,6 +144,7 @@ export function wipeHelpdeskFortigateRamSession(): void {
 
 export function wipeHelpdeskFortigateRamOnLogout(): void {
   activeRunToken += 1;
+  pollInFlight = false;
   ramState = createInitialHelpdeskFortigateRamState();
   notifyListeners();
 }
@@ -180,7 +186,74 @@ function appendRealBandwidthSample(
       rxBps,
       activeSessionCount: Number(result.trafficSummary.activeSessionCount || 0),
     },
-  ].slice(-24);
+  ].slice(-30);
+}
+
+/**
+ * During lightweight 2s/5s/10s live polling, preserve historical traffic logs & cumulative policy stats
+ * fetched during the last full inspection for the same target query.
+ */
+function mergeLiveMetricsWithRetainedHistory(
+  prevData: HelpdeskFortigateInspectionResult | null,
+  nextData: HelpdeskFortigateInspectionResult,
+  sameTargetQuery: boolean
+): HelpdeskFortigateInspectionResult {
+  if (
+    !sameTargetQuery ||
+    !prevData ||
+    nextData.retainedLogsMeta?.source !== 'skipped_live_poll'
+  ) {
+    return nextData;
+  }
+
+  const prevPolicyMap = new Map(prevData.matchedPolicies.map((p) => [p.policyId, p]));
+  const nextPolicyIds = new Set(nextData.matchedPolicies.map((p) => p.policyId));
+
+  const mergedPolicies = nextData.matchedPolicies.map((np) => {
+    const oldP = prevPolicyMap.get(np.policyId);
+    if (!oldP) return np;
+    const hasHist = oldP.historicalSessionCount > 0;
+    return {
+      ...np,
+      matchSource:
+        np.sessionCount > 0 && hasHist
+          ? ('both' as const)
+          : np.sessionCount > 0
+          ? ('live' as const)
+          : oldP.matchSource,
+      historicalSessionCount: oldP.historicalSessionCount,
+      historicalTxBytes: oldP.historicalTxBytes,
+      historicalRxBytes: oldP.historicalRxBytes,
+      lastHistoricalTimestamp: oldP.lastHistoricalTimestamp,
+      fortigateHitCount: oldP.fortigateHitCount,
+      fortigateTotalBytes: oldP.fortigateTotalBytes,
+      fortigateLastUsed: oldP.fortigateLastUsed,
+    };
+  });
+
+  for (const oldP of prevData.matchedPolicies) {
+    if (!nextPolicyIds.has(oldP.policyId) && oldP.historicalSessionCount > 0) {
+      mergedPolicies.push({
+        ...oldP,
+        matchSource: 'historical',
+        sessionCount: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        totalBytes: 0,
+      });
+    }
+  }
+
+  return {
+    ...nextData,
+    authServers:
+      nextData.authServers && nextData.authServers.length > 0
+        ? nextData.authServers
+        : prevData.authServers || [],
+    matchedPolicies: mergedPolicies,
+    retainedTrafficLogs: prevData.retainedTrafficLogs || [],
+    retainedLogsMeta: prevData.retainedLogsMeta,
+  };
 }
 
 export async function runHelpdeskFortigateInspect(opts?: {
@@ -190,13 +263,17 @@ export async function runHelpdeskFortigateInspect(opts?: {
   vdom?: string;
   isLivePoll?: boolean;
 }): Promise<HelpdeskFortigateInspectionResult | null> {
+  const isLivePoll = Boolean(opts?.isLivePoll);
+  if (isLivePoll && pollInFlight) {
+    return null;
+  }
+
   const connectorId = String(opts?.connectorId ?? ramState.connectorId).trim();
   const targetIp = String(opts?.targetIp ?? ramState.targetIp).trim();
   const targetUsername = String(opts?.targetUsername ?? ramState.targetUsername).trim();
   const vdom = String(opts?.vdom ?? ramState.vdom).trim();
   const opUser = String(ramState.operatorUsername || '').trim();
   const opPass = String(ramState.operatorPassword || '');
-  const isLivePoll = Boolean(opts?.isLivePoll);
 
   if (!connectorId) {
     patchHelpdeskFortigateRamSnapshot({
@@ -255,6 +332,8 @@ export async function runHelpdeskFortigateInspect(opts?: {
       ramState.data.query.targetUsername.toLowerCase() === targetUsername.toLowerCase()
   );
 
+  if (isLivePoll) pollInFlight = true;
+
   patchHelpdeskFortigateRamSnapshot({
     loading: !isLivePoll,
     polling: isLivePoll,
@@ -271,20 +350,30 @@ export async function runHelpdeskFortigateInspect(opts?: {
       operatorUsername: opUser,
       operatorPassword: opPass,
       skipHistory: isLivePoll,
+      pollMode: isLivePoll ? 'live_metrics' : 'full',
     });
 
     if (isCancelled()) return null;
 
-    const payload = res.data;
+    const mergedPayload = mergeLiveMetricsWithRetainedHistory(
+      ramState.data,
+      res.data,
+      sameQueryAsLoaded
+    );
+
     patchHelpdeskFortigateRamSnapshot((prev) => ({
       loading: false,
       polling: false,
-      data: payload,
-      bandwidthSamples: appendRealBandwidthSample(prev.bandwidthSamples, payload, sameQueryAsLoaded),
+      data: mergedPayload,
+      bandwidthSamples: appendRealBandwidthSample(
+        prev.bandwidthSamples,
+        mergedPayload,
+        sameQueryAsLoaded
+      ),
       lastHistoryId: res.historyId ?? prev.lastHistoryId,
-      rateLimit: res.rateLimit ?? prev.rateLimit,
+      rateLimit: res.data.rateGuard ?? res.rateLimit ?? prev.rateLimit,
     }));
-    return payload;
+    return mergedPayload;
   } catch (err: any) {
     if (isCancelled()) return null;
     const msg = String(err?.message || 'Failed to inspect FortiGate user & traffic');
@@ -297,5 +386,7 @@ export async function runHelpdeskFortigateInspect(opts?: {
       errorFa: msgFa,
     });
     return null;
+  } finally {
+    if (isLivePoll) pollInFlight = false;
   }
 }

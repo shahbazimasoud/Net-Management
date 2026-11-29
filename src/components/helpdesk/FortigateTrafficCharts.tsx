@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Activity, ArrowDownLeft, ArrowUpRight, Globe, Network, RefreshCw } from 'lucide-react';
 import { HelpdeskFortigateInspectionResult } from '../../services/api';
-import { FortigateBandwidthSample } from '../../services/helpdeskFortigateRamSession';
+import {
+  FortigateBandwidthSample,
+  FortigatePollIntervalMs,
+} from '../../services/helpdeskFortigateRamSession';
 
 export function formatBytesHuman(bytes: number | null | undefined): string {
   const n = Number(bytes || 0);
@@ -30,9 +33,9 @@ interface FortigateTrafficChartsProps {
   samples: FortigateBandwidthSample[];
   isLightMode: boolean;
   isEn: boolean;
-  autoPollMs: 0 | 5000 | 10000;
+  autoPollMs: FortigatePollIntervalMs;
   onMeasureNow: () => void;
-  onSetAutoPoll: (ms: 0 | 5000 | 10000) => void;
+  onSetAutoPoll: (ms: FortigatePollIntervalMs) => void;
   busy?: boolean;
 }
 
@@ -164,13 +167,17 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                 isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
               }`}
             >
-              {([0, 5000, 10000] as const).map((ms) => {
+              {([0, 2000, 5000, 10000] as const).map((ms) => {
                 const active = autoPollMs === ms;
                 const label =
                   ms === 0
                     ? isEn
                       ? 'Manual'
                       : 'دستی'
+                    : ms === 2000
+                    ? isEn
+                      ? 'Auto 2s'
+                      : 'هر ۲ ثانیه'
                     : ms === 5000
                     ? isEn
                       ? 'Auto 5s'
@@ -290,8 +297,8 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
             </div>
             <p className={`text-[11px] max-w-xl mx-auto ${textMuted}`}>
               {isEn
-                ? `Click "Sample Speed Now" or select Auto 5s / Auto 10s above. Last baseline (${latestSample?.label || '-'}): TX ${formatBytesHuman(latestSample?.totalTxBytes)} · RX ${formatBytesHuman(latestSample?.totalRxBytes)}.`
-                : `روی «ثبت نمونه سرعت الان» کلیک کنید یا پایش خودکار ۵ یا ۱۰ ثانیه‌ای را فعال نمایید تا نمودار زنده رسم شود (ثبت اول در ساعت ${latestSample?.label || '-'}).`}
+                ? `Click "Sample Speed Now" or select Auto 2s / 5s / 10s above (default: Auto 5s, paused automatically when tab is hidden). Last baseline (${latestSample?.label || '-'}): TX ${formatBytesHuman(latestSample?.totalTxBytes)} · RX ${formatBytesHuman(latestSample?.totalRxBytes)}.`
+                : `روی «ثبت نمونه سرعت الان» کلیک کنید یا پایش خودکار ۲، ۵ یا ۱۰ ثانیه‌ای را فعال نمایید (پیش‌فرض: هر ۵ ثانیه؛ در صورت مخفی‌شدن تب مرورگر به‌صورت خودکار متوقف می‌شود). ثبت اول در ساعت ${latestSample?.label || '-'}.`}
             </p>
           </div>
         ) : (
@@ -491,6 +498,7 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                 const txPct = Math.max(2, Math.round((app.txBytes / maxAppBytes) * 100));
                 const rxPct = Math.max(2, Math.round((app.rxBytes / maxAppBytes) * 100));
                 const sumPct = Math.min(100, Math.round((app.totalBytes / maxAppBytes) * 100));
+                const hosts = Array.isArray(app.topHosts) ? app.topHosts : [];
                 return (
                   <div key={app.name} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -517,6 +525,20 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                         title={`TX: ${formatBytesHuman(app.txBytes)}`}
                       />
                     </div>
+                    {hosts.length > 0 && (
+                      <div className={`flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-mono ${textMuted}`} dir="ltr">
+                        {hosts.map((h, hIdx) => {
+                          const label = h.address
+                            ? `${h.address} (${h.ip}${h.port ? `:${h.port}` : ''})`
+                            : `${h.ip}${h.port ? `:${h.port}` : ''}`;
+                          return (
+                            <span key={`${h.ip}-${h.port ?? hIdx}`} className="truncate max-w-full">
+                              ↳ {label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -531,8 +553,8 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
               <Network className="w-4 h-4 text-teal-500 shrink-0" />
               <h4 className={`text-xs font-bold ${textPrimary}`}>
                 {isEn
-                  ? 'Top Destinations Accessed (Internal vs External)'
-                  : 'پرمصرف‌ترین مقصدهای ترافیک (داخلی / اینترنت)'}
+                  ? 'Top Destinations Accessed (Address & IP)'
+                  : 'پرمصرف‌ترین مقصدهای ترافیک (آدرس و IP)'}
               </h4>
             </div>
             <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
@@ -550,6 +572,11 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
             <div className="space-y-2.5">
               {topDests.slice(0, 7).map((dest) => {
                 const widthPct = Math.max(4, Math.round((dest.totalBytes / maxDestBytes) * 100));
+                const primaryAddress = dest.dstHostname || dest.dstAddressLabel || '';
+                const portSuffix =
+                  Array.isArray(dest.samplePorts) && dest.samplePorts.length > 0
+                    ? `:${dest.samplePorts.slice(0, 2).join(',')}`
+                    : '';
                 return (
                   <div key={dest.dstIp} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
@@ -567,9 +594,27 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                         >
                           {dest.isInternal ? (isEn ? 'LAN/INT' : 'داخلی') : isEn ? 'WAN' : 'اینترنت'}
                         </span>
-                        <span className={`font-mono font-semibold truncate ${textPrimary}`} dir="ltr">
-                          {dest.dstHostname ? `${dest.dstHostname} (${dest.dstIp})` : dest.dstIp}
-                        </span>
+                        <div className="min-w-0 truncate font-mono" dir="ltr">
+                          {primaryAddress ? (
+                            <>
+                              <span className={`font-semibold ${textPrimary}`}>{primaryAddress}</span>
+                              <span className={`ml-1.5 text-[11px] ${textMuted}`}>
+                                ({dest.dstIp}
+                                {portSuffix})
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className={`font-semibold ${textPrimary}`}>
+                                {dest.dstIp}
+                                {portSuffix}
+                              </span>
+                              <span className={`ml-1.5 text-[10px] ${textMuted}`}>
+                                · {dest.service}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
                       <span className={`text-[11px] font-mono tabular-nums shrink-0 ${textMuted}`} dir="ltr">
                         {formatBytesHuman(dest.totalBytes)}

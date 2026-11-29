@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.508.0';
+export const APP_VERSION = '1.509.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.509.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'بهبودهای پایش زنده فورتی‌گیت، تاریخچه ترافیک نگهداری‌شده، نمایش آدرس مقصد، احراز هویت مستقیم و محافظت ضدفلاد API',
+    title_en: 'FortiGate Live 2s Polling, Destination Address Resolution, Retained Traffic History, Firewall Auth Action & Anti-Flood Guard',
+    changes: [
+      'بازه بروزرسانی خودکار ۲ ثانیه‌ای (`2s`) به نمودار زنده سرعت Send/Receive اضافه شد و بازه پیش‌فرض روی ۵ ثانیه (`5s`) تنظیم گردید (همراه با توقف خودکار در تب پس‌زمینه مرورگر).',
+      'نمایش آدرس و نام دامنه واقعی مقصد (استخراج‌شده از SNI/Host/FQDN، آبجکت‌های آدرس CMDB فورتی‌گیت و Reverse DNS محدودشده) در کنار IP در بخش‌های Top Applications/Services، Top Destinations، سشن‌ها و مسیرهای داخلی VPN.',
+      'تفکیک تب «پالیسی‌ها و سشن‌های مچ‌شده» به دو زیرتب مجزا: «سشن‌ها و پالیسی‌های زنده اکنون» و «تاریخچه نگهداری‌شده فورتی‌گیت» (دریافت لاگ‌های ترافیک Forward از Disk/Memory/FortiAnalyzer فورتی‌گیت و شمارشگر تجمعی hitcount پالیسی‌ها همراه با فیلتر و جستجو).',
+      'افزودن دکمه «احراز هویت کاربر» (Authenticate User) و لغو احراز هویت (De-auth) در بخش رکوردهای احراز هویت فایروال/Captive/FSSO همراه با نمایش دقیق خطای مجوز در صورت محدودیت دسترسی API.',
+      'پیاده‌سازی سیستم مهندسی‌شده ضدفلاد برای محافظت از CPU و سرویس httpsd فورتی‌گیت: محدودکننده نرخ درخواست سرور-محور (`HTTP 429` + `Retry-After`)، هم‌گراسازی درخواست‌های هم‌زمان (Single-Flight)، کش ۶۰ ثانیه‌ای CMDB/لاگ در پولینگ‌های زنده (`live_metrics`) و محدودیت هم‌زمانی پر-کانکتور.'
+    ],
+    changes_en: [
+      'Added 2-second (`2s`) auto-refresh option to Live Send/Receive Throughput Chart with default interval set to 5 seconds (`5s`), chained sequential polling, and automatic pause when browser tab is hidden.',
+      'Resolved and displayed real destination hostnames/addresses (from FortiGate SNI/dhost/FQDN fields, CMDB `/cmdb/firewall/address` objects, and bounded reverse DNS PTR lookups) alongside IPs across Top Applications/Services, Top Destinations, active sessions, and VPN internal paths.',
+      'Split Matched Policies & Sessions into two sub-tabs: "Live Active Sessions & Policies" vs "FortiGate Retained History" querying FortiGate disk/memory/FortiAnalyzer forward traffic logs and cumulative policy hit counts/last-used timestamps with search and Allowed/Denied filters.',
+      'Added interactive "Authenticate User" action form and per-row "De-auth" button inside Firewall / Captive / FSSO User Authentication Records targeting FortiOS `/monitor/user/firewall/auth` & `/deauth`, reporting exact permission/CLI errors cleanly.',
+      'Engineered server & client anti-flood protection to shield FortiGate `httpsd`/CPU: sliding-window per-operator/connector rate guard (`HTTP 429` + `Retry-After`), single-flight request coalescing, bounded per-connector concurrency, and 60s static CMDB/retained-log caching during `live_metrics` auto-polls.'
+    ]
+  },
   {
     version: '1.508.0',
     releaseDate: '2026-11-29',

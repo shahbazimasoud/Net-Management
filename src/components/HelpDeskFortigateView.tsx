@@ -43,6 +43,7 @@ import {
   fetchHelpdeskFortigateConnectors,
   fetchHelpdeskFortigateHistory,
   fetchHelpdeskStatus,
+  triggerHelpdeskFortigateFirewallAuth,
 } from '../services/api';
 import {
   HelpdeskFortigateSubTab,
@@ -113,6 +114,19 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   const [connectorsError, setConnectorsError] = useState<string | null>(null);
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionScopeFilter, setSessionScopeFilter] = useState<'all' | 'vpn' | 'wan' | 'internal'>('all');
+  const [policiesSubView, setPoliciesSubView] = useState<'live' | 'retained'>('live');
+  const [retainedLogSearch, setRetainedLogSearch] = useState('');
+  const [retainedActionFilter, setRetainedActionFilter] = useState<'all' | 'allowed' | 'denied'>('all');
+
+  // Firewall / Captive Auth action panel state
+  const [authPanelOpen, setAuthPanelOpen] = useState(false);
+  const [authTargetIp, setAuthTargetIp] = useState('');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authUserPassword, setAuthUserPassword] = useState('');
+  const [authServerName, setAuthServerName] = useState('');
+  const [showAuthUserPassword, setShowAuthUserPassword] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authFeedback, setAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // History sub-tab state
   const [historyScope, setHistoryScope] = useState<'all' | 'own'>('own');
@@ -186,15 +200,48 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       .catch(() => {});
   }, [canAccessFortigate, loadConnectors]);
 
-  // Live auto-poll effect for bandwidth & session deltas
+  // Sequential, visibility-aware auto-poll scheduler (prevents request stacking & protects FortiGate CPU)
   useEffect(() => {
     if (!ram.autoPollMs || !ram.data || !ram.operatorPassword || !ram.connectorId) return;
-    const timer = window.setInterval(() => {
-      if (!getHelpdeskFortigateRamSnapshot().loading && !getHelpdeskFortigateRamSnapshot().polling) {
-        void runHelpdeskFortigateInspect({ isLivePoll: true });
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          scheduleNext();
+          return;
+        }
+        const snap = getHelpdeskFortigateRamSnapshot();
+        if (!snap.loading && !snap.polling && snap.autoPollMs > 0) {
+          await runHelpdeskFortigateInspect({ isLivePoll: true });
+        }
+        scheduleNext();
+      }, ram.autoPollMs);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        const snap = getHelpdeskFortigateRamSnapshot();
+        if (!snap.loading && !snap.polling && snap.autoPollMs > 0 && !timerId) {
+          scheduleNext();
+        }
       }
-    }, ram.autoPollMs);
-    return () => window.clearInterval(timer);
+    };
+
+    scheduleNext();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [ram.autoPollMs, ram.data, ram.operatorPassword, ram.connectorId]);
 
   const loadFortigateHistory = useCallback(
@@ -300,6 +347,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         s.srcIp.toLowerCase().includes(q) ||
         s.dstIp.toLowerCase().includes(q) ||
         s.dstHostname.toLowerCase().includes(q) ||
+        (s.dstAddressLabel || '').toLowerCase().includes(q) ||
         s.policyName.toLowerCase().includes(q) ||
         String(s.policyId ?? '').includes(q) ||
         s.application.toLowerCase().includes(q) ||
@@ -308,6 +356,133 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       );
     });
   }, [ram.data?.sessions, sessionSearch, sessionScopeFilter]);
+
+  const liveMatchedPolicies = useMemo(
+    () => (ram.data?.matchedPolicies || []).filter((p) => p.sessionCount > 0),
+    [ram.data?.matchedPolicies]
+  );
+
+  const retainedMatchedPolicies = useMemo(
+    () =>
+      (ram.data?.matchedPolicies || []).filter(
+        (p) => p.historicalSessionCount > 0 || p.matchSource === 'historical' || p.matchSource === 'both'
+      ),
+    [ram.data?.matchedPolicies]
+  );
+
+  const filteredRetainedLogs = useMemo(() => {
+    const list = ram.data?.retainedTrafficLogs || [];
+    const q = retainedLogSearch.trim().toLowerCase();
+    return list.filter((l) => {
+      const act = l.action.toLowerCase();
+      const isDeny =
+        act.includes('deny') ||
+        act.includes('block') ||
+        act.includes('drop') ||
+        l.utmAction.toLowerCase().includes('block');
+      if (retainedActionFilter === 'allowed' && isDeny) return false;
+      if (retainedActionFilter === 'denied' && !isDeny) return false;
+      if (!q) return true;
+      return (
+        l.srcIp.toLowerCase().includes(q) ||
+        l.dstIp.toLowerCase().includes(q) ||
+        l.dstHostname.toLowerCase().includes(q) ||
+        (l.dstAddressLabel || '').toLowerCase().includes(q) ||
+        l.url.toLowerCase().includes(q) ||
+        l.policyName.toLowerCase().includes(q) ||
+        String(l.policyId ?? '').includes(q) ||
+        l.application.toLowerCase().includes(q) ||
+        l.service.toLowerCase().includes(q) ||
+        l.username.toLowerCase().includes(q)
+      );
+    });
+  }, [ram.data?.retainedTrafficLogs, retainedLogSearch, retainedActionFilter]);
+
+  const openFirewallAuthPanel = () => {
+    setAuthFeedback(null);
+    setAuthTargetIp(ram.data?.resolvedIdentity.primaryIp || ram.targetIp || '');
+    setAuthUsername(ram.data?.resolvedIdentity.primaryUsername || ram.targetUsername || '');
+    setAuthUserPassword('');
+    setAuthServerName(ram.data?.authServers?.[0]?.name || '');
+    setAuthPanelOpen((v) => !v);
+  };
+
+  const handleSubmitFirewallAuth = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!ram.connectorId || !ram.operatorUsername || !ram.operatorPassword) {
+      setAuthFeedback({
+        ok: false,
+        text: isEn
+          ? 'Operator credentials and FortiGate connector are required.'
+          : 'نام کاربری و رمز عبور اپراتور و انتخاب کانکتور فورتی‌گیت الزامی است.',
+      });
+      return;
+    }
+    setAuthBusy(true);
+    setAuthFeedback(null);
+    try {
+      const res = await triggerHelpdeskFortigateFirewallAuth({
+        connectorId: ram.connectorId,
+        action: 'authenticate',
+        targetIp: authTargetIp.trim(),
+        username: authUsername.trim(),
+        userPassword: authUserPassword,
+        authServer: authServerName.trim() || undefined,
+        vdom: ram.vdom.trim() || ram.data?.firewallSystem.vdom || undefined,
+        operatorUsername: ram.operatorUsername.trim(),
+        operatorPassword: ram.operatorPassword,
+      });
+      setAuthUserPassword('');
+      setAuthFeedback({
+        ok: true,
+        text: isEn ? res.message : res.messageFa || res.message,
+      });
+      await runHelpdeskFortigateInspect({ isLivePoll: false });
+    } catch (err: any) {
+      setAuthUserPassword('');
+      const msg = isEn
+        ? String(err?.message || 'FortiGate authentication failed.')
+        : String(err?.errorFa || err?.message || 'احراز هویت کاربر در فورتی‌گیت ناموفق بود.');
+      setAuthFeedback({ ok: false, text: msg });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleDeauthRow = async (rec: {
+    id?: number | string | null;
+    ipAddress: string;
+    username: string;
+    vdom: string;
+  }) => {
+    if (!ram.connectorId || !ram.operatorUsername || !ram.operatorPassword) return;
+    setAuthBusy(true);
+    setAuthFeedback(null);
+    try {
+      const res = await triggerHelpdeskFortigateFirewallAuth({
+        connectorId: ram.connectorId,
+        action: 'deauthenticate',
+        targetIp: rec.ipAddress,
+        username: rec.username,
+        authId: rec.id ?? null,
+        vdom: rec.vdom || ram.vdom.trim() || undefined,
+        operatorUsername: ram.operatorUsername.trim(),
+        operatorPassword: ram.operatorPassword,
+      });
+      setAuthFeedback({
+        ok: true,
+        text: isEn ? res.message : res.messageFa || res.message,
+      });
+      await runHelpdeskFortigateInspect({ isLivePoll: false });
+    } catch (err: any) {
+      const msg = isEn
+        ? String(err?.message || 'FortiGate de-authentication failed.')
+        : String(err?.errorFa || err?.message || 'لغو احراز هویت در فورتی‌گیت ناموفق بود.');
+      setAuthFeedback({ ok: false, text: msg });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const latestRateSample = useMemo(() => {
     for (let i = ram.bandwidthSamples.length - 1; i >= 0; i--) {
@@ -1034,19 +1209,188 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             {/* Authenticated User Records */}
             <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-emerald-500" />
-                  <h3 className={`text-xs font-bold ${textPrimary}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <h3 className={`text-xs font-bold truncate ${textPrimary}`}>
                     {isEn
                       ? 'Firewall / Captive / FSSO User Authentication Records'
                       : 'جزئیات احراز هویت اینترنت و فایروال (Auth / FSSO)'}
                   </h3>
+                  <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                    ({ram.data.internetAuth.records.length})
+                  </span>
                 </div>
-                <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
-                  {ram.data.internetAuth.records.length}
-                </span>
+
+                <button
+                  type="button"
+                  onClick={openFirewallAuthPanel}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    authPanelOpen
+                      ? isLightMode
+                        ? 'bg-slate-200 text-slate-800'
+                        : 'bg-slate-800 text-slate-200'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {authPanelOpen
+                      ? isEn
+                        ? 'Close Auth Form'
+                        : 'بستن فرم احراز هویت'
+                      : isEn
+                      ? 'Authenticate User'
+                      : 'احراز هویت در فورتی‌گیت'}
+                  </span>
+                </button>
               </div>
+
+              {authFeedback && (
+                <div
+                  className={`rounded-lg border p-3 text-xs flex items-start justify-between gap-2 ${
+                    authFeedback.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    {authFeedback.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span className="leading-relaxed">{authFeedback.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAuthFeedback(null)}
+                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {authPanelOpen && (
+                <form
+                  onSubmit={handleSubmitFirewallAuth}
+                  className={`rounded-lg border p-3.5 space-y-3 ${subSurfaceBg}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-xs font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Trigger FortiGate Firewall User Authentication'
+                        : 'اجرای احراز هویت کاربر روی فایروال فورتی‌گیت'}
+                    </span>
+                    <span className={`text-[10px] ${textMuted}`}>
+                      {isEn ? 'POST /monitor/user/firewall/auth' : 'نیازمند دسترسی Write در پروفایل API'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                        {isEn ? 'Target IP Address' : 'آی‌پی سیستم کاربر'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        required
+                        value={authTargetIp}
+                        onChange={(e) => setAuthTargetIp(e.target.value)}
+                        placeholder="10.10.20.45"
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                        {isEn ? 'Target Username' : 'نام کاربری'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        required
+                        value={authUsername}
+                        onChange={(e) => setAuthUsername(e.target.value)}
+                        placeholder="a.rezaei"
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                        {isEn ? 'User Password (RAM only, if required)' : 'رمز کاربر هدف (فقط RAM در صورت نیاز)'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showAuthUserPassword ? 'text' : 'password'}
+                          dir="ltr"
+                          value={authUserPassword}
+                          onChange={(e) => setAuthUserPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className={`w-full px-2.5 py-1.5 pe-8 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAuthUserPassword((v) => !v)}
+                          className={`absolute inset-y-0 end-2 flex items-center cursor-pointer ${textMuted}`}
+                        >
+                          {showAuthUserPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                        {isEn ? 'LDAP / RADIUS Server (Optional)' : 'نام سرور LDAP / RADIUS (اختیاری)'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        list="fg-auth-servers-list"
+                        value={authServerName}
+                        onChange={(e) => setAuthServerName(e.target.value)}
+                        placeholder={ram.data.authServers?.[0]?.name || 'AD-LDAP'}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                      />
+                      {ram.data.authServers && ram.data.authServers.length > 0 && (
+                        <datalist id="fg-auth-servers-list">
+                          {ram.data.authServers.map((s) => (
+                            <option key={`${s.type}-${s.name}`} value={s.name}>
+                              {s.type.toUpperCase()} {s.serverHost ? `(${s.serverHost})` : ''}
+                            </option>
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setAuthPanelOpen(false)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                        isLightMode
+                          ? 'bg-white border-slate-300 text-slate-700'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {isEn ? 'Cancel' : 'انصراف'}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {authBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <UserCheck className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isEn ? 'Authenticate on FortiGate' : 'ثبت احراز هویت روی فورتی‌گیت'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {ram.data.internetAuth.records.length === 0 ? (
                 <div className={`rounded-lg border p-4 text-xs ${subSurfaceBg} ${textMuted}`}>
@@ -1063,7 +1407,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                         <th className="py-2 text-start font-medium">{isEn ? 'IP / Intf' : 'IP / اینترفیس'}</th>
                         <th className="py-2 text-start font-medium">{isEn ? 'Method' : 'روش احراز'}</th>
                         <th className="py-2 text-start font-medium">{isEn ? 'Groups' : 'گروه‌ها'}</th>
-                        <th className="py-2 text-end font-medium">{isEn ? 'Duration' : 'مدت'}</th>
+                        <th className="py-2 text-end font-medium">{isEn ? 'Duration / Action' : 'مدت / عملیات'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/30">
@@ -1090,7 +1434,19 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                             {rec.groups.length > 0 ? rec.groups.join(', ') : '-'}
                           </td>
                           <td className={`py-2 text-end font-mono tabular-nums ${textMuted}`}>
-                            {formatDurationHuman(rec.durationSec, isEn)}
+                            <div className="inline-flex items-center gap-2">
+                              <span>{formatDurationHuman(rec.durationSec, isEn)}</span>
+                              {!rec.method.toLowerCase().includes('fsso') && rec.ipAddress !== '-' && (
+                                <button
+                                  type="button"
+                                  disabled={authBusy}
+                                  onClick={() => void handleDeauthRow(rec)}
+                                  className="px-1.5 py-0.5 rounded border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 text-[10px] cursor-pointer disabled:opacity-40"
+                                >
+                                  {isEn ? 'De-auth' : 'لغو Auth'}
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1211,224 +1567,544 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         />
       )}
 
-      {/* TAB 3: Matched Firewall Policies & Active Sessions */}
+      {/* TAB 3: Matched Firewall Policies & Active / Retained Sessions */}
       {ram.data && ram.activeSubTab === 'policies_sessions' && (
-        <div className="space-y-5">
-          {/* Matched Policies */}
-          <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Flame className="w-4 h-4 text-orange-500" />
-                <h3 className={`text-sm font-bold ${textPrimary}`}>
-                  {isEn
-                    ? 'Matched Firewall Policies (CMDB Rule Correlation)'
-                    : 'پالیسی‌های مچ‌شده فایروال (تطبیق‌یافته با جدول Rule فورتی‌گیت)'}
-                </h3>
-              </div>
-              <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
-                {ram.data.matchedPolicies.length}
-              </span>
+        <div className="space-y-4">
+          {/* Sub-tabs Bar: Live Now vs FortiGate Retained History */}
+          <div className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${surfaceBg}`}>
+            <div
+              className={`inline-flex items-center rounded-lg border p-0.5 text-xs font-semibold ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setPoliciesSubView('live')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition whitespace-nowrap cursor-pointer ${
+                  policiesSubView === 'live'
+                    ? 'bg-teal-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Live Active Sessions & Policies' : 'نمای لایو (سشن‌ها و پالیسی‌های فعال هم‌اکنون)'}</span>
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-black/15">
+                  {ram.data.sessions.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPoliciesSubView('retained')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition whitespace-nowrap cursor-pointer ${
+                  policiesSubView === 'retained'
+                    ? 'bg-indigo-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>{isEn ? 'FortiGate Retained History (Logs & Hits)' : 'تاریخچه نگهداری‌شده در فورتی‌گیت (لاگ‌ها و آمار پالیسی)'}</span>
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-black/15">
+                  {ram.data.retainedTrafficLogs?.length || 0}
+                </span>
+              </button>
             </div>
 
-            {ram.data.matchedPolicies.length === 0 ? (
-              <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                {isEn
-                  ? 'No active firewall sessions matched any policy for this user/IP.'
-                  : 'هیچ سشن فعالی برای نمایش پالیسی مچ‌شده وجود ندارد.'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr
-                      className={`border-b text-[11px] ${
-                        isLightMode ? 'border-slate-200' : 'border-slate-800'
-                      } ${textMuted}`}
-                    >
-                      <th className="py-2 text-start font-medium">ID</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Policy Name' : 'نام پالیسی'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Interfaces' : 'اینترفیس‌ها'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Security Profiles / NAT' : 'پروفایل امنیتی / NAT'}</th>
-                      <th className="py-2 text-end font-medium">{isEn ? 'Sessions' : 'سشن‌ها'}</th>
-                      <th className="py-2 text-end font-medium">{isEn ? 'TX / RX Traffic' : 'حجم ارسال / دریافت'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/30">
-                    {ram.data.matchedPolicies.map((pol) => {
-                      const activeProfiles = [
-                        pol.profiles.webFilter ? `WF:${pol.profiles.webFilter}` : '',
-                        pol.profiles.appControl ? `App:${pol.profiles.appControl}` : '',
-                        pol.profiles.av ? `AV:${pol.profiles.av}` : '',
-                        pol.profiles.ips ? `IPS:${pol.profiles.ips}` : '',
-                        pol.profiles.sslInspection ? `SSL:${pol.profiles.sslInspection}` : '',
-                      ].filter(Boolean);
+            <div className={`text-[11px] ${textMuted}`}>
+              {policiesSubView === 'live'
+                ? isEn
+                  ? 'Showing live active firewall sessions open right now.'
+                  : 'نمایش سشن‌های فعال باز در همین لحظه روی فایروال.'
+                : isEn
+                ? `FortiGate log store: ${ram.data.retainedLogsMeta?.source || 'none'} (${ram.data.retainedTrafficLogs?.length || 0} entries retained)`
+                : `منبع تاریخچه فورتی‌گیت: ${ram.data.retainedLogsMeta?.source || 'none'} (${ram.data.retainedTrafficLogs?.length || 0} رکورد)`}
+            </div>
+          </div>
 
-                      return (
-                        <tr key={pol.policyId}>
-                          <td className={`py-2.5 font-mono font-bold text-teal-500`} dir="ltr">
-                            #{pol.policyId}
-                          </td>
-                          <td className="py-2.5">
-                            <div className={`font-semibold ${textPrimary}`}>{pol.name}</div>
-                            {pol.comments && (
-                              <div className={`text-[11px] ${textMuted}`}>{pol.comments}</div>
-                            )}
-                          </td>
-                          <td className={`py-2.5 font-mono text-[11px] ${textSecondary}`} dir="ltr">
-                            {pol.srcInterfaces.join(',') || '*'} → {pol.dstInterfaces.join(',') || '*'}
-                          </td>
-                          <td className="py-2.5">
-                            <div className="flex flex-wrap gap-1">
+          {policiesSubView === 'live' ? (
+            <div className="space-y-5">
+              {/* Live-Matched Policies */}
+              <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Flame className="w-4 h-4 text-orange-500" />
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Live-Matched Firewall Policies (Active Flows Now)'
+                        : 'پالیسی‌های مچ‌شده در سشن‌های فعال هم‌اکنون'}
+                    </h3>
+                  </div>
+                  <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                    {liveMatchedPolicies.length}
+                  </span>
+                </div>
+
+                {liveMatchedPolicies.length === 0 ? (
+                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                    {isEn
+                      ? 'No live active firewall sessions matched any policy right now. Switch to "FortiGate Retained History" above to check past traffic logs.'
+                      : 'در این لحظه هیچ سشن فعالی برای این کاربر باز نیست. برای بررسی ترافیک‌های قبلی از تب «تاریخچه نگهداری‌شده در فورتی‌گیت» در بالا استفاده کنید.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr
+                          className={`border-b text-[11px] ${
+                            isLightMode ? 'border-slate-200' : 'border-slate-800'
+                          } ${textMuted}`}
+                        >
+                          <th className="py-2 text-start font-medium">ID</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Policy Name' : 'نام پالیسی'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Interfaces' : 'اینترفیس‌ها'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Security Profiles / NAT' : 'پروفایل امنیتی / NAT'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'Live Sessions' : 'سشن لایو'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'Live TX / RX' : 'حجم لایو (TX/RX)'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/30">
+                        {liveMatchedPolicies.map((pol) => {
+                          const activeProfiles = [
+                            pol.profiles.webFilter ? `WF:${pol.profiles.webFilter}` : '',
+                            pol.profiles.appControl ? `App:${pol.profiles.appControl}` : '',
+                            pol.profiles.av ? `AV:${pol.profiles.av}` : '',
+                            pol.profiles.ips ? `IPS:${pol.profiles.ips}` : '',
+                            pol.profiles.sslInspection ? `SSL:${pol.profiles.sslInspection}` : '',
+                          ].filter(Boolean);
+
+                          return (
+                            <tr key={pol.policyId}>
+                              <td className={`py-2.5 font-mono font-bold text-teal-500`} dir="ltr">
+                                #{pol.policyId}
+                              </td>
+                              <td className="py-2.5">
+                                <div className={`font-semibold ${textPrimary}`}>{pol.name}</div>
+                                {pol.comments && (
+                                  <div className={`text-[11px] ${textMuted}`}>{pol.comments}</div>
+                                )}
+                              </td>
+                              <td className={`py-2.5 font-mono text-[11px] ${textSecondary}`} dir="ltr">
+                                {pol.srcInterfaces.join(',') || '*'} → {pol.dstInterfaces.join(',') || '*'}
+                              </td>
+                              <td className="py-2.5">
+                                <div className="flex flex-wrap gap-1">
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold ${
+                                      pol.action === 'accept'
+                                        ? 'bg-emerald-500/15 text-emerald-500'
+                                        : 'bg-rose-500/15 text-rose-500'
+                                    }`}
+                                  >
+                                    {pol.action}
+                                  </span>
+                                  {pol.natEnabled !== null && (
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                                        isLightMode
+                                          ? 'bg-slate-100 text-slate-700'
+                                          : 'bg-slate-800 text-slate-300'
+                                      }`}
+                                    >
+                                      {pol.natEnabled ? 'NAT:ON' : 'NAT:OFF'}
+                                    </span>
+                                  )}
+                                  {activeProfiles.map((prof) => (
+                                    <span
+                                      key={prof}
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                                        isLightMode
+                                          ? 'bg-sky-50 text-sky-700'
+                                          : 'bg-sky-500/15 text-sky-300'
+                                      }`}
+                                      dir="ltr"
+                                    >
+                                      {prof}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className={`py-2.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                                {pol.sessionCount}
+                              </td>
+                              <td className={`py-2.5 text-end font-mono tabular-nums ${textSecondary}`} dir="ltr">
+                                {formatBytesHuman(pol.txBytes)} / {formatBytesHuman(pol.rxBytes)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Searchable Live Active Sessions Table */}
+              <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-sky-500" />
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn ? 'Live Active Firewall Sessions' : 'جدول نشست‌های فعال هم‌اکنون (Live Active Sessions)'}
+                    </h3>
+                    <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                      ({filteredSessions.length}/{ram.data.sessions.length})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={sessionScopeFilter}
+                      onChange={(e) => setSessionScopeFilter(e.target.value as any)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+                    >
+                      <option value="all">{isEn ? 'All Flows' : 'همه ترافیک‌ها'}</option>
+                      <option value="vpn">{isEn ? 'VPN / FortiClient Only' : 'فقط VPN / FortiClient'}</option>
+                      <option value="internal">{isEn ? 'Internal LAN Only' : 'فقط مسیرهای داخلی'}</option>
+                      <option value="wan">{isEn ? 'Internet / WAN Only' : 'فقط اینترنت / WAN'}</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={sessionSearch}
+                      onChange={(e) => setSessionSearch(e.target.value)}
+                      placeholder={isEn ? 'Search IP, domain, app, policy...' : 'جستجوی IP، آدرس، سرویس یا پالیسی...'}
+                      className={`w-56 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+                    />
+                  </div>
+                </div>
+
+                {filteredSessions.length === 0 ? (
+                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                    {isEn
+                      ? 'No live active firewall sessions match the current filter.'
+                      : 'هیچ نشست فعال لحظه‌ای مطابق با فیلتر فعلی یافت نشد.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[500px]">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr
+                          className={`border-b text-[11px] ${
+                            isLightMode ? 'border-slate-200' : 'border-slate-800'
+                          } ${textMuted}`}
+                        >
+                          <th className="py-2 text-start font-medium">{isEn ? 'Source -> Destination Address & IP' : 'مبدا -> آدرس و IP مقصد'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'App / Service' : 'سرویس / اپلیکیشن'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Policy' : 'پالیسی'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Interfaces' : 'اینترفیس'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'TX / RX' : 'ارسال / دریافت'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/30">
+                        {filteredSessions.slice(0, 120).map((s) => {
+                          const destDisplay = s.dstHostname || s.dstAddressLabel || '';
+                          return (
+                            <tr key={s.sessionId}>
+                              <td className="py-2 font-mono text-[11px]" dir="ltr">
+                                {destDisplay && (
+                                  <div className="font-bold text-teal-500 truncate max-w-[340px]">
+                                    {destDisplay}
+                                  </div>
+                                )}
+                                <div className={`font-semibold ${textPrimary}`}>
+                                  {s.srcIp}
+                                  {s.srcPort ? `:${s.srcPort}` : ''} → {s.dstIp}
+                                  {s.dstPort ? `:${s.dstPort}` : ''}
+                                </div>
+                                {s.isNat && (
+                                  <div className={`text-[10px] ${textMuted}`}>
+                                    NAT: {s.natIp}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2">
+                                <span className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
+                                  {s.application}
+                                </span>
+                                <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                  {s.protocol}
+                                  {s.dstPort ? `/${s.dstPort}` : ''}
+                                </div>
+                              </td>
+                              <td className="py-2">
+                                <span className={`font-mono text-teal-500 font-semibold`} dir="ltr">
+                                  #{s.policyId ?? '-'}
+                                </span>{' '}
+                                <span className={textSecondary}>{s.policyName}</span>
+                              </td>
+                              <td className={`py-2 font-mono text-[11px] ${textMuted}`} dir="ltr">
+                                {s.srcInterface} → {s.dstInterface}
+                              </td>
+                              <td className={`py-2 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                                {formatBytesHuman(s.txBytes)} / {formatBytesHuman(s.rxBytes)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Retained / Cumulative Matched Firewall Policies */}
+              <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-indigo-500" />
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Policies Matched in FortiGate Retained History & Cumulative Appliance Hit Counters'
+                        : 'پالیسی‌های مچ‌شده در تاریخچه نگهداری‌شده فورتی‌گیت و آمار کلی برخورد (Hit Count)'}
+                    </h3>
+                  </div>
+                  <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                    {retainedMatchedPolicies.length}
+                  </span>
+                </div>
+
+                {retainedMatchedPolicies.length === 0 ? (
+                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                    {ram.data.retainedLogsMeta?.available
+                      ? isEn
+                        ? 'No historical traffic log entries matched any policy for this user/IP in the retained FortiGate log window.'
+                        : 'هیچ رکوردی در تاریخچه فعلی لاگ‌های فورتی‌گیت برای این کاربر/IP ثبت نشده است.'
+                      : isEn
+                      ? `FortiGate retained traffic logs unavailable (${ram.data.retainedLogsMeta?.error || 'Logging disabled or REST admin lacks loggrp read privilege'}).`
+                      : `دسترسی به لاگ‌های تاریخی فورتی‌گیت امکان‌پذیر نشد (${ram.data.retainedLogsMeta?.error || 'لاگ‌گیری دیسک/حافظه غیرفعال یا ادمین API فاقد دسترسی loggrp است'}).`}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr
+                          className={`border-b text-[11px] ${
+                            isLightMode ? 'border-slate-200' : 'border-slate-800'
+                          } ${textMuted}`}
+                        >
+                          <th className="py-2 text-start font-medium">ID</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Policy Name' : 'نام پالیسی'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Source' : 'وضعیت تطبیق'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'User Retained Logs' : 'لاگ‌های کاربر'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'Retained TX / RX' : 'حجم در تاریخچه'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'Global Policy Hits / Last Used' : 'آمار کل پالیسی / آخرین مصرف'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/30">
+                        {retainedMatchedPolicies.map((pol) => (
+                          <tr key={pol.policyId}>
+                            <td className={`py-2.5 font-mono font-bold text-indigo-500`} dir="ltr">
+                              #{pol.policyId}
+                            </td>
+                            <td className="py-2.5">
+                              <div className={`font-semibold ${textPrimary}`}>{pol.name}</div>
+                              <div className={`text-[11px] font-mono ${textMuted}`} dir="ltr">
+                                {pol.srcInterfaces.join(',') || '*'} → {pol.dstInterfaces.join(',') || '*'} ({pol.action})
+                              </div>
+                            </td>
+                            <td className="py-2.5">
                               <span
-                                className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold ${
-                                  pol.action === 'accept'
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  pol.matchSource === 'both'
                                     ? 'bg-emerald-500/15 text-emerald-500'
-                                    : 'bg-rose-500/15 text-rose-500'
+                                    : 'bg-indigo-500/15 text-indigo-400'
                                 }`}
                               >
-                                {pol.action}
+                                {pol.matchSource === 'both'
+                                  ? isEn
+                                    ? 'Live + History'
+                                    : 'لایو + تاریخچه'
+                                  : isEn
+                                  ? 'Retained History'
+                                  : 'تاریخچه فورتی‌گیت'}
                               </span>
-                              {pol.natEnabled !== null && (
-                                <span
-                                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
-                                    isLightMode
-                                      ? 'bg-slate-100 text-slate-700'
-                                      : 'bg-slate-800 text-slate-300'
-                                  }`}
-                                >
-                                  {pol.natEnabled ? 'NAT:ON' : 'NAT:OFF'}
-                                </span>
+                            </td>
+                            <td className={`py-2.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                              {pol.historicalSessionCount}
+                            </td>
+                            <td className={`py-2.5 text-end font-mono tabular-nums ${textSecondary}`} dir="ltr">
+                              {formatBytesHuman(pol.historicalTxBytes)} / {formatBytesHuman(pol.historicalRxBytes)}
+                            </td>
+                            <td className={`py-2.5 text-end font-mono text-[11px] ${textMuted}`} dir="ltr">
+                              <div>
+                                {pol.fortigateHitCount !== null
+                                  ? `${pol.fortigateHitCount.toLocaleString()} hits (${formatBytesHuman(pol.fortigateTotalBytes)})`
+                                  : '-'}
+                              </div>
+                              {pol.lastHistoricalTimestamp && (
+                                <div className="text-[10px] opacity-80">
+                                  {pol.lastHistoricalTimestamp}
+                                </div>
                               )}
-                              {activeProfiles.map((prof) => (
-                                <span
-                                  key={prof}
-                                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
-                                    isLightMode
-                                      ? 'bg-sky-50 text-sky-700'
-                                      : 'bg-sky-500/15 text-sky-300'
-                                  }`}
-                                  dir="ltr"
-                                >
-                                  {prof}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className={`py-2.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
-                            {pol.sessionCount}
-                          </td>
-                          <td className={`py-2.5 text-end font-mono tabular-nums ${textSecondary}`} dir="ltr">
-                            {formatBytesHuman(pol.txBytes)} / {formatBytesHuman(pol.rxBytes)}
-                          </td>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* FortiGate Retained Traffic Logs Table */}
+              <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-indigo-500" />
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'FortiGate Retained Traffic Logs (Memory / Disk)'
+                        : 'لاگ‌های ترافیک نگهداری‌شده داخل فورتی‌گیت (Memory / Disk Logs)'}
+                    </h3>
+                    <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                      ({filteredRetainedLogs.length}/{ram.data.retainedTrafficLogs?.length || 0})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={retainedActionFilter}
+                      onChange={(e) => setRetainedActionFilter(e.target.value as any)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+                    >
+                      <option value="all">{isEn ? 'All Actions' : 'همه وضعیت‌ها'}</option>
+                      <option value="allowed">{isEn ? 'Allowed / Accept' : 'مجاز (Accept / Close)'}</option>
+                      <option value="denied">{isEn ? 'Denied / Blocked / UTM' : 'مسدودشده (Deny / Block)'}</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={retainedLogSearch}
+                      onChange={(e) => setRetainedLogSearch(e.target.value)}
+                      placeholder={isEn ? 'Search URL, address, IP, policy...' : 'جستجوی آدرس، URL، IP یا پالیسی...'}
+                      className={`w-56 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+                    />
+                  </div>
+                </div>
+
+                {!ram.data.retainedLogsMeta?.available ? (
+                  <div className={`rounded-lg border border-amber-500/30 bg-amber-500/5 p-5 text-xs space-y-1.5`}>
+                    <div className="font-bold text-amber-500">
+                      {isEn
+                        ? 'FortiGate Retained Traffic Logs Not Readable'
+                        : 'لاگ‌های داخلی فورتی‌گیت در دسترس نیست'}
+                    </div>
+                    <div className={textSecondary}>
+                      {ram.data.retainedLogsMeta?.error ||
+                        (isEn
+                          ? 'This FortiGate returned HTTP 404/403 or empty log storage on /api/v2/log/disk|memory/traffic/forward. Verify Forward Traffic logging is enabled on policies and the API admin has Log & Report (loggrp) read access.'
+                          : 'این فورتی‌گیت برای مسیرهای /api/v2/log/disk و /memory پاسخی برنگرداند. فعال‌بودن Log Traffic در پالیسی‌ها و داشتن مجوز خواندن Log & Report (loggrp) در پروفایل REST API را بررسی کنید.')}
+                    </div>
+                  </div>
+                ) : filteredRetainedLogs.length === 0 ? (
+                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                    {isEn
+                      ? 'No retained traffic log rows matched this query/filter inside FortiGate storage.'
+                      : 'رکورد ترافیکی مطابق با فیلتر شما در حافظه نگهداری فورتی‌گیت یافت نشد.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[520px]">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr
+                          className={`border-b text-[11px] ${
+                            isLightMode ? 'border-slate-200' : 'border-slate-800'
+                          } ${textMuted}`}
+                        >
+                          <th className="py-2 text-start font-medium">{isEn ? 'Time / Action' : 'زمان / اکشن'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Destination Address / URL & IP' : 'آدرس مقصد / URL و IP'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'App / Service' : 'سرویس / اپلیکیشن'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Policy / Intf' : 'پالیسی / اینترفیس'}</th>
+                          <th className="py-2 text-end font-medium">{isEn ? 'TX / RX' : 'ارسال / دریافت'}</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Searchable Active Sessions Table */}
-          <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-sky-500" />
-                <h3 className={`text-sm font-bold ${textPrimary}`}>
-                  {isEn ? 'Live Active Firewall Sessions' : 'جدول نشست‌های فعال (Active Sessions)'}
-                </h3>
-                <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
-                  ({filteredSessions.length}/{ram.data.sessions.length})
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={sessionScopeFilter}
-                  onChange={(e) => setSessionScopeFilter(e.target.value as any)}
-                  className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
-                >
-                  <option value="all">{isEn ? 'All Flows' : 'همه ترافیک‌ها'}</option>
-                  <option value="vpn">{isEn ? 'VPN / FortiClient Only' : 'فقط VPN / FortiClient'}</option>
-                  <option value="internal">{isEn ? 'Internal LAN Only' : 'فقط مسیرهای داخلی'}</option>
-                  <option value="wan">{isEn ? 'Internet / WAN Only' : 'فقط اینترنت / WAN'}</option>
-                </select>
-                <input
-                  type="text"
-                  value={sessionSearch}
-                  onChange={(e) => setSessionSearch(e.target.value)}
-                  placeholder={isEn ? 'Search IP, app, policy...' : 'جستجوی IP، سرویس یا پالیسی...'}
-                  className={`w-56 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
-                />
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/30">
+                        {filteredRetainedLogs.slice(0, 150).map((log, lIdx) => {
+                          const actLow = log.action.toLowerCase();
+                          const isDeny =
+                            actLow.includes('deny') ||
+                            actLow.includes('block') ||
+                            actLow.includes('drop') ||
+                            log.utmAction.toLowerCase().includes('block');
+                          const addrTitle = log.dstHostname || log.dstAddressLabel || '';
+                          return (
+                            <tr key={`${log.logId}-${lIdx}`}>
+                              <td className="py-2 font-mono text-[11px]" dir="ltr">
+                                <div className={textPrimary}>{log.timestamp}</div>
+                                <div className="flex items-center gap-1 mt-0.5">
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
+                                      isDeny
+                                        ? 'bg-rose-500/15 text-rose-500'
+                                        : 'bg-emerald-500/15 text-emerald-500'
+                                    }`}
+                                  >
+                                    {log.action}
+                                  </span>
+                                  <span className={`text-[9px] uppercase ${textMuted}`}>
+                                    {log.logSource}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2 font-mono text-[11px]" dir="ltr">
+                                {addrTitle && (
+                                  <div className="font-bold text-indigo-400 truncate max-w-[320px]">
+                                    {addrTitle}
+                                  </div>
+                                )}
+                                <div className={`font-semibold ${textPrimary}`}>
+                                  {log.srcIp}
+                                  {log.srcPort ? `:${log.srcPort}` : ''} → {log.dstIp}
+                                  {log.dstPort ? `:${log.dstPort}` : ''}
+                                </div>
+                                {log.url && (
+                                  <div className={`text-[10px] truncate max-w-[320px] ${textMuted}`}>
+                                    {log.url}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2">
+                                <div className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
+                                  {log.application}
+                                </div>
+                                <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                  {log.service}
+                                </div>
+                              </td>
+                              <td className="py-2 text-[11px]">
+                                <div>
+                                  <span className="font-mono text-indigo-400 font-semibold" dir="ltr">
+                                    #{log.policyId ?? '-'}
+                                  </span>{' '}
+                                  <span className={textSecondary}>{log.policyName}</span>
+                                </div>
+                                <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                  {log.srcInterface} → {log.dstInterface}
+                                </div>
+                              </td>
+                              <td className={`py-2 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                                <div>
+                                  {formatBytesHuman(log.txBytes)} / {formatBytesHuman(log.rxBytes)}
+                                </div>
+                                {log.durationSec !== null && (
+                                  <div className={`text-[10px] ${textMuted}`}>
+                                    {formatDurationHuman(log.durationSec, isEn)}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
-
-            {filteredSessions.length === 0 ? (
-              <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                {isEn
-                  ? 'No active firewall sessions match the current filter.'
-                  : 'هیچ نشست فعالی مطابق با فیلتر فعلی یافت نشد.'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto max-h-[500px]">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr
-                      className={`border-b text-[11px] ${
-                        isLightMode ? 'border-slate-200' : 'border-slate-800'
-                      } ${textMuted}`}
-                    >
-                      <th className="py-2 text-start font-medium">{isEn ? 'Source -> Destination' : 'مبدا -> مقصد'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'App / Service' : 'سرویس / اپلیکیشن'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Policy' : 'پالیسی'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Interfaces' : 'اینترفیس'}</th>
-                      <th className="py-2 text-end font-medium">{isEn ? 'TX / RX' : 'ارسال / دریافت'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/30">
-                    {filteredSessions.slice(0, 120).map((s) => (
-                      <tr key={s.sessionId}>
-                        <td className="py-2 font-mono text-[11px]" dir="ltr">
-                          <div className={`font-semibold ${textPrimary}`}>
-                            {s.srcIp}
-                            {s.srcPort ? `:${s.srcPort}` : ''} → {s.dstIp}
-                            {s.dstPort ? `:${s.dstPort}` : ''}
-                          </div>
-                          {(s.dstHostname || s.isNat) && (
-                            <div className={`text-[10px] ${textMuted}`}>
-                              {s.dstHostname}
-                              {s.isNat ? ` · NAT: ${s.natIp}` : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2">
-                          <span className={`font-mono font-semibold ${textPrimary}`} dir="ltr">
-                            {s.application}
-                          </span>
-                          <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
-                            {s.protocol}
-                            {s.dstPort ? `/${s.dstPort}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-2">
-                          <span className={`font-mono text-teal-500 font-semibold`} dir="ltr">
-                            #{s.policyId ?? '-'}
-                          </span>{' '}
-                          <span className={textSecondary}>{s.policyName}</span>
-                        </td>
-                        <td className={`py-2 font-mono text-[11px] ${textMuted}`} dir="ltr">
-                          {s.srcInterface} → {s.dstInterface}
-                        </td>
-                        <td className={`py-2 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
-                          {formatBytesHuman(s.txBytes)} / {formatBytesHuman(s.rxBytes)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          )}
         </div>
       )}
 
@@ -1595,10 +2271,12 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     {ram.data.vpnStatus.internalPaths.map((p, idx) => (
                       <tr key={`${p.srcTunnelIp}-${p.destinationIp}-${idx}`}>
                         <td className="py-2.5 font-mono" dir="ltr">
-                          <div className={`font-bold ${textPrimary}`}>{p.destinationIp}</div>
-                          {p.destinationHostname && (
-                            <div className={`text-[11px] ${textMuted}`}>{p.destinationHostname}</div>
+                          {(p.destinationHostname || p.destinationAddressLabel) && (
+                            <div className="font-bold text-amber-500">
+                              {p.destinationHostname || p.destinationAddressLabel}
+                            </div>
                           )}
+                          <div className={`font-bold ${textPrimary}`}>{p.destinationIp}</div>
                         </td>
                         <td className="py-2.5">
                           <div className="flex flex-wrap gap-1" dir="ltr">

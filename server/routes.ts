@@ -701,6 +701,8 @@ import {
   listAvailableFortigateConnectors,
   verifyHelpdeskOperatorCredentials,
   inspectFortigateUserAndTraffic,
+  checkFortigateHelpdeskRateLimit,
+  triggerFortigateFirewallAuth,
 } from './fortigateHelpdeskService';
 import {
   MAX_SCAN_IPS,
@@ -9741,6 +9743,21 @@ apiRouter.post('/helpdesk/fortigate/inspect', async (req: Request, res: Response
   const operatorUsername = String(req.body?.operatorUsername || '').trim();
   const operatorPassword = String(req.body?.operatorPassword || '');
   const skipHistory = req.body?.skipHistory === true;
+  const pollMode: 'full' | 'live_metrics' =
+    req.body?.pollMode === 'live_metrics' || skipHistory ? 'live_metrics' : 'full';
+
+  // Anti-flood protection: enforce sliding-window rate limit + spacing per operator & connector
+  const rl = checkFortigateHelpdeskRateLimit(auth.actorName, connectorId || 'none', pollMode);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
 
   // Step 1: Verify HelpDesk operator's own username & password (Local DB or Active Directory)
   const opVerify = await verifyHelpdeskOperatorCredentials({
@@ -9783,6 +9800,12 @@ apiRouter.post('/helpdesk/fortigate/inspect', async (req: Request, res: Response
       targetIp,
       targetUsername,
       vdom,
+      pollMode,
+      rateGuardMeta: {
+        limit: rl.limit,
+        remaining: rl.remaining,
+        windowSeconds: rl.windowSeconds,
+      },
     });
 
     const hasFindings =
@@ -9900,6 +9923,128 @@ apiRouter.post('/helpdesk/fortigate/inspect', async (req: Request, res: Response
       errorMsg: msg,
     });
     return res.status(/invalid|required|please/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+// POST /helpdesk/fortigate/firewall-auth - Authenticate or de-authenticate a target user/IP on FortiGate
+apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+
+  const connectorId = String(req.body?.connectorId || '').trim();
+  const action: 'authenticate' | 'deauthenticate' =
+    req.body?.action === 'deauthenticate' ? 'deauthenticate' : 'authenticate';
+  const targetIp = String(req.body?.targetIp || '').trim();
+  const username = String(req.body?.username || '').trim();
+  const userPassword = String(req.body?.userPassword || '');
+  const authServer = String(req.body?.authServer || '').trim();
+  const vdom = String(req.body?.vdom || '').trim();
+  const authId = req.body?.authId ?? null;
+  const operatorUsername = String(req.body?.operatorUsername || '').trim();
+  const operatorPassword = String(req.body?.operatorPassword || '');
+
+  const rl = checkFortigateHelpdeskRateLimit(auth.actorName, connectorId || 'none', 'firewall_auth');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  const opVerify = await verifyHelpdeskOperatorCredentials({
+    sessionUser: {
+      userId: auth.user.userId,
+      username: auth.user.username,
+      userType: auth.user.userType,
+    },
+    operatorUsername,
+    operatorPassword,
+    hasFullAccess: auth.hasFullHelpdeskAccess,
+  });
+
+  if (!opVerify.ok) {
+    const failOp = opVerify as { ok: false; status: number; error: string; errorFa: string };
+    return res.status(failOp.status).json({
+      success: false,
+      error: failOp.error,
+      errorFa: failOp.errorFa,
+    });
+  }
+
+  try {
+    const result = await triggerFortigateFirewallAuth({
+      connectorId,
+      action,
+      targetIp,
+      username,
+      userPassword,
+      authServer,
+      vdom,
+      authId,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action:
+        action === 'deauthenticate'
+          ? 'helpdesk_fortigate_firewall_deauth'
+          : 'helpdesk_fortigate_firewall_auth',
+      title:
+        action === 'deauthenticate'
+          ? `لغو احراز هویت فایروال برای ${username || targetIp}`
+          : `درخواست احراز هویت فایروال فورتی‌گیت برای ${username || targetIp}`,
+      title_en:
+        action === 'deauthenticate'
+          ? `FortiGate Firewall User De-auth: ${username || targetIp}`
+          : `FortiGate Firewall User Auth: ${username || targetIp}`,
+      description: result.messageFa,
+      description_en: result.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: result.ok ? 'success' : result.httpCode === 401 || result.httpCode === 403 ? 'denied' : 'failed',
+      severity: result.ok ? 'info' : 'warning',
+      targetName: username || targetIp || connectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        connectorId,
+        targetIp,
+        username,
+        authServer: authServer || undefined,
+        httpCode: result.httpCode,
+        operatorVerified: opVerify.verifiedUsername,
+      },
+    }).catch(() => {});
+
+    if (!result.ok) {
+      return res.status(result.httpCode || 502).json({
+        success: false,
+        httpCode: result.httpCode,
+        error: result.message,
+        errorFa: result.messageFa,
+        rateLimit: rl,
+      });
+    }
+
+    return res.json({
+      success: true,
+      httpCode: result.httpCode,
+      message: result.message,
+      messageFa: result.messageFa,
+      rateLimit: rl,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'FortiGate authentication request failed');
+    return res.status(502).json({
       success: false,
       error: msg,
       errorFa: msg,
