@@ -179,6 +179,7 @@ function executeNodeHttpRequest(
     body?: string;
     verifySsl: boolean;
     timeoutMs: number;
+    legacyTls?: boolean;
   }
 ): Promise<LowLevelHttpResult> {
   return new Promise((resolve, reject) => {
@@ -213,6 +214,12 @@ function executeNodeHttpRequest(
         ? {
             rejectUnauthorized: options.verifySsl !== false,
             ...(options.verifySsl === false ? { checkServerIdentity: () => undefined } : {}),
+            ...(options.legacyTls
+              ? {
+                  minVersion: 'TLSv1' as any,
+                  ciphers: 'DEFAULT:@SECLEVEL=0',
+                }
+              : {}),
           }
         : {}),
     };
@@ -298,6 +305,43 @@ function executeNodeHttpRequest(
   });
 }
 
+function isTlsCompatError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return (
+    code === 'EPROTO' ||
+    code.startsWith('ERR_SSL_') ||
+    /EE_KEY_TOO_SMALL|WRONG_VERSION_NUMBER|UNSUPPORTED_PROTOCOL|HANDSHAKE_FAILURE|NO_CIPHERS_AVAILABLE|legacy renegotiation/i.test(
+      msg
+    )
+  );
+}
+
+/**
+ * Adaptive TLS transport: uses modern TLS first; if verifySsl=false and the remote appliance
+ * rejects modern OpenSSL defaults (e.g. legacy FortiOS 6.x self-signed 1024-bit certs / TLS 1.1),
+ * gracefully retries once with permissive legacy TLS ciphers.
+ */
+async function executeNodeHttpAdaptive(
+  urlObj: URL,
+  options: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    verifySsl: boolean;
+    timeoutMs: number;
+  }
+): Promise<LowLevelHttpResult> {
+  try {
+    return await executeNodeHttpRequest(urlObj, options);
+  } catch (err: any) {
+    if (urlObj.protocol === 'https:' && options.verifySsl === false && isTlsCompatError(err)) {
+      return await executeNodeHttpRequest(urlObj, { ...options, legacyTls: true });
+    }
+    throw err;
+  }
+}
+
 export interface InvokeExternalApiOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   relativePath?: string;
@@ -354,23 +398,6 @@ export async function invokeExternalApiConnector<T = any>(
     }
   }
 
-  let plainSecret = '';
-  if (connector.authType !== 'none' && connector.encryptedSecret) {
-    plainSecret = decryptServerSecret(connector.encryptedSecret);
-  }
-
-  applyAuthToRequest(
-    connector.authType,
-    connector.headerName,
-    connector.username,
-    plainSecret,
-    targetUrl,
-    headers
-  );
-
-  // Clear local secret reference promptly after headers/URL assembly
-  plainSecret = '';
-
   const serializedBody =
     options.body === undefined
       ? undefined
@@ -378,13 +405,61 @@ export async function invokeExternalApiConnector<T = any>(
       ? options.body
       : JSON.stringify(options.body);
 
-  const res = await executeNodeHttpRequest(targetUrl, {
-    method: options.method || 'GET',
-    headers,
-    body: serializedBody,
-    verifySsl: connector.verifySsl,
-    timeoutMs: Math.min(60000, Math.max(1000, options.timeoutMs || connector.timeoutMs || 15000)),
-  });
+  const effectiveTimeoutMs = Math.min(
+    60000,
+    Math.max(1000, options.timeoutMs || connector.timeoutMs || 15000)
+  );
+
+  let plainSecret = '';
+  let res: LowLevelHttpResult;
+  try {
+    if (connector.authType !== 'none' && connector.encryptedSecret) {
+      plainSecret = decryptServerSecret(connector.encryptedSecret);
+    }
+
+    const legacyCandidateHeaders = { ...headers };
+    applyAuthToRequest(
+      connector.authType,
+      connector.headerName,
+      connector.username,
+      plainSecret,
+      targetUrl,
+      headers
+    );
+
+    res = await executeNodeHttpAdaptive(targetUrl, {
+      method: options.method || 'GET',
+      headers,
+      body: serializedBody,
+      verifySsl: connector.verifySsl,
+      timeoutMs: effectiveTimeoutMs,
+    });
+
+    // Adaptive FortiOS < 7.0 (e.g. 6.4.x / 6.2.x) fallback:
+    // If Bearer token gets rejected with 401 (Apache/REST API on pre-7.0 requires ?access_token=),
+    // automatically retry using ?access_token=<secret> without Authorization header.
+    if (
+      connector.provider === 'fortigate' &&
+      connector.authType === 'bearer' &&
+      plainSecret &&
+      res.httpCode === 401
+    ) {
+      const fallbackUrl = new URL(targetUrl.toString());
+      fallbackUrl.searchParams.set('access_token', plainSecret);
+      delete legacyCandidateHeaders['Authorization'];
+      delete legacyCandidateHeaders['authorization'];
+      res = await executeNodeHttpAdaptive(fallbackUrl, {
+        method: options.method || 'GET',
+        headers: legacyCandidateHeaders,
+        body: serializedBody,
+        verifySsl: connector.verifySsl,
+        timeoutMs: effectiveTimeoutMs,
+      });
+    }
+  } finally {
+    // Scrub local secret reference cleanly from memory
+    plainSecret = '';
+  }
 
   let parsedData: T | null = null;
   if (res.bodyText) {
@@ -420,14 +495,17 @@ function extractFortiOsSummary(bodyText: string): {
     const statusStr = String(json.status || '').toLowerCase();
     const detectedError = statusStr === 'error';
     const r = json.results && typeof json.results === 'object' ? json.results : {};
-    const model = r.model || (r.model_name && r.model_number ? `${r.model_name}-${r.model_number}` : r.model_name || '');
+    const model =
+      r.model ||
+      (r.model_name && r.model_number ? `${r.model_name}-${r.model_number}` : r.model_name || '');
     const version = json.version || r.version || '';
+    const build = json.build || r.build || '';
     const hostname = r.hostname || '';
     const serial = json.serial || r.serial || '';
     const vdom = json.vdom || '';
     const parts: string[] = [];
     if (model) parts.push(String(model));
-    if (version) parts.push(`FortiOS ${String(version)}`);
+    if (version) parts.push(`FortiOS ${String(version)}${build ? ` build ${build}` : ''}`);
     if (hostname) parts.push(`Host: ${String(hostname)}`);
     if (serial) parts.push(`SN: ${String(serial)}`);
     if (vdom) parts.push(`VDOM: ${String(vdom)}`);
@@ -519,37 +597,79 @@ export async function testExternalApiConnector(params: {
   }
 
   let plainSecret = '';
-  if (authType !== 'none') {
-    if (params.draft?.clearSecret) {
-      plainSecret = '';
-    } else if (params.draft?.secret && params.draft.secret.length > 0) {
-      plainSecret = params.draft.secret;
-    } else if (existing?.encryptedSecret) {
-      plainSecret = decryptServerSecret(existing.encryptedSecret);
-    }
-  }
-
-  const headers = sanitizeApiHeaders(rawDefaultHeaders);
-  const { redactedUrl } = applyAuthToRequest(
-    authType,
-    headerName,
-    username,
-    plainSecret,
-    targetUrl,
-    headers
-  );
-  plainSecret = '';
-
   const testedAt = new Date().toISOString();
+  let finalRedactedUrl = targetUrl.toString();
+
   try {
-    const res = await executeNodeHttpRequest(targetUrl, {
+    if (authType !== 'none') {
+      if (params.draft?.clearSecret) {
+        plainSecret = '';
+      } else if (params.draft?.secret && params.draft.secret.length > 0) {
+        plainSecret = params.draft.secret;
+      } else if (existing?.encryptedSecret) {
+        plainSecret = decryptServerSecret(existing.encryptedSecret);
+      }
+    }
+
+    const baseHeaders = sanitizeApiHeaders(rawDefaultHeaders);
+    const headers = { ...baseHeaders };
+    const { redactedUrl } = applyAuthToRequest(
+      authType,
+      headerName,
+      username,
+      plainSecret,
+      targetUrl,
+      headers
+    );
+    finalRedactedUrl = redactedUrl;
+
+    let res = await executeNodeHttpAdaptive(targetUrl, {
       method: 'GET',
       headers,
       verifySsl,
       timeoutMs,
     });
 
-    const fortiInfo = provider === 'fortigate' ? extractFortiOsSummary(res.bodyText) : { detectedError: false };
+    let usedLegacyFortiQueryFallback = false;
+    let triedLegacyFortiQueryFallback = false;
+
+    // Adaptive FortiOS < 7.0 (e.g. v6.4.15, 6.2.x) fallback:
+    // Pre-7.0 FortiOS Apache/REST rejects Authorization: Bearer with HTTP 401 HTML.
+    // Automatically retry using ?access_token=<API_KEY> when 401 is received.
+    if (
+      provider === 'fortigate' &&
+      authType === 'bearer' &&
+      plainSecret &&
+      res.httpCode === 401
+    ) {
+      triedLegacyFortiQueryFallback = true;
+      const legacyUrl = new URL(targetUrl.toString());
+      legacyUrl.searchParams.set('access_token', plainSecret);
+      const legacyHeaders = { ...baseHeaders };
+      delete legacyHeaders['Authorization'];
+      delete legacyHeaders['authorization'];
+
+      const legacyRes = await executeNodeHttpAdaptive(legacyUrl, {
+        method: 'GET',
+        headers: legacyHeaders,
+        verifySsl,
+        timeoutMs,
+      });
+
+      const legacyFortiInfo = extractFortiOsSummary(legacyRes.bodyText);
+      const legacyOk =
+        legacyRes.httpCode >= 200 && legacyRes.httpCode < 400 && !legacyFortiInfo.detectedError;
+
+      // Prefer legacy response if it succeeded or returned a more specific status than Apache 401 HTML
+      if (legacyOk || legacyRes.httpCode !== 401) {
+        res = legacyRes;
+        usedLegacyFortiQueryFallback = true;
+        finalRedactedUrl = redactSecretInUrl(legacyUrl, 'access_token');
+      }
+    }
+
+    const fortiInfo =
+      provider === 'fortigate' ? extractFortiOsSummary(res.bodyText) : { detectedError: false };
     const isOk = res.httpCode >= 200 && res.httpCode < 400 && !fortiInfo.detectedError;
     const preview = res.bodyText
       ? res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 260)
@@ -559,15 +679,27 @@ export async function testExternalApiConnector(params: {
     let messageFa: string;
 
     if (isOk) {
+      const legacyTagEn = usedLegacyFortiQueryFallback
+        ? ' [FortiOS < 7.0 ?access_token fallback]'
+        : '';
+      const legacyTagFa = usedLegacyFortiQueryFallback
+        ? ' [با سازگاری خودکار FortiOS زیر 7]'
+        : '';
       message = fortiInfo.summaryEn
-        ? `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.`
-        : `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).`;
+        ? `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.${legacyTagEn}`
+        : `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${legacyTagEn}`;
       messageFa = fortiInfo.summaryFa
-        ? `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.`
-        : `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).`;
+        ? `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${legacyTagFa}`
+        : `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${legacyTagFa}`;
     } else if (provider === 'fortigate' && res.httpCode === 401) {
-      message = `FortiGate returned HTTP 401 Unauthorized (${res.latencyMs} ms). Check: (1) REST API Key is exact, (2) this server IP is permitted in the REST API Admin "Trusted Hosts", and (3) FortiOS 7.x uses Bearer Token in Authorization header.`;
-      messageFa = `فورتی‌گیت خطای احراز هویت HTTP 401 برگرداند (${res.latencyMs} میلی‌ثانیه). بررسی کنید: ۱) کلید API دقیق باشد، ۲) آی‌پی این سرور در لیست Trusted Hosts ادمین API فورتی‌گیت مجاز باشد، ۳) روش احراز هویت در FortiOS 7 روی Bearer Token باشد.`;
+      const triedNoteEn = triedLegacyFortiQueryFallback
+        ? ' (Tried both Bearer header for FortiOS 7+ and ?access_token= for FortiOS 6.x)'
+        : '';
+      const triedNoteFa = triedLegacyFortiQueryFallback
+        ? ' (هر دو روش Bearer مخصوص FortiOS 7 و ?access_token= مخصوص FortiOS 6 بررسی شد)'
+        : '';
+      message = `FortiGate returned HTTP 401 Unauthorized (${res.latencyMs} ms)${triedNoteEn}. Check: (1) REST API Key is exact (regenerate if copied from GUI before saving), (2) this NetTopology server IP is allowed in the REST API Admin "Trusted Hosts" (leave empty or include server IP/subnet), and (3) admin user is active.`;
+      messageFa = `فورتی‌گیت خطای احراز هویت HTTP 401 برگرداند (${res.latencyMs} میلی‌ثانیه)${triedNoteFa}. بررسی کنید: ۱) کلید API دقیق باشد، ۲) آی‌پی سرور پنل در بخش Trusted Hosts کاربر REST API Admin مجاز شده باشد، ۳) کاربر API در فورتی‌گیت ذخیره و فعال شده باشد.`;
     } else if (provider === 'fortigate' && res.httpCode === 403) {
       message = `FortiGate returned HTTP 403 Forbidden (${res.latencyMs} ms). Check that the REST API Admin profile has System Read access on "${targetUrl.pathname}" and Trusted Hosts / VDOM permissions allow this source.`;
       messageFa = `فورتی‌گیت خطای عدم دسترسی HTTP 403 برگرداند (${res.latencyMs} میلی‌ثانیه). پروفایل دسترسی (Admin Profile) ادمین API باید مجوز خواندن مسیر «${targetUrl.pathname}» و دسترسی VDOM را داشته باشد.`;
@@ -591,7 +723,7 @@ export async function testExternalApiConnector(params: {
       status: isOk ? 'ok' : 'error',
       httpCode: res.httpCode,
       latencyMs: res.latencyMs,
-      testedUrl: redactedUrl,
+      testedUrl: finalRedactedUrl,
       message,
       messageFa,
       ...(preview ? { responsePreview: preview } : {}),
@@ -646,10 +778,12 @@ export async function testExternalApiConnector(params: {
       status: 'error',
       httpCode: null,
       latencyMs,
-      testedUrl: redactedUrl,
+      testedUrl: finalRedactedUrl,
       message,
       messageFa,
       testedAt,
     };
+  } finally {
+    plainSecret = '';
   }
 }

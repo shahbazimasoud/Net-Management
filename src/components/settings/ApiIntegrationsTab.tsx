@@ -70,8 +70,8 @@ interface ProviderPresetMeta {
 const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   {
     id: 'fortigate',
-    labelEn: 'FortiGate (FortiOS REST)',
-    labelFa: 'فایروال فورتی‌گیت (FortiGate)',
+    labelEn: 'FortiGate (FortiOS 6.x & 7.x REST)',
+    labelFa: 'فایروال فورتی‌گیت (FortiOS 6.x و 7.x)',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
     defaultHealthPath: '/api/v2/monitor/system/status',
@@ -1356,7 +1356,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                   </div>
                 </div>
 
-                {/* FortiOS 7 Guidance Banner */}
+                {/* FortiOS 6.x & 7.x Guidance Banner */}
                 {draft.provider === 'fortigate' && (
                   <div
                     className={`p-3.5 rounded-xl border text-[11px] space-y-2 ${
@@ -1369,25 +1369,25 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       <Flame className="w-4 h-4 text-rose-500 shrink-0" />
                       <span>
                         {isEn
-                          ? 'FortiOS 7.x REST API Admin Checklist'
-                          : 'راهنمای سریع اتصال به فایروال FortiGate (FortiOS 7.x)'}
+                          ? 'FortiOS 6.x & 7.x REST API Compatibility'
+                          : 'سازگاری خودکار با فورتی‌گیت (FortiOS 6.x و 7.x)'}
                       </span>
                     </div>
                     <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
                       <li>
                         {isEn
-                          ? 'Enter FortiGate IP + HTTPS admin port if custom (e.g. https://192.168.1.99:8443 or just 192.168.1.99).'
-                          : 'آدرس IP فایروال و در صورت سفارشی بودن، پورت ادمین HTTPS را وارد کنید (مثلاً 192.168.1.99 یا 192.168.1.99:8443).'}
+                          ? 'Keep Auth Method = Bearer Token: the panel tries modern Bearer header (FortiOS 7.x) first and automatically falls back to ?access_token= for FortiOS < 7.0 (e.g. 6.4.15).'
+                          : 'روش احراز هویت را روی Bearer Token بگذارید: پنل ابتدا Bearer (مخصوص FortiOS 7.x) را می‌زند و برای نسخه‌های زیر ۷ (مثل 6.4.15) به‌صورت خودکار به ?access_token= سوئیچ می‌کند.'}
                       </li>
                       <li>
                         {isEn
-                          ? 'In FortiOS 7.0 / 7.2 / 7.4 / 7.6, use Authentication Method = Bearer Token with the generated REST API Key (FortiOS 7.4+ disables URL ?access_token by default).'
-                          : 'در نسخه‌های FortiOS 7.0 / 7.2 / 7.4 / 7.6 از روش توکن Bearer استفاده کنید و API Key ساخته‌شده در بخش REST API Admin را وارد نمایید.'}
+                          ? 'Self-Signed SSL certs are accepted when "Verify SSL/TLS Certificate" is OFF (with automatic legacy TLS fallback for older FortiOS).'
+                          : 'گواهی‌های Self-Signed با خاموش بودن گزینه «بررسی گواهی SSL» به‌صورت خودکار (حتی با TLS نسخه‌های قدیمی‌تر) پذیرفته می‌شوند.'}
                       </li>
                       <li>
                         {isEn
-                          ? 'Verify this panel server IP is added to Trusted Hosts on the FortiGate REST API Admin user.'
-                          : 'مطمئن شوید IP همین سرور پنل در بخش Trusted Hosts کاربر REST API Admin روی فورتی‌گیت مجاز شده است.'}
+                          ? 'Verify this panel server IP is permitted in Trusted Hosts on the FortiGate REST API Admin user.'
+                          : 'مطمئن شوید IP همین سرور پنل در بخش Trusted Hosts کاربر REST API Admin روی فورتی‌گیت مجاز شده باشد.'}
                       </li>
                     </ul>
                   </div>

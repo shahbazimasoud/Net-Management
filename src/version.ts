@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.507.1';
+export const APP_VERSION = '1.507.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.507.2',
+    releaseDate: '2026-11-29',
+    type: 'patch',
+    title: 'پشتیبانی تطبیقی از FortiOS زیر نسخه ۷ (مثل v6.4.15 build2095) و فالبک خودکار TLS / access_token',
+    title_en: 'Add Adaptive FortiOS < 7.0 (e.g. v6.4.15) ?access_token= Fallback & Permissive Self-Signed Legacy TLS Negotiation',
+    changes: [
+      'افزودن فالبک خودکار احراز هویت برای نسخه‌های قدیمی‌تر فورتی‌گیت (`FortiOS 6.0 / 6.2 / 6.4` از جمله `v6.4.15 build2095`) در هر دو تابع `testExternalApiConnector` و `invokeExternalApiConnector`: ابتدا درخواست استاندارد مدرن با هدر `Authorization: Bearer` (مخصوص `FortiOS 7.x`) ارسال می‌شود و در صورت دریافت خطای `HTTP 401` (صفحه HTML آپاچی فورتی‌گیت در نسخه ۶)، سرور به‌صورت خودکار و شفاف همان درخواست را با پارامتر `?access_token=` (با ماسک کردن توکن در لاگ و خروجی) تکرار می‌کند.',
+      'افزودن فالبک خودکار `Legacy TLS` (`TLSv1+ / DEFAULT:@SECLEVEL=0`) در حالت خاموش بودن بررسی گواهی SSL (`verifySsl: false`) جهت برقراری ارتباط بدون خطا با گواهی‌های `Self-Signed` قدیمی و سوییچ/فایروال‌های با کلید ۱۰۲۴ بیتی یا سایفرهای قدیمی.',
+      'استخراج شماره بیلد (`build`) و نمایش اطلاعات دقیق فورتی‌گیت (`Model • FortiOS vX.Y.Z build N • Host • SN • VDOM`) همراه با به‌روزرسانی راهنمای سازگاری ۶ و ۷ در مودال `ApiIntegrationsTab`.'
+    ],
+    changes_en: [
+      'Added adaptive authentication fallback in both `testExternalApiConnector` and `invokeExternalApiConnector` for pre-7.0 FortiOS appliances (e.g., `v6.4.15 build2095`, `6.2.x`): sends standard `Authorization: Bearer` first (FortiOS 7.x), and automatically retries with `?access_token=` query parameter (strictly redacted in returned URLs) when HTTP `401` is returned.',
+      'Added adaptive legacy TLS handshake fallback (`TLSv1` / `@SECLEVEL=0` alongside `checkServerIdentity` bypass) when `Verify SSL Certificate` is disabled so self-signed certificates and older FortiOS appliances negotiate reliably.',
+      'Included FortiOS `build` number extraction in diagnostic summaries and updated the inline `ApiIntegrationsTab` compatibility checklist to cover both FortiOS 6.x and 7.x.'
+    ]
+  },
   {
     version: '1.507.1',
     releaseDate: '2026-11-28',
