@@ -9946,6 +9946,7 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
   const authServer = String(req.body?.authServer || '').trim();
   const vdom = String(req.body?.vdom || '').trim();
   const authId = req.body?.authId ?? null;
+  const userType = String(req.body?.userType || '').trim();
   const operatorUsername = String(req.body?.operatorUsername || '').trim();
   const operatorPassword = String(req.body?.operatorPassword || '');
 
@@ -9991,6 +9992,7 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
       authServer,
       vdom,
       authId,
+      userType: userType || undefined,
     });
 
     await addPortalAuditLog({

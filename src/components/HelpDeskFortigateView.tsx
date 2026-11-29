@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCheck,
+  UserX,
   Wifi,
   X,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ import {
   getHelpdeskFortigateRamSnapshot,
   patchHelpdeskFortigateRamSnapshot,
   runHelpdeskFortigateInspect,
+  setHelpdeskFortigateAutoPoll,
   subscribeHelpdeskFortigateRam,
   wipeHelpdeskFortigateRamSession,
 } from '../services/helpdeskFortigateRamSession';
@@ -115,11 +117,13 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionScopeFilter, setSessionScopeFilter] = useState<'all' | 'vpn' | 'wan' | 'internal'>('all');
   const [policiesSubView, setPoliciesSubView] = useState<'live' | 'retained'>('live');
+  const [vpnPathsViewMode, setVpnPathsViewMode] = useState<'live' | 'retained'>('live');
   const [retainedLogSearch, setRetainedLogSearch] = useState('');
   const [retainedActionFilter, setRetainedActionFilter] = useState<'all' | 'allowed' | 'denied'>('all');
 
-  // Firewall / Captive Auth action panel state
+  // Firewall / Captive Auth & De-auth action panel state
   const [authPanelOpen, setAuthPanelOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'authenticate' | 'deauthenticate'>('authenticate');
   const [authTargetIp, setAuthTargetIp] = useState('');
   const [authUsername, setAuthUsername] = useState('');
   const [authUserPassword, setAuthUserPassword] = useState('');
@@ -200,9 +204,11 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       .catch(() => {});
   }, [canAccessFortigate, loadConnectors]);
 
+  const hasLoadedData = Boolean(ram.data);
+
   // Sequential, visibility-aware auto-poll scheduler (prevents request stacking & protects FortiGate CPU)
   useEffect(() => {
-    if (!ram.autoPollMs || !ram.data || !ram.operatorPassword || !ram.connectorId) return;
+    if (!ram.autoPollMs || !hasLoadedData || !ram.operatorPassword || !ram.connectorId) return;
     let cancelled = false;
     let timerId: number | undefined;
 
@@ -242,7 +248,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [ram.autoPollMs, ram.data, ram.operatorPassword, ram.connectorId]);
+  }, [ram.autoPollMs, hasLoadedData, ram.operatorPassword, ram.connectorId]);
 
   const loadFortigateHistory = useCallback(
     async (overrides?: {
@@ -398,13 +404,29 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     });
   }, [ram.data?.retainedTrafficLogs, retainedLogSearch, retainedActionFilter]);
 
-  const openFirewallAuthPanel = () => {
+  const openFirewallAuthPanel = (mode: 'authenticate' | 'deauthenticate') => {
     setAuthFeedback(null);
-    setAuthTargetIp(ram.data?.resolvedIdentity.primaryIp || ram.targetIp || '');
-    setAuthUsername(ram.data?.resolvedIdentity.primaryUsername || ram.targetUsername || '');
+    const firstRec = ram.data?.internetAuth.records?.[0];
+    setAuthTargetIp(
+      (firstRec?.ipAddress && firstRec.ipAddress !== '-' ? firstRec.ipAddress : '') ||
+        ram.data?.resolvedIdentity.primaryIp ||
+        ram.targetIp ||
+        ''
+    );
+    setAuthUsername(
+      (firstRec?.username && firstRec.username !== '-' ? firstRec.username : '') ||
+        ram.data?.resolvedIdentity.primaryUsername ||
+        ram.targetUsername ||
+        ''
+    );
     setAuthUserPassword('');
     setAuthServerName(ram.data?.authServers?.[0]?.name || '');
-    setAuthPanelOpen((v) => !v);
+    if (authPanelOpen && authMode === mode) {
+      setAuthPanelOpen(false);
+    } else {
+      setAuthMode(mode);
+      setAuthPanelOpen(true);
+    }
   };
 
   const handleSubmitFirewallAuth = async (e?: React.FormEvent) => {
@@ -421,13 +443,25 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     setAuthBusy(true);
     setAuthFeedback(null);
     try {
+      const matchedRec = ram.data?.internetAuth.records?.find(
+        (r) =>
+          (authTargetIp.trim() && r.ipAddress === authTargetIp.trim()) ||
+          (authUsername.trim() && r.username.toLowerCase() === authUsername.trim().toLowerCase())
+      );
       const res = await triggerHelpdeskFortigateFirewallAuth({
         connectorId: ram.connectorId,
-        action: 'authenticate',
+        action: authMode,
         targetIp: authTargetIp.trim(),
         username: authUsername.trim(),
-        userPassword: authUserPassword,
-        authServer: authServerName.trim() || undefined,
+        ...(authMode === 'authenticate'
+          ? {
+              userPassword: authUserPassword,
+              authServer: authServerName.trim() || undefined,
+            }
+          : {
+              authId: matchedRec?.id ?? null,
+              userType: matchedRec?.method.toLowerCase().includes('fsso') ? 'fsso' : 'firewall',
+            }),
         vdom: ram.vdom.trim() || ram.data?.firewallSystem.vdom || undefined,
         operatorUsername: ram.operatorUsername.trim(),
         operatorPassword: ram.operatorPassword,
@@ -441,8 +475,19 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     } catch (err: any) {
       setAuthUserPassword('');
       const msg = isEn
-        ? String(err?.message || 'FortiGate authentication failed.')
-        : String(err?.errorFa || err?.message || 'احراز هویت کاربر در فورتی‌گیت ناموفق بود.');
+        ? String(
+            err?.message ||
+              (authMode === 'deauthenticate'
+                ? 'FortiGate de-authentication failed.'
+                : 'FortiGate authentication failed.')
+          )
+        : String(
+            err?.errorFa ||
+              err?.message ||
+              (authMode === 'deauthenticate'
+                ? 'لغو احراز هویت کاربر در فورتی‌گیت ناموفق بود.'
+                : 'احراز هویت کاربر در فورتی‌گیت ناموفق بود.')
+          );
       setAuthFeedback({ ok: false, text: msg });
     } finally {
       setAuthBusy(false);
@@ -453,6 +498,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     id?: number | string | null;
     ipAddress: string;
     username: string;
+    method: string;
     vdom: string;
   }) => {
     if (!ram.connectorId || !ram.operatorUsername || !ram.operatorPassword) return;
@@ -465,6 +511,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
         targetIp: rec.ipAddress,
         username: rec.username,
         authId: rec.id ?? null,
+        userType: rec.method.toLowerCase().includes('fsso') ? 'fsso' : 'firewall',
         vdom: rec.vdom || ram.vdom.trim() || undefined,
         operatorUsername: ram.operatorUsername.trim(),
         operatorPassword: ram.operatorPassword,
@@ -699,9 +746,10 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+        {/* Row 1: HelpDesk Operator Credentials + FortiGate Connector */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-end">
           {/* Operator Username */}
-          <div className="lg:col-span-2 min-w-0">
+          <div className="min-w-0">
             <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
               {isEn ? 'Operator Username' : 'نام کاربری اپراتور'}
             </label>
@@ -713,13 +761,13 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                 patchHelpdeskFortigateRamSnapshot({ operatorUsername: e.target.value })
               }
               placeholder={currentUser?.username || 'helpdesk_op'}
-              className={`w-full min-w-0 px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
+              className={`w-full min-w-0 h-[38px] px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
               required
             />
           </div>
 
           {/* Operator Password */}
-          <div className="lg:col-span-2 min-w-0">
+          <div className="min-w-0">
             <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
               {isEn ? 'Operator Password (RAM)' : 'رمز عبور اپراتور (RAM)'}
             </label>
@@ -733,7 +781,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   patchHelpdeskFortigateRamSnapshot({ operatorPassword: e.target.value })
                 }
                 placeholder="••••••••"
-                className={`w-full min-w-0 px-3 py-2 pe-9 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
+                className={`w-full min-w-0 h-[38px] px-3 py-2 pe-9 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
                 required
               />
               <button
@@ -748,7 +796,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           </div>
 
           {/* FortiGate Connector Selector */}
-          <div className="lg:col-span-3 min-w-0">
+          <div className="min-w-0">
             <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
               {isEn ? 'FortiGate Firewall (API)' : 'فایروال فورتی‌گیت (API)'}
             </label>
@@ -757,7 +805,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
               onChange={(e) =>
                 patchHelpdeskFortigateRamSnapshot({ connectorId: e.target.value })
               }
-              className={`w-full px-3 py-2 rounded-lg border text-xs outline-none ${inputCls}`}
+              className={`w-full min-w-0 h-[38px] px-3 py-2 rounded-lg border text-xs outline-none ${inputCls}`}
             >
               {ram.connectors.length === 0 ? (
                 <option value="">
@@ -772,9 +820,12 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
               )}
             </select>
           </div>
+        </div>
 
+        {/* Row 2: Target IP, Target Username, Optional VDOM, and Spacious Action Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5 items-end">
           {/* Target User IP */}
-          <div className="lg:col-span-2 min-w-0">
+          <div className="lg:col-span-4 min-w-0">
             <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
               {isEn ? 'Target IP Address' : 'آی‌پی سیستم / کاربر'}
             </label>
@@ -784,12 +835,12 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
               value={ram.targetIp}
               onChange={(e) => patchHelpdeskFortigateRamSnapshot({ targetIp: e.target.value })}
               placeholder="10.10.20.45"
-              className={`w-full min-w-0 px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
+              className={`w-full min-w-0 h-[38px] px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
             />
           </div>
 
           {/* Target Username */}
-          <div className="lg:col-span-2 min-w-0">
+          <div className="lg:col-span-3 min-w-0">
             <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
               {isEn ? 'Target Username' : 'نام کاربری هدف'}
             </label>
@@ -801,23 +852,38 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                 patchHelpdeskFortigateRamSnapshot({ targetUsername: e.target.value })
               }
               placeholder="a.rezaei"
-              className={`w-full min-w-0 px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
+              className={`w-full min-w-0 h-[38px] px-3 py-2 rounded-lg border text-xs font-mono outline-none transition ${inputCls}`}
             />
           </div>
 
-          {/* Action Buttons */}
-          <div className="lg:col-span-1 min-w-0 flex items-center gap-1.5">
+          {/* Optional VDOM */}
+          <div className="lg:col-span-2 min-w-0">
+            <label className={`block text-xs font-medium mb-1.5 ${textMuted}`}>
+              {isEn ? 'VDOM (Optional)' : 'VDOM (اختیاری)'}
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={ram.vdom}
+              onChange={(e) => patchHelpdeskFortigateRamSnapshot({ vdom: e.target.value })}
+              placeholder={ram.data?.firewallSystem.vdom || 'root'}
+              className={`w-full min-w-0 h-[38px] px-3 py-2 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+            />
+          </div>
+
+          {/* Spacious Action Buttons inside bounds */}
+          <div className="sm:col-span-2 lg:col-span-3 min-w-0 flex items-center justify-end gap-2">
             <button
               type="submit"
               disabled={ram.loading || !ram.connectorId}
-              className="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold transition whitespace-nowrap cursor-pointer"
+              className="flex-1 min-w-[130px] h-[38px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap cursor-pointer"
             >
               {ram.loading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               ) : (
-                <Search className="w-3.5 h-3.5 shrink-0" />
+                <Search className="w-4 h-4 shrink-0" />
               )}
-              <span>{isEn ? 'Inspect' : 'بررسی'}</span>
+              <span>{isEn ? 'Inspect User' : 'بررسی کاربر'}</span>
             </button>
             <button
               type="button"
@@ -828,31 +894,23 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   : 'پاک‌سازی رمز اپراتور و نتایج از حافظه RAM'
               }
               aria-label={isEn ? 'Wipe RAM session' : 'پاک‌سازی حافظه موقت'}
-              className={`shrink-0 h-[34px] w-[34px] flex items-center justify-center rounded-lg border transition cursor-pointer ${
+              className={`shrink-0 h-[38px] w-[38px] flex items-center justify-center rounded-lg border transition cursor-pointer ${
                 isLightMode
                   ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
               }`}
             >
-              <Eraser className="w-3.5 h-3.5" />
+              <Eraser className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Optional VDOM row when available or custom */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={textMuted}>{isEn ? 'VDOM (Optional):' : 'VDOM (اختیاری):'}</span>
-            <input
-              type="text"
-              dir="ltr"
-              value={ram.vdom}
-              onChange={(e) => patchHelpdeskFortigateRamSnapshot({ vdom: e.target.value })}
-              placeholder={ram.data?.firewallSystem.vdom || 'root'}
-              className={`w-36 px-2.5 py-1 rounded-md border text-xs font-mono outline-none ${inputCls}`}
-            />
+        {/* VDOM quick selector & Hint Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
             {ram.data && ram.data.firewallSystem.availableVdoms.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1">
+              <>
+                <span className={textMuted}>{isEn ? 'Quick VDOM:' : 'انتخاب سریع VDOM:'}</span>
                 {ram.data.firewallSystem.availableVdoms.slice(0, 6).map((vd) => (
                   <button
                     key={vd}
@@ -869,7 +927,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     {vd}
                   </button>
                 ))}
-              </div>
+              </>
             )}
           </div>
           <span className={textMuted}>
@@ -1222,28 +1280,53 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={openFirewallAuthPanel}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                    authPanelOpen
-                      ? isLightMode
-                        ? 'bg-slate-200 text-slate-800'
-                        : 'bg-slate-800 text-slate-200'
-                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  }`}
-                >
-                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {authPanelOpen
-                      ? isEn
-                        ? 'Close Auth Form'
-                        : 'بستن فرم احراز هویت'
-                      : isEn
-                      ? 'Authenticate User'
-                      : 'احراز هویت در فورتی‌گیت'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openFirewallAuthPanel('authenticate')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      authPanelOpen && authMode === 'authenticate'
+                        ? isLightMode
+                          ? 'bg-slate-200 text-slate-800'
+                          : 'bg-slate-800 text-slate-200'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {authPanelOpen && authMode === 'authenticate'
+                        ? isEn
+                          ? 'Close Form'
+                          : 'بستن فرم'
+                        : isEn
+                        ? 'Authenticate'
+                        : 'احراز هویت'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openFirewallAuthPanel('deauthenticate')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      authPanelOpen && authMode === 'deauthenticate'
+                        ? isLightMode
+                          ? 'bg-slate-200 text-slate-800'
+                          : 'bg-slate-800 text-slate-200'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white'
+                    }`}
+                  >
+                    <UserX className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {authPanelOpen && authMode === 'deauthenticate'
+                        ? isEn
+                          ? 'Close Form'
+                          : 'بستن فرم'
+                        : isEn
+                        ? 'De-authenticate'
+                        : 'لغو احراز هویت'}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               {authFeedback && (
@@ -1277,14 +1360,39 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   onSubmit={handleSubmitFirewallAuth}
                   className={`rounded-lg border p-3.5 space-y-3 ${subSurfaceBg}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`text-xs font-bold ${textPrimary}`}>
-                      {isEn
-                        ? 'Trigger FortiGate Firewall User Authentication'
-                        : 'اجرای احراز هویت کاربر روی فایروال فورتی‌گیت'}
-                    </span>
-                    <span className={`text-[10px] ${textMuted}`}>
-                      {isEn ? 'POST /monitor/user/firewall/auth' : 'نیازمند دسترسی Write در پروفایل API'}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] font-semibold ${
+                        isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setAuthMode('authenticate')}
+                        className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                          authMode === 'authenticate'
+                            ? 'bg-emerald-600 text-white'
+                            : textMuted
+                        }`}
+                      >
+                        {isEn ? 'Authenticate User' : 'ثبت احراز هویت'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuthMode('deauthenticate')}
+                        className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                          authMode === 'deauthenticate'
+                            ? 'bg-rose-600 text-white'
+                            : textMuted
+                        }`}
+                      >
+                        {isEn ? 'De-authenticate User' : 'لغو احراز هویت (Kick)'}
+                      </button>
+                    </div>
+                    <span className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                      {authMode === 'authenticate'
+                        ? 'POST /monitor/user/firewall/auth'
+                        : 'POST /monitor/user/firewall/deauth'}
                     </span>
                   </div>
 
@@ -1305,63 +1413,73 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     </div>
                     <div>
                       <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-                        {isEn ? 'Target Username' : 'نام کاربری'}
+                        {authMode === 'authenticate'
+                          ? isEn
+                            ? 'Target Username'
+                            : 'نام کاربری'
+                          : isEn
+                          ? 'Target Username (Optional)'
+                          : 'نام کاربری (اختیاری)'}
                       </label>
                       <input
                         type="text"
                         dir="ltr"
-                        required
+                        required={authMode === 'authenticate'}
                         value={authUsername}
                         onChange={(e) => setAuthUsername(e.target.value)}
                         placeholder="a.rezaei"
                         className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
                       />
                     </div>
-                    <div>
-                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-                        {isEn ? 'User Password (RAM only, if required)' : 'رمز کاربر هدف (فقط RAM در صورت نیاز)'}
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showAuthUserPassword ? 'text' : 'password'}
-                          dir="ltr"
-                          value={authUserPassword}
-                          onChange={(e) => setAuthUserPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className={`w-full px-2.5 py-1.5 pe-8 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowAuthUserPassword((v) => !v)}
-                          className={`absolute inset-y-0 end-2 flex items-center cursor-pointer ${textMuted}`}
-                        >
-                          {showAuthUserPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-                        {isEn ? 'LDAP / RADIUS Server (Optional)' : 'نام سرور LDAP / RADIUS (اختیاری)'}
-                      </label>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        list="fg-auth-servers-list"
-                        value={authServerName}
-                        onChange={(e) => setAuthServerName(e.target.value)}
-                        placeholder={ram.data.authServers?.[0]?.name || 'AD-LDAP'}
-                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
-                      />
-                      {ram.data.authServers && ram.data.authServers.length > 0 && (
-                        <datalist id="fg-auth-servers-list">
-                          {ram.data.authServers.map((s) => (
-                            <option key={`${s.type}-${s.name}`} value={s.name}>
-                              {s.type.toUpperCase()} {s.serverHost ? `(${s.serverHost})` : ''}
-                            </option>
-                          ))}
-                        </datalist>
-                      )}
-                    </div>
+                    {authMode === 'authenticate' && (
+                      <>
+                        <div>
+                          <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                            {isEn ? 'User Password (RAM only, if required)' : 'رمز کاربر هدف (فقط RAM در صورت نیاز)'}
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={showAuthUserPassword ? 'text' : 'password'}
+                              dir="ltr"
+                              value={authUserPassword}
+                              onChange={(e) => setAuthUserPassword(e.target.value)}
+                              placeholder="••••••••"
+                              className={`w-full px-2.5 py-1.5 pe-8 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowAuthUserPassword((v) => !v)}
+                              className={`absolute inset-y-0 end-2 flex items-center cursor-pointer ${textMuted}`}
+                            >
+                              {showAuthUserPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                            {isEn ? 'LDAP / RADIUS Server (Optional)' : 'نام سرور LDAP / RADIUS (اختیاری)'}
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            list="fg-auth-servers-list"
+                            value={authServerName}
+                            onChange={(e) => setAuthServerName(e.target.value)}
+                            placeholder={ram.data.authServers?.[0]?.name || 'AD-LDAP'}
+                            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                          />
+                          {ram.data.authServers && ram.data.authServers.length > 0 && (
+                            <datalist id="fg-auth-servers-list">
+                              {ram.data.authServers.map((s) => (
+                                <option key={`${s.type}-${s.name}`} value={s.name}>
+                                  {s.type.toUpperCase()} {s.serverHost ? `(${s.serverHost})` : ''}
+                                </option>
+                              ))}
+                            </datalist>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
@@ -1379,14 +1497,28 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     <button
                       type="submit"
                       disabled={authBusy}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-semibold cursor-pointer ${
+                        authMode === 'deauthenticate'
+                          ? 'bg-rose-600 hover:bg-rose-500'
+                          : 'bg-emerald-600 hover:bg-emerald-500'
+                      }`}
                     >
                       {authBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : authMode === 'deauthenticate' ? (
+                        <UserX className="w-3.5 h-3.5" />
                       ) : (
                         <UserCheck className="w-3.5 h-3.5" />
                       )}
-                      <span>{isEn ? 'Authenticate on FortiGate' : 'ثبت احراز هویت روی فورتی‌گیت'}</span>
+                      <span>
+                        {authMode === 'deauthenticate'
+                          ? isEn
+                            ? 'De-authenticate on FortiGate'
+                            : 'لغو احراز هویت در فورتی‌گیت'
+                          : isEn
+                          ? 'Authenticate on FortiGate'
+                          : 'ثبت احراز هویت روی فورتی‌گیت'}
+                      </span>
                     </button>
                   </div>
                 </form>
@@ -1436,14 +1568,15 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           <td className={`py-2 text-end font-mono tabular-nums ${textMuted}`}>
                             <div className="inline-flex items-center gap-2">
                               <span>{formatDurationHuman(rec.durationSec, isEn)}</span>
-                              {!rec.method.toLowerCase().includes('fsso') && rec.ipAddress !== '-' && (
+                              {(rec.ipAddress !== '-' || rec.id !== null) && (
                                 <button
                                   type="button"
                                   disabled={authBusy}
                                   onClick={() => void handleDeauthRow(rec)}
-                                  className="px-1.5 py-0.5 rounded border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 text-[10px] cursor-pointer disabled:opacity-40"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 text-[10px] font-semibold cursor-pointer disabled:opacity-40"
                                 >
-                                  {isEn ? 'De-auth' : 'لغو Auth'}
+                                  <UserX className="w-3 h-3" />
+                                  <span>{isEn ? 'De-auth' : 'لغو Auth'}</span>
                                 </button>
                               )}
                             </div>
@@ -1563,7 +1696,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           autoPollMs={ram.autoPollMs}
           busy={ram.loading || ram.polling}
           onMeasureNow={() => void runHelpdeskFortigateInspect({ isLivePoll: true })}
-          onSetAutoPoll={(ms) => patchHelpdeskFortigateRamSnapshot({ autoPollMs: ms })}
+          onSetAutoPoll={(ms) => setHelpdeskFortigateAutoPoll(ms)}
         />
       )}
 
@@ -2218,110 +2351,188 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
             )}
           </div>
 
-          {/* Internal Paths Currently Accessed via FortiClient / VPN */}
-          <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Server className="w-4 h-4 text-amber-500" />
-                <div>
-                  <h3 className={`text-sm font-bold ${textPrimary}`}>
-                    {isEn
-                      ? 'Internal Paths & Servers Currently Accessed via FortiClient / VPN'
-                      : 'مسیرها و سرورهای داخلی در حال استفاده از طریق فورتی‌کلاینت (VPN)'}
-                  </h3>
-                  <p className={`text-[11px] ${textMuted}`}>
-                    {isEn
-                      ? 'Correlates the user’s VPN tunnel IP and SSL/IPsec tunnel interface against active FortiGate sessions to private internal destinations.'
-                      : 'تطبیق آی‌پی تونل VPN و اینترفیس ssl/ipsec با نشست‌های فعال فایروال به سمت مقصدهای شبکه داخلی سازمان.'}
-                  </p>
-                </div>
-              </div>
-              <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
-                {ram.data.vpnStatus.internalPaths.length}
-              </span>
-            </div>
+          {/* Internal Paths Accessed via FortiClient / VPN (Live vs Retained History + Full Host/DNS Records) */}
+          {(() => {
+            const livePaths = ram.data.vpnStatus.internalPaths || [];
+            const retainedPaths = ram.data.vpnStatus.historicalInternalPaths || [];
+            const activePaths = vpnPathsViewMode === 'live' ? livePaths : retainedPaths;
+            return (
+              <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Server className="w-4 h-4 text-amber-500 shrink-0" />
+                    <div>
+                      <h3 className={`text-sm font-bold ${textPrimary}`}>
+                        {isEn
+                          ? 'Internal Paths, DNS Records & Servers via FortiClient / VPN'
+                          : 'مسیرها، رکوردها و سرورهای داخلی از طریق فورتی‌کلاینت (VPN)'}
+                      </h3>
+                      <p className={`text-[11px] ${textMuted}`}>
+                        {vpnPathsViewMode === 'live'
+                          ? isEn
+                            ? 'Live open VPN tunnel flows correlated with internal DNS/SNI/PTR records & CMDB address objects.'
+                            : 'نشست‌های باز هم‌اکنون تونل VPN همراه با رکوردهای DNS/SNI/PTR و آبجکت‌های آدرس CMDB فورتی‌گیت.'
+                          : isEn
+                          ? 'Retained history of internal servers & records accessed over FortiClient/VPN (from FortiGate logs & session history).'
+                          : 'تاریخچه نگهداری‌شده مسیرها و رکوردهای داخلی مصرف‌شده در فورتی‌کلاینت (از لاگ‌های فورتی‌گیت و تاریخچه نشست).'}
+                      </p>
+                    </div>
+                  </div>
 
-            {ram.data.vpnStatus.internalPaths.length === 0 ? (
-              <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                {ram.data.vpnStatus.hasActiveVpn
-                  ? isEn
-                    ? 'User VPN is connected, but no active sessions to internal private IP destinations are open at this exact moment.'
-                    : 'VPN کاربر متصل است، اما در این لحظه سشن فعالی به سمت IPها و سرویس‌های شبکه داخلی باز نیست.'
-                  : isEn
-                  ? 'No active VPN tunnel detected, so no FortiClient internal paths are active.'
-                  : 'تونل VPN فعالی یافت نشد تا مسیر داخلی فورتی‌کلاینت نمایش داده شود.'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr
-                      className={`border-b text-[11px] ${
-                        isLightMode ? 'border-slate-200' : 'border-slate-800'
-                      } ${textMuted}`}
+                  <div
+                    className={`inline-flex items-center rounded-lg border p-0.5 text-xs font-semibold shrink-0 ${
+                      isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setVpnPathsViewMode('live')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition whitespace-nowrap cursor-pointer ${
+                        vpnPathsViewMode === 'live'
+                          ? 'bg-amber-600 text-white'
+                          : isLightMode
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
                     >
-                      <th className="py-2 text-start font-medium">{isEn ? 'Internal Destination' : 'مسیر / سرور داخلی'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Ports & Services' : 'پورت‌ها و سرویس‌ها'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Tunnel -> Out Intf' : 'تونل -> اینترفیس مقصد'}</th>
-                      <th className="py-2 text-start font-medium">{isEn ? 'Matched Policies' : 'پالیسی‌ها'}</th>
-                      <th className="py-2 text-end font-medium">{isEn ? 'Sessions / Traffic' : 'سشن / حجم'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/30">
-                    {ram.data.vpnStatus.internalPaths.map((p, idx) => (
-                      <tr key={`${p.srcTunnelIp}-${p.destinationIp}-${idx}`}>
-                        <td className="py-2.5 font-mono" dir="ltr">
-                          {(p.destinationHostname || p.destinationAddressLabel) && (
-                            <div className="font-bold text-amber-500">
-                              {p.destinationHostname || p.destinationAddressLabel}
-                            </div>
-                          )}
-                          <div className={`font-bold ${textPrimary}`}>{p.destinationIp}</div>
-                        </td>
-                        <td className="py-2.5">
-                          <div className="flex flex-wrap gap-1" dir="ltr">
-                            {p.destinationPorts.slice(0, 8).map((port) => (
-                              <span
-                                key={port}
-                                className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold ${
-                                  isLightMode
-                                    ? 'bg-amber-50 text-amber-800'
-                                    : 'bg-amber-500/15 text-amber-300'
-                                }`}
-                              >
-                                :{port}
-                              </span>
-                            ))}
-                            {p.applications.slice(0, 4).map((app) => (
-                              <span
-                                key={app}
-                                className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
-                                  isLightMode
-                                    ? 'bg-slate-100 text-slate-700'
-                                    : 'bg-slate-800 text-slate-300'
-                                }`}
-                              >
-                                {app}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className={`py-2.5 font-mono text-[11px] ${textSecondary}`} dir="ltr">
-                          {p.srcTunnelIp} ({p.srcInterface}) → {p.dstInterface}
-                        </td>
-                        <td className={`py-2.5 text-[11px] ${textSecondary}`}>
-                          {p.policyNames.join(', ') || '-'}
-                        </td>
-                        <td className={`py-2.5 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
-                          {p.sessionCount} · {formatBytesHuman(p.totalBytes)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>{isEn ? `Live Now (${livePaths.length})` : `لایو هم‌اکنون (${livePaths.length})`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVpnPathsViewMode('retained')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition whitespace-nowrap cursor-pointer ${
+                        vpnPathsViewMode === 'retained'
+                          ? 'bg-indigo-600 text-white'
+                          : isLightMode
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>{isEn ? `Retained History (${retainedPaths.length})` : `تاریخچه نگهداری‌شده (${retainedPaths.length})`}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {activePaths.length === 0 ? (
+                  <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                    {vpnPathsViewMode === 'live'
+                      ? ram.data.vpnStatus.hasActiveVpn
+                        ? isEn
+                          ? 'User VPN is connected, but no active sessions to internal private IP destinations are open at this exact moment. Switch to "Retained History" above to see past internal destinations.'
+                          : 'VPN کاربر متصل است، اما در این لحظه سشن فعالی به سمت IPهای شبکه داخلی باز نیست. برای مشاهده مسیرهای قبلی روی تب «تاریخچه نگهداری‌شده» کلیک کنید.'
+                        : isEn
+                        ? 'No active VPN tunnel detected right now. Check "Retained History" above for past FortiClient internal paths.'
+                        : 'تونل VPN فعالی در این لحظه یافت نشد. برای مسیرهای قبلی تب «تاریخچه نگهداری‌شده» را بررسی کنید.'
+                      : isEn
+                      ? 'No retained VPN / FortiClient internal path history found for this user.'
+                      : 'هیچ مسیر داخلی در تاریخچه VPN / فورتی‌کلاینت برای این کاربر یافت نشد.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[520px]">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr
+                          className={`border-b text-[11px] ${
+                            isLightMode ? 'border-slate-200' : 'border-slate-800'
+                          } ${textMuted}`}
+                        >
+                          <th className="py-2 text-start font-medium">
+                            {isEn ? 'Internal Record / Hostname & IP' : 'رکورد / نام سرور داخلی و IP'}
+                          </th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Ports & Services' : 'پورت‌ها و سرویس‌ها'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Tunnel -> Out Intf' : 'تونل -> اینترفیس مقصد'}</th>
+                          <th className="py-2 text-start font-medium">{isEn ? 'Matched Policies' : 'پالیسی‌ها'}</th>
+                          <th className="py-2 text-end font-medium">
+                            {vpnPathsViewMode === 'retained'
+                              ? isEn
+                                ? 'Last Seen / Traffic'
+                                : 'آخرین مشاهده / حجم'
+                              : isEn
+                              ? 'Sessions / Traffic'
+                              : 'سشن / حجم'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/30">
+                        {activePaths.map((p, idx) => {
+                          const hasHost = Boolean(p.destinationHostname);
+                          const hasCmdb = Boolean(p.destinationAddressLabel && p.destinationAddressLabel !== p.destinationHostname);
+                          return (
+                            <tr key={`${vpnPathsViewMode}-${p.srcTunnelIp}-${p.destinationIp}-${idx}`}>
+                              <td className="py-2.5 font-mono" dir="ltr">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {hasHost && (
+                                    <span className="font-bold text-amber-500">
+                                      {p.destinationHostname}
+                                    </span>
+                                  )}
+                                  {hasCmdb && (
+                                    <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-400 text-[10px] font-semibold">
+                                      {p.destinationAddressLabel}
+                                    </span>
+                                  )}
+                                  {!hasHost && !hasCmdb && (
+                                    <span className={`text-[10px] italic ${textMuted}`}>
+                                      {isEn ? 'No PTR/CMDB record' : 'بدون رکورد DNS/CMDB'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className={`font-bold ${textPrimary}`}>{p.destinationIp}</div>
+                              </td>
+                              <td className="py-2.5">
+                                <div className="flex flex-wrap gap-1" dir="ltr">
+                                  {p.destinationPorts.slice(0, 8).map((port) => (
+                                    <span
+                                      key={port}
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold ${
+                                        isLightMode
+                                          ? 'bg-amber-50 text-amber-800'
+                                          : 'bg-amber-500/15 text-amber-300'
+                                      }`}
+                                    >
+                                      :{port}
+                                    </span>
+                                  ))}
+                                  {p.applications.slice(0, 4).map((app) => (
+                                    <span
+                                      key={app}
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                                        isLightMode
+                                          ? 'bg-slate-100 text-slate-700'
+                                          : 'bg-slate-800 text-slate-300'
+                                      }`}
+                                    >
+                                      {app}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className={`py-2.5 font-mono text-[11px] ${textSecondary}`} dir="ltr">
+                                {p.srcTunnelIp} ({p.srcInterface}) → {p.dstInterface}
+                              </td>
+                              <td className={`py-2.5 text-[11px] ${textSecondary}`}>
+                                {p.policyNames.join(', ') || '-'}
+                              </td>
+                              <td className={`py-2.5 text-end font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                                <div>
+                                  {p.sessionCount} · {formatBytesHuman(p.totalBytes)}
+                                </div>
+                                {vpnPathsViewMode === 'retained' && p.lastSeen && p.lastSeen !== '-' && (
+                                  <div className={`text-[10px] ${textMuted}`}>{p.lastSeen}</div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

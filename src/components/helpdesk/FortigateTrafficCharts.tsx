@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowUpRight, Globe, Network, RefreshCw } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowUpRight, Globe, History, Network, RefreshCw } from 'lucide-react';
 import { HelpdeskFortigateInspectionResult } from '../../services/api';
 import {
   FortigateBandwidthSample,
@@ -50,6 +50,8 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
   busy = false,
 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [appsViewMode, setAppsViewMode] = useState<'live' | 'retained'>('live');
+  const [destsViewMode, setDestsViewMode] = useState<'live' | 'retained'>('live');
 
   const surfaceCls = isLightMode
     ? 'bg-white border-slate-200 shadow-sm'
@@ -135,10 +137,15 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
   const txShare = Math.round((totalTx / totalVol) * 100);
   const rxShare = 100 - txShare;
 
-  const topApps = data.trafficSummary.topApplications || [];
-  const maxAppBytes = Math.max(1, ...topApps.map((a) => a.totalBytes));
-  const topDests = data.trafficSummary.topDestinations || [];
-  const maxDestBytes = Math.max(1, ...topDests.map((d) => d.totalBytes));
+  const liveApps = data.trafficSummary.topApplications || [];
+  const retainedApps = data.trafficSummary.historicalTopApplications || [];
+  const activeApps = appsViewMode === 'live' ? liveApps : retainedApps;
+  const maxAppBytes = Math.max(1, ...activeApps.map((a) => a.totalBytes));
+
+  const liveDests = data.trafficSummary.topDestinations || [];
+  const retainedDests = data.trafficSummary.historicalTopDestinations || [];
+  const activeDests = destsViewMode === 'live' ? liveDests : retainedDests;
+  const maxDestBytes = Math.max(1, ...activeDests.map((d) => d.totalBytes));
 
   return (
     <div className="space-y-5">
@@ -146,18 +153,26 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
       <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceCls}`}>
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Activity className="w-4 h-4 text-teal-500 shrink-0" />
               <h3 className={`text-sm font-bold ${textPrimary}`}>
                 {isEn
                   ? 'Live Send (TX) & Receive (RX) Throughput Chart'
                   : 'نمودار لحظه‌ای سرعت ارسال (Send / TX) و دریافت (Receive / RX)'}
               </h3>
+              {autoPollMs > 0 && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-teal-500/15 text-teal-500">
+                  <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
+                  {isEn
+                    ? `Auto ${autoPollMs / 1000}s Active`
+                    : `بروزرسانی خودکار هر ${autoPollMs / 1000} ثانیه`}
+                </span>
+              )}
             </div>
             <p className={`text-xs mt-0.5 ${textMuted}`}>
               {isEn
-                ? 'Calculated strictly from live FortiGate firewall session counter deltas between real polls.'
-                : 'محاسبه‌شده منحصراً از اختلاف شمارنده‌های واقعی سشن‌ها در فورتی‌گیت بین نمونه‌برداری‌های متوالی.'}
+                ? 'Calculated strictly from live FortiGate firewall session counter deltas between real polls (Default: 5s).'
+                : 'محاسبه‌شده منحصراً از اختلاف شمارنده‌های واقعی سشن‌ها در فورتی‌گیت بین نمونه‌برداری‌های متوالی (پیش‌فرض: هر ۵ ثانیه).'}
             </p>
           </div>
 
@@ -468,43 +483,88 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
         )}
       </div>
 
-      {/* Breakdown Row: Top Applications & Top Destinations */}
+      {/* Breakdown Row: Top Applications & Top Destinations (With Live vs Retained History Tabs) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Top Applications Bandwidth Bar Chart */}
         <div className={`rounded-xl border p-4 space-y-3 ${surfaceCls}`}>
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <Globe className="w-4 h-4 text-sky-500 shrink-0" />
-              <h4 className={`text-xs font-bold ${textPrimary}`}>
+              <h4 className={`text-xs font-bold truncate ${textPrimary}`}>
                 {isEn
                   ? 'Top Applications / Services by Bandwidth'
                   : 'پرمصرف‌ترین سرویس‌ها و اپلیکیشن‌ها (پهنای‌باند)'}
               </h4>
             </div>
-            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
-              {topApps.length}
-            </span>
+
+            <div
+              className={`inline-flex items-center rounded-lg border p-0.5 text-[10px] font-semibold shrink-0 ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setAppsViewMode('live')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
+                  appsViewMode === 'live'
+                    ? 'bg-sky-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Activity className="w-3 h-3" />
+                <span>{isEn ? `Live (${liveApps.length})` : `لایو (${liveApps.length})`}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppsViewMode('retained')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
+                  appsViewMode === 'retained'
+                    ? 'bg-indigo-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <History className="w-3 h-3" />
+                <span>
+                  {isEn ? `Retained History (${retainedApps.length})` : `تاریخچه (${retainedApps.length})`}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {topApps.length === 0 ? (
+          {activeApps.length === 0 ? (
             <div className={`rounded-lg border p-4 text-center text-xs ${innerCls} ${textMuted}`}>
-              {isEn
-                ? 'No active session applications observed on FortiGate for this user/IP.'
-                : 'هیچ سشن فعالی برای تفکیک مصرف سرویس‌ها روی فورتی‌گیت یافت نشد.'}
+              {appsViewMode === 'live'
+                ? isEn
+                  ? 'No active session applications right now. Switch to "Retained History" to see closed/past apps.'
+                  : 'در این لحظه سشن فعالی باز نیست. برای مشاهده سرویس‌های قبلی روی تب «تاریخچه» کلیک کنید.'
+                : isEn
+                ? 'No retained application records yet for this query.'
+                : 'هنوز رکوردی در تاریخچه سرویس‌های این کاربر ثبت نشده است.'}
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {topApps.slice(0, 7).map((app) => {
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pe-1">
+              {activeApps.slice(0, 14).map((app) => {
                 const txPct = Math.max(2, Math.round((app.txBytes / maxAppBytes) * 100));
                 const rxPct = Math.max(2, Math.round((app.rxBytes / maxAppBytes) * 100));
                 const sumPct = Math.min(100, Math.round((app.totalBytes / maxAppBytes) * 100));
                 const hosts = Array.isArray(app.topHosts) ? app.topHosts : [];
                 return (
-                  <div key={app.name} className="space-y-1">
+                  <div key={`${appsViewMode}-${app.name}`} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className={`font-mono font-semibold truncate ${textPrimary}`} dir="ltr">
-                        {app.name}
-                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`font-mono font-semibold truncate ${textPrimary}`} dir="ltr">
+                          {app.name}
+                        </span>
+                        {appsViewMode === 'retained' && app.lastSeen && app.lastSeen !== '-' && (
+                          <span className={`text-[10px] font-mono shrink-0 ${textMuted}`} dir="ltr">
+                            {app.lastSeen}
+                          </span>
+                        )}
+                      </div>
                       <span className={`text-[11px] font-mono tabular-nums shrink-0 ${textMuted}`} dir="ltr">
                         {formatBytesHuman(app.totalBytes)} ({app.sessionCount})
                       </span>
@@ -526,17 +586,27 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                       />
                     </div>
                     {hosts.length > 0 && (
-                      <div className={`flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-mono ${textMuted}`} dir="ltr">
-                        {hosts.map((h, hIdx) => {
-                          const label = h.address
-                            ? `${h.address} (${h.ip}${h.port ? `:${h.port}` : ''})`
-                            : `${h.ip}${h.port ? `:${h.port}` : ''}`;
-                          return (
-                            <span key={`${h.ip}-${h.port ?? hIdx}`} className="truncate max-w-full">
-                              ↳ {label}
+                      <div className="flex flex-wrap gap-1.5 pt-0.5" dir="ltr">
+                        {hosts.map((h, hIdx) => (
+                          <span
+                            key={`${h.ip}-${h.port ?? hIdx}`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono max-w-full ${
+                              isLightMode
+                                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                : 'bg-slate-950 border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {h.address && (
+                              <span className="font-semibold text-sky-500 truncate max-w-[190px]">
+                                {h.address}
+                              </span>
+                            )}
+                            <span className={h.address ? textMuted : `${textPrimary} font-semibold`}>
+                              {h.address ? `(${h.ip}${h.port ? `:${h.port}` : ''})` : `${h.ip}${h.port ? `:${h.port}` : ''}`}
                             </span>
-                          );
-                        })}
+                            <span className={textMuted}>· {formatBytesHuman(h.bytes)}</span>
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -548,37 +618,76 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
 
         {/* Top Destinations Bandwidth Bar Chart */}
         <div className={`rounded-xl border p-4 space-y-3 ${surfaceCls}`}>
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <Network className="w-4 h-4 text-teal-500 shrink-0" />
-              <h4 className={`text-xs font-bold ${textPrimary}`}>
+              <h4 className={`text-xs font-bold truncate ${textPrimary}`}>
                 {isEn
                   ? 'Top Destinations Accessed (Address & IP)'
                   : 'پرمصرف‌ترین مقصدهای ترافیک (آدرس و IP)'}
               </h4>
             </div>
-            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
-              {topDests.length}
-            </span>
+
+            <div
+              className={`inline-flex items-center rounded-lg border p-0.5 text-[10px] font-semibold shrink-0 ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setDestsViewMode('live')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
+                  destsViewMode === 'live'
+                    ? 'bg-teal-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Activity className="w-3 h-3" />
+                <span>{isEn ? `Live (${liveDests.length})` : `لایو (${liveDests.length})`}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDestsViewMode('retained')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition cursor-pointer ${
+                  destsViewMode === 'retained'
+                    ? 'bg-indigo-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <History className="w-3 h-3" />
+                <span>
+                  {isEn ? `Retained History (${retainedDests.length})` : `تاریخچه (${retainedDests.length})`}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {topDests.length === 0 ? (
+          {activeDests.length === 0 ? (
             <div className={`rounded-lg border p-4 text-center text-xs ${innerCls} ${textMuted}`}>
-              {isEn
-                ? 'No destination flows recorded in current FortiGate sessions.'
-                : 'مقصد فعالی در سشن‌های فعلی فورتی‌گیت ثبت نشده است.'}
+              {destsViewMode === 'live'
+                ? isEn
+                  ? 'No active destination flows right now. Switch to "Retained History" to inspect past destinations.'
+                  : 'مقصد فعالی در سشن‌های باز هم‌اکنون وجود ندارد. برای بررسی مقصدهای قبلی روی تب «تاریخچه» کلیک کنید.'
+                : isEn
+                ? 'No retained destination records yet for this query.'
+                : 'هنوز رکوردی در تاریخچه مقصدهای این کاربر ثبت نشده است.'}
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {topDests.slice(0, 7).map((dest) => {
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pe-1">
+              {activeDests.slice(0, 16).map((dest) => {
                 const widthPct = Math.max(4, Math.round((dest.totalBytes / maxDestBytes) * 100));
-                const primaryAddress = dest.dstHostname || dest.dstAddressLabel || '';
+                const primaryAddress = dest.dstHostname || '';
+                const cmdbObjLabel = dest.dstAddressLabel && dest.dstAddressLabel !== primaryAddress ? dest.dstAddressLabel : '';
                 const portSuffix =
                   Array.isArray(dest.samplePorts) && dest.samplePorts.length > 0
-                    ? `:${dest.samplePorts.slice(0, 2).join(',')}`
+                    ? `:${dest.samplePorts.slice(0, 3).join(',')}`
                     : '';
                 return (
-                  <div key={dest.dstIp} className="space-y-1">
+                  <div key={`${destsViewMode}-${dest.dstIp}`} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
@@ -595,9 +704,16 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                           {dest.isInternal ? (isEn ? 'LAN/INT' : 'داخلی') : isEn ? 'WAN' : 'اینترنت'}
                         </span>
                         <div className="min-w-0 truncate font-mono" dir="ltr">
-                          {primaryAddress ? (
+                          {primaryAddress || cmdbObjLabel ? (
                             <>
-                              <span className={`font-semibold ${textPrimary}`}>{primaryAddress}</span>
+                              <span className={`font-semibold ${textPrimary}`}>
+                                {primaryAddress || cmdbObjLabel}
+                              </span>
+                              {primaryAddress && cmdbObjLabel && (
+                                <span className="ml-1 px-1 py-0.2 rounded bg-indigo-500/10 text-indigo-400 text-[10px]">
+                                  {cmdbObjLabel}
+                                </span>
+                              )}
                               <span className={`ml-1.5 text-[11px] ${textMuted}`}>
                                 ({dest.dstIp}
                                 {portSuffix})
@@ -616,9 +732,14 @@ export const FortigateTrafficCharts: React.FC<FortigateTrafficChartsProps> = ({
                           )}
                         </div>
                       </div>
-                      <span className={`text-[11px] font-mono tabular-nums shrink-0 ${textMuted}`} dir="ltr">
-                        {formatBytesHuman(dest.totalBytes)}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0" dir="ltr">
+                        {destsViewMode === 'retained' && dest.lastSeen && dest.lastSeen !== '-' && (
+                          <span className={`text-[10px] font-mono ${textMuted}`}>{dest.lastSeen}</span>
+                        )}
+                        <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                          {formatBytesHuman(dest.totalBytes)} ({dest.sessionCount})
+                        </span>
+                      </div>
                     </div>
                     <div
                       className={`w-full h-2.5 rounded-full overflow-hidden ${

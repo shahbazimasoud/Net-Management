@@ -212,6 +212,7 @@ export interface HelpdeskFortigateInternalPathEntry {
   txBytes: number;
   rxBytes: number;
   totalBytes: number;
+  lastSeen?: string;
 }
 
 export interface HelpdeskFortigateAuthServerOption {
@@ -283,6 +284,20 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      lastSeen?: string;
+    }>;
+    historicalTopDestinations: Array<{
+      dstIp: string;
+      dstHostname: string;
+      dstAddressLabel: string;
+      samplePorts: number[];
+      isInternal: boolean;
+      service: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+      lastSeen?: string;
     }>;
     topApplications: Array<{
       name: string;
@@ -290,6 +305,21 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      lastSeen?: string;
+      topHosts: Array<{
+        ip: string;
+        address: string;
+        port: number | null;
+        bytes: number;
+      }>;
+    }>;
+    historicalTopApplications: Array<{
+      name: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+      lastSeen?: string;
       topHosts: Array<{
         ip: string;
         address: string;
@@ -305,6 +335,7 @@ export interface HelpdeskFortigateInspectionResult {
     primaryVpnType: string;
     tunnels: HelpdeskFortigateVpnTunnel[];
     internalPaths: HelpdeskFortigateInternalPathEntry[];
+    historicalInternalPaths: HelpdeskFortigateInternalPathEntry[];
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;
@@ -603,10 +634,10 @@ function extractResultsArray(payload: any): any[] {
   return [];
 }
 
-function protocolNumberToName(protoNum: number | null, rawProto?: string): string {
-  const s = String(rawProto || '').trim().toUpperCase();
+function protocolNumberToName(protoNum: number | null, rawProto?: unknown): string {
+  const s = String(rawProto ?? '').trim().toUpperCase();
   if (s && !/^\d+$/.test(s)) return s;
-  const num = protoNum ?? (s ? Number(s) : null);
+  const num = protoNum ?? (s && /^\d+$/.test(s) ? Number(s) : null);
   if (num === 6) return 'TCP';
   if (num === 17) return 'UDP';
   if (num === 1) return 'ICMP';
@@ -615,6 +646,78 @@ function protocolNumberToName(protoNum: number | null, rawProto?: string): strin
   if (num === 50) return 'ESP';
   if (num === 51) return 'AH';
   return num !== null && Number.isFinite(num) ? `PROTO-${num}` : 'IP';
+}
+
+const WELL_KNOWN_PORTS: Record<number, string> = {
+  20: 'FTP-DATA',
+  21: 'FTP',
+  22: 'SSH',
+  23: 'TELNET',
+  25: 'SMTP',
+  53: 'DNS',
+  67: 'DHCP',
+  68: 'DHCP',
+  80: 'HTTP',
+  110: 'POP3',
+  123: 'NTP',
+  135: 'MS-RPC',
+  137: 'NetBIOS',
+  138: 'NetBIOS',
+  139: 'SMB/NetBIOS',
+  143: 'IMAP',
+  161: 'SNMP',
+  389: 'LDAP',
+  443: 'HTTPS',
+  445: 'SMB',
+  465: 'SMTPS',
+  514: 'Syslog',
+  587: 'SMTP-TLS',
+  636: 'LDAPS',
+  993: 'IMAPS',
+  995: 'POP3S',
+  1433: 'MSSQL',
+  1521: 'Oracle',
+  1723: 'PPTP',
+  1812: 'RADIUS',
+  3306: 'MySQL',
+  3389: 'RDP',
+  5060: 'SIP',
+  5432: 'PostgreSQL',
+  5900: 'VNC',
+  6379: 'Redis',
+  8080: 'HTTP-ALT',
+  8443: 'HTTPS-ALT',
+  9090: 'HTTP-MGMT',
+};
+
+function resolveReadableAppAndService(raw: any, protocol: string, dstPort: number | null): {
+  service: string;
+  app: string;
+} {
+  const rawService = String(raw?.service || '').trim();
+  const rawApp = String(raw?.application || raw?.app || '').trim();
+  const portLabel = dstPort ? WELL_KNOWN_PORTS[dstPort] || '' : '';
+  const protoBase = protocol && protocol !== 'IP' ? protocol : dstPort ? 'TCP/UDP' : 'IP';
+
+  const service =
+    rawService && rawService.toUpperCase() !== 'ALL' && rawService.toUpperCase() !== 'IP'
+      ? rawService
+      : portLabel
+      ? `${portLabel} (${protoBase}/${dstPort})`
+      : dstPort
+      ? `${protoBase}/${dstPort}`
+      : protoBase;
+
+  const app =
+    rawApp && rawApp.toUpperCase() !== 'IP' && rawApp.toUpperCase() !== 'ALL'
+      ? rawApp
+      : portLabel
+      ? `${portLabel} (${protoBase}/${dstPort})`
+      : dstPort
+      ? `${protoBase}/${dstPort}`
+      : service;
+
+  return { service, app };
 }
 
 function doesUsernameMatch(candidateRaw: string, targetNames: Set<string>): boolean {
@@ -656,8 +759,32 @@ function extractNativeHostOrDomain(raw: any): string {
   return '';
 }
 
-function buildCmdbAddressMap(rows: any[]): Map<string, { name: string; fqdn: string }> {
-  const map = new Map<string, { name: string; fqdn: string }>();
+function ipv4ToUint32(ip: string): number {
+  const parts = ip.split('.').map(Number);
+  return (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+}
+
+function maskToPrefixLen(maskOrPrefix: string): number | null {
+  const s = String(maskOrPrefix || '').trim();
+  if (!s) return 32;
+  if (/^\d{1,2}$/.test(s)) {
+    const n = Number(s);
+    return n >= 0 && n <= 32 ? n : null;
+  }
+  if (net.isIPv4(s)) {
+    const num = ipv4ToUint32(s);
+    let bits = 0;
+    for (let i = 31; i >= 0; i--) {
+      if ((num >>> i) & 1) bits++;
+      else break;
+    }
+    return bits;
+  }
+  return null;
+}
+
+function buildCmdbAddressMap(rows: any[]): Map<string, { name: string; fqdn: string; net?: number; maskBits?: number }> {
+  const map = new Map<string, { name: string; fqdn: string; net?: number; maskBits?: number }>();
   for (const obj of rows) {
     if (!obj || typeof obj !== 'object') continue;
     const name = String(obj.name || obj.q_origin_key || '').trim();
@@ -667,13 +794,46 @@ function buildCmdbAddressMap(rows: any[]): Map<string, { name: string; fqdn: str
       const parts = subnet.split(/\s+|\//);
       const ipPart = String(parts[0] || '').trim();
       const maskPart = String(parts[1] || '').trim();
-      // Single host /32 or 255.255.255.255 -> exact IP label
-      if (net.isIPv4(ipPart) && (maskPart === '255.255.255.255' || maskPart === '32' || !maskPart)) {
-        if (!map.has(ipPart)) map.set(ipPart, { name, fqdn });
+      if (net.isIPv4(ipPart)) {
+        const prefix = maskToPrefixLen(maskPart);
+        if (prefix === 32) {
+          if (!map.has(ipPart)) map.set(ipPart, { name, fqdn });
+        } else if (prefix !== null && prefix >= 16 && prefix < 32 && name && name.toLowerCase() !== 'all') {
+          const shift = 32 - prefix;
+          const maskVal = shift >= 32 ? 0 : (0xffffffff << shift) >>> 0;
+          map.set(`cidr:${ipPart}/${prefix}`, {
+            name,
+            fqdn,
+            net: (ipv4ToUint32(ipPart) & maskVal) >>> 0,
+            maskBits: prefix,
+          });
+        }
       }
     }
   }
   return map;
+}
+
+function findCmdbSubnetMatch(
+  ip: string,
+  addressMap: Map<string, { name: string; fqdn: string; net?: number; maskBits?: number }>
+): { name: string; fqdn: string } | undefined {
+  const exact = addressMap.get(ip);
+  if (exact) return exact;
+  if (!net.isIPv4(ip)) return undefined;
+  const ipNum = ipv4ToUint32(ip);
+  let bestPrefix = -1;
+  let bestMatch: { name: string; fqdn: string } | undefined;
+  for (const [k, v] of addressMap.entries()) {
+    if (!k.startsWith('cidr:') || v.net === undefined || v.maskBits === undefined) continue;
+    const shift = 32 - v.maskBits;
+    const maskVal = shift >= 32 ? 0 : (0xffffffff << shift) >>> 0;
+    if (((ipNum & maskVal) >>> 0) === v.net && v.maskBits > bestPrefix) {
+      bestPrefix = v.maskBits;
+      bestMatch = { name: v.name, fqdn: v.fqdn };
+    }
+  }
+  return bestMatch;
 }
 
 function formatFortiLastUsed(rawVal: unknown): string | null {
@@ -1580,8 +1740,8 @@ async function executeFortigateInspectionCore(params: {
   // Build normalized active sessions + pre-collect unresolved destination IPs for bounded PTR DNS lookup
   const matchedRawSessions: any[] = [];
   for (const raw of rawSessionsMap.values()) {
-    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || '').trim();
-    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
+    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
+    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
     const sUser = String(raw?.username || raw?.user || '').trim();
     const matchesIp =
       (srcIp && (candidateIps.has(srcIp) || vpnTunnelIps.has(srcIp))) ||
@@ -1594,8 +1754,8 @@ async function executeFortigateInspectionCore(params: {
 
   const matchedRawLogs: Array<{ raw: any; srcIp: string; dstIp: string }> = [];
   for (const raw of rawRetainedLogRows) {
-    const lSrcIp = String(raw?.srcip || raw?.src || '').trim();
-    const lDstIp = String(raw?.dstip || raw?.dst || '').trim();
+    const lSrcIp = String(raw?.srcip || raw?.src || raw?.saddr || '').trim();
+    const lDstIp = String(raw?.dstip || raw?.dst || raw?.daddr || '').trim();
     const lUser = String(raw?.user || raw?.unauthuser || raw?.username || '').trim();
     const matchesIp =
       (lSrcIp && (candidateIps.has(lSrcIp) || vpnTunnelIps.has(lSrcIp))) ||
@@ -1606,7 +1766,7 @@ async function executeFortigateInspectionCore(params: {
     }
   }
 
-  // Enrich top unresolved destination IPs using real bounded Reverse DNS PTR
+  // Enrich unresolved destination IPs (prioritizing internal VPN paths & top bytes) using real bounded Reverse DNS PTR
   const ipsNeedingPtr = new Set<string>();
   const sortedForPtr = [...matchedRawSessions].sort((a, b) => {
     const ab = toNumber(a?.sentbyte ?? a?.sent_bytes ?? a?.tx_bytes, 0) + toNumber(a?.rcvdbyte ?? a?.rcvd_bytes ?? a?.rx_bytes, 0);
@@ -1614,8 +1774,8 @@ async function executeFortigateInspectionCore(params: {
     return bb - ab;
   });
   for (const raw of sortedForPtr) {
-    if (ipsNeedingPtr.size >= 16) break;
-    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
+    if (ipsNeedingPtr.size >= 22) break;
+    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
     const nativeHost = extractNativeHostOrDomain(raw);
     const cmdbAddr = dstIp ? addressMap.get(dstIp) : undefined;
     if (dstIp && net.isIPv4(dstIp) && !nativeHost && !cmdbAddr?.fqdn) {
@@ -1623,7 +1783,7 @@ async function executeFortigateInspectionCore(params: {
     }
   }
   for (const item of matchedRawLogs) {
-    if (ipsNeedingPtr.size >= 24) break;
+    if (ipsNeedingPtr.size >= 34) break;
     if (item.dstIp && net.isIPv4(item.dstIp) && !extractNativeHostOrDomain(item.raw) && !addressMap.get(item.dstIp)?.fqdn) {
       ipsNeedingPtr.add(item.dstIp);
     }
@@ -1641,10 +1801,11 @@ async function executeFortigateInspectionCore(params: {
 
   const resolveDestinationInfo = (dstIp: string, rawObj: any): { host: string; label: string } => {
     const nativeHost = extractNativeHostOrDomain(rawObj);
-    const cmdb = dstIp ? addressMap.get(dstIp) : undefined;
+    const exactCmdb = dstIp ? addressMap.get(dstIp) : undefined;
+    const cmdbMatch = exactCmdb || (dstIp ? findCmdbSubnetMatch(dstIp, addressMap) : undefined);
     const ptr = dstIp ? ptrMap.get(dstIp) || '' : '';
-    const host = nativeHost || cmdb?.fqdn || ptr || '';
-    const label = cmdb?.name && cmdb.name !== dstIp && cmdb.name !== host ? cmdb.name : '';
+    const host = nativeHost || exactCmdb?.fqdn || ptr || '';
+    const label = cmdbMatch?.name && cmdbMatch.name !== dstIp && cmdbMatch.name !== host ? cmdbMatch.name : '';
     return { host, label };
   };
 
@@ -1703,14 +1864,64 @@ async function executeFortigateInspectionCore(params: {
     }
   >();
 
+  const histDestAggMap = new Map<
+    string,
+    {
+      dstIp: string;
+      dstHostname: string;
+      dstAddressLabel: string;
+      ports: Set<number>;
+      isInternal: boolean;
+      service: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      lastSeen: string;
+    }
+  >();
+
+  const histAppAggMap = new Map<
+    string,
+    {
+      name: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      lastSeen: string;
+      hosts: Map<string, { ip: string; address: string; port: number | null; bytes: number }>;
+    }
+  >();
+
+  const histInternalPathMap = new Map<
+    string,
+    {
+      destinationIp: string;
+      destinationHostname: string;
+      destinationAddressLabel: string;
+      destinationPorts: Set<number>;
+      services: Set<string>;
+      applications: Set<string>;
+      protocols: Set<string>;
+      srcTunnelIp: string;
+      srcInterface: string;
+      dstInterface: string;
+      policyIds: Set<number>;
+      policyNames: Set<string>;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      lastSeen: string;
+    }
+  >();
+
   let totalTxBytes = 0;
   let totalRxBytes = 0;
   let wanSessionCount = 0;
   let internalSessionCount = 0;
 
   for (const raw of matchedRawSessions) {
-    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || '').trim();
-    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || '').trim();
+    const srcIp = String(raw?.saddr || raw?.src || raw?.srcip || raw?.src_ip || raw?.source || '').trim();
+    const dstIp = String(raw?.daddr || raw?.dst || raw?.dstip || raw?.dst_ip || raw?.dest || '').trim();
     const sUser = String(raw?.username || raw?.user || '').trim();
     const srcIntf = String(raw?.srcintf || raw?.sintf || '').trim();
     const dstIntf = String(raw?.dstintf || raw?.dintf || '').trim();
@@ -1731,12 +1942,14 @@ async function executeFortigateInspectionCore(params: {
     );
     const totBytes = txBytes + rxBytes;
     const protoNum = toNullableNumber(raw?.proto ?? raw?.protocol);
-    const protocol = protocolNumberToName(protoNum, raw?.proto_name || raw?.protocol_name);
-    const dstPort = toNullableNumber(raw?.dport);
-    const srcPort = toNullableNumber(raw?.sport);
+    const protocol = protocolNumberToName(
+      protoNum,
+      raw?.proto_name ?? raw?.protocol_name ?? raw?.proto ?? raw?.protocol
+    );
+    const dstPort = toNullableNumber(raw?.dport ?? raw?.dstport);
+    const srcPort = toNullableNumber(raw?.sport ?? raw?.srcport);
     const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
-    const service = String(raw?.service || (dstPort ? `${protocol}/${dstPort}` : protocol)).trim();
-    const app = String(raw?.application || raw?.app || service || protocol).trim();
+    const { service, app } = resolveReadableAppAndService(raw, protocol, dstPort);
     const appCat = String(raw?.app_cat || raw?.appcat || '').trim();
     const natIp = String(raw?.nat || raw?.natip || '').trim();
     const isNat = Boolean(natIp && natIp !== srcIp && natIp !== '0.0.0.0');
@@ -1885,14 +2098,17 @@ async function executeFortigateInspectionCore(params: {
     const ts = parseLogTimestamp(raw);
     const txBytes = toNumber(raw?.sentbyte ?? raw?.sent_bytes ?? raw?.tx_bytes, 0);
     const rxBytes = toNumber(raw?.rcvdbyte ?? raw?.rcvd_bytes ?? raw?.rx_bytes, 0);
+    const totBytes = txBytes + rxBytes;
     const protoNum = toNullableNumber(raw?.proto ?? raw?.protocol);
-    const protocol = protocolNumberToName(protoNum, raw?.proto_name);
+    const protocol = protocolNumberToName(
+      protoNum,
+      raw?.proto_name ?? raw?.protocol_name ?? raw?.proto ?? raw?.protocol
+    );
     const dstPort = toNullableNumber(raw?.dstport ?? raw?.dport);
     const srcPort = toNullableNumber(raw?.srcport ?? raw?.sport);
     const srcIntf = String(raw?.srcintf || '-').trim();
     const dstIntf = String(raw?.dstintf || '-').trim();
-    const service = String(raw?.service || (dstPort ? `${protocol}/${dstPort}` : protocol)).trim();
-    const app = String(raw?.app || raw?.application || service || protocol).trim();
+    const { service, app } = resolveReadableAppAndService(raw, protocol, dstPort);
     const { host: dstHost, label: dstLabel } = resolveDestinationInfo(dstIp, raw);
     const isSslOrIpsecIntf =
       /^(?:ssl\.|ipsec|vpn|forticlient)/i.test(srcIntf) || vpnTunnelIps.has(srcIp);
@@ -1923,10 +2139,95 @@ async function executeFortigateInspectionCore(params: {
       isInternalDestination: isInternalDst,
       txBytes,
       rxBytes,
-      totalBytes: txBytes + rxBytes,
+      totalBytes: totBytes,
       durationSec: toNullableNumber(raw?.duration),
       logSource: retainedLogSource === 'memory' || retainedLogSource === 'fortianalyzer' ? retainedLogSource : 'disk',
     });
+
+    if (dstIp) {
+      const hd = histDestAggMap.get(dstIp) || {
+        dstIp,
+        dstHostname: dstHost,
+        dstAddressLabel: dstLabel,
+        ports: new Set<number>(),
+        isInternal: isInternalDst,
+        service,
+        sessionCount: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        lastSeen: ts,
+      };
+      hd.sessionCount += 1;
+      hd.txBytes += txBytes;
+      hd.rxBytes += rxBytes;
+      if (dstPort !== null) hd.ports.add(dstPort);
+      if (!hd.dstHostname && dstHost) hd.dstHostname = dstHost;
+      if (!hd.dstAddressLabel && dstLabel) hd.dstAddressLabel = dstLabel;
+      if (ts !== '-' && (hd.lastSeen === '-' || ts > hd.lastSeen)) hd.lastSeen = ts;
+      histDestAggMap.set(dstIp, hd);
+    }
+
+    const histAppKey = app || service || protocol;
+    const ha = histAppAggMap.get(histAppKey) || {
+      name: histAppKey,
+      sessionCount: 0,
+      txBytes: 0,
+      rxBytes: 0,
+      lastSeen: ts,
+      hosts: new Map<string, { ip: string; address: string; port: number | null; bytes: number }>(),
+    };
+    ha.sessionCount += 1;
+    ha.txBytes += txBytes;
+    ha.rxBytes += rxBytes;
+    if (ts !== '-' && (ha.lastSeen === '-' || ts > ha.lastSeen)) ha.lastSeen = ts;
+    if (dstIp) {
+      const hKey = `${dstIp}:${dstPort ?? ''}`;
+      const eh = ha.hosts.get(hKey) || {
+        ip: dstIp,
+        address: dstHost || dstLabel || '',
+        port: dstPort,
+        bytes: 0,
+      };
+      eh.bytes += totBytes;
+      if (!eh.address && (dstHost || dstLabel)) eh.address = dstHost || dstLabel;
+      ha.hosts.set(hKey, eh);
+    }
+    histAppAggMap.set(histAppKey, ha);
+
+    if (isSslOrIpsecIntf && isInternalDst && dstIp) {
+      const pKey = `${srcIp}->${dstIp}:${dstIntf}`;
+      const hp = histInternalPathMap.get(pKey) || {
+        destinationIp: dstIp,
+        destinationHostname: dstHost,
+        destinationAddressLabel: dstLabel,
+        destinationPorts: new Set<number>(),
+        services: new Set<string>(),
+        applications: new Set<string>(),
+        protocols: new Set<string>(),
+        srcTunnelIp: srcIp || '-',
+        srcInterface: srcIntf || '-',
+        dstInterface: dstIntf || '-',
+        policyIds: new Set<number>(),
+        policyNames: new Set<string>(),
+        sessionCount: 0,
+        txBytes: 0,
+        rxBytes: 0,
+        lastSeen: ts,
+      };
+      if (dstPort !== null) hp.destinationPorts.add(dstPort);
+      if (service) hp.services.add(service);
+      if (app) hp.applications.add(app);
+      if (protocol) hp.protocols.add(protocol);
+      if (pid !== null) hp.policyIds.add(pid);
+      if (policyName) hp.policyNames.add(policyName);
+      if (!hp.destinationHostname && dstHost) hp.destinationHostname = dstHost;
+      if (!hp.destinationAddressLabel && dstLabel) hp.destinationAddressLabel = dstLabel;
+      hp.sessionCount += 1;
+      hp.txBytes += txBytes;
+      hp.rxBytes += rxBytes;
+      if (ts !== '-' && (hp.lastSeen === '-' || ts > hp.lastSeen)) hp.lastSeen = ts;
+      histInternalPathMap.set(pKey, hp);
+    }
 
     if (pid !== null) {
       const hAgg = policyHistAgg.get(pid) || {
@@ -2025,7 +2326,24 @@ async function executeFortigateInspectionCore(params: {
       totalBytes: d.txBytes + d.rxBytes,
     }))
     .sort((a, b) => b.totalBytes - a.totalBytes)
-    .slice(0, 10);
+    .slice(0, 12);
+
+  const historicalTopDestinations = Array.from(histDestAggMap.values())
+    .map((d) => ({
+      dstIp: d.dstIp,
+      dstHostname: d.dstHostname,
+      dstAddressLabel: d.dstAddressLabel,
+      samplePorts: Array.from(d.ports).sort((a, b) => a - b).slice(0, 5),
+      isInternal: d.isInternal,
+      service: d.service,
+      sessionCount: d.sessionCount,
+      txBytes: d.txBytes,
+      rxBytes: d.rxBytes,
+      totalBytes: d.txBytes + d.rxBytes,
+      lastSeen: d.lastSeen,
+    }))
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 20);
 
   const topApplications = Array.from(appAggMap.values())
     .map((a) => ({
@@ -2036,10 +2354,25 @@ async function executeFortigateInspectionCore(params: {
       totalBytes: a.txBytes + a.rxBytes,
       topHosts: Array.from(a.hosts.values())
         .sort((x, y) => y.bytes - x.bytes)
-        .slice(0, 3),
+        .slice(0, 5),
     }))
     .sort((a, b) => b.totalBytes - a.totalBytes)
-    .slice(0, 10);
+    .slice(0, 12);
+
+  const historicalTopApplications = Array.from(histAppAggMap.values())
+    .map((a) => ({
+      name: a.name,
+      sessionCount: a.sessionCount,
+      txBytes: a.txBytes,
+      rxBytes: a.rxBytes,
+      totalBytes: a.txBytes + a.rxBytes,
+      lastSeen: a.lastSeen,
+      topHosts: Array.from(a.hosts.values())
+        .sort((x, y) => y.bytes - x.bytes)
+        .slice(0, 5),
+    }))
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 20);
 
   const internalPaths: HelpdeskFortigateInternalPathEntry[] = Array.from(internalPathMap.values())
     .map((p) => ({
@@ -2061,6 +2394,31 @@ async function executeFortigateInspectionCore(params: {
       totalBytes: p.txBytes + p.rxBytes,
     }))
     .sort((a, b) => b.totalBytes - a.totalBytes);
+
+  const historicalInternalPaths: HelpdeskFortigateInternalPathEntry[] = Array.from(
+    histInternalPathMap.values()
+  )
+    .map((p) => ({
+      destinationIp: p.destinationIp,
+      destinationHostname: p.destinationHostname,
+      destinationAddressLabel: p.destinationAddressLabel,
+      destinationPorts: Array.from(p.destinationPorts).sort((a, b) => a - b),
+      services: Array.from(p.services),
+      applications: Array.from(p.applications),
+      protocols: Array.from(p.protocols),
+      srcTunnelIp: p.srcTunnelIp,
+      srcInterface: p.srcInterface,
+      dstInterface: p.dstInterface,
+      policyIds: Array.from(p.policyIds),
+      policyNames: Array.from(p.policyNames),
+      sessionCount: p.sessionCount,
+      txBytes: p.txBytes,
+      rxBytes: p.rxBytes,
+      totalBytes: p.txBytes + p.rxBytes,
+      lastSeen: p.lastSeen,
+    }))
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 40);
 
   const vpnTxBytes = matchedTunnels.reduce((sum, t) => sum + t.txBytes, 0);
   const vpnRxBytes = matchedTunnels.reduce((sum, t) => sum + t.rxBytes, 0);
@@ -2143,7 +2501,9 @@ async function executeFortigateInspectionCore(params: {
       internalSessionCount,
       matchedPoliciesCount: matchedPolicies.length,
       topDestinations,
+      historicalTopDestinations,
       topApplications,
+      historicalTopApplications,
     },
     matchedPolicies,
     vpnStatus: {
@@ -2152,6 +2512,7 @@ async function executeFortigateInspectionCore(params: {
       primaryVpnType,
       tunnels: matchedTunnels,
       internalPaths,
+      historicalInternalPaths,
     },
     sessions: boundedSessions,
     sessionsTruncated,
@@ -2186,6 +2547,7 @@ export async function triggerFortigateFirewallAuth(params: {
   authServer?: string;
   vdom?: string;
   authId?: number | string | null;
+  userType?: string;
 }): Promise<{
   ok: boolean;
   httpCode: number;
@@ -2198,6 +2560,7 @@ export async function triggerFortigateFirewallAuth(params: {
   const userPassword = String(params.userPassword || '');
   const authServer = String(params.authServer || '').trim();
   const vdom = String(params.vdom || '').trim();
+  const userType = String(params.userType || '').trim();
 
   if (!connectorId) {
     return {
@@ -2207,12 +2570,21 @@ export async function triggerFortigateFirewallAuth(params: {
       messageFa: 'لطفاً ابتدا کانکتور فورتی‌گیت را انتخاب کنید.',
     };
   }
-  if (!targetIp || !net.isIPv4(targetIp)) {
+  const hasAuthId = params.authId !== undefined && params.authId !== null && String(params.authId).trim() !== '';
+  if (params.action === 'authenticate' && (!targetIp || !net.isIPv4(targetIp))) {
     return {
       ok: false,
       httpCode: 400,
       message: 'A valid target IPv4 address is required for FortiGate firewall authentication.',
       messageFa: 'برای احراز هویت در فایروال فورتی‌گیت، آدرس IPv4 معتبر کاربر الزامی است.',
+    };
+  }
+  if (params.action === 'deauthenticate' && !hasAuthId && (!targetIp || !net.isIPv4(targetIp))) {
+    return {
+      ok: false,
+      httpCode: 400,
+      message: 'A valid target IPv4 address (or FortiGate Auth ID) is required to de-authenticate.',
+      messageFa: 'برای لغو احراز هویت در فورتی‌گیت، آدرس IPv4 معتبر یا شناسه کاربر الزامی است.',
     };
   }
   if (params.action === 'authenticate' && !username) {
@@ -2237,29 +2609,53 @@ export async function triggerFortigateFirewallAuth(params: {
   const query = vdom ? { vdom } : undefined;
 
   if (params.action === 'deauthenticate') {
-    const deauthBody =
-      params.authId !== undefined && params.authId !== null
-        ? { users: [{ id: Number(params.authId) || params.authId }] }
-        : { ip: targetIp, ...(username ? { username } : {}) };
+    // Adaptive FortiOS 6.x & 7.x deauth payload attempts: flat ip/id first, then { users: [...] } fallback on HTTP 400
+    const primaryDeauthBody: Record<string, unknown> = {
+      ...(targetIp && net.isIPv4(targetIp) ? { ip: targetIp } : {}),
+      ...(username && username !== '-' ? { username } : {}),
+      ...(hasAuthId ? { id: Number(params.authId) || params.authId } : {}),
+      ...(userType ? { user_type: userType } : {}),
+    };
 
-    const resp = await invokeExternalApiConnector<any>(connector.id, {
+    let resp = await invokeExternalApiConnector<any>(connector.id, {
       relativePath: '/api/v2/monitor/user/firewall/deauth',
       method: 'POST',
       query,
-      body: deauthBody,
+      body: primaryDeauthBody,
     });
+
+    const isFortyBadReq = (r: any) =>
+      r.httpCode === 400 ||
+      (r.data && typeof r.data === 'object' && String(r.data.status || '').toLowerCase() === 'error' && r.httpCode !== 401 && r.httpCode !== 403);
+
+    if (!resp.ok && isFortyBadReq(resp)) {
+      const fallbackUserEntry: Record<string, unknown> = {
+        ...(hasAuthId ? { id: Number(params.authId) || params.authId } : {}),
+        ...(targetIp && net.isIPv4(targetIp) ? { ip: targetIp } : {}),
+        ...(userType ? { user_type: userType } : { user_type: 'firewall' }),
+      };
+      const fbResp = await invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/user/firewall/deauth',
+        method: 'POST',
+        query,
+        body: { users: [fallbackUserEntry] },
+      });
+      if (fbResp.ok || fbResp.httpCode === 401 || fbResp.httpCode === 403) {
+        resp = fbResp;
+      }
+    }
 
     const fortiErr =
       resp.data && typeof resp.data === 'object' && String(resp.data.status || '').toLowerCase() === 'error'
-        ? String(resp.data.cli_error || resp.data.error || '')
+        ? String(resp.data.cli_error || resp.data.message || resp.data.error || '')
         : '';
 
     if (resp.ok && !fortiErr) {
       return {
         ok: true,
         httpCode: resp.httpCode,
-        message: `De-authenticated firewall user "${username || targetIp}" (${targetIp}) on FortiGate.`,
-        messageFa: `نشست احراز هویت کاربر «${username || targetIp}» (${targetIp}) در فورتی‌گیت با موفقیت لغو شد.`,
+        message: `De-authenticated firewall user "${username || targetIp}" (${targetIp || `#${params.authId}`}) on FortiGate.`,
+        messageFa: `احراز هویت کاربر «${username || targetIp}» (${targetIp || `#${params.authId}`}) در فورتی‌گیت با موفقیت لغو شد.`,
       };
     }
 

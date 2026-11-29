@@ -34,6 +34,7 @@ export interface HelpdeskFortigateRamState {
   vdom: string;
   activeSubTab: HelpdeskFortigateSubTab;
   autoPollMs: FortigatePollIntervalMs;
+  userManualPollOff: boolean;
   loading: boolean;
   polling: boolean;
   error: string | null;
@@ -56,6 +57,7 @@ function createInitialHelpdeskFortigateRamState(): HelpdeskFortigateRamState {
     vdom: '',
     activeSubTab: 'overview',
     autoPollMs: 5000,
+    userManualPollOff: false,
     loading: false,
     polling: false,
     error: null,
@@ -99,6 +101,13 @@ export function patchHelpdeskFortigateRamSnapshot(
   const delta = typeof patch === 'function' ? patch(ramState) : patch;
   ramState = { ...ramState, ...delta };
   notifyListeners();
+}
+
+export function setHelpdeskFortigateAutoPoll(ms: FortigatePollIntervalMs): void {
+  patchHelpdeskFortigateRamSnapshot({
+    autoPollMs: ms,
+    userManualPollOff: ms === 0,
+  });
 }
 
 export function bindHelpdeskFortigateRamOwner(
@@ -189,24 +198,258 @@ function appendRealBandwidthSample(
   ].slice(-30);
 }
 
+function mergeHistoricalDestinations(
+  prevHist: HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopDestinations'],
+  nextHist: HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopDestinations'],
+  liveDests: HelpdeskFortigateInspectionResult['trafficSummary']['topDestinations'],
+  observedAt: string
+): HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopDestinations'] {
+  const map = new Map<
+    string,
+    HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopDestinations'][number]
+  >();
+
+  for (const item of [...(prevHist || []), ...(nextHist || [])]) {
+    if (!item?.dstIp) continue;
+    const cur = map.get(item.dstIp);
+    if (!cur) {
+      map.set(item.dstIp, { ...item });
+    } else {
+      map.set(item.dstIp, {
+        ...cur,
+        dstHostname: cur.dstHostname || item.dstHostname,
+        dstAddressLabel: cur.dstAddressLabel || item.dstAddressLabel,
+        samplePorts: Array.from(new Set([...(cur.samplePorts || []), ...(item.samplePorts || [])])).slice(0, 6),
+        sessionCount: Math.max(cur.sessionCount, item.sessionCount),
+        txBytes: Math.max(cur.txBytes, item.txBytes),
+        rxBytes: Math.max(cur.rxBytes, item.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, item.totalBytes),
+        lastSeen: item.lastSeen && (!cur.lastSeen || item.lastSeen > cur.lastSeen) ? item.lastSeen : cur.lastSeen,
+      });
+    }
+  }
+
+  for (const live of liveDests || []) {
+    if (!live?.dstIp) continue;
+    const cur = map.get(live.dstIp);
+    if (!cur) {
+      map.set(live.dstIp, { ...live, lastSeen: observedAt });
+    } else {
+      map.set(live.dstIp, {
+        ...cur,
+        dstHostname: live.dstHostname || cur.dstHostname,
+        dstAddressLabel: live.dstAddressLabel || cur.dstAddressLabel,
+        samplePorts: Array.from(new Set([...(cur.samplePorts || []), ...(live.samplePorts || [])])).slice(0, 6),
+        sessionCount: Math.max(cur.sessionCount, live.sessionCount),
+        txBytes: Math.max(cur.txBytes, live.txBytes),
+        rxBytes: Math.max(cur.rxBytes, live.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, live.totalBytes),
+        lastSeen: observedAt,
+      });
+    }
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 30);
+}
+
+function mergeHistoricalApplications(
+  prevHist: HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopApplications'],
+  nextHist: HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopApplications'],
+  liveApps: HelpdeskFortigateInspectionResult['trafficSummary']['topApplications'],
+  observedAt: string
+): HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopApplications'] {
+  const map = new Map<
+    string,
+    HelpdeskFortigateInspectionResult['trafficSummary']['historicalTopApplications'][number]
+  >();
+
+  const mergeHostArrays = (
+    aHosts: HelpdeskFortigateInspectionResult['trafficSummary']['topApplications'][number]['topHosts'],
+    bHosts: HelpdeskFortigateInspectionResult['trafficSummary']['topApplications'][number]['topHosts']
+  ) => {
+    const hMap = new Map<string, { ip: string; address: string; port: number | null; bytes: number }>();
+    for (const h of [...(aHosts || []), ...(bHosts || [])]) {
+      if (!h?.ip) continue;
+      const k = `${h.ip}:${h.port ?? ''}`;
+      const ex = hMap.get(k);
+      if (!ex) {
+        hMap.set(k, { ...h });
+      } else {
+        hMap.set(k, {
+          ip: h.ip,
+          address: h.address || ex.address,
+          port: h.port ?? ex.port,
+          bytes: Math.max(ex.bytes, h.bytes),
+        });
+      }
+    }
+    return Array.from(hMap.values())
+      .sort((x, y) => y.bytes - x.bytes)
+      .slice(0, 6);
+  };
+
+  for (const item of [...(prevHist || []), ...(nextHist || [])]) {
+    if (!item?.name) continue;
+    const cur = map.get(item.name);
+    if (!cur) {
+      map.set(item.name, { ...item, topHosts: [...(item.topHosts || [])] });
+    } else {
+      map.set(item.name, {
+        ...cur,
+        sessionCount: Math.max(cur.sessionCount, item.sessionCount),
+        txBytes: Math.max(cur.txBytes, item.txBytes),
+        rxBytes: Math.max(cur.rxBytes, item.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, item.totalBytes),
+        lastSeen: item.lastSeen && (!cur.lastSeen || item.lastSeen > cur.lastSeen) ? item.lastSeen : cur.lastSeen,
+        topHosts: mergeHostArrays(cur.topHosts, item.topHosts),
+      });
+    }
+  }
+
+  for (const live of liveApps || []) {
+    if (!live?.name) continue;
+    const cur = map.get(live.name);
+    if (!cur) {
+      map.set(live.name, { ...live, lastSeen: observedAt, topHosts: [...(live.topHosts || [])] });
+    } else {
+      map.set(live.name, {
+        ...cur,
+        sessionCount: Math.max(cur.sessionCount, live.sessionCount),
+        txBytes: Math.max(cur.txBytes, live.txBytes),
+        rxBytes: Math.max(cur.rxBytes, live.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, live.totalBytes),
+        lastSeen: observedAt,
+        topHosts: mergeHostArrays(cur.topHosts, live.topHosts),
+      });
+    }
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 30);
+}
+
+function mergeHistoricalVpnPaths(
+  prevHist: HelpdeskFortigateInspectionResult['vpnStatus']['historicalInternalPaths'],
+  nextHist: HelpdeskFortigateInspectionResult['vpnStatus']['historicalInternalPaths'],
+  livePaths: HelpdeskFortigateInspectionResult['vpnStatus']['internalPaths'],
+  observedAt: string
+): HelpdeskFortigateInspectionResult['vpnStatus']['historicalInternalPaths'] {
+  const map = new Map<
+    string,
+    HelpdeskFortigateInspectionResult['vpnStatus']['historicalInternalPaths'][number]
+  >();
+
+  for (const item of [...(prevHist || []), ...(nextHist || [])]) {
+    if (!item?.destinationIp) continue;
+    const k = `${item.srcTunnelIp}->${item.destinationIp}:${item.dstInterface}`;
+    const cur = map.get(k);
+    if (!cur) {
+      map.set(k, { ...item });
+    } else {
+      map.set(k, {
+        ...cur,
+        destinationHostname: cur.destinationHostname || item.destinationHostname,
+        destinationAddressLabel: cur.destinationAddressLabel || item.destinationAddressLabel,
+        destinationPorts: Array.from(new Set([...(cur.destinationPorts || []), ...(item.destinationPorts || [])])).sort((a, b) => a - b),
+        services: Array.from(new Set([...(cur.services || []), ...(item.services || [])])),
+        applications: Array.from(new Set([...(cur.applications || []), ...(item.applications || [])])),
+        policyNames: Array.from(new Set([...(cur.policyNames || []), ...(item.policyNames || [])])),
+        sessionCount: Math.max(cur.sessionCount, item.sessionCount),
+        txBytes: Math.max(cur.txBytes, item.txBytes),
+        rxBytes: Math.max(cur.rxBytes, item.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, item.totalBytes),
+        lastSeen: item.lastSeen && (!cur.lastSeen || item.lastSeen > cur.lastSeen) ? item.lastSeen : cur.lastSeen,
+      });
+    }
+  }
+
+  for (const live of livePaths || []) {
+    if (!live?.destinationIp) continue;
+    const k = `${live.srcTunnelIp}->${live.destinationIp}:${live.dstInterface}`;
+    const cur = map.get(k);
+    if (!cur) {
+      map.set(k, { ...live, lastSeen: observedAt });
+    } else {
+      map.set(k, {
+        ...cur,
+        destinationHostname: live.destinationHostname || cur.destinationHostname,
+        destinationAddressLabel: live.destinationAddressLabel || cur.destinationAddressLabel,
+        destinationPorts: Array.from(new Set([...(cur.destinationPorts || []), ...(live.destinationPorts || [])])).sort((a, b) => a - b),
+        services: Array.from(new Set([...(cur.services || []), ...(live.services || [])])),
+        applications: Array.from(new Set([...(cur.applications || []), ...(live.applications || [])])),
+        policyNames: Array.from(new Set([...(cur.policyNames || []), ...(live.policyNames || [])])),
+        sessionCount: Math.max(cur.sessionCount, live.sessionCount),
+        txBytes: Math.max(cur.txBytes, live.txBytes),
+        rxBytes: Math.max(cur.rxBytes, live.rxBytes),
+        totalBytes: Math.max(cur.totalBytes, live.totalBytes),
+        lastSeen: observedAt,
+      });
+    }
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+    .slice(0, 40);
+}
+
 /**
- * During lightweight 2s/5s/10s live polling, preserve historical traffic logs & cumulative policy stats
- * fetched during the last full inspection for the same target query.
+ * Preserves FortiGate's retained logs / policy hits across lightweight `live_metrics` polls AND
+ * accumulates real live flows seen during the current inspection session so closed flows remain
+ * inspectable in the Retained History views for Top Apps, Top Destinations, and VPN Internal Paths.
  */
 function mergeLiveMetricsWithRetainedHistory(
   prevData: HelpdeskFortigateInspectionResult | null,
   nextData: HelpdeskFortigateInspectionResult,
   sameTargetQuery: boolean
 ): HelpdeskFortigateInspectionResult {
+  const prevRef = sameTargetQuery ? prevData : null;
+  const observedAt = nextData.collectedAt
+    ? nextData.collectedAt.replace('T', ' ').slice(0, 19)
+    : new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+  const mergedHistoricalDestinations = mergeHistoricalDestinations(
+    prevRef?.trafficSummary?.historicalTopDestinations || [],
+    nextData.trafficSummary?.historicalTopDestinations || [],
+    nextData.trafficSummary?.topDestinations || [],
+    observedAt
+  );
+
+  const mergedHistoricalApplications = mergeHistoricalApplications(
+    prevRef?.trafficSummary?.historicalTopApplications || [],
+    nextData.trafficSummary?.historicalTopApplications || [],
+    nextData.trafficSummary?.topApplications || [],
+    observedAt
+  );
+
+  const mergedHistoricalVpnPaths = mergeHistoricalVpnPaths(
+    prevRef?.vpnStatus?.historicalInternalPaths || [],
+    nextData.vpnStatus?.historicalInternalPaths || [],
+    nextData.vpnStatus?.internalPaths || [],
+    observedAt
+  );
+
   if (
-    !sameTargetQuery ||
-    !prevData ||
+    !prevRef ||
     nextData.retainedLogsMeta?.source !== 'skipped_live_poll'
   ) {
-    return nextData;
+    return {
+      ...nextData,
+      trafficSummary: {
+        ...nextData.trafficSummary,
+        historicalTopDestinations: mergedHistoricalDestinations,
+        historicalTopApplications: mergedHistoricalApplications,
+      },
+      vpnStatus: {
+        ...nextData.vpnStatus,
+        historicalInternalPaths: mergedHistoricalVpnPaths,
+      },
+    };
   }
 
-  const prevPolicyMap = new Map(prevData.matchedPolicies.map((p) => [p.policyId, p]));
+  const prevPolicyMap = new Map(prevRef.matchedPolicies.map((p) => [p.policyId, p]));
   const nextPolicyIds = new Set(nextData.matchedPolicies.map((p) => p.policyId));
 
   const mergedPolicies = nextData.matchedPolicies.map((np) => {
@@ -231,7 +474,7 @@ function mergeLiveMetricsWithRetainedHistory(
     };
   });
 
-  for (const oldP of prevData.matchedPolicies) {
+  for (const oldP of prevRef.matchedPolicies) {
     if (!nextPolicyIds.has(oldP.policyId) && oldP.historicalSessionCount > 0) {
       mergedPolicies.push({
         ...oldP,
@@ -249,10 +492,19 @@ function mergeLiveMetricsWithRetainedHistory(
     authServers:
       nextData.authServers && nextData.authServers.length > 0
         ? nextData.authServers
-        : prevData.authServers || [],
+        : prevRef.authServers || [],
+    trafficSummary: {
+      ...nextData.trafficSummary,
+      historicalTopDestinations: mergedHistoricalDestinations,
+      historicalTopApplications: mergedHistoricalApplications,
+    },
+    vpnStatus: {
+      ...nextData.vpnStatus,
+      historicalInternalPaths: mergedHistoricalVpnPaths,
+    },
     matchedPolicies: mergedPolicies,
-    retainedTrafficLogs: prevData.retainedTrafficLogs || [],
-    retainedLogsMeta: prevData.retainedLogsMeta,
+    retainedTrafficLogs: prevRef.retainedTrafficLogs || [],
+    retainedLogsMeta: prevRef.retainedLogsMeta,
   };
 }
 
@@ -277,7 +529,6 @@ export async function runHelpdeskFortigateInspect(opts?: {
 
   if (!connectorId) {
     patchHelpdeskFortigateRamSnapshot({
-      autoPollMs: 0,
       error: 'Please select a configured FortiGate API firewall connector.',
       errorFa: 'لطفاً ابتدا یکی از فایروال‌های فورتی‌گیت تعریف‌شده در تنظیمات API را انتخاب کنید.',
     });
@@ -286,7 +537,6 @@ export async function runHelpdeskFortigateInspect(opts?: {
 
   if (!opUser || !opPass) {
     patchHelpdeskFortigateRamSnapshot({
-      autoPollMs: 0,
       error: 'Please enter your HelpDesk operator username and password (kept in RAM only).',
       errorFa: 'برای استعلام، وارد کردن نام کاربری و رمز عبور خود اپراتور (فقط در حافظه موقت RAM) الزامی است.',
     });
@@ -295,7 +545,6 @@ export async function runHelpdeskFortigateInspect(opts?: {
 
   if (!targetIp && !targetUsername) {
     patchHelpdeskFortigateRamSnapshot({
-      autoPollMs: 0,
       error: 'Enter at least a Target IPv4 Address or Target Username.',
       errorFa: 'حداقل آدرس IP هدف یا نام کاربری هدف (یا هر دو) را وارد کنید.',
     });
@@ -306,7 +555,6 @@ export async function runHelpdeskFortigateInspect(opts?: {
     /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
   if (targetIp && !ipv4Regex.test(targetIp)) {
     patchHelpdeskFortigateRamSnapshot({
-      autoPollMs: 0,
       error: `Invalid IPv4 address "${targetIp}".`,
       errorFa: `فرمت آدرس IP نامعتبر است: «${targetIp}».`,
     });
@@ -339,6 +587,9 @@ export async function runHelpdeskFortigateInspect(opts?: {
     polling: isLivePoll,
     error: null,
     errorFa: null,
+    ...(!isLivePoll && !ramState.userManualPollOff && ramState.autoPollMs === 0
+      ? { autoPollMs: 5000 }
+      : {}),
   });
 
   try {

@@ -10,9 +10,32 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.509.0';
+export const APP_VERSION = '1.510.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.510.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'لغو احراز هویت مستقیم کاربر، بهبود نوار جستجو، تثبیت رفرش ۵ ثانیه، رفع برچسب IP سرویس‌ها و افزودن تاریخچه نگهداری‌شده اپلیکیشن‌ها، مقصدها و مسیرهای VPN',
+    title_en: 'FortiGate De-authentication Action, Spacious Lookup Bar, Stable 5s Auto-Refresh, App/Service IP & Port Resolution, and Retained History for Apps, Destinations & VPN Paths',
+    changes: [
+      'افزودن دکمه و حالت «لغو احراز هویت» (De-authenticate) در کنار «Authenticate» در بخش رکوردهای احراز هویت فایروال/Captive/FSSO همراه با فالبک خودکار فرمت درخواست برای سازگاری کامل با FortiOS 6.x و 7.x.',
+      'بازطراحی ریسپانسیو نوار بررسی کاربر/IP (Operator Verification & Live FortiGate User/IP Lookup) برای جلوگیری از فشردگی دکمه Inspect و اطمینان از عدم خروج عناصر از کادر.',
+      'تثبیت مکانیزم بروزرسانی خودکار ۵ ثانیه‌ای (`5s`) در نمودار زنده ترافیک با حذف ریست ناخواسته تایمر هنگام تغییر داده یا خطای فرم و افزودن نشانگر وضعیت فعال.',
+      'اصلاح تشخیص نام پروتکل و پورت سرویس‌ها (مانند `HTTPS (TCP/443)`) برای حذف عبارت خالی `IP` در بخش Top Applications / Services و نمایش واضح IPها و دامنه‌های مقصد در زیر هر ردیف.',
+      'افزودن تب‌های «زنده اکنون» و «تاریخچه نگهداری‌شده» (Retained History) به بخش‌های Top Applications / Services و Top Destinations Accessed تا ترافیک نشست‌های بسته‌شده نیز حفظ و قابل بررسی باشد.',
+      'افزودن تب «تاریخچه نگهداری‌شده» به بخش VPN & FortiClient Internal Paths و نمایش کامل رکوردهای DNS/SNI/PTR و برچسب آبجکت‌های آدرس CMDB (شامل ساب‌نت‌های CIDR) در کنار IP.'
+    ],
+    changes_en: [
+      'Added direct "De-authenticate" header button, inline Auth/De-auth mode toggle, and per-row De-auth actions inside Firewall / Captive / FSSO User Authentication Records with adaptive FortiOS 6.x/7.x payload fallback.',
+      'Redesigned Operator Verification & Live FortiGate User/IP Lookup layout so the Inspect button has generous padding and no controls crowd or overflow card boundaries.',
+      'Stabilized default 5-second (`5s`) auto-refresh in Live Send/Receive Throughput Chart by removing unintended timer resets and displaying an active polling badge.',
+      'Fixed string protocol parsing (`"tcp"`/`"udp"`) and port-based service inference (e.g., `HTTPS (TCP/443)`) to eliminate bare `"IP"` labels in Top Applications / Services and render destination IPs/hostnames clearly.',
+      'Added "Live Now" vs "Retained History" sub-tabs to Top Applications / Services by Bandwidth and Top Destinations Accessed combining FortiGate forward traffic logs with RAM-observed session history.',
+      'Added "Retained History" sub-tab to VPN & FortiClient Internal Paths and displayed resolved DNS/SNI/PTR records and CMDB subnet/address object labels alongside destination IPs.'
+    ]
+  },
   {
     version: '1.509.0',
     releaseDate: '2026-11-29',

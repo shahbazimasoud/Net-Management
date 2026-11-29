@@ -12614,6 +12614,7 @@ export interface HelpdeskFortigateInternalPathEntry {
   txBytes: number;
   rxBytes: number;
   totalBytes: number;
+  lastSeen?: string;
 }
 
 export interface HelpdeskFortigateAuthServerOption {
@@ -12685,6 +12686,20 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      lastSeen?: string;
+    }>;
+    historicalTopDestinations: Array<{
+      dstIp: string;
+      dstHostname: string;
+      dstAddressLabel: string;
+      samplePorts: number[];
+      isInternal: boolean;
+      service: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+      lastSeen?: string;
     }>;
     topApplications: Array<{
       name: string;
@@ -12692,6 +12707,21 @@ export interface HelpdeskFortigateInspectionResult {
       txBytes: number;
       rxBytes: number;
       totalBytes: number;
+      lastSeen?: string;
+      topHosts: Array<{
+        ip: string;
+        address: string;
+        port: number | null;
+        bytes: number;
+      }>;
+    }>;
+    historicalTopApplications: Array<{
+      name: string;
+      sessionCount: number;
+      txBytes: number;
+      rxBytes: number;
+      totalBytes: number;
+      lastSeen?: string;
       topHosts: Array<{
         ip: string;
         address: string;
@@ -12707,6 +12737,7 @@ export interface HelpdeskFortigateInspectionResult {
     primaryVpnType: string;
     tunnels: HelpdeskFortigateVpnTunnel[];
     internalPaths: HelpdeskFortigateInternalPathEntry[];
+    historicalInternalPaths: HelpdeskFortigateInternalPathEntry[];
   };
   sessions: HelpdeskFortigateSessionEntry[];
   sessionsTruncated: boolean;
@@ -12827,6 +12858,7 @@ export async function triggerHelpdeskFortigateFirewallAuth(payload: {
   authServer?: string;
   vdom?: string;
   authId?: number | string | null;
+  userType?: string;
   operatorUsername: string;
   operatorPassword: string;
 }): Promise<{
