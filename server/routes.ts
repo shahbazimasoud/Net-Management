@@ -163,6 +163,7 @@ import {
   queryFortigateMonitorHistoryOverview,
   rescheduleFortigateMonitorDaemon,
 } from './fortigateMonitorService';
+import { buildFortigateMonitorReportDocument } from './fortigateMonitorReportService';
 import { ZipArchive } from 'archiver';
 import { runRetentionPurgeJob } from './logRetentionDaemon';
 import {
@@ -7978,6 +7979,7 @@ async function resolveHelpdeskAuth(
     | 'fortigate'
     | 'fortigate_history'
     | 'fortigate_monitor'
+    | 'fortigate_monitor_export'
     | 'power_control'
     | 'manage_exceptions'
     | 'send_message'
@@ -8057,6 +8059,9 @@ async function resolveHelpdeskAuth(
     (effectivePolicy?.canViewHelpdeskFortigateMonitor !== undefined
       ? effectivePolicy.canViewHelpdeskFortigateMonitor === true
       : effectivePolicy?.canViewHelpdeskFortigate === true);
+  const canExportFortigateReports =
+    hasFullHelpdeskAccess ||
+    (canFortigateMonitor && effectivePolicy?.canExportHelpdeskFortigateReports === true);
   const canStatus =
     hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate || canFortigateMonitor;
   const canPowerControl = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canPowerControlHelpdeskEndpoints === true);
@@ -8128,6 +8133,8 @@ async function resolveHelpdeskAuth(
       ? canManageFortigateHistory
       : requiredPerm === 'fortigate_monitor'
       ? canFortigateMonitor
+      : requiredPerm === 'fortigate_monitor_export'
+      ? canExportFortigateReports
       : requiredPerm === 'manage_exceptions'
       ? canManageExceptions
       : requiredPerm === 'send_message'
@@ -8241,6 +8248,10 @@ async function resolveHelpdeskAuth(
       fortigate_monitor: {
         en: 'Access denied: Your policy does not permit accessing FortiGate Monitor Dashboard (canViewHelpdeskFortigateMonitor).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز ورود به داشبورد مانیتور فورتی‌گیت (canViewHelpdeskFortigateMonitor) است.',
+      },
+      fortigate_monitor_export: {
+        en: 'Access denied: Your policy does not permit exporting FortiGate Monitor HTML/PDF reports (canExportHelpdeskFortigateReports).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز دریافت خروجی گزارش HTML یا PDF از مانیتور فورتی‌گیت (canExportHelpdeskFortigateReports) است.',
       },
       power_control: {
         en: 'Access denied: Your policy does not permit remote workstation shutdown or restart (canPowerControlHelpdeskEndpoints).',
@@ -8406,6 +8417,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskSwitchLocator: canSwitchLocator,
       canViewHelpdeskFortigate: canFortigate,
       canViewHelpdeskFortigateMonitor: canFortigateMonitor,
+      canExportHelpdeskFortigateReports: canExportFortigateReports,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
       canViewHelpdeskEventViewer: canEventViewer,
@@ -10223,7 +10235,11 @@ apiRouter.get('/helpdesk/fortigate-monitor/connectors', async (req: Request, res
       return sendHelpdeskAuthFailure(res, auth);
     }
     const connectors = await listAvailableFortigateConnectors();
-    return res.json({ success: true, connectors });
+    return res.json({
+      success: true,
+      connectors,
+      canExportReports: Boolean(auth.permissions.canExportHelpdeskFortigateReports),
+    });
   } catch (err: any) {
     return res.status(500).json({
       success: false,
@@ -10310,12 +10326,138 @@ apiRouter.get('/helpdesk/fortigate-monitor/history', async (req: Request, res: R
       to,
       focusUser,
     });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'fortigate_monitor_history_viewed',
+      title: `مشاهده تاریخچه مانیتور فورتی‌گیت (${range}${focusUser ? ` · کاربر: ${focusUser}` : ''})`,
+      title_en: `Viewed FortiGate Monitor Historical Telemetry (${range}${focusUser ? ` · User: ${focusUser}` : ''})`,
+      description: `اپراتور ${auth.actorName} داده‌های تاریخی بازه ${range} (${history.snapshotCount} اسنپ‌شات) را بررسی کرد.`,
+      description_en: `Operator ${auth.actorName} queried FortiGate Monitor history for ${range} (${history.snapshotCount} snapshots).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: focusUser || connectorId || 'fortigate_monitor',
+      clientIp: auth.clientIp,
+      metadata: {
+        connectorId: history.connectorId,
+        vdom: vdom || null,
+        range,
+        focusUser: focusUser || null,
+        snapshotCount: history.snapshotCount,
+      },
+    }).catch(() => {});
+
     return res.json({ success: true, data: history });
   } catch (err: any) {
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to query FortiGate monitor history',
       errorFa: 'خطا در بازیابی تاریخچه ۳۰ روزه مانیتور فورتی‌گیت',
+    });
+  }
+});
+
+apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor_export');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    const format = req.body?.format === 'pdf' ? 'pdf' : 'html';
+    const language = req.body?.language === 'fa' ? 'fa' : 'en';
+    const timeRange = String(req.body?.timeRange || 'live').trim() || 'live';
+    const connectorId = String(req.body?.connectorId || '').trim();
+    const vdom = String(req.body?.vdom || '').trim();
+    const from = req.body?.from ? String(req.body.from).trim() : undefined;
+    const to = req.body?.to ? String(req.body.to).trim() : undefined;
+    const focusUser = req.body?.focusUser ? String(req.body.focusUser).trim() : null;
+
+    let historyData: any = null;
+    let snapshotData: any = null;
+
+    if (timeRange !== 'live') {
+      historyData = await queryFortigateMonitorHistoryOverview({
+        connectorId: connectorId || undefined,
+        vdom: vdom || undefined,
+        range: timeRange,
+        from,
+        to,
+        focusUser: focusUser || undefined,
+      });
+      snapshotData = historyData?.latestSnapshot || null;
+    } else {
+      // Use client-supplied live snapshot from active session or fetch fresh if absent
+      if (req.body?.snapshot && typeof req.body.snapshot === 'object') {
+        snapshotData = req.body.snapshot;
+      } else if (connectorId) {
+        snapshotData = await collectFortigateMonitorSnapshot({
+          connectorId,
+          vdom,
+          persist: false,
+        }).catch(() => null);
+      }
+    }
+
+    if (!snapshotData && !historyData?.latestSnapshot && (!historyData || historyData.snapshotCount === 0)) {
+      return res.status(400).json({
+        success: false,
+        error: 'No telemetry snapshot is available to export yet. Refresh live data or choose a time window with snapshots.',
+        errorFa: 'هنوز داده‌ای برای خروجی گرفتن وجود ندارد. ابتدا داده‌های زنده را بروزرسانی کنید یا بازه زمانی دارای اسنپ‌شات انتخاب کنید.',
+      });
+    }
+
+    const liveSeries = Array.isArray(req.body?.liveSeries) ? req.body.liveSeries.slice(-60) : [];
+    const { html, filenameBase } = buildFortigateMonitorReportDocument({
+      language,
+      format,
+      timeRange,
+      fromIso: from,
+      toIso: to,
+      focusUser,
+      generatedBy: auth.actorName,
+      generatedByRole: auth.actorRole,
+      snapshot: snapshotData,
+      history: historyData,
+      liveSeries,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'fortigate_monitor_report_exported',
+      title: `خروجی گزارش ${format.toUpperCase()} مانیتور فورتی‌گیت (${focusUser ? `کاربر: ${focusUser}` : 'نمای کلی'})`,
+      title_en: `Exported FortiGate Monitor ${format.toUpperCase()} Report (${focusUser ? `User: ${focusUser}` : 'Global Overview'})`,
+      description: `اپراتور ${auth.actorName} گزارش ${format.toUpperCase()} مانیتورینگ فورتی‌گیت را برای بازه ${timeRange} تولید و دریافت کرد.`,
+      description_en: `Operator ${auth.actorName} generated and exported a ${format.toUpperCase()} FortiGate Monitor report (${timeRange}).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: focusUser || connectorId || 'fortigate_monitor_report',
+      clientIp: auth.clientIp,
+      metadata: {
+        format,
+        language,
+        timeRange,
+        connectorId: connectorId || snapshotData?.connector?.id || null,
+        vdom: vdom || null,
+        focusUser,
+        filenameBase,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      format,
+      filenameBase,
+      html,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to generate FortiGate Monitor report',
+      errorFa: 'خطا در تولید گزارش مانیتور فورتی‌گیت',
     });
   }
 });

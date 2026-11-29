@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.517.0';
+export const APP_VERSION = '1.518.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.518.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'افزودن خروجی گزارش شکیل HTML و PDF در فورتی‌گیت مانیتور همراه با دسترسی اختصاصی RBAC و ثبت لاگ ممیزی',
+    title_en: 'Add Styled Bilingual HTML & PDF Report Export with Dedicated Export RBAC and Audit Logging for FortiGate Monitor',
+    changes: [
+      'افزودن مجوز اختصاصی `canExportHelpdeskFortigateReports` (به‌صورت پیش‌فرض مسدود/Fail-Closed برای نقش‌های غیر ادمین) در `types.ts`، `settingsStorage.ts`، `server/db.ts`، مودال تنظیمات دسترسی (`AccessPolicyModal.tsx` با کادر راهنمای سه‌بخشی) و نشانگر `FGT-Exp` در جدول `AccessControlTab.tsx`.',
+      'ساخت موتور تولید گزارش مدیریتی دوزبانه (`server/fortigateMonitorReportService.ts`) جهت ساخت سند استاندارد چاپی با پشتیبانی کامل فارسی RTL / انگلیسی LTR، نمودارهای SVG روند RX/TX و برترین مصرف‌کنندگان، جداول لینک‌های اینترنت/SD-WAN، کاربران احرازهویت‌شده و VPN، پربازدیدترین سایت‌ها، برنامه‌ها و رویدادهای مسدودسازی برای هر دو حالت نمای کلی و تمرکز تک‌کاربره.',
+      'پیاده‌سازی مسیر امن سمت سرور `POST /api/helpdesk/fortigate-monitor/export` در `server/routes.ts` با کنترل قطعی RBAC (`fortigate_monitor_export`)، ثبت کامل عملیات مشاهده تاریخچه و صادرات گزارش در `portal_audit_logs` و افزودن دکمه‌های خروجی HTML و چاپ/ذخیره PDF (از طریق آیفریم چاپ بدون نیاز به پنجره پاپ‌آپ) در `HelpDeskFortigateMonitorView.tsx`.'
+    ],
+    changes_en: [
+      'Added fail-closed export RBAC permission `canExportHelpdeskFortigateReports` across `src/types.ts`, `settingsStorage.ts`, `server/db.ts` (PostgreSQL migration), `AccessPolicyModal.tsx` (with 3-part `FieldInfoTooltip`), and `FGT-Exp` summary badges in `AccessControlTab.tsx`.',
+      'Created executive bilingual HTML & print-ready A4 PDF report engine (`server/fortigateMonitorReportService.ts`) supporting RTL/LTR typography, inline SVG RX/TX & top-consumer charts, WAN/SD-WAN SLA tables, Auth/VPN directories, top visited sites, applications, and security blocks for both Global Overview and Single-User Focus modes.',
+      'Implemented PostgreSQL-authoritative endpoint `POST /api/helpdesk/fortigate-monitor/export` (`server/routes.ts`) enforcing `fortigate_monitor_export`, logging both history views and report exports to `portal_audit_logs`, and wired HTML download + hidden-iframe PDF print controls into `HelpDeskFortigateMonitorView.tsx`.'
+    ]
+  },
   {
     version: '1.517.0',
     releaseDate: '2026-11-29',

@@ -10,7 +10,9 @@ import {
   Clock,
   Crosshair,
   Database,
+  Download,
   ExternalLink,
+  FileCode2,
   Filter,
   Globe,
   HardDrive,
@@ -19,6 +21,7 @@ import {
   Network,
   Pause,
   Play,
+  Printer,
   RefreshCw,
   Search,
   Server,
@@ -35,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  exportFortigateMonitorReport,
   fetchFortigateMonitorConfig,
   fetchFortigateMonitorConnectors,
   fetchFortigateMonitorHistory,
@@ -198,8 +202,19 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [configNotice, setConfigNotice] = useState<string | null>(null);
 
+  // RBAC-gated HTML & PDF export states
+  const [serverCanExportReports, setServerCanExportReports] = useState<boolean | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'html' | 'pdf' | null>(null);
+  const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   // Chart hover index
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const canExportReports = useMemo(() => {
+    if (!canAccessMonitor) return false;
+    if (serverCanExportReports !== null) return serverCanExportReports;
+    return hasFull || effectivePolicy?.canExportHelpdeskFortigateReports === true;
+  }, [canAccessMonitor, serverCanExportReports, hasFull, effectivePolicy?.canExportHelpdeskFortigateReports]);
 
   // Styling tokens (strict dark / light mode contrast)
   const cardBg = isLightMode
@@ -250,6 +265,9 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         if (cancelled) return;
         const list = Array.isArray(connRes.connectors) ? connRes.connectors : [];
         setConnectors(list);
+        if (typeof connRes.canExportReports === 'boolean') {
+          setServerCanExportReports(connRes.canExportReports);
+        }
         if (list.length > 0) {
           setSelectedConnectorId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0].id));
         }
@@ -403,6 +421,100 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       setConfigNotice(err?.message || 'Save failed');
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  // RBAC-gated HTML & PDF export runner (hidden print iframe avoids window.open blockers)
+  const handleExportReport = async (format: 'html' | 'pdf') => {
+    if (!canExportReports || exportingFormat) return;
+    setExportingFormat(format);
+    setExportNotice(null);
+    try {
+      const res = await exportFortigateMonitorReport({
+        format,
+        language: isEn ? 'en' : 'fa',
+        timeRange,
+        connectorId: selectedConnectorId || undefined,
+        vdom: selectedVdom || undefined,
+        ...(timeRange === 'custom'
+          ? {
+              from: new Date(customFrom).toISOString(),
+              to: new Date(customTo).toISOString(),
+            }
+          : {}),
+        focusUser: focusUser || null,
+        snapshot: timeRange === 'live' ? liveSnapshot : null,
+        liveSeries: timeRange === 'live' ? liveSeries : undefined,
+      });
+
+      if (format === 'html') {
+        const blob = new Blob([res.html], { type: 'text/html;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `${res.filenameBase}.html`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        setExportNotice({
+          type: 'success',
+          text: isEn
+            ? `Standalone HTML report downloaded (${res.filenameBase}.html).`
+            : `گزارش HTML با موفقیت دانلود شد (${res.filenameBase}.html).`,
+        });
+      } else {
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        iframe.style.visibility = 'hidden';
+        iframe.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(iframe);
+
+        const cleanup = () => {
+          window.setTimeout(() => {
+            try {
+              iframe.remove();
+            } catch {
+              // ignore
+            }
+          }, 1500);
+        };
+
+        iframe.onload = () => {
+          try {
+            const win = iframe.contentWindow;
+            if (win) {
+              win.focus();
+              win.print();
+            }
+          } catch {
+            // ignore
+          } finally {
+            cleanup();
+          }
+        };
+        iframe.srcdoc = res.html;
+        setExportNotice({
+          type: 'success',
+          text: isEn
+            ? 'Formatted print-ready PDF report opened in system print dialog.'
+            : 'گزارش استاندارد PDF در پنجره چاپ/ذخیره PDF آماده شد.',
+        });
+      }
+    } catch (err: any) {
+      setExportNotice({
+        type: 'error',
+        text: isEn
+          ? err?.message || 'Failed to generate report.'
+          : err?.errorFa || err?.message || 'خطا در تولید گزارش خروجی.',
+      });
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -822,6 +934,81 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               <span>{isEn ? '30d Collector' : 'جمع‌آوری ۳۰ روزه'}</span>
             </button>
 
+            {/* RBAC-gated HTML & PDF Report Export Buttons */}
+            {canExportReports ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleExportReport('html')}
+                  disabled={Boolean(exportingFormat) || (!activeSnapshot && !(historyData && historyData.snapshotCount > 0))}
+                  title={
+                    isEn
+                      ? 'Export standalone interactive HTML report (Global or Single-User Focus)'
+                      : 'دانلود گزارش شکیل HTML (مطابق نمای کلی یا کاربر انتخاب‌شده)'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                    isLightMode
+                      ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                      : 'border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300'
+                  }`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingFormat === 'html'
+                      ? isEn
+                        ? 'Exporting...'
+                        : 'در حال تولید...'
+                      : isEn
+                      ? 'Export HTML'
+                      : 'خروجی HTML'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportReport('pdf')}
+                  disabled={Boolean(exportingFormat) || (!activeSnapshot && !(historyData && historyData.snapshotCount > 0))}
+                  title={
+                    isEn
+                      ? 'Print / Save formatted A4 PDF report (Global or Single-User Focus)'
+                      : 'چاپ یا ذخیره گزارش شکیل PDF (مطابق نمای کلی یا کاربر انتخاب‌شده)'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                    isLightMode
+                      ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800'
+                      : 'border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300'
+                  }`}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingFormat === 'pdf'
+                      ? isEn
+                        ? 'Preparing...'
+                        : 'در حال آماده‌سازی...'
+                      : isEn
+                      ? 'Export PDF'
+                      : 'خروجی PDF'}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <span
+                title={
+                  isEn
+                    ? 'Export disabled by Access Policy (requires canExportHelpdeskFortigateReports)'
+                    : 'دریافت خروجی گزارش توسط پالیسی دسترسی محدود شده است (نیازمند مجوز canExportHelpdeskFortigateReports)'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 opacity-75 ${
+                  isLightMode
+                    ? 'border-slate-200 bg-slate-100 text-slate-500'
+                    : 'border-slate-800 bg-slate-950 text-slate-500'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Export Locked' : 'خروجی محدود (RBAC)'}</span>
+              </span>
+            )}
+
             {onNavigateToFortigateInspector && (
               <button
                 type="button"
@@ -1070,6 +1257,38 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <div>{errorMsg}</div>
           </div>
+        </div>
+      )}
+
+      {/* Report Export Feedback Banner */}
+      {exportNotice && (
+        <div
+          className={`rounded-xl px-4 py-3 border flex items-center justify-between gap-3 text-xs ${
+            exportNotice.type === 'success'
+              ? isLightMode
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : isLightMode
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {exportNotice.type === 'success' ? (
+              <Download className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{exportNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

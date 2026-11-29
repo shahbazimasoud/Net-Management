@@ -1054,6 +1054,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskSwitchLocator?: boolean;
     canViewHelpdeskFortigate?: boolean;
     canViewHelpdeskFortigateMonitor?: boolean;
+    canExportHelpdeskFortigateReports?: boolean;
     canRunHelpdeskDiagnostics: boolean;
     canExecuteHelpdeskActions: boolean;
     canViewHelpdeskEventViewer: boolean;
@@ -13236,6 +13237,7 @@ export interface FortigateMonitorConfig {
 export async function fetchFortigateMonitorConnectors(): Promise<{
   success: boolean;
   connectors: HelpdeskFortigateConnectorOption[];
+  canExportReports?: boolean;
 }> {
   const res = await fetchWithRetry(`${API_BASE}/helpdesk/fortigate-monitor/connectors`, {
     method: 'GET',
@@ -13326,6 +13328,45 @@ export async function saveFortigateMonitorConfig(patch: Partial<FortigateMonitor
   });
   if (!res.ok) {
     await parseErrorAndThrow(res, `Failed to save FortiGate monitor config (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function exportFortigateMonitorReport(payload: {
+  format: 'html' | 'pdf';
+  language: 'en' | 'fa';
+  timeRange: string;
+  connectorId?: string;
+  vdom?: string;
+  from?: string;
+  to?: string;
+  focusUser?: string | null;
+  snapshot?: FortigateMonitorSnapshot | null;
+  liveSeries?: Array<{
+    timestamp: string;
+    txBps: number | null;
+    rxBps: number | null;
+    authUsers?: number;
+    vpnUsers?: number;
+    activeSessions?: number;
+  }>;
+}): Promise<{
+  success: boolean;
+  format: 'html' | 'pdf';
+  filenameBase: string;
+  html: string;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate-monitor/export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to export FortiGate Monitor report (${res.status})`);
   }
   return res.json();
 }

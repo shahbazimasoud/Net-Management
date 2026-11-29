@@ -1070,6 +1070,7 @@ export interface AccessPolicy {
   canViewHelpdeskSwitchLocator?: boolean;
   canViewHelpdeskFortigate?: boolean;
   canViewHelpdeskFortigateMonitor?: boolean;
+  canExportHelpdeskFortigateReports?: boolean;
   canRunHelpdeskDiagnostics?: boolean;
   canExecuteHelpdeskActions?: boolean;
   canViewHelpdeskEventViewer?: boolean;

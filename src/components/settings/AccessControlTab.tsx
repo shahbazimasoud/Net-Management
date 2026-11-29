@@ -424,6 +424,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
       canViewHelpdeskFortigateMonitor: false,
+      canExportHelpdeskFortigateReports: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -1182,6 +1183,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               FGT-M
             </span>
           )}
+          {(isSuper || (hasFortigateMonitor && policy.canExportHelpdeskFortigateReports)) && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+            }`}>
+              FGT-Exp
+            </span>
+          )}
           {(isSuper || policy.canUnlockHelpdeskDomainUsers) && (
             <span className={`px-1 py-0.2 rounded text-[8.5px] font-mono ${
               isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
@@ -1419,6 +1427,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             isLight ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/20 text-rose-300'
           }`}>
             FGT-M
+          </span>
+        )}
+        {(isSuper || (policy.canViewHelpdeskFortigateMonitor && policy.canExportHelpdeskFortigateReports)) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+          }`}>
+            FGT-Exp
           </span>
         )}
         {(isSuper || policy.canViewHelpdeskSwitchLocator) && (

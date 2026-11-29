@@ -265,6 +265,9 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.canViewHelpdeskFortigate ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
         ),
+      canExportHelpdeskFortigateReports:
+        initialPolicy.canExportHelpdeskFortigateReports ??
+        Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
       canRunHelpdeskDiagnostics:
         initialPolicy.canRunHelpdeskDiagnostics ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -780,6 +783,9 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
               initialPolicy.canViewHelpdeskFortigate ||
               (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics)
           ),
+        canExportHelpdeskFortigateReports:
+          initialPolicy.canExportHelpdeskFortigateReports ??
+          Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
         canRunHelpdeskDiagnostics:
           initialPolicy.canRunHelpdeskDiagnostics ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -1919,6 +1925,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
+        canExportHelpdeskFortigateReports: enabled,
         canRunHelpdeskDiagnostics: enabled,
         canExecuteHelpdeskActions: enabled,
         canViewHelpdeskEventViewer: enabled,
@@ -7174,6 +7181,17 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whatFa: 'مجوز مشاهده و استفاده از صفحه فورتی‌گیت مانیتور در زیرمنوی هلپ‌دسک برای پایش تجمیعی و تک‌کاربره وضعیت اینترنت، کاربران آنلاین و تاریخچه ۳۰ روزه.',
                         why: 'Ensures only authorized HelpDesk, NOC, or security personnel can inspect organization-wide internet usage, connected VPN users, and visited domain analytics.',
                         whyFa: 'از مشاهده غیرمجاز آمار ترافیک کاربران، لیست اتصالات VPN و سایت‌های پربازدید سازمان جلوگیری می‌کند.',
+                      },
+                      {
+                        key: 'canExportHelpdeskFortigateReports',
+                        labelEn: 'HelpDesk: Export FortiGate Monitor HTML & PDF Reports (Strict RBAC)',
+                        labelFa: 'هلپ‌دسک: دریافت خروجی گزارش HTML و PDF از فورتی‌گیت مانیتور',
+                        descEn: 'Download standalone interactive HTML reports and print formatted PDF dossiers (global overview & single-user focus) with PostgreSQL audit logging',
+                        descFa: 'مجوز دریافت خروجی گزارش شکیل HTML و چاپ/ذخیره PDF از نمای کلی یا گزارش تک‌کاربره فورتی‌گیت مانیتور همراه با ثبت در لاگ ممیزی',
+                        what: 'Authorizes generating and downloading formatted HTML & PDF FortiGate Monitor traffic, user, VPN, and website reports via POST /api/helpdesk/fortigate-monitor/export.',
+                        whatFa: 'مجوز تولید و دانلود گزارش‌های مدیریتی HTML و PDF از داشبورد فورتی‌گیت مانیتور (شامل نمودارها، مصرف پهنای‌باند، کاربران VPN/Auth و سایت‌های پربازدید) برای کل سازمان یا یک کاربر خاص.',
+                        why: 'Separates report exfiltration rights from dashboard viewing so routine operators can monitor live status without exporting sensitive browsing/VPN telemetry outside the portal.',
+                        whyFa: 'امکان مشاهده داشبورد را از مجوز خروج اطلاعات گزارش (Export) جدا می‌کند تا فقط افراد مجاز بتوانند گزارش‌های حساس کاربران، VPN و وب‌گردی را به شکل فایل خروجی بگیرند.',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',
