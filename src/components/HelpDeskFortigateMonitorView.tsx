@@ -2,57 +2,37 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
   Ban,
-  Calendar,
-  CheckCircle2,
   Clock,
   Crosshair,
-  Database,
   Download,
   ExternalLink,
   FileCode2,
-  Filter,
   Globe,
-  HardDrive,
-  Laptop,
   Lock,
   Network,
-  Pause,
-  Play,
   Printer,
   RefreshCw,
   Search,
-  Server,
-  Settings,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Sliders,
-  User,
   UserCheck,
   Users,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import {
   exportFortigateMonitorReport,
-  fetchFortigateMonitorConfig,
   fetchFortigateMonitorConnectors,
-  fetchFortigateMonitorHistory,
   fetchFortigateMonitorLive,
   FortigateMonitorAuthUser,
-  FortigateMonitorConfig,
-  FortigateMonitorHistoryData,
   FortigateMonitorSnapshot,
   FortigateMonitorTopUser,
   FortigateMonitorTopWebsite,
   FortigateMonitorVpnUser,
   FortigateMonitorWanLink,
+  FortigateMonitorWindow,
   HelpdeskFortigateConnectorOption,
-  saveFortigateMonitorConfig,
 } from '../services/api';
 import { bindHelpdeskRamOwner, patchHelpdeskRamSnapshot } from '../services/helpdeskRamSession';
 import { getHelpdeskFortigateRamSnapshot } from '../services/helpdeskFortigateRamSession';
@@ -71,7 +51,7 @@ interface HelpDeskFortigateMonitorViewProps {
   onNavigateToFortigateInspector?: () => void;
 }
 
-type TimeRangeMode = 'live' | '1h' | '6h' | '24h' | '7d' | '30d' | 'custom';
+type TimeRangeMode = FortigateMonitorWindow;
 type LivePollInterval = 0 | 5000 | 10000 | 30000;
 
 interface LiveTrendPoint {
@@ -166,19 +146,10 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [selectedConnectorId, setSelectedConnectorId] = useState<string>('');
   const [selectedVdom, setSelectedVdom] = useState<string>('');
   const [timeRange, setTimeRange] = useState<TimeRangeMode>('live');
-  const [customFrom, setCustomFrom] = useState<string>(() => {
-    const d = new Date(Date.now() - 24 * 3600 * 1000);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
-  const [customTo, setCustomTo] = useState<string>(() => {
-    const d = new Date();
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
   const [pollIntervalMs, setPollIntervalMs] = useState<LivePollInterval>(10000);
 
   const [liveSnapshot, setLiveSnapshot] = useState<FortigateMonitorSnapshot | null>(null);
   const [liveSeries, setLiveSeries] = useState<LiveTrendPoint[]>([]);
-  const [historyData, setHistoryData] = useState<FortigateMonitorHistoryData | null>(null);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -194,13 +165,6 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [userSearch, setUserSearch] = useState<string>('');
   const [showAllInterfaces, setShowAllInterfaces] = useState<boolean>(false);
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
-
-  // Daemon / Retention settings drawer
-  const [configDrawerOpen, setConfigDrawerOpen] = useState<boolean>(false);
-  const [daemonConfig, setDaemonConfig] = useState<FortigateMonitorConfig | null>(null);
-  const [canEditConfig, setCanEditConfig] = useState<boolean>(false);
-  const [savingConfig, setSavingConfig] = useState<boolean>(false);
-  const [configNotice, setConfigNotice] = useState<string | null>(null);
 
   // RBAC-gated HTML & PDF export states
   const [serverCanExportReports, setServerCanExportReports] = useState<boolean | null>(null);
@@ -252,16 +216,13 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     [currentUser?.id, currentUser?.username, onNavigateToEndpointHelpdesk]
   );
 
-  // Load connectors & daemon config on mount
+  // Load connectors on mount
   useEffect(() => {
     if (!canAccessMonitor) return;
     let cancelled = false;
     (async () => {
       try {
-        const [connRes, cfgRes] = await Promise.all([
-          fetchFortigateMonitorConnectors(),
-          fetchFortigateMonitorConfig().catch(() => null),
-        ]);
+        const connRes = await fetchFortigateMonitorConnectors();
         if (cancelled) return;
         const list = Array.isArray(connRes.connectors) ? connRes.connectors : [];
         setConnectors(list);
@@ -270,10 +231,6 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         }
         if (list.length > 0) {
           setSelectedConnectorId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0].id));
-        }
-        if (cfgRes?.config) {
-          setDaemonConfig(cfgRes.config);
-          setCanEditConfig(Boolean(cfgRes.canEditConfig));
         }
       } catch (err: any) {
         if (!cancelled) setErrorMsg(err?.message || 'Failed to load FortiGate connectors');
@@ -284,9 +241,9 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     };
   }, [canAccessMonitor]);
 
-  // Live poll runner
-  const runLivePoll = useCallback(
-    async (opts?: { persist?: boolean; isInitial?: boolean }) => {
+  // FortiGate-native telemetry runner (Live or FortiGate native 1h / 24h / 7d window)
+  const runMonitorFetch = useCallback(
+    async (opts?: { isInitial?: boolean }) => {
       if (!canAccessMonitor || !selectedConnectorId) return;
       if (opts?.isInitial) setLoading(true);
       else setRefreshing(true);
@@ -295,97 +252,52 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         const res = await fetchFortigateMonitorLive({
           connectorId: selectedConnectorId,
           vdom: selectedVdom || undefined,
-          persist: Boolean(opts?.persist),
+          window: timeRange,
         });
         const snap = res.data;
         setLiveSnapshot(snap);
-        setLiveSeries((prev) => {
-          const nextPt: LiveTrendPoint = {
-            timestamp: snap.collectedAt,
-            txBps: snap.wanSummary?.totalTxBps ?? null,
-            rxBps: snap.wanSummary?.totalRxBps ?? null,
-            authUsers: snap.counts?.authenticatedUsers ?? 0,
-            vpnUsers: snap.counts?.vpnUsers ?? 0,
-            activeSessions: snap.counts?.activeSessions ?? 0,
-          };
-          const merged = [...prev, nextPt];
-          return merged.slice(-45);
-        });
+        if (timeRange === 'live') {
+          setLiveSeries((prev) => {
+            const nextPt: LiveTrendPoint = {
+              timestamp: snap.collectedAt,
+              txBps: snap.wanSummary?.totalTxBps ?? null,
+              rxBps: snap.wanSummary?.totalRxBps ?? null,
+              authUsers: snap.counts?.authenticatedUsers ?? 0,
+              vpnUsers: snap.counts?.vpnUsers ?? 0,
+              activeSessions: snap.counts?.activeSessions ?? 0,
+            };
+            const merged = [...prev, nextPt];
+            return merged.slice(-45);
+          });
+        }
       } catch (err: any) {
         setErrorMsg(
           isEn
-            ? err?.message || 'Failed to collect live FortiGate telemetry.'
-            : err?.errorFa || err?.message || 'خطا در دریافت تلمتری زنده فورتی‌گیت.'
+            ? err?.message || 'Failed to collect FortiGate telemetry.'
+            : err?.errorFa || err?.message || 'خطا در دریافت تلمتری فورتی‌گیت.'
         );
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [canAccessMonitor, selectedConnectorId, selectedVdom, isEn]
+    [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, isEn]
   );
 
-  // Historical query runner
-  const runHistoryFetch = useCallback(async () => {
-    if (!canAccessMonitor || !selectedConnectorId || timeRange === 'live') return;
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetchFortigateMonitorHistory({
-        connectorId: selectedConnectorId,
-        vdom: selectedVdom || undefined,
-        range: timeRange,
-        ...(timeRange === 'custom'
-          ? {
-              from: new Date(customFrom).toISOString(),
-              to: new Date(customTo).toISOString(),
-            }
-          : {}),
-        ...(focusUser ? { focusUser } : {}),
-      });
-      setHistoryData(res.data);
-    } catch (err: any) {
-      setErrorMsg(
-        isEn
-          ? err?.message || 'Failed to load FortiGate historical telemetry.'
-          : err?.errorFa || err?.message || 'خطا در بازیابی تاریخچه تلمتری فورتی‌گیت.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    canAccessMonitor,
-    selectedConnectorId,
-    selectedVdom,
-    timeRange,
-    customFrom,
-    customTo,
-    focusUser,
-    isEn,
-  ]);
-
-  // Trigger fetch on connector / timeRange / focusUser changes
+  // Trigger fetch on connector / VDOM / FortiGate window changes
   useEffect(() => {
     if (!canAccessMonitor || !selectedConnectorId) return;
     if (timeRange === 'live') {
       setLiveSeries([]);
-      void runLivePoll({ isInitial: true });
-    } else {
-      void runHistoryFetch();
     }
-  }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange]);
-
-  // Re-fetch history when focusUser changes in historical mode
-  useEffect(() => {
-    if (!canAccessMonitor || !selectedConnectorId || timeRange === 'live') return;
-    void runHistoryFetch();
-  }, [focusUser]);
+    void runMonitorFetch({ isInitial: true });
+  }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, runMonitorFetch]);
 
   // Auto-poll interval in Live mode (+ rapid baseline 2nd sample so delta Mbps populates immediately)
   const needsBaselineDelta = useMemo(() => {
-    if (!liveSnapshot) return false;
+    if (!liveSnapshot || timeRange !== 'live') return false;
     return liveSnapshot.wanSummary.totalTxBps === null && liveSeries.length <= 1;
-  }, [liveSnapshot, liveSeries.length]);
+  }, [liveSnapshot, liveSeries.length, timeRange]);
 
   useEffect(() => {
     if (!canAccessMonitor || !selectedConnectorId || timeRange !== 'live') return;
@@ -395,34 +307,10 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     if (!delay) return;
     const timer = window.setTimeout(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void runLivePoll({ isInitial: false });
+      void runMonitorFetch({ isInitial: false });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [canAccessMonitor, selectedConnectorId, timeRange, pollIntervalMs, needsBaselineDelta, liveSeries.length, runLivePoll]);
-
-  const handleSaveDaemonConfig = async () => {
-    if (!daemonConfig || !canEditConfig) return;
-    setSavingConfig(true);
-    setConfigNotice(null);
-    try {
-      const res = await saveFortigateMonitorConfig({
-        autoCollectEnabled: daemonConfig.autoCollectEnabled,
-        pollIntervalSec: daemonConfig.pollIntervalSec,
-        retentionDays: daemonConfig.retentionDays,
-        vdom: daemonConfig.vdom,
-      });
-      setDaemonConfig(res.config);
-      setConfigNotice(
-        isEn
-          ? 'Background telemetry collector settings saved.'
-          : 'تنظیمات سرویس جمع‌آوری ۲۴/۷ و نگهداری ۳۰ روزه ذخیره شد.'
-      );
-    } catch (err: any) {
-      setConfigNotice(err?.message || 'Save failed');
-    } finally {
-      setSavingConfig(false);
-    }
-  };
+  }, [canAccessMonitor, selectedConnectorId, timeRange, pollIntervalMs, needsBaselineDelta, liveSeries.length, runMonitorFetch]);
 
   // RBAC-gated HTML & PDF export runner (hidden print iframe avoids window.open blockers)
   const handleExportReport = async (format: 'html' | 'pdf') => {
@@ -436,14 +324,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         timeRange,
         connectorId: selectedConnectorId || undefined,
         vdom: selectedVdom || undefined,
-        ...(timeRange === 'custom'
-          ? {
-              from: new Date(customFrom).toISOString(),
-              to: new Date(customTo).toISOString(),
-            }
-          : {}),
         focusUser: focusUser || null,
-        snapshot: timeRange === 'live' ? liveSnapshot : null,
+        snapshot: liveSnapshot,
         liveSeries: timeRange === 'live' ? liveSeries : undefined,
       });
 
@@ -518,18 +400,12 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     }
   };
 
-  // Unified active snapshot & series depending on Live vs Historical mode
-  const activeSnapshot: FortigateMonitorSnapshot | null = useMemo(() => {
-    if (timeRange === 'live') return liveSnapshot;
-    return historyData?.latestSnapshot || liveSnapshot;
-  }, [timeRange, liveSnapshot, historyData]);
+  // Active FortiGate snapshot
+  const activeSnapshot: FortigateMonitorSnapshot | null = liveSnapshot;
 
   // All selectable users for Single-User Focus dropdown
   const availableFocusUsers = useMemo(() => {
-    const list =
-      timeRange === 'live'
-        ? liveSnapshot?.topUsers || []
-        : historyData?.aggregatedTopUsers || liveSnapshot?.topUsers || [];
+    const list = activeSnapshot?.topUsers || [];
     const seen = new Set<string>();
     const out: Array<{ key: string; label: string; ip: string }> = [];
     for (const u of list) {
@@ -542,17 +418,14 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       });
     }
     return out;
-  }, [timeRange, liveSnapshot, historyData]);
+  }, [activeSnapshot]);
 
-  // Focused user resolved object (from live snapshot or historical aggregator)
+  // Focused user resolved object
   const focusedUserKey = useMemo(() => normalizeUserKey(focusUser), [focusUser]);
 
   const focusedLiveUser: FortigateMonitorTopUser | null = useMemo(() => {
     if (!focusedUserKey) return null;
-    const pool =
-      timeRange === 'live'
-        ? liveSnapshot?.topUsers || []
-        : historyData?.aggregatedTopUsers || [];
+    const pool = activeSnapshot?.topUsers || [];
     return (
       pool.find(
         (u) =>
@@ -562,7 +435,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
           (u.allIps || []).includes(focusUser)
       ) || null
     );
-  }, [focusedUserKey, focusUser, timeRange, liveSnapshot, historyData]);
+  }, [focusedUserKey, focusUser, activeSnapshot]);
 
   // Filtered Auth Users, VPN Users, Top Users, Top Websites
   const filteredAuthUsers = useMemo(() => {
@@ -607,10 +480,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   }, [activeSnapshot, vpnSearch, focusedUserKey, focusUser]);
 
   const displayedTopUsers = useMemo(() => {
-    const base: FortigateMonitorTopUser[] =
-      timeRange === 'live'
-        ? liveSnapshot?.topUsers || []
-        : historyData?.aggregatedTopUsers || [];
+    const base: FortigateMonitorTopUser[] = activeSnapshot?.topUsers || [];
     const q = userSearch.trim().toLowerCase();
     return base.filter((u) => {
       if (focusedUserKey && normalizeUserKey(u.username) !== focusedUserKey && u.primaryIp !== focusUser) {
@@ -624,15 +494,12 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         u.vpnTunnelIp.toLowerCase().includes(q)
       );
     });
-  }, [timeRange, liveSnapshot, historyData, userSearch, focusedUserKey, focusUser]);
+  }, [activeSnapshot, userSearch, focusedUserKey, focusUser]);
 
   const displayedTopWebsites = useMemo(() => {
     const q = siteSearch.trim().toLowerCase();
     if (focusedUserKey) {
-      const userSites =
-        timeRange === 'live'
-          ? focusedLiveUser?.topSites || []
-          : historyData?.focusUserSummary?.topSites || focusedLiveUser?.topSites || [];
+      const userSites = focusedLiveUser?.topSites || [];
       return userSites
         .map<FortigateMonitorTopWebsite>((s) => ({
           domain: s.domain,
@@ -651,10 +518,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         .filter((s) => !q || s.domain.toLowerCase().includes(q) || s.category.toLowerCase().includes(q));
     }
 
-    const base: FortigateMonitorTopWebsite[] =
-      timeRange === 'live'
-        ? liveSnapshot?.topWebsites || []
-        : historyData?.aggregatedTopWebsites || [];
+    const base: FortigateMonitorTopWebsite[] = activeSnapshot?.topWebsites || [];
     return base.filter(
       (s) =>
         !q ||
@@ -662,14 +526,11 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         s.category.toLowerCase().includes(q) ||
         s.users.some((u) => u.toLowerCase().includes(q))
     );
-  }, [focusedUserKey, focusUser, focusedLiveUser, timeRange, liveSnapshot, historyData, siteSearch]);
+  }, [focusedUserKey, focusUser, focusedLiveUser, activeSnapshot, siteSearch]);
 
   const displayedTopApps = useMemo(() => {
     if (focusedUserKey) {
-      const uApps =
-        timeRange === 'live'
-          ? focusedLiveUser?.topApps || []
-          : historyData?.focusUserSummary?.topApps || focusedLiveUser?.topApps || [];
+      const uApps = focusedLiveUser?.topApps || [];
       return uApps.map((a) => ({
         name: a.name,
         category: a.category,
@@ -680,10 +541,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         uniqueUsersCount: 1,
       }));
     }
-    return timeRange === 'live'
-      ? liveSnapshot?.topApplications || []
-      : historyData?.aggregatedTopApplications || [];
-  }, [focusedUserKey, focusedLiveUser, timeRange, liveSnapshot, historyData]);
+    return activeSnapshot?.topApplications || [];
+  }, [focusedUserKey, focusedLiveUser, activeSnapshot]);
 
   const displayedInterfaces = useMemo(() => {
     const list = activeSnapshot?.interfaces || [];
@@ -703,7 +562,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     );
   }, [activeSnapshot, focusedUserKey, focusUser, focusedLiveUser]);
 
-  // Build Chart Series points (either Live sliding window or Historical PostgreSQL series)
+  // Build Chart Series points (either Live sliding window or FortiGate-native traffic-history/interface)
   const chartSeries: Array<{
     timestamp: string;
     txBps: number | null;
@@ -729,14 +588,17 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       }
       return liveSeries;
     }
-    return (historyData?.timeSeries || []).map((pt) => ({
+    if (focusedUserKey) {
+      return [];
+    }
+    return (activeSnapshot?.trafficHistory || []).map((pt) => ({
       timestamp: pt.timestamp,
       txBps: pt.txBps,
       rxBps: pt.rxBps,
-      authUsers: pt.authUsers,
-      vpnUsers: pt.vpnUsers,
+      authUsers: activeSnapshot?.counts?.authenticatedUsers ?? 0,
+      vpnUsers: activeSnapshot?.counts?.vpnUsers ?? 0,
     }));
-  }, [timeRange, liveSeries, historyData, focusedUserKey, focusedLiveUser]);
+  }, [timeRange, liveSeries, activeSnapshot, focusedUserKey, focusedLiveUser]);
 
   // Render clickable IP helper
   const renderIpButton = (ipRaw: string | null | undefined, subtle = false) => {
@@ -838,7 +700,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             <div className="flex items-center gap-2.5 flex-wrap">
               <Activity className="w-5 h-5 text-teal-500 shrink-0" />
               <h1 className={`text-lg font-bold tracking-tight ${textPrimary}`}>
-                {isEn ? 'FortiGate Live Monitor & 30-Day Analytics' : 'مانیتور جامع فورتی‌گیت و تحلیل ترافیک ۳۰ روزه'}
+                {isEn ? 'FortiGate Live Monitor' : 'مانیتور زنده فورتی‌گیت'}
               </h1>
               {activeSnapshot?.system?.hostname && (
                 <span className={`text-xs font-mono ${textSecondary}`}>
@@ -851,8 +713,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <p className={`text-xs ${textSecondary}`}>
               {isEn
-                ? 'Real-time WAN bandwidth, authenticated & VPN users directory, top visited websites, single-user focus drilldown, and 30-day PostgreSQL retained history.'
-                : 'نمایش زنده پهنای باند اینترنت، کاربران اتن‌تیکیت و VPN با IP قابل کلیک، پربازدیدترین سایت‌ها، تمرکز روی تک‌کاربر و تاریخچه ۳۰ روزه ذخیره شده در PostgreSQL.'}
+                ? 'Real-time WAN bandwidth, authenticated & VPN users directory, top visited websites, and single-user focus drilldown directly from FortiOS REST API.'
+                : 'نمایش زنده پهنای باند اینترنت، کاربران اتن‌تیکیت و VPN با IP قابل کلیک، پربازدیدترین سایت‌ها و تمرکز روی تک‌کاربر مستقیماً از REST API فورتی‌گیت.'}
             </p>
           </div>
 
@@ -912,26 +774,12 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             {/* Manual refresh */}
             <button
               type="button"
-              onClick={() => (timeRange === 'live' ? runLivePoll({ persist: true }) : runHistoryFetch())}
+              onClick={() => void runMonitorFetch({ isInitial: false })}
               disabled={loading || refreshing || !selectedConnectorId}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white transition cursor-pointer whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
-              <span>{timeRange === 'live' ? (isEn ? 'Refresh & Save' : 'بروزرسانی و ذخیره') : (isEn ? 'Reload History' : 'بارگذاری تاریخچه')}</span>
-            </button>
-
-            {/* Background Daemon Settings */}
-            <button
-              type="button"
-              onClick={() => setConfigDrawerOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition cursor-pointer whitespace-nowrap shrink-0 ${
-                isLightMode
-                  ? 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
-                  : 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5 text-indigo-400" />
-              <span>{isEn ? '30d Collector' : 'جمع‌آوری ۳۰ روزه'}</span>
+              <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
             </button>
 
             {/* RBAC-gated HTML & PDF Report Export Buttons */}
@@ -940,7 +788,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                 <button
                   type="button"
                   onClick={() => void handleExportReport('html')}
-                  disabled={Boolean(exportingFormat) || (!activeSnapshot && !(historyData && historyData.snapshotCount > 0))}
+                  disabled={Boolean(exportingFormat) || !activeSnapshot}
                   title={
                     isEn
                       ? 'Export standalone interactive HTML report (Global or Single-User Focus)'
@@ -967,7 +815,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                 <button
                   type="button"
                   onClick={() => void handleExportReport('pdf')}
-                  disabled={Boolean(exportingFormat) || (!activeSnapshot && !(historyData && historyData.snapshotCount > 0))}
+                  disabled={Boolean(exportingFormat) || !activeSnapshot}
                   title={
                     isEn
                       ? 'Print / Save formatted A4 PDF report (Global or Single-User Focus)'
@@ -1026,9 +874,9 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
           </div>
         </div>
 
-        {/* Row 2: Time Range Switcher + Single-User Focus Mode */}
+        {/* Row 2: FortiGate-Native Window Switcher + Single-User Focus Mode */}
         <div className={`mt-4 pt-3 border-t ${dividerCls} flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3`}>
-          {/* Segmented Time Window */}
+          {/* Segmented FortiGate-Native Time Window */}
           <div className="flex flex-wrap items-center gap-2">
             <span className={`text-xs font-medium flex items-center gap-1 ${textSecondary}`}>
               <Clock className="w-3.5 h-3.5" />
@@ -1039,11 +887,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                 [
                   { id: 'live', labelEn: 'Live', labelFa: 'زنده' },
                   { id: '1h', labelEn: '1H', labelFa: '۱ ساعت' },
-                  { id: '6h', labelEn: '6H', labelFa: '۶ ساعت' },
                   { id: '24h', labelEn: '24H', labelFa: '۲۴ ساعت' },
                   { id: '7d', labelEn: '7D', labelFa: '۷ روز' },
-                  { id: '30d', labelEn: '30D', labelFa: '۳۰ روز' },
-                  { id: 'custom', labelEn: 'Custom', labelFa: 'بازه دلخواه' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -1063,36 +908,11 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               ))}
             </div>
 
-            {timeRange === 'custom' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="datetime-local"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className={`px-2 py-1 rounded-lg text-xs font-mono ${inputCls}`}
-                />
-                <span className={`text-xs ${textSecondary}`}>—</span>
-                <input
-                  type="datetime-local"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className={`px-2 py-1 rounded-lg text-xs font-mono ${inputCls}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => void runHistoryFetch()}
-                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
-                >
-                  {isEn ? 'Apply' : 'اعمال'}
-                </button>
-              </div>
-            )}
-
-            {timeRange !== 'live' && historyData && (
+            {timeRange !== 'live' && activeSnapshot && (
               <span className={`text-xs font-mono tabular-nums ${textSecondary}`}>
                 {isEn
-                  ? `${historyData.snapshotCount} DB snapshots`
-                  : `${historyData.snapshotCount} اسنپ‌شات در دیتابیس`}
+                  ? `FortiOS traffic-history (${activeSnapshot.trafficHistory?.length || 0} pts)`
+                  : `آمار مستقیم فورتی‌گیت (${activeSnapshot.trafficHistory?.length || 0} نقطه)`}
               </span>
             )}
           </div>
@@ -1129,98 +949,6 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             )}
           </div>
         </div>
-
-        {/* 24/7 Collector Config Panel (Expandable) */}
-        {configDrawerOpen && daemonConfig && (
-          <div className={`mt-4 rounded-xl p-4 ${subSurface}`}>
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-              <div>
-                <h3 className={`text-sm font-bold flex items-center gap-2 ${textPrimary}`}>
-                  <Server className="w-4 h-4 text-indigo-400" />
-                  <span>
-                    {isEn
-                      ? '24/7 Background Collector & 30-Day PostgreSQL Retention'
-                      : 'سرویس جمع‌آوری خودکار ۲۴/۷ پس‌زمینه و نگهداری ۳۰ روزه در دیتابیس PostgreSQL'}
-                  </span>
-                </h3>
-                <p className={`text-xs mt-0.5 ${textSecondary}`}>
-                  {isEn
-                    ? 'Runs continuously on the server even when all browser tabs are closed. Automatically purges snapshots older than retention period.'
-                    : 'این سرویس حتی زمانی که پنل در مرورگر بسته است، به‌صورت خودکار در سرور از طریق API فورتی‌گیت دیتا جمع‌آوری کرده و تا سقف بازه نگهداری حفظ می‌کند.'}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className={`flex items-center gap-2 text-xs font-medium ${textPrimary}`}>
-                  <input
-                    type="checkbox"
-                    checked={daemonConfig.autoCollectEnabled}
-                    disabled={!canEditConfig}
-                    onChange={(e) =>
-                      setDaemonConfig((prev) =>
-                        prev ? { ...prev, autoCollectEnabled: e.target.checked } : prev
-                      )
-                    }
-                    className="rounded border-slate-400"
-                  />
-                  <span>{isEn ? '24/7 Auto-Collect Enabled' : 'جمع‌آوری ۲۴/۷ فعال'}</span>
-                </label>
-
-                <label className={`flex items-center gap-1.5 text-xs ${textSecondary}`}>
-                  <span>{isEn ? 'Interval:' : 'بازه:'}</span>
-                  <select
-                    value={daemonConfig.pollIntervalSec}
-                    disabled={!canEditConfig}
-                    onChange={(e) =>
-                      setDaemonConfig((prev) =>
-                        prev ? { ...prev, pollIntervalSec: Number(e.target.value) } : prev
-                      )
-                    }
-                    className={`px-2 py-1 rounded text-xs font-mono ${inputCls}`}
-                  >
-                    <option value={60}>{isEn ? '1 min' : '۱ دقیقه'}</option>
-                    <option value={180}>{isEn ? '3 min' : '۳ دقیقه'}</option>
-                    <option value={300}>{isEn ? '5 min' : '۵ دقیقه'}</option>
-                    <option value={600}>{isEn ? '10 min' : '۱۰ دقیقه'}</option>
-                    <option value={900}>{isEn ? '15 min' : '۱۵ دقیقه'}</option>
-                  </select>
-                </label>
-
-                <label className={`flex items-center gap-1.5 text-xs ${textSecondary}`}>
-                  <span>{isEn ? 'Retention:' : 'مدت نگهداری:'}</span>
-                  <select
-                    value={daemonConfig.retentionDays}
-                    disabled={!canEditConfig}
-                    onChange={(e) =>
-                      setDaemonConfig((prev) =>
-                        prev ? { ...prev, retentionDays: Number(e.target.value) } : prev
-                      )
-                    }
-                    className={`px-2 py-1 rounded text-xs font-mono ${inputCls}`}
-                  >
-                    <option value={7}>{isEn ? '7 days' : '۷ روز'}</option>
-                    <option value={14}>{isEn ? '14 days' : '۱۴ روز'}</option>
-                    <option value={30}>{isEn ? '30 days' : '۳۰ روز'}</option>
-                    <option value={60}>{isEn ? '60 days' : '۶۰ روز'}</option>
-                  </select>
-                </label>
-
-                {canEditConfig && (
-                  <button
-                    type="button"
-                    onClick={handleSaveDaemonConfig}
-                    disabled={savingConfig}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white cursor-pointer"
-                  >
-                    {savingConfig ? (isEn ? 'Saving...' : 'در حال ذخیره...') : (isEn ? 'Save Settings' : 'ذخیره تنظیمات')}
-                  </button>
-                )}
-              </div>
-            </div>
-            {configNotice && (
-              <p className="mt-2 text-xs text-teal-400 font-medium">{configNotice}</p>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Empty Connectors State */}
@@ -1310,23 +1038,19 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               <div className={`text-xs mt-1 flex flex-wrap items-center gap-3 ${textSecondary}`}>
                 <span>
                   {isEn ? 'Primary IP:' : 'IP اصلی:'}{' '}
-                  {renderIpButton(
-                    focusedLiveUser?.primaryIp || historyData?.focusUserSummary?.primaryIp || '-'
-                  )}
+                  {renderIpButton(focusedLiveUser?.primaryIp || '-')}
                 </span>
-                {(focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp) && (
+                {focusedLiveUser?.vpnTunnelIp && (
                   <span>
                     {isEn ? 'VPN Tunnel IP:' : 'IP تونل VPN:'}{' '}
-                    {renderIpButton(
-                      focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp
-                    )}
+                    {renderIpButton(focusedLiveUser.vpnTunnelIp)}
                   </span>
                 )}
-                {(focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod) && (
+                {focusedLiveUser?.authMethod && (
                   <span>
                     {isEn ? 'Auth:' : 'احراز هویت:'}{' '}
                     <strong className={textPrimary}>
-                      {focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod}
+                      {focusedLiveUser.authMethod}
                     </strong>
                   </span>
                 )}
@@ -1339,11 +1063,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
           </div>
           <div className="text-xs font-mono tabular-nums text-amber-400">
-            {timeRange !== 'live' && historyData?.focusUserSummary
-              ? isEn
-                ? `${historyData.focusUserSummary.samplesCount} historical samples matched`
-                : `${historyData.focusUserSummary.samplesCount} نمونه تاریخی ثبت‌شده`
-              : isEn
+            {isEn
               ? 'Dashboard metrics & sites scoped to this user'
               : 'تمام نمودارها، سایت‌ها و جدول‌ها برای این کاربر فیلتر شدند'}
           </div>
@@ -1370,26 +1090,14 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             {focusedUserKey ? (
               <div className="space-y-1.5">
                 <div className={`text-xl font-bold font-mono tabular-nums ${textPrimary}`} dir="ltr">
-                  {formatBytes(
-                    focusedLiveUser?.totalBytes ?? historyData?.focusUserSummary?.totalObservedBytes ?? 0
-                  )}
+                  {formatBytes(focusedLiveUser?.totalBytes ?? 0)}
                 </div>
                 <div className={`text-xs font-mono tabular-nums flex items-center gap-3 ${textSecondary}`} dir="ltr">
                   <span className="text-emerald-400">
-                    ↓{' '}
-                    {formatBps(
-                      timeRange === 'live'
-                        ? focusedLiveUser?.rxBps
-                        : historyData?.focusUserSummary?.peakRxBps
-                    )}
+                    ↓ {formatBps(focusedLiveUser?.rxBps)}
                   </span>
                   <span className="text-sky-400">
-                    ↑{' '}
-                    {formatBps(
-                      timeRange === 'live'
-                        ? focusedLiveUser?.txBps
-                        : historyData?.focusUserSummary?.peakTxBps
-                    )}
+                    ↑ {formatBps(focusedLiveUser?.txBps)}
                   </span>
                 </div>
               </div>
@@ -1432,7 +1140,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <div className={`text-2xl font-bold font-mono tabular-nums ${textPrimary}`}>
               {focusedUserKey
-                ? (focusedLiveUser?.isAuthenticated || historyData?.focusUserSummary?.isAuthenticated
+                ? (focusedLiveUser?.isAuthenticated
                     ? isEn
                       ? 'Authenticated'
                       : 'متصل (Auth)'
@@ -1443,9 +1151,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <div className={`text-xs mt-1.5 ${textSecondary}`}>
               {focusedUserKey
-                ? `${isEn ? 'Method:' : 'روش:'} ${
-                    focusedLiveUser?.authMethod || historyData?.focusUserSummary?.authMethod || '—'
-                  }`
+                ? `${isEn ? 'Method:' : 'روش:'} ${focusedLiveUser?.authMethod || '—'}`
                 : isEn
                 ? `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · Firewall Auth: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`
                 : `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · فایروال: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`}
@@ -1460,7 +1166,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <div className={`text-2xl font-bold font-mono tabular-nums ${textPrimary}`}>
               {focusedUserKey
-                ? (focusedLiveUser?.isVpnConnected || historyData?.focusUserSummary?.isVpnConnected
+                ? (focusedLiveUser?.isVpnConnected
                     ? isEn
                       ? 'VPN Active'
                       : 'متصل به VPN'
@@ -1471,9 +1177,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
             <div className={`text-xs mt-1.5 ${textSecondary}`}>
               {focusedUserKey
-                ? `${isEn ? 'Tunnel IP:' : 'IP تونل:'} ${
-                    focusedLiveUser?.vpnTunnelIp || historyData?.focusUserSummary?.vpnTunnelIp || '—'
-                  }`
+                ? `${isEn ? 'Tunnel IP:' : 'IP تونل:'} ${focusedLiveUser?.vpnTunnelIp || '—'}`
                 : isEn
                 ? `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`
                 : `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`}
@@ -1489,7 +1193,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             <div className={`text-xl font-bold font-mono tabular-nums flex items-center gap-3 ${textPrimary}`}>
               <span>
                 {focusedUserKey
-                  ? focusedLiveUser?.sessionCount ?? historyData?.focusUserSummary?.maxSessions ?? 0
+                  ? focusedLiveUser?.sessionCount ?? 0
                   : activeSnapshot?.system?.sessionCount ?? activeSnapshot?.counts?.activeSessions ?? 0}{' '}
                 <span className={`text-xs font-normal ${textSecondary}`}>
                   {isEn ? 'sessions' : 'نشست'}
@@ -1497,7 +1201,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               </span>
               <span className="text-rose-400 text-sm">
                 {focusedUserKey
-                  ? focusedLiveUser?.blockedCount ?? historyData?.focusUserSummary?.totalBlockedCount ?? 0
+                  ? focusedLiveUser?.blockedCount ?? 0
                   : activeSnapshot?.counts?.blockedEvents ?? 0}{' '}
                 <span className="text-xs font-normal">{isEn ? 'blocked' : 'مسدود'}</span>
               </span>
@@ -1543,8 +1247,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                       ? `${chartSeries.length} live samples (counter-delta verified)`
                       : `${chartSeries.length} نمونه زنده واقعی (محاسبه از اختلاف شمارنده)`
                     : isEn
-                    ? `${chartSeries.length} retained historical points (${timeRange})`
-                    : `${chartSeries.length} نقطه زمانی بازیابی‌شده از دیتابیس (${timeRange})`}
+                    ? `${chartSeries.length} FortiGate native traffic-history points (${timeRange})`
+                    : `${chartSeries.length} نقطه مستقیم از فورتی‌گیت (${timeRange})`}
                 </p>
               </div>
               <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
@@ -1560,7 +1264,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             </div>
 
             {chartSeries.length < 2 || validRatePoints.length === 0 ? (
-              <div className={`h-[220px] rounded-lg flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
+              <div className={`h-[220px] rounded-lg px-4 text-center flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
                 {loading || refreshing
                   ? isEn
                     ? 'Sampling real FortiGate interface counters...'
@@ -1569,9 +1273,13 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                   ? isEn
                     ? 'Waiting for next sample pair (no simulated curves shown).'
                     : 'در انتظار دریافت نمونه بعدی برای رسم نمودار واقعی (داده ساختگی نمایش داده نمی‌شود).'
+                  : focusedUserKey
+                  ? isEn
+                    ? 'FortiGate traffic-history/interface reports WAN interface throughput. Switch Window to Live for per-user counter-delta rates.'
+                    : 'اندپوینت traffic-history فورتی‌گیت مخصوص اینترفیس‌های WAN است. برای مشاهده نرخ لحظه‌ای کاربر به حالت زنده (Live) برگردید.'
                   : isEn
-                  ? 'No historical snapshots found in this time range yet. Keep the 24/7 collector running or click Refresh & Save.'
-                  : 'هنوز اسنپ‌شاتی در این بازه زمانی در دیتابیس ثبت نشده است. با دکمه بروزرسانی و ذخیره یا روشن بودن جمع‌آوری ۲۴/۷ ثبت می‌شود.'}
+                  ? 'FortiGate returned 0 traffic-history points for this window (ensure "set monitor-bandwidth enable" is configured on WAN interfaces, or switch Window to Live).'
+                  : 'فورتی‌گیت هیچ داده‌ای در traffic-history برای این بازه برنگرداند (در فورتی‌گیت monitor-bandwidth را روی اینترفیس WAN فعال کنید یا از حالت زنده استفاده کنید).'}
               </div>
             ) : (
               <div className="relative" dir="ltr">
@@ -1671,7 +1379,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                           {formatShortTime(
                             chartSeries[idx].timestamp,
                             true,
-                            timeRange === '7d' || timeRange === '30d' || timeRange === 'custom'
+                            timeRange === '7d' || timeRange === '24h'
                           )}
                         </text>
                       );

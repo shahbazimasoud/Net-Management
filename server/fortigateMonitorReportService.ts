@@ -1,6 +1,5 @@
 import type {
   FortigateMonitorAuthUser,
-  FortigateMonitorHistoryResponse,
   FortigateMonitorSecurityBlock,
   FortigateMonitorSnapshot,
   FortigateMonitorTopApplication,
@@ -23,13 +22,10 @@ export interface GenerateFortigateMonitorReportInput {
   language: 'en' | 'fa';
   format: 'html' | 'pdf';
   timeRange: string;
-  fromIso?: string;
-  toIso?: string;
   focusUser?: string | null;
   generatedBy: string;
   generatedByRole: string;
   snapshot: FortigateMonitorSnapshot | null;
-  history: FortigateMonitorHistoryResponse | null;
   liveSeries?: FortigateMonitorReportLivePoint[];
 }
 
@@ -121,12 +117,9 @@ function rangeLabel(range: string, isEn: boolean): string {
   const r = String(range || 'live').toLowerCase();
   const map: Record<string, { en: string; fa: string }> = {
     live: { en: 'Live Real-Time Telemetry', fa: 'تلمتری زنده لحظه‌ای (Live)' },
-    '1h': { en: 'Last 1 Hour (Retained)', fa: '۱ ساعت گذشته (آرشیو دیتابیس)' },
-    '6h': { en: 'Last 6 Hours (Retained)', fa: '۶ ساعت گذشته (آرشیو دیتابیس)' },
-    '24h': { en: 'Last 24 Hours (Retained)', fa: '۲۴ ساعت گذشته (آرشیو دیتابیس)' },
-    '7d': { en: 'Last 7 Days (Retained)', fa: '۷ روز گذشته (آرشیو دیتابیس)' },
-    '30d': { en: 'Last 30 Days (Retained)', fa: '۳۰ روز گذشته (آرشیو دیتابیس)' },
-    custom: { en: 'Custom Historical Window', fa: 'بازه زمانی دلخواه' },
+    '1h': { en: 'Last 1 Hour (FortiGate Native)', fa: '۱ ساعت گذشته (مستقیم از فورتی‌گیت)' },
+    '24h': { en: 'Last 24 Hours (FortiGate Native)', fa: '۲۴ ساعت گذشته (مستقیم از فورتی‌گیت)' },
+    '7d': { en: 'Last 7 Days (FortiGate Native)', fa: '۷ روز گذشته (مستقیم از فورتی‌گیت)' },
   };
   const entry = map[r] || { en: r, fa: r };
   return isEn ? entry.en : entry.fa;
@@ -138,17 +131,13 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
 } {
   const isEn = input.language !== 'fa';
   const dir = isEn ? 'ltr' : 'rtl';
-  const snap = input.snapshot || input.history?.latestSnapshot || null;
-  const hist = input.history || null;
+  const snap = input.snapshot || null;
   const focusRaw = String(input.focusUser || '').trim();
   const focusKey = normalizeUserKey(focusRaw);
   const generatedAtIso = new Date().toISOString();
 
   // Resolve top users, websites, apps, auth users, vpn users, interfaces, blocks
-  const baseTopUsers: FortigateMonitorTopUser[] =
-    input.timeRange === 'live'
-      ? snap?.topUsers || []
-      : hist?.aggregatedTopUsers || snap?.topUsers || [];
+  const baseTopUsers: FortigateMonitorTopUser[] = snap?.topUsers || [];
 
   const focusedUserObj: FortigateMonitorTopUser | null = focusKey
     ? baseTopUsers.find(
@@ -159,8 +148,6 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
           (u.allIps || []).includes(focusRaw)
       ) || null
     : null;
-
-  const focusSummary = hist?.focusUserSummary || null;
 
   const filteredTopUsers: FortigateMonitorTopUser[] = focusKey
     ? baseTopUsers.filter(
@@ -190,10 +177,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
 
   const topWebsites: FortigateMonitorTopWebsite[] = (() => {
     if (focusKey) {
-      const userSites =
-        input.timeRange === 'live'
-          ? focusedUserObj?.topSites || []
-          : focusSummary?.topSites || focusedUserObj?.topSites || [];
+      const userSites = focusedUserObj?.topSites || [];
       return userSites.map((s) => ({
         domain: s.domain,
         category: s.category,
@@ -203,22 +187,17 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
         rxBytes: Math.round(s.bytes / 2),
         totalBytes: s.bytes,
         uniqueUsersCount: 1,
-        users: [focusSummary?.username || focusedUserObj?.username || focusRaw],
+        users: [focusedUserObj?.username || focusRaw],
         lastSeen: s.lastSeen,
         actionSummary: s.blocked === 0 ? 'allowed' : s.blocked >= s.hits ? 'blocked' : 'mixed',
       }));
     }
-    return input.timeRange === 'live'
-      ? snap?.topWebsites || []
-      : hist?.aggregatedTopWebsites || snap?.topWebsites || [];
+    return snap?.topWebsites || [];
   })();
 
   const topApps: FortigateMonitorTopApplication[] = (() => {
     if (focusKey) {
-      const uApps =
-        input.timeRange === 'live'
-          ? focusedUserObj?.topApps || []
-          : focusSummary?.topApps || focusedUserObj?.topApps || [];
+      const uApps = focusedUserObj?.topApps || [];
       return uApps.map((a) => ({
         name: a.name,
         category: a.category,
@@ -229,9 +208,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
         uniqueUsersCount: 1,
       }));
     }
-    return input.timeRange === 'live'
-      ? snap?.topApplications || []
-      : hist?.aggregatedTopApplications || snap?.topApplications || [];
+    return snap?.topApplications || [];
   })();
 
   const interfaces: FortigateMonitorWanLink[] = snap?.interfaces || [];
@@ -249,31 +226,31 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
 
   // Series for chart
   const chartPoints: Array<{ timestamp: string; txBps: number | null; rxBps: number | null }> = (() => {
-    if (input.timeRange === 'live') {
-      const src = Array.isArray(input.liveSeries) ? input.liveSeries : [];
-      if (focusKey && focusedUserObj && src.length > 0) {
-        return src.map((p, i) =>
-          i === src.length - 1
-            ? { timestamp: p.timestamp, txBps: focusedUserObj.txBps, rxBps: focusedUserObj.rxBps }
-            : { timestamp: p.timestamp, txBps: null, rxBps: null }
-        );
-      }
-      if (src.length === 0 && snap) {
-        return [
-          {
-            timestamp: snap.collectedAt,
-            txBps: focusKey && focusedUserObj ? focusedUserObj.txBps : snap.wanSummary?.totalTxBps ?? null,
-            rxBps: focusKey && focusedUserObj ? focusedUserObj.rxBps : snap.wanSummary?.totalRxBps ?? null,
-          },
-        ];
-      }
-      return src.map((p) => ({ timestamp: p.timestamp, txBps: p.txBps, rxBps: p.rxBps }));
+    if (input.timeRange !== 'live' && Array.isArray(snap?.trafficHistory) && snap.trafficHistory.length > 0 && !focusKey) {
+      return snap.trafficHistory.map((p) => ({
+        timestamp: p.timestamp,
+        txBps: p.txBps,
+        rxBps: p.rxBps,
+      }));
     }
-    return (hist?.timeSeries || []).map((p) => ({
-      timestamp: p.timestamp,
-      txBps: p.txBps,
-      rxBps: p.rxBps,
-    }));
+    const src = Array.isArray(input.liveSeries) ? input.liveSeries : [];
+    if (focusKey && focusedUserObj && src.length > 0) {
+      return src.map((p, i) =>
+        i === src.length - 1
+          ? { timestamp: p.timestamp, txBps: focusedUserObj.txBps, rxBps: focusedUserObj.rxBps }
+          : { timestamp: p.timestamp, txBps: null, rxBps: null }
+      );
+    }
+    if (src.length === 0 && snap) {
+      return [
+        {
+          timestamp: snap.collectedAt,
+          txBps: focusKey && focusedUserObj ? focusedUserObj.txBps : snap.wanSummary?.totalTxBps ?? null,
+          rxBps: focusKey && focusedUserObj ? focusedUserObj.rxBps : snap.wanSummary?.totalRxBps ?? null,
+        },
+      ];
+    }
+    return src.map((p) => ({ timestamp: p.timestamp, txBps: p.txBps, rxBps: p.rxBps }));
   })();
 
   const validRates = chartPoints.filter((p) => p.txBps !== null || p.rxBps !== null);
@@ -328,7 +305,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
         ? `${rxPoly} ${rxCoords[rxCoords.length - 1].x.toFixed(1)},${padT + innerH} ${rxCoords[0].x.toFixed(1)},${padT + innerH}`
         : '';
 
-    const includeDate = input.timeRange === '7d' || input.timeRange === '30d' || input.timeRange === 'custom';
+    const includeDate = input.timeRange === '7d' || input.timeRange === '24h';
     const axisIdxs = [0, Math.floor(chartPoints.length / 2), chartPoints.length - 1].filter(
       (idx, pos, arr) => chartPoints[idx] && arr.indexOf(idx) === pos
     );
@@ -397,26 +374,22 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
   })();
 
   const focusDisplayName =
-    focusSummary?.displayName ||
     focusedUserObj?.displayName ||
-    focusSummary?.username ||
     focusedUserObj?.username ||
     focusRaw;
 
   // KPI Card values
   const kpi1Val = focusKey
-    ? formatBytes(focusedUserObj?.totalBytes ?? focusSummary?.totalObservedBytes ?? 0)
+    ? formatBytes(focusedUserObj?.totalBytes ?? 0)
     : `↓ ${formatBps(snap?.wanSummary?.totalRxBps)} / ↑ ${formatBps(snap?.wanSummary?.totalTxBps)}`;
   const kpi1Sub = focusKey
-    ? `↓ ${formatBps(input.timeRange === 'live' ? focusedUserObj?.rxBps : focusSummary?.peakRxBps)} · ↑ ${formatBps(
-        input.timeRange === 'live' ? focusedUserObj?.txBps : focusSummary?.peakTxBps
-      )}`
+    ? `↓ ${formatBps(focusedUserObj?.rxBps)} · ↑ ${formatBps(focusedUserObj?.txBps)}`
     : `${isEn ? 'WAN UP' : 'لینک فعال'}: ${snap?.wanSummary?.upWanCount ?? 0}/${snap?.wanSummary?.totalWanCount ?? 0} · ${formatBytes(
         (snap?.wanSummary?.totalTxBytes || 0) + (snap?.wanSummary?.totalRxBytes || 0)
       )}`;
 
   const kpi2Val = focusKey
-    ? focusedUserObj?.isAuthenticated || focusSummary?.isAuthenticated
+    ? focusedUserObj?.isAuthenticated
       ? isEn
         ? 'Authenticated'
         : 'احرازهویت‌شده'
@@ -425,13 +398,13 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
       : 'بدون Auth'
     : String(snap?.counts?.authenticatedUsers ?? filteredAuthUsers.length);
   const kpi2Sub = focusKey
-    ? `${isEn ? 'Method' : 'روش'}: ${focusedUserObj?.authMethod || focusSummary?.authMethod || '—'} · IP: ${
-        focusedUserObj?.primaryIp || focusSummary?.primaryIp || '—'
+    ? `${isEn ? 'Method' : 'روش'}: ${focusedUserObj?.authMethod || '—'} · IP: ${
+        focusedUserObj?.primaryIp || '—'
       }`
     : `FSSO: ${snap?.counts?.fssoUsers ?? 0} · Firewall Auth: ${snap?.counts?.firewallAuthUsers ?? 0}`;
 
   const kpi3Val = focusKey
-    ? focusedUserObj?.isVpnConnected || focusSummary?.isVpnConnected
+    ? focusedUserObj?.isVpnConnected
       ? isEn
         ? 'VPN Active'
         : 'متصل به VPN'
@@ -440,13 +413,11 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
       : 'متصل نیست'
     : String(snap?.counts?.vpnUsers ?? filteredVpnUsers.length);
   const kpi3Sub = focusKey
-    ? `${isEn ? 'Tunnel IP' : 'IP تونل'}: ${focusedUserObj?.vpnTunnelIp || focusSummary?.vpnTunnelIp || '—'}`
+    ? `${isEn ? 'Tunnel IP' : 'IP تونل'}: ${focusedUserObj?.vpnTunnelIp || '—'}`
     : `SSL-VPN: ${snap?.counts?.sslVpnUsers ?? 0} · IPsec: ${snap?.counts?.ipsecVpnUsers ?? 0}`;
 
   const kpi4Val = focusKey
-    ? `${focusedUserObj?.sessionCount ?? focusSummary?.maxSessions ?? 0} / ${
-        focusedUserObj?.blockedCount ?? focusSummary?.totalBlockedCount ?? 0
-      }`
+    ? `${focusedUserObj?.sessionCount ?? 0} / ${focusedUserObj?.blockedCount ?? 0}`
     : `${snap?.system?.sessionCount ?? snap?.counts?.activeSessions ?? 0} / ${snap?.counts?.blockedEvents ?? 0}`;
   const kpi4Sub = focusKey
     ? isEn
@@ -848,12 +819,8 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
           <strong class="mono" dir="ltr">${escapeHtml(snap?.connector?.baseUrl || '—')}</strong>
         </div>
         <div class="hero-meta-item">
-          <span>${escapeHtml(isEn ? 'Retained Snapshots / Timestamp' : 'زمان آخرین نمونه / اسنپ‌شات‌ها')}</span>
-          <strong>${escapeHtml(
-            hist
-              ? `${hist.snapshotCount} ${isEn ? 'DB snapshots' : 'اسنپ‌شات'} (${formatDateTime(snap?.collectedAt, isEn)})`
-              : formatDateTime(snap?.collectedAt, isEn)
-          )}</strong>
+          <span>${escapeHtml(isEn ? 'Collection Timestamp' : 'زمان دریافت از فورتی‌گیت')}</span>
+          <strong>${escapeHtml(formatDateTime(snap?.collectedAt, isEn))}</strong>
         </div>
       </div>
     </div>
@@ -1151,8 +1118,8 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
     <div class="footer">
       <span>${escapeHtml(
         isEn
-          ? 'Authentic telemetry sourced directly from FortiOS REST API & PostgreSQL 30-Day Archive — Zero Simulated Data'
-          : 'تمامی داده‌ها مستقیماً از REST API فورتی‌گیت و آرشیو ۳۰ روزه PostgreSQL استخراج شده‌اند (بدون داده ساختگی)'
+          ? 'Authentic live telemetry sourced directly from FortiOS REST API — Zero Simulated Data'
+          : 'تمامی داده‌ها مستقیماً از REST API فورتی‌گیت استخراج شده‌اند (بدون ذخیره‌سازی در دیتابیس و بدون داده ساختگی)'
       )}</span>
       <span class="mono">${escapeHtml(filenameBase)} · ${escapeHtml(input.format.toUpperCase())}</span>
     </div>

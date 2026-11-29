@@ -160,8 +160,7 @@ import {
 import {
   checkFortigateMonitorRateLimit,
   collectFortigateMonitorSnapshot,
-  queryFortigateMonitorHistoryOverview,
-  rescheduleFortigateMonitorDaemon,
+  FortigateMonitorWindow,
 } from './fortigateMonitorService';
 import { buildFortigateMonitorReportDocument } from './fortigateMonitorReportService';
 import { ZipArchive } from 'archiver';
@@ -318,9 +317,6 @@ import {
   queryHelpdeskFortigateHistoryFromDb,
   deleteHelpdeskFortigateHistoryFromDb,
   clearHelpdeskFortigateHistoryFromDb,
-  getFortigateMonitorConfigFromDb,
-  saveFortigateMonitorConfigInDb,
-  purgeExpiredFortigateMonitorSnapshotsFromDb,
   HelpdeskExceptionRuleType,
   listHelpdeskExceptionsFromDb,
   createHelpdeskExceptionInDb,
@@ -10225,7 +10221,7 @@ apiRouter.delete('/helpdesk/fortigate/history', async (req: Request, res: Respon
 });
 
 // ============================================================================
-// HelpDesk FortiGate Monitor Dashboard (Live Telemetry, 30-Day History & Config)
+// HelpDesk FortiGate Live Monitor Dashboard (FortiOS REST API Telemetry & Export)
 // ============================================================================
 
 apiRouter.get('/helpdesk/fortigate-monitor/connectors', async (req: Request, res: Response) => {
@@ -10256,7 +10252,9 @@ apiRouter.get('/helpdesk/fortigate-monitor/live', async (req: Request, res: Resp
   }
   const connectorId = String(req.query.connectorId || '').trim();
   const vdom = String(req.query.vdom || '').trim();
-  const persist = req.query.persist === 'true' || req.query.persist === '1';
+  const windowRaw = String(req.query.window || 'live').trim().toLowerCase();
+  const windowMode: FortigateMonitorWindow =
+    windowRaw === '1h' || windowRaw === '24h' || windowRaw === '7d' ? windowRaw : 'live';
 
   const rl = checkFortigateMonitorRateLimit(auth.actorName, connectorId || 'none');
   if (!rl.allowed) {
@@ -10287,7 +10285,7 @@ apiRouter.get('/helpdesk/fortigate-monitor/live', async (req: Request, res: Resp
     const data = await collectFortigateMonitorSnapshot({
       connectorId: targetConnectorId,
       vdom,
-      persist,
+      window: windowMode,
       rateGuardMeta: {
         limit: rl.limit,
         remaining: rl.remaining,
@@ -10305,60 +10303,6 @@ apiRouter.get('/helpdesk/fortigate-monitor/live', async (req: Request, res: Resp
   }
 });
 
-apiRouter.get('/helpdesk/fortigate-monitor/history', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
-  if (!auth.ok) {
-    return sendHelpdeskAuthFailure(res, auth);
-  }
-  try {
-    const connectorId = String(req.query.connectorId || '').trim();
-    const vdom = String(req.query.vdom || '').trim();
-    const range = String(req.query.range || '24h').trim();
-    const from = req.query.from ? String(req.query.from).trim() : undefined;
-    const to = req.query.to ? String(req.query.to).trim() : undefined;
-    const focusUser = req.query.focusUser ? String(req.query.focusUser).trim() : undefined;
-
-    const history = await queryFortigateMonitorHistoryOverview({
-      connectorId: connectorId || undefined,
-      vdom: vdom || undefined,
-      range,
-      from,
-      to,
-      focusUser,
-    });
-
-    await addPortalAuditLog({
-      category: 'helpdesk',
-      action: 'fortigate_monitor_history_viewed',
-      title: `مشاهده تاریخچه مانیتور فورتی‌گیت (${range}${focusUser ? ` · کاربر: ${focusUser}` : ''})`,
-      title_en: `Viewed FortiGate Monitor Historical Telemetry (${range}${focusUser ? ` · User: ${focusUser}` : ''})`,
-      description: `اپراتور ${auth.actorName} داده‌های تاریخی بازه ${range} (${history.snapshotCount} اسنپ‌شات) را بررسی کرد.`,
-      description_en: `Operator ${auth.actorName} queried FortiGate Monitor history for ${range} (${history.snapshotCount} snapshots).`,
-      userName: auth.actorName,
-      userRole: auth.actorRole,
-      status: 'success',
-      severity: 'info',
-      targetName: focusUser || connectorId || 'fortigate_monitor',
-      clientIp: auth.clientIp,
-      metadata: {
-        connectorId: history.connectorId,
-        vdom: vdom || null,
-        range,
-        focusUser: focusUser || null,
-        snapshotCount: history.snapshotCount,
-      },
-    }).catch(() => {});
-
-    return res.json({ success: true, data: history });
-  } catch (err: any) {
-    return res.status(500).json({
-      success: false,
-      error: err?.message || 'Failed to query FortiGate monitor history',
-      errorFa: 'خطا در بازیابی تاریخچه ۳۰ روزه مانیتور فورتی‌گیت',
-    });
-  }
-});
-
 apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: Response) => {
   const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor_export');
   if (!auth.ok) {
@@ -10367,44 +10311,29 @@ apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: R
   try {
     const format = req.body?.format === 'pdf' ? 'pdf' : 'html';
     const language = req.body?.language === 'fa' ? 'fa' : 'en';
-    const timeRange = String(req.body?.timeRange || 'live').trim() || 'live';
+    const rawRange = String(req.body?.timeRange || 'live').trim().toLowerCase();
+    const timeRange: FortigateMonitorWindow =
+      rawRange === '1h' || rawRange === '24h' || rawRange === '7d' ? rawRange : 'live';
     const connectorId = String(req.body?.connectorId || '').trim();
     const vdom = String(req.body?.vdom || '').trim();
-    const from = req.body?.from ? String(req.body.from).trim() : undefined;
-    const to = req.body?.to ? String(req.body.to).trim() : undefined;
     const focusUser = req.body?.focusUser ? String(req.body.focusUser).trim() : null;
 
-    let historyData: any = null;
     let snapshotData: any = null;
-
-    if (timeRange !== 'live') {
-      historyData = await queryFortigateMonitorHistoryOverview({
-        connectorId: connectorId || undefined,
-        vdom: vdom || undefined,
-        range: timeRange,
-        from,
-        to,
-        focusUser: focusUser || undefined,
-      });
-      snapshotData = historyData?.latestSnapshot || null;
-    } else {
-      // Use client-supplied live snapshot from active session or fetch fresh if absent
-      if (req.body?.snapshot && typeof req.body.snapshot === 'object') {
-        snapshotData = req.body.snapshot;
-      } else if (connectorId) {
-        snapshotData = await collectFortigateMonitorSnapshot({
-          connectorId,
-          vdom,
-          persist: false,
-        }).catch(() => null);
-      }
+    if (req.body?.snapshot && typeof req.body.snapshot === 'object') {
+      snapshotData = req.body.snapshot;
+    } else if (connectorId) {
+      snapshotData = await collectFortigateMonitorSnapshot({
+        connectorId,
+        vdom,
+        window: timeRange,
+      }).catch(() => null);
     }
 
-    if (!snapshotData && !historyData?.latestSnapshot && (!historyData || historyData.snapshotCount === 0)) {
+    if (!snapshotData) {
       return res.status(400).json({
         success: false,
-        error: 'No telemetry snapshot is available to export yet. Refresh live data or choose a time window with snapshots.',
-        errorFa: 'هنوز داده‌ای برای خروجی گرفتن وجود ندارد. ابتدا داده‌های زنده را بروزرسانی کنید یا بازه زمانی دارای اسنپ‌شات انتخاب کنید.',
+        error: 'No live FortiGate telemetry is available to export yet. Refresh data first.',
+        errorFa: 'هنوز داده‌ای از فورتی‌گیت برای خروجی گرفتن دریافت نشده است. ابتدا داده‌ها را بروزرسانی کنید.',
       });
     }
 
@@ -10413,13 +10342,10 @@ apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: R
       language,
       format,
       timeRange,
-      fromIso: from,
-      toIso: to,
       focusUser,
       generatedBy: auth.actorName,
       generatedByRole: auth.actorRole,
       snapshot: snapshotData,
-      history: historyData,
       liveSeries,
     });
 
@@ -10458,82 +10384,6 @@ apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: R
       success: false,
       error: err?.message || 'Failed to generate FortiGate Monitor report',
       errorFa: 'خطا در تولید گزارش مانیتور فورتی‌گیت',
-    });
-  }
-});
-
-apiRouter.get('/helpdesk/fortigate-monitor/config', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
-  if (!auth.ok) {
-    return sendHelpdeskAuthFailure(res, auth);
-  }
-  try {
-    const config = await getFortigateMonitorConfigFromDb();
-    return res.json({
-      success: true,
-      config,
-      canEditConfig: Boolean(auth.isSuperAdmin || auth.hasFullHelpdeskAccess),
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      success: false,
-      error: err?.message || 'Failed to load FortiGate monitor collector config',
-      errorFa: 'خطا در دریافت تنظیمات سرویس جمع‌آوری فورتی‌گیت',
-    });
-  }
-});
-
-apiRouter.put('/helpdesk/fortigate-monitor/config', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
-  if (!auth.ok) {
-    return sendHelpdeskAuthFailure(res, auth);
-  }
-  if (!auth.isSuperAdmin && !auth.hasFullHelpdeskAccess) {
-    return res.status(403).json({
-      success: false,
-      error: 'Only Super Administrators or Domain Admins can modify FortiGate Monitor daemon settings.',
-      errorFa: 'تغییر تنظیمات سرویس جمع‌آوری ۲۴/۷ فورتی‌گیت فقط توسط مدیر ارشد مجاز است.',
-    });
-  }
-  try {
-    const updated = await saveFortigateMonitorConfigInDb({
-      autoCollectEnabled:
-        req.body?.autoCollectEnabled !== undefined ? Boolean(req.body.autoCollectEnabled) : undefined,
-      pollIntervalSec:
-        req.body?.pollIntervalSec !== undefined ? Number(req.body.pollIntervalSec) : undefined,
-      retentionDays:
-        req.body?.retentionDays !== undefined ? Number(req.body.retentionDays) : undefined,
-      connectorIds: Array.isArray(req.body?.connectorIds) ? req.body.connectorIds : undefined,
-      vdom: req.body?.vdom !== undefined ? String(req.body.vdom || '') : undefined,
-      updatedBy: auth.actorName,
-    });
-    if (req.body?.retentionDays !== undefined) {
-      await purgeExpiredFortigateMonitorSnapshotsFromDb(updated.retentionDays).catch(() => {});
-    }
-    rescheduleFortigateMonitorDaemon(true);
-
-    await addPortalAuditLog({
-      category: 'system',
-      action: 'fortigate_monitor_config_update',
-      title: 'به‌روزرسانی تنظیمات جمع‌آوری خودکار فورتی‌گیت مانیتور',
-      title_en: 'Updated FortiGate Monitor Collector Configuration',
-      description: `کاربر ${auth.actorName} تنظیمات جمع‌آوری پس‌زمینه فورتی‌گیت را به‌روزرسانی کرد (بازه ${updated.pollIntervalSec} ثانیه، نگهداری ${updated.retentionDays} روز).`,
-      description_en: `Operator ${auth.actorName} updated FortiGate Monitor background collector (${updated.pollIntervalSec}s interval, ${updated.retentionDays}d retention).`,
-      userName: auth.actorName,
-      userRole: auth.actorRole,
-      status: 'success',
-      severity: 'info',
-      targetName: 'fortigate_monitor_config',
-      clientIp: auth.clientIp,
-      metadata: updated,
-    }).catch(() => {});
-
-    return res.json({ success: true, config: updated });
-  } catch (err: any) {
-    return res.status(500).json({
-      success: false,
-      error: err?.message || 'Failed to save FortiGate monitor collector config',
-      errorFa: 'خطا در ذخیره تنظیمات سرویس جمع‌آوری فورتی‌گیت',
     });
   }
 });

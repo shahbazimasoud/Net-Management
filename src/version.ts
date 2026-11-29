@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.518.0';
+export const APP_VERSION = '1.519.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.519.0',
+    releaseDate: '2026-11-29',
+    type: 'minor',
+    title: 'تبدیل مانیتور فورتی‌گیت به پایش تمام‌زنده و بازه‌های بومی فورتی‌اواس با حذف کامل ذخیره‌سازی ۳۰ روزه و کالکتور دیتابیس',
+    title_en: 'Refactor FortiGate Monitor to Strictly Live & FortiOS-Native Windows, Removing 30-Day Analytics, Collector Daemon & DB Retention',
+    changes: [
+      'به‌روزرسانی عنوان داشبورد به «مانیتور زنده فورتی‌گیت» (`FortiGate Live Monitor`) و حذف کامل عبارات «تاریخچه ۳۰ روزه» / «۳۰ روزه» از رابط کاربری، توضیحات RBAC (`AccessPolicyModal.tsx`) و خروجی گزارش‌ها (`fortigateMonitorReportService.ts`).',
+      'حذف کامل دکمه «جمع‌آوری ۳۰ روزه» (`30d Collector`)، پنل تنظیمات کالکتور، سرویس جمع‌آوری پس‌زمینه (`startFortigateMonitorDaemon`)، مسیرهای `/config` و `/history` در `server/routes.ts` و جداول `fortigate_monitor_config` و `fortigate_monitor_snapshots` از `server/db.ts`.',
+      'بازنویسی انتخابگر بازه زمانی (`Window`) منحصراً بر اساس بازه‌های واقعی و بومی API فورتی‌گیت (`Live`، `1H` معادل `time_period=hour`، `24H` معادل `time_period=day` و `7D` معادل `time_period=week`) با دریافت مستقیم تاریخچه ترافیک از مسیر `/api/v2/monitor/system/traffic-history/interface` بدون هیچ‌گونه ذخیره یا شبیه‌سازی داده.'
+    ],
+    changes_en: [
+      'Updated dashboard title to `FortiGate Live Monitor` and removed all `30-Day Analytics` / `30-day` references across the UI, RBAC descriptions (`AccessPolicyModal.tsx`), and generated HTML/PDF reports (`fortigateMonitorReportService.ts`).',
+      'Completely removed the `30d Collector` button and drawer, background collector daemon (`startFortigateMonitorDaemon`), `/config` and `/history` endpoints in `server/routes.ts`, and `fortigate_monitor_config` / `fortigate_monitor_snapshots` DB tables/stores in `server/db.ts`.',
+      'Refactored the Window selector exclusively to FortiOS-native API windows (`Live`, `1H` -> `time_period=hour`, `24H` -> `time_period=day`, `7D` -> `time_period=week`), querying `/api/v2/monitor/system/traffic-history/interface` and time-scoped FortiOS logs directly without database storage or synthetic data.'
+    ]
+  },
   {
     version: '1.518.0',
     releaseDate: '2026-11-29',

@@ -13098,9 +13098,18 @@ export interface FortigateMonitorSecurityBlock {
   utmAction: string;
 }
 
+export type FortigateMonitorWindow = 'live' | '1h' | '24h' | '7d';
+
+export interface FortigateMonitorTrafficHistoryPoint {
+  timestamp: string;
+  txBps: number | null;
+  rxBps: number | null;
+}
+
 export interface FortigateMonitorSnapshot {
   collectedAt: string;
   durationMs: number;
+  window?: FortigateMonitorWindow;
   connector: {
     id: string;
     name: string;
@@ -13129,6 +13138,7 @@ export interface FortigateMonitorSnapshot {
     totalRxBytes: number;
   };
   interfaces: FortigateMonitorWanLink[];
+  trafficHistory?: FortigateMonitorTrafficHistoryPoint[];
   counts: {
     authenticatedUsers: number;
     fssoUsers: number;
@@ -13168,72 +13178,6 @@ export interface FortigateMonitorSnapshot {
   };
 }
 
-export interface FortigateMonitorHistoryData {
-  connectorId: string;
-  range: string;
-  fromIso: string;
-  toIso: string;
-  focusUser: string | null;
-  snapshotCount: number;
-  latestCollectedAt: string | null;
-  oldestCollectedAt: string | null;
-  timeSeries: Array<{
-    timestamp: string;
-    txBps: number | null;
-    rxBps: number | null;
-    totalBps: number | null;
-    authUsers: number;
-    vpnUsers: number;
-    activeSessions: number;
-    cpuPct: number | null;
-    memoryPct: number | null;
-    blockedEvents: number;
-    wanLinks?: Array<{ name: string; alias: string; txBps: number | null; rxBps: number | null; status: string }>;
-    focusedUserBytes?: number;
-    focusedUserSessions?: number;
-    focusedUserAuth?: boolean;
-    focusedUserVpn?: boolean;
-  }>;
-  aggregatedTopUsers: FortigateMonitorTopUser[];
-  aggregatedTopWebsites: FortigateMonitorTopWebsite[];
-  aggregatedTopApplications: FortigateMonitorTopApplication[];
-  latestSnapshot: FortigateMonitorSnapshot | null;
-  focusUserSummary: {
-    username: string;
-    displayName: string;
-    primaryIp: string;
-    allIps: string[];
-    hostname: string;
-    isAuthenticated: boolean;
-    authMethod: string;
-    groups: string[];
-    isVpnConnected: boolean;
-    vpnType: string;
-    vpnTunnelIp: string;
-    vpnRemotePublicIp: string;
-    maxSessions: number;
-    latestTxBps: number | null;
-    latestRxBps: number | null;
-    peakTxBps: number | null;
-    peakRxBps: number | null;
-    totalObservedBytes: number;
-    totalBlockedCount: number;
-    samplesCount: number;
-    topSites: FortigateMonitorUserSiteEntry[];
-    topApps: FortigateMonitorUserAppEntry[];
-  } | null;
-}
-
-export interface FortigateMonitorConfig {
-  autoCollectEnabled: boolean;
-  pollIntervalSec: number;
-  retentionDays: number;
-  connectorIds: string[];
-  vdom: string;
-  updatedAt: string;
-  updatedBy: string;
-}
-
 export async function fetchFortigateMonitorConnectors(): Promise<{
   success: boolean;
   connectors: HelpdeskFortigateConnectorOption[];
@@ -13251,7 +13195,7 @@ export async function fetchFortigateMonitorConnectors(): Promise<{
 export async function fetchFortigateMonitorLive(params?: {
   connectorId?: string;
   vdom?: string;
-  persist?: boolean;
+  window?: FortigateMonitorWindow;
 }): Promise<{
   success: boolean;
   data: FortigateMonitorSnapshot;
@@ -13260,7 +13204,7 @@ export async function fetchFortigateMonitorLive(params?: {
   const qs = new URLSearchParams();
   if (params?.connectorId) qs.set('connectorId', params.connectorId);
   if (params?.vdom) qs.set('vdom', params.vdom);
-  if (params?.persist) qs.set('persist', 'true');
+  if (params?.window) qs.set('window', params.window);
   const q = qs.toString();
   const res = await fetchWithRetry(
     `${API_BASE}/helpdesk/fortigate-monitor/live${q ? `?${q}` : ''}`,
@@ -13273,73 +13217,12 @@ export async function fetchFortigateMonitorLive(params?: {
   return res.json();
 }
 
-export async function fetchFortigateMonitorHistory(params?: {
-  connectorId?: string;
-  vdom?: string;
-  range?: string;
-  from?: string;
-  to?: string;
-  focusUser?: string;
-}): Promise<{
-  success: boolean;
-  data: FortigateMonitorHistoryData;
-}> {
-  const qs = new URLSearchParams();
-  if (params?.connectorId) qs.set('connectorId', params.connectorId);
-  if (params?.vdom) qs.set('vdom', params.vdom);
-  if (params?.range) qs.set('range', params.range);
-  if (params?.from) qs.set('from', params.from);
-  if (params?.to) qs.set('to', params.to);
-  if (params?.focusUser) qs.set('focusUser', params.focusUser);
-  const q = qs.toString();
-  const res = await fetchWithRetry(
-    `${API_BASE}/helpdesk/fortigate-monitor/history${q ? `?${q}` : ''}`,
-    { method: 'GET', cache: 'no-store' }
-  );
-  if (!res.ok) {
-    await parseErrorAndThrow(res, `Failed to query FortiGate monitor history (${res.status})`);
-  }
-  return res.json();
-}
-
-export async function fetchFortigateMonitorConfig(): Promise<{
-  success: boolean;
-  config: FortigateMonitorConfig;
-  canEditConfig: boolean;
-}> {
-  const res = await fetchWithRetry(`${API_BASE}/helpdesk/fortigate-monitor/config`, {
-    method: 'GET',
-    cache: 'no-store',
-  });
-  if (!res.ok) {
-    await parseErrorAndThrow(res, `Failed to load FortiGate monitor config (${res.status})`);
-  }
-  return res.json();
-}
-
-export async function saveFortigateMonitorConfig(patch: Partial<FortigateMonitorConfig>): Promise<{
-  success: boolean;
-  config: FortigateMonitorConfig;
-}> {
-  const res = await fetchWithRetry(`${API_BASE}/helpdesk/fortigate-monitor/config`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
-  if (!res.ok) {
-    await parseErrorAndThrow(res, `Failed to save FortiGate monitor config (${res.status})`);
-  }
-  return res.json();
-}
-
 export async function exportFortigateMonitorReport(payload: {
   format: 'html' | 'pdf';
   language: 'en' | 'fa';
-  timeRange: string;
+  timeRange: FortigateMonitorWindow;
   connectorId?: string;
   vdom?: string;
-  from?: string;
-  to?: string;
   focusUser?: string | null;
   snapshot?: FortigateMonitorSnapshot | null;
   liveSeries?: Array<{

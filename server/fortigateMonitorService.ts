@@ -1,13 +1,5 @@
 import net from 'net';
-import {
-  FortigateMonitorConfigRecord,
-  FortigateMonitorSnapshotRecord,
-  getExternalApiIntegrationByIdOrSlugFromDb,
-  getFortigateMonitorConfigFromDb,
-  purgeExpiredFortigateMonitorSnapshotsFromDb,
-  queryFortigateMonitorSnapshotsFromDb,
-  saveFortigateMonitorSnapshotInDb,
-} from './db';
+import { getExternalApiIntegrationByIdOrSlugFromDb } from './db';
 import { invokeExternalApiConnector } from './externalApiService';
 import {
   extractScalarName,
@@ -18,6 +10,8 @@ import {
 // ============================================================================
 // Types
 // ============================================================================
+
+export type FortigateMonitorWindow = 'live' | '1h' | '24h' | '7d';
 
 export interface FortigateMonitorModuleDiagnostic {
   module: string;
@@ -176,9 +170,16 @@ export interface FortigateMonitorSecurityBlock {
   utmAction: string;
 }
 
+export interface FortigateMonitorTrafficHistoryPoint {
+  timestamp: string;
+  txBps: number | null;
+  rxBps: number | null;
+}
+
 export interface FortigateMonitorSnapshot {
   collectedAt: string;
   durationMs: number;
+  window: FortigateMonitorWindow;
   connector: {
     id: string;
     name: string;
@@ -207,6 +208,7 @@ export interface FortigateMonitorSnapshot {
     totalRxBytes: number;
   };
   interfaces: FortigateMonitorWanLink[];
+  trafficHistory: FortigateMonitorTrafficHistoryPoint[];
   counts: {
     authenticatedUsers: number;
     fssoUsers: number;
@@ -235,62 +237,6 @@ export interface FortigateMonitorSnapshot {
     windowSeconds: number;
     coalesced: boolean;
   };
-}
-
-export interface FortigateMonitorHistoryResponse {
-  connectorId: string;
-  range: string;
-  fromIso: string;
-  toIso: string;
-  focusUser: string | null;
-  snapshotCount: number;
-  latestCollectedAt: string | null;
-  oldestCollectedAt: string | null;
-  timeSeries: Array<{
-    timestamp: string;
-    txBps: number | null;
-    rxBps: number | null;
-    totalBps: number | null;
-    authUsers: number;
-    vpnUsers: number;
-    activeSessions: number;
-    cpuPct: number | null;
-    memoryPct: number | null;
-    blockedEvents: number;
-    wanLinks?: Array<{ name: string; alias: string; txBps: number | null; rxBps: number | null; status: string }>;
-    focusedUserBytes?: number;
-    focusedUserSessions?: number;
-    focusedUserAuth?: boolean;
-    focusedUserVpn?: boolean;
-  }>;
-  aggregatedTopUsers: FortigateMonitorTopUser[];
-  aggregatedTopWebsites: FortigateMonitorTopWebsite[];
-  aggregatedTopApplications: FortigateMonitorTopApplication[];
-  latestSnapshot: FortigateMonitorSnapshot | null;
-  focusUserSummary: {
-    username: string;
-    displayName: string;
-    primaryIp: string;
-    allIps: string[];
-    hostname: string;
-    isAuthenticated: boolean;
-    authMethod: string;
-    groups: string[];
-    isVpnConnected: boolean;
-    vpnType: string;
-    vpnTunnelIp: string;
-    vpnRemotePublicIp: string;
-    maxSessions: number;
-    latestTxBps: number | null;
-    latestRxBps: number | null;
-    peakTxBps: number | null;
-    peakRxBps: number | null;
-    totalObservedBytes: number;
-    totalBlockedCount: number;
-    samplesCount: number;
-    topSites: FortigateMonitorUserSiteEntry[];
-    topApps: FortigateMonitorUserAppEntry[];
-  } | null;
 }
 
 // ============================================================================
@@ -582,14 +528,40 @@ function formatFortiTimestamp(raw: any): string {
   return new Date().toISOString();
 }
 
+function normalizeMonitorWindow(raw: unknown): FortigateMonitorWindow {
+  const w = String(raw || 'live').trim().toLowerCase();
+  if (w === '1h' || w === 'hour') return '1h';
+  if (w === '24h' || w === 'day') return '24h';
+  if (w === '7d' || w === 'week') return '7d';
+  return 'live';
+}
+
+function parseFortiTimestampMs(raw: any): number | null {
+  if (raw?.eventtime) {
+    const n = Number(raw.eventtime);
+    if (Number.isFinite(n) && n > 1e12) return Math.round(n / 1e6);
+    if (Number.isFinite(n) && n > 1e9) return n * 1000;
+  }
+  if (raw?.date && raw?.time) {
+    const iso = `${String(raw.date).trim()}T${String(raw.time).trim()}`;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) return ms;
+  }
+  if (raw?.timestamp) {
+    const ms = Date.parse(String(raw.timestamp));
+    if (Number.isFinite(ms)) return ms;
+  }
+  return null;
+}
+
 // ============================================================================
-// Core Collector
+// Core Collector (Live + FortiGate-Native Window Telemetry)
 // ============================================================================
 
 export async function collectFortigateMonitorSnapshot(params: {
   connectorId: string;
   vdom?: string;
-  persist?: boolean;
+  window?: FortigateMonitorWindow;
   rateGuardMeta?: {
     limit: number;
     remaining: number;
@@ -598,13 +570,13 @@ export async function collectFortigateMonitorSnapshot(params: {
 }): Promise<FortigateMonitorSnapshot> {
   const connectorId = String(params.connectorId || '').trim();
   const vdom = String(params.vdom || '').trim();
-  const persist = Boolean(params.persist);
+  const windowMode = normalizeMonitorWindow(params.window);
 
   if (!connectorId) {
     throw new Error('Please select a FortiGate API connector.');
   }
 
-  const flightKey = `${connectorId}|${vdom || 'default'}|${persist ? 'persist' : 'live'}`;
+  const flightKey = `${connectorId}|${vdom || 'default'}|${windowMode}`;
   const existing = INFLIGHT_MONITOR_RUNS.get(flightKey);
   if (existing) {
     const shared = await existing;
@@ -814,9 +786,10 @@ export async function collectFortigateMonitorSnapshot(params: {
     let webfilterRows: any[] = [];
     let dnsLogRows: any[] = [];
     let forwardLogRows: any[] = [];
+    const logRowsLimit = windowMode === 'live' ? '200' : '500';
 
     for (const store of logStores) {
-      const wfProbe = await callFg('webfilter_logs', `/api/v2/log/${store}/utm/webfilter`, { rows: '200' });
+      const wfProbe = await callFg('webfilter_logs', `/api/v2/log/${store}/utm/webfilter`, { rows: logRowsLimit });
       if (wfProbe.ok) {
         activeStore = store;
         webfilterRows = extractResultsAny(wfProbe.data);
@@ -827,14 +800,28 @@ export async function collectFortigateMonitorSnapshot(params: {
     }
 
     const [dnsProbe, fwdProbe] = await Promise.all([
-      callFg('dns_logs', `/api/v2/log/${activeStore}/utm/dns`, { rows: '200' }),
-      callFg('traffic_logs', `/api/v2/log/${activeStore}/traffic/forward`, { rows: '200' }),
+      callFg('dns_logs', `/api/v2/log/${activeStore}/utm/dns`, { rows: logRowsLimit }),
+      callFg('traffic_logs', `/api/v2/log/${activeStore}/traffic/forward`, { rows: logRowsLimit }),
     ]);
     if (dnsProbe.ok) dnsLogRows = extractResultsAny(dnsProbe.data);
     if (fwdProbe.ok) forwardLogRows = extractResultsAny(fwdProbe.data);
 
     const nowMs = Date.now();
     const collectedAt = new Date(nowMs).toISOString();
+    const windowMsMap: Record<Exclude<FortigateMonitorWindow, 'live'>, number> = {
+      '1h': 3600 * 1000,
+      '24h': 24 * 3600 * 1000,
+      '7d': 7 * 86400 * 1000,
+    };
+    const logCutoffMs = windowMode !== 'live' ? nowMs - windowMsMap[windowMode] : 0;
+    const isLogRowInWindow = (row: any): boolean => {
+      if (logCutoffMs <= 0) return true;
+      const ms = parseFortiTimestampMs(row);
+      return ms === null || ms >= logCutoffMs;
+    };
+    webfilterRows = webfilterRows.filter(isLogRowInWindow);
+    dnsLogRows = dnsLogRows.filter(isLogRowInWindow);
+    forwardLogRows = forwardLogRows.filter(isLogRowInWindow);
     const resolvedVdom = vdom || String(sysStatusData?.vdom || availableVdoms[0] || 'root');
 
     // Parse SD-WAN SLA health by interface
@@ -956,6 +943,70 @@ export async function collectFortigateMonitorSnapshot(params: {
     if (hasRate) {
       totalWanTxBps = sumTxBps;
       totalWanRxBps = sumRxBps;
+    }
+
+    // Query FortiGate native traffic-history/interface when a FortiOS historical window (1h / 24h / 7d) is selected
+    let trafficHistory: FortigateMonitorTrafficHistoryPoint[] = [];
+    if (windowMode !== 'live') {
+      const fortiTimePeriod = windowMode === '1h' ? 'hour' : windowMode === '24h' ? 'day' : 'week';
+      const bucketStepMs = windowMode === '1h' ? 10_000 : windowMode === '24h' ? 60_000 : 300_000;
+      const targetIfaces = (wanLinks.length > 0 ? wanLinks : parsedInterfaces.filter((i) => i.role !== 'vpn'))
+        .slice(0, 4);
+
+      if (targetIfaces.length > 0) {
+        const histResponses = await Promise.all(
+          targetIfaces.map((iface) =>
+            callFg('traffic_history', '/api/v2/monitor/system/traffic-history/interface', {
+              interface: iface.name,
+              time_period: fortiTimePeriod,
+            })
+          )
+        );
+        const bucketMap = new Map<number, { txBps: number; rxBps: number; hasTx: boolean; hasRx: boolean }>();
+        const ingestSeries = (arr: any[], kind: 'tx' | 'rx') => {
+          if (!Array.isArray(arr)) return;
+          for (const pt of arr) {
+            const rawTs = toNullableNum(pt?.utc_ms ?? pt?.timestamp ?? pt?.time ?? pt?.ts);
+            const bps = toNullableNum(pt?.bps ?? pt?.value ?? pt?.rate);
+            if (rawTs === null || bps === null) continue;
+            const ms = rawTs < 1e12 ? rawTs * 1000 : rawTs;
+            const bucket = Math.round(ms / bucketStepMs) * bucketStepMs;
+            const entry = bucketMap.get(bucket) || { txBps: 0, rxBps: 0, hasTx: false, hasRx: false };
+            if (kind === 'tx') {
+              entry.txBps += Math.max(0, bps);
+              entry.hasTx = true;
+            } else {
+              entry.rxBps += Math.max(0, bps);
+              entry.hasRx = true;
+            }
+            bucketMap.set(bucket, entry);
+          }
+        };
+
+        for (const hr of histResponses) {
+          if (!hr.ok || !hr.data) continue;
+          const resNode = (hr.data as any).results ?? hr.data;
+          if (resNode && typeof resNode === 'object') {
+            ingestSeries(resNode.tx, 'tx');
+            ingestSeries(resNode.rx, 'rx');
+          }
+        }
+
+        const sortedBuckets = Array.from(bucketMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map<FortigateMonitorTrafficHistoryPoint>(([tsMs, val]) => ({
+            timestamp: new Date(tsMs).toISOString(),
+            txBps: val.hasTx ? Math.round(val.txBps) : null,
+            rxBps: val.hasRx ? Math.round(val.rxBps) : null,
+          }));
+
+        if (sortedBuckets.length > 180) {
+          const step = Math.ceil(sortedBuckets.length / 180);
+          trafficHistory = sortedBuckets.filter((_, idx) => idx % step === 0 || idx === sortedBuckets.length - 1);
+        } else {
+          trafficHistory = sortedBuckets;
+        }
+      }
     }
 
     // Build Device Query lookup map by IP & username
@@ -1599,6 +1650,7 @@ export async function collectFortigateMonitorSnapshot(params: {
     const snapshot: FortigateMonitorSnapshot = {
       collectedAt,
       durationMs: Date.now() - startedAt,
+      window: windowMode,
       connector: {
         id: connector.id,
         name: connector.name,
@@ -1629,6 +1681,7 @@ export async function collectFortigateMonitorSnapshot(params: {
         totalRxBytes: totalWanRxBytes,
       },
       interfaces: parsedInterfaces.slice(0, 32),
+      trafficHistory,
       counts: {
         authenticatedUsers: authenticatedUsers.length,
         fssoUsers: rawFsso.length,
@@ -1661,39 +1714,6 @@ export async function collectFortigateMonitorSnapshot(params: {
         : {}),
     };
 
-    if (persist) {
-      // Trim secondary fields when persisting to keep 30-day PostgreSQL table compact and fast
-      const compactSnapshot: FortigateMonitorSnapshot = {
-        ...snapshot,
-        topUsers: snapshot.topUsers.slice(0, 45),
-        topWebsites: snapshot.topWebsites.slice(0, 45),
-        topApplications: snapshot.topApplications.slice(0, 25),
-        authenticatedUsers: snapshot.authenticatedUsers.slice(0, 80),
-        vpnUsers: snapshot.vpnUsers.slice(0, 80),
-        security: {
-          bannedIps: snapshot.security.bannedIps.slice(0, 30),
-          recentBlocks: snapshot.security.recentBlocks.slice(0, 20),
-        },
-        diagnostics: snapshot.diagnostics.map((d) => ({
-          module: d.module,
-          endpoint: d.endpoint,
-          ok: d.ok,
-          httpCode: d.httpCode,
-          latencyMs: d.latencyMs,
-          recordCount: d.recordCount,
-        })),
-      };
-      await saveFortigateMonitorSnapshotInDb({
-        connectorId: connector.id,
-        connectorName: connector.name,
-        vdom: resolvedVdom,
-        collectedAt,
-        snapshot: compactSnapshot,
-      }).catch((err) => {
-        console.warn('[FortiGateMonitor] Failed to persist snapshot:', err?.message || err);
-      });
-    }
-
     return snapshot;
   })();
 
@@ -1705,450 +1725,4 @@ export async function collectFortigateMonitorSnapshot(params: {
   }
 }
 
-// ============================================================================
-// Historical 30-Day Aggregator (Overview + Single-User Focus)
-// ============================================================================
-
-export async function queryFortigateMonitorHistoryOverview(params: {
-  connectorId?: string;
-  vdom?: string;
-  range?: string;
-  from?: string;
-  to?: string;
-  focusUser?: string;
-}): Promise<FortigateMonitorHistoryResponse> {
-  const connectorId = String(params.connectorId || '').trim();
-  const range = String(params.range || '24h').trim().toLowerCase();
-  const focusUserRaw = String(params.focusUser || '').trim();
-  const focusUserNorm = normalizeShortUser(focusUserRaw).toLowerCase();
-
-  const now = Date.now();
-  const rangeMsMap: Record<string, number> = {
-    '1h': 3600 * 1000,
-    '6h': 6 * 3600 * 1000,
-    '24h': 24 * 3600 * 1000,
-    '7d': 7 * 86400 * 1000,
-    '30d': 30 * 86400 * 1000,
-  };
-
-  let fromMs = now - (rangeMsMap[range] || 24 * 3600 * 1000);
-  let toMs = now;
-  if (params.from) {
-    const parsedFrom = Date.parse(params.from);
-    if (Number.isFinite(parsedFrom)) fromMs = parsedFrom;
-  }
-  if (params.to) {
-    const parsedTo = Date.parse(params.to);
-    if (Number.isFinite(parsedTo)) toMs = parsedTo;
-  }
-  if (fromMs > toMs) [fromMs, toMs] = [toMs - 3600 * 1000, toMs];
-
-  const fromIso = new Date(fromMs).toISOString();
-  const toIso = new Date(toMs).toISOString();
-
-  const records: FortigateMonitorSnapshotRecord[] = await queryFortigateMonitorSnapshotsFromDb({
-    connectorId: connectorId || undefined,
-    vdom: params.vdom || undefined,
-    fromIso,
-    toIso,
-    limit: 2500,
-  });
-
-  // Downsample time-series safely to <= 180 points for responsive charts
-  const maxChartPoints = 180;
-  const step = records.length > maxChartPoints ? Math.ceil(records.length / maxChartPoints) : 1;
-  const sampled = records.filter((_, idx) => idx % step === 0 || idx === records.length - 1);
-
-  const timeSeries: FortigateMonitorHistoryResponse['timeSeries'] = [];
-  const aggUsers = new Map<string, FortigateMonitorTopUser>();
-  const aggSites = new Map<string, { domain: string; category: string; hits: number; blockedCount: number; txBytes: number; rxBytes: number; users: Set<string>; lastSeen: string }>();
-  const aggApps = new Map<string, { name: string; category: string; sessionCount: number; txBytes: number; rxBytes: number; users: Set<string> }>();
-
-  // Focus user accumulator
-  let focusAcc: {
-    username: string;
-    displayName: string;
-    ips: Set<string>;
-    hostname: string;
-    isAuthenticated: boolean;
-    authMethod: string;
-    groups: Set<string>;
-    isVpnConnected: boolean;
-    vpnType: string;
-    vpnTunnelIp: string;
-    vpnRemotePublicIp: string;
-    maxSessions: number;
-    latestTxBps: number | null;
-    latestRxBps: number | null;
-    peakTxBps: number | null;
-    peakRxBps: number | null;
-    totalObservedBytes: number;
-    totalBlockedCount: number;
-    samplesCount: number;
-    sites: Map<string, FortigateMonitorUserSiteEntry>;
-    apps: Map<string, FortigateMonitorUserAppEntry>;
-  } | null = null;
-
-  const findFocusedUserInSnap = (snap: FortigateMonitorSnapshot): FortigateMonitorTopUser | null => {
-    if (!focusUserNorm) return null;
-    const allUsers = Array.isArray(snap?.topUsers) ? snap.topUsers : [];
-    const hit = allUsers.find(
-      (u) =>
-        u.key === focusUserNorm ||
-        normalizeShortUser(u.username).toLowerCase() === focusUserNorm ||
-        u.primaryIp === focusUserRaw ||
-        (Array.isArray(u.allIps) && u.allIps.includes(focusUserRaw))
-    );
-    return hit || null;
-  };
-
-  for (const rec of records) {
-    const snap = rec.snapshot as FortigateMonitorSnapshot | undefined;
-    if (!snap) continue;
-
-    if (focusUserNorm) {
-      const fu = findFocusedUserInSnap(snap);
-      if (fu) {
-        if (!focusAcc) {
-          focusAcc = {
-            username: fu.username,
-            displayName: fu.displayName,
-            ips: new Set(fu.allIps || []),
-            hostname: fu.hostname || '',
-            isAuthenticated: fu.isAuthenticated,
-            authMethod: fu.authMethod || '',
-            groups: new Set(fu.groups || []),
-            isVpnConnected: fu.isVpnConnected,
-            vpnType: fu.vpnType || '',
-            vpnTunnelIp: fu.vpnTunnelIp || '',
-            vpnRemotePublicIp: fu.vpnRemotePublicIp || '',
-            maxSessions: fu.sessionCount || 0,
-            latestTxBps: fu.txBps,
-            latestRxBps: fu.rxBps,
-            peakTxBps: fu.txBps,
-            peakRxBps: fu.rxBps,
-            totalObservedBytes: fu.totalBytes || 0,
-            totalBlockedCount: fu.blockedCount || 0,
-            samplesCount: 1,
-            sites: new Map(),
-            apps: new Map(),
-          };
-        } else {
-          (fu.allIps || []).forEach((ip) => focusAcc!.ips.add(ip));
-          if (!focusAcc.hostname && fu.hostname) focusAcc.hostname = fu.hostname;
-          if (fu.isAuthenticated) {
-            focusAcc.isAuthenticated = true;
-            if (fu.authMethod) focusAcc.authMethod = fu.authMethod;
-          }
-          (fu.groups || []).forEach((g) => focusAcc!.groups.add(g));
-          if (fu.isVpnConnected) {
-            focusAcc.isVpnConnected = true;
-            if (fu.vpnType) focusAcc.vpnType = fu.vpnType;
-            if (fu.vpnTunnelIp) focusAcc.vpnTunnelIp = fu.vpnTunnelIp;
-            if (fu.vpnRemotePublicIp) focusAcc.vpnRemotePublicIp = fu.vpnRemotePublicIp;
-          }
-          focusAcc.maxSessions = Math.max(focusAcc.maxSessions, fu.sessionCount || 0);
-          focusAcc.latestTxBps = fu.txBps;
-          focusAcc.latestRxBps = fu.rxBps;
-          if (fu.txBps !== null) {
-            focusAcc.peakTxBps = focusAcc.peakTxBps === null ? fu.txBps : Math.max(focusAcc.peakTxBps, fu.txBps);
-          }
-          if (fu.rxBps !== null) {
-            focusAcc.peakRxBps = focusAcc.peakRxBps === null ? fu.rxBps : Math.max(focusAcc.peakRxBps, fu.rxBps);
-          }
-          focusAcc.totalObservedBytes = Math.max(focusAcc.totalObservedBytes, fu.totalBytes || 0);
-          focusAcc.totalBlockedCount += fu.blockedCount || 0;
-          focusAcc.samplesCount += 1;
-        }
-        for (const s of fu.topSites || []) {
-          const prevS = focusAcc.sites.get(s.domain) || { ...s, hits: 0, bytes: 0, blocked: 0 };
-          prevS.hits += s.hits;
-          prevS.bytes += s.bytes;
-          prevS.blocked += s.blocked;
-          if (s.lastSeen > prevS.lastSeen) prevS.lastSeen = s.lastSeen;
-          focusAcc.sites.set(s.domain, prevS);
-        }
-        for (const a of fu.topApps || []) {
-          const prevA = focusAcc.apps.get(a.name) || { ...a, sessions: 0, bytes: 0 };
-          prevA.sessions = Math.max(prevA.sessions, a.sessions);
-          prevA.bytes = Math.max(prevA.bytes, a.bytes);
-          focusAcc.apps.set(a.name, prevA);
-        }
-      }
-    }
-
-    // Aggregate top users across history (taking max observed cumulative bytes + latest attributes)
-    for (const u of snap.topUsers || []) {
-      const prev = aggUsers.get(u.key);
-      if (!prev) {
-        aggUsers.set(u.key, {
-          ...u,
-          allIps: [...(u.allIps || [])],
-          groups: [...(u.groups || [])],
-          topSites: [...(u.topSites || [])],
-          topApps: [...(u.topApps || [])],
-        });
-      } else {
-        prev.totalBytes = Math.max(prev.totalBytes, u.totalBytes);
-        prev.txBytes = Math.max(prev.txBytes, u.txBytes);
-        prev.rxBytes = Math.max(prev.rxBytes, u.rxBytes);
-        prev.sessionCount = u.sessionCount;
-        prev.isAuthenticated = u.isAuthenticated;
-        prev.isVpnConnected = u.isVpnConnected;
-        prev.txBps = u.txBps;
-        prev.rxBps = u.rxBps;
-        (u.allIps || []).forEach((ip) => {
-          if (!prev.allIps.includes(ip)) prev.allIps.push(ip);
-        });
-      }
-    }
-
-    for (const site of snap.topWebsites || []) {
-      if (focusUserNorm) {
-        const fu = findFocusedUserInSnap(snap);
-        if (!fu) continue;
-        const userSite = (fu.topSites || []).find((us) => us.domain === site.domain);
-        if (!userSite) continue;
-      }
-      const prev = aggSites.get(site.domain);
-      if (!prev) {
-        aggSites.set(site.domain, {
-          domain: site.domain,
-          category: site.category,
-          hits: site.hits,
-          blockedCount: site.blockedCount,
-          txBytes: site.txBytes,
-          rxBytes: site.rxBytes,
-          users: new Set(site.users || []),
-          lastSeen: site.lastSeen,
-        });
-      } else {
-        prev.hits = Math.max(prev.hits, site.hits);
-        prev.blockedCount = Math.max(prev.blockedCount, site.blockedCount);
-        prev.txBytes = Math.max(prev.txBytes, site.txBytes);
-        prev.rxBytes = Math.max(prev.rxBytes, site.rxBytes);
-        (site.users || []).forEach((u) => prev.users.add(u));
-        if (site.lastSeen > prev.lastSeen) prev.lastSeen = site.lastSeen;
-      }
-    }
-
-    for (const app of snap.topApplications || []) {
-      const prev = aggApps.get(app.name);
-      if (!prev) {
-        aggApps.set(app.name, {
-          name: app.name,
-          category: app.category,
-          sessionCount: app.sessionCount,
-          txBytes: app.txBytes,
-          rxBytes: app.rxBytes,
-          users: new Set(),
-        });
-      } else {
-        prev.sessionCount = Math.max(prev.sessionCount, app.sessionCount);
-        prev.txBytes = Math.max(prev.txBytes, app.txBytes);
-        prev.rxBytes = Math.max(prev.rxBytes, app.rxBytes);
-      }
-    }
-  }
-
-  for (const rec of sampled) {
-    const snap = rec.snapshot as FortigateMonitorSnapshot | undefined;
-    if (!snap) continue;
-    const wanInterfaces = (snap.interfaces || []).filter((i) => i.isWan);
-    if (focusUserNorm) {
-      const fu = findFocusedUserInSnap(snap);
-      const uTx = fu?.txBps ?? null;
-      const uRx = fu?.rxBps ?? null;
-      timeSeries.push({
-        timestamp: rec.collectedAt,
-        txBps: uTx,
-        rxBps: uRx,
-        totalBps: uTx !== null && uRx !== null ? uTx + uRx : null,
-        authUsers: snap.counts?.authenticatedUsers ?? 0,
-        vpnUsers: snap.counts?.vpnUsers ?? 0,
-        activeSessions: fu?.sessionCount ?? 0,
-        cpuPct: snap.system?.cpuPct ?? null,
-        memoryPct: snap.system?.memoryPct ?? null,
-        blockedEvents: fu?.blockedCount ?? 0,
-        focusedUserBytes: fu?.totalBytes ?? 0,
-        focusedUserSessions: fu?.sessionCount ?? 0,
-        focusedUserAuth: fu?.isAuthenticated ?? false,
-        focusedUserVpn: fu?.isVpnConnected ?? false,
-      });
-    } else {
-      const txBps = snap.wanSummary?.totalTxBps ?? null;
-      const rxBps = snap.wanSummary?.totalRxBps ?? null;
-      timeSeries.push({
-        timestamp: rec.collectedAt,
-        txBps,
-        rxBps,
-        totalBps: txBps !== null && rxBps !== null ? txBps + rxBps : null,
-        authUsers: snap.counts?.authenticatedUsers ?? 0,
-        vpnUsers: snap.counts?.vpnUsers ?? 0,
-        activeSessions: snap.counts?.activeSessions ?? 0,
-        cpuPct: snap.system?.cpuPct ?? null,
-        memoryPct: snap.system?.memoryPct ?? null,
-        blockedEvents: snap.counts?.blockedEvents ?? 0,
-        wanLinks: wanInterfaces.map((w) => ({
-          name: w.name,
-          alias: w.alias,
-          txBps: w.txBps,
-          rxBps: w.rxBps,
-          status: w.status,
-        })),
-      });
-    }
-  }
-
-  const latestSnapshot = (records[records.length - 1]?.snapshot as FortigateMonitorSnapshot) || null;
-
-  return {
-    connectorId: connectorId || latestSnapshot?.connector?.id || '',
-    range,
-    fromIso,
-    toIso,
-    focusUser: focusUserRaw || null,
-    snapshotCount: records.length,
-    latestCollectedAt: records[records.length - 1]?.collectedAt || null,
-    oldestCollectedAt: records[0]?.collectedAt || null,
-    timeSeries,
-    aggregatedTopUsers: Array.from(aggUsers.values())
-      .sort((a, b) => b.totalBytes - a.totalBytes || b.sessionCount - a.sessionCount)
-      .slice(0, 60),
-    aggregatedTopWebsites: Array.from(aggSites.values())
-      .map((s) => ({
-        domain: s.domain,
-        category: s.category,
-        hits: s.hits,
-        blockedCount: s.blockedCount,
-        txBytes: s.txBytes,
-        rxBytes: s.rxBytes,
-        totalBytes: s.txBytes + s.rxBytes,
-        uniqueUsersCount: s.users.size,
-        users: Array.from(s.users).slice(0, 10),
-        lastSeen: s.lastSeen,
-        actionSummary: (s.blockedCount === 0
-          ? 'allowed'
-          : s.blockedCount >= s.hits
-          ? 'blocked'
-          : 'mixed') as 'allowed' | 'blocked' | 'mixed',
-      }))
-      .sort((a, b) => b.hits - a.hits || b.totalBytes - a.totalBytes)
-      .slice(0, 60),
-    aggregatedTopApplications: Array.from(aggApps.values())
-      .map((a) => ({
-        name: a.name,
-        category: a.category,
-        sessionCount: a.sessionCount,
-        txBytes: a.txBytes,
-        rxBytes: a.rxBytes,
-        totalBytes: a.txBytes + a.rxBytes,
-        uniqueUsersCount: 0,
-      }))
-      .sort((a, b) => b.totalBytes - a.totalBytes || b.sessionCount - a.sessionCount)
-      .slice(0, 35),
-    latestSnapshot,
-    focusUserSummary: focusAcc
-      ? {
-          username: focusAcc.username,
-          displayName: focusAcc.displayName,
-          primaryIp: Array.from(focusAcc.ips)[0] || focusAcc.vpnTunnelIp || '-',
-          allIps: Array.from(focusAcc.ips),
-          hostname: focusAcc.hostname,
-          isAuthenticated: focusAcc.isAuthenticated,
-          authMethod: focusAcc.authMethod,
-          groups: Array.from(focusAcc.groups),
-          isVpnConnected: focusAcc.isVpnConnected,
-          vpnType: focusAcc.vpnType,
-          vpnTunnelIp: focusAcc.vpnTunnelIp,
-          vpnRemotePublicIp: focusAcc.vpnRemotePublicIp,
-          maxSessions: focusAcc.maxSessions,
-          latestTxBps: focusAcc.latestTxBps,
-          latestRxBps: focusAcc.latestRxBps,
-          peakTxBps: focusAcc.peakTxBps,
-          peakRxBps: focusAcc.peakRxBps,
-          totalObservedBytes: focusAcc.totalObservedBytes,
-          totalBlockedCount: focusAcc.totalBlockedCount,
-          samplesCount: focusAcc.samplesCount,
-          topSites: Array.from(focusAcc.sites.values())
-            .sort((a, b) => b.hits - a.hits || b.bytes - a.bytes)
-            .slice(0, 30),
-          topApps: Array.from(focusAcc.apps.values())
-            .sort((a, b) => b.bytes - a.bytes || b.sessions - a.sessions)
-            .slice(0, 20),
-        }
-      : null,
-  };
-}
-
-// ============================================================================
-// 24/7 Background Collection & 30-Day Retention Purge Daemon
-// ============================================================================
-
-let monitorDaemonStarted = false;
-let monitorPollTimer: ReturnType<typeof setTimeout> | null = null;
-let lastPurgeAtMs = 0;
-
-async function runFortigateMonitorDaemonCycle(): Promise<FortigateMonitorConfigRecord> {
-  const cfg = await getFortigateMonitorConfigFromDb();
-  if (!cfg.autoCollectEnabled) {
-    return cfg;
-  }
-
-  try {
-    const connectors = await listAvailableFortigateConnectors();
-    const selectedIds = new Set(cfg.connectorIds || []);
-    const targets =
-      selectedIds.size > 0
-        ? connectors.filter((c) => selectedIds.has(c.id) || selectedIds.has(c.slug))
-        : connectors;
-
-    for (const conn of targets) {
-      try {
-        await collectFortigateMonitorSnapshot({
-          connectorId: conn.id,
-          vdom: cfg.vdom || '',
-          persist: true,
-        });
-      } catch (err: any) {
-        console.warn(`[FortiGateMonitorDaemon] Poll error for ${conn.name}:`, err?.message || err);
-      }
-    }
-
-    // Purge snapshots older than retentionDays (default 30 days) at most once every 3 hours
-    if (Date.now() - lastPurgeAtMs > 3 * 3600 * 1000) {
-      lastPurgeAtMs = Date.now();
-      const purgeRes = await purgeExpiredFortigateMonitorSnapshotsFromDb(cfg.retentionDays || 30);
-      if (purgeRes.deletedCount > 0) {
-        console.log(
-          `[FortiGateMonitorDaemon] Purged ${purgeRes.deletedCount} snapshots older than ${cfg.retentionDays} days.`
-        );
-      }
-    }
-  } catch (err: any) {
-    console.warn('[FortiGateMonitorDaemon] Cycle error:', err?.message || err);
-  }
-  return cfg;
-}
-
-export function rescheduleFortigateMonitorDaemon(immediate = false): void {
-  if (monitorPollTimer) {
-    clearTimeout(monitorPollTimer);
-    monitorPollTimer = null;
-  }
-  const scheduleNext = async (delayMs: number) => {
-    monitorPollTimer = setTimeout(async () => {
-      const cfg = await runFortigateMonitorDaemonCycle();
-      const intervalMs = Math.max(30_000, Math.min(3600_000, (cfg.pollIntervalSec || 300) * 1000));
-      scheduleNext(intervalMs);
-    }, delayMs);
-  };
-  void scheduleNext(immediate ? 1500 : 12_000);
-}
-
-export function startFortigateMonitorDaemon(): void {
-  if (monitorDaemonStarted) return;
-  monitorDaemonStarted = true;
-  console.log('[FortiGateMonitorDaemon] Background FortiGate telemetry collector started (30-day PostgreSQL retention).');
-  rescheduleFortigateMonitorDaemon(false);
-}
+export { listAvailableFortigateConnectors };

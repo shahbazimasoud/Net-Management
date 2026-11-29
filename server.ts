@@ -58,7 +58,6 @@ import { sessionRecordingRouter } from './server/sessionRecordingRoutes';
 import { externalApiRouter } from './server/externalApiRoutes';
 import { setSessionRecordingProjectRoot, startSessionRecordingRetentionDaemon } from './server/sessionRecordingService';
 import { initServerTime } from './server/serverTimeManager';
-import { startFortigateMonitorDaemon } from './server/fortigateMonitorService';
 import {
   searchMacOrIp,
   getMacIpTrackerHistory,
@@ -1714,8 +1713,6 @@ async function startServer() {
     // Start Remote Session Recording retention & quota cleanup daemon
     setSessionRecordingProjectRoot(projectRoot);
     startSessionRecordingRetentionDaemon(projectRoot);
-    // Start 24/7 FortiGate Monitor telemetry collector & 30-day PostgreSQL purge daemon
-    startFortigateMonitorDaemon();
   });
 }
 
