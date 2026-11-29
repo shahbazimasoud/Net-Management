@@ -413,18 +413,32 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
     });
   };
 
+  const normalizeDraftUrl = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+  };
+
   const handleTestDraft = async () => {
     setModalError(null);
     setDraftTestResult(null);
-    if (!draft.baseUrl.trim()) {
-      setModalError(isEn ? 'Please enter a Base URL first.' : 'ابتدا نشانی Base URL را وارد کنید.');
+    const normalizedUrl = normalizeDraftUrl(draft.baseUrl);
+    if (!normalizedUrl) {
+      setModalError(
+        isEn
+          ? 'Please enter an IP or Base URL first.'
+          : 'ابتدا آدرس IP یا نشانی Base URL را وارد کنید.'
+      );
       return;
     }
     setTestingDraft(true);
     try {
       const res = await testExternalApiDraftApi({
         id: draft.id,
-        baseUrl: draft.baseUrl.trim(),
+        provider: draft.provider,
+        baseUrl: normalizedUrl,
         authType: draft.authType,
         headerName: draft.headerName.trim(),
         username: draft.username.trim(),
@@ -451,8 +465,9 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       setModalError(isEn ? 'Please enter a name for this API connector.' : 'لطفاً نام API را وارد نمایید.');
       return;
     }
-    if (!draft.baseUrl.trim()) {
-      setModalError(isEn ? 'Please enter the API Base URL.' : 'لطفاً آدرس پایه (Base URL) را وارد نمایید.');
+    const normalizedBaseUrl = normalizeDraftUrl(draft.baseUrl);
+    if (!normalizedBaseUrl) {
+      setModalError(isEn ? 'Please enter the API Base URL or IP.' : 'لطفاً آدرس پایه (Base URL) یا IP را وارد نمایید.');
       return;
     }
 
@@ -465,7 +480,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       name: draft.name.trim(),
       ...(draft.slug.trim() ? { slug: draft.slug.trim() } : {}),
       provider: draft.provider,
-      baseUrl: draft.baseUrl.trim(),
+      baseUrl: normalizedBaseUrl,
       authType: draft.authType,
       headerName: draft.headerName.trim() || 'Authorization',
       username: draft.username.trim(),
@@ -912,6 +927,11 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         <span className={`inline-flex items-center gap-1 ${textMuted}`}>
                           <KeyRound className="w-3 h-3 text-amber-500" />
                           {getAuthLabel(item.authType, isEn)}
+                          {item.username ? (
+                            <span className="font-mono text-[10px] opacity-85">
+                              • {item.username}
+                            </span>
+                          ) : null}
                           {item.hasSecret && (
                             <span className="text-[10px] text-emerald-500 font-semibold">
                               ({isEn ? 'Encrypted' : 'رمزنگاری‌شده'})
@@ -1307,30 +1327,71 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
 
                   <div className="space-y-1.5 sm:col-span-2">
                     <label className="font-semibold flex items-center gap-1.5">
-                      <span>{isEn ? 'Base URL (HTTP / HTTPS) *' : 'نشانی پایه API (Base URL) *'}</span>
+                      <span>{isEn ? 'Base URL or IP[:Port] *' : 'آدرس IP یا نشانی پایه API *'}</span>
                       <FieldInfoTooltip
                         isEn={isEn}
                         isLightMode={isLightMode}
-                        title={isEn ? 'Base URL' : 'نشانی پایه API'}
-                        infoWhatEn="Protocol, IP/FQDN, and port of the target API server without endpoint paths."
-                        infoWhatFa="پروتکل (http/https)، آدرس IP یا دامنه و پورت سرویس مقصد بدون مسیرهای اضافی."
-                        infoWhyEn="Combined dynamically with relative paths (such as /api/v2/...) when modules execute requests."
-                        infoWhyFa="ماژول‌های آینده مسیرهای مختلف وب‌سرویس را به انتهای این نشانی پایه متصل می‌کنند."
+                        title={isEn ? 'Base URL / IP' : 'آدرس پایه یا IP'}
+                        infoWhatEn="IP address (with optional port) or full http/https URL of the target appliance without API paths."
+                        infoWhatFa="آدرس IP (به‌همراه پورت در صورت نیاز) یا نشانی کامل http/https فایروال یا سرور مقصد بدون مسیر اندپوینت."
+                        infoWhyEn="If you enter only an IP (e.g. 192.168.10.1 or 192.168.10.1:8443), the panel automatically connects via HTTPS."
+                        infoWhyFa="اگر فقط IP وارد کنید (مثلاً 192.168.10.1 یا 192.168.10.1:8443)، پنل به‌صورت خودکار پروتکل https:// را به ابتدای آن اضافه می‌کند."
                         infoExampleEn={presetMeta.placeholderUrl}
                         infoExampleFa={presetMeta.placeholderUrl}
                       />
                     </label>
                     <input
-                      type="url"
+                      type="text"
                       value={draft.baseUrl}
                       onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
-                      placeholder={presetMeta.placeholderUrl}
+                      placeholder={
+                        draft.provider === 'fortigate'
+                          ? '192.168.1.99 or https://192.168.1.99:8443'
+                          : presetMeta.placeholderUrl
+                      }
                       dir="ltr"
                       className={`${inputCls} font-mono`}
                       required
                     />
                   </div>
                 </div>
+
+                {/* FortiOS 7 Guidance Banner */}
+                {draft.provider === 'fortigate' && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-[11px] space-y-2 ${
+                      isLightMode
+                        ? 'bg-rose-50/70 border-rose-200 text-rose-950'
+                        : 'bg-rose-950/25 border-rose-500/30 text-rose-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold text-xs">
+                      <Flame className="w-4 h-4 text-rose-500 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'FortiOS 7.x REST API Admin Checklist'
+                          : 'راهنمای سریع اتصال به فایروال FortiGate (FortiOS 7.x)'}
+                      </span>
+                    </div>
+                    <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
+                      <li>
+                        {isEn
+                          ? 'Enter FortiGate IP + HTTPS admin port if custom (e.g. https://192.168.1.99:8443 or just 192.168.1.99).'
+                          : 'آدرس IP فایروال و در صورت سفارشی بودن، پورت ادمین HTTPS را وارد کنید (مثلاً 192.168.1.99 یا 192.168.1.99:8443).'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'In FortiOS 7.0 / 7.2 / 7.4 / 7.6, use Authentication Method = Bearer Token with the generated REST API Key (FortiOS 7.4+ disables URL ?access_token by default).'
+                          : 'در نسخه‌های FortiOS 7.0 / 7.2 / 7.4 / 7.6 از روش توکن Bearer استفاده کنید و API Key ساخته‌شده در بخش REST API Admin را وارد نمایید.'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'Verify this panel server IP is added to Trusted Hosts on the FortiGate REST API Admin user.'
+                          : 'مطمئن شوید IP همین سرور پنل در بخش Trusted Hosts کاربر REST API Admin روی فورتی‌گیت مجاز شده است.'}
+                      </li>
+                    </ul>
+                  </div>
+                )}
 
                 {/* Row 3: Auth Type & Header/Param & Username/Secret */}
                 <div className={`p-4 rounded-xl border space-y-4 ${subCardBg}`}>
@@ -1403,16 +1464,37 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       </div>
                     )}
 
-                    {draft.authType === 'basic' && (
+                    {(draft.authType === 'basic' ||
+                      draft.provider === 'fortigate' ||
+                      draft.provider === 'fortimanager') && (
                       <div className="space-y-1.5">
-                        <label className="font-semibold">
-                          {isEn ? 'API Username' : 'نام کاربری API'}
+                        <label className="font-semibold flex items-center gap-1.5">
+                          <span>
+                            {draft.provider === 'fortigate' || draft.provider === 'fortimanager'
+                              ? isEn
+                                ? 'REST API Admin Username'
+                                : 'نام کاربری ادمین API'
+                              : isEn
+                              ? 'API Username'
+                              : 'نام کاربری API'}
+                          </span>
+                          <FieldInfoTooltip
+                            isEn={isEn}
+                            isLightMode={isLightMode}
+                            title={isEn ? 'API Username' : 'نام کاربری API'}
+                            infoWhatEn="The REST API Admin account name configured on FortiGate (or username for Basic Authentication)."
+                            infoWhatFa="نام کاربری ادمین REST API تعریف‌شده روی فورتی‌گیت (یا نام کاربری در حالت Basic Auth)."
+                            infoWhyEn="Stored alongside the encrypted API Key for audit traceability and FortiOS administrator identification."
+                            infoWhyFa="برای شناسایی دقیق کاربر API در فورتی‌گیت، مستندسازی و ممیزی در کنار توکن رمزنگاری‌شده ذخیره می‌شود."
+                            infoExampleEn="nettopology-api"
+                            infoExampleFa="nettopology-api"
+                          />
                         </label>
                         <input
                           type="text"
                           value={draft.username}
                           onChange={(e) => setDraft({ ...draft, username: e.target.value })}
-                          placeholder="api-admin"
+                          placeholder="nettopology-api"
                           dir="ltr"
                           className={`${inputCls} font-mono`}
                         />
@@ -1512,6 +1594,33 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       dir="ltr"
                       className={`${inputCls} font-mono`}
                     />
+                    {draft.provider === 'fortigate' && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className={`text-[10px] ${textMuted}`}>
+                          {isEn ? 'FortiOS 7 Presets:' : 'مسیرهای پیشنهادی FortiOS 7:'}
+                        </span>
+                        {[
+                          { path: '/api/v2/monitor/system/status', label: 'System Status' },
+                          { path: '/api/v2/monitor/system/status?vdom=root', label: 'VDOM root' },
+                          { path: '/api/v2/cmdb/system/global', label: 'CMDB Global' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.path}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, healthPath: opt.path })}
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
+                              draft.healthPath === opt.path
+                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-400 font-semibold'
+                                : isLightMode
+                                ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">

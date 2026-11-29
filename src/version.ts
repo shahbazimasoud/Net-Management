@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.507.0';
+export const APP_VERSION = '1.507.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.507.1',
+    releaseDate: '2026-11-28',
+    type: 'patch',
+    title: 'رفع خطای تایم‌اوت HTTP 504 در تست API و بهینه‌سازی اختصاصی اتصال به فورتی‌گیت FortiOS 7',
+    title_en: 'Fix HTTP 504 Timeout Hang in External API Tester & Add Native FortiOS 7 REST API Support',
+    changes: [
+      'رفع ریشه‌ای خطای `Failed to test External API connection (504)` در `server/externalApiService.ts`: حلقه تایم‌اوت `executeNodeHttpRequest` پیش‌تر بدون رد کردن Promise باعث معلق ماندن درخواست و خطای 504 در پراکسی می‌شد؛ اکنون با تایمر سخت‌افزاری، بستن فوری سوکت، `agent: false` و غیرفعال‌سازی بررسی SAN برای گواهی‌های Self-Signed خطای دقیق شبکه و پورت در کمتر از تایم‌اوت برگردانده می‌شود.',
+      'افزودن پشتیبانی کامل و راهنمای اختصاصی برای فورتی‌گیت `FortiOS 7.x`: نمایش فیلد `نام کاربری ادمین API (REST API Admin Username)` حتی در حالت توکن `Bearer`، تبدیل خودکار IP خام (بدون `https://`) به نشانی HTTPS معتبر، استخراج هوشمند مدل، شماره سریال و نسخه `FortiOS` در نتیجه تست و تشخیص دقیق خطاهای `401 Trusted Hosts / API Key` و `403 Admin Profile`.',
+      'افزودن دکمه‌های مسیر پیشنهادی سریع `FortiOS 7` (`/api/v2/monitor/system/status`، `?vdom=root` و `/api/v2/cmdb/system/global`) و باکس راهنمای اتصال در مودال `ApiIntegrationsTab`.'
+    ],
+    changes_en: [
+      'Fixed root cause of `Failed to test External API connection (504)` in `server/externalApiService.ts`: when Node socket timeout fired before settling, `settled = true` suppressed `reject(err)` inside the `error` handler and stalled the Express request until gateway 504 timeout; added explicit resolve/reject guards, outer deadline timer, `agent: false`, and IP SAN bypass when `Verify SSL` is disabled.',
+      'Enhanced native `FortiOS 7.x` REST API onboarding: surfaced the `REST API Admin Username` field for FortiGate/FortiManager connectors using `Bearer Token` authentication, allowed bare `IP[:Port]` input with automatic `https://` normalization, parsed FortiOS model/version/hostname/serial details on test success, and added diagnostic guidance for HTTP 401/403 and LAN isolation.',
+      'Added quick-select FortiOS 7 health path presets and an inline FortiOS 7 setup checklist inside the `ApiIntegrationsTab` registration modal.'
+    ]
+  },
   {
     version: '1.507.0',
     releaseDate: '2026-11-28',

@@ -341,6 +341,7 @@ externalApiRouter.post('/settings/external-apis/test-draft', async (req: Request
     const result = await testExternalApiConnector({
       id: body.id ? String(body.id) : undefined,
       draft: {
+        provider: body.provider ? (String(body.provider) as ExternalApiProvider) : undefined,
         baseUrl: String(body.baseUrl || ''),
         authType: (body.authType || 'bearer') as ExternalApiAuthType,
         headerName: body.headerName ? String(body.headerName) : undefined,

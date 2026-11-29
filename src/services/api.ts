@@ -12377,8 +12377,13 @@ export async function testExternalApiApi(
   const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/${encodeURIComponent(id)}/test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-  });
+  }, 1);
   if (!res.ok) {
+    if (res.status === 504 || res.status === 502) {
+      throw new Error(
+        `Upstream gateway timeout (${res.status}) while probing the target API. Please ensure your latest backend build is running and reduce Request Timeout below 25s.`
+      );
+    }
     await parseErrorAndThrow(res, `Failed to test External API connector (${res.status})`);
   }
   return res.json();
@@ -12391,8 +12396,13 @@ export async function testExternalApiDraftApi(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  });
+  }, 1);
   if (!res.ok) {
+    if (res.status === 504 || res.status === 502) {
+      throw new Error(
+        `Upstream gateway timeout (${res.status}) while probing the target API. Please verify your server is updated/restarted and that the target IP/port responds within timeout.`
+      );
+    }
     await parseErrorAndThrow(res, `Failed to test External API connection (${res.status})`);
   }
   return res.json();

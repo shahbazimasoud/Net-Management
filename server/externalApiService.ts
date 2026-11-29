@@ -5,6 +5,7 @@ import {
   ExternalApiAuthType,
   ExternalApiHeaderPair,
   ExternalApiIntegrationRecord,
+  ExternalApiProvider,
   getExternalApiIntegrationByIdOrSlugFromDb,
   recordExternalApiTestResultInDb,
 } from './db';
@@ -23,10 +24,40 @@ const BLOCKED_HOP_HEADERS = new Set([
   'upgrade',
 ]);
 
-export function validateExternalApiUrl(rawUrl: string): URL {
+export function isPrivateOrLocalHost(hostname: string): boolean {
+  const clean = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean) return false;
+  if (clean === 'localhost' || clean === '127.0.0.1' || clean === '::1' || clean.endsWith('.local')) {
+    return true;
+  }
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map((n) => Number(n));
+    if (parts.length === 4) {
+      if (parts[0] === 10) return true;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      if (parts[0] === 127) return true;
+      if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeExternalApiUrlInput(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  // Preserve non-HTTP schemes like ftp://, file://, etc. so validateExternalApiUrl rejects them explicitly
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return trimmed;
+  // Bare IP or host[:port] (e.g. 192.168.1.99 or 192.168.1.99:8443) -> default to HTTPS
+  return `https://${trimmed}`;
+}
+
+export function validateExternalApiUrl(rawUrl: string): URL {
+  const trimmed = normalizeExternalApiUrlInput(rawUrl);
   if (!trimmed) {
-    throw new Error('Base URL is required.');
+    throw new Error('Base URL or IP is required.');
   }
   let parsed: URL;
   try {
@@ -38,7 +69,7 @@ export function validateExternalApiUrl(rawUrl: string): URL {
     throw new Error('Only HTTP and HTTPS protocols are permitted for API integrations.');
   }
   if (parsed.username || parsed.password) {
-    throw new Error('Do not embed credentials inside the URL. Use the Auth Type and Secret fields instead.');
+    throw new Error('Do not embed credentials inside the URL. Use the Username and Secret fields instead.');
   }
 
   const hostLower = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -154,10 +185,12 @@ function executeNodeHttpRequest(
     const startedAt = Date.now();
     const isHttps = urlObj.protocol === 'https:';
     const transport = isHttps ? https : http;
+    const effectiveTimeoutMs = Math.min(60000, Math.max(1000, Number(options.timeoutMs) || 15000));
 
     const reqHeaders: Record<string, string> = {
       Accept: 'application/json, text/plain, */*',
       'User-Agent': 'NetTopology-API-Connector/1.0',
+      Connection: 'close',
       ...options.headers,
     };
 
@@ -174,12 +207,53 @@ function executeNodeHttpRequest(
       port: urlObj.port ? Number(urlObj.port) : isHttps ? 443 : 80,
       path: `${urlObj.pathname}${urlObj.search}`,
       headers: reqHeaders,
-      timeout: options.timeoutMs,
-      ...(isHttps ? { rejectUnauthorized: options.verifySsl !== false } : {}),
+      agent: false,
+      timeout: effectiveTimeoutMs,
+      ...(isHttps
+        ? {
+            rejectUnauthorized: options.verifySsl !== false,
+            ...(options.verifySsl === false ? { checkServerIdentity: () => undefined } : {}),
+          }
+        : {}),
     };
 
     let settled = false;
-    const req = transport.request(reqOptions, (res) => {
+    let req: http.ClientRequest | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (hardTimer) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
+      }
+    };
+
+    const finishResolve = (result: LowLevelHttpResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        req?.destroy();
+      } catch {}
+      reject(err);
+    };
+
+    // Hard deadline covers DNS lookup, TCP handshake, TLS handshake, and response body
+    // so an unreachable target NEVER stalls the Express route until reverse proxy 504s.
+    hardTimer = setTimeout(() => {
+      const timeoutErr: any = new Error(`Connection timed out after ${effectiveTimeoutMs} ms`);
+      timeoutErr.code = 'ETIMEDOUT';
+      finishReject(timeoutErr);
+    }, effectiveTimeoutMs + 250);
+
+    req = transport.request(reqOptions, (res) => {
       const chunks: Buffer[] = [];
       let totalBytes = 0;
       const maxBytes = 4 * 1024 * 1024; // 4MB safety cap
@@ -191,11 +265,13 @@ function executeNodeHttpRequest(
         }
       });
 
+      res.on('error', (err) => {
+        finishReject(err);
+      });
+
       res.on('end', () => {
-        if (settled) return;
-        settled = true;
         const bodyText = Buffer.concat(chunks).toString('utf8');
-        resolve({
+        finishResolve({
           httpCode: res.statusCode || 0,
           statusMessage: res.statusMessage || '',
           headers: res.headers,
@@ -206,15 +282,13 @@ function executeNodeHttpRequest(
     });
 
     req.on('timeout', () => {
-      if (settled) return;
-      settled = true;
-      req.destroy(new Error(`Request timed out after ${options.timeoutMs} ms`));
+      const timeoutErr: any = new Error(`Request timed out after ${effectiveTimeoutMs} ms`);
+      timeoutErr.code = 'ETIMEDOUT';
+      finishReject(timeoutErr);
     });
 
     req.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
+      finishReject(err);
     });
 
     if (options.body !== undefined) {
@@ -334,6 +408,42 @@ export async function invokeExternalApiConnector<T = any>(
   };
 }
 
+function extractFortiOsSummary(bodyText: string): {
+  detectedError: boolean;
+  summaryEn?: string;
+  summaryFa?: string;
+} {
+  if (!bodyText) return { detectedError: false };
+  try {
+    const json = JSON.parse(bodyText);
+    if (!json || typeof json !== 'object') return { detectedError: false };
+    const statusStr = String(json.status || '').toLowerCase();
+    const detectedError = statusStr === 'error';
+    const r = json.results && typeof json.results === 'object' ? json.results : {};
+    const model = r.model || (r.model_name && r.model_number ? `${r.model_name}-${r.model_number}` : r.model_name || '');
+    const version = json.version || r.version || '';
+    const hostname = r.hostname || '';
+    const serial = json.serial || r.serial || '';
+    const vdom = json.vdom || '';
+    const parts: string[] = [];
+    if (model) parts.push(String(model));
+    if (version) parts.push(`FortiOS ${String(version)}`);
+    if (hostname) parts.push(`Host: ${String(hostname)}`);
+    if (serial) parts.push(`SN: ${String(serial)}`);
+    if (vdom) parts.push(`VDOM: ${String(vdom)}`);
+    if (parts.length > 0 && !detectedError) {
+      return {
+        detectedError: false,
+        summaryEn: parts.join(' • '),
+        summaryFa: parts.join(' • '),
+      };
+    }
+    return { detectedError };
+  } catch {
+    return { detectedError: false };
+  }
+}
+
 export interface TestExternalApiResult {
   success: boolean;
   status: 'ok' | 'error';
@@ -349,6 +459,7 @@ export interface TestExternalApiResult {
 export async function testExternalApiConnector(params: {
   id?: string;
   draft?: {
+    provider?: ExternalApiProvider;
     baseUrl: string;
     authType: ExternalApiAuthType;
     headerName?: string;
@@ -370,6 +481,7 @@ export async function testExternalApiConnector(params: {
     }
   }
 
+  const provider = params.draft?.provider ?? existing?.provider ?? 'custom_rest';
   const baseUrl = params.draft?.baseUrl ?? existing?.baseUrl ?? '';
   const authType = params.draft?.authType ?? existing?.authType ?? 'none';
   const headerName = params.draft?.headerName ?? existing?.headerName ?? 'Authorization';
@@ -380,11 +492,12 @@ export async function testExternalApiConnector(params: {
       : existing?.verifySsl !== undefined
       ? existing.verifySsl
       : true;
-  const timeoutMs = Math.min(
-    60000,
-    Math.max(1000, Number(params.draft?.timeoutMs ?? existing?.timeoutMs ?? 15000) || 15000)
-  );
-  const healthPath = params.draft?.healthPath ?? existing?.healthPath ?? '';
+  // Cap interactive test probes at 25s so reverse proxies (NGINX / ingress 30s-60s limits) never emit HTTP 504
+  const configuredTimeoutMs = Number(params.draft?.timeoutMs ?? existing?.timeoutMs ?? 15000) || 15000;
+  const timeoutMs = Math.min(25000, Math.max(1000, configuredTimeoutMs));
+  const rawHealthPath = params.draft?.healthPath ?? existing?.healthPath ?? '';
+  const healthPath =
+    rawHealthPath || (provider === 'fortigate' ? '/api/v2/monitor/system/status' : '');
   const rawDefaultHeaders = params.draft?.defaultHeaders ?? existing?.defaultHeaders ?? [];
 
   let targetUrl: URL;
@@ -436,18 +549,32 @@ export async function testExternalApiConnector(params: {
       timeoutMs,
     });
 
-    const isOk = res.httpCode >= 200 && res.httpCode < 400;
+    const fortiInfo = provider === 'fortigate' ? extractFortiOsSummary(res.bodyText) : { detectedError: false };
+    const isOk = res.httpCode >= 200 && res.httpCode < 400 && !fortiInfo.detectedError;
     const preview = res.bodyText
-      ? res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 220)
+      ? res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 260)
       : '';
 
-    const message = isOk
-      ? `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).`
-      : `Endpoint responded with HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''} (${res.latencyMs} ms).`;
+    let message: string;
+    let messageFa: string;
 
-    const messageFa = isOk
-      ? `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).`
-      : `اندپوینت پاسخ HTTP ${res.httpCode} برگرداند (${res.latencyMs} میلی‌ثانیه) — لطفاً توکن، مسیر سلامت یا مجوزها را بررسی کنید.`;
+    if (isOk) {
+      message = fortiInfo.summaryEn
+        ? `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.`
+        : `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).`;
+      messageFa = fortiInfo.summaryFa
+        ? `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.`
+        : `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).`;
+    } else if (provider === 'fortigate' && res.httpCode === 401) {
+      message = `FortiGate returned HTTP 401 Unauthorized (${res.latencyMs} ms). Check: (1) REST API Key is exact, (2) this server IP is permitted in the REST API Admin "Trusted Hosts", and (3) FortiOS 7.x uses Bearer Token in Authorization header.`;
+      messageFa = `فورتی‌گیت خطای احراز هویت HTTP 401 برگرداند (${res.latencyMs} میلی‌ثانیه). بررسی کنید: ۱) کلید API دقیق باشد، ۲) آی‌پی این سرور در لیست Trusted Hosts ادمین API فورتی‌گیت مجاز باشد، ۳) روش احراز هویت در FortiOS 7 روی Bearer Token باشد.`;
+    } else if (provider === 'fortigate' && res.httpCode === 403) {
+      message = `FortiGate returned HTTP 403 Forbidden (${res.latencyMs} ms). Check that the REST API Admin profile has System Read access on "${targetUrl.pathname}" and Trusted Hosts / VDOM permissions allow this source.`;
+      messageFa = `فورتی‌گیت خطای عدم دسترسی HTTP 403 برگرداند (${res.latencyMs} میلی‌ثانیه). پروفایل دسترسی (Admin Profile) ادمین API باید مجوز خواندن مسیر «${targetUrl.pathname}» و دسترسی VDOM را داشته باشد.`;
+    } else {
+      message = `Endpoint responded with HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''} (${res.latencyMs} ms).`;
+      messageFa = `اندپوینت پاسخ HTTP ${res.httpCode} برگرداند (${res.latencyMs} میلی‌ثانیه) — لطفاً توکن، مسیر سلامت یا مجوزها را بررسی کنید.`;
+    }
 
     if (existing && !params.draft) {
       await recordExternalApiTestResultInDb(existing.id, {
@@ -473,13 +600,36 @@ export async function testExternalApiConnector(params: {
   } catch (err: any) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
     const errMsg = String(err?.message || 'Connection failed');
-    const isTlsErr = /certificate|CERT|SSL|TLS|self signed/i.test(errMsg);
-    const message = isTlsErr
-      ? `TLS/SSL verification failed (${errMsg}). For appliances with internal self-signed certificates, disable "Verify SSL Certificate" or trust the CA.`
-      : `Connection failed: ${errMsg}`;
-    const messageFa = isTlsErr
-      ? `خطای تایید گواهی SSL/TLS (${errMsg}). برای تجهیزاتی با گواهی Self-Signed می‌توانید گزینه بررسی SSL را غیرفعال کنید.`
-      : `خطا در برقراری ارتباط: ${errMsg}`;
+    const errCode = String(err?.code || '');
+    const isPrivateTarget = isPrivateOrLocalHost(targetUrl.hostname);
+    const isTimeout = errCode === 'ETIMEDOUT' || /timed out|timeout/i.test(errMsg);
+    const isRefused = errCode === 'ECONNREFUSED';
+    const isDns = errCode === 'ENOTFOUND';
+    const isUnreach = errCode === 'EHOSTUNREACH' || errCode === 'ENETUNREACH';
+    const isTlsErr = /certificate|CERT|SSL|TLS|self signed|EPROTO|WRONG_VERSION_NUMBER/i.test(errMsg);
+
+    let message = `Connection failed: ${errMsg}`;
+    let messageFa = `خطا در برقراری ارتباط: ${errMsg}`;
+
+    if (isTlsErr) {
+      message = `TLS/SSL error (${errMsg}). Check that HTTPS is enabled on the target port (e.g., FortiGate uses https://IP:PORT; disabling "Verify SSL Certificate" accepts self-signed certs).`;
+      messageFa = `خطای TLS/SSL (${errMsg}). مطمئن شوید روی پورت انتخابی سرویس HTTPS فعال است و در گواهی‌های Self-Signed گزینه تایید SSL را خاموش کنید.`;
+    } else if (isTimeout || isUnreach) {
+      const lanHintEn = isPrivateTarget
+        ? ' Note: Private LAN IPs (10.x / 172.16-31.x / 192.168.x) are only reachable when the NetTopology server itself sits inside your internal network (not from an isolated cloud preview).'
+        : '';
+      const lanHintFa = isPrivateTarget
+        ? ' نکته مهم: آی‌پی‌های شبکه داخلی (مثل 192.168.x یا 10.x) فقط زمانی قابل دسترسی هستند که پنل روی سرور داخل شبکه سازمان شما اجرا شود (از محیط تست ابری امکان رسیدن به شبکه داخلی نیست).'
+        : '';
+      message = `Timeout connecting to ${targetUrl.host} after ${latencyMs} ms. Check IP, HTTPS admin port (e.g. :443 or :8443), FortiGate Trusted Hosts / firewall policy.${lanHintEn}`;
+      messageFa = `عدم پاسخ (Timeout) از ${targetUrl.host} پس از ${latencyMs} میلی‌ثانیه. آدرس IP، پورت HTTPS ادمین (مثلاً 443 یا 8443) و دسترسی فایروال / Trusted Hosts را بررسی کنید.${lanHintFa}`;
+    } else if (isRefused) {
+      message = `Connection refused by ${targetUrl.host} (${latencyMs} ms). Verify the target port (FortiGate Admin HTTPS port may be :8443 or :4443 instead of :443) and ensure HTTPS admin access is enabled on the interface.`;
+      messageFa = `اتصال توسط ${targetUrl.host} رد شد (Connection Refused - ${latencyMs}ms). پورت HTTPS ادمین تجهیز (مثلاً 8443 یا 443) و فعال بودن Allowaccess HTTPS روی اینترفیس را بررسی کنید.`;
+    } else if (isDns) {
+      message = `Hostname "${targetUrl.hostname}" could not be resolved via DNS.`;
+      messageFa = `نام دامنه/هاست «${targetUrl.hostname}» توسط DNS قابل ترجمه نیست؛ در صورت امکان از IP مستقیم استفاده کنید.`;
+    }
 
     if (existing && !params.draft) {
       await recordExternalApiTestResultInDb(existing.id, {
