@@ -319,6 +319,86 @@ export interface FallbackStore {
   helpdesk_group_history?: HelpdeskGroupHistoryRecord[];
   helpdesk_switch_locator_history?: HelpdeskSwitchLocatorHistoryRecord[];
   helpdesk_exceptions?: HelpdeskExceptionRecord[];
+  external_api_integrations?: ExternalApiIntegrationRecord[];
+}
+
+export type ExternalApiProvider =
+  | 'fortigate'
+  | 'fortimanager'
+  | 'mikrotik_rest'
+  | 'zabbix'
+  | 'prtg'
+  | 'vmware_vcenter'
+  | 'jira_itsm'
+  | 'custom_rest';
+
+export type ExternalApiAuthType =
+  | 'bearer'
+  | 'api_key_header'
+  | 'api_key_query'
+  | 'basic'
+  | 'none';
+
+export interface ExternalApiHeaderPair {
+  key: string;
+  value: string;
+}
+
+export interface ExternalApiIntegrationRecord {
+  id: string;
+  name: string;
+  slug: string;
+  provider: ExternalApiProvider;
+  baseUrl: string;
+  authType: ExternalApiAuthType;
+  headerName: string;
+  username: string;
+  encryptedSecret: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  enabled: boolean;
+  defaultHeaders: ExternalApiHeaderPair[];
+  healthPath: string;
+  tags: string[];
+  description: string;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestHttpCode: number | null;
+  lastTestLatencyMs: number | null;
+  lastTestMessage: string;
+  lastTestedAt: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExternalApiIntegrationClientView {
+  id: string;
+  name: string;
+  slug: string;
+  provider: ExternalApiProvider;
+  baseUrl: string;
+  authType: ExternalApiAuthType;
+  headerName: string;
+  username: string;
+  hasSecret: boolean;
+  secretMasked: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  enabled: boolean;
+  defaultHeaders: ExternalApiHeaderPair[];
+  healthPath: string;
+  tags: string[];
+  description: string;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestHttpCode: number | null;
+  lastTestLatencyMs: number | null;
+  lastTestMessage: string;
+  lastTestedAt: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type HelpdeskExceptionRuleType = 'ip' | 'local_user' | 'ad_user' | 'ad_group';
@@ -1670,6 +1750,9 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!Array.isArray(store.helpdesk_exceptions)) {
     store.helpdesk_exceptions = [];
+  }
+  if (!Array.isArray(store.external_api_integrations)) {
+    store.external_api_integrations = [];
   }
 
   if (readSucceeded && currentStat) {
@@ -3377,6 +3460,43 @@ export async function initDatabase(): Promise<void> {
       `);
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_helpdesk_switch_locator_history_ts ON helpdesk_switch_locator_history(checked_at DESC)"
+      );
+
+      // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS external_api_integrations (
+          id VARCHAR(128) PRIMARY KEY,
+          name VARCHAR(160) NOT NULL,
+          slug VARCHAR(128) NOT NULL,
+          provider VARCHAR(64) NOT NULL DEFAULT 'custom_rest',
+          base_url TEXT NOT NULL,
+          auth_type VARCHAR(32) NOT NULL DEFAULT 'bearer',
+          header_name VARCHAR(128) DEFAULT 'Authorization',
+          username VARCHAR(256) DEFAULT '',
+          encrypted_secret TEXT DEFAULT '',
+          verify_ssl BOOLEAN NOT NULL DEFAULT TRUE,
+          timeout_ms INT NOT NULL DEFAULT 15000,
+          enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          default_headers JSONB DEFAULT '[]'::jsonb,
+          health_path VARCHAR(256) DEFAULT '',
+          tags JSONB DEFAULT '[]'::jsonb,
+          description TEXT DEFAULT '',
+          last_test_status VARCHAR(32) DEFAULT 'untested',
+          last_test_http_code INT,
+          last_test_latency_ms INT,
+          last_test_message TEXT DEFAULT '',
+          last_tested_at TIMESTAMP WITH TIME ZONE,
+          created_by VARCHAR(128) DEFAULT 'admin',
+          updated_by VARCHAR(128) DEFAULT 'admin',
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_external_api_integrations_provider ON external_api_integrations(provider)"
       );
     } catch {}
 
@@ -17148,6 +17268,546 @@ export async function clearHelpdeskSwitchLocatorHistoryFromDb(
   return fbRemoved;
 }
 
+// ============================================================================
+// External API Integrations Registry (PostgreSQL + Fallback + AES-256-GCM)
+// ============================================================================
 
+async function ensureExternalApiIntegrationsTable(): Promise<void> {
+  if (!isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS external_api_integrations (
+      id VARCHAR(128) PRIMARY KEY,
+      name VARCHAR(160) NOT NULL,
+      slug VARCHAR(128) NOT NULL,
+      provider VARCHAR(64) NOT NULL DEFAULT 'custom_rest',
+      base_url TEXT NOT NULL,
+      auth_type VARCHAR(32) NOT NULL DEFAULT 'bearer',
+      header_name VARCHAR(128) DEFAULT 'Authorization',
+      username VARCHAR(256) DEFAULT '',
+      encrypted_secret TEXT DEFAULT '',
+      verify_ssl BOOLEAN NOT NULL DEFAULT TRUE,
+      timeout_ms INT NOT NULL DEFAULT 15000,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      default_headers JSONB DEFAULT '[]'::jsonb,
+      health_path VARCHAR(256) DEFAULT '',
+      tags JSONB DEFAULT '[]'::jsonb,
+      description TEXT DEFAULT '',
+      last_test_status VARCHAR(32) DEFAULT 'untested',
+      last_test_http_code INT,
+      last_test_latency_ms INT,
+      last_test_message TEXT DEFAULT '',
+      last_tested_at TIMESTAMP WITH TIME ZONE,
+      created_by VARCHAR(128) DEFAULT 'admin',
+      updated_by VARCHAR(128) DEFAULT 'admin',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
+  );
+  await pool.query(
+    "CREATE INDEX IF NOT EXISTS idx_external_api_integrations_provider ON external_api_integrations(provider)"
+  );
+}
 
+const VALID_API_PROVIDERS: ExternalApiProvider[] = [
+  'fortigate',
+  'fortimanager',
+  'mikrotik_rest',
+  'zabbix',
+  'prtg',
+  'vmware_vcenter',
+  'jira_itsm',
+  'custom_rest',
+];
 
+const VALID_API_AUTH_TYPES: ExternalApiAuthType[] = [
+  'bearer',
+  'api_key_header',
+  'api_key_query',
+  'basic',
+  'none',
+];
+
+export function normalizeExternalApiSlug(raw: string, fallbackSeed?: string): string {
+  const base = String(raw || fallbackSeed || 'api-connector')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return base || `api-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function normalizeExternalApiHeaders(raw: any): ExternalApiHeaderPair[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ExternalApiHeaderPair[] = [];
+  for (const item of raw) {
+    const key = String(item?.key || '').trim();
+    const value = String(item?.value ?? '').trim();
+    if (!key) continue;
+    out.push({ key: key.slice(0, 128), value: value.slice(0, 1024) });
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+function normalizeExternalApiTags(raw: any): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((t) => String(t || '').trim().slice(0, 48))
+    .filter(Boolean)
+    .slice(0, 16);
+}
+
+function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
+  const nowIso = new Date().toISOString();
+  const provider: ExternalApiProvider = VALID_API_PROVIDERS.includes(row?.provider)
+    ? row.provider
+    : 'custom_rest';
+  const authType: ExternalApiAuthType = VALID_API_AUTH_TYPES.includes(row?.authType || row?.auth_type)
+    ? (row?.authType || row?.auth_type)
+    : 'bearer';
+
+  let parsedHeaders: any = row?.defaultHeaders ?? row?.default_headers ?? [];
+  if (typeof parsedHeaders === 'string') {
+    try {
+      parsedHeaders = JSON.parse(parsedHeaders);
+    } catch {
+      parsedHeaders = [];
+    }
+  }
+  let parsedTags: any = row?.tags ?? [];
+  if (typeof parsedTags === 'string') {
+    try {
+      parsedTags = JSON.parse(parsedTags);
+    } catch {
+      parsedTags = [];
+    }
+  }
+
+  const rawStatus = String(row?.lastTestStatus ?? row?.last_test_status ?? 'untested');
+  const lastTestStatus: 'untested' | 'ok' | 'error' =
+    rawStatus === 'ok' || rawStatus === 'error' ? rawStatus : 'untested';
+
+  return {
+    id: String(row?.id || `extapi_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`),
+    name: String(row?.name || '').trim().slice(0, 160),
+    slug: normalizeExternalApiSlug(row?.slug || '', row?.name || ''),
+    provider,
+    baseUrl: String(row?.baseUrl ?? row?.base_url ?? '').trim(),
+    authType,
+    headerName: String(row?.headerName ?? row?.header_name ?? 'Authorization').trim().slice(0, 128) || 'Authorization',
+    username: String(row?.username || '').trim().slice(0, 256),
+    encryptedSecret: String(row?.encryptedSecret ?? row?.encrypted_secret ?? ''),
+    verifySsl: row?.verifySsl !== undefined ? Boolean(row.verifySsl) : row?.verify_ssl !== undefined ? Boolean(row.verify_ssl) : true,
+    timeoutMs: Math.min(60000, Math.max(1000, Number(row?.timeoutMs ?? row?.timeout_ms ?? 15000) || 15000)),
+    enabled: row?.enabled !== false,
+    defaultHeaders: normalizeExternalApiHeaders(parsedHeaders),
+    healthPath: String(row?.healthPath ?? row?.health_path ?? '').trim().slice(0, 256),
+    tags: normalizeExternalApiTags(parsedTags),
+    description: String(row?.description || '').trim().slice(0, 1000),
+    lastTestStatus,
+    lastTestHttpCode:
+      row?.lastTestHttpCode !== undefined && row?.lastTestHttpCode !== null
+        ? Number(row.lastTestHttpCode)
+        : row?.last_test_http_code !== undefined && row?.last_test_http_code !== null
+        ? Number(row.last_test_http_code)
+        : null,
+    lastTestLatencyMs:
+      row?.lastTestLatencyMs !== undefined && row?.lastTestLatencyMs !== null
+        ? Number(row.lastTestLatencyMs)
+        : row?.last_test_latency_ms !== undefined && row?.last_test_latency_ms !== null
+        ? Number(row.last_test_latency_ms)
+        : null,
+    lastTestMessage: String(row?.lastTestMessage ?? row?.last_test_message ?? '').trim().slice(0, 500),
+    lastTestedAt: row?.lastTestedAt
+      ? new Date(row.lastTestedAt).toISOString()
+      : row?.last_tested_at
+      ? new Date(row.last_tested_at).toISOString()
+      : null,
+    createdBy: String(row?.createdBy ?? row?.created_by ?? 'admin').trim(),
+    updatedBy: String(row?.updatedBy ?? row?.updated_by ?? 'admin').trim(),
+    createdAt: row?.createdAt
+      ? new Date(row.createdAt).toISOString()
+      : row?.created_at
+      ? new Date(row.created_at).toISOString()
+      : nowIso,
+    updatedAt: row?.updatedAt
+      ? new Date(row.updatedAt).toISOString()
+      : row?.updated_at
+      ? new Date(row.updated_at).toISOString()
+      : nowIso,
+  };
+}
+
+export function sanitizeExternalApiForClient(
+  rec: ExternalApiIntegrationRecord
+): ExternalApiIntegrationClientView {
+  const hasSecret = Boolean(rec.encryptedSecret && rec.encryptedSecret.trim().length > 0);
+  return {
+    id: rec.id,
+    name: rec.name,
+    slug: rec.slug,
+    provider: rec.provider,
+    baseUrl: rec.baseUrl,
+    authType: rec.authType,
+    headerName: rec.headerName,
+    username: rec.username,
+    hasSecret,
+    secretMasked: hasSecret ? '••••••••••••••••' : '',
+    verifySsl: rec.verifySsl,
+    timeoutMs: rec.timeoutMs,
+    enabled: rec.enabled,
+    defaultHeaders: rec.defaultHeaders || [],
+    healthPath: rec.healthPath || '',
+    tags: rec.tags || [],
+    description: rec.description || '',
+    lastTestStatus: rec.lastTestStatus || 'untested',
+    lastTestHttpCode: rec.lastTestHttpCode ?? null,
+    lastTestLatencyMs: rec.lastTestLatencyMs ?? null,
+    lastTestMessage: rec.lastTestMessage || '',
+    lastTestedAt: rec.lastTestedAt || null,
+    createdBy: rec.createdBy || 'admin',
+    updatedBy: rec.updatedBy || 'admin',
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Promise<void> {
+  if (!isPostgresReady || !pool) return;
+  await ensureExternalApiIntegrationsTable();
+  await pool.query(
+    `INSERT INTO external_api_integrations (
+       id, name, slug, provider, base_url, auth_type, header_name, username,
+       encrypted_secret, verify_ssl, timeout_ms, enabled, default_headers,
+       health_path, tags, description, last_test_status, last_test_http_code,
+       last_test_latency_ms, last_test_message, last_tested_at,
+       created_by, updated_by, created_at, updated_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6, $7, $8,
+       $9, $10, $11, $12, $13::jsonb,
+       $14, $15::jsonb, $16, $17, $18,
+       $19, $20, $21::timestamptz,
+       $22, $23, $24::timestamptz, $25::timestamptz
+     )
+     ON CONFLICT (id) DO UPDATE SET
+       name = EXCLUDED.name,
+       slug = EXCLUDED.slug,
+       provider = EXCLUDED.provider,
+       base_url = EXCLUDED.base_url,
+       auth_type = EXCLUDED.auth_type,
+       header_name = EXCLUDED.header_name,
+       username = EXCLUDED.username,
+       encrypted_secret = EXCLUDED.encrypted_secret,
+       verify_ssl = EXCLUDED.verify_ssl,
+       timeout_ms = EXCLUDED.timeout_ms,
+       enabled = EXCLUDED.enabled,
+       default_headers = EXCLUDED.default_headers,
+       health_path = EXCLUDED.health_path,
+       tags = EXCLUDED.tags,
+       description = EXCLUDED.description,
+       last_test_status = EXCLUDED.last_test_status,
+       last_test_http_code = EXCLUDED.last_test_http_code,
+       last_test_latency_ms = EXCLUDED.last_test_latency_ms,
+       last_test_message = EXCLUDED.last_test_message,
+       last_tested_at = EXCLUDED.last_tested_at,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = EXCLUDED.updated_at`,
+    [
+      rec.id,
+      rec.name,
+      rec.slug,
+      rec.provider,
+      rec.baseUrl,
+      rec.authType,
+      rec.headerName,
+      rec.username,
+      rec.encryptedSecret,
+      rec.verifySsl,
+      rec.timeoutMs,
+      rec.enabled,
+      JSON.stringify(rec.defaultHeaders || []),
+      rec.healthPath || '',
+      JSON.stringify(rec.tags || []),
+      rec.description || '',
+      rec.lastTestStatus,
+      rec.lastTestHttpCode,
+      rec.lastTestLatencyMs,
+      rec.lastTestMessage || '',
+      rec.lastTestedAt,
+      rec.createdBy,
+      rec.updatedBy,
+      rec.createdAt,
+      rec.updatedAt,
+    ]
+  );
+}
+
+export async function listExternalApiIntegrationsRawFromDb(): Promise<ExternalApiIntegrationRecord[]> {
+  let items: ExternalApiIntegrationRecord[] = [];
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureExternalApiIntegrationsTable();
+      const res = await pool.query(
+        `SELECT * FROM external_api_integrations ORDER BY updated_at DESC, created_at DESC LIMIT 500`
+      );
+      items = res.rows.map(normalizeExternalApiRow);
+      if (items.length === 0) {
+        const fb = loadFallbackStore();
+        if (Array.isArray(fb.external_api_integrations) && fb.external_api_integrations.length > 0) {
+          items = fb.external_api_integrations.map(normalizeExternalApiRow);
+          for (const rec of items) {
+            await upsertExternalApiRowToPg(rec);
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn('[DB] listExternalApiIntegrationsRawFromDb fallback:', e?.message || e);
+      const fb = loadFallbackStore();
+      items = Array.isArray(fb.external_api_integrations)
+        ? fb.external_api_integrations.map(normalizeExternalApiRow)
+        : [];
+    }
+  } else {
+    const fb = loadFallbackStore();
+    items = Array.isArray(fb.external_api_integrations)
+      ? fb.external_api_integrations.map(normalizeExternalApiRow)
+      : [];
+  }
+
+  return [...items].sort(
+    (a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime()
+  );
+}
+
+export async function getExternalApiIntegrationByIdOrSlugFromDb(
+  idOrSlug: string
+): Promise<ExternalApiIntegrationRecord | null> {
+  const key = String(idOrSlug || '').trim().toLowerCase();
+  if (!key) return null;
+  const all = await listExternalApiIntegrationsRawFromDb();
+  return (
+    all.find((r) => r.id.toLowerCase() === key || r.slug.toLowerCase() === key) || null
+  );
+}
+
+export async function createExternalApiIntegrationInDb(input: {
+  name: string;
+  slug?: string;
+  provider: ExternalApiProvider;
+  baseUrl: string;
+  authType: ExternalApiAuthType;
+  headerName?: string;
+  username?: string;
+  secret?: string;
+  verifySsl?: boolean;
+  timeoutMs?: number;
+  enabled?: boolean;
+  defaultHeaders?: ExternalApiHeaderPair[];
+  healthPath?: string;
+  tags?: string[];
+  description?: string;
+  actorName: string;
+}): Promise<ExternalApiIntegrationRecord> {
+  const existing = await listExternalApiIntegrationsRawFromDb();
+  let slug = normalizeExternalApiSlug(input.slug || '', input.name);
+  if (existing.some((r) => r.slug.toLowerCase() === slug.toLowerCase())) {
+    if (input.slug && input.slug.trim()) {
+      throw new Error(`An API integration with slug "${slug}" already exists.`);
+    }
+    slug = `${slug.slice(0, 54)}-${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  const nowIso = new Date().toISOString();
+  const rawSecret = String(input.secret || '');
+  const encryptedSecret =
+    input.authType !== 'none' && rawSecret.length > 0
+      ? encryptServerSecret(rawSecret)
+      : '';
+
+  const rec = normalizeExternalApiRow({
+    id: `extapi_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    name: input.name,
+    slug,
+    provider: input.provider,
+    baseUrl: input.baseUrl,
+    authType: input.authType,
+    headerName: input.headerName || (input.authType === 'api_key_header' ? 'X-API-Key' : input.authType === 'api_key_query' ? 'access_token' : 'Authorization'),
+    username: input.username || '',
+    encryptedSecret,
+    verifySsl: input.verifySsl !== undefined ? input.verifySsl : true,
+    timeoutMs: input.timeoutMs ?? 15000,
+    enabled: input.enabled !== false,
+    defaultHeaders: input.defaultHeaders || [],
+    healthPath: input.healthPath || '',
+    tags: input.tags || [],
+    description: input.description || '',
+    lastTestStatus: 'untested',
+    lastTestHttpCode: null,
+    lastTestLatencyMs: null,
+    lastTestMessage: '',
+    lastTestedAt: null,
+    createdBy: input.actorName || 'admin',
+    updatedBy: input.actorName || 'admin',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  const store = loadFallbackStore();
+  if (!Array.isArray(store.external_api_integrations)) store.external_api_integrations = [];
+  store.external_api_integrations.unshift(rec);
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  try {
+    await upsertExternalApiRowToPg(rec);
+  } catch (e: any) {
+    console.warn('[DB] createExternalApiIntegrationInDb pg error:', e?.message || e);
+  }
+  return rec;
+}
+
+export async function updateExternalApiIntegrationInDb(
+  id: string,
+  patch: {
+    name?: string;
+    slug?: string;
+    provider?: ExternalApiProvider;
+    baseUrl?: string;
+    authType?: ExternalApiAuthType;
+    headerName?: string;
+    username?: string;
+    secret?: string;
+    clearSecret?: boolean;
+    verifySsl?: boolean;
+    timeoutMs?: number;
+    enabled?: boolean;
+    defaultHeaders?: ExternalApiHeaderPair[];
+    healthPath?: string;
+    tags?: string[];
+    description?: string;
+    actorName: string;
+  }
+): Promise<ExternalApiIntegrationRecord | null> {
+  const existing = await listExternalApiIntegrationsRawFromDb();
+  const current = existing.find((r) => r.id === id);
+  if (!current) return null;
+
+  let nextSlug = current.slug;
+  if (patch.slug !== undefined && patch.slug.trim()) {
+    nextSlug = normalizeExternalApiSlug(patch.slug, current.name);
+    if (existing.some((r) => r.id !== id && r.slug.toLowerCase() === nextSlug.toLowerCase())) {
+      throw new Error(`Another API integration with slug "${nextSlug}" already exists.`);
+    }
+  }
+
+  const nextAuthType = patch.authType !== undefined ? patch.authType : current.authType;
+  let nextEncryptedSecret = current.encryptedSecret;
+  if (nextAuthType === 'none' || patch.clearSecret === true) {
+    nextEncryptedSecret = '';
+  } else if (patch.secret !== undefined && patch.secret.length > 0) {
+    nextEncryptedSecret = encryptServerSecret(patch.secret);
+  }
+
+  const updated = normalizeExternalApiRow({
+    ...current,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    slug: nextSlug,
+    ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+    ...(patch.baseUrl !== undefined ? { baseUrl: patch.baseUrl } : {}),
+    authType: nextAuthType,
+    ...(patch.headerName !== undefined ? { headerName: patch.headerName } : {}),
+    ...(patch.username !== undefined ? { username: patch.username } : {}),
+    encryptedSecret: nextEncryptedSecret,
+    ...(patch.verifySsl !== undefined ? { verifySsl: patch.verifySsl } : {}),
+    ...(patch.timeoutMs !== undefined ? { timeoutMs: patch.timeoutMs } : {}),
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.defaultHeaders !== undefined ? { defaultHeaders: patch.defaultHeaders } : {}),
+    ...(patch.healthPath !== undefined ? { healthPath: patch.healthPath } : {}),
+    ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+    ...(patch.description !== undefined ? { description: patch.description } : {}),
+    updatedBy: patch.actorName || current.updatedBy,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const store = loadFallbackStore();
+  if (!Array.isArray(store.external_api_integrations)) store.external_api_integrations = [];
+  const idx = store.external_api_integrations.findIndex((r: any) => r?.id === id);
+  if (idx !== -1) store.external_api_integrations[idx] = updated;
+  else store.external_api_integrations.unshift(updated);
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  try {
+    await upsertExternalApiRowToPg(updated);
+  } catch (e: any) {
+    console.warn('[DB] updateExternalApiIntegrationInDb pg error:', e?.message || e);
+  }
+  return updated;
+}
+
+export async function recordExternalApiTestResultInDb(
+  id: string,
+  result: {
+    status: 'ok' | 'error';
+    httpCode: number | null;
+    latencyMs: number;
+    message: string;
+    testedAt: string;
+  }
+): Promise<ExternalApiIntegrationRecord | null> {
+  const existing = await listExternalApiIntegrationsRawFromDb();
+  const current = existing.find((r) => r.id === id);
+  if (!current) return null;
+
+  const updated = normalizeExternalApiRow({
+    ...current,
+    lastTestStatus: result.status,
+    lastTestHttpCode: result.httpCode,
+    lastTestLatencyMs: result.latencyMs,
+    lastTestMessage: String(result.message || '').slice(0, 500),
+    lastTestedAt: result.testedAt,
+  });
+
+  const store = loadFallbackStore();
+  if (!Array.isArray(store.external_api_integrations)) store.external_api_integrations = [];
+  const idx = store.external_api_integrations.findIndex((r: any) => r?.id === id);
+  if (idx !== -1) store.external_api_integrations[idx] = updated;
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  try {
+    await upsertExternalApiRowToPg(updated);
+  } catch (e: any) {
+    console.warn('[DB] recordExternalApiTestResultInDb pg error:', e?.message || e);
+  }
+  return updated;
+}
+
+export async function deleteExternalApiIntegrationInDb(id: string): Promise<boolean> {
+  const store = loadFallbackStore();
+  const beforeLen = Array.isArray(store.external_api_integrations)
+    ? store.external_api_integrations.length
+    : 0;
+  store.external_api_integrations = (store.external_api_integrations || []).filter(
+    (r: any) => r?.id !== id
+  );
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  let deletedInPg = false;
+  if (isPostgresReady && pool) {
+    try {
+      await ensureExternalApiIntegrationsTable();
+      const res = await pool.query(`DELETE FROM external_api_integrations WHERE id = $1`, [id]);
+      deletedInPg = (res.rowCount || 0) > 0;
+    } catch (e: any) {
+      console.warn('[DB] deleteExternalApiIntegrationInDb pg error:', e?.message || e);
+    }
+  }
+  return deletedInPg || store.external_api_integrations.length < beforeLen;
+}

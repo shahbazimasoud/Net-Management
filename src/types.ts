@@ -9185,3 +9185,86 @@ export interface HelpdeskExceptionRule {
   updatedAt: string;
 }
 
+export type ExternalApiProvider =
+  | 'fortigate'
+  | 'fortimanager'
+  | 'mikrotik_rest'
+  | 'zabbix'
+  | 'prtg'
+  | 'vmware_vcenter'
+  | 'jira_itsm'
+  | 'custom_rest';
+
+export type ExternalApiAuthType =
+  | 'bearer'
+  | 'api_key_header'
+  | 'api_key_query'
+  | 'basic'
+  | 'none';
+
+export type ExternalApiTestStatus = 'untested' | 'ok' | 'error';
+
+export interface ExternalApiHeaderPair {
+  key: string;
+  value: string;
+}
+
+export interface ExternalApiIntegration {
+  id: string;
+  name: string;
+  slug: string;
+  provider: ExternalApiProvider;
+  baseUrl: string;
+  authType: ExternalApiAuthType;
+  headerName: string;
+  username: string;
+  hasSecret: boolean;
+  secretMasked: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  enabled: boolean;
+  defaultHeaders: ExternalApiHeaderPair[];
+  healthPath: string;
+  tags: string[];
+  description: string;
+  lastTestStatus: ExternalApiTestStatus;
+  lastTestHttpCode: number | null;
+  lastTestLatencyMs: number | null;
+  lastTestMessage: string;
+  lastTestedAt: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExternalApiIntegrationPayload {
+  name: string;
+  slug?: string;
+  provider: ExternalApiProvider;
+  baseUrl: string;
+  authType: ExternalApiAuthType;
+  headerName?: string;
+  username?: string;
+  secret?: string;
+  clearSecret?: boolean;
+  verifySsl?: boolean;
+  timeoutMs?: number;
+  enabled?: boolean;
+  defaultHeaders?: ExternalApiHeaderPair[];
+  healthPath?: string;
+  tags?: string[];
+  description?: string;
+}
+
+export interface ExternalApiTestResult {
+  success: boolean;
+  status: ExternalApiTestStatus;
+  httpCode: number | null;
+  latencyMs: number;
+  testedUrl: string;
+  message: string;
+  messageFa: string;
+  responsePreview?: string;
+  testedAt: string;
+}

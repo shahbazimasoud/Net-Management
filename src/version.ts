@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.506.1';
+export const APP_VERSION = '1.507.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.507.0',
+    releaseDate: '2026-11-28',
+    type: 'minor',
+    title: 'افزودن تب «API» در تنظیمات عمومی پنل (Panel General Settings) با ذخیره‌سازی رمزنگاری‌شده در PostgreSQL',
+    title_en: 'Add External API Registry Tab ("API") in Panel General Settings with PostgreSQL Persistence & Encrypted Token Storage',
+    changes: [
+      'افزودن تب جدید `API` (`ApiIntegrationsTab.tsx`) در صفحه `Panel General Settings` (`GeneralSettingsView.tsx`) برای معرفی، ویرایش، فعال/غیرفعال‌سازی و تست اتصال وب‌سرویس‌های خارجی (مانند فایروال فورتی‌گیت، فورتی‌منیجر، میکروتیک REST، زبیکس، PRTG، VMware vCenter، Jira/ITSM و REST API سفارشی).',
+      'طراحی جدول جدید `external_api_integrations` در `server/db.ts` (همگام با فایل فالبک) با نگهداری فیلدهایی نظیر نام، شناسه یکتا (`slug`)، نوع سرویس (`provider`)، آدرس پایه (`base_url`)، روش احراز هویت (`bearer`، `api_key_header`، `api_key_query`، `basic`، `none`)، تنظیم بررسی گواهی SSL (شامل پشتیبانی از گواهی‌های Self-Signed)، هدرهای پیش‌فرض، تایم‌اوت و تاریخچه نتیجه آخرین تست اتصال.',
+      'رمزنگاری صددرصدی توکن‌ها و رمزهای API با الگوریتم `AES-256-GCM` در سمت سرور (`vaultCrypto.ts`) و حذف کامل فیلد رمز در خروجی‌های مرورگر همراه با پیاده‌سازی سرویس کمکی `invokeExternalApiConnector` و `testExternalApiConnector` (`server/externalApiService.ts`) جهت استفاده ماژول‌ها و صفحات آینده پنل (مانند صفحه اختصاصی فورتی‌گیت).'
+    ],
+    changes_en: [
+      'Added the new `API` tab (`ApiIntegrationsTab.tsx`) inside `Panel General Settings` (`GeneralSettingsView.tsx`) to register, manage, toggle, and test external REST/HTTPS API connectors (FortiGate, FortiManager, MikroTik REST, Zabbix, PRTG, VMware vCenter, Jira/ITSM, and Custom REST).',
+      'Created PostgreSQL table `external_api_integrations` (with JSON fallback sync in `server/db.ts`) storing connector name, unique machine `slug`, provider preset, validated base URL, auth method (`bearer`, `api_key_header`, `api_key_query`, `basic`, `none`), per-connector SSL verification toggle, default headers, timeout, and live connectivity test telemetry.',
+      'Encrypted all API tokens and secrets at rest via `AES-256-GCM` (`vaultCrypto.ts`), stripped secret payloads from all client responses, enforced Super Admin authorization and audit logging in `server/externalApiRoutes.ts`, and provided reusable server-side `invokeExternalApiConnector` helpers in `server/externalApiService.ts` for upcoming modules such as FortiGate.'
+    ]
+  },
   {
     version: '1.506.1',
     releaseDate: '2026-11-28',

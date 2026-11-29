@@ -40,7 +40,9 @@ import {
   Shuffle,
   Trash2,
   Binary,
+  Webhook,
 } from 'lucide-react';
+import { ApiIntegrationsTab } from './ApiIntegrationsTab';
 import { useLanguage } from '../../i18n';
 import { useAuth } from '../../context/AuthContext';
 import { isUserSuperAdmin } from '../../utils/rbac';
@@ -124,6 +126,7 @@ export type GeneralSettingsTabId =
   | 'login_visual'
   | 'security'
   | 'network'
+  | 'api'
   | 'time'
   | 'telemetry'
   | 'roadmap'
@@ -182,6 +185,16 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
     icon: Sliders,
     descEn: 'Configure system listening port (default 3000), telemetry refresh intervals, default device protocols, and debug logs.',
     descFa: 'تنظیم پورت لیسن سرور (پیش‌فرض ۳۰۰۰)، فواصل به‌روزرسانی تلمتری، پروتکل پیش‌فرض تجهیزات و لاگ دیباگ.',
+  },
+  {
+    id: 'api',
+    labelEn: 'API',
+    labelFa: 'API',
+    icon: Webhook,
+    badgeEn: 'Connectors',
+    badgeFa: 'وب‌سرویس‌ها',
+    descEn: 'Register and manage encrypted external REST/HTTPS APIs (FortiGate, FortiManager, MikroTik, Zabbix, custom services) in PostgreSQL for panel integrations.',
+    descFa: 'معرفی، تست و نگهداری امن وب‌سرویس‌ها و توکن‌های API خارجی (فورتی‌گیت، فورتی‌منیجر، میکروتیک، زبیکس و سرویس‌های سفارشی) در دیتابیس برای استفاده در صفحات آینده پنل.',
   },
   {
     id: 'time',
@@ -928,7 +941,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 {isEn ? `Saved: ${formData.updatedAt.slice(0, 16)}` : `آخرین ذخیره: ${formData.updatedAt.slice(0, 16)}`}
               </span>
             )}
-            {activeTab !== 'telemetry' && activeTab !== 'roadmap' && (
+            {activeTab !== 'telemetry' && activeTab !== 'roadmap' && activeTab !== 'api' && (
               <button
                 type="button"
                 onClick={handleSaveSettings as any}
@@ -1048,7 +1061,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
       )}
 
       {/* SUB-SECTION 1: Panel Configuration Form */}
-      {activeTab !== 'telemetry' && activeTab !== 'roadmap' && (
+      {activeTab !== 'telemetry' && activeTab !== 'roadmap' && activeTab !== 'api' && (
         <form onSubmit={handleSaveSettings} className="space-y-6 animate-fadeIn">
           <div className={activeTab === 'all' ? 'grid grid-cols-1 lg:grid-cols-2 gap-6' : 'space-y-6 max-w-5xl mx-auto'}>
             {/* Card 1: Panel Identity & Branding */}
@@ -3356,6 +3369,11 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             </button>
           </div>
         </form>
+      )}
+
+      {/* SUB-SECTION 1B: External API Registry & Connectors */}
+      {(activeTab === 'api' || activeTab === 'all') && (
+        <ApiIntegrationsTab isLightMode={isLightMode} isEn={isEn} />
       )}
 
       {/* SUB-SECTION 2: Live System Telemetry */}

@@ -55,6 +55,7 @@ import { startBackupSchedulerDaemon } from './server/backupScheduler';
 import { startAuditReportSchedulerDaemon } from './server/auditReportScheduler';
 import { startLogRetentionDaemon } from './server/logRetentionDaemon';
 import { sessionRecordingRouter } from './server/sessionRecordingRoutes';
+import { externalApiRouter } from './server/externalApiRoutes';
 import { setSessionRecordingProjectRoot, startSessionRecordingRetentionDaemon } from './server/sessionRecordingService';
 import { initServerTime } from './server/serverTimeManager';
 import {
@@ -1427,6 +1428,9 @@ app.use('/api', approvalRouter);
 
 // Mount Remote Session Recording & Playback routes
 app.use('/api', sessionRecordingRouter);
+
+// Mount External API Integrations Settings routes
+app.use('/api', externalApiRouter);
 
 // Mount PostgreSQL & Authentication API router
 app.use('/api', apiRouter);

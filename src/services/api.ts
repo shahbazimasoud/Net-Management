@@ -190,6 +190,9 @@ import {
   ContractItem,
   AttachmentFile,
   ApprovalEligibleCandidatesResponse,
+  ExternalApiIntegration,
+  ExternalApiIntegrationPayload,
+  ExternalApiTestResult,
 } from '../types';
 
 const API_BASE = '/api';
@@ -12309,6 +12312,92 @@ export async function testSslCertificateAlertApi(
   }
   return json;
 }
+
+// ============================================================================
+// External API Integrations Registry (Panel General Settings -> API)
+// ============================================================================
+
+export async function fetchExternalApisApi(): Promise<{
+  success: boolean;
+  integrations: ExternalApiIntegration[];
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis`, {
+    method: 'GET',
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to load External API integrations (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function createExternalApiApi(
+  payload: ExternalApiIntegrationPayload
+): Promise<{ success: boolean; integration: ExternalApiIntegration }> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to create External API connector (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateExternalApiApi(
+  id: string,
+  payload: Partial<ExternalApiIntegrationPayload>
+): Promise<{ success: boolean; integration: ExternalApiIntegration }> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to update External API connector (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function deleteExternalApiApi(
+  id: string
+): Promise<{ success: boolean; deletedId: string }> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to delete External API connector (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function testExternalApiApi(
+  id: string
+): Promise<{ success: boolean; result: ExternalApiTestResult }> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to test External API connector (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function testExternalApiDraftApi(
+  payload: Partial<ExternalApiIntegrationPayload> & { id?: string }
+): Promise<{ success: boolean; result: ExternalApiTestResult }> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/test-draft`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to test External API connection (${res.status})`);
+  }
+  return res.json();
+}
+
 
 
 
