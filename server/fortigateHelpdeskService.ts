@@ -3556,16 +3556,31 @@ export async function triggerFortigateFirewallAuth(params: {
     ? `${connector.name} (${connector.username}${fortiVersion ? ` · FortiOS ${fortiVersion}` : ''} · vdom=${effectiveVdom})`
     : `${connector.name} (${fortiVersion ? `FortiOS ${fortiVersion} · ` : ''}vdom=${effectiveVdom})`;
 
-  const extractFortiErrText = (r: { httpCode: number; data: any }): string => {
+  const extractFortiErrText = (r: { httpCode: number; data: any; rawText?: string }): string => {
     if (r?.data && typeof r.data === 'object' && String(r.data.status || '').toLowerCase() === 'error') {
-      return String(r.data.cli_error || r.data.message || r.data.error || `FortiOS status=error (${r.httpCode})`);
+      const msgPart = String(
+        r.data.cli_error || r.data.message || r.data.error_msg || r.data.reason || ''
+      ).trim();
+      const errVal =
+        r.data.error !== undefined && r.data.error !== null && r.data.error !== ''
+          ? `err=${r.data.error}`
+          : '';
+      const detail = [msgPart, errVal].filter(Boolean).join(' · ');
+      if (detail) return `FortiOS ${detail} (HTTP ${r.httpCode})`;
+      try {
+        const snippet = JSON.stringify(r.data).slice(0, 220);
+        return `FortiOS status=error (HTTP ${r.httpCode}: ${snippet})`;
+      } catch {
+        return `FortiOS status=error (${r.httpCode})`;
+      }
     }
     return '';
   };
 
   if (params.action === 'deauthenticate') {
-    // Query live Firewall & FSSO auth tables on FortiGate if Auth ID, IP, or userType needs live resolution
-    if (resolvedAuthId === null || !targetIp || !net.isIPv4(targetIp) || !userType) {
+    let resolvedMethod = '';
+    // Always query live Firewall & FSSO auth tables on FortiGate so we resolve exact FortiOS id, ipaddr, username, and method
+    {
       const targetNames = new Set<string>();
       if (username && username !== '-') {
         targetNames.add(username.toLowerCase());
@@ -3620,7 +3635,7 @@ export async function triggerFortigateFirewallAuth(params: {
       });
 
       if (matchedLive) {
-        if (resolvedAuthId === null && matchedLive.id !== undefined && matchedLive.id !== null) {
+        if (matchedLive.id !== undefined && matchedLive.id !== null) {
           resolvedAuthId = matchedLive.id;
         }
         const matchedIp = String(matchedLive.ipaddr || matchedLive.ip || '').trim();
@@ -3633,14 +3648,22 @@ export async function triggerFortigateFirewallAuth(params: {
         if ((!username || username === '-') && matchedUser) {
           username = matchedUser;
         }
+        const rawLiveMethod = String(
+          matchedLive.method || matchedLive.src_type || matchedLive.auth_type || ''
+        )
+          .trim()
+          .toLowerCase();
+        if (rawLiveMethod.includes('fsso_citrix')) resolvedMethod = 'fsso_citrix';
+        else if (rawLiveMethod.includes('sso_guest')) resolvedMethod = 'sso_guest';
+        else if (rawLiveMethod.includes('fsso') || matchedLive._src === 'fsso') resolvedMethod = 'fsso';
+        else if (rawLiveMethod.includes('rsso')) resolvedMethod = 'rsso';
+        else if (rawLiveMethod.includes('ntlm')) resolvedMethod = 'ntlm';
+        else if (rawLiveMethod.includes('wsso')) resolvedMethod = 'wsso';
+        else resolvedMethod = 'firewall';
+
         if (!userType) {
-          const mMethod = String(matchedLive.method || matchedLive.auth_type || '').toLowerCase();
-          userType =
-            matchedLive._src === 'fsso' || mMethod.includes('fsso')
-              ? 'fsso'
-              : mMethod.includes('forticlient')
-              ? 'forticlient'
-              : 'firewall';
+          const liveUt = String(matchedLive.user_type || '').trim().toLowerCase();
+          userType = liveUt === 'proxy' ? 'proxy' : 'firewall';
         }
       }
     }
@@ -3655,19 +3678,25 @@ export async function triggerFortigateFirewallAuth(params: {
     }
 
     const numericId =
-      resolvedAuthId !== null && !Number.isNaN(Number(resolvedAuthId))
+      resolvedAuthId !== null && resolvedAuthId !== '' && !Number.isNaN(Number(resolvedAuthId))
         ? Number(resolvedAuthId)
-        : resolvedAuthId;
+        : null;
     const validIp = targetIp && net.isIPv4(targetIp) ? targetIp : '';
-    const candidateTypes: string[] =
-      userType === 'fsso'
-        ? ['fsso', 'firewall']
-        : userType === 'forticlient'
-        ? ['forticlient', 'firewall']
-        : userType
-        ? [userType, 'firewall']
-        : ['firewall'];
-    const uniqueTypes = Array.from(new Set(candidateTypes));
+    const cleanUser = username && username !== '-' ? username : '';
+
+    // In FortiOS /api/v2/monitor/user/firewall/deauth schema:
+    // `user_type` is strictly 'firewall' | 'proxy' (FSSO is passed in `method: 'fsso'`, NOT `user_type`!)
+    const effectiveUserType = userType === 'proxy' ? 'proxy' : 'firewall';
+    const candidateMethods = Array.from(
+      new Set(
+        [
+          resolvedMethod,
+          userType === 'fsso' ? 'fsso' : 'firewall',
+          'firewall',
+          'fsso',
+        ].filter(Boolean)
+      )
+    );
 
     interface DeauthAttemptSpec {
       relativePath: string;
@@ -3676,113 +3705,124 @@ export async function triggerFortigateFirewallAuth(params: {
     }
 
     const attempts: DeauthAttemptSpec[] = [];
-    for (const ut of uniqueTypes) {
+    const seenSpecs = new Set<string>();
+    const pushAttempt = (spec: DeauthAttemptSpec) => {
+      const sig = JSON.stringify(spec);
+      if (seenSpecs.has(sig)) return;
+      seenSpecs.add(sig);
+      attempts.push(spec);
+    };
+
+    // Build candidate IDs to satisfy both FortiOS 6.4 / 7.x id formats (row numeric id, 0 wildcard, or string id)
+    const idCandidates: Array<number | string> = [];
+    if (numericId !== null) idCandidates.push(numericId);
+    if (!idCandidates.includes(0)) idCandidates.push(0);
+    if (cleanUser && !idCandidates.includes(cleanUser)) idCandidates.push(cleanUser);
+
+    for (const m of candidateMethods) {
       if (fortiMajorVersion >= 7) {
-        // FortiOS 7.0+ / 7.2 / 7.4 / 7.6 schema: { users: [ { id?, ip?, ip_version: 'ip4', user_type } ] }
-        const fullUserObj: Record<string, unknown> = {
-          ...(numericId !== null ? { id: numericId } : {}),
-          ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
-          user_type: ut,
-        };
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          body: { users: [fullUserObj] },
-        });
-        if (numericId !== null && validIp) {
-          attempts.push({
+        // FortiOS 7.0+ / 7.2 / 7.4 / 7.6 schema: { users: [ { id, ip, ip_version: 'ip4', method, user_type } ] }
+        for (const idVal of idCandidates) {
+          pushAttempt({
             relativePath: '/api/v2/monitor/user/firewall/deauth',
-            body: { users: [{ ip: validIp, ip_version: 'ip4', user_type: ut }] },
-          });
-          attempts.push({
-            relativePath: '/api/v2/monitor/user/firewall/deauth',
-            body: { users: [{ id: numericId, user_type: ut }] },
+            body: {
+              users: [
+                {
+                  id: idVal,
+                  ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
+                  method: m,
+                  user_type: effectiveUserType,
+                },
+              ],
+            },
           });
         }
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          body: {
-            ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
-            ...(numericId !== null ? { id: numericId } : {}),
-            user_type: ut,
-          },
-        });
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          body: {
-            ...(validIp ? { ip: validIp } : {}),
-            user_type: ut,
-          },
-        });
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          extraQuery: {
-            ...(validIp ? { ip: validIp } : {}),
-            ...(numericId !== null ? { id: String(numericId) } : {}),
-            user_type: ut,
-          },
-        });
-      } else {
-        // FortiOS 6.x (6.0 / 6.2 / 6.4) or unknown firmware:
-        // POST /api/v2/monitor/user/firewall/deauth?vdom=root
-        // FortiOS 6.4 expects array parameters { ip: ["x.x.x.x"], user_type } and/or { id: [numId], user_type }, or flat scalar fields
-        if (validIp) {
-          attempts.push({
-            relativePath: '/api/v2/monitor/user/firewall/deauth',
-            body: { ip: [validIp], user_type: ut },
-          });
-        }
-        if (validIp && numericId !== null) {
-          attempts.push({
-            relativePath: '/api/v2/monitor/user/firewall/deauth',
-            body: { ip: [validIp], id: [numericId], user_type: ut },
-          });
-        }
-        if (numericId !== null) {
-          attempts.push({
-            relativePath: '/api/v2/monitor/user/firewall/deauth',
-            body: { id: [numericId], user_type: ut },
-          });
-        }
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          body: {
-            ...(validIp ? { ip: validIp } : {}),
-            ...(numericId !== null ? { id: numericId } : {}),
-            user_type: ut,
-          },
-        });
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          extraQuery: {
-            ...(validIp ? { ip: validIp } : {}),
-            ...(numericId !== null ? { id: String(numericId) } : {}),
-            user_type: ut,
-          },
-        });
-        attempts.push({
-          relativePath: '/api/v2/monitor/user/firewall/deauth',
-          body: {
-            users: [
-              {
-                ...(numericId !== null ? { id: numericId } : {}),
-                ...(validIp ? { ip: validIp } : {}),
-                user_type: ut,
-              },
-            ],
-          },
-        });
-        attempts.push({
+        pushAttempt({
           relativePath: '/api/v2/monitor/user/firewall/deauth',
           body: {
             users: [
               {
                 ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
-                ...(numericId !== null ? { id: numericId } : {}),
-                user_type: ut,
+                user_type: effectiveUserType,
               },
             ],
           },
         });
+        pushAttempt({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            id: idCandidates[0] ?? 0,
+            ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
+            method: m,
+            user_type: effectiveUserType,
+          },
+        });
+      } else {
+        // FortiOS 6.x (6.0 / 6.2 / 6.4.x) official schema for POST /api/v2/monitor/user/firewall/deauth?vdom=root:
+        // Requires id + ip + ip_version: 'ip4' + method + user_type: 'firewall' (inside users: [...] OR flat JSON body)
+        for (const idVal of idCandidates) {
+          if (validIp) {
+            pushAttempt({
+              relativePath: '/api/v2/monitor/user/firewall/deauth',
+              body: {
+                users: [
+                  {
+                    id: idVal,
+                    ip: validIp,
+                    ip_version: 'ip4',
+                    method: m,
+                    user_type: effectiveUserType,
+                  },
+                ],
+              },
+            });
+            pushAttempt({
+              relativePath: '/api/v2/monitor/user/firewall/deauth',
+              body: {
+                user_type: effectiveUserType,
+                id: idVal,
+                ip: validIp,
+                ip_version: 'ip4',
+                method: m,
+              },
+            });
+          } else {
+            pushAttempt({
+              relativePath: '/api/v2/monitor/user/firewall/deauth',
+              body: {
+                users: [
+                  {
+                    id: idVal,
+                    method: m,
+                    user_type: effectiveUserType,
+                  },
+                ],
+              },
+            });
+          }
+        }
+        if (validIp) {
+          pushAttempt({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            extraQuery: {
+              user_type: effectiveUserType,
+              id: String(idCandidates[0] ?? 0),
+              ip: validIp,
+              ip_version: 'ip4',
+              method: m,
+            },
+          });
+          pushAttempt({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: {
+              ip: [validIp],
+              id: [idCandidates[0] ?? 0],
+              ip_version: 'ip4',
+              method: m,
+              user_type: effectiveUserType,
+            },
+          });
+        }
       }
     }
 
@@ -3819,11 +3859,12 @@ export async function triggerFortigateFirewallAuth(params: {
         };
       }
 
-      // Continue adaptive schema fallback on HTTP 400 / 404 / 422 / FortiOS CLI parameter mismatch
+      // Continue adaptive schema fallback on HTTP 400 / 404 / 422 / 424 (Failed Dependency) / FortiOS CLI parameter mismatch
       if (
         attemptResp.httpCode !== 400 &&
         attemptResp.httpCode !== 404 &&
         attemptResp.httpCode !== 422 &&
+        attemptResp.httpCode !== 424 &&
         !errTxt
       ) {
         break;

@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.520.0';
+export const APP_VERSION = '1.520.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.520.1',
+    releaseDate: '2026-11-30',
+    type: 'patch',
+    title: 'رفع خطای HTTP 424 در عملیات De-authenticate فورتی‌گیت (FortiOS v6.4.15)',
+    title_en: 'Fix FortiOS v6.4.15 HTTP 424 Failed Dependency Error on Firewall User De-authentication',
+    changes: [
+      'به‌روزرسانی `triggerFortigateFirewallAuth` در `server/fortigateHelpdeskService.ts` برای واکشی همیشگی رکورد زنده کاربر از جداول `/user/firewall/select` و `/user/fsso` و استخراج دقیق `id`، `ipaddr` و `method` (`firewall` / `fsso` / `rsso` / `ntlm` / `wsso`).',
+      'تطبیق کامل بدنه درخواست `POST /api/v2/monitor/user/firewall/deauth?vdom=root` با اسکیمای الزامی FortiOS 6.4.15 (ارسال هر ۵ فیلد اجباری `id`، `ip`، `ip_version: "ip4"`، `method` و `user_type: "firewall"` یا `"proxy"` در هر دو قالب `users: [...]` و سطح بالا و پشتیبانی از شناسه عددی، `0` و نام کاربری) به‌همراه نمایش جزئیات کامل خطای فورتی‌اواس در صورت بروز خطا.'
+    ],
+    changes_en: [
+      'Updated `triggerFortigateFirewallAuth` (`server/fortigateHelpdeskService.ts`) to always inspect live `/user/firewall/select` and `/user/fsso` records so exact `id`, `ipaddr`, and authentication `method` (`firewall`, `fsso`, `rsso`, `ntlm`, `wsso`) are preserved.',
+      'Aligned `POST /api/v2/monitor/user/firewall/deauth?vdom=root` payloads with the FortiOS v6.4.15 REST schema by including all required fields (`id`, `ip`, `ip_version: "ip4"`, `method`, and strictly valid `user_type: "firewall" | "proxy"`) across both `users: [...]` and flat formats with full FortiOS error detail reporting.'
+    ]
+  },
   {
     version: '1.520.0',
     releaseDate: '2026-11-30',
