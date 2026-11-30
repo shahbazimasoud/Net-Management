@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.526.0';
+export const APP_VERSION = '1.526.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.526.1',
+    releaseDate: '2026-11-30',
+    type: 'patch',
+    title: 'اصلاح جامع و کالیبراسیون ساعت و تایم‌زون فورتی‌گیت برای محاسبه دقیق مدت زمان اتصال (Auth / FSSO / SSL-VPN / IPsec / Sessions)',
+    title_en: 'Fix FortiGate Auth, FSSO, SSL-VPN, IPsec & Session Durations with Automatic Firewall Clock & Timezone Calibration',
+    changes: [
+      'افزودن هدر `Date` پاسخ‌های فورتی‌گیت به `externalApiService.ts` و پیاده‌سازی موتور کالیبراسیون ساعت UTC و منطقه زمانی فورتی‌گیت (`calibrateFortiClock`، `getEffectiveFgNowMs` و `inferFortiTzOffsetFromLogs`) با استفاده از `/api/v2/monitor/web-ui/state`، `/api/v2/monitor/system/time`، `/api/v2/cmdb/system/global` و برچسب‌های زمانی لاگ‌ها برای حذف کامل خطای اختلاف ساعت سرور پنل و فایروال در محاسبه دیوریشن‌ها.',
+      'تکمیل تابع جامع `resolveFortiDurationSec` در `fortigateHelpdeskService.ts` و `fortigateMonitorService.ts` برای پشتیبانی کامل از فیلدهای واقعی فورتی‌اواس در جدول SSL-VPN (`last_login_timestamp` و فرمت متنی `last_login_time` مطابق تایم‌زون فایروال)، IPsec (`creation_time` و `proxyid[0].creation_time` و `established`)، مقیاس‌بندی خودکار تایم‌استمپ‌های نانوثانیه/میکروثانیه/میلی‌ثانیه، رشته‌های `HH:MM:SS` / `X days, HH:MM:SS` / `1d 2h 3m` و `start_time` نسبی بر اساس Uptime فایروال.',
+      'افزودن جداسازی سطرهای وضعیت Collector Agent در `/api/v2/monitor/user/fsso` (`isFssoCollectorStatusRow`)، استعلام ترکیبی `/api/v2/monitor/user/firewall/select?include_fsso=true&include_wad=true` با ادغام بدون حذف رکوردهای دارای دیوریشن معتبر و موتور بازیابی زمان شروع از لاگ رویدادها (`recoverFortiEventStartTimes` از `event/user` و `event/vpn` با کش ۴۵ ثانیه‌ای) در هر دو بخش بازرس فورتی‌گیت و مانیتور زنده.'
+    ],
+    changes_en: [
+      'Exposed HTTP `Date` response timestamps in `externalApiService.ts` (`responseDateMs`) and implemented automatic FortiGate UTC clock & local timezone calibration (`calibrateFortiClock`, `getEffectiveFgNowMs`, `inferFortiTzOffsetFromLogs`) using `/api/v2/monitor/web-ui/state`, `/api/v2/monitor/system/time`, `/api/v2/cmdb/system/global`, and log timezone fields to eliminate panel-vs-firewall clock and timezone skew.',
+      'Upgraded duration parsing via `resolveFortiDurationSec` across both `fortigateHelpdeskService.ts` and `fortigateMonitorService.ts` to support FortiOS SSL-VPN `last_login_timestamp` and timezone-naive ctime `last_login_time` strings, IPsec `creation_time`/`proxyid[0].creation_time`/`established`, nanosecond/microsecond/millisecond epoch scaling, `HH:MM:SS` / `X days, HH:MM:SS` / `1d 2h 3m` strings, and boot-uptime-relative `start_time` values.',
+      'Filtered FSSO collector status entries via `isFssoCollectorStatusRow`, queried `/api/v2/monitor/user/firewall/select?include_fsso=true&include_wad=true` with non-destructive auth record deduplication, and added a 45s-cached `recoverFortiEventStartTimes` fallback from `/api/v2/log/{store}/event/user` and `event/vpn` when monitor endpoints omit auth or VPN timestamps.'
+    ]
+  },
   {
     version: '1.526.0',
     releaseDate: '2026-11-30',

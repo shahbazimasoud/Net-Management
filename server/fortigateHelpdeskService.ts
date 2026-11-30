@@ -550,10 +550,23 @@ interface StaticCmdbCacheEntry {
   authServers: HelpdeskFortigateAuthServerOption[];
   authGroups: HelpdeskFortigateAuthGroupOption[];
   resolvedVdom: string;
+  clockCalibration?: FortiClockCalibration;
 }
 
 const STATIC_CMDB_CACHE = new Map<string, StaticCmdbCacheEntry>();
 const STATIC_CMDB_TTL_MS = 60_000;
+
+interface EventStartCacheEntry {
+  cachedAt: number;
+  fetchedAuth: boolean;
+  fetchedVpn: boolean;
+  authStartsByUser: Map<string, number>;
+  authStartsByIp: Map<string, number>;
+  vpnStartsByUser: Map<string, number>;
+  vpnStartsByIp: Map<string, number>;
+}
+const FORTI_EVENT_START_CACHE = new Map<string, EventStartCacheEntry>();
+const FORTI_EVENT_START_TTL_MS = 45_000;
 
 // Bounded real Reverse DNS PTR cache (5 min TTL)
 interface PtrCacheEntry {
@@ -795,46 +808,547 @@ export function extractAllFortiGroups(row: any): string[] {
   return out;
 }
 
-/**
- * Normalizes FortiOS duration/uptime/timestamp fields across FortiOS 6.x & 7.x into elapsed seconds.
- * Handles direct elapsed seconds, millisecond timestamps, Unix epoch seconds (> Jan 1 2000),
- * and ISO date strings, preferring positive non-placeholder values.
- */
-export function extractFortiDurationSec(...candidates: unknown[]): number | null {
-  const parseCandidate = (v: unknown): number | null => {
-    if (v === null || v === undefined || v === '') return null;
-    if (typeof v === 'number') {
-      if (!Number.isFinite(v) || v < 0) return null;
-      if (v >= 1_000_000_000_000) {
-        return Math.max(0, Math.floor((Date.now() - v) / 1000));
-      }
-      if (v >= 946_684_800) {
-        return Math.max(0, Math.floor(Date.now() / 1000 - v));
-      }
-      return Math.floor(v);
+export interface FortiClockCalibration {
+  clockOffsetMs: number | null; // fgUtcMs - Date.now()
+  tzOffsetMinutes: number | null; // FortiGate local TZ offset in minutes east of UTC (e.g. +210 for +03:30)
+  uptimeSec: number | null;
+}
+
+export interface FortiDurationResolveOptions {
+  durationCandidates?: unknown[];
+  timestampCandidates?: unknown[];
+  referenceNowMs?: number | null;
+  tzOffsetMinutes?: number | null;
+  uptimeSec?: number | null;
+}
+
+export function scaleFortiEpochToMs(rawNum: number): number | null {
+  if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
+  if (rawNum >= 1e17) return Math.round(rawNum / 1e6); // Nanoseconds (FortiOS 7.x eventtime)
+  if (rawNum >= 1e14) return Math.round(rawNum / 1e3); // Microseconds
+  if (rawNum >= 1e11) return Math.round(rawNum); // Milliseconds
+  if (rawNum >= 946_684_800) return Math.round(rawNum * 1000); // Unix seconds (>= 2000-01-01)
+  return null;
+}
+
+export function getEffectiveFgNowMs(calibration?: FortiClockCalibration | null): number {
+  if (calibration && calibration.clockOffsetMs !== null && Number.isFinite(calibration.clockOffsetMs)) {
+    return Date.now() + calibration.clockOffsetMs;
+  }
+  return Date.now();
+}
+
+export function parseFortiElapsedStringSec(rawStr: string): number | null {
+  const s = String(rawStr || '').trim();
+  if (!s) return null;
+
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const num = Number(s);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  }
+
+  // Reject clear date/time strings before matching duration patterns
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s)) return null;
+  if (/^(?:mon|tue|wed|thu|fri|sat|sun)\b/i.test(s)) return null;
+  if (/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i.test(s)) return null;
+
+  // "2 days, 03:15:10" or "03:15:10" or "2:03:15:10"
+  const daysColonMatch = s.match(/^(?:(\d+)\s*days?,?\s+)?(\d{1,4}):(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/i);
+  if (daysColonMatch) {
+    const prefixDays = daysColonMatch[1] ? Number(daysColonMatch[1]) : 0;
+    const p1 = Number(daysColonMatch[2]);
+    const p2 = Number(daysColonMatch[3]);
+    const p3 = Number(daysColonMatch[4]);
+    const p4 = daysColonMatch[5] !== undefined ? Number(daysColonMatch[5]) : null;
+    if (p4 !== null) {
+      return (prefixDays + p1) * 86400 + p2 * 3600 + p3 * 60 + p4;
     }
-    if (typeof v === 'string') {
-      const s = v.trim();
-      if (!s) return null;
-      if (/^\d+(?:\.\d+)?$/.test(s)) {
-        return parseCandidate(Number(s));
+    return prefixDays * 86400 + p1 * 3600 + p2 * 60 + p3;
+  }
+
+  // "1d 2h 3m 4s", "3h 25m", "45m 10s", "2 hours 10 mins"
+  const tokenRegex = /(\d+(?:\.\d+)?)\s*(weeks?|wks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+  let totalSec = 0;
+  let matchedChars = 0;
+  let tokenCount = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(s)) !== null) {
+    const val = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    if (!Number.isFinite(val)) continue;
+    tokenCount += 1;
+    matchedChars += m[0].length;
+    if (unit.startsWith('w')) totalSec += val * 7 * 86400;
+    else if (unit.startsWith('d')) totalSec += val * 86400;
+    else if (unit.startsWith('h')) totalSec += val * 3600;
+    else if (unit.startsWith('m')) totalSec += val * 60;
+    else totalSec += val;
+  }
+  const strippedRemainder = s.replace(tokenRegex, '').replace(/[\s,]+/g, '');
+  if (tokenCount > 0 && matchedChars > 0 && strippedRemainder.length === 0) {
+    return Math.floor(totalSec);
+  }
+
+  return null;
+}
+
+export function parseFortiDateStringToMs(
+  rawStr: string,
+  tzOffsetMinutes?: number | null
+): number | null {
+  const s = String(rawStr || '').trim();
+  if (!s) return null;
+
+  // 1) Explicit timezone present (Z, GMT, UTC, or +HH:MM / -HHMM suffix)
+  if (/(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    let normalized = s;
+    const bareYmd = normalized.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)(.*)$/);
+    if (bareYmd) {
+      let tzPart = bareYmd[3].trim();
+      if (/^[+-]\d{4}$/.test(tzPart)) tzPart = `${tzPart.slice(0, 3)}:${tzPart.slice(3)}`;
+      normalized = `${bareYmd[1]}T${bareYmd[2]}${tzPart}`;
+    } else if (/^\d{4}-\d{2}-\d{2}T/.test(normalized) && /[+-]\d{4}$/.test(normalized)) {
+      normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    }
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) && ms > 946_684_800_000 ? Math.round(ms) : null;
+  }
+
+  // 2) Timezone-naive ISO-like "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DDTHH:MM:SS"
+  const ymdMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?$/);
+  if (ymdMatch) {
+    const utcWallMs = Date.UTC(
+      Number(ymdMatch[1]),
+      Number(ymdMatch[2]) - 1,
+      Number(ymdMatch[3]),
+      Number(ymdMatch[4]),
+      Number(ymdMatch[5]),
+      Number(ymdMatch[6]),
+      ymdMatch[7] ? Number(ymdMatch[7].padEnd(3, '0')) : 0
+    );
+    if (tzOffsetMinutes !== null && tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes)) {
+      return Math.round(utcWallMs - tzOffsetMinutes * 60_000);
+    }
+    const localMs = Date.parse(`${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}T${ymdMatch[4].padStart(2, '0')}:${ymdMatch[5].padStart(2, '0')}:${ymdMatch[6].padStart(2, '0')}`);
+    return Number.isFinite(localMs) && localMs > 946_684_800_000 ? Math.round(localMs) : null;
+  }
+
+  // 3) Timezone-naive ctime string returned by FortiOS vpn/ssl `last_login_time` (e.g., "Thu Mar 26 16:31:10 2020")
+  if (tzOffsetMinutes !== null && tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes)) {
+    const gmtMs = Date.parse(`${s} GMT`);
+    if (Number.isFinite(gmtMs) && gmtMs > 946_684_800_000) {
+      return Math.round(gmtMs - tzOffsetMinutes * 60_000);
+    }
+  }
+
+  const parsedMs = Date.parse(s);
+  return Number.isFinite(parsedMs) && parsedMs > 946_684_800_000 ? Math.round(parsedMs) : null;
+}
+
+const FORTIOS_TZ_CODE_OFFSETS_MIN: Record<string, number> = {
+  '00': -720, '01': -660, '02': -600, '03': -540, '04': -480, '05': -420,
+  '06': -420, '07': -420, '08': -360, '09': -360, '10': -360, '11': -360,
+  '12': -300, '13': -300, '14': -300, '15': -240, '16': -240, '17': -240,
+  '18': -210, '19': -180, '20': -180, '21': -180, '22': -120, '23': -60,
+  '24': -60, '25': 0, '26': 0, '27': 60, '28': 60, '29': 60, '30': 60,
+  '31': 60, '32': 120, '33': 120, '34': 120, '35': 120, '36': 120, '37': 120,
+  '38': 180, '39': 180, '40': 180, '41': 180, '42': 210, '43': 240,
+  '44': 240, '45': 270, '46': 300, '47': 300, '48': 330, '49': 345,
+  '50': 360, '51': 360, '52': 390, '53': 420, '54': 420, '55': 480,
+  '56': 480, '57': 480, '58': 480, '59': 480, '60': 540, '61': 540,
+  '62': 570, '63': 570, '64': 600, '65': 600, '66': 600, '67': 600,
+  '68': 660, '69': 720, '70': 720, '71': 780, '73': -270, '74': 180,
+};
+
+function parseTzOffsetFromString(raw: unknown): number | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d{1,2}$/.test(s)) {
+    const code = s.padStart(2, '0');
+    if (code in FORTIOS_TZ_CODE_OFFSETS_MIN) return FORTIOS_TZ_CODE_OFFSETS_MIN[code];
+  }
+  const m = s.match(/([+-])\s*(\d{1,2})(?::?(\d{2}))?/);
+  if (m) {
+    const sign = m[1] === '-' ? -1 : 1;
+    const mins = sign * (Number(m[2]) * 60 + (m[3] ? Number(m[3]) : 0));
+    if (mins >= -720 && mins <= 840) return mins;
+  }
+  if (/^(?:UTC|GMT)$/i.test(s)) return 0;
+  return null;
+}
+
+export function inferFortiTzOffsetFromLogs(rows: any[]): number | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const tzStr = String(r?.tz || '').trim();
+    if (/^[+-]\d{2}:?\d{2}$/.test(tzStr)) {
+      const parsed = parseTzOffsetFromString(tzStr);
+      if (parsed !== null) return parsed;
+    }
+    if (r?.date && r?.time && r?.eventtime !== undefined && r?.eventtime !== null && r?.eventtime !== '') {
+      const eventMs = scaleFortiEpochToMs(Number(r.eventtime));
+      if (eventMs !== null) {
+        const ymd = String(r.date).trim();
+        const hms = String(r.time).trim();
+        const wallUtcMs = Date.parse(`${ymd}T${hms}Z`);
+        if (Number.isFinite(wallUtcMs)) {
+          const rawDiffMin = (wallUtcMs - eventMs) / 60_000;
+          const roundedMin = Math.round(rawDiffMin / 15) * 15;
+          if (roundedMin >= -720 && roundedMin <= 840) return roundedMin;
+        }
       }
-      const parsedMs = Date.parse(s);
-      if (Number.isFinite(parsedMs) && parsedMs > 946_684_800_000) {
-        return Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
+    }
+  }
+  return null;
+}
+
+export function calibrateFortiClock(params: {
+  baseCalibration?: FortiClockCalibration | null;
+  responseDatesMs?: number[];
+  webUiStateData?: any;
+  sysTimeData?: any;
+  globalCmdbData?: any;
+  logRows?: any[];
+}): FortiClockCalibration {
+  const prev = params.baseCalibration || {
+    clockOffsetMs: null,
+    tzOffsetMinutes: null,
+    uptimeSec: null,
+  };
+  let clockOffsetMs = prev.clockOffsetMs;
+  let tzOffsetMinutes = prev.tzOffsetMinutes;
+  let uptimeSec = prev.uptimeSec;
+
+  const uiRes = params.webUiStateData?.results ?? params.webUiStateData;
+  if (uiRes && typeof uiRes === 'object') {
+    const snapRaw = Number(uiRes?.snapshot_utc_time);
+    const snapMs = Number.isFinite(snapRaw) && snapRaw > 0 ? scaleFortiEpochToMs(snapRaw) : null;
+    if (snapMs !== null) {
+      clockOffsetMs = snapMs - Date.now();
+    }
+    const rebootRaw = Number(uiRes?.utc_last_reboot);
+    const rebootMs = Number.isFinite(rebootRaw) && rebootRaw > 0 ? scaleFortiEpochToMs(rebootRaw) : null;
+    if (snapMs !== null && rebootMs !== null && snapMs >= rebootMs) {
+      uptimeSec = Math.floor((snapMs - rebootMs) / 1000);
+    }
+  }
+
+  const timeRes = params.sysTimeData?.results ?? params.sysTimeData;
+  if (timeRes && typeof timeRes === 'object') {
+    const fgEpochNum = Number(timeRes?.time);
+    const fgMs = Number.isFinite(fgEpochNum) && fgEpochNum > 0 ? scaleFortiEpochToMs(fgEpochNum) : null;
+    if (fgMs !== null && clockOffsetMs === null) {
+      clockOffsetMs = fgMs - Date.now();
+    }
+    const explicitTz = parseTzOffsetFromString(timeRes?.utc_offset ?? timeRes?.tz ?? timeRes?.timezone);
+    if (explicitTz !== null) tzOffsetMinutes = explicitTz;
+    if (tzOffsetMinutes === null && fgMs !== null && typeof timeRes?.datetime === 'string') {
+      const wallUtc = parseFortiDateStringToMs(timeRes.datetime, 0);
+      if (wallUtc !== null) {
+        const diffMin = Math.round((wallUtc - fgMs) / 60_000 / 15) * 15;
+        if (diffMin >= -720 && diffMin <= 840) tzOffsetMinutes = diffMin;
       }
+    }
+  }
+
+  // Fresh HTTP Date header from FortiGate directly calibrates against Node host clock skew with zero overhead
+  if (Array.isArray(params.responseDatesMs) && params.responseDatesMs.length > 0) {
+    const latestHttpDateMs = params.responseDatesMs[params.responseDatesMs.length - 1];
+    if (Number.isFinite(latestHttpDateMs) && latestHttpDateMs > 946_684_800_000) {
+      const httpOffset = latestHttpDateMs - Date.now();
+      if (clockOffsetMs === null || Math.abs(httpOffset - clockOffsetMs) > 3000) {
+        clockOffsetMs = httpOffset;
+      }
+    }
+  }
+
+  if (params.logRows && params.logRows.length > 0) {
+    const logTz = inferFortiTzOffsetFromLogs(params.logRows);
+    if (logTz !== null) tzOffsetMinutes = logTz;
+  }
+
+  if (tzOffsetMinutes === null && params.globalCmdbData) {
+    const gRes = params.globalCmdbData?.results ?? params.globalCmdbData;
+    const cmdbTz = parseTzOffsetFromString(gRes?.timezone);
+    if (cmdbTz !== null) tzOffsetMinutes = cmdbTz;
+  }
+
+  return { clockOffsetMs, tzOffsetMinutes, uptimeSec };
+}
+
+export function isFssoCollectorStatusRow(row: any): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const hasIp = Boolean(String(row?.ipaddr || row?.ip || '').trim());
+  const hasUser = Boolean(extractScalarName(row?.username ?? row?.user_name ?? row?.user));
+  if (hasIp || hasUser) return false;
+  return (
+    row?.active_server !== undefined ||
+    row?.ldap_server !== undefined ||
+    String(row?.type || '').toLowerCase() === 'fsso'
+  );
+}
+
+/**
+ * Resolves FortiOS duration/uptime/timestamp fields across FortiOS 6.x & 7.x into elapsed seconds,
+ * calibrated against FortiGate's own UTC clock and timezone (eliminating server-vs-firewall skew).
+ */
+export function resolveFortiDurationSec(opts: FortiDurationResolveOptions): number | null {
+  const nowMs =
+    opts.referenceNowMs !== null &&
+    opts.referenceNowMs !== undefined &&
+    Number.isFinite(opts.referenceNowMs) &&
+    opts.referenceNowMs > 946_684_800_000
+      ? opts.referenceNowMs
+      : Date.now();
+  const tzOffsetMin = opts.tzOffsetMinutes ?? null;
+  const uptimeSec =
+    opts.uptimeSec !== null && opts.uptimeSec !== undefined && Number.isFinite(opts.uptimeSec)
+      ? opts.uptimeSec
+      : null;
+
+  let zeroFallback: number | null = null;
+
+  const evalTimestampMs = (ms: number | null): number | null => {
+    if (ms === null || !Number.isFinite(ms)) return null;
+    const diffSec = Math.floor((nowMs - ms) / 1000);
+    if (diffSec > 0) return diffSec;
+    if (diffSec >= -60) {
+      if (zeroFallback === null) zeroFallback = 0;
     }
     return null;
   };
 
-  let zeroFallback: number | null = null;
-  for (const cand of candidates) {
-    const val = parseCandidate(cand);
-    if (val === null) continue;
-    if (val > 0) return val;
-    if (zeroFallback === null) zeroFallback = 0;
+  for (const cand of opts.durationCandidates || []) {
+    if (cand === null || cand === undefined || cand === '') continue;
+    if (typeof cand === 'number') {
+      if (!Number.isFinite(cand) || cand < 0) continue;
+      if (cand >= 946_684_800) {
+        const res = evalTimestampMs(scaleFortiEpochToMs(cand));
+        if (res !== null) return res;
+        continue;
+      }
+      if (cand > 0) return Math.floor(cand);
+      if (zeroFallback === null) zeroFallback = 0;
+      continue;
+    }
+    if (typeof cand === 'string') {
+      const s = cand.trim();
+      if (!s) continue;
+      const elapsed = parseFortiElapsedStringSec(s);
+      if (elapsed !== null) {
+        if (elapsed >= 946_684_800) {
+          const res = evalTimestampMs(scaleFortiEpochToMs(elapsed));
+          if (res !== null) return res;
+          continue;
+        }
+        if (elapsed > 0) return Math.floor(elapsed);
+        if (zeroFallback === null) zeroFallback = 0;
+        continue;
+      }
+      const dateMs = parseFortiDateStringToMs(s, tzOffsetMin);
+      const res = evalTimestampMs(dateMs);
+      if (res !== null) return res;
+    }
   }
+
+  for (const cand of opts.timestampCandidates || []) {
+    if (cand === null || cand === undefined || cand === '') continue;
+    if (typeof cand === 'number' || (typeof cand === 'string' && /^\d+(?:\.\d+)?$/.test(cand.trim()))) {
+      const num = typeof cand === 'number' ? cand : Number(cand.trim());
+      if (!Number.isFinite(num) || num <= 0) continue;
+      const scaledMs = scaleFortiEpochToMs(num);
+      if (scaledMs !== null) {
+        const res = evalTimestampMs(scaledMs);
+        if (res !== null) return res;
+        continue;
+      }
+      // Some FortiOS builds report relative boot-uptime seconds in start_time
+      if (uptimeSec !== null && uptimeSec > 0 && num <= uptimeSec + 60) {
+        const relElapsed = Math.max(0, Math.floor(uptimeSec - num));
+        if (relElapsed > 0) return relElapsed;
+        if (zeroFallback === null) zeroFallback = 0;
+      }
+      continue;
+    }
+    if (typeof cand === 'string') {
+      const dateMs = parseFortiDateStringToMs(cand, tzOffsetMin);
+      const res = evalTimestampMs(dateMs);
+      if (res !== null) return res;
+    }
+  }
+
   return zeroFallback;
+}
+
+/**
+ * Legacy-compatible flat helper delegating to resolveFortiDurationSec.
+ */
+export function extractFortiDurationSec(...candidates: unknown[]): number | null {
+  return resolveFortiDurationSec({ durationCandidates: candidates });
+}
+
+export async function recoverFortiEventStartTimes(params: {
+  connectorId: string;
+  vdom?: string;
+  needAuth: boolean;
+  needVpn: boolean;
+  preferredStore?: 'disk' | 'memory' | 'fortianalyzer';
+  tzOffsetMinutes?: number | null;
+  bypassCache?: boolean;
+}): Promise<{
+  authStartsByUser: Map<string, number>;
+  authStartsByIp: Map<string, number>;
+  vpnStartsByUser: Map<string, number>;
+  vpnStartsByIp: Map<string, number>;
+}> {
+  const empty = {
+    authStartsByUser: new Map<string, number>(),
+    authStartsByIp: new Map<string, number>(),
+    vpnStartsByUser: new Map<string, number>(),
+    vpnStartsByIp: new Map<string, number>(),
+  };
+  if (!params.needAuth && !params.needVpn) return empty;
+
+  const cacheKey = `${params.connectorId}|${params.vdom || 'root'}`;
+  const cached = FORTI_EVENT_START_CACHE.get(cacheKey);
+  const cacheFresh = Boolean(cached && Date.now() - cached.cachedAt < FORTI_EVENT_START_TTL_MS);
+  if (
+    !params.bypassCache &&
+    cacheFresh &&
+    (!params.needAuth || cached!.fetchedAuth) &&
+    (!params.needVpn || cached!.fetchedVpn)
+  ) {
+    return {
+      authStartsByUser: cached!.authStartsByUser,
+      authStartsByIp: cached!.authStartsByIp,
+      vpnStartsByUser: cached!.vpnStartsByUser,
+      vpnStartsByIp: cached!.vpnStartsByIp,
+    };
+  }
+
+  const fetchAuthNow = Boolean(params.needAuth && (params.bypassCache || !cacheFresh || !cached?.fetchedAuth));
+  const fetchVpnNow = Boolean(params.needVpn && (params.bypassCache || !cacheFresh || !cached?.fetchedVpn));
+
+  const authStartsByUser = new Map<string, number>(cacheFresh && !fetchAuthNow ? cached?.authStartsByUser || [] : []);
+  const authStartsByIp = new Map<string, number>(cacheFresh && !fetchAuthNow ? cached?.authStartsByIp || [] : []);
+  const vpnStartsByUser = new Map<string, number>(cacheFresh && !fetchVpnNow ? cached?.vpnStartsByUser || [] : []);
+  const vpnStartsByIp = new Map<string, number>(cacheFresh && !fetchVpnNow ? cached?.vpnStartsByIp || [] : []);
+  const vdomQuery = params.vdom ? { vdom: params.vdom } : undefined;
+  const stores: Array<'disk' | 'memory' | 'fortianalyzer'> = params.preferredStore
+    ? Array.from(new Set([params.preferredStore, 'memory', 'disk', 'fortianalyzer']))
+    : ['memory', 'disk', 'fortianalyzer'];
+
+  const extractRowTsMs = (row: any): number | null => {
+    if (row?.eventtime !== undefined && row?.eventtime !== null && row?.eventtime !== '') {
+      const scaled = scaleFortiEpochToMs(Number(row.eventtime));
+      if (scaled !== null) return scaled;
+    }
+    if (row?.date && row?.time) {
+      const tzNorm = typeof row?.tz === 'string' && row.tz.trim() ? row.tz.trim() : '';
+      const ms = parseFortiDateStringToMs(
+        `${String(row.date).trim()} ${String(row.time).trim()}${tzNorm}`,
+        params.tzOffsetMinutes ?? null
+      );
+      if (ms !== null) return ms;
+    }
+    if (row?.timestamp) {
+      return parseFortiDateStringToMs(String(row.timestamp), params.tzOffsetMinutes ?? null);
+    }
+    return null;
+  };
+
+  const fetchEventRows = async (subpath: 'event/user' | 'event/vpn'): Promise<any[]> => {
+    for (const store of stores) {
+      try {
+        const resp = await invokeExternalApiConnector<any>(params.connectorId, {
+          relativePath: `/api/v2/log/${store}/${subpath}`,
+          method: 'GET',
+          query: { ...(vdomQuery || {}), rows: '250' },
+        });
+        if (resp.ok) {
+          const rows = extractResultsArray(resp.data);
+          if (rows.length > 0) return rows;
+        } else if (resp.httpCode === 401 || resp.httpCode === 403) {
+          break;
+        }
+      } catch {
+        // try next store
+      }
+    }
+    return [];
+  };
+
+  const [userRows, vpnRows] = await Promise.all([
+    fetchAuthNow ? fetchEventRows('event/user') : Promise.resolve([]),
+    fetchVpnNow ? fetchEventRows('event/vpn') : Promise.resolve([]),
+  ]);
+
+  if (userRows.length > 0) {
+    authStartsByUser.clear();
+    authStartsByIp.clear();
+    const sorted = [...userRows]
+      .map((r) => ({ r, tsMs: extractRowTsMs(r) }))
+      .filter((x): x is { r: any; tsMs: number } => x.tsMs !== null)
+      .sort((a, b) => b.tsMs - a.tsMs);
+
+    for (const { r, tsMs } of sorted) {
+      const text = `${String(r?.action || '')} ${String(r?.logdesc || '')} ${String(r?.status || '')}`.toLowerCase();
+      if (/fail|deny|error|reject|logoff|logout|deauth|timeout|expire/.test(text) && !/logon|login/.test(text)) {
+        continue;
+      }
+      if (!/logon|login|auth|fsso|success|passed/.test(text)) continue;
+      const u = normalizeShortUsername(extractScalarName(r?.user ?? r?.username ?? r?.srcname));
+      const ip = String(r?.srcip || r?.ip || r?.ipaddr || '').trim();
+      if (u && u !== '-' && !authStartsByUser.has(u.toLowerCase())) {
+        authStartsByUser.set(u.toLowerCase(), tsMs);
+      }
+      if (ip && net.isIPv4(ip) && !authStartsByIp.has(ip)) {
+        authStartsByIp.set(ip, tsMs);
+      }
+    }
+  }
+
+  if (vpnRows.length > 0) {
+    vpnStartsByUser.clear();
+    vpnStartsByIp.clear();
+    const sorted = [...vpnRows]
+      .map((r) => ({ r, tsMs: extractRowTsMs(r) }))
+      .filter((x): x is { r: any; tsMs: number } => x.tsMs !== null)
+      .sort((a, b) => b.tsMs - a.tsMs);
+
+    for (const { r, tsMs } of sorted) {
+      const text = `${String(r?.action || '')} ${String(r?.logdesc || '')} ${String(r?.status || '')}`.toLowerCase();
+      if (/down|exit|fail|deny|error|delete-sa|disconnect|destroy|timeout|reject/.test(text)) {
+        continue;
+      }
+      if (!/tunnel-up|ssl-login-ok|install-sa|ipsec-up|connect|negotiate|established|up/.test(text)) {
+        continue;
+      }
+      const u = normalizeShortUsername(extractScalarName(r?.user ?? r?.xauthuser ?? r?.username));
+      if (u && u !== '-' && !vpnStartsByUser.has(u.toLowerCase())) {
+        vpnStartsByUser.set(u.toLowerCase(), tsMs);
+      }
+      for (const ipCand of [r?.tunnelip, r?.assignip, r?.vip, r?.remip, r?.srcip]) {
+        const ip = String(ipCand || '').trim();
+        if (ip && net.isIPv4(ip) && !vpnStartsByIp.has(ip)) {
+          vpnStartsByIp.set(ip, tsMs);
+        }
+      }
+    }
+  }
+
+  FORTI_EVENT_START_CACHE.set(cacheKey, {
+    cachedAt: Date.now(),
+    fetchedAuth: Boolean(fetchAuthNow || (cacheFresh && cached?.fetchedAuth)),
+    fetchedVpn: Boolean(fetchVpnNow || (cacheFresh && cached?.fetchedVpn)),
+    authStartsByUser,
+    authStartsByIp,
+    vpnStartsByUser,
+    vpnStartsByIp,
+  });
+
+  return { authStartsByUser, authStartsByIp, vpnStartsByUser, vpnStartsByIp };
 }
 
 function extractResultsArray(payload: any): any[] {
@@ -1794,6 +2308,8 @@ async function executeFortigateInspectionCore(params: {
   const vdomQuery = vdom ? { vdom } : undefined;
   const moduleDiagnostics: HelpdeskFortigateModuleDiagnostic[] = [];
 
+  const observedHttpDatesMs: number[] = [];
+
   const callFg = async <T = any>(
     moduleName: HelpdeskFortigateModuleDiagnostic['module'],
     path: string,
@@ -1807,14 +2323,22 @@ async function executeFortigateInspectionCore(params: {
         method: 'GET',
         query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
       });
+      if (resp.responseDateMs) observedHttpDatesMs.push(resp.responseDateMs);
       let usedPath = path;
 
       if (!resp.ok && fallbackPath && (resp.httpCode === 404 || resp.httpCode === 400)) {
+        const retryQuery =
+          fallbackPath === path && query && Object.keys(query).length > 0
+            ? vdomQuery
+            : Object.keys(mergedQuery).length > 0
+            ? mergedQuery
+            : undefined;
         const fbResp = await invokeExternalApiConnector<T>(connector.id, {
           relativePath: fallbackPath,
           method: 'GET',
-          query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
+          query: retryQuery,
         });
+        if (fbResp.responseDateMs) observedHttpDatesMs.push(fbResp.responseDateMs);
         if (fbResp.ok || fbResp.httpCode !== 404) {
           resp = fbResp;
           usedPath = fallbackPath;
@@ -1862,6 +2386,33 @@ async function executeFortigateInspectionCore(params: {
     }
   };
 
+  const fetchFirewallAuthAdaptive = async (): Promise<{
+    ok: boolean;
+    data: any;
+    httpCode: number | null;
+    error?: string;
+    latencyMs: number;
+  }> => {
+    const primary = await callFg(
+      'firewall_auth',
+      '/api/v2/monitor/user/firewall/select',
+      { include_fsso: 'true', include_wad: 'true' },
+      '/api/v2/monitor/user/firewall/select'
+    );
+    if (primary.ok && extractResultsArray(primary.data).length > 0) return primary;
+    if (primary.ok) {
+      const bare = await callFg(
+        'firewall_auth',
+        '/api/v2/monitor/user/firewall/select',
+        undefined,
+        '/api/v2/monitor/user/firewall'
+      );
+      if (bare.ok && extractResultsArray(bare.data).length > 0) return bare;
+      return primary;
+    }
+    return callFg('firewall_auth', '/api/v2/monitor/user/firewall');
+  };
+
   const fetchSessionsAdaptive = async (
     extraQuery?: Record<string, string>,
     suppressFailDiag = false
@@ -1892,6 +2443,7 @@ async function executeFortigateInspectionCore(params: {
           method: 'GET',
           query: mergedQuery,
         });
+        if (resp.responseDateMs) observedHttpDatesMs.push(resp.responseDateMs);
         const fortiErr =
           resp.data &&
           typeof resp.data === 'object' &&
@@ -1968,10 +2520,13 @@ async function executeFortigateInspectionCore(params: {
   let configuredDnsServers = new Set<string>();
   let authServers: HelpdeskFortigateAuthServerOption[] = [];
   let authGroupOptions: HelpdeskFortigateAuthGroupOption[] = [];
+  let webUiStateData: any = null;
+  let sysTimeData: any = null;
+  let globalCmdbData: any = null;
 
   // Phase 1: Parallel fetch of live state + (when full/cache-miss) CMDB metadata
   const livePromises = [
-    callFg('firewall_auth', '/api/v2/monitor/user/firewall/select', undefined, '/api/v2/monitor/user/firewall'),
+    fetchFirewallAuthAdaptive(),
     callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
     callFg(
       'devices',
@@ -2042,6 +2597,9 @@ async function executeFortigateInspectionCore(params: {
       radiusCmdbA,
       userGroupCmdbA,
       sessA,
+      webUiStateA,
+      sysTimeA,
+      globalCmdbA,
     ] = await Promise.all([
       callFg('system', '/api/v2/monitor/system/status'),
       invokeExternalApiConnector<any>(connector.id, {
@@ -2102,7 +2660,25 @@ async function executeFortigateInspectionCore(params: {
         query: vdomQuery,
       }).catch(() => null),
       livePromises[6],
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/web-ui/state',
+        method: 'GET',
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/system/time',
+        method: 'GET',
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/system/global',
+        method: 'GET',
+      }).catch(() => null),
     ]);
+
+    if (webUiStateA?.responseDateMs) observedHttpDatesMs.push(webUiStateA.responseDateMs);
+    if (sysTimeA?.responseDateMs) observedHttpDatesMs.push(sysTimeA.responseDateMs);
+    webUiStateData = webUiStateA?.ok ? webUiStateA.data : null;
+    sysTimeData = sysTimeA?.ok ? sysTimeA.data : null;
+    globalCmdbData = globalCmdbA?.ok ? globalCmdbA.data : null;
 
     sysStatusRes = sysStatusFetched;
     vdomListRes = vdomFetched;
@@ -2198,6 +2774,13 @@ async function executeFortigateInspectionCore(params: {
           .filter(Boolean)
       : [];
 
+    const initialCalibration = calibrateFortiClock({
+      responseDatesMs: observedHttpDatesMs,
+      webUiStateData,
+      sysTimeData,
+      globalCmdbData,
+    });
+
     if (sysStatusRes.ok || policyCmdbRows.length > 0) {
       STATIC_CMDB_CACHE.set(staticCacheKey, {
         cachedAt: Date.now(),
@@ -2211,6 +2794,7 @@ async function executeFortigateInspectionCore(params: {
         authServers: srvList,
         authGroups: grpOpts,
         resolvedVdom: vdom || String(sysStatusRes.data?.vdom || 'root'),
+        clockCalibration: initialCalibration,
       });
     }
   }
@@ -2256,7 +2840,9 @@ async function executeFortigateInspectionCore(params: {
 
   const rawAuthRows = [
     ...extractResultsArray(fwAuthRes.data).map((r) => ({ ...r, _src: 'firewall' })),
-    ...extractResultsArray(fssoRes.data).map((r) => ({ ...r, _src: 'fsso' })),
+    ...extractResultsArray(fssoRes.data)
+      .filter((r) => !isFssoCollectorStatusRow(r))
+      .map((r) => ({ ...r, _src: 'fsso' })),
   ];
   const rawDeviceRows = extractResultsArray(deviceRes.data);
   const rawBannedRows = extractResultsArray(bannedRes.data);
@@ -2596,8 +3182,23 @@ async function executeFortigateInspectionCore(params: {
     }
   }
 
-  // Filter final auth records
-  const matchedAuthRecords: HelpdeskFortigateAuthRecord[] = [];
+  // Calibrate FortiGate clock & local timezone offset (using HTTP Date header, web-ui/state, system/time & log eventtime vs local wall clock)
+  const clockCalibration = calibrateFortiClock({
+    baseCalibration: useCachedStatic && cachedStatic ? cachedStatic.clockCalibration : null,
+    responseDatesMs: observedHttpDatesMs,
+    webUiStateData,
+    sysTimeData,
+    globalCmdbData,
+    logRows: [...rawRetainedLogRows, ...rawDnsUtmLogRows],
+  });
+  const cachedStaticEntry = STATIC_CMDB_CACHE.get(staticCacheKey);
+  if (cachedStaticEntry) {
+    cachedStaticEntry.clockCalibration = clockCalibration;
+  }
+  const fgNowMs = getEffectiveFgNowMs(clockCalibration);
+
+  // Filter final auth records (merge duplicate username+IP across firewall & FSSO so duration is never masked)
+  const matchedAuthMap = new Map<string, HelpdeskFortigateAuthRecord>();
   for (const row of rawAuthRows) {
     const ipAddress = String(row?.ipaddr || row?.ip || '').trim();
     const username = extractScalarName(row?.username ?? row?.user_name ?? row?.user).trim();
@@ -2606,29 +3207,73 @@ async function executeFortigateInspectionCore(params: {
       (username && doesUsernameMatch(username, candidateUsernames));
     if (!match) continue;
     const groups = extractAllFortiGroups(row);
-    matchedAuthRecords.push({
-      id: row?.id ?? null,
-      username: username || '-',
-      groups,
-      ipAddress: ipAddress || '-',
-      sourceInterface: String(row?.srcintf || row?.intf || '-').trim(),
-      method:
-        String(row?.method || row?.auth_type || (row?._src === 'fsso' ? 'FSSO' : 'Firewall Auth')).trim(),
-      server: String(row?.server || row?.auth_server || '-').trim(),
-      durationSec: extractFortiDurationSec(
+    const rowDuration = resolveFortiDurationSec({
+      durationCandidates: [
         row?.duration,
         row?.duration_sec,
         row?.online_time,
+        row?.age,
+        row?.session_duration,
+        row?.conn_duration,
         row?.uptime,
+        row?.elapsed,
+      ],
+      timestampCandidates: [
         row?.start_time,
-        row?.login_time
-      ),
-      expirySec: toNullableNumber(row?.expiry ?? row?.expire ?? row?.expiry_sec),
-      txBytes: toNumber(row?.sentbyte ?? row?.sent_bytes ?? row?.tx_bytes, 0),
-      rxBytes: toNumber(row?.rcvdbyte ?? row?.rcvd_bytes ?? row?.rx_bytes, 0),
-      vdom: String(row?.vdom || firewallSystem.vdom || 'root').trim(),
+        row?.login_time,
+        row?.['login-time'],
+        row?.last_login_timestamp,
+        row?.logon_time,
+        row?.create_time,
+        row?.auth_time,
+        row?.last_auth_time,
+        row?.last_login,
+        row?.last_login_time,
+      ],
+      referenceNowMs: fgNowMs,
+      tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+      uptimeSec: clockCalibration.uptimeSec,
     });
+    const rowExpiry = toNullableNumber(row?.expiry ?? row?.expire ?? row?.expiry_sec);
+    const rowTx = toNumber(row?.sentbyte ?? row?.sent_bytes ?? row?.tx_bytes, 0);
+    const rowRx = toNumber(row?.rcvdbyte ?? row?.rcvd_bytes ?? row?.rx_bytes, 0);
+    const dedupKey = `${normalizeShortUsername(username).toLowerCase() || '-'}|${ipAddress || '-'}`;
+    const existing = matchedAuthMap.get(dedupKey);
+    if (existing) {
+      for (const g of groups) {
+        if (!existing.groups.includes(g)) existing.groups.push(g);
+      }
+      if (existing.id === null || existing.id === undefined) existing.id = row?.id ?? null;
+      if (rowDuration !== null && (existing.durationSec === null || rowDuration > existing.durationSec)) {
+        existing.durationSec = rowDuration;
+      }
+      if (rowExpiry !== null && (existing.expirySec === null || rowExpiry > existing.expirySec)) {
+        existing.expirySec = rowExpiry;
+      }
+      existing.txBytes = Math.max(existing.txBytes, rowTx);
+      existing.rxBytes = Math.max(existing.rxBytes, rowRx);
+      if (existing.server === '-' && (row?.server || row?.auth_server)) {
+        existing.server = String(row.server || row.auth_server).trim();
+      }
+    } else {
+      matchedAuthMap.set(dedupKey, {
+        id: row?.id ?? null,
+        username: username || '-',
+        groups,
+        ipAddress: ipAddress || '-',
+        sourceInterface: String(row?.srcintf || row?.intf || '-').trim(),
+        method:
+          String(row?.method || row?.auth_type || (row?._src === 'fsso' ? 'FSSO' : 'Firewall Auth')).trim(),
+        server: String(row?.server || row?.auth_server || '-').trim(),
+        durationSec: rowDuration,
+        expirySec: rowExpiry,
+        txBytes: rowTx,
+        rxBytes: rowRx,
+        vdom: String(row?.vdom || firewallSystem.vdom || 'root').trim(),
+      });
+    }
   }
+  const matchedAuthRecords: HelpdeskFortigateAuthRecord[] = Array.from(matchedAuthMap.values());
 
   // Filter matched detected devices
   const matchedDevices: HelpdeskFortigateDetectedDevice[] = [];
@@ -2719,19 +3364,37 @@ async function executeFortigateInspectionCore(params: {
         remotePort: toNullableNumber(sub?.port || row?.port),
         twoFactorAuth: row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
         status: 'up',
-        durationSec: extractFortiDurationSec(
-          sub?.duration,
-          row?.duration,
-          sub?.duration_sec,
-          row?.duration_sec,
-          sub?.uptime,
-          row?.uptime,
-          sub?.last_login,
-          row?.last_login,
-          sub?.login_time,
-          row?.login_time,
-          row?.start_time
-        ),
+        durationSec: resolveFortiDurationSec({
+          durationCandidates: [
+            sub?.duration,
+            row?.duration,
+            sub?.duration_sec,
+            row?.duration_sec,
+            sub?.uptime,
+            row?.uptime,
+            sub?.elapsed,
+            row?.elapsed,
+          ],
+          timestampCandidates: [
+            sub?.last_login_timestamp,
+            row?.last_login_timestamp,
+            sub?.login_timestamp,
+            row?.login_timestamp,
+            sub?.last_login,
+            row?.last_login,
+            sub?.start_time,
+            row?.start_time,
+            sub?.create_time,
+            row?.create_time,
+            sub?.login_time,
+            row?.login_time,
+            sub?.last_login_time,
+            row?.last_login_time,
+          ],
+          referenceNowMs: fgNowMs,
+          tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+          uptimeSec: clockCalibration.uptimeSec,
+        }),
         txBytes: toNumber(sub?.out_bytes ?? row?.out_bytes ?? sub?.tx_bytes, 0),
         rxBytes: toNumber(sub?.in_bytes ?? row?.in_bytes ?? sub?.rx_bytes, 0),
         phase2Selectors: [],
@@ -2782,17 +3445,76 @@ async function executeFortigateInspectionCore(params: {
       remotePort: toNullableNumber(row?.rport),
       twoFactorAuth: null,
       status: selectors.some((s) => s.status.toLowerCase() === 'up') ? 'up' : String(row?.status || 'up'),
-      durationSec: extractFortiDurationSec(
-        row?.duration,
-        row?.uptime,
-        row?.up_time,
-        row?.creation_time,
-        firstP2Creation
-      ),
+      durationSec: resolveFortiDurationSec({
+        durationCandidates: [
+          row?.duration,
+          row?.uptime,
+          row?.up_time,
+          row?.tun_uptime,
+          row?.elapsed,
+          row?.creation_time,
+          firstP2Creation,
+        ],
+        timestampCandidates: [
+          row?.established,
+          row?.start_time,
+          row?.create_time,
+          row?.last_rekey_time,
+        ],
+        referenceNowMs: fgNowMs,
+        tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+        uptimeSec: clockCalibration.uptimeSec,
+      }),
       txBytes: toNumber(row?.outgoing_bytes ?? row?.out_bytes, 0),
       rxBytes: toNumber(row?.incoming_bytes ?? row?.in_bytes, 0),
       phase2Selectors: selectors,
     });
+  }
+
+  // Event-log fallback when monitor endpoints omit auth or VPN timestamps/durations (e.g. passive FSSO / older FortiOS)
+  const needAuthEventRecovery = matchedAuthRecords.some((r) => r.durationSec === null || r.durationSec === 0);
+  const needVpnEventRecovery = matchedTunnels.some((t) => t.durationSec === null || t.durationSec === 0);
+  if (needAuthEventRecovery || needVpnEventRecovery) {
+    const recoveredStarts = await recoverFortiEventStartTimes({
+      connectorId: connector.id,
+      vdom: firewallSystem.vdom,
+      needAuth: needAuthEventRecovery,
+      needVpn: needVpnEventRecovery,
+      preferredStore:
+        retainedLogSource === 'disk' || retainedLogSource === 'memory' || retainedLogSource === 'fortianalyzer'
+          ? retainedLogSource
+          : undefined,
+      tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+      bypassCache: pollMode === 'full',
+    }).catch(() => null);
+
+    if (recoveredStarts) {
+      for (const rec of matchedAuthRecords) {
+        if (rec.durationSec === null || rec.durationSec === 0) {
+          const shortU = normalizeShortUsername(rec.username).toLowerCase();
+          const startMs =
+            (shortU && shortU !== '-' ? recoveredStarts.authStartsByUser.get(shortU) : undefined) ??
+            (rec.ipAddress !== '-' ? recoveredStarts.authStartsByIp.get(rec.ipAddress) : undefined);
+          if (startMs !== undefined) {
+            const elapsed = Math.max(0, Math.floor((fgNowMs - startMs) / 1000));
+            if (elapsed > 0 || rec.durationSec === null) rec.durationSec = elapsed;
+          }
+        }
+      }
+      for (const tun of matchedTunnels) {
+        if (tun.durationSec === null || tun.durationSec === 0) {
+          const shortU = normalizeShortUsername(tun.username).toLowerCase();
+          const startMs =
+            (shortU && shortU !== '-' ? recoveredStarts.vpnStartsByUser.get(shortU) : undefined) ??
+            (tun.assignedTunnelIp !== '-' ? recoveredStarts.vpnStartsByIp.get(tun.assignedTunnelIp) : undefined) ??
+            (tun.remotePublicIp !== '-' ? recoveredStarts.vpnStartsByIp.get(tun.remotePublicIp) : undefined);
+          if (startMs !== undefined) {
+            const elapsed = Math.max(0, Math.floor((fgNowMs - startMs) / 1000));
+            if (elapsed > 0 || tun.durationSec === null) tun.durationSec = elapsed;
+          }
+        }
+      }
+    }
   }
 
   // Policy CMDB lookup map
@@ -3276,8 +3998,14 @@ async function executeFortigateInspectionCore(params: {
       totalBytes: totBytes,
       txPackets: toNumber(raw?.sentpkt ?? raw?.tx_packets, 0),
       rxPackets: toNumber(raw?.rcvdpkt ?? raw?.rx_packets, 0),
-      durationSec: toNullableNumber(raw?.duration),
-      expirySec: toNullableNumber(raw?.expiry),
+      durationSec: resolveFortiDurationSec({
+        durationCandidates: [raw?.duration, raw?.duration_sec, raw?.age, raw?.session_duration],
+        timestampCandidates: [raw?.start_time, raw?.start],
+        referenceNowMs: fgNowMs,
+        tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+        uptimeSec: clockCalibration.uptimeSec,
+      }),
+      expirySec: toNullableNumber(raw?.expiry ?? raw?.expire ?? raw?.timeout),
     });
 
     if (pid !== null) {
@@ -3462,7 +4190,12 @@ async function executeFortigateInspectionCore(params: {
       txBytes,
       rxBytes,
       totalBytes: totBytes,
-      durationSec: toNullableNumber(raw?.duration),
+      durationSec: resolveFortiDurationSec({
+        durationCandidates: [raw?.duration, raw?.duration_sec],
+        referenceNowMs: fgNowMs,
+        tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+        uptimeSec: clockCalibration.uptimeSec,
+      }),
       logSource: retainedLogSource === 'memory' || retainedLogSource === 'fortianalyzer' ? retainedLogSource : 'disk',
     });
 
@@ -4713,10 +5446,13 @@ export async function triggerFortigateFirewallAuth(params: {
           sourceInterface: extractScalarName(matchedRow?.srcintf) || '-',
           method: String(matchedRow?.method || matchedRow?.src_type || 'firewall').trim(),
           server: extractScalarName(matchedRow?.server) || effectiveAuthServer || '-',
-          durationSec: toNullableNumber(matchedRow?.duration),
-          expirySec: toNullableNumber(matchedRow?.expiry),
-          txBytes: toNumber(matchedRow?.tx_bytes, 0),
-          rxBytes: toNumber(matchedRow?.rx_bytes, 0),
+          durationSec: resolveFortiDurationSec({
+            durationCandidates: [matchedRow?.duration, matchedRow?.duration_sec, matchedRow?.online_time],
+            timestampCandidates: [matchedRow?.start_time, matchedRow?.login_time, matchedRow?.last_login_timestamp],
+          }),
+          expirySec: toNullableNumber(matchedRow?.expiry ?? matchedRow?.expire ?? matchedRow?.expiry_sec),
+          txBytes: toNumber(matchedRow?.tx_bytes ?? matchedRow?.sentbyte, 0),
+          rxBytes: toNumber(matchedRow?.rx_bytes ?? matchedRow?.rcvdbyte, 0),
           vdom: effectiveVdom,
         }
       : null;

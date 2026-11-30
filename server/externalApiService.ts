@@ -442,6 +442,7 @@ export interface InvokeExternalApiResponse<T = any> {
   ok: boolean;
   httpCode: number;
   latencyMs: number;
+  responseDateMs?: number;
   connectorId: string;
   connectorSlug: string;
   connectorName: string;
@@ -629,10 +630,22 @@ export async function invokeExternalApiConnector<T = any>(
     }
   }
 
+  const rawDateHeader = res.headers?.date;
+  const dateHeaderStr = Array.isArray(rawDateHeader) ? rawDateHeader[0] : rawDateHeader;
+  const parsedDateMs =
+    typeof dateHeaderStr === 'string' && dateHeaderStr.trim()
+      ? Date.parse(dateHeaderStr.trim())
+      : NaN;
+  const responseDateMs =
+    Number.isFinite(parsedDateMs) && parsedDateMs > 946_684_800_000
+      ? Math.round(parsedDateMs)
+      : undefined;
+
   return {
     ok: res.httpCode >= 200 && res.httpCode < 300,
     httpCode: res.httpCode,
     latencyMs: res.latencyMs,
+    ...(responseDateMs ? { responseDateMs } : {}),
     connectorId: connector.id,
     connectorSlug: connector.slug,
     connectorName: connector.name,

@@ -2,12 +2,18 @@ import net from 'net';
 import { getExternalApiIntegrationByIdOrSlugFromDb } from './db';
 import { invokeExternalApiConnector } from './externalApiService';
 import {
+  calibrateFortiClock,
   extractAllFortiGroups,
   extractFortiDurationSec,
   extractScalarName,
   extractSessionBytes,
   extractSessionId,
+  FortiClockCalibration,
+  getEffectiveFgNowMs,
+  isFssoCollectorStatusRow,
   listAvailableFortigateConnectors,
+  recoverFortiEventStartTimes,
+  resolveFortiDurationSec,
 } from './fortigateHelpdeskService';
 
 // ============================================================================
@@ -355,6 +361,7 @@ interface StaticMonitorCache {
   cmdbInterfaces: Map<string, CmdbInterfaceMeta>;
   sdwanMemberInterfaces: Set<string>;
   defaultRouteInterfaces: Set<string>;
+  clockCalibration?: FortiClockCalibration;
 }
 
 const STATIC_MONITOR_CACHE = new Map<string, StaticMonitorCache>();
@@ -958,6 +965,7 @@ export async function collectFortigateMonitorSnapshot(params: {
 
     const vdomQuery = vdom ? { vdom } : undefined;
     const diagnostics: FortigateMonitorModuleDiagnostic[] = [];
+    const observedHttpDatesMs: number[] = [];
 
     const callFg = async <T = any>(
       moduleName: string,
@@ -972,6 +980,7 @@ export async function collectFortigateMonitorSnapshot(params: {
           method: 'GET',
           query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
         });
+        if (resp.responseDateMs) observedHttpDatesMs.push(resp.responseDateMs);
         let usedPath = path;
 
         if (!resp.ok && fallbackPath && (resp.httpCode === 404 || resp.httpCode === 400)) {
@@ -986,6 +995,7 @@ export async function collectFortigateMonitorSnapshot(params: {
             method: 'GET',
             query: retryQuery,
           });
+          if (fb.responseDateMs) observedHttpDatesMs.push(fb.responseDateMs);
           if (fb.ok || fb.httpCode !== 404) {
             resp = fb;
             usedPath = fallbackPath;
@@ -1033,6 +1043,27 @@ export async function collectFortigateMonitorSnapshot(params: {
       }
     };
 
+    const fetchFirewallAuthAdaptive = async () => {
+      const primary = await callFg(
+        'firewall_auth',
+        '/api/v2/monitor/user/firewall/select',
+        { include_fsso: 'true', include_wad: 'true' },
+        '/api/v2/monitor/user/firewall/select'
+      );
+      if (primary.ok && extractResultsAny(primary.data).length > 0) return primary;
+      if (primary.ok) {
+        const bare = await callFg(
+          'firewall_auth',
+          '/api/v2/monitor/user/firewall/select',
+          undefined,
+          '/api/v2/monitor/user/firewall'
+        );
+        if (bare.ok && extractResultsAny(bare.data).length > 0) return bare;
+        return primary;
+      }
+      return callFg('firewall_auth', '/api/v2/monitor/user/firewall');
+    };
+
     const cacheKey = `${connector.id}|${vdom || 'default'}`;
     const cachedStatic = STATIC_MONITOR_CACHE.get(cacheKey);
     const useCachedStatic = Boolean(cachedStatic && Date.now() - cachedStatic.cachedAt < STATIC_MONITOR_TTL_MS);
@@ -1064,7 +1095,7 @@ export async function collectFortigateMonitorSnapshot(params: {
         resourceUsageQuery,
         resourceUsageQuery ? '/api/v2/monitor/system/resource/usage' : undefined
       ),
-      callFg('firewall_auth', '/api/v2/monitor/user/firewall/select', undefined, '/api/v2/monitor/user/firewall'),
+      fetchFirewallAuthAdaptive(),
       callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
       callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
       callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
@@ -1081,6 +1112,18 @@ export async function collectFortigateMonitorSnapshot(params: {
             callFg('cmdb_interfaces', '/api/v2/cmdb/system/interface'),
             callFg('cmdb_sdwan', '/api/v2/cmdb/system/sdwan'),
             callFg('routes_ipv4', '/api/v2/monitor/router/ipv4'),
+            invokeExternalApiConnector<any>(connector.id, {
+              relativePath: '/api/v2/monitor/web-ui/state',
+              method: 'GET',
+            }).catch(() => null),
+            invokeExternalApiConnector<any>(connector.id, {
+              relativePath: '/api/v2/monitor/system/time',
+              method: 'GET',
+            }).catch(() => null),
+            invokeExternalApiConnector<any>(connector.id, {
+              relativePath: '/api/v2/cmdb/system/global',
+              method: 'GET',
+            }).catch(() => null),
           ]),
     ]);
 
@@ -1089,6 +1132,9 @@ export async function collectFortigateMonitorSnapshot(params: {
     let cmdbInterfaces = cachedStatic?.cmdbInterfaces || new Map<string, CmdbInterfaceMeta>();
     let sdwanMemberInterfaces = cachedStatic?.sdwanMemberInterfaces || new Set<string>();
     let defaultRouteInterfaces = cachedStatic?.defaultRouteInterfaces || new Set<string>();
+    let webUiStateData: any = null;
+    let sysTimeData: any = null;
+    let globalCmdbData: any = null;
 
     if (useCachedStatic && cachedStatic) {
       diagnostics.push({
@@ -1101,7 +1147,12 @@ export async function collectFortigateMonitorSnapshot(params: {
         cached: true,
       });
     } else if (staticFetchRes) {
-      const [sysStatR, vdomR, cmdbIfR, cmdbSdwanR, ipv4RoutesR] = staticFetchRes;
+      const [sysStatR, vdomR, cmdbIfR, cmdbSdwanR, ipv4RoutesR, webUiStateR, sysTimeR, globalCmdbR] = staticFetchRes;
+      if (webUiStateR?.responseDateMs) observedHttpDatesMs.push(webUiStateR.responseDateMs);
+      if (sysTimeR?.responseDateMs) observedHttpDatesMs.push(sysTimeR.responseDateMs);
+      webUiStateData = webUiStateR?.ok ? webUiStateR.data : null;
+      sysTimeData = sysTimeR?.ok ? sysTimeR.data : null;
+      globalCmdbData = globalCmdbR?.ok ? globalCmdbR.data : null;
       sysStatusData = sysStatR?.ok ? sysStatR.data || {} : {};
       availableVdoms = vdomR?.ok
         ? extractResultsAny(vdomR.data).map((v: any) => String(v?.name || '').trim()).filter(Boolean)
@@ -1142,6 +1193,12 @@ export async function collectFortigateMonitorSnapshot(params: {
           if (mn) sdwanMemberInterfaces.add(mn.toLowerCase());
         }
       }
+      const initialCalibration = calibrateFortiClock({
+        responseDatesMs: observedHttpDatesMs,
+        webUiStateData,
+        sysTimeData,
+        globalCmdbData,
+      });
       if (sysStatR?.ok || cmdbInterfaces.size > 0 || defaultRouteInterfaces.size > 0) {
         STATIC_MONITOR_CACHE.set(cacheKey, {
           cachedAt: Date.now(),
@@ -1150,6 +1207,7 @@ export async function collectFortigateMonitorSnapshot(params: {
           cmdbInterfaces,
           sdwanMemberInterfaces,
           defaultRouteInterfaces,
+          clockCalibration: initialCalibration,
         });
       }
     }
@@ -1171,19 +1229,27 @@ export async function collectFortigateMonitorSnapshot(params: {
       );
     }
 
+    const prelimClockCal = calibrateFortiClock({
+      baseCalibration: useCachedStatic && cachedStatic ? cachedStatic.clockCalibration : null,
+      responseDatesMs: observedHttpDatesMs,
+      webUiStateData,
+      sysTimeData,
+      globalCmdbData,
+    });
     const nowMs = Date.now();
+    const fgNowPrelimMs = getEffectiveFgNowMs(prelimClockCal);
     const collectedAt = new Date(nowMs).toISOString();
     const windowMsMap: Record<Exclude<FortigateMonitorWindow, 'live'>, number> = {
       '1h': 3600 * 1000,
       '24h': 24 * 3600 * 1000,
       '7d': 7 * 86400 * 1000,
     };
-    const logCutoffMs = windowMode !== 'live' ? nowMs - windowMsMap[windowMode] : 0;
+    const logCutoffMs = windowMode !== 'live' ? fgNowPrelimMs - windowMsMap[windowMode] : 0;
 
     // Fetch FortiView historical analytics (Top Sources, Websites, Applications) + multi-page windowed logs when windowMode !== 'live'
     const fetchFortiViewAdaptive = async (reportBy: 'source' | 'website' | 'application'): Promise<any[]> => {
       if (windowMode === 'live') return [];
-      const endSec = Math.floor(nowMs / 1000);
+      const endSec = Math.floor(fgNowPrelimMs / 1000);
       const startSec = Math.floor(logCutoffMs / 1000);
       const fvPeriod = windowMode === '1h' ? '1-hour' : windowMode === '24h' ? '24-hours' : '7-days';
       let r = await callFg(
@@ -1622,9 +1688,26 @@ export async function collectFortigateMonitorSnapshot(params: {
       });
     }
 
+    // Finalize FortiGate clock & TZ calibration using log rows retrieved above
+    const clockCalibration = calibrateFortiClock({
+      baseCalibration: prelimClockCal,
+      responseDatesMs: observedHttpDatesMs,
+      webUiStateData,
+      sysTimeData,
+      globalCmdbData,
+      logRows: [...forwardLogRows, ...webfilterRows, ...dnsLogRows, ...appCtrlLogRows],
+    });
+    const staticMonitorEntry = STATIC_MONITOR_CACHE.get(cacheKey);
+    if (staticMonitorEntry) staticMonitorEntry.clockCalibration = clockCalibration;
+    const fgNowMs = getEffectiveFgNowMs(clockCalibration);
+
     // Parse Authenticated Users (Firewall Auth + FSSO)
     const rawFwAuth = fwAuthRes.ok ? extractResultsAny(fwAuthRes.data).map((r) => ({ ...r, _src: 'firewall' })) : [];
-    const rawFsso = fssoRes.ok ? extractResultsAny(fssoRes.data).map((r) => ({ ...r, _src: 'fsso' })) : [];
+    const rawFsso = fssoRes.ok
+      ? extractResultsAny(fssoRes.data)
+          .filter((r) => !isFssoCollectorStatusRow(r))
+          .map((r) => ({ ...r, _src: 'fsso' }))
+      : [];
     const authUserMap = new Map<string, FortigateMonitorAuthUser>();
 
     for (const row of [...rawFwAuth, ...rawFsso]) {
@@ -1636,14 +1719,33 @@ export async function collectFortigateMonitorSnapshot(params: {
       const rxBytes = toNum(row?.rcvdbyte ?? row?.rcvd_bytes ?? row?.rx_bytes, 0);
       const method = String(row?.method || row?.auth_type || (row._src === 'fsso' ? 'FSSO' : 'Firewall Auth')).trim();
       const groups = extractAllFortiGroups(row);
-      const rowDuration = extractFortiDurationSec(
-        row?.duration,
-        row?.duration_sec,
-        row?.online_time,
-        row?.uptime,
-        row?.start_time,
-        row?.login_time
-      );
+      const rowDuration = resolveFortiDurationSec({
+        durationCandidates: [
+          row?.duration,
+          row?.duration_sec,
+          row?.online_time,
+          row?.age,
+          row?.session_duration,
+          row?.conn_duration,
+          row?.uptime,
+          row?.elapsed,
+        ],
+        timestampCandidates: [
+          row?.start_time,
+          row?.login_time,
+          row?.['login-time'],
+          row?.last_login_timestamp,
+          row?.logon_time,
+          row?.create_time,
+          row?.auth_time,
+          row?.last_auth_time,
+          row?.last_login,
+          row?.last_login_time,
+        ],
+        referenceNowMs: fgNowMs,
+        tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+        uptimeSec: clockCalibration.uptimeSec,
+      });
       const rowExpiry = toNullableNum(row?.expiry ?? row?.expire ?? row?.expiry_sec);
 
       const existingAuth = authUserMap.get(userKey);
@@ -1737,19 +1839,37 @@ export async function collectFortigateMonitorSnapshot(params: {
           remotePort: toNullableNum(sub?.port ?? row?.port),
           twoFactorAuth: row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
           status: 'up',
-          durationSec: extractFortiDurationSec(
-            sub?.duration,
-            row?.duration,
-            sub?.duration_sec,
-            row?.duration_sec,
-            sub?.uptime,
-            row?.uptime,
-            sub?.last_login,
-            row?.last_login,
-            sub?.login_time,
-            row?.login_time,
-            row?.start_time
-          ),
+          durationSec: resolveFortiDurationSec({
+            durationCandidates: [
+              sub?.duration,
+              row?.duration,
+              sub?.duration_sec,
+              row?.duration_sec,
+              sub?.uptime,
+              row?.uptime,
+              sub?.elapsed,
+              row?.elapsed,
+            ],
+            timestampCandidates: [
+              sub?.last_login_timestamp,
+              row?.last_login_timestamp,
+              sub?.login_timestamp,
+              row?.login_timestamp,
+              sub?.last_login,
+              row?.last_login,
+              sub?.start_time,
+              row?.start_time,
+              sub?.create_time,
+              row?.create_time,
+              sub?.login_time,
+              row?.login_time,
+              sub?.last_login_time,
+              row?.last_login_time,
+            ],
+            referenceNowMs: fgNowMs,
+            tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+            uptimeSec: clockCalibration.uptimeSec,
+          }),
           txBytes: txB,
           rxBytes: rxB,
           totalBytes: txB + rxB,
@@ -1790,19 +1910,80 @@ export async function collectFortigateMonitorSnapshot(params: {
         remotePort: toNullableNum(row?.rport),
         twoFactorAuth: null,
         status: statusStr || 'up',
-        durationSec: extractFortiDurationSec(
-          row?.duration,
-          row?.uptime,
-          row?.up_time,
-          row?.creation_time,
-          firstP2Creation
-        ),
+        durationSec: resolveFortiDurationSec({
+          durationCandidates: [
+            row?.duration,
+            row?.uptime,
+            row?.up_time,
+            row?.tun_uptime,
+            row?.elapsed,
+            row?.creation_time,
+            firstP2Creation,
+          ],
+          timestampCandidates: [
+            row?.established,
+            row?.start_time,
+            row?.create_time,
+            row?.last_rekey_time,
+          ],
+          referenceNowMs: fgNowMs,
+          tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+          uptimeSec: clockCalibration.uptimeSec,
+        }),
         txBytes: txB,
         rxBytes: rxB,
         totalBytes: txB + rxB,
         txBps: delta.txBps,
         rxBps: delta.rxBps,
       });
+    }
+
+    // Event-log fallback when monitor endpoints omit auth/VPN timestamps or durations
+    const needAuthRecovery = Array.from(authUserMap.values()).some((a) => a.durationSec === null || a.durationSec === 0);
+    const needVpnRecovery = vpnUsers.some((v) => v.durationSec === null || v.durationSec === 0);
+    if (needAuthRecovery || needVpnRecovery) {
+      const recovered = await recoverFortiEventStartTimes({
+        connectorId: connector.id,
+        vdom: resolvedVdom,
+        needAuth: needAuthRecovery,
+        needVpn: needVpnRecovery,
+        preferredStore: activeStore,
+        tzOffsetMinutes: clockCalibration.tzOffsetMinutes,
+      }).catch(() => null);
+      if (recovered) {
+        for (const a of authUserMap.values()) {
+          if (a.durationSec === null || a.durationSec === 0) {
+            const shortU = normalizeShortUser(a.username).toLowerCase();
+            let startMs = shortU ? recovered.authStartsByUser.get(shortU) : undefined;
+            if (startMs === undefined) {
+              for (const ip of a.allIps) {
+                const hit = recovered.authStartsByIp.get(ip);
+                if (hit !== undefined) {
+                  startMs = hit;
+                  break;
+                }
+              }
+            }
+            if (startMs !== undefined) {
+              const elapsed = Math.max(0, Math.floor((fgNowMs - startMs) / 1000));
+              if (elapsed > 0 || a.durationSec === null) a.durationSec = elapsed;
+            }
+          }
+        }
+        for (const v of vpnUsers) {
+          if (v.durationSec === null || v.durationSec === 0) {
+            const shortU = normalizeShortUser(v.username).toLowerCase();
+            const startMs =
+              (shortU ? recovered.vpnStartsByUser.get(shortU) : undefined) ??
+              (v.assignedTunnelIp !== '-' ? recovered.vpnStartsByIp.get(v.assignedTunnelIp) : undefined) ??
+              (v.remotePublicIp !== '-' ? recovered.vpnStartsByIp.get(v.remotePublicIp) : undefined);
+            if (startMs !== undefined) {
+              const elapsed = Math.max(0, Math.floor((fgNowMs - startMs) / 1000));
+              if (elapsed > 0 || v.durationSec === null) v.durationSec = elapsed;
+            }
+          }
+        }
+      }
     }
 
     // Build IP -> User identity index for correlating sessions & website logs back to users
@@ -2725,8 +2906,8 @@ export async function collectFortigateMonitorSnapshot(params: {
       },
       counts: {
         authenticatedUsers: authenticatedUsers.length,
-        fssoUsers: rawFsso.length,
-        firewallAuthUsers: rawFwAuth.length,
+        fssoUsers: authenticatedUsers.filter((u) => u.method.toLowerCase().includes('fsso')).length,
+        firewallAuthUsers: authenticatedUsers.filter((u) => !u.method.toLowerCase().includes('fsso')).length,
         vpnUsers: vpnUsers.length,
         sslVpnUsers: vpnUsers.filter((v) => v.vpnType.startsWith('ssl')).length,
         ipsecVpnUsers: vpnUsers.filter((v) => v.vpnType.startsWith('ipsec')).length,
