@@ -219,6 +219,7 @@ import {
   HelpdeskReportSectionId,
   HelpdeskSessionReportSnapshot,
 } from '../utils/helpdeskSessionReportExport';
+import { buildTelHref } from '../utils/phoneLinks';
 
 interface HelpDeskViewProps {
   isLightMode: boolean;
@@ -5883,58 +5884,122 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   {activeSessionSummary.loggedInUserExtensions.map((ext, idx) => {
                     const copyKey = `summary-ext-${idx}-${ext}`;
                     const copied = copiedJeaKey === copyKey;
+                    const telHref = buildTelHref(ext);
                     return (
-                      <button
+                      <div
                         key={copyKey}
-                        type="button"
-                        onClick={() => handleCopyText(copyKey, ext)}
-                        title={isEn ? 'Internal extension (click to copy)' : 'شماره داخلی ثبت‌شده در AD (کلیک برای کپی)'}
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                        className={`inline-flex items-center rounded-md border text-[11px] font-medium overflow-hidden transition ${
                           isLightMode
-                            ? 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
-                            : 'bg-sky-500/10 border-sky-500/30 text-sky-200 hover:bg-sky-500/20'
+                            ? 'bg-sky-50 border-sky-200 text-sky-800'
+                            : 'bg-sky-500/10 border-sky-500/30 text-sky-200'
                         }`}
                       >
-                        <Phone className="w-3 h-3 text-sky-500 shrink-0" />
-                        <span>{isEn ? 'Ext:' : 'داخلی:'}</span>
-                        <span className="font-mono font-bold tabular-nums" dir="ltr">
-                          {ext}
-                        </span>
-                        {copied ? (
-                          <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                        {telHref ? (
+                          <a
+                            href={telHref}
+                            title={
+                              isEn
+                                ? `Call extension ${ext} via softphone (${telHref})`
+                                : `تماس با شماره داخلی ${ext} از طریق سافت‌فون`
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 transition ${
+                              isLightMode ? 'hover:bg-sky-100' : 'hover:bg-sky-500/20'
+                            }`}
+                          >
+                            <Phone className="w-3 h-3 text-sky-500 shrink-0" />
+                            <span>{isEn ? 'Ext:' : 'داخلی:'}</span>
+                            <span className="font-mono font-bold tabular-nums underline-offset-2 hover:underline" dir="ltr">
+                              {ext}
+                            </span>
+                          </a>
                         ) : (
-                          <Copy className="w-2.5 h-2.5 opacity-60 shrink-0" />
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5">
+                            <Phone className="w-3 h-3 text-sky-500 shrink-0" />
+                            <span>{isEn ? 'Ext:' : 'داخلی:'}</span>
+                            <span className="font-mono font-bold tabular-nums" dir="ltr">
+                              {ext}
+                            </span>
+                          </span>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(copyKey, ext)}
+                          title={isEn ? 'Copy internal extension' : 'کپی شماره داخلی'}
+                          aria-label={isEn ? `Copy extension ${ext}` : `کپی شماره داخلی ${ext}`}
+                          className={`inline-flex items-center justify-center px-1.5 py-1 border-s transition cursor-pointer ${
+                            isLightMode
+                              ? 'border-sky-200 hover:bg-sky-100 text-sky-700'
+                              : 'border-sky-500/30 hover:bg-sky-500/20 text-sky-200'
+                          }`}
+                        >
+                          {copied ? (
+                            <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Copy className="w-2.5 h-2.5 opacity-75 shrink-0" />
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
 
                   {activeSessionSummary.loggedInUserMobiles.map((mob, idx) => {
                     const copyKey = `summary-mob-${idx}-${mob}`;
                     const copied = copiedJeaKey === copyKey;
+                    const telHref = buildTelHref(mob);
                     return (
-                      <button
+                      <div
                         key={copyKey}
-                        type="button"
-                        onClick={() => handleCopyText(copyKey, mob)}
-                        title={isEn ? 'Registered mobile number (click to copy)' : 'شماره موبایل ثبت‌شده در AD (کلیک برای کپی)'}
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                        className={`inline-flex items-center rounded-md border text-[11px] font-medium overflow-hidden transition ${
                           isLightMode
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/20'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
                         }`}
                       >
-                        <Smartphone className="w-3 h-3 text-emerald-500 shrink-0" />
-                        <span>{isEn ? 'Mobile:' : 'موبایل:'}</span>
-                        <span className="font-mono font-bold tabular-nums" dir="ltr">
-                          {mob}
-                        </span>
-                        {copied ? (
-                          <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                        {telHref ? (
+                          <a
+                            href={telHref}
+                            title={
+                              isEn
+                                ? `Call mobile ${mob} via softphone (${telHref})`
+                                : `تماس با موبایل ${mob} از طریق سافت‌فون`
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 transition ${
+                              isLightMode ? 'hover:bg-emerald-100' : 'hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            <Smartphone className="w-3 h-3 text-emerald-500 shrink-0" />
+                            <span>{isEn ? 'Mobile:' : 'موبایل:'}</span>
+                            <span className="font-mono font-bold tabular-nums underline-offset-2 hover:underline" dir="ltr">
+                              {mob}
+                            </span>
+                          </a>
                         ) : (
-                          <Copy className="w-2.5 h-2.5 opacity-60 shrink-0" />
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5">
+                            <Smartphone className="w-3 h-3 text-emerald-500 shrink-0" />
+                            <span>{isEn ? 'Mobile:' : 'موبایل:'}</span>
+                            <span className="font-mono font-bold tabular-nums" dir="ltr">
+                              {mob}
+                            </span>
+                          </span>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(copyKey, mob)}
+                          title={isEn ? 'Copy mobile number' : 'کپی شماره موبایل'}
+                          aria-label={isEn ? `Copy mobile ${mob}` : `کپی موبایل ${mob}`}
+                          className={`inline-flex items-center justify-center px-1.5 py-1 border-s transition cursor-pointer ${
+                            isLightMode
+                              ? 'border-emerald-200 hover:bg-emerald-100 text-emerald-700'
+                              : 'border-emerald-500/30 hover:bg-emerald-500/20 text-emerald-200'
+                          }`}
+                        >
+                          {copied ? (
+                            <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Copy className="w-2.5 h-2.5 opacity-75 shrink-0" />
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
 

@@ -89,6 +89,7 @@ import {
   deleteHelpdeskUserHistoryItem,
   clearHelpdeskUserHistory,
 } from '../services/api';
+import { buildTelHref, renderHtmlTelLinks } from '../utils/phoneLinks';
 
 interface HelpDeskUsersViewProps {
   isLightMode: boolean;
@@ -1193,8 +1194,8 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
         <div class="card"><div class="k">${escapeHtml(isEn ? 'Job Title / Dept' : 'سمت و دپارتمان')}</div><div class="v">${escapeHtml([data.profile.jobTitle, data.profile.department].filter(Boolean).join(' · ') || '-')}</div></div>
         <div class="card"><div class="k">${escapeHtml(isEn ? 'Office / Employee ID' : 'محل کار / کد پرسنلی')}</div><div class="v">${escapeHtml([data.profile.office, data.profile.employeeId].filter(Boolean).join(' · ') || '-')}</div></div>
         <div class="card"><div class="k">${escapeHtml(isEn ? 'Direct Manager' : 'مدیر مستقیم')}</div><div class="v">${escapeHtml(data.profile.manager?.displayName || '-')}</div></div>
-        <div class="card"><div class="k">${escapeHtml(isEn ? 'Internal Extensions' : 'تلفن داخلی')}</div><div class="v" dir="ltr">${escapeHtml(data.contact.internalPhones.join(', ') || '-')}</div></div>
-        <div class="card"><div class="k">${escapeHtml(isEn ? 'Mobile Numbers' : 'شماره‌های موبایل')}</div><div class="v" dir="ltr">${escapeHtml(data.contact.mobileNumbers.join(', ') || '-')}</div></div>
+        <div class="card"><div class="k">${escapeHtml(isEn ? 'Internal Extensions' : 'تلفن داخلی')}</div><div class="v" dir="ltr">${renderHtmlTelLinks(data.contact.internalPhones, '-')}</div></div>
+        <div class="card"><div class="k">${escapeHtml(isEn ? 'Mobile Numbers' : 'شماره‌های موبایل')}</div><div class="v" dir="ltr">${renderHtmlTelLinks(data.contact.mobileNumbers, '-')}</div></div>
         <div class="card"><div class="k">${escapeHtml(isEn ? 'Primary Email' : 'ایمیل اصلی')}</div><div class="v" dir="ltr">${escapeHtml(data.contact.primaryEmail || '-')}</div></div>
         <div class="card"><div class="k">${escapeHtml(isEn ? 'OU Path' : 'مسیر سازمانی (OU)')}</div><div class="v">${escapeHtml(data.profile.organizationalUnit || '-')}</div></div>
       </div>
@@ -2694,30 +2695,54 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                     </div>
                     {data.contact.internalPhones.length > 0 ? (
                       <div className="space-y-1.5">
-                        {data.contact.internalPhones.map((phone, idx) => (
-                          <div
-                            key={`${phone}-${idx}`}
-                            className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
-                              isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
-                            }`}
-                          >
-                            <span className={`text-xs font-mono font-bold tabular-nums ${textPrimary}`} dir="ltr">
-                              {phone}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(phone, `ext-${idx}`)}
-                              className={`p-1 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
-                              title={isEn ? 'Copy number' : 'کپی شماره'}
+                        {data.contact.internalPhones.map((phone, idx) => {
+                          const telHref = buildTelHref(phone);
+                          return (
+                            <div
+                              key={`${phone}-${idx}`}
+                              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
+                                isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
+                              }`}
                             >
-                              {copiedKey === `ext-${idx}` ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              {telHref ? (
+                                <a
+                                  href={telHref}
+                                  title={
+                                    isEn
+                                      ? `Dial ${phone} via softphone (${telHref})`
+                                      : `شماره‌گیری ${phone} با سافت‌فون`
+                                  }
+                                  className={`inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums underline-offset-2 hover:underline ${
+                                    isLightMode
+                                      ? 'text-sky-700 hover:text-sky-800'
+                                      : 'text-sky-300 hover:text-sky-200'
+                                  }`}
+                                  dir="ltr"
+                                >
+                                  <Phone className="w-3 h-3 shrink-0 opacity-75" />
+                                  <span>{phone}</span>
+                                </a>
                               ) : (
-                                <Copy className="w-3.5 h-3.5" />
+                                <span className={`text-xs font-mono font-bold tabular-nums ${textPrimary}`} dir="ltr">
+                                  {phone}
+                                </span>
                               )}
-                            </button>
-                          </div>
-                        ))}
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(phone, `ext-${idx}`)}
+                                className={`p-1 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                                title={isEn ? 'Copy number' : 'کپی شماره'}
+                                aria-label={isEn ? `Copy ${phone}` : `کپی ${phone}`}
+                              >
+                                {copiedKey === `ext-${idx}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className={`text-xs ${textMuted}`}>
@@ -2741,37 +2766,61 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                     </div>
                     {data.contact.mobileNumbers.length > 0 ? (
                       <div className="space-y-1.5">
-                        {data.contact.mobileNumbers.map((mob, idx) => (
-                          <div
-                            key={`${mob}-${idx}`}
-                            className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
-                              isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className={`text-xs font-mono font-bold tabular-nums ${textPrimary}`} dir="ltr">
-                                {mob}
-                              </span>
-                              {idx === 0 && (
-                                <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-teal-500/15 text-teal-500">
-                                  {isEn ? 'Primary' : 'اصلی'}
-                                </span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(mob, `mob-${idx}`)}
-                              className={`p-1 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
-                              title={isEn ? 'Copy mobile number' : 'کپی شماره موبایل'}
+                        {data.contact.mobileNumbers.map((mob, idx) => {
+                          const telHref = buildTelHref(mob);
+                          return (
+                            <div
+                              key={`${mob}-${idx}`}
+                              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
+                                isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
+                              }`}
                             >
-                              {copiedKey === `mob-${idx}` ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        ))}
+                              <div className="flex items-center gap-2 min-w-0">
+                                {telHref ? (
+                                  <a
+                                    href={telHref}
+                                    title={
+                                      isEn
+                                        ? `Dial ${mob} via softphone (${telHref})`
+                                        : `شماره‌گیری ${mob} با سافت‌فون`
+                                    }
+                                    className={`inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums underline-offset-2 hover:underline ${
+                                      isLightMode
+                                        ? 'text-teal-700 hover:text-teal-800'
+                                        : 'text-teal-300 hover:text-teal-200'
+                                    }`}
+                                    dir="ltr"
+                                  >
+                                    <Smartphone className="w-3 h-3 shrink-0 opacity-75" />
+                                    <span>{mob}</span>
+                                  </a>
+                                ) : (
+                                  <span className={`text-xs font-mono font-bold tabular-nums ${textPrimary}`} dir="ltr">
+                                    {mob}
+                                  </span>
+                                )}
+                                {idx === 0 && (
+                                  <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-teal-500/15 text-teal-500">
+                                    {isEn ? 'Primary' : 'اصلی'}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(mob, `mob-${idx}`)}
+                                className={`p-1 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                                title={isEn ? 'Copy mobile number' : 'کپی شماره موبایل'}
+                                aria-label={isEn ? `Copy ${mob}` : `کپی ${mob}`}
+                              >
+                                {copiedKey === `mob-${idx}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className={`text-xs ${textMuted}`}>
@@ -2786,19 +2835,77 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                   {(data.contact.homePhones.length > 0 || data.contact.faxNumber || data.contact.webPage) && (
                     <div className={`rounded-lg border p-3 text-xs space-y-1.5 ${subSurfaceBg}`}>
                       {data.contact.homePhones.length > 0 && (
-                        <div className="flex justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className={textMuted}>{isEn ? 'Home Phone:' : 'تلفن منزل:'}</span>
-                          <span className={`font-mono ${textPrimary}`} dir="ltr">
-                            {data.contact.homePhones.join(', ')}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2" dir="ltr">
+                            {data.contact.homePhones.map((hp, hpIdx) => {
+                              const telHref = buildTelHref(hp);
+                              const hpKey = `home-${hpIdx}`;
+                              return (
+                                <span key={`${hp}-${hpIdx}`} className="inline-flex items-center gap-1">
+                                  {telHref ? (
+                                    <a
+                                      href={telHref}
+                                      title={isEn ? `Dial ${hp} via softphone` : `تماس با ${hp}`}
+                                      className={`font-mono font-semibold underline-offset-2 hover:underline ${
+                                        isLightMode ? 'text-sky-700' : 'text-sky-300'
+                                      }`}
+                                    >
+                                      {hp}
+                                    </a>
+                                  ) : (
+                                    <span className={`font-mono ${textPrimary}`}>{hp}</span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(hp, hpKey)}
+                                    className={`p-0.5 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                                    title={isEn ? 'Copy number' : 'کپی شماره'}
+                                  >
+                                    {copiedKey === hpKey ? (
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                       {data.contact.faxNumber && (
-                        <div className="flex justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
                           <span className={textMuted}>{isEn ? 'Fax:' : 'فکس:'}</span>
-                          <span className={`font-mono ${textPrimary}`} dir="ltr">
-                            {data.contact.faxNumber}
-                          </span>
+                          <div className="inline-flex items-center gap-1" dir="ltr">
+                            {buildTelHref(data.contact.faxNumber) ? (
+                              <a
+                                href={buildTelHref(data.contact.faxNumber)}
+                                title={isEn ? `Dial ${data.contact.faxNumber} via softphone` : `تماس با ${data.contact.faxNumber}`}
+                                className={`font-mono font-semibold underline-offset-2 hover:underline ${
+                                  isLightMode ? 'text-sky-700' : 'text-sky-300'
+                                }`}
+                              >
+                                {data.contact.faxNumber}
+                              </a>
+                            ) : (
+                              <span className={`font-mono ${textPrimary}`}>
+                                {data.contact.faxNumber}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(data.contact.faxNumber, 'fax-num')}
+                              className={`p-0.5 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                              title={isEn ? 'Copy fax number' : 'کپی شماره فکس'}
+                            >
+                              {copiedKey === 'fax-num' ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
                         </div>
                       )}
                       {data.contact.webPage && (
@@ -5412,16 +5519,97 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                           {
                             k: isEn ? 'Extensions & Mobile Numbers' : 'شماره داخلی و موبایل‌ها',
                             v:
-                              [
-                                data.contact.internalPhones.length > 0
-                                  ? `${isEn ? 'Ext' : 'داخلی'}: ${data.contact.internalPhones.join(', ')}`
-                                  : '',
-                                data.contact.mobileNumbers.length > 0
-                                  ? `${isEn ? 'Mob' : 'موبایل'}: ${data.contact.mobileNumbers.join(', ')}`
-                                  : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' | ') || '-',
+                              data.contact.internalPhones.length === 0 &&
+                              data.contact.mobileNumbers.length === 0 ? (
+                                '-'
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {data.contact.internalPhones.map((phone, pIdx) => {
+                                    const telHref = buildTelHref(phone);
+                                    const key = `sum-ext-${pIdx}`;
+                                    return (
+                                      <span
+                                        key={`${phone}-${pIdx}`}
+                                        className="inline-flex items-center gap-1"
+                                      >
+                                        <span className={`text-[11px] ${textMuted}`}>
+                                          {isEn ? 'Ext:' : 'داخلی:'}
+                                        </span>
+                                        {telHref ? (
+                                          <a
+                                            href={telHref}
+                                            dir="ltr"
+                                            title={isEn ? `Dial ${phone} via softphone` : `تماس با ${phone}`}
+                                            className={`font-mono font-bold underline-offset-2 hover:underline ${
+                                              isLightMode ? 'text-sky-700' : 'text-sky-300'
+                                            }`}
+                                          >
+                                            {phone}
+                                          </a>
+                                        ) : (
+                                          <span className="font-mono font-bold" dir="ltr">
+                                            {phone}
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopy(phone, key)}
+                                          className={`p-0.5 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                                          title={isEn ? 'Copy number' : 'کپی شماره'}
+                                        >
+                                          {copiedKey === key ? (
+                                            <Check className="w-3 h-3 text-emerald-500" />
+                                          ) : (
+                                            <Copy className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      </span>
+                                    );
+                                  })}
+                                  {data.contact.mobileNumbers.map((mob, mIdx) => {
+                                    const telHref = buildTelHref(mob);
+                                    const key = `sum-mob-${mIdx}`;
+                                    return (
+                                      <span
+                                        key={`${mob}-${mIdx}`}
+                                        className="inline-flex items-center gap-1"
+                                      >
+                                        <span className={`text-[11px] ${textMuted}`}>
+                                          {isEn ? 'Mob:' : 'موبایل:'}
+                                        </span>
+                                        {telHref ? (
+                                          <a
+                                            href={telHref}
+                                            dir="ltr"
+                                            title={isEn ? `Dial ${mob} via softphone` : `تماس با ${mob}`}
+                                            className={`font-mono font-bold underline-offset-2 hover:underline ${
+                                              isLightMode ? 'text-teal-700' : 'text-teal-300'
+                                            }`}
+                                          >
+                                            {mob}
+                                          </a>
+                                        ) : (
+                                          <span className="font-mono font-bold" dir="ltr">
+                                            {mob}
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopy(mob, key)}
+                                          className={`p-0.5 rounded hover:bg-teal-500/15 transition cursor-pointer ${textMuted}`}
+                                          title={isEn ? 'Copy mobile number' : 'کپی شماره موبایل'}
+                                        >
+                                          {copiedKey === key ? (
+                                            <Check className="w-3 h-3 text-emerald-500" />
+                                          ) : (
+                                            <Copy className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ),
                           },
                           {
                             k: isEn ? 'Email & Aliases' : 'ایمیل اصلی و جایگزین‌ها',

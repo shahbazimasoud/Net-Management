@@ -9,6 +9,7 @@ import type {
   HelpdeskVirtualMemoryResult,
 } from '../services/api';
 import type { HelpdeskSubTab } from '../services/helpdeskRamSession';
+import { renderHtmlTelLinks } from './phoneLinks';
 
 export type HelpdeskReportSectionId = HelpdeskSubTab;
 
@@ -945,6 +946,24 @@ function renderSectionBody(
         { label: isEn ? 'Target IP / Primary IP' : 'آدرس IP سیستم', valueHtml: `${fmt(h.targetIp)} / ${fmt(h.primaryIp)}`, ltr: true },
         { label: isEn ? 'Operating System' : 'سیستم‌عامل', valueHtml: `${fmt(h.osName)} ${h.osDisplayVersion ? `(${esc(h.osDisplayVersion)})` : ''}`, ltr: true },
         { label: isEn ? 'Domain / Logged User' : 'دامین / کاربر فعال', valueHtml: `${fmt(h.domain)} · ${fmt(h.loggedInUser)}`, ltr: true },
+        ...(Array.isArray(h.loggedInUserExtensions) && h.loggedInUserExtensions.length > 0
+          ? [
+              {
+                label: isEn ? 'Internal Extensions' : 'شماره داخلی',
+                valueHtml: renderHtmlTelLinks(h.loggedInUserExtensions, '—'),
+                ltr: true,
+              },
+            ]
+          : []),
+        ...(Array.isArray(h.loggedInUserMobiles) && h.loggedInUserMobiles.length > 0
+          ? [
+              {
+                label: isEn ? 'Mobile Numbers' : 'شماره موبایل',
+                valueHtml: renderHtmlTelLinks(h.loggedInUserMobiles, '—'),
+                ltr: true,
+              },
+            ]
+          : []),
         { label: isEn ? 'CPU Utilization' : 'مصرف پردازنده (CPU)', valueHtml: `${fmtNum(h.cpu?.usagePercent, '%')} (${fmt(h.cpu?.cores)}C/${fmt(h.cpu?.logicalProcessors)}T)` },
         { label: isEn ? 'Memory Utilization' : 'مصرف حافظه (RAM)', valueHtml: `${fmtNum(h.memory?.usedPercent, '%')} (${fmtNum(h.memory?.usedGb, 'GB')} / ${fmtNum(h.memory?.totalGb, 'GB')})` },
         { label: isEn ? 'System Uptime' : 'مدت روشن بودن (Uptime)', valueHtml: fmt(h.uptimeText), ltr: true },

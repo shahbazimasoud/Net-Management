@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.523.0';
+export const APP_VERSION = '1.524.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.524.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'افزودن لینک تماس مستقیم سافت‌فون (tel:) در کنار دکمه کپی برای شماره‌های داخلی و موبایل',
+    title_en: 'Add Clickable Softphone Dial Links (tel:) Alongside Copy Buttons for Extensions & Mobile Numbers',
+    changes: [
+      'ایجاد ماژول کمکی `src/utils/phoneLinks.ts` (`sanitizeTelDialTarget`، `buildTelHref` و `renderHtmlTelLinks`) برای استانداردسازی امن شماره‌های داخلی، موبایل، منزل و فکس به‌صورت لینک استاندارد `<a href="tel:...">` قابل بازشدن در نرم‌افزارهای سافت‌فون (MicroSIP، 3CX، Zoiper و ...).',
+      'به‌روزرسانی نوار خلاصه نشست فعال در `On-Demand Target Workstation Session` (`HelpDeskView.tsx`) به‌طوری که کلیک روی شماره داخلی یا موبایل سافت‌فون را باز کرده و دکمه مجزای کپی در کنار آن بدون تداخل شماره را در کلیپ‌بورد کپی می‌کند.',
+      'به‌روزرسانی کارت `Phones, Extensions & Mobile Numbers`، جدول `Structured Support Summary Sheet` و خروجی HTML در `HelpDeskUsersView.tsx` و همچنین گزارش جلسات در `helpdeskSessionReportExport.ts` برای پشتیبانی کامل از کلیک جهت شماره‌گیری در کنار حفظ دکمه کپی.'
+    ],
+    changes_en: [
+      'Created `src/utils/phoneLinks.ts` (`sanitizeTelDialTarget`, `buildTelHref`, `renderHtmlTelLinks`) to safely normalize internal extensions, mobile, home, and fax numbers into clickable `<a href="tel:...">` links that invoke the user’s registered softphone.',
+      'Updated the active session summary pills in `On-Demand Target Workstation Session` (`HelpDeskView.tsx`) so clicking the phone number launches the softphone while the adjacent dedicated Copy button copies the number independently.',
+      'Updated the `Phones, Extensions & Mobile Numbers` card, `Structured Support Summary Sheet` table, and HTML report output in `HelpDeskUsersView.tsx` as well as session exports in `helpdeskSessionReportExport.ts` with `tel:` dial links and preserved copy controls.'
+    ]
+  },
   {
     version: '1.523.0',
     releaseDate: '2026-11-30',
