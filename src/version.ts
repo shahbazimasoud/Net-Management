@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.522.0';
+export const APP_VERSION = '1.523.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.523.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'افزودن سازنده گزارش انتخابی HTML و PDF در کارت نشست سیستم کاربر (Agentless Endpoint HelpDesk)',
+    title_en: 'Add Selectable Multi-Tab HTML & PDF Session Report Builder in Agentless Endpoint HelpDesk',
+    changes: [
+      'افزودن دکمه «گزارش (HTML / PDF)» در هدر کارت `اتصال لحظه‌ای به سیستم کاربر (On-Demand Target Workstation Session)` در `HelpDeskView.tsx` برای ساخت گزارش جامع و مستند از داده‌های واقعی نشست.',
+      'ایجاد مودال استاندارد `EndpointSessionReportModal.tsx` منطبق با قوانین پنج‌گانه یونیورسال (مینیمایز در داک پایین، تمام‌صفحه با حریم فوتر `bottom-8`، تم تیره/روشن، دوزبانه بدون تداخل متون و `FieldInfoTooltip` سه‌بخشی) جهت انتخاب دسته‌ای یا تکی از بین ۲۱ تب HelpDesk، نمایش وضعیت لحظه‌ای داده‌های هر بخش و واکشی خودکار بخش‌های دریافت‌نشده.',
+      'توسعه موتور تولید گزارش `helpdeskSessionReportExport.ts` برای تولید فایل مستقل HTML (با قابلیت جستجوی زنده و فهرست بخش‌ها) و خروجی استاندارد چاپی PDF از طریق iframe مخفی و استایل `@media print`، با رعایت کامل سطوح دسترسی RBAC، عدم افشای رمز عبور و پرهیز مطلق از داده‌های ساختگی.'
+    ],
+    changes_en: [
+      'Added a Report (HTML / PDF) action button inside the On-Demand Target Workstation Session card header in `HelpDeskView.tsx`.',
+      'Built `EndpointSessionReportModal.tsx` following all 5 Universal Modal Standards (Close/Minimize/Fullscreen, bottom-8 footer clearance, dark/light contrast, strict bilingual UI, and 3-part `FieldInfoTooltip`), featuring grouped checklist selection across all 21 HelpDesk tabs, live RAM data availability badges, RBAC filtering, and optional on-demand fetching of unloaded sections.',
+      'Created `helpdeskSessionReportExport.ts` to render authentic collected endpoint telemetry into a searchable standalone HTML file or formatted landscape PDF print document via hidden iframe without exposing session passwords or fabricating missing data.'
+    ]
+  },
   {
     version: '1.522.0',
     releaseDate: '2026-11-30',

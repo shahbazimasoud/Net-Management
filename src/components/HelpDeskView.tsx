@@ -214,6 +214,11 @@ import { SwitchPortTab } from './helpdesk/SwitchPortTab';
 import { BrowserHistoryTab } from './helpdesk/BrowserHistoryTab';
 import { BrowserManageTab } from './helpdesk/BrowserManageTab';
 import { CredentialManagerTab } from './helpdesk/CredentialManagerTab';
+import { EndpointSessionReportModal } from './helpdesk/EndpointSessionReportModal';
+import {
+  HelpdeskReportSectionId,
+  HelpdeskSessionReportSnapshot,
+} from '../utils/helpdeskSessionReportExport';
 
 interface HelpDeskViewProps {
   isLightMode: boolean;
@@ -452,6 +457,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const [isJeaModalOpen, setIsJeaModalOpen] = useState(false);
   const [isJeaModalMaximized, setIsJeaModalMaximized] = useState(false);
   const [copiedJeaKey, setCopiedJeaKey] = useState<string | null>(null);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   // Module 1: Health & Processes state (backed by RAM store)
   const healthData = ram.healthData;
@@ -3793,6 +3799,215 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     setIsDiagnosticsModalOpen(false);
   };
 
+  const latestHistoryRef = useRef({
+    historyItems,
+    historyTotal,
+    historyStats,
+    historyError,
+  });
+  latestHistoryRef.current = {
+    historyItems,
+    historyTotal,
+    historyStats,
+    historyError,
+  };
+
+  const buildReportSnapshotFromSource = useCallback(
+    (source: HelpdeskRamState): HelpdeskSessionReportSnapshot => {
+      const hist = latestHistoryRef.current;
+      return {
+        targetIp: source.targetIp.trim(),
+        protocolRequested: source.protocol,
+        sessionUsername: source.username.trim(),
+        operatorName:
+          currentUser?.fullName || currentUser?.username || (isEn ? 'Operator' : 'اپراتور'),
+        collectedAtIso: new Date().toISOString(),
+        healthData: source.healthData,
+        healthError: source.healthError,
+        logonsData: source.logonsData,
+        logonsError: source.logonsError,
+        sharesData: source.sharesData,
+        sharesError: source.sharesError,
+        diskHealthData: source.diskHealthData,
+        diskHealthError: source.diskHealthError,
+        tempScanData: source.tempScanData,
+        tempError: source.tempError,
+        virtualMemoryData: source.virtualMemoryData,
+        virtualMemoryError: source.virtualMemoryError,
+        userProfilesData: source.userProfilesData,
+        userProfilesError: source.userProfilesError,
+        hardwareData: source.hardwareData,
+        hardwareError: source.hardwareError,
+        networkData: source.networkData,
+        networkError: source.networkError,
+        switchPortData: source.switchPortData,
+        switchPortError: source.switchPortError,
+        printerData: source.printerData,
+        printerError: source.printerError,
+        eventData: source.eventData,
+        eventError: source.eventError,
+        programsData: source.programsData,
+        programsError: source.programsError,
+        regionFontsData: source.regionFontsData,
+        regionFontsError: source.regionFontsError,
+        securityAvData: source.securityAvData,
+        securityAvError: source.securityAvError,
+        credentialsData: source.credentialsData,
+        credentialsError: source.credentialsError,
+        browserManageData: source.browserManageData,
+        browserManageError: source.browserManageError,
+        browserHistoryData: source.browserHistoryData,
+        browserHistoryError: source.browserHistoryError,
+        gpoData: source.gpoData,
+        gpoError: source.gpoError,
+        domainUserData: source.domainUserData,
+        domainUserError: source.domainUserError,
+        repairResult: source.repairResult,
+        repairError: source.repairError,
+        batteryData: source.batteryData,
+        batteryError: source.batteryError,
+        servicesStartupData: source.servicesStartupData,
+        servicesStartupError: source.servicesStartupError,
+        msconfigEnvData: source.msconfigEnvData,
+        msconfigEnvError: source.msconfigEnvError,
+        diagnosticsData: source.diagnosticsData,
+        diagnosticsError: source.diagnosticsError,
+        sysInfoData: source.sysInfoData,
+        sysInfoError: source.sysInfoError,
+        updateStatusData: source.updateStatusData,
+        updateStatusError: source.updateStatusError,
+        historyItems: hist.historyItems,
+        historyTotal: hist.historyTotal,
+        historyStats: hist.historyStats,
+        historyError: hist.historyError,
+      };
+    },
+    [currentUser?.fullName, currentUser?.username, isEn]
+  );
+
+  const reportSnapshot = useMemo(
+    () => buildReportSnapshotFromSource(ram),
+    [
+      buildReportSnapshotFromSource,
+      ram,
+      historyItems,
+      historyTotal,
+      historyStats,
+      historyError,
+    ]
+  );
+
+  const handleMinimizeReportModal = () => {
+    const labelTarget =
+      healthData?.hostname || targetIp.trim() || (isEn ? 'Endpoint' : 'سیستم کاربر');
+    dockModal({
+      id: 'modal-helpdesk-session-report',
+      labelEn: `Endpoint Report (${labelTarget})`,
+      labelFa: `گزارش سیستم (${labelTarget})`,
+      badge: 'HTML/PDF',
+      category: 'system',
+      onRestore: () => {
+        undockModal('modal-helpdesk-session-report');
+        setIsReportModalOpen(true);
+      },
+      onClose: () => {
+        undockModal('modal-helpdesk-session-report');
+        setIsReportModalOpen(false);
+      },
+    });
+    setIsReportModalOpen(false);
+  };
+
+  const handleFetchReportSection = async (sectionId: HelpdeskReportSectionId) => {
+    if (sectionId === 'history') {
+      await loadConnectionHistory();
+      return;
+    }
+    if (!targetIp.trim() || !username.trim() || !password) return;
+    switch (sectionId) {
+      case 'health':
+        await handleInspectHealth(undefined, undefined, true);
+        break;
+      case 'logins':
+        await handleInspectLogons();
+        break;
+      case 'disks_shares':
+        await Promise.allSettled([
+          !getHelpdeskRamSnapshot().healthData
+            ? handleInspectHealth(undefined, undefined, true)
+            : Promise.resolve(),
+          handleInspectShares(),
+          handleScanTemp(),
+          handleInspectVirtualMemory(),
+          handleInspectDisks(),
+        ]);
+        break;
+      case 'user_profiles':
+        await handleInspectUserProfiles();
+        break;
+      case 'hardware':
+        await handleInspectHardware();
+        break;
+      case 'hardware_domain':
+        await handleInspectBattery();
+        break;
+      case 'network':
+        await handleInspectNetwork();
+        break;
+      case 'switch_port':
+        await handleTraceSwitchPort();
+        break;
+      case 'printers':
+        await handleInspectPrinters();
+        break;
+      case 'security_av':
+        await handleInspectSecurityAv();
+        break;
+      case 'credentials':
+        if (canViewCredentials) await handleInspectCredentials();
+        break;
+      case 'browser_manage':
+        await handleInspectBrowserManage();
+        break;
+      case 'browser_history':
+        if (canViewBrowserHistory) await handleInspectBrowserHistory();
+        break;
+      case 'programs':
+        await handleInspectPrograms();
+        break;
+      case 'services_startup':
+        await Promise.allSettled([
+          handleInspectServicesStartup(),
+          handleInspectMsconfigEnv(),
+        ]);
+        break;
+      case 'region_fonts':
+        await handleInspectRegionFonts();
+        break;
+      case 'updates':
+        await Promise.allSettled([
+          handleInspectSysInfo(),
+          handleInspectUpdateStatus('auto', true),
+        ]);
+        break;
+      case 'diagnostics':
+        await handleRunDiagnosticsSuite();
+        break;
+      case 'maintenance':
+        await Promise.allSettled([
+          handleInspectGpo(),
+          handleInspectDisks(),
+          canInspectDomainUsers && detectedEndpointActiveUser
+            ? handleInspectDomainUser(undefined, detectedEndpointActiveUser)
+            : Promise.resolve(),
+        ]);
+        break;
+      case 'events':
+        if (canViewEventViewer) await handleInspectEvents();
+        break;
+    }
+  };
+
   const handleJumpToHelpdeskSection = (tab: HelpdeskSubTab, sectionId: string) => {
     pendingScrollSectionRef.current = { tab, sectionId, startedAt: Date.now() };
     setActiveSubTab(tab);
@@ -5280,6 +5495,23 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 : isEn
                 ? 'JEA Endpoint / Port'
                 : 'تنظیم JEA / پورت دلخواه'}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                undockModal('modal-helpdesk-session-report');
+                setIsReportModalOpen(true);
+              }}
+              title={
+                isEn
+                  ? 'Choose HelpDesk tabs to include and export a standalone HTML or PDF report'
+                  : 'انتخاب بخش‌های دلخواه از تب‌های سیستم و دریافت گزارش HTML یا PDF'
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shadow-sm transition cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'Report (HTML / PDF)' : 'گزارش (HTML / PDF)'}</span>
             </button>
           </div>
         </div>
@@ -17530,6 +17762,25 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         onChangeSelectedChecks={setDiagnosticsSelectedChecks}
         onStartRun={(checks) => handleRunDiagnosticsSuite(checks)}
         running={loadingDiagnostics}
+      />
+
+      {/* Selectable Multi-Tab Endpoint Session Report Builder Modal */}
+      <EndpointSessionReportModal
+        isOpen={isReportModalOpen}
+        onClose={() => {
+          undockModal('modal-helpdesk-session-report');
+          setIsReportModalOpen(false);
+        }}
+        onMinimize={handleMinimizeReportModal}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        snapshot={reportSnapshot}
+        canFetchRemote={Boolean(targetIp.trim() && username.trim() && password && canRunDiagnostics)}
+        canViewEventViewer={canViewEventViewer}
+        canViewCredentials={canViewCredentials}
+        canViewBrowserHistory={canViewBrowserHistory}
+        onFetchSection={handleFetchReportSection}
+        getLatestSnapshot={() => buildReportSnapshotFromSource(getHelpdeskRamSnapshot())}
       />
 
       {/* User Session Lock Screen / Sign Out (Logoff) Confirmation Modal */}
