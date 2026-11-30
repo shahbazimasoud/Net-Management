@@ -126,10 +126,12 @@ export function parseNtlmCredentials(rawUsername: string): {
 const NTLMSSP_NEGOTIATE_UNICODE = 0x00000001;
 const NTLMSSP_REQUEST_TARGET = 0x00000004;
 const NTLMSSP_NEGOTIATE_SIGN = 0x00000010;
+const NTLMSSP_NEGOTIATE_SEAL = 0x00000020;
 const NTLMSSP_NEGOTIATE_NTLM = 0x00000200;
 const NTLMSSP_NEGOTIATE_ALWAYS_SIGN = 0x00008000;
 const NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY = 0x00080000;
 const NTLMSSP_NEGOTIATE_128 = 0x20000000;
+const NTLMSSP_NEGOTIATE_KEY_EXCH = 0x40000000;
 const NTLMSSP_NEGOTIATE_56 = 0x80000000;
 
 export const DEFAULT_NTLM_FLAGS =
@@ -141,6 +143,9 @@ export const DEFAULT_NTLM_FLAGS =
     NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY |
     NTLMSSP_NEGOTIATE_128 |
     NTLMSSP_NEGOTIATE_56) >>> 0;
+
+export const WINRM_SEALED_NTLM_FLAGS =
+  (DEFAULT_NTLM_FLAGS | NTLMSSP_NEGOTIATE_SEAL | NTLMSSP_NEGOTIATE_KEY_EXCH) >>> 0;
 
 export function createNtlmType1Buffer(flags = DEFAULT_NTLM_FLAGS): Buffer {
   const buf = Buffer.alloc(32);
@@ -290,8 +295,7 @@ export function createNtlmType3Result(
   const ntResponse = Buffer.concat([ntProofStr, blob]);
 
   // SessionBaseKey = HMAC_MD5(NTOWFv2, NTProofStr)
-  // Without NTLMSSP_NEGOTIATE_KEY_EXCH, ExportedSessionKey === SessionBaseKey
-  const sessionKey = hmacMd5(ntlmv2Hash, ntProofStr);
+  const sessionBaseKey = hmacMd5(ntlmv2Hash, ntProofStr);
 
   // When MsvAvTimestamp is present in TargetInfo, MS-NLMP sets LMv2 response to 24 zero bytes
   const lmResponse = parsedTarget.timestamp
@@ -313,6 +317,14 @@ export function createNtlmType3Result(
       NTLMSSP_NEGOTIATE_NTLM |
       NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY) >>> 0;
 
+  let sessionKey = sessionBaseKey;
+  let encryptedRandomSessionKey = Buffer.alloc(0);
+  if ((negotiatedFlags & NTLMSSP_NEGOTIATE_KEY_EXCH) !== 0) {
+    const exportedSessionKey = crypto.randomBytes(16);
+    encryptedRandomSessionKey = rc4Crypt(createRc4State(sessionBaseKey), exportedSessionKey);
+    sessionKey = exportedSessionKey;
+  }
+
   const headerLen = 64;
   let offset = headerLen;
   const lmOffset = offset;
@@ -325,6 +337,8 @@ export function createNtlmType3Result(
   offset += userBuf.length;
   const wsOffset = offset;
   offset += workstationBuf.length;
+  const encKeyOffset = offset;
+  offset += encryptedRandomSessionKey.length;
 
   const msg = Buffer.alloc(offset);
   msg.write('NTLMSSP\0', 0, 'ascii');
@@ -350,10 +364,9 @@ export function createNtlmType3Result(
   msg.writeUInt16LE(workstationBuf.length, 46);
   msg.writeUInt32LE(wsOffset, 48);
 
-  // EncryptedRandomSessionKey (empty — using SessionBaseKey directly)
-  msg.writeUInt16LE(0, 52);
-  msg.writeUInt16LE(0, 54);
-  msg.writeUInt32LE(offset, 56);
+  msg.writeUInt16LE(encryptedRandomSessionKey.length, 52);
+  msg.writeUInt16LE(encryptedRandomSessionKey.length, 54);
+  msg.writeUInt32LE(encKeyOffset, 56);
 
   msg.writeUInt32LE(negotiatedFlags, 60);
 
@@ -362,6 +375,9 @@ export function createNtlmType3Result(
   domainBuf.copy(msg, domOffset);
   userBuf.copy(msg, userOffset);
   workstationBuf.copy(msg, wsOffset);
+  if (encryptedRandomSessionKey.length > 0) {
+    encryptedRandomSessionKey.copy(msg, encKeyOffset);
+  }
 
   return {
     type3Buf: msg,
@@ -370,6 +386,189 @@ export function createNtlmType3Result(
     serverDnsDomain: parsedTarget.dnsDomainName,
     negotiatedFlags,
   };
+}
+
+// ============================================================================
+// 1B. PURE-JS RC4 + MS-NLMP / MS-WSMV HTTP-SPNEGO-SESSION-ENCRYPTED SUPPORT
+//     (Immune to OpenSSL 3 legacy provider restrictions on HTTP port 5985)
+// ============================================================================
+
+interface Rc4State {
+  s: Uint8Array;
+  i: number;
+  j: number;
+}
+
+function createRc4State(key: Buffer): Rc4State {
+  const s = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) s[i] = i;
+  let j = 0;
+  for (let i = 0; i < 256; i++) {
+    j = (j + s[i] + key[i % key.length]) & 0xff;
+    const tmp = s[i];
+    s[i] = s[j];
+    s[j] = tmp;
+  }
+  return { s, i: 0, j: 0 };
+}
+
+function rc4Crypt(state: Rc4State, data: Buffer): Buffer {
+  const out = Buffer.allocUnsafe(data.length);
+  const { s } = state;
+  let i = state.i;
+  let j = state.j;
+  for (let k = 0; k < data.length; k++) {
+    i = (i + 1) & 0xff;
+    j = (j + s[i]) & 0xff;
+    const tmp = s[i];
+    s[i] = s[j];
+    s[j] = tmp;
+    out[k] = data[k] ^ s[(s[i] + s[j]) & 0xff];
+  }
+  state.i = i;
+  state.j = j;
+  return out;
+}
+
+function md5Digest(buf: Buffer): Buffer {
+  return crypto.createHash('md5').update(buf).digest();
+}
+
+export interface NtlmWinRmSealContext {
+  clientSigningKey: Buffer;
+  serverSigningKey: Buffer;
+  clientSealState: Rc4State;
+  serverSealState: Rc4State;
+  clientSeqNum: number;
+  serverSeqNum: number;
+  keyExch: boolean;
+}
+
+export function createNtlmWinRmSealContext(
+  sessionKey: Buffer,
+  negotiatedFlags: number
+): NtlmWinRmSealContext {
+  const cSignMagic = Buffer.from('session key to client-to-server signing key magic constant\0', 'ascii');
+  const sSignMagic = Buffer.from('session key to server-to-client signing key magic constant\0', 'ascii');
+  const cSealMagic = Buffer.from('session key to client-to-server sealing key magic constant\0', 'ascii');
+  const sSealMagic = Buffer.from('session key to server-to-client sealing key magic constant\0', 'ascii');
+
+  const clientSigningKey = md5Digest(Buffer.concat([sessionKey, cSignMagic]));
+  const serverSigningKey = md5Digest(Buffer.concat([sessionKey, sSignMagic]));
+  const clientSealingKey = md5Digest(Buffer.concat([sessionKey, cSealMagic]));
+  const serverSealingKey = md5Digest(Buffer.concat([sessionKey, sSealMagic]));
+
+  return {
+    clientSigningKey,
+    serverSigningKey,
+    clientSealState: createRc4State(clientSealingKey),
+    serverSealState: createRc4State(serverSealingKey),
+    clientSeqNum: 0,
+    serverSeqNum: 0,
+    keyExch: (negotiatedFlags & NTLMSSP_NEGOTIATE_KEY_EXCH) !== 0,
+  };
+}
+
+export function sealWinRmSpnegoBody(
+  ctx: NtlmWinRmSealContext,
+  soapXml: string
+): { contentType: string; body: Buffer } {
+  const plain = Buffer.from(soapXml, 'utf-8');
+  const seqBuf = Buffer.alloc(4);
+  seqBuf.writeUInt32LE(ctx.clientSeqNum >>> 0, 0);
+
+  const hmac8 = hmacMd5(ctx.clientSigningKey, Buffer.concat([seqBuf, plain])).subarray(0, 8);
+  const sealedPayload = rc4Crypt(ctx.clientSealState, plain);
+  const checksum = ctx.keyExch ? rc4Crypt(ctx.clientSealState, hmac8) : hmac8;
+
+  const sig = Buffer.alloc(16);
+  sig.writeUInt32LE(1, 0); // NTLMSSP Signature Version = 1
+  checksum.copy(sig, 4);
+  seqBuf.copy(sig, 12);
+  ctx.clientSeqNum = (ctx.clientSeqNum + 1) >>> 0;
+
+  const sigLenBuf = Buffer.alloc(4);
+  sigLenBuf.writeUInt32LE(sig.length, 0);
+
+  const part1 = Buffer.from(
+    `--Encrypted Boundary\r\n` +
+      `Content-Type: application/HTTP-SPNEGO-session-encrypted\r\n` +
+      `OriginalContent: type=application/soap+xml;charset=UTF-8;Length=${plain.length}\r\n` +
+      `--Encrypted Boundary\r\n` +
+      `Content-Type: application/octet-stream\r\n`,
+    'ascii'
+  );
+  const tail = Buffer.from(`--Encrypted Boundary--\r\n`, 'ascii');
+
+  return {
+    contentType:
+      'multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted";boundary="Encrypted Boundary"',
+    body: Buffer.concat([part1, sigLenBuf, sig, sealedPayload, tail]),
+  };
+}
+
+export function unsealWinRmSpnegoBody(
+  ctx: NtlmWinRmSealContext,
+  responseBody: Buffer
+): string {
+  const marker = Buffer.from('Content-Type: application/octet-stream', 'ascii');
+  const mIdx = responseBody.indexOf(marker);
+  if (mIdx === -1) {
+    return responseBody.toString('utf-8');
+  }
+
+  let dataStart = mIdx + marker.length;
+  // Advance past MIME header CRLF (either single \r\n per MS-WSMV or \r\n\r\n)
+  if (responseBody[dataStart] === 0x0d && responseBody[dataStart + 1] === 0x0a) {
+    dataStart += 2;
+  } else if (responseBody[dataStart] === 0x0a) {
+    dataStart += 1;
+  }
+  if (responseBody[dataStart] === 0x0d && responseBody[dataStart + 1] === 0x0a) {
+    dataStart += 2;
+  }
+
+  const endBoundary = Buffer.from('--Encrypted Boundary--', 'ascii');
+  let dataEnd = responseBody.indexOf(endBoundary, dataStart);
+  if (dataEnd === -1) dataEnd = responseBody.length;
+
+  // Check OriginalContent Length if present to trim optional trailing CRLF before boundary
+  const headerText = responseBody.subarray(0, mIdx).toString('ascii');
+  const lenMatch = headerText.match(/Length=(\d+)/i);
+  const expectedPlainLen = lenMatch ? parseInt(lenMatch[1], 10) : -1;
+
+  if (dataStart + 20 > dataEnd) {
+    throw new Error('Malformed encrypted WinRM SPNEGO response block.');
+  }
+
+  const sigLen = responseBody.readUInt32LE(dataStart);
+  if (sigLen < 16 || dataStart + 4 + sigLen > dataEnd) {
+    throw new Error(`Unexpected WinRM SPNEGO signature length (${sigLen}).`);
+  }
+
+  const cipherStart = dataStart + 4 + sigLen;
+  let cipherEnd = dataEnd;
+  if (expectedPlainLen >= 0 && cipherStart + expectedPlainLen <= dataEnd) {
+    cipherEnd = cipherStart + expectedPlainLen;
+  } else if (
+    cipherEnd >= cipherStart + 2 &&
+    responseBody[cipherEnd - 2] === 0x0d &&
+    responseBody[cipherEnd - 1] === 0x0a
+  ) {
+    cipherEnd -= 2;
+  }
+
+  const sealedPayload = responseBody.subarray(cipherStart, cipherEnd);
+  const plainBuf = rc4Crypt(ctx.serverSealState, sealedPayload);
+
+  // Advance server RC4 state past the 8-byte checksum if KEY_EXCH was negotiated
+  if (ctx.keyExch) {
+    const sealedChk = responseBody.subarray(dataStart + 8, dataStart + 16);
+    rc4Crypt(ctx.serverSealState, sealedChk);
+  }
+  ctx.serverSeqNum = (ctx.serverSeqNum + 1) >>> 0;
+
+  return plainBuf.toString('utf-8');
 }
 
 // ============================================================================
@@ -1314,11 +1513,12 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     hSvc = Buffer.from(createSvcRes.subarray(4, 24));
 
     // 5. RStartServiceW (Opnum 19)
-    // Note: cmd.exe does not implement SCM control dispatcher, so Win32 1053 (ERROR_SERVICE_REQUEST_TIMEOUT) is expected after cmd launches!
+    // Note: cmd.exe does not implement SCM control dispatcher, so Win32 1053 (ERROR_SERVICE_REQUEST_TIMEOUT)
+    // or 1067 (ERROR_PROCESS_ABORTED) occurs normally after cmd finishes or detaches!
     const startStub = Buffer.concat([hSvc, Buffer.alloc(8)]); // argc=0, argv=NULL
     const startRes = await rpcCall(19, 'RStartServiceW', startStub);
     const startRc = startRes.length >= 4 ? startRes.readUInt32LE(0) : 0;
-    if (startRc !== 0 && startRc !== 1053) {
+    if (startRc !== 0 && startRc !== 1053 && startRc !== 1067) {
       throw new Error(`RStartServiceW failed with Win32 error ${startRc}.`);
     }
 
@@ -1379,6 +1579,178 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     }
     if (adminTreeId !== null) {
       await client.deleteFileBestEffort(adminTreeId, psRelPath);
+      await client.deleteFileBestEffort(adminTreeId, startedRelPath);
+      await client.deleteFileBestEffort(adminTreeId, outRelPath);
+      await client.deleteFileBestEffort(adminTreeId, errRelPath);
+      await client.deleteFileBestEffort(adminTreeId, doneRelPath);
+      await client.treeDisconnect(adminTreeId);
+    }
+    if (ipcTreeId !== null && pipeFileId) {
+      await client.closeFile(ipcTreeId, pipeFileId);
+    }
+    if (ipcTreeId !== null) {
+      await client.treeDisconnect(ipcTreeId);
+    }
+    await client.logoff();
+    client.destroy();
+  }
+}
+
+/**
+ * Scriptless Domain Admin SMB2/RPC Executor (TCP 445):
+ * Executes a built-in signed Windows System32 command (e.g. `wevtutil.exe`) directly via %COMSPEC% /Q /C
+ * without writing any .ps1 file to %SystemRoot%\Temp or launching powershell.exe (immune to AppLocker/.ps1 blocks).
+ */
+export async function runDomainAdminSmbRpcNativeCmd(opts: {
+  host: string;
+  port?: number;
+  username: string;
+  password: string;
+  buildCmdArgs: (paths: {
+    startedPath: string;
+    outPath: string;
+    errPath: string;
+    donePath: string;
+  }) => string;
+  timeoutMs: number;
+}): Promise<{ stdout: string; stderr: string; exitCode: number; serverDomain: string }> {
+  const port = opts.port || 445;
+  const timeoutMs = Math.max(8000, Math.min(60000, opts.timeoutMs || 20000));
+  const runId = crypto.randomBytes(6).toString('hex');
+  const svcName = `NetTopoCmd_${runId}`;
+  const startedRelPath = `Temp\\nt_cmd_${runId}.started`;
+  const outRelPath = `Temp\\nt_cmd_${runId}.out`;
+  const errRelPath = `Temp\\nt_cmd_${runId}.err`;
+  const doneRelPath = `Temp\\nt_cmd_${runId}.done`;
+
+  const client = new Smb2Client(opts.host, port, Math.min(timeoutMs, 35000));
+  let ipcTreeId: number | null = null;
+  let adminTreeId: number | null = null;
+  let pipeFileId: Buffer | null = null;
+  let hScm: Buffer | null = null;
+  let hSvc: Buffer | null = null;
+  let callId = 1;
+
+  const rpcCall = async (opnum: number, opName: string, stub: Buffer): Promise<Buffer> => {
+    if (ipcTreeId === null || !pipeFileId) throw new Error('SVCCTL pipe is not open.');
+    const reqPkt = buildDceRpcRequest(callId++, opnum, stub);
+    const resp = await client.pipeTransceive(ipcTreeId, pipeFileId, reqPkt);
+    return parseDceRpcResponseStub(resp, opName);
+  };
+
+  try {
+    await client.connect();
+    await client.negotiate();
+    const { serverDomain } = await client.authenticate(opts.username, opts.password);
+
+    adminTreeId = await client.treeConnect('ADMIN$');
+    ipcTreeId = await client.treeConnect('IPC$');
+    const openedPipe = await client.createFile(ipcTreeId, 'svcctl', {
+      desiredAccess: 0x0012019f,
+      shareAccess: 0x00000003,
+      createDisposition: 1,
+      createOptions: 0x00000040,
+      fileAttributes: 0,
+    });
+    pipeFileId = openedPipe.fileId;
+
+    const bindResp = await client.pipeTransceive(ipcTreeId, pipeFileId, buildDceRpcBind(callId++));
+    if (bindResp.length < 24 || bindResp[2] !== 12) {
+      throw new Error('Windows Service Control Manager (\\pipe\\svcctl) rejected DCERPC Bind.');
+    }
+
+    const openScmStub = Buffer.alloc(12);
+    openScmStub.writeUInt32LE(0, 0);
+    openScmStub.writeUInt32LE(0, 4);
+    openScmStub.writeUInt32LE(0x000f003f, 8);
+    const scmRes = await rpcCall(15, 'ROpenSCManagerW', openScmStub);
+    if (scmRes.length < 24) throw new Error('Invalid ROpenSCManagerW response.');
+    const scmRc = scmRes.readUInt32LE(20);
+    if (scmRc !== 0) {
+      throw new Error(`ROpenSCManagerW failed with Win32 error ${scmRc}.`);
+    }
+    hScm = Buffer.from(scmRes.subarray(0, 20));
+
+    const cmdLine = opts.buildCmdArgs({
+      startedPath: `%SystemRoot%\\${startedRelPath}`,
+      outPath: `%SystemRoot%\\${outRelPath}`,
+      errPath: `%SystemRoot%\\${errRelPath}`,
+      donePath: `%SystemRoot%\\${doneRelPath}`,
+    });
+
+    const svcNameNdr = encodeNdrUnicodeString(svcName);
+    const displayNameNdr = encodeNdrUnicodeString(`NetTopology Native Query (${runId})`, 0x00020000);
+    const svcParams = Buffer.alloc(16);
+    svcParams.writeUInt32LE(0x000f01ff, 0);
+    svcParams.writeUInt32LE(0x00000010, 4);
+    svcParams.writeUInt32LE(0x00000003, 8);
+    svcParams.writeUInt32LE(0x00000000, 12);
+    const binPathNdr = encodeNdrUnicodeString(cmdLine);
+    const tailNulls = Buffer.alloc(28);
+
+    const createSvcRes = await rpcCall(
+      12,
+      'RCreateServiceW',
+      Buffer.concat([hScm, svcNameNdr, displayNameNdr, svcParams, binPathNdr, tailNulls])
+    );
+    if (createSvcRes.length < 28) throw new Error('Invalid RCreateServiceW response.');
+    const createRc = createSvcRes.readUInt32LE(24);
+    if (createRc !== 0) {
+      throw new Error(`RCreateServiceW failed with Win32 error ${createRc}.`);
+    }
+    hSvc = Buffer.from(createSvcRes.subarray(4, 24));
+
+    const startRes = await rpcCall(19, 'RStartServiceW', Buffer.concat([hSvc, Buffer.alloc(8)]));
+    const startRc = startRes.length >= 4 ? startRes.readUInt32LE(0) : 0;
+    if (startRc !== 0 && startRc !== 1053 && startRc !== 1067) {
+      throw new Error(`RStartServiceW failed with Win32 error ${startRc}.`);
+    }
+
+    await rpcCall(2, 'RDeleteService', hSvc).catch(() => {});
+    await rpcCall(0, 'RCloseServiceHandle', hSvc).catch(() => {});
+    hSvc = null;
+    await rpcCall(0, 'RCloseServiceHandle', hScm).catch(() => {});
+    hScm = null;
+
+    const deadline = Date.now() + timeoutMs;
+    let doneBuf: Buffer | null = null;
+    let pollIdx = 0;
+    while (Date.now() < deadline) {
+      doneBuf = await client.readFileIfExists(adminTreeId, doneRelPath);
+      if (doneBuf !== null) break;
+      const delayMs = pollIdx < 10 ? 100 : pollIdx < 25 ? 200 : 350;
+      pollIdx++;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+
+    if (doneBuf === null) {
+      const errPreviewBuf = await client.readFileIfExists(adminTreeId, errRelPath).catch(() => null);
+      const errPreview = errPreviewBuf ? errPreviewBuf.toString('utf-8').replace(/^\uFEFF/, '').trim().slice(0, 260) : '';
+      const sec = Math.round(timeoutMs / 1000);
+      throw new Error(
+        `Domain Admin SMB/RPC native query on ${opts.host} timed out after ${sec}s.${errPreview ? ` Details: ${errPreview}` : ''}`
+      );
+    }
+
+    const outBuf = (await client.readFileIfExists(adminTreeId, outRelPath)) || Buffer.alloc(0);
+    const errBuf = (await client.readFileIfExists(adminTreeId, errRelPath)) || Buffer.alloc(0);
+    const exitCodeParsed = parseInt(doneBuf.toString('utf-8').trim(), 10);
+
+    return {
+      stdout: outBuf.toString('utf-8').replace(/^\uFEFF/, ''),
+      stderr: errBuf.toString('utf-8').replace(/^\uFEFF/, ''),
+      exitCode: Number.isFinite(exitCodeParsed) ? exitCodeParsed : 0,
+      serverDomain,
+    };
+  } finally {
+    if (hSvc && ipcTreeId !== null && pipeFileId) {
+      await rpcCall(2, 'RDeleteService', hSvc).catch(() => {});
+      await rpcCall(0, 'RCloseServiceHandle', hSvc).catch(() => {});
+    }
+    if (hScm && ipcTreeId !== null && pipeFileId) {
+      await rpcCall(0, 'RCloseServiceHandle', hScm).catch(() => {});
+    }
+    if (adminTreeId !== null) {
       await client.deleteFileBestEffort(adminTreeId, startedRelPath);
       await client.deleteFileBestEffort(adminTreeId, outRelPath);
       await client.deleteFileBestEffort(adminTreeId, errRelPath);

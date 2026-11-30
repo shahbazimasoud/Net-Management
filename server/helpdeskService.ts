@@ -12,9 +12,15 @@ import {
   buildBsodAnalysis,
 } from './helpdeskEventCatalog';
 import {
+  DEFAULT_NTLM_FLAGS,
+  WINRM_SEALED_NTLM_FLAGS,
+  NtlmWinRmSealContext,
   createNtlmType1Buffer,
   createNtlmType3Result,
+  createNtlmWinRmSealContext,
   parseNtlmCredentials,
+  sealWinRmSpnegoBody,
+  unsealWinRmSpnegoBody,
   wrapSpnegoNegTokenInit,
   wrapSpnegoNegTokenResp,
   runDomainAdminSmbRpcPowerShell,
@@ -826,8 +832,8 @@ function escapeXml(val: string): string {
 //    Supports NTLMv2, SPNEGO Negotiate (AD default), UPN (user@domain), Basic
 // ============================================================================
 
-// WinRM HTTP/HTTPS NTLM flags: Unicode | RequestTarget | NTLM | AlwaysSign | ExtendedSessionSecurity
-const WINRM_NTLM_FLAGS = 0x00088205;
+// WinRM HTTP/HTTPS NTLM flags: Full 128-bit NTLMv2 session security + signing (required by AD DCs)
+const WINRM_NTLM_FLAGS = DEFAULT_NTLM_FLAGS;
 
 class NativeWinRmSession {
   private host: string;
@@ -837,7 +843,8 @@ class NativeWinRmSession {
   private password: string;
   private timeoutMs: number;
   private agent: http.Agent | https.Agent;
-  private authMode: 'unknown' | 'ntlm' | 'negotiate' | 'basic' = 'unknown';
+  private authMode: 'unknown' | 'ntlm' | 'negotiate' | 'negotiate-sealed' | 'basic' = 'unknown';
+  private sealCtx: NtlmWinRmSealContext | null = null;
 
   constructor(opts: {
     host: string;
@@ -853,30 +860,44 @@ class NativeWinRmSession {
     this.username = opts.username;
     this.password = opts.password;
     this.timeoutMs = opts.timeoutMs;
+    this.agent = this.createAgent();
+  }
+
+  private createAgent(): http.Agent | https.Agent {
     // Keep-Alive is mandatory for NTLM/Negotiate connection-bound authentication
-    this.agent = opts.useHttps
+    return this.useHttps
       ? new https.Agent({ keepAlive: true, maxSockets: 1, rejectUnauthorized: false })
       : new http.Agent({ keepAlive: true, maxSockets: 1 });
   }
 
+  private resetAgent() {
+    try {
+      this.agent.destroy();
+    } catch {}
+    this.agent = this.createAgent();
+  }
+
   destroy() {
+    this.sealCtx = null;
     try {
       this.agent.destroy();
     } catch {}
   }
 
   private rawPost(
-    body: string,
+    body: string | Buffer,
     authHeader?: string,
-    timeoutOverrideMs?: number
-  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+    timeoutOverrideMs?: number,
+    contentType = 'application/soap+xml;charset=UTF-8'
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string; bodyBuf: Buffer }> {
     const reqTimeout = Math.max(2500, timeoutOverrideMs || this.timeoutMs);
     return new Promise((resolve, reject) => {
       const lib = this.useHttps ? https : http;
-      const bodyBuf = Buffer.from(body, 'utf-8');
+      const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf-8');
       const headers: Record<string, string | number> = {
-        'Content-Type': 'application/soap+xml;charset=UTF-8',
+        'Content-Type': contentType,
         'Content-Length': bodyBuf.length,
+        'User-Agent': 'Microsoft WinRM Client',
         Connection: 'keep-alive',
       };
       if (authHeader) {
@@ -897,10 +918,12 @@ class NativeWinRmSession {
           const chunks: Buffer[] = [];
           res.on('data', (c: Buffer) => chunks.push(c));
           res.on('end', () => {
+            const rawBuf = Buffer.concat(chunks);
             resolve({
               status: res.statusCode || 0,
               headers: res.headers,
-              body: Buffer.concat(chunks).toString('utf-8'),
+              bodyBuf: rawBuf,
+              body: rawBuf.toString('utf-8'),
             });
           });
         }
@@ -915,41 +938,98 @@ class NativeWinRmSession {
     });
   }
 
+  private decodeResponseBody(
+    res: { headers: http.IncomingHttpHeaders; body: string; bodyBuf: Buffer },
+    activeSealCtx: NtlmWinRmSealContext | null
+  ): string {
+    const ct = String(res.headers['content-type'] || '');
+    if (activeSealCtx && /multipart\/encrypted/i.test(ct)) {
+      return unsealWinRmSpnegoBody(activeSealCtx, res.bodyBuf);
+    }
+    return res.body;
+  }
+
   private async tryNtlmOrNegotiateHandshake(
     scheme: 'NTLM' | 'Negotiate',
     envelopeXml: string,
-    domainOverride?: string,
-    timeoutOverrideMs?: number
+    opts?: {
+      domainOverride?: string;
+      usernameOverride?: string;
+      useSessionEncryption?: boolean;
+      timeoutOverrideMs?: number;
+    }
   ): Promise<{ ok: boolean; status: number; wwwAuth: string; serverNbDomain: string; body: string }> {
-    const type1Buf = createNtlmType1Buffer(WINRM_NTLM_FLAGS);
+    const useSealed = Boolean(opts?.useSessionEncryption && scheme === 'Negotiate');
+    const reqFlags = useSealed ? WINRM_SEALED_NTLM_FLAGS : WINRM_NTLM_FLAGS;
+    const type1Buf = createNtlmType1Buffer(reqFlags);
     const step1Token =
       scheme === 'Negotiate'
         ? wrapSpnegoNegTokenInit(type1Buf).toString('base64')
         : type1Buf.toString('base64');
 
-    const type1Res = await this.rawPost('', `${scheme} ${step1Token}`, timeoutOverrideMs);
+    const type1Res = await this.rawPost('', `${scheme} ${step1Token}`, opts?.timeoutOverrideMs);
     const wwwAuthRaw = type1Res.headers['www-authenticate'];
     const wwwAuth = Array.isArray(wwwAuthRaw) ? wwwAuthRaw.join(', ') : String(wwwAuthRaw || '');
 
     const regex = scheme === 'Negotiate' ? /Negotiate\s+([A-Za-z0-9+/=]+)/i : /NTLM\s+([A-Za-z0-9+/=]+)/i;
     const match = wwwAuth.match(regex);
     if (type1Res.status !== 401 || !match) {
+      if (String(type1Res.headers.connection || '').toLowerCase() === 'close') {
+        this.resetAgent();
+      }
       return { ok: false, status: type1Res.status, wwwAuth, serverNbDomain: '', body: type1Res.body };
     }
 
-    const type3 = createNtlmType3Result(Buffer.from(match[1], 'base64'), this.username, this.password, {
-      domainOverride,
-      requestFlags: WINRM_NTLM_FLAGS,
-    });
+    const type3 = createNtlmType3Result(
+      Buffer.from(match[1], 'base64'),
+      opts?.usernameOverride || this.username,
+      this.password,
+      {
+        domainOverride: opts?.domainOverride,
+        requestFlags: reqFlags,
+      }
+    );
     const step3Token =
       scheme === 'Negotiate'
         ? wrapSpnegoNegTokenResp(type3.type3Buf).toString('base64')
         : type3.type3Buf.toString('base64');
 
-    const authRes = await this.rawPost(envelopeXml, `${scheme} ${step3Token}`, timeoutOverrideMs);
+    let postPayload: string | Buffer = envelopeXml;
+    let postContentType = 'application/soap+xml;charset=UTF-8';
+    let candidateSealCtx: NtlmWinRmSealContext | null = null;
+    if (useSealed) {
+      candidateSealCtx = createNtlmWinRmSealContext(type3.sessionKey, type3.negotiatedFlags);
+      const sealed = sealWinRmSpnegoBody(candidateSealCtx, envelopeXml);
+      postPayload = sealed.body;
+      postContentType = sealed.contentType;
+    }
+
+    const authRes = await this.rawPost(
+      postPayload,
+      `${scheme} ${step3Token}`,
+      opts?.timeoutOverrideMs,
+      postContentType
+    );
     if (authRes.status >= 200 && authRes.status < 300) {
-      this.authMode = scheme === 'Negotiate' ? 'negotiate' : 'ntlm';
-      return { ok: true, status: authRes.status, wwwAuth, serverNbDomain: type3.serverNbDomain, body: authRes.body };
+      if (useSealed && candidateSealCtx) {
+        this.authMode = 'negotiate-sealed';
+        this.sealCtx = candidateSealCtx;
+      } else {
+        this.authMode = scheme === 'Negotiate' ? 'negotiate' : 'ntlm';
+        this.sealCtx = null;
+      }
+      const decodedBody = this.decodeResponseBody(authRes, candidateSealCtx);
+      return {
+        ok: true,
+        status: authRes.status,
+        wwwAuth,
+        serverNbDomain: type3.serverNbDomain,
+        body: decodedBody,
+      };
+    }
+
+    if (String(authRes.headers.connection || '').toLowerCase() === 'close') {
+      this.resetAgent();
     }
     return {
       ok: false,
@@ -973,56 +1053,114 @@ class NativeWinRmSession {
       return r.body;
     }
 
-    // If NTLM/Negotiate already authenticated on keep-alive socket, send directly; if server asks 401 re-negotiate
+    // If Negotiate with session encryption is already established on keep-alive socket, seal & send directly
+    if (this.authMode === 'negotiate-sealed' && this.sealCtx) {
+      const sealed = sealWinRmSpnegoBody(this.sealCtx, envelopeXml);
+      const r = await this.rawPost(sealed.body, undefined, timeoutOverrideMs, sealed.contentType);
+      if (r.status >= 200 && r.status < 300) {
+        return this.decodeResponseBody(r, this.sealCtx);
+      }
+      if (r.status !== 401) {
+        throw new Error(`WinRM SOAP error (HTTP ${r.status}): ${extractSoapFault(r.body)}`);
+      }
+      this.authMode = 'unknown';
+      this.sealCtx = null;
+      this.resetAgent();
+    }
+
+    // If plain NTLM/Negotiate already authenticated on keep-alive socket, send directly; if server asks 401 re-negotiate
     if (this.authMode === 'ntlm' || this.authMode === 'negotiate') {
       const r = await this.rawPost(envelopeXml, undefined, timeoutOverrideMs);
       if (r.status >= 200 && r.status < 300) return r.body;
       if (r.status !== 401) {
         throw new Error(`WinRM SOAP error (HTTP ${r.status}): ${extractSoapFault(r.body)}`);
       }
+      this.authMode = 'unknown';
+      this.resetAgent();
     }
 
     const parsedCred = parseNtlmCredentials(this.username);
     const canRetryWithServerDomain = !parsedCred.domain && !parsedCred.isUpn && !parsedCred.explicitLocal;
+    const samFromUpn = parsedCred.isUpn ? parsedCred.user.split('@')[0].trim() : '';
 
-    // 1. Try NTLM directly (modern NTLMv2 with UPN + MsvAvTimestamp support)
-    const ntlmAttempt = await this.tryNtlmOrNegotiateHandshake('NTLM', envelopeXml, undefined, timeoutOverrideMs);
-    if (ntlmAttempt.ok) return ntlmAttempt.body;
+    const runSchemeWithDomainRetries = async (
+      scheme: 'NTLM' | 'Negotiate',
+      useSessionEncryption: boolean
+    ) => {
+      this.resetAgent();
+      const first = await this.tryNtlmOrNegotiateHandshake(scheme, envelopeXml, {
+        useSessionEncryption,
+        timeoutOverrideMs,
+      });
+      if (first.ok) return first;
 
-    if (ntlmAttempt.status === 401 && canRetryWithServerDomain && ntlmAttempt.serverNbDomain) {
-      const retryNtlm = await this.tryNtlmOrNegotiateHandshake(
-        'NTLM',
-        envelopeXml,
-        ntlmAttempt.serverNbDomain,
-        timeoutOverrideMs
-      );
-      if (retryNtlm.ok) return retryNtlm.body;
-    }
-    if (ntlmAttempt.status >= 400 && ntlmAttempt.status !== 401) {
-      throw new Error(`WinRM SOAP error (HTTP ${ntlmAttempt.status}): ${extractSoapFault(ntlmAttempt.body)}`);
-    }
-
-    // 2. Try SPNEGO Negotiate (default auth scheme on AD domain-joined Windows WinRM)
-    if (ntlmAttempt.status === 401 && /negotiate/i.test(ntlmAttempt.wwwAuth)) {
-      const negAttempt = await this.tryNtlmOrNegotiateHandshake('Negotiate', envelopeXml, undefined, timeoutOverrideMs);
-      if (negAttempt.ok) return negAttempt.body;
-
-      if (negAttempt.status === 401 && canRetryWithServerDomain && negAttempt.serverNbDomain) {
-        const retryNeg = await this.tryNtlmOrNegotiateHandshake(
-          'Negotiate',
-          envelopeXml,
-          negAttempt.serverNbDomain,
-          timeoutOverrideMs
-        );
-        if (retryNeg.ok) return retryNeg.body;
+      if (first.status === 401 && canRetryWithServerDomain && first.serverNbDomain) {
+        this.resetAgent();
+        const retryDom = await this.tryNtlmOrNegotiateHandshake(scheme, envelopeXml, {
+          domainOverride: first.serverNbDomain,
+          useSessionEncryption,
+          timeoutOverrideMs,
+        });
+        if (retryDom.ok) return retryDom;
+        return retryDom;
       }
-      if (negAttempt.status >= 400 && negAttempt.status !== 401) {
-        throw new Error(`WinRM SOAP error (HTTP ${negAttempt.status}): ${extractSoapFault(negAttempt.body)}`);
+
+      if (first.status === 401 && parsedCred.isUpn && samFromUpn && first.serverNbDomain) {
+        this.resetAgent();
+        const retryNb = await this.tryNtlmOrNegotiateHandshake(scheme, envelopeXml, {
+          usernameOverride: `${first.serverNbDomain}\\${samFromUpn}`,
+          useSessionEncryption,
+          timeoutOverrideMs,
+        });
+        if (retryNb.ok) return retryNb;
+        return retryNb;
       }
+
+      return first;
+    };
+
+    let lastStatus = 0;
+    let lastWwwAuth = '';
+    let lastBody = '';
+
+    // 1. Over HTTP (5985): prefer SPNEGO Negotiate with MS-WSMV HTTP-SPNEGO-session-encrypted
+    //    because Windows Server & Domain Controllers enforce AllowUnencrypted=false by default.
+    if (!this.useHttps) {
+      const sealedNeg = await runSchemeWithDomainRetries('Negotiate', true);
+      if (sealedNeg.ok) return sealedNeg.body;
+      lastStatus = sealedNeg.status;
+      lastWwwAuth = sealedNeg.wwwAuth;
+      lastBody = sealedNeg.body;
     }
 
-    // 3. Fallback to Basic Auth if server advertises Basic
-    if (ntlmAttempt.status === 401 && /basic/i.test(ntlmAttempt.wwwAuth)) {
+    // 2. Try SPNEGO Negotiate with 128-bit NTLMv2 (primary on HTTPS 5986, or HTTP when AllowUnencrypted=true)
+    const shouldTryPlainNeg = this.useHttps || !lastWwwAuth || /negotiate/i.test(lastWwwAuth);
+    if (shouldTryPlainNeg) {
+      const plainNeg = await runSchemeWithDomainRetries('Negotiate', false);
+      if (plainNeg.ok) return plainNeg.body;
+      if (plainNeg.status >= 400 && plainNeg.status !== 401) {
+        throw new Error(`WinRM SOAP error (HTTP ${plainNeg.status}): ${extractSoapFault(plainNeg.body)}`);
+      }
+      if (plainNeg.status) lastStatus = plainNeg.status;
+      if (plainNeg.wwwAuth) lastWwwAuth = plainNeg.wwwAuth;
+      if (plainNeg.body) lastBody = plainNeg.body;
+    }
+
+    // 3. Try direct NTLM (128-bit NTLMv2) if server advertises NTLM or didn't advertise Negotiate-only
+    if (!lastWwwAuth || /\bntlm\b/i.test(lastWwwAuth)) {
+      const ntlmAttempt = await runSchemeWithDomainRetries('NTLM', false);
+      if (ntlmAttempt.ok) return ntlmAttempt.body;
+      if (ntlmAttempt.status >= 400 && ntlmAttempt.status !== 401) {
+        throw new Error(`WinRM SOAP error (HTTP ${ntlmAttempt.status}): ${extractSoapFault(ntlmAttempt.body)}`);
+      }
+      if (ntlmAttempt.status) lastStatus = ntlmAttempt.status;
+      if (ntlmAttempt.wwwAuth) lastWwwAuth = ntlmAttempt.wwwAuth;
+      if (ntlmAttempt.body) lastBody = ntlmAttempt.body;
+    }
+
+    // 4. Fallback to Basic Auth if server advertises Basic
+    if (lastStatus === 401 && /basic/i.test(lastWwwAuth)) {
+      this.resetAgent();
       const basic = `Basic ${Buffer.from(`${this.username}:${this.password}`).toString('base64')}`;
       const basicRes = await this.rawPost(envelopeXml, basic, timeoutOverrideMs);
       if (basicRes.status === 401) {
@@ -1035,13 +1173,17 @@ class NativeWinRmSession {
       return basicRes.body;
     }
 
-    if (ntlmAttempt.status === 401) {
+    if (lastStatus === 401) {
       throw new Error(
-        `WinRM authentication rejected (HTTP 401). Advertised schemes: ${ntlmAttempt.wwwAuth || 'none'}. Verify DOMAIN\\user (or user@domain.local) credentials and WinRM permissions.`
+        `WinRM authentication rejected (HTTP 401). Advertised schemes: ${lastWwwAuth || 'none'}. Verify DOMAIN\\user (or user@domain.local) credentials and WinRM permissions.`
       );
     }
 
-    throw new Error(`Unexpected WinRM HTTP status ${ntlmAttempt.status} from ${this.host}:${this.port}.`);
+    if (lastStatus >= 400) {
+      throw new Error(`WinRM SOAP error (HTTP ${lastStatus}): ${extractSoapFault(lastBody)}`);
+    }
+
+    throw new Error(`Unexpected WinRM HTTP status ${lastStatus} from ${this.host}:${this.port}.`);
   }
 
   async runPowerShellScript(script: string, jeaConfigName?: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {

@@ -10,6 +10,7 @@ import {
   matchAdGroupPatternList,
   matchUserPatternList,
 } from './helpdeskService';
+import { runDomainAdminSmbRpcNativeCmd } from './helpdeskSmbRpcTransport';
 
 export interface HelpdeskAdPolicyContext {
   policy?: HelpdeskPolicyScopeRules | null;
@@ -2251,7 +2252,7 @@ try {
           protocol: params.winrmProtocol || 'auto',
           username: params.adminUsername,
           password: params.adminPassword,
-          timeoutMs: 9000,
+          timeoutMs: 14000,
         },
         psScript
       );
@@ -2363,6 +2364,188 @@ async function boundedDnsLookupIpv4(hostname: string, timeoutMs = 350): Promise<
   }
 }
 
+function qualifyAdminUsernameWithDomain(rawAdmin: string, discoveredDomain?: string): string {
+  const clean = String(rawAdmin || '').trim();
+  if (!clean || clean.includes('\\') || clean.includes('@')) return clean;
+  const dom = String(discoveredDomain || '').trim();
+  if (!dom) return clean;
+  const netbios = dom.includes('.') ? dom.split('.')[0] : dom;
+  return netbios ? `${netbios}\\${clean}` : clean;
+}
+
+function buildSecurityLogonXPathQuery(params: {
+  samAccountName: string;
+  domainName?: string;
+  userPrincipalName?: string;
+}): string | null {
+  const rawSam = String(params.samAccountName || '').trim();
+  const samShort = rawSam.includes('\\')
+    ? rawSam.split('\\').pop()!.trim()
+    : rawSam.includes('@')
+    ? rawSam.split('@')[0].trim()
+    : rawSam;
+  if (!samShort || !/^[a-zA-Z0-9._-]+$/.test(samShort)) {
+    return null;
+  }
+
+  const samVariants: string[] = [];
+  for (const v of [samShort, samShort.toLowerCase(), samShort.toUpperCase()]) {
+    if (v && !samVariants.includes(v)) samVariants.push(v);
+  }
+
+  // Event 4769 often stores TargetUserName as "sam@REALM"
+  const targetUserCandidates = [...samVariants];
+  const cleanDom = String(params.domainName || '').trim();
+  if (cleanDom && /^[a-zA-Z0-9.-]+$/.test(cleanDom)) {
+    for (const suffix of [cleanDom.toUpperCase(), cleanDom.toLowerCase()]) {
+      const candidate = `${samShort.toLowerCase()}@${suffix}`;
+      if (targetUserCandidates.length < 5 && !targetUserCandidates.includes(candidate)) {
+        targetUserCandidates.push(candidate);
+      }
+    }
+  }
+  const cleanUpn = String(params.userPrincipalName || '').trim();
+  if (cleanUpn && /^[a-zA-Z0-9._@-]+$/.test(cleanUpn) && cleanUpn.includes('@')) {
+    if (targetUserCandidates.length < 5 && !targetUserCandidates.includes(cleanUpn)) {
+      targetUserCandidates.push(cleanUpn);
+    }
+  }
+
+  const targetPredicates = targetUserCandidates.slice(0, 5).map((v) => `Data[@Name='TargetUserName']='${v}'`);
+  const userNamePredicates = samVariants.slice(0, 3).map((v) => `Data[@Name='UserName']='${v}'`);
+  const eventDataClause = [...targetPredicates, ...userNamePredicates].join(' or ');
+
+  return `*[System[(EventID=4624 or EventID=4768 or EventID=4769 or EventID=4776) and TimeCreated[timediff(@SystemTime) <= 604800000]] and EventData[(${eventDataClause})]]`;
+}
+
+function decodeXmlEntities(input: string): string {
+  return String(input || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+interface RawDcLogonEvent {
+  eventId: number;
+  timestamp: string;
+  dcHost: string;
+  logonType: string;
+  computerName: string;
+  sourceIp: string;
+  serviceName: string;
+}
+
+function parseWevtutilEventsXml(
+  xmlText: string,
+  targetSamLower: string,
+  fallbackDcHost: string
+): RawDcLogonEvent[] {
+  const cleaned = String(xmlText || '').replace(/\u0000/g, '').replace(/^\uFEFF/, '');
+  const results: RawDcLogonEvent[] = [];
+  const eventRegex = /<Event(?:\s+[^>]*)?>([\s\S]*?)<\/Event>/gi;
+  let evMatch: RegExpExecArray | null;
+
+  while ((evMatch = eventRegex.exec(cleaned)) !== null) {
+    const block = evMatch[1];
+    const idMatch = block.match(/<EventID(?:\s+[^>]*)?>(\d+)<\/EventID>/i);
+    const eventId = idMatch ? Number(idMatch[1]) : 0;
+    if (!eventId) continue;
+
+    const timeMatch = block.match(/<TimeCreated\b[^>]*\bSystemTime=['"]([^'"]+)['"]/i);
+    const rawTs = timeMatch ? timeMatch[1].trim() : '';
+    let isoTs = rawTs;
+    if (rawTs) {
+      const parsedDate = new Date(rawTs);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        isoTs = parsedDate.toISOString();
+      }
+    }
+
+    const compMatch = block.match(/<Computer(?:\s+[^>]*)?>([^<]*)<\/Computer>/i);
+    const dcHost = decodeXmlEntities((compMatch ? compMatch[1] : '').trim()) || fallbackDcHost;
+
+    const data: Record<string, string> = {};
+    const dataRegex = /<Data\b[^>]*\bName=['"]([^'"]+)['"][^>]*(?:\/>|>([\s\S]*?)<\/Data>)/gi;
+    let dMatch: RegExpExecArray | null;
+    while ((dMatch = dataRegex.exec(block)) !== null) {
+      const k = dMatch[1];
+      const v = dMatch[2] !== undefined ? decodeXmlEntities(dMatch[2]).trim() : '';
+      if (k) data[k] = v;
+    }
+
+    const tUser = String(data['TargetUserName'] || data['UserName'] || '').trim().toLowerCase();
+    const tShort = tUser.includes('\\')
+      ? tUser.split('\\').pop()!.trim()
+      : tUser.includes('@')
+      ? tUser.split('@')[0].trim()
+      : tUser;
+    if (tShort !== targetSamLower) continue;
+
+    let rawIp = String(data['IpAddress'] || '').trim().replace(/^::ffff:/i, '');
+    if (rawIp === '-' || rawIp === '::1' || rawIp === '127.0.0.1' || rawIp === '0.0.0.0') {
+      rawIp = '';
+    }
+
+    let ws = '';
+    if (eventId === 4624) {
+      ws = String(data['WorkstationName'] || '').trim();
+    } else if (eventId === 4776) {
+      ws = String(data['Workstation'] || '').trim();
+    }
+    if (ws === '-' || ws === '::1' || ws === '127.0.0.1') {
+      ws = '';
+    }
+    ws = ws.replace(/^\\\\/, '');
+
+    const lt = String(data['LogonType'] || '').trim();
+    if (eventId === 4624 && (lt === '4' || lt === '5' || lt === '0') && !rawIp && !ws) continue;
+    if (!rawIp && !ws) continue;
+
+    const svcRaw = String(data['ServiceName'] || '').trim();
+    const serviceName = svcRaw === 'krbtgt' ? '' : svcRaw;
+
+    results.push({
+      eventId,
+      timestamp: isoTs,
+      dcHost,
+      logonType: lt,
+      computerName: ws,
+      sourceIp: rawIp,
+      serviceName,
+    });
+    if (results.length >= 30) break;
+  }
+
+  return results;
+}
+
+async function queryDcLogonEventsViaWevtutilSmb(params: {
+  host: string;
+  adminUsername: string;
+  adminPassword: string;
+  samLower: string;
+  xpathQuery: string;
+  timeoutMs: number;
+}): Promise<{ host: string; evArr: RawDcLogonEvent[] }> {
+  const res = await runDomainAdminSmbRpcNativeCmd({
+    host: params.host,
+    username: params.adminUsername,
+    password: params.adminPassword,
+    timeoutMs: params.timeoutMs,
+    buildCmdArgs: ({ startedPath, outPath, errPath, donePath }) =>
+      `%COMSPEC% /Q /C (echo 1>"${startedPath}" & "%SystemRoot%\\System32\\wevtutil.exe" qe Security "/q:${params.xpathQuery}" /rd:true /c:35 /f:xml >"${outPath}" 2>"${errPath}" & echo 0>"${donePath}") < NUL`,
+  });
+
+  if (!res.stdout.trim() && res.stderr.trim()) {
+    throw new Error(res.stderr.replace(/\u0000/g, '').trim().slice(0, 320));
+  }
+
+  const evArr = parseWevtutilEventsXml(res.stdout, params.samLower, params.host);
+  return { host: params.host, evArr };
+}
+
 async function collectUserRecentLogonSessions(params: {
   dcHosts: string[];
   samAccountName: string;
@@ -2371,6 +2554,8 @@ async function collectUserRecentLogonSessions(params: {
   winrmProtocol?: HelpdeskProtocol;
   ldapClient?: any;
   defaultNamingContext?: string;
+  domainName?: string;
+  userPrincipalName?: string;
 }): Promise<{
   status: 'available' | 'empty' | 'unavailable';
   noteEn: string;
@@ -2389,15 +2574,35 @@ async function collectUserRecentLogonSessions(params: {
     };
   }
 
+  const xpathQuery = buildSecurityLogonXPathQuery({
+    samAccountName: params.samAccountName,
+    domainName: params.domainName,
+    userPrincipalName: params.userPrincipalName,
+  });
+  const samLower = params.samAccountName.trim().toLowerCase();
   const samB64 = Buffer.from(params.samAccountName, 'utf8').toString('base64');
+  const xpathB64 = Buffer.from(xpathQuery || '', 'utf8').toString('base64');
+
   const psScript = `
 $ErrorActionPreference = 'Stop'
 $targetSam = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${samB64}')).Trim().ToLower()
+$xpath = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${xpathB64}')).Trim()
 $since = (Get-Date).AddDays(-7)
 $out = @()
 
 try {
-  $evts = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4624,4768,4769,4776; StartTime=$since } -MaxEvents 1600 -ErrorAction Stop
+  $evts = @()
+  if ($xpath) {
+    try {
+      $evts = @(Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 40 -ErrorAction Stop)
+    } catch {
+      $evts = @()
+    }
+  }
+  if (-not $evts -or $evts.Count -eq 0) {
+    $evts = @(Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4624,4768,4769,4776; StartTime=$since } -MaxEvents 2500 -ErrorAction Stop)
+  }
+
   foreach ($e in $evts) {
     $hit = $false
     foreach ($pr in $e.Properties) {
@@ -2455,49 +2660,70 @@ try {
 }
 `;
 
+  const proto = params.winrmProtocol || 'auto';
+  const allowNativeSmbWevtutil =
+    Boolean(xpathQuery) && (proto === 'auto' || proto === 'smb_rpc');
+
   const dcResults = await Promise.allSettled(
     uniqueHosts.map(async (host) => {
-      const execRes = await executeHelpdeskPowerShell(
-        {
-          targetIp: host,
-          protocol: params.winrmProtocol || 'auto',
-          username: params.adminUsername,
-          password: params.adminPassword,
-          timeoutMs: 11000,
-        },
-        psScript
-      );
-      const trimmed = execRes.stdout.trim();
-      const sIdx = trimmed.indexOf('{');
-      const eIdx = trimmed.lastIndexOf('}');
-      if (sIdx === -1 || eIdx < sIdx) {
-        throw new Error(`Invalid response from ${host}`);
+      try {
+        const execRes = await executeHelpdeskPowerShell(
+          {
+            targetIp: host,
+            protocol: proto,
+            username: params.adminUsername,
+            password: params.adminPassword,
+            timeoutMs: 20000,
+          },
+          psScript
+        );
+        const trimmed = execRes.stdout.trim();
+        const sIdx = trimmed.indexOf('{');
+        const eIdx = trimmed.lastIndexOf('}');
+        if (sIdx === -1 || eIdx < sIdx) {
+          throw new Error(`Invalid response from ${host}`);
+        }
+        const parsed = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
+        if (!parsed.ok) {
+          throw new Error(String(parsed.error || `Security log denied on ${host}`));
+        }
+        const evArr: any[] = Array.isArray(parsed.events)
+          ? parsed.events
+          : parsed.events
+          ? [parsed.events]
+          : [];
+        return { host, evArr };
+      } catch (psErr: any) {
+        const psMsg = String(psErr?.message || psErr || '');
+        const isSmbAuthHardReject =
+          /Domain Admin SMB\/RPC.*(?:STATUS_LOGON_FAILURE|Invalid credentials|ROpenSCManagerW failed with Win32 error 5)/i.test(
+            psMsg
+          );
+        if (allowNativeSmbWevtutil && xpathQuery && !isSmbAuthHardReject) {
+          try {
+            return await queryDcLogonEventsViaWevtutilSmb({
+              host,
+              adminUsername: params.adminUsername,
+              adminPassword: params.adminPassword,
+              samLower,
+              xpathQuery,
+              timeoutMs: 22000,
+            });
+          } catch (wevtErr: any) {
+            throw new Error(
+              `${psMsg} | Scriptless wevtutil SMB fallback failed: ${wevtErr?.message || wevtErr}`
+            );
+          }
+        }
+        throw psErr;
       }
-      const parsed = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
-      if (!parsed.ok) {
-        throw new Error(String(parsed.error || `Security log denied on ${host}`));
-      }
-      const evArr: any[] = Array.isArray(parsed.events)
-        ? parsed.events
-        : parsed.events
-        ? [parsed.events]
-        : [];
-      return { host, evArr };
     })
   );
 
   let anySucceeded = false;
   const succeededHosts: string[] = [];
   const errors: string[] = [];
-  const rawEvents: Array<{
-    eventId: number;
-    timestamp: string;
-    dcHost: string;
-    logonType: string;
-    computerName: string;
-    sourceIp: string;
-    serviceName: string;
-  }> = [];
+  const rawEvents: RawDcLogonEvent[] = [];
 
   for (let i = 0; i < dcResults.length; i++) {
     const r = dcResults[i];
@@ -2527,11 +2753,11 @@ try {
     return {
       status: 'unavailable',
       noteEn: errText
-        ? `WinRM Security Event Log check unavailable (${errText}). Ensure WinRM and Windows Security Log Audit Logon (4624/4768) are enabled on DCs.`
-        : 'WinRM Security Event Log unavailable on Domain Controllers.',
+        ? `DC Security Event Log check unavailable (${errText}). Ensure WinRM or File/RPC (TCP 445) and Windows Security Log Audit Logon (4624/4768) are enabled on DCs.`
+        : 'DC Security Event Log unavailable on Domain Controllers.',
       noteFa: errText
-        ? `خواندن لاگ امنیتی ورود کاربر از دامین کنترلر در دسترس نبود (${errText}). فعال بودن WinRM و ثبت ممیزی Logon (Event 4624/4768) روی DC را بررسی کنید.`
-        : 'دسترسی WinRM به لاگ امنیتی دامین کنترلر برقرار نشد.',
+        ? `خواندن لاگ امنیتی ورود کاربر از دامین کنترلر در دسترس نبود (${errText}). فعال بودن WinRM یا دسترسی ادمین روی پورت 445 و ثبت ممیزی Logon (Event 4624/4768) روی DC را بررسی کنید.`
+        : 'دسترسی به لاگ امنیتی دامین کنترلر برقرار نشد.',
       sessions: [],
       distinctComputers: [],
     };
@@ -2540,7 +2766,7 @@ try {
   if (rawEvents.length === 0) {
     return {
       status: 'empty',
-      noteEn: `Queried Windows Security Log on ${succeededHosts.join(', ')} (last 7 days, recent events): 0 logon/Kerberos events with client IP or workstation found for ${params.samAccountName}.`,
+      noteEn: `Queried Windows Security Log on ${succeededHosts.join(', ')} (last 7 days): 0 logon/Kerberos events with client IP or workstation found for ${params.samAccountName}.`,
       noteFa: `لاگ امنیتی ویندوز روی دامین کنترلر (${succeededHosts.join('، ')}) در ۷ روز گذشته بررسی شد؛ رویداد ورود یا تیکت کربروس شامل نام سیستم یا آدرس IP برای ${params.samAccountName} در رویدادهای اخیر یافت نشد.`,
       sessions: [],
       distinctComputers: [],
@@ -2952,7 +3178,7 @@ try {
           protocol: params.winrmProtocol || 'auto',
           username: params.adminUsername,
           password: params.adminPassword,
-          timeoutMs: 8500,
+          timeoutMs: 14000,
         },
         psScript
       );
@@ -3422,28 +3648,34 @@ export async function inspectTargetDomainUser(
           err.blockedByException = true;
           throw err;
         }
+        const effectiveWinrmUser = qualifyAdminUsernameWithDomain(
+          adminUsername,
+          winrmRes.connectionInfo.domainName || adConfig?.domain
+        );
         const [evRes, dcRightsRes, logonSessionsRes] = runSecurityStage
           ? await Promise.all([
               collectUserLockoutSecurityEvents({
                 dcHosts: pdcHost ? [pdcHost, fallbackHost] : [fallbackHost],
                 samAccountName: winrmRes.profile.samAccountName,
-                adminUsername,
+                adminUsername: effectiveWinrmUser,
                 adminPassword,
                 winrmProtocol: input.winrmProtocol,
               }).catch(() => null),
               collectDcUserLogonRights({
                 dcHosts: pdcHost ? [pdcHost, fallbackHost] : [fallbackHost],
                 targetSids: winrmSids,
-                adminUsername,
+                adminUsername: effectiveWinrmUser,
                 adminPassword,
                 winrmProtocol: input.winrmProtocol,
               }).catch(() => null),
               collectUserRecentLogonSessions({
                 dcHosts: pdcHost ? [pdcHost, fallbackHost, ...dcCandidates] : [fallbackHost, ...dcCandidates],
                 samAccountName: winrmRes.profile.samAccountName,
-                adminUsername,
+                adminUsername: effectiveWinrmUser,
                 adminPassword,
                 winrmProtocol: input.winrmProtocol,
+                domainName: winrmRes.connectionInfo.domainName || adConfig?.domain,
+                userPrincipalName: winrmRes.profile.userPrincipalName,
               }).catch(() => null),
             ])
           : [null, null, null];
@@ -3759,6 +3991,11 @@ export async function inspectTargetDomainUser(
           .slice(0, 4)
       : [];
 
+    const effectiveDcAdminUser = qualifyAdminUsernameWithDomain(
+      adminUsername,
+      session.domainName || adConfig?.domain
+    );
+
     const [otherDcResults, secEventsResult, dcRightsResult, logonSessionsResult] = runSecurityStage
       ? await Promise.all([
           Promise.all(
@@ -3781,25 +4018,27 @@ export async function inspectTargetDomainUser(
           collectUserLockoutSecurityEvents({
             dcHosts: pdcHost ? [pdcHost, session.host] : [session.host],
             samAccountName: sam,
-            adminUsername,
+            adminUsername: effectiveDcAdminUser,
             adminPassword,
             winrmProtocol: input.winrmProtocol,
           }),
           collectDcUserLogonRights({
             dcHosts: pdcHost ? [pdcHost, session.host] : [session.host],
             targetSids: effectiveUserSids,
-            adminUsername,
+            adminUsername: effectiveDcAdminUser,
             adminPassword,
             winrmProtocol: input.winrmProtocol,
           }),
           collectUserRecentLogonSessions({
             dcHosts: pdcHost ? [pdcHost, session.host, ...otherDcs] : [session.host, ...otherDcs],
             samAccountName: sam,
-            adminUsername,
+            adminUsername: effectiveDcAdminUser,
             adminPassword,
             winrmProtocol: input.winrmProtocol,
             ldapClient: session.client,
             defaultNamingContext: session.defaultNamingContext,
+            domainName: session.domainName || adConfig?.domain,
+            userPrincipalName: upn,
           }),
         ])
       : [

@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.525.0';
+export const APP_VERSION = '1.525.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.525.1',
+    releaseDate: '2026-11-30',
+    type: 'patch',
+    title: 'رفع خطای احراز هویت WinRM (HTTP 401) و تایم‌اوت SMB در دریافت IP و سیستم‌های لاگین‌شده کاربر از دامین کنترلر',
+    title_en: 'Fix WinRM (HTTP 401) & SMB Timeout Failures When Querying DC Logged-In Systems & Client IP History',
+    changes: [
+      'اصلاح پرچم‌های امنیتی مذاکره NTLMv2 در کلاینت بومی WinRM (`helpdeskService.ts`) برای استفاده از رمزنگاری ۱۲۸ بیتی (`NTLMSSP_NEGOTIATE_128` + `SIGN`) مورد نیاز دامین کنترلرهای ویندوز و افزودن پیاده‌سازی کامل رمزنگاری سشن `HTTP-SPNEGO-session-encrypted` روی پورت ۵۹۸۵ (`helpdeskSmbRpcTransport.ts`) جهت سازگاری با تنظیم پیش‌فرض `AllowUnencrypted=false` روی سرورهای ویندوز.',
+      'اولویت‌بندی صحیح مکانیزم `Negotiate` پیش از `NTLM` همراه با تلاش مجدد خودکار دامنه NetBIOS از `MsvAvNbDomainName` هم برای نام‌های کاربری ساده و هم برای فرمت `user@domain` و احراز خودکار دامنه از سشن LDAP در `helpdeskUserService.ts`.',
+      'افزودن موتور جایگزین بدون اسکریپت (`runDomainAdminSmbRpcNativeCmd` + `wevtutil.exe` با خروجی XML) روی پورت ۴۴۵ برای شرایطی که آنتی‌ویروس یا AppLocker اجرای فایل‌های `.ps1` و `powershell.exe` را در مسیر `%SystemRoot%\\Temp` مسدود می‌کنند.',
+      'بهینه‌سازی کوئری رویدادهای امنیتی (`4624/4768/4769/4776`) با فیلتر مستقیم سمت سرور `-FilterXPath` روی دامین کنترلرهای پرترافیک و افزایش تایم‌اوت عملیات SMB/RPC برای جلوگیری از خطای زودهنگام در بخش `Logged-In Systems & Client IP History`.'
+    ],
+    changes_en: [
+      'Upgraded `NativeWinRmSession` (`helpdeskService.ts`) NTLMv2 negotiate flags to full 128-bit session security + signing required by Windows Domain Controllers and implemented pure-JS MS-WSMV `HTTP-SPNEGO-session-encrypted` message sealing/unsealing over HTTP 5985 (`helpdeskSmbRpcTransport.ts`) for DCs enforcing `AllowUnencrypted=false`.',
+      'Prioritized `Negotiate` ahead of `NTLM`, added automatic NetBIOS domain fallback via `MsvAvNbDomainName` for both bare usernames and UPN (`user@domain`) credentials, and qualified bare admin usernames with the active LDAP session domain in `helpdeskUserService.ts`.',
+      'Added a scriptless native SMB2/DCERPC fallback (`runDomainAdminSmbRpcNativeCmd` running `wevtutil.exe qe Security /f:xml` without `.ps1` script files or `powershell.exe`) for Domain Controllers where AppLocker or EDR blocks `%SystemRoot%\\Temp` PowerShell scripts.',
+      'Switched DC logon session lookups (`4624/4768/4769/4776`) to server-side `-FilterXPath` filtering with safe fallback scanning and extended SMB/WinRM timeouts to eliminate premature timeouts in `Logged-In Systems & Client IP History`.'
+    ]
+  },
   {
     version: '1.525.0',
     releaseDate: '2026-11-30',
