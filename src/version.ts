@@ -10,9 +10,32 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.519.1';
+export const APP_VERSION = '1.520.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.520.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'رفع کامل مشکلات نمودار پهنای باند، سایت‌های پربازدید، نمایش IP برنامه‌ها، مودال نمودار اختصاصی اینترفیس و De-auth هوشمند منطبق با نسخه FortiOS',
+    title_en: 'Fix WAN & Focus-User Bandwidth Charts, Top Websites Extraction, App Destination/Source IPs, Per-Interface Chart Modal & FortiOS Version-Aware De-authenticate',
+    changes: [
+      'رفع مشکل خالی‌ماندن نمودار `Internet / WAN Bandwidth Utilization (TX / RX)` در حالت زنده (حفظ شمارنده‌های پایدار هر سشن `PREV_SESSION_COUNTERS`، پشتیبانی از اینترفیس‌های روت پیش‌فرض `/api/v2/monitor/router/ipv4` و فیلدهای `statistics`) و در بازه‌های `1H/24H/7D` (خوانش تمام قالب‌های خروجی `traffic-history/interface` فورتی‌اواس در سطوح VDOM و Global).',
+      'افزودن دکمه و مودال اختصاصی نمودار ترافیک (`FortigateInterfaceChartModal`) روی هر کارت بخش `Internet / WAN Links & Interface Bandwidth` مطابق استانداردهای ۵گانه مودال (دکمه‌های بستن، مینیمایز در `ToolsDock` و تمام‌صفحه، فاصله امن `bottom-8` فوتر، دو تم تیره/روشن، دوزبانه و کادر راهنمای ۳بخشی `FieldInfoTooltip`).',
+      'رفع مشکل خالی‌ماندن بخش‌های حالت `Focus Dashboard on User` (`Bandwidth Timeline — <user>` با تاریخچه زنده کاربر و باکت‌های زمانی لاگ و `Top Sites Visited by Selected User` با ادغام سایت‌های عمومی مرتبط).',
+      'رفع باگ خطای مقیاس زمانی نانو/میلی/ثانیه فورتی‌اواس (`scaleFortiEpochToMs`) و بررسی خودکار مخازن لاگ فعال (`disk` / `memory` / `fortianalyzer`) در اندپوینت‌های `utm/webfilter`، `utm/dns`، `utm/app-ctrl` و `traffic/forward` جهت نمایش واقعی `Top Visited / Seen Websites` بدون داده ساختگی.',
+      'ارتقای بخش `Top Network Applications & Services` برای تبدیل شماره پورت‌ها به نام سرویس‌های استاندارد و نمایش آدرس‌های IP مقصد، هاست‌نیم، شماره پورت و IP مبدا با قابلیت کلیک مستقیم و پرش به هلپ‌دسک.',
+      'افزودن دکمه و مسیر سمت سرور `POST /api/helpdesk/fortigate-monitor/deauth` و بهینه‌سازی `triggerFortigateFirewallAuth` برای تشخیص خودکار نسخه فورتی‌اواس از کانکتور API و ارسال درخواست استاندارد نسخه‌های زیر ۷ (مثل FortiOS 6.4) به‌صورت `POST /api/v2/monitor/user/firewall/deauth?vdom=root` با فرمت آرایه `{ ip: [...], user_type }` و پشتیبانی کامل از `7.x+`.'
+    ],
+    changes_en: [
+      'Fixed empty `Internet / WAN Bandwidth Utilization (TX / RX)` chart in both Live mode (added monotonic `PREV_SESSION_COUNTERS` tracking, default-route WAN interface resolution via `/api/v2/monitor/router/ipv4`, and `statistics` field extraction) and `1H/24H/7D` windows (normalized FortiOS `traffic-history/interface` parsers + VDOM/global and `time_period` fallbacks).',
+      'Added a per-interface chart button on every `Internet / WAN Links & Interface Bandwidth` card opening `FortigateInterfaceChartModal` with Live/`1H`/`24H`/`7D` SVG telemetry, full Universal Modal controls (Close, Minimize to `ToolsDock`, Maximize/Restore), `bottom-8` footer clearance, Dark/Light styling, EN/FA localization, and 3-part `FieldInfoTooltip` guides.',
+      'Fixed `Focus Dashboard on User` (`Bandwidth Timeline — <user>` and `Top Sites Visited by Selected User`) by tracking per-user live rate samples across snapshots, building time-bucketed user `activityTimeline` series for `1H/24H/7D`, and cross-matching `topWebsites` records.',
+      'Fixed FortiOS timestamp scaling (`scaleFortiEpochToMs`) and multi-store log querying (`disk`/`memory`/`fortianalyzer` across `utm/webfilter`, `utm/dns`, `utm/app-ctrl`, and `traffic/forward`) plus DNS IP-to-domain correlation so `Top Visited / Seen Websites` populates from real FortiGate logs.',
+      'Enhanced `Top Network Applications & Services` to resolve well-known service names and display clickable destination IPs, hostnames, ports, and source client IPs.',
+      'Added version-aware `De-auth` action to `HelpDeskFortigateMonitorView` (`POST /api/helpdesk/fortigate-monitor/deauth`) and upgraded `triggerFortigateFirewallAuth` to always pass `?vdom=root` (or detected/selected VDOM) and prioritize FortiOS 6.x payload schemas (`{ ip: [...], user_type }`) when FortiOS version < 7 (e.g., 6.4) is detected.'
+    ]
+  },
   {
     version: '1.519.1',
     releaseDate: '2026-11-30',

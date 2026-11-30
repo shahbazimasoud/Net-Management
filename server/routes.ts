@@ -159,6 +159,7 @@ import {
 } from './helpdeskGroupService';
 import {
   checkFortigateMonitorRateLimit,
+  collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
   FortigateMonitorWindow,
 } from './fortigateMonitorService';
@@ -10296,6 +10297,179 @@ apiRouter.get('/helpdesk/fortigate-monitor/live', async (req: Request, res: Resp
   } catch (err: any) {
     const msg = String(err?.message || 'Failed to collect FortiGate monitor telemetry');
     return res.status(/select|required|invalid/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+// GET /helpdesk/fortigate-monitor/interface-history - Per-interface FortiOS throughput & history
+apiRouter.get('/helpdesk/fortigate-monitor/interface-history', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const connectorId = String(req.query.connectorId || '').trim();
+  const interfaceName = String(req.query.interfaceName || '').trim();
+  const vdom = String(req.query.vdom || '').trim();
+  const windowRaw = String(req.query.window || 'live').trim().toLowerCase();
+  const windowMode: FortigateMonitorWindow =
+    windowRaw === '1h' || windowRaw === '24h' || windowRaw === '7d' ? windowRaw : 'live';
+
+  if (!interfaceName) {
+    return res.status(400).json({
+      success: false,
+      error: 'interfaceName parameter is required.',
+      errorFa: 'نام اینترفیس (interfaceName) الزامی است.',
+    });
+  }
+
+  const rl = checkFortigateMonitorRateLimit(auth.actorName, `${connectorId || 'none'}:${interfaceName}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableFortigateConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: 'No enabled FortiGate REST API connector found in Settings -> API.',
+          errorFa: 'هیچ کانکتور فعال فورتی‌گیت در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const data = await collectFortigateInterfaceTrafficHistory({
+      connectorId: targetConnectorId,
+      interfaceName,
+      vdom,
+      window: windowMode,
+    });
+    return res.json({ success: true, data, rateLimit: rl });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to load interface traffic history');
+    return res.status(/select|required|invalid/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+// POST /helpdesk/fortigate-monitor/deauth - Version-aware firewall/FSSO user de-authenticate from Monitor
+apiRouter.post('/helpdesk/fortigate-monitor/deauth', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'fortigate_monitor');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+
+  const connectorId = String(req.body?.connectorId || '').trim();
+  const targetIp = String(req.body?.targetIp || '').trim();
+  const username = String(req.body?.username || '').trim();
+  const vdom = String(req.body?.vdom || '').trim();
+  const authId = req.body?.authId ?? null;
+  const userType = String(req.body?.userType || '').trim();
+  const operatorUsername = String(req.body?.operatorUsername || '').trim();
+  const operatorPassword = String(req.body?.operatorPassword || '');
+
+  const rl = checkFortigateHelpdeskRateLimit(auth.actorName, connectorId || 'none', 'firewall_auth');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  const opVerify = await verifyHelpdeskOperatorCredentials({
+    sessionUser: {
+      userId: auth.user.userId,
+      username: auth.user.username,
+      userType: auth.user.userType,
+    },
+    operatorUsername,
+    operatorPassword,
+    hasFullAccess: auth.hasFullHelpdeskAccess,
+  });
+
+  if (!opVerify.ok) {
+    const failOp = opVerify as { ok: false; status: number; error: string; errorFa: string };
+    return res.status(failOp.status).json({
+      success: false,
+      error: failOp.error,
+      errorFa: failOp.errorFa,
+    });
+  }
+
+  try {
+    const result = await triggerFortigateFirewallAuth({
+      connectorId,
+      action: 'deauthenticate',
+      targetIp,
+      username,
+      vdom,
+      authId,
+      userType: userType || undefined,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_fortigate_monitor_deauth',
+      title: `لغو احراز هویت فایروال از مانیتور فورتی‌گیت برای ${username || targetIp}`,
+      title_en: `FortiGate Monitor Firewall User De-auth: ${username || targetIp}`,
+      description: result.messageFa,
+      description_en: result.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: result.ok ? 'success' : result.httpCode === 401 || result.httpCode === 403 ? 'denied' : 'failed',
+      severity: result.ok ? 'info' : 'warning',
+      targetName: username || targetIp || connectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        connectorId,
+        targetIp,
+        username,
+        vdom: vdom || 'root',
+        httpCode: result.httpCode,
+        operatorVerified: opVerify.verifiedUsername,
+      },
+    }).catch(() => {});
+
+    if (!result.ok) {
+      return res.status(result.httpCode || 502).json({
+        success: false,
+        httpCode: result.httpCode,
+        error: result.message,
+        errorFa: result.messageFa,
+        rateLimit: rl,
+      });
+    }
+
+    return res.json({
+      success: true,
+      httpCode: result.httpCode,
+      message: result.message,
+      messageFa: result.messageFa,
+      rateLimit: rl,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'FortiGate monitor de-authentication failed');
+    return res.status(502).json({
       success: false,
       error: msg,
       errorFa: msg,

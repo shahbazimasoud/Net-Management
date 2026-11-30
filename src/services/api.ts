@@ -12983,6 +12983,8 @@ export interface FortigateMonitorWanLink {
 }
 
 export interface FortigateMonitorAuthUser {
+  id?: number | string | null;
+  vdom?: string;
   key: string;
   username: string;
   ipAddress: string;
@@ -13031,11 +13033,20 @@ export interface FortigateMonitorUserSiteEntry {
   lastSeen: string;
 }
 
+export interface FortigateMonitorAppDestination {
+  ip: string;
+  hostname: string;
+  port: number | null;
+  sessions: number;
+  bytes: number;
+}
+
 export interface FortigateMonitorUserAppEntry {
   name: string;
   category: string;
   sessions: number;
   bytes: number;
+  destinations?: FortigateMonitorAppDestination[];
 }
 
 export interface FortigateMonitorTopUser {
@@ -13063,6 +13074,7 @@ export interface FortigateMonitorTopUser {
   blockedCount: number;
   topSites: FortigateMonitorUserSiteEntry[];
   topApps: FortigateMonitorUserAppEntry[];
+  activityTimeline?: FortigateMonitorTrafficHistoryPoint[];
 }
 
 export interface FortigateMonitorTopWebsite {
@@ -13087,6 +13099,8 @@ export interface FortigateMonitorTopApplication {
   rxBytes: number;
   totalBytes: number;
   uniqueUsersCount: number;
+  destinations?: FortigateMonitorAppDestination[];
+  srcIps?: string[];
 }
 
 export interface FortigateMonitorSecurityBlock {
@@ -13252,6 +13266,82 @@ export async function exportFortigateMonitorReport(payload: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, `Failed to export FortiGate Monitor report (${res.status})`);
+  }
+  return res.json();
+}
+
+export interface FortigateInterfaceTrafficHistoryResult {
+  collectedAt: string;
+  window: FortigateMonitorWindow;
+  interfaceName: string;
+  vdom: string;
+  interfaceInfo: FortigateMonitorWanLink | null;
+  trafficHistory: FortigateMonitorTrafficHistoryPoint[];
+  diagnostics: Array<{
+    module: string;
+    endpoint: string;
+    ok: boolean;
+    httpCode: number | null;
+    latencyMs: number;
+    recordCount: number;
+    cached?: boolean;
+    error?: string;
+  }>;
+}
+
+export async function fetchFortigateMonitorInterfaceHistory(params: {
+  connectorId?: string;
+  interfaceName: string;
+  vdom?: string;
+  window?: FortigateMonitorWindow;
+}): Promise<{
+  success: boolean;
+  data: FortigateInterfaceTrafficHistoryResult;
+  rateLimit?: any;
+}> {
+  const qs = new URLSearchParams();
+  if (params.connectorId) qs.set('connectorId', params.connectorId);
+  qs.set('interfaceName', params.interfaceName);
+  if (params.vdom) qs.set('vdom', params.vdom);
+  if (params.window) qs.set('window', params.window);
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate-monitor/interface-history?${qs.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `Failed to load interface traffic history (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function triggerFortigateMonitorDeauth(payload: {
+  connectorId: string;
+  targetIp?: string;
+  username?: string;
+  authId?: number | string | null;
+  userType?: string;
+  vdom?: string;
+  operatorUsername: string;
+  operatorPassword: string;
+}): Promise<{
+  success: boolean;
+  httpCode: number;
+  message: string;
+  messageFa?: string;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/fortigate-monitor/deauth`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, `FortiGate de-authentication failed (${res.status})`);
   }
   return res.json();
 }

@@ -43,7 +43,8 @@ export type StandardModalId =
   | 'topology_discovery'
   | 'device_discovery'
   | 'bulk_device_config'
-  | 'password_vault';
+  | 'password_vault'
+  | 'fortigate_iface_chart';
 
 export interface MinimizedStandardModal {
   id: StandardModalId;
@@ -99,6 +100,7 @@ const STANDARD_MODAL_ICONS: Record<StandardModalId, React.ComponentType<{ classN
   device_discovery: Radar,
   bulk_device_config: Sliders,
   password_vault: Lock,
+  fortigate_iface_chart: Activity,
 };
 
 export interface UnifiedDockItem {

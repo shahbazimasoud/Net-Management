@@ -1757,8 +1757,8 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     </div>
                     <span className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
                       {authMode === 'authenticate'
-                        ? 'POST /api/v2/monitor/user/firewall/auth'
-                        : 'POST /api/v2/monitor/user/firewall/deauth'}
+                        ? `POST /api/v2/monitor/user/firewall/auth?vdom=${ram.vdom.trim() || ram.data.firewallSystem.vdom || 'root'}`
+                        : `POST /api/v2/monitor/user/firewall/deauth?vdom=${ram.vdom.trim() || ram.data.firewallSystem.vdom || 'root'}`}
                       {ram.data.firewallSystem.version ? ` · FortiOS ${ram.data.firewallSystem.version}` : ''}
                     </span>
                   </div>

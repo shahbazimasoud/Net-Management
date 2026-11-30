@@ -3507,18 +3507,35 @@ export async function triggerFortigateFirewallAuth(params: {
   let fortiVersion = '';
   let fortiMajorVersion = 0;
   let detectedVdom = '';
-  const cachedStatic = STATIC_CMDB_CACHE.get(`${connector.id}|${requestedVdom || 'root'}`);
-  if (cachedStatic?.sysStatusData) {
-    fortiVersion = String(cachedStatic.sysStatusData?.version || '').trim();
-    detectedVdom = String(cachedStatic.resolvedVdom || cachedStatic.sysStatusData?.vdom || '').trim();
+  const cachedExact = STATIC_CMDB_CACHE.get(`${connector.id}|${requestedVdom || 'root'}`);
+  if (cachedExact?.sysStatusData) {
+    fortiVersion = String(cachedExact.sysStatusData?.version || '').trim();
+    detectedVdom = String(cachedExact.resolvedVdom || cachedExact.sysStatusData?.vdom || '').trim();
+  }
+  if (!fortiVersion) {
+    for (const [cacheKey, entry] of STATIC_CMDB_CACHE.entries()) {
+      if (cacheKey.startsWith(`${connector.id}|`) && entry?.sysStatusData?.version) {
+        fortiVersion = String(entry.sysStatusData.version || '').trim();
+        if (!detectedVdom) {
+          detectedVdom = String(entry.resolvedVdom || entry.sysStatusData?.vdom || '').trim();
+        }
+        break;
+      }
+    }
   }
   if (!fortiVersion) {
     try {
-      const st = await invokeExternalApiConnector<any>(connector.id, {
+      let st = await invokeExternalApiConnector<any>(connector.id, {
         relativePath: '/api/v2/monitor/system/status',
         method: 'GET',
         query: requestedVdom ? { vdom: requestedVdom } : undefined,
       });
+      if ((!st.ok || !(st.data?.version || st.data?.results?.version)) && requestedVdom) {
+        st = await invokeExternalApiConnector<any>(connector.id, {
+          relativePath: '/api/v2/monitor/system/status',
+          method: 'GET',
+        });
+      }
       if (st.ok && st.data) {
         fortiVersion = String(st.data?.version || st.data?.results?.version || '').trim();
         detectedVdom = String(st.data?.vdom || st.data?.results?.vdom || '').trim();
@@ -3532,11 +3549,12 @@ export async function triggerFortigateFirewallAuth(params: {
     if (m) fortiMajorVersion = Number(m[1]) || 0;
   }
 
-  const effectiveVdom = requestedVdom || detectedVdom || '';
-  const query = effectiveVdom ? { vdom: effectiveVdom } : undefined;
+  // Always explicitly specify vdom query parameter (defaults to 'root' so FortiOS 6.x/7.x receives ?vdom=root)
+  const effectiveVdom = requestedVdom || detectedVdom || 'root';
+  const query: Record<string, string> = { vdom: effectiveVdom };
   const apiMetaLabel = connector.username
-    ? `${connector.name} (${connector.username}${fortiVersion ? ` · FortiOS ${fortiVersion}` : ''})`
-    : `${connector.name}${fortiVersion ? ` (FortiOS ${fortiVersion})` : ''}`;
+    ? `${connector.name} (${connector.username}${fortiVersion ? ` · FortiOS ${fortiVersion}` : ''} · vdom=${effectiveVdom})`
+    : `${connector.name} (${fortiVersion ? `FortiOS ${fortiVersion} · ` : ''}vdom=${effectiveVdom})`;
 
   const extractFortiErrText = (r: { httpCode: number; data: any }): string => {
     if (r?.data && typeof r.data === 'object' && String(r.data.status || '').toLowerCase() === 'error') {
@@ -3704,7 +3722,27 @@ export async function triggerFortigateFirewallAuth(params: {
           },
         });
       } else {
-        // FortiOS 6.x (6.0 / 6.2 / 6.4) or unknown firmware: flat payload / query params first, then users[]
+        // FortiOS 6.x (6.0 / 6.2 / 6.4) or unknown firmware:
+        // POST /api/v2/monitor/user/firewall/deauth?vdom=root
+        // FortiOS 6.4 expects array parameters { ip: ["x.x.x.x"], user_type } and/or { id: [numId], user_type }, or flat scalar fields
+        if (validIp) {
+          attempts.push({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: { ip: [validIp], user_type: ut },
+          });
+        }
+        if (validIp && numericId !== null) {
+          attempts.push({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: { ip: [validIp], id: [numericId], user_type: ut },
+          });
+        }
+        if (numericId !== null) {
+          attempts.push({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: { id: [numericId], user_type: ut },
+          });
+        }
         attempts.push({
           relativePath: '/api/v2/monitor/user/firewall/deauth',
           body: {
@@ -3752,11 +3790,11 @@ export async function triggerFortigateFirewallAuth(params: {
     let lastErrText = '';
 
     for (const spec of attempts) {
-      const mergedQuery = { ...(query || {}), ...(spec.extraQuery || {}) };
+      const mergedQuery = { ...query, ...(spec.extraQuery || {}) };
       const attemptResp = await invokeExternalApiConnector<any>(connector.id, {
         relativePath: spec.relativePath,
         method: 'POST',
-        query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
+        query: mergedQuery,
         ...(spec.body ? { body: spec.body } : {}),
       });
       lastResp = attemptResp;
@@ -3767,8 +3805,8 @@ export async function triggerFortigateFirewallAuth(params: {
         return {
           ok: true,
           httpCode: attemptResp.httpCode,
-          message: `De-authenticated firewall user "${username || validIp}" (${validIp || `#${resolvedAuthId}`}) via ${apiMetaLabel}.`,
-          messageFa: `احراز هویت کاربر «${username || validIp}» (${validIp || `#${resolvedAuthId}`}) از طریق ${apiMetaLabel} با موفقیت لغو شد.`,
+          message: `De-authenticated firewall user "${username || validIp}" (${validIp || `#${resolvedAuthId}`}) via POST /api/v2/monitor/user/firewall/deauth?vdom=${effectiveVdom} on ${apiMetaLabel}.`,
+          messageFa: `احراز هویت کاربر «${username || validIp}» (${validIp || `#${resolvedAuthId}`}) از طریق POST /api/v2/monitor/user/firewall/deauth?vdom=${effectiveVdom} روی ${apiMetaLabel} با موفقیت لغو شد.`,
         };
       }
 

@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
   Ban,
+  BarChart3,
+  CheckCircle2,
   Clock,
   Crosshair,
   Download,
   ExternalLink,
   FileCode2,
   Globe,
+  Loader2,
   Lock,
   Network,
   Printer,
@@ -18,6 +22,7 @@ import {
   ShieldCheck,
   Sliders,
   UserCheck,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
@@ -29,17 +34,28 @@ import {
   FortigateMonitorSnapshot,
   FortigateMonitorTopUser,
   FortigateMonitorTopWebsite,
+  FortigateMonitorTrafficHistoryPoint,
   FortigateMonitorVpnUser,
   FortigateMonitorWanLink,
   FortigateMonitorWindow,
   HelpdeskFortigateConnectorOption,
+  triggerFortigateMonitorDeauth,
 } from '../services/api';
 import { bindHelpdeskRamOwner, patchHelpdeskRamSnapshot } from '../services/helpdeskRamSession';
-import { getHelpdeskFortigateRamSnapshot } from '../services/helpdeskFortigateRamSession';
+import {
+  getHelpdeskFortigateRamSnapshot,
+  patchHelpdeskFortigateRamSnapshot,
+} from '../services/helpdeskFortigateRamSession';
 import { isTabAllowed } from '../services/settingsStorage';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
+import { useModalDock } from '../context/ModalDockContext';
+import {
+  consumePendingInterfaceChartRestore,
+  FortigateInterfaceChartModal,
+  setPendingInterfaceChartRestore,
+} from './helpdesk/FortigateInterfaceChartModal';
 
 interface HelpDeskFortigateMonitorViewProps {
   isLightMode: boolean;
@@ -148,8 +164,34 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [timeRange, setTimeRange] = useState<TimeRangeMode>('live');
   const [pollIntervalMs, setPollIntervalMs] = useState<LivePollInterval>(10000);
 
+  const { dockModal } = useModalDock();
+
   const [liveSnapshot, setLiveSnapshot] = useState<FortigateMonitorSnapshot | null>(null);
   const [liveSeries, setLiveSeries] = useState<LiveTrendPoint[]>([]);
+  const [perUserLiveSeries, setPerUserLiveSeries] = useState<Record<string, LiveTrendPoint[]>>({});
+  const [perInterfaceLiveSeries, setPerInterfaceLiveSeries] = useState<
+    Record<string, FortigateMonitorTrafficHistoryPoint[]>
+  >({});
+
+  // Per-Interface Bandwidth Modal state
+  const [interfaceChartTarget, setInterfaceChartTarget] = useState<FortigateMonitorWanLink | null>(null);
+  const [interfaceChartInitWindow, setInterfaceChartInitWindow] = useState<FortigateMonitorWindow>('live');
+  const [interfaceChartInitSeries, setInterfaceChartInitSeries] = useState<
+    FortigateMonitorTrafficHistoryPoint[]
+  >([]);
+
+  // De-authenticate states
+  const [deauthPendingRow, setDeauthPendingRow] = useState<FortigateMonitorAuthUser | null>(null);
+  const [deauthOpUsername, setDeauthOpUsername] = useState<string>(() => {
+    const ram = getHelpdeskFortigateRamSnapshot();
+    return ram.operatorUsername || currentUser?.username || '';
+  });
+  const [deauthOpPassword, setDeauthOpPassword] = useState<string>(() => {
+    const ram = getHelpdeskFortigateRamSnapshot();
+    return ram.operatorPassword || '';
+  });
+  const [deauthBusyKey, setDeauthBusyKey] = useState<string | null>(null);
+  const [deauthNotice, setDeauthNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -241,6 +283,18 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     };
   }, [canAccessMonitor]);
 
+  // Restore minimized Interface Chart Modal if user returns via ToolsDock
+  useEffect(() => {
+    const restored = consumePendingInterfaceChartRestore();
+    if (restored) {
+      if (restored.connectorId) setSelectedConnectorId(restored.connectorId);
+      if (restored.vdom) setSelectedVdom(restored.vdom);
+      setInterfaceChartInitWindow(restored.windowMode);
+      setInterfaceChartInitSeries(restored.liveSeries);
+      setInterfaceChartTarget(restored.iface);
+    }
+  }, []);
+
   // FortiGate-native telemetry runner (Live or FortiGate native 1h / 24h / 7d window)
   const runMonitorFetch = useCallback(
     async (opts?: { isInitial?: boolean }) => {
@@ -269,6 +323,47 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
             const merged = [...prev, nextPt];
             return merged.slice(-45);
           });
+
+          // Track genuine per-user Live sample history so Focus mode Bandwidth Timeline draws real curves
+          setPerUserLiveSeries((prev) => {
+            const nextMap = { ...prev };
+            for (const u of snap.topUsers || []) {
+              const pt: LiveTrendPoint = {
+                timestamp: snap.collectedAt,
+                txBps: u.txBps ?? null,
+                rxBps: u.rxBps ?? null,
+                authUsers: u.isAuthenticated ? 1 : 0,
+                vpnUsers: u.isVpnConnected ? 1 : 0,
+                activeSessions: u.sessionCount ?? 0,
+                focusedUserBytes: u.totalBytes,
+              };
+              const keys = new Set<string>(
+                [u.key, normalizeUserKey(u.username), u.primaryIp].filter(Boolean)
+              );
+              for (const k of keys) {
+                const existing = nextMap[k] || [];
+                nextMap[k] = [...existing, pt].slice(-45);
+              }
+            }
+            return nextMap;
+          });
+
+          // Track genuine per-interface Live sample history for the Interface Chart modal
+          setPerInterfaceLiveSeries((prev) => {
+            const nextMap = { ...prev };
+            for (const iface of snap.interfaces || []) {
+              const existing = nextMap[iface.name] || [];
+              nextMap[iface.name] = [
+                ...existing,
+                {
+                  timestamp: snap.collectedAt,
+                  txBps: iface.txBps ?? null,
+                  rxBps: iface.rxBps ?? null,
+                },
+              ].slice(-45);
+            }
+            return nextMap;
+          });
         }
       } catch (err: any) {
         setErrorMsg(
@@ -289,6 +384,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     if (!canAccessMonitor || !selectedConnectorId) return;
     if (timeRange === 'live') {
       setLiveSeries([]);
+      setPerUserLiveSeries({});
+      setPerInterfaceLiveSeries({});
     }
     void runMonitorFetch({ isInitial: true });
   }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, runMonitorFetch]);
@@ -499,9 +596,10 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const displayedTopWebsites = useMemo(() => {
     const q = siteSearch.trim().toLowerCase();
     if (focusedUserKey) {
+      const mergedMap = new Map<string, FortigateMonitorTopWebsite>();
       const userSites = focusedLiveUser?.topSites || [];
-      return userSites
-        .map<FortigateMonitorTopWebsite>((s) => ({
+      for (const s of userSites) {
+        mergedMap.set(s.domain, {
           domain: s.domain,
           category: s.category,
           hits: s.hits,
@@ -514,8 +612,29 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
           lastSeen: s.lastSeen,
           actionSummary:
             s.blocked === 0 ? 'allowed' : s.blocked >= s.hits ? 'blocked' : 'mixed',
-        }))
-        .filter((s) => !q || s.domain.toLowerCase().includes(q) || s.category.toLowerCase().includes(q));
+        });
+      }
+      const userAliases = new Set<string>(
+        [
+          focusedUserKey,
+          normalizeUserKey(focusedLiveUser?.username || ''),
+          focusedLiveUser?.primaryIp || '',
+          ...(focusedLiveUser?.allIps || []),
+        ].filter(Boolean)
+      );
+      for (const site of activeSnapshot?.topWebsites || []) {
+        if (mergedMap.has(site.domain)) continue;
+        const matched = (site.users || []).some((u) => {
+          const norm = normalizeUserKey(u);
+          return userAliases.has(norm) || userAliases.has(u);
+        });
+        if (matched) {
+          mergedMap.set(site.domain, site);
+        }
+      }
+      return Array.from(mergedMap.values()).filter(
+        (s) => !q || s.domain.toLowerCase().includes(q) || s.category.toLowerCase().includes(q)
+      );
     }
 
     const base: FortigateMonitorTopWebsite[] = activeSnapshot?.topWebsites || [];
@@ -539,6 +658,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
         rxBytes: Math.round(a.bytes / 2),
         totalBytes: a.bytes,
         uniqueUsersCount: 1,
+        destinations: a.destinations || [],
+        srcIps: focusedLiveUser?.primaryIp ? [focusedLiveUser.primaryIp] : [],
       }));
     }
     return activeSnapshot?.topApplications || [];
@@ -562,7 +683,111 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     );
   }, [activeSnapshot, focusedUserKey, focusUser, focusedLiveUser]);
 
-  // Build Chart Series points (either Live sliding window or FortiGate-native traffic-history/interface)
+  // Open Interface Chart Modal & wire ToolsDock Minimize/Restore
+  const openInterfaceChartModal = useCallback(
+    (iface: FortigateMonitorWanLink) => {
+      setInterfaceChartInitWindow(timeRange);
+      setInterfaceChartInitSeries(perInterfaceLiveSeries[iface.name] || []);
+      setInterfaceChartTarget(iface);
+    },
+    [timeRange, perInterfaceLiveSeries]
+  );
+
+  const handleMinimizeInterfaceChart = useCallback(
+    (currentWin: FortigateMonitorWindow, modalSeries: FortigateMonitorTrafficHistoryPoint[]) => {
+      if (!interfaceChartTarget) return;
+      const savedIface = interfaceChartTarget;
+      const savedConn = selectedConnectorId;
+      const savedVdom = selectedVdom;
+      dockModal({
+        id: 'fortigate_iface_chart',
+        labelEn: `Interface: ${savedIface.name}`,
+        labelFa: `اینترفیس: ${savedIface.name}`,
+        badge: savedIface.isWan ? 'WAN' : 'IFACE',
+        category: 'device',
+        ownerTab: 'helpdesk-fortigate-monitor',
+        keepCurrentTab: false,
+        onRestore: () => {
+          setPendingInterfaceChartRestore({
+            iface: savedIface,
+            connectorId: savedConn,
+            vdom: savedVdom,
+            windowMode: currentWin,
+            liveSeries: modalSeries,
+          });
+          setInterfaceChartInitWindow(currentWin);
+          setInterfaceChartInitSeries(modalSeries);
+          setInterfaceChartTarget(savedIface);
+        },
+        onClose: () => {
+          setPendingInterfaceChartRestore(null);
+          setInterfaceChartTarget(null);
+        },
+      });
+      setInterfaceChartTarget(null);
+    },
+    [interfaceChartTarget, selectedConnectorId, selectedVdom, dockModal]
+  );
+
+  // Version-aware De-authenticate runner
+  const executeMonitorDeauth = useCallback(
+    async (row: FortigateMonitorAuthUser, opUser: string, opPass: string) => {
+      if (!selectedConnectorId) return;
+      const rowKey = `${row.key}|${row.ipAddress}`;
+      setDeauthBusyKey(rowKey);
+      setDeauthNotice(null);
+      try {
+        const res = await triggerFortigateMonitorDeauth({
+          connectorId: selectedConnectorId,
+          targetIp: row.ipAddress && row.ipAddress !== '-' ? row.ipAddress : '',
+          username: row.username && row.username !== '-' ? row.username : '',
+          authId: row.id ?? null,
+          userType: row.method.toLowerCase().includes('fsso') ? 'fsso' : 'firewall',
+          vdom: selectedVdom || row.vdom || activeSnapshot?.system?.vdom || 'root',
+          operatorUsername: opUser.trim(),
+          operatorPassword: opPass,
+        });
+        patchHelpdeskFortigateRamSnapshot({
+          operatorUsername: opUser.trim(),
+          operatorPassword: opPass,
+        });
+        setDeauthPendingRow(null);
+        setDeauthNotice({
+          ok: true,
+          text: isEn ? res.message : res.messageFa || res.message,
+        });
+        await runMonitorFetch({ isInitial: false });
+      } catch (err: any) {
+        setDeauthNotice({
+          ok: false,
+          text: isEn
+            ? String(err?.message || 'FortiGate de-authentication failed.')
+            : String(err?.errorFa || err?.message || 'لغو احراز هویت کاربر در فورتی‌گیت ناموفق بود.'),
+        });
+      } finally {
+        setDeauthBusyKey(null);
+      }
+    },
+    [selectedConnectorId, selectedVdom, activeSnapshot?.system?.vdom, isEn, runMonitorFetch]
+  );
+
+  const handleRequestDeauthRow = useCallback(
+    (row: FortigateMonitorAuthUser) => {
+      const fgRam = getHelpdeskFortigateRamSnapshot();
+      const opUser = String(deauthOpUsername || fgRam.operatorUsername || currentUser?.username || '').trim();
+      const opPass = String(deauthOpPassword || fgRam.operatorPassword || '');
+      if (opUser && opPass) {
+        void executeMonitorDeauth(row, opUser, opPass);
+      } else {
+        setDeauthOpUsername(opUser || currentUser?.username || '');
+        setDeauthOpPassword('');
+        setDeauthPendingRow(row);
+      }
+    },
+    [deauthOpUsername, deauthOpPassword, currentUser?.username, executeMonitorDeauth]
+  );
+
+  // Build Chart Series points (either Live sliding window or FortiGate-native history / focused user activity timeline)
   const chartSeries: Array<{
     timestamp: string;
     txBps: number | null;
@@ -571,25 +796,36 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     vpnUsers: number;
   }> = useMemo(() => {
     if (timeRange === 'live') {
-      if (focusedUserKey && focusedLiveUser) {
-        return liveSeries.map((pt, idx) =>
-          idx === liveSeries.length - 1
-            ? {
-                ...pt,
-                txBps: focusedLiveUser.txBps,
-                rxBps: focusedLiveUser.rxBps,
-              }
-            : {
-                ...pt,
-                txBps: null,
-                rxBps: null,
-              }
-        );
+      if (focusedUserKey) {
+        const seriesForUser =
+          perUserLiveSeries[focusedLiveUser?.key || ''] ||
+          perUserLiveSeries[focusedUserKey] ||
+          (focusedLiveUser?.primaryIp ? perUserLiveSeries[focusedLiveUser.primaryIp] : undefined) ||
+          [];
+        if (seriesForUser.length > 0) return seriesForUser;
+        if (focusedLiveUser && (focusedLiveUser.txBps !== null || focusedLiveUser.rxBps !== null)) {
+          return [
+            {
+              timestamp: activeSnapshot?.collectedAt || new Date().toISOString(),
+              txBps: focusedLiveUser.txBps,
+              rxBps: focusedLiveUser.rxBps,
+              authUsers: focusedLiveUser.isAuthenticated ? 1 : 0,
+              vpnUsers: focusedLiveUser.isVpnConnected ? 1 : 0,
+            },
+          ];
+        }
+        return [];
       }
       return liveSeries;
     }
     if (focusedUserKey) {
-      return [];
+      return (focusedLiveUser?.activityTimeline || []).map((pt) => ({
+        timestamp: pt.timestamp,
+        txBps: pt.txBps,
+        rxBps: pt.rxBps,
+        authUsers: focusedLiveUser?.isAuthenticated ? 1 : 0,
+        vpnUsers: focusedLiveUser?.isVpnConnected ? 1 : 0,
+      }));
     }
     return (activeSnapshot?.trafficHistory || []).map((pt) => ({
       timestamp: pt.timestamp,
@@ -598,7 +834,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       authUsers: activeSnapshot?.counts?.authenticatedUsers ?? 0,
       vpnUsers: activeSnapshot?.counts?.vpnUsers ?? 0,
     }));
-  }, [timeRange, liveSeries, activeSnapshot, focusedUserKey, focusedLiveUser]);
+  }, [timeRange, liveSeries, perUserLiveSeries, activeSnapshot, focusedUserKey, focusedLiveUser]);
 
   // Render clickable IP helper
   const renderIpButton = (ipRaw: string | null | undefined, subtle = false) => {
@@ -980,12 +1216,44 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       {errorMsg && (
         <div className="rounded-xl p-4 border border-rose-500/40 bg-rose-500/10 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-          <div className="text-xs text-rose-200 leading-relaxed">
-            <div className="font-bold text-rose-300 mb-0.5">
+          <div className={`text-xs leading-relaxed ${isLightMode ? 'text-rose-800' : 'text-rose-200'}`}>
+            <div className={`font-bold mb-0.5 ${isLightMode ? 'text-rose-900' : 'text-rose-300'}`}>
               {isEn ? 'FortiGate API Connection Notice' : 'خطا در ارتباط با API فورتی‌گیت'}
             </div>
             <div>{errorMsg}</div>
           </div>
+        </div>
+      )}
+
+      {/* De-authentication Result Feedback Banner */}
+      {deauthNotice && (
+        <div
+          className={`rounded-xl px-4 py-3 border flex items-center justify-between gap-3 text-xs ${
+            deauthNotice.ok
+              ? isLightMode
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : isLightMode
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {deauthNotice.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{deauthNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeauthNotice(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1240,16 +1508,24 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                 </h2>
                 <p className={`text-xs ${textSecondary}`}>
                   {timeRange === 'live'
-                    ? validRatePoints.length < 2
+                    ? validRatePoints.length === 0
                       ? isEn
                         ? 'Collecting consecutive FortiOS byte-counter samples to calculate authentic Mbps rate...'
                         : 'در حال دریافت دومین نمونه شمارنده واقعی فورتی‌گیت برای محاسبه نرخ دقیق Mbps...'
+                      : validRatePoints.length === 1
+                      ? isEn
+                        ? '1 live sample recorded — next poll extends curve (counter-delta verified)'
+                        : '۱ نمونه زنده ثبت شد — در نمونه‌برداری بعدی منحنی تکمیل می‌شود'
                       : isEn
-                      ? `${chartSeries.length} live samples (counter-delta verified)`
-                      : `${chartSeries.length} نمونه زنده واقعی (محاسبه از اختلاف شمارنده)`
+                      ? `${validRatePoints.length} live samples (counter-delta verified)`
+                      : `${validRatePoints.length} نمونه زنده واقعی (محاسبه از اختلاف شمارنده)`
+                    : focusedUserKey
+                    ? isEn
+                      ? `${validRatePoints.length} user activity timeline buckets from FortiOS logs (${timeRange})`
+                      : `${validRatePoints.length} بازه ترافیک واقعی کاربر از لاگ‌های فورتی‌گیت (${timeRange})`
                     : isEn
-                    ? `${chartSeries.length} FortiGate native traffic-history points (${timeRange})`
-                    : `${chartSeries.length} نقطه مستقیم از فورتی‌گیت (${timeRange})`}
+                    ? `${validRatePoints.length} FortiGate native traffic-history points (${timeRange})`
+                    : `${validRatePoints.length} نقطه مستقیم از فورتی‌گیت (${timeRange})`}
                 </p>
               </div>
               <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
@@ -1264,20 +1540,24 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               </div>
             </div>
 
-            {chartSeries.length < 2 || validRatePoints.length === 0 ? (
+            {validRatePoints.length === 0 ? (
               <div className={`h-[220px] rounded-lg px-4 text-center flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
                 {loading || refreshing
                   ? isEn
                     ? 'Sampling real FortiGate interface counters...'
                     : 'در حال نمونه‌برداری واقعی از شمارنده‌های فورتی‌گیت...'
                   : timeRange === 'live'
-                  ? isEn
+                  ? focusedUserKey
+                    ? isEn
+                      ? 'Waiting for live session delta samples for this user (no simulated curves shown).'
+                      : 'در انتظار دریافت نمونه زنده ترافیک برای این کاربر (داده ساختگی نمایش داده نمی‌شود).'
+                    : isEn
                     ? 'Waiting for next sample pair (no simulated curves shown).'
                     : 'در انتظار دریافت نمونه بعدی برای رسم نمودار واقعی (داده ساختگی نمایش داده نمی‌شود).'
                   : focusedUserKey
                   ? isEn
-                    ? 'FortiGate traffic-history/interface reports WAN interface throughput. Switch Window to Live for per-user counter-delta rates.'
-                    : 'اندپوینت traffic-history فورتی‌گیت مخصوص اینترفیس‌های WAN است. برای مشاهده نرخ لحظه‌ای کاربر به حالت زنده (Live) برگردید.'
+                    ? 'No time-bucketed traffic log samples found for this user in this window.'
+                    : 'هیچ داده زمانی ترافیک برای این کاربر در لاگ‌های این بازه یافت نشد.'
                   : isEn
                   ? 'FortiGate returned 0 traffic-history points for this window (ensure "set monitor-bandwidth enable" is configured on WAN interfaces, or switch Window to Live).'
                   : 'فورتی‌گیت هیچ داده‌ای در traffic-history برای این بازه برنگرداند (در فورتی‌گیت monitor-bandwidth را روی اینترفیس WAN فعال کنید یا از حالت زنده استفاده کنید).'}
@@ -1337,9 +1617,34 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     />
                   )}
 
+                  {/* Single valid point dots */}
+                  {chartSeries.length === 1 && (
+                    <>
+                      {chartSeries[0].rxBps !== null && (
+                        <circle
+                          cx={padL + innerW / 2}
+                          cy={padT + innerH - Math.min(1, Math.max(0, (chartSeries[0].rxBps || 0) / maxBpsVal)) * innerH}
+                          r="4"
+                          fill="#10b981"
+                        />
+                      )}
+                      {chartSeries[0].txBps !== null && (
+                        <circle
+                          cx={padL + innerW / 2}
+                          cy={padT + innerH - Math.min(1, Math.max(0, (chartSeries[0].txBps || 0) / maxBpsVal)) * innerH}
+                          r="4"
+                          fill="#38bdf8"
+                        />
+                      )}
+                    </>
+                  )}
+
                   {/* Hover vertical slices */}
                   {chartSeries.map((pt, idx) => {
-                    const x = padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
+                    const x =
+                      chartSeries.length === 1
+                        ? padL + innerW / 2
+                        : padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
                     const sliceW = Math.max(8, innerW / Math.max(1, chartSeries.length));
                     return (
                       <g key={pt.timestamp + idx} onMouseEnter={() => setHoverIdx(idx)}>
@@ -1368,13 +1673,24 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                   {[0, Math.floor(chartSeries.length / 2), chartSeries.length - 1]
                     .filter((i, pos, arr) => chartSeries[i] && arr.indexOf(i) === pos)
                     .map((idx) => {
-                      const x = padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
+                      const x =
+                        chartSeries.length === 1
+                          ? padL + innerW / 2
+                          : padL + (idx / Math.max(1, chartSeries.length - 1)) * innerW;
                       return (
                         <text
                           key={idx}
                           x={x}
                           y={chartH - 6}
-                          textAnchor={idx === 0 ? 'start' : idx === chartSeries.length - 1 ? 'end' : 'middle'}
+                          textAnchor={
+                            chartSeries.length === 1
+                              ? 'middle'
+                              : idx === 0
+                              ? 'start'
+                              : idx === chartSeries.length - 1
+                              ? 'end'
+                              : 'middle'
+                          }
                           className={`text-[10px] font-mono ${isLightMode ? 'fill-slate-500' : 'fill-slate-400'}`}
                         >
                           {formatShortTime(
@@ -1555,13 +1871,34 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                         {iface.speedMbps ? ` · ${iface.speedMbps} Mbps` : ''}
                       </div>
                     </div>
-                    <span
-                      className={`text-[11px] font-bold font-mono ${
-                        iface.linkUp ? 'text-emerald-500' : 'text-rose-500'
-                      }`}
-                    >
-                      {iface.linkUp ? 'UP' : 'DOWN'}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openInterfaceChartModal(iface);
+                        }}
+                        title={
+                          isEn
+                            ? `Open traffic chart for ${iface.name}`
+                            : `نمایش نمودار پهنای باند اینترفیس ${iface.name}`
+                        }
+                        className={`p-1 rounded-md border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-white border-slate-200 text-teal-700 hover:bg-teal-50 hover:border-teal-300'
+                            : 'bg-slate-900 border-slate-700 text-teal-400 hover:bg-teal-500/15 hover:border-teal-500/40'
+                        }`}
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                      </button>
+                      <span
+                        className={`text-[11px] font-bold font-mono ${
+                          iface.linkUp ? 'text-emerald-500' : 'text-rose-500'
+                        }`}
+                      >
+                        {iface.linkUp ? 'UP' : 'DOWN'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums mt-2" dir="ltr">
@@ -1647,44 +1984,72 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                         {isEn ? 'Method / Group' : 'روش / گروه'}
                       </th>
                       <th className={`py-2 font-semibold ${isEn ? 'text-right' : 'text-left'}`}>
-                        {isEn ? 'Traffic' : 'ترافیک'}
+                        {isEn ? 'Traffic / Action' : 'ترافیک / عملیات'}
                       </th>
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${dividerCls}`}>
-                    {filteredAuthUsers.map((u) => (
-                      <tr key={`${u.key}|${u.ipAddress}`} className={tableRowHover}>
-                        <td className="py-2 pr-2">
-                          <button
-                            type="button"
-                            onClick={() => setFocusUser(u.username)}
-                            className={`font-semibold hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
-                            title={isEn ? 'Focus dashboard on this user' : 'تمرکز داشبورد روی این کاربر'}
-                          >
-                            {u.username}
-                          </button>
-                          {u.hostname && (
-                            <div className={`text-[11px] font-mono ${textSecondary}`}>{u.hostname}</div>
-                          )}
-                        </td>
-                        <td className="py-2">
-                          <div className="flex flex-col gap-0.5">
-                            {u.allIps.length > 0
-                              ? u.allIps.map((ip) => <div key={ip}>{renderIpButton(ip)}</div>)
-                              : renderIpButton(u.ipAddress)}
-                          </div>
-                        </td>
-                        <td className={`py-2 ${textSecondary}`}>
-                          <div>{u.method}</div>
-                          {u.groups.length > 0 && (
-                            <div className="text-[11px] truncate max-w-[160px]">{u.groups.join(', ')}</div>
-                          )}
-                        </td>
-                        <td className={`py-2 font-mono tabular-nums ${isEn ? 'text-right' : 'text-left'} ${textPrimary}`} dir="ltr">
-                          {formatBytes(u.totalBytes)}
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredAuthUsers.map((u) => {
+                      const rowKey = `${u.key}|${u.ipAddress}`;
+                      const isRowBusy = deauthBusyKey === rowKey;
+                      return (
+                        <tr key={rowKey} className={tableRowHover}>
+                          <td className="py-2 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => setFocusUser(u.username)}
+                              className={`font-semibold hover:text-teal-400 transition cursor-pointer ${textPrimary}`}
+                              title={isEn ? 'Focus dashboard on this user' : 'تمرکز داشبورد روی این کاربر'}
+                            >
+                              {u.username}
+                            </button>
+                            {u.hostname && (
+                              <div className={`text-[11px] font-mono ${textSecondary}`}>{u.hostname}</div>
+                            )}
+                          </td>
+                          <td className="py-2">
+                            <div className="flex flex-col gap-0.5">
+                              {u.allIps.length > 0
+                                ? u.allIps.map((ip) => <div key={ip}>{renderIpButton(ip)}</div>)
+                                : renderIpButton(u.ipAddress)}
+                            </div>
+                          </td>
+                          <td className={`py-2 ${textSecondary}`}>
+                            <div>{u.method}</div>
+                            {u.groups.length > 0 && (
+                              <div className="text-[11px] truncate max-w-[160px]">{u.groups.join(', ')}</div>
+                            )}
+                          </td>
+                          <td className={`py-2 ${isEn ? 'text-right' : 'text-left'}`}>
+                            <div className={`font-mono tabular-nums ${textPrimary}`} dir="ltr">
+                              {formatBytes(u.totalBytes)}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(deauthBusyKey)}
+                              onClick={() => handleRequestDeauthRow(u)}
+                              title={
+                                isEn
+                                  ? 'De-authenticate user from FortiGate (auto-detects FortiOS version & ?vdom=root)'
+                                  : 'لغو احراز هویت کاربر در فورتی‌گیت (متناسب با نسخه فورتی‌اواس و ?vdom=root)'
+                              }
+                              className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                                isLightMode
+                                  ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                                  : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30'
+                              }`}
+                            >
+                              {isRowBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <UserX className="w-3 h-3" />
+                              )}
+                              <span>{isEn ? 'De-auth' : 'قطع Auth'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -1907,21 +2272,56 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                   {isEn ? 'No application data captured yet.' : 'اطلاعات برنامه/سرویس ثبت نشده است.'}
                 </p>
               ) : (
-                <div className="space-y-2 max-h-[175px] overflow-y-auto pr-1">
-                  {displayedTopApps.slice(0, 8).map((app) => (
+                <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                  {displayedTopApps.slice(0, 10).map((app) => (
                     <div
                       key={app.name}
-                      className={`flex items-center justify-between text-xs py-1 border-b last:border-b-0 ${dividerCls}`}
+                      className={`text-xs py-1.5 border-b last:border-b-0 space-y-1 ${dividerCls}`}
                     >
-                      <div className="min-w-0">
-                        <span className={`font-semibold ${textPrimary}`}>{app.name}</span>
-                        {app.category && (
-                          <span className={`text-[11px] ml-1.5 ${textSecondary}`}>· {app.category}</span>
-                        )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className={`font-semibold ${textPrimary}`}>{app.name}</span>
+                          {app.category && (
+                            <span className={`text-[11px] ml-1.5 ${textSecondary}`}>· {app.category}</span>
+                          )}
+                        </div>
+                        <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`} dir="ltr">
+                          {app.sessionCount}s · {formatBytes(app.totalBytes)}
+                        </span>
                       </div>
-                      <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`} dir="ltr">
-                        {app.sessionCount}s · {formatBytes(app.totalBytes)}
-                      </span>
+
+                      {app.destinations && app.destinations.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]" dir="ltr">
+                          <span className={textSecondary}>{isEn ? 'Dst:' : 'مقصد:'}</span>
+                          {app.destinations.slice(0, 4).map((dst, dIdx) => (
+                            <span
+                              key={`${app.name}|dst|${dst.ip}|${dst.port ?? ''}|${dIdx}`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono ${
+                                isLightMode ? 'bg-slate-100 text-slate-700' : 'bg-slate-800/80 text-slate-300'
+                              }`}
+                            >
+                              {dst.hostname && (
+                                <span className="text-teal-500 font-semibold truncate max-w-[130px]">
+                                  {dst.hostname}
+                                </span>
+                              )}
+                              {dst.ip && renderIpButton(dst.ip, true)}
+                              {dst.port !== null && dst.port !== undefined && (
+                                <span className={textSecondary}>:{dst.port}</span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {app.srcIps && app.srcIps.length > 0 && !focusedUserKey && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]" dir="ltr">
+                          <span className={textSecondary}>{isEn ? 'Src:' : 'مبدا:'}</span>
+                          {app.srcIps.slice(0, 4).map((sip) => (
+                            <span key={`${app.name}|src|${sip}`}>{renderIpButton(sip, true)}</span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2135,6 +2535,127 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
           )}
         </div>
       )}
+
+      {/* Per-Interface Bandwidth Chart Modal */}
+      <FortigateInterfaceChartModal
+        isOpen={Boolean(interfaceChartTarget)}
+        iface={interfaceChartTarget}
+        connectorId={selectedConnectorId}
+        vdom={selectedVdom || activeSnapshot?.system?.vdom || 'root'}
+        initialWindow={interfaceChartInitWindow}
+        initialLiveSeries={interfaceChartInitSeries}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        onClose={() => setInterfaceChartTarget(null)}
+        onMinimize={handleMinimizeInterfaceChart}
+      />
+
+      {/* Operator Credentials Confirmation Modal for De-authenticate */}
+      {deauthPendingRow &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed top-0 left-0 right-0 bottom-8 z-[9999] flex items-center justify-center p-4 ${
+              isLightMode ? 'bg-slate-900/45' : 'bg-black/70'
+            } backdrop-blur-xs`}
+            onClick={() => !deauthBusyKey && setDeauthPendingRow(null)}
+            dir={isEn ? 'ltr' : 'rtl'}
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!deauthPendingRow || !deauthOpUsername.trim() || !deauthOpPassword) return;
+                void executeMonitorDeauth(deauthPendingRow, deauthOpUsername, deauthOpPassword);
+              }}
+              className={`w-full max-w-md rounded-2xl p-5 shadow-2xl space-y-4 ${
+                isLightMode
+                  ? 'bg-white border border-slate-200 text-slate-900'
+                  : 'bg-slate-950 border border-slate-800 text-slate-100'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-lg bg-rose-500/15 text-rose-500">
+                    <UserX className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn ? 'Confirm FortiGate User De-authentication' : 'تایید لغو احراز هویت در فورتی‌گیت'}
+                    </h3>
+                    <p className={`text-xs font-mono ${textSecondary}`} dir="ltr">
+                      {deauthPendingRow.username} ({deauthPendingRow.ipAddress}) ·{' '}
+                      {selectedVdom || activeSnapshot?.system?.vdom || 'root'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(deauthBusyKey)}
+                  onClick={() => setDeauthPendingRow(null)}
+                  className={`p-1 rounded-lg cursor-pointer ${textSecondary} hover:text-rose-400`}
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className={`block text-xs font-medium mb-1 ${textSecondary}`}>
+                    {isEn ? 'Operator Username' : 'نام کاربری اپراتور (تایید امنیتی)'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={deauthOpUsername}
+                    onChange={(e) => setDeauthOpUsername(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    dir="ltr"
+                  />
+                </div>
+                <div>
+                  <label className={`block text-xs font-medium mb-1 ${textSecondary}`}>
+                    {isEn ? 'Operator Password' : 'رمز عبور اپراتور'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    autoFocus
+                    value={deauthOpPassword}
+                    onChange={(e) => setDeauthOpPassword(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    dir="ltr"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(deauthBusyKey)}
+                  onClick={() => setDeauthPendingRow(null)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                    isLightMode
+                      ? 'bg-white border-slate-300 text-slate-700'
+                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {isEn ? 'Cancel' : 'انصراف'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(deauthBusyKey) || !deauthOpUsername.trim() || !deauthOpPassword}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  {deauthBusyKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserX className="w-3.5 h-3.5" />}
+                  <span>{isEn ? 'De-authenticate User' : 'لغو احراز هویت کاربر'}</span>
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
