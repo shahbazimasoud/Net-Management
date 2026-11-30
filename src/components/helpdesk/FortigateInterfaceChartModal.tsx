@@ -463,18 +463,33 @@ export const FortigateInterfaceChartModal: React.FC<FortigateInterfaceChartModal
             </div>
 
             {validPoints.length === 0 ? (
-              <div className={`h-[240px] rounded-lg px-4 text-center flex items-center justify-center text-xs ${textMuted}`}>
-                {loading
-                  ? isEn
-                    ? 'Querying FortiOS interface telemetry...'
-                    : 'در حال دریافت آمار مستقیم اینترفیس از فورتی‌گیت...'
-                  : windowMode === 'live'
-                  ? isEn
-                    ? 'Waiting for consecutive FortiOS byte-counter samples to compute live Mbps rate...'
-                    : 'در انتظار دریافت نمونه دوم شمارنده واقعی فورتی‌گیت برای رسم نمودار زنده...'
-                  : isEn
-                  ? 'FortiGate returned 0 traffic-history points for this interface/window (ensure monitor-bandwidth is enabled on the interface or use Live mode).'
-                  : 'فورتی‌گیت نقطه‌ای در traffic-history برای این اینترفیس و بازه برنگرداند (در صورت نیاز monitor-bandwidth را روی اینترفیس فعال کنید یا از حالت زنده استفاده کنید).'}
+              <div className={`h-[240px] rounded-lg px-4 text-center flex flex-col items-center justify-center gap-1.5 text-xs ${textMuted}`}>
+                {loading ? (
+                  <span>
+                    {isEn
+                      ? 'Querying FortiOS interface telemetry...'
+                      : 'در حال دریافت آمار مستقیم اینترفیس از فورتی‌گیت...'}
+                  </span>
+                ) : windowMode === 'live' ? (
+                  <span>
+                    {isEn
+                      ? 'Waiting for consecutive FortiOS byte-counter samples to compute live Mbps rate...'
+                      : 'در انتظار دریافت نمونه دوم شمارنده واقعی فورتی‌گیت برای رسم نمودار زنده...'}
+                  </span>
+                ) : (
+                  <>
+                    <span>
+                      {isEn
+                        ? `FortiGate returned 0 traffic-history points for ${activeInfo?.name || iface.name} (${windowMode.toUpperCase()}). Ensure "set monitor-bandwidth enable" is enabled on this interface in FortiOS or switch to Live mode.`
+                        : `فورتی‌گیت برای اینترفیس ${activeInfo?.name || iface.name} در بازه ${windowMode.toUpperCase()} نقطه‌ای برنگرداند (دستور «set monitor-bandwidth enable» را روی اینترفیس در فورتی‌گیت بررسی کنید یا از حالت زنده استفاده کنید).`}
+                    </span>
+                    {historyResult?.diagnostics?.find((d) => d.module === 'traffic_history' && d.error)?.error && (
+                      <span className="font-mono text-[11px] opacity-80" dir="ltr">
+                        {historyResult.diagnostics.find((d) => d.module === 'traffic_history')?.error}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
             ) : (
               <div className="relative" dir="ltr">

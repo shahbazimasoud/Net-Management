@@ -229,6 +229,15 @@ export interface FortigateMonitorSnapshot {
   };
   interfaces: FortigateMonitorWanLink[];
   trafficHistory: FortigateMonitorTrafficHistoryPoint[];
+  trafficHistorySource?: 'fortios_interface_history' | 'fortios_traffic_logs' | 'none';
+  windowMeta?: {
+    requestedWindow: FortigateMonitorWindow;
+    logStoreUsed: string;
+    logRowsScanned: number;
+    fortiviewRecordsUsed: number;
+    earliestDataAt: string | null;
+    latestDataAt: string | null;
+  };
   counts: {
     authenticatedUsers: number;
     fssoUsers: number;
@@ -433,16 +442,40 @@ function extractResourceMetric(resData: any, key: string): number | null {
   const node = results[key];
   if (node === undefined || node === null) return null;
   if (typeof node === 'number') return Number.isFinite(node) ? node : null;
+  const extractScalarFromItem = (item: any): number | null => {
+    if (item === undefined || item === null) return null;
+    if (typeof item === 'number') return Number.isFinite(item) ? item : null;
+    if (Array.isArray(item) && item.length >= 2) {
+      return toNullableNum(item[1]);
+    }
+    if (typeof item === 'object') {
+      return toNullableNum(
+        item.current ?? item.value ?? item.usage ?? item.used_percent ?? item.percent ?? item.avg
+      );
+    }
+    return toNullableNum(item);
+  };
   if (Array.isArray(node) && node.length > 0) {
-    const first = node[0];
-    const v = toNullableNum(first?.current ?? first?.value ?? first?.usage ?? first?.used_percent ?? first);
-    if (v !== null) return v;
+    // FortiOS time-series intervals return chronological arrays; inspect newest entry first, then first
+    for (let i = node.length - 1; i >= 0; i--) {
+      const v = extractScalarFromItem(node[i]);
+      if (v !== null) return v;
+    }
   }
   if (typeof node === 'object') {
-    const v = toNullableNum(
+    const direct = toNullableNum(
       node.current ?? node.value ?? node.usage ?? node.used_percent ?? node.percent ?? node.total
     );
-    if (v !== null) return v;
+    if (direct !== null) return direct;
+    if (node.historical && typeof node.historical === 'object') {
+      for (const hVal of Object.values<any>(node.historical)) {
+        const vals = Array.isArray(hVal?.values) ? hVal.values : Array.isArray(hVal) ? hVal : [];
+        if (vals.length > 0) {
+          const latest = extractScalarFromItem(vals[vals.length - 1]);
+          if (latest !== null) return latest;
+        }
+      }
+    }
     if (node.used !== undefined && node.total !== undefined && toNum(node.total, 0) > 0) {
       return Math.round((toNum(node.used, 0) / toNum(node.total, 1)) * 1000) / 10;
     }
@@ -644,6 +677,23 @@ function normalizeMonitorWindow(raw: unknown): FortigateMonitorWindow {
   return 'live';
 }
 
+function parseAnyHistoryTimestampMs(rawTs: unknown): number | null {
+  if (rawTs === undefined || rawTs === null || rawTs === '') return null;
+  const tsNum = toNullableNum(rawTs);
+  if (tsNum !== null) {
+    const scaled = scaleFortiEpochToMs(tsNum);
+    if (scaled !== null) return scaled;
+    return tsNum > 1e11 ? Math.round(tsNum) : null;
+  }
+  if (typeof rawTs === 'string') {
+    const trimmed = rawTs.trim();
+    if (!trimmed) return null;
+    const parsed = Date.parse(trimmed.includes(' ') && !trimmed.includes('T') ? trimmed.replace(' ', 'T') : trimmed);
+    if (Number.isFinite(parsed) && parsed > 1e11) return Math.round(parsed);
+  }
+  return null;
+}
+
 function parseTrafficHistoryPayload(
   payload: any,
   interfaceName: string,
@@ -654,12 +704,11 @@ function parseTrafficHistoryPayload(
 
   const bucketMap = new Map<number, { txBps: number; rxBps: number; hasTx: boolean; hasRx: boolean }>();
 
-  const addPoint = (rawTs: unknown, bpsRaw: unknown, kind: 'tx' | 'rx') => {
-    const tsNum = toNullableNum(rawTs);
-    const bps = toNullableNum(bpsRaw);
-    if (tsNum === null || bps === null) return;
-    const ms = scaleFortiEpochToMs(tsNum) ?? (tsNum > 0 ? tsNum : null);
-    if (ms === null) return;
+  const addPoint = (rawTs: unknown, bpsRaw: unknown, kind: 'tx' | 'rx', scaleMultiplier = 1) => {
+    const ms = parseAnyHistoryTimestampMs(rawTs);
+    const bpsVal = toNullableNum(bpsRaw);
+    if (ms === null || bpsVal === null) return;
+    const bps = bpsVal * scaleMultiplier;
     const bucket = Math.round(ms / bucketStepMs) * bucketStepMs;
     const entry = bucketMap.get(bucket) || { txBps: 0, rxBps: 0, hasTx: false, hasRx: false };
     if (kind === 'tx') {
@@ -672,39 +721,82 @@ function parseTrafficHistoryPayload(
     bucketMap.set(bucket, entry);
   };
 
-  const ingestArray = (arr: any, kind: 'tx' | 'rx') => {
-    if (!Array.isArray(arr)) return;
-    for (const pt of arr) {
-      if (Array.isArray(pt) && pt.length >= 2) {
-        addPoint(pt[0], pt[1], kind);
-      } else if (pt && typeof pt === 'object') {
-        addPoint(
-          pt?.utc_ms ?? pt?.timestamp ?? pt?.time ?? pt?.ts ?? pt?.x,
-          pt?.bps ?? pt?.value ?? pt?.rate ?? pt?.y,
-          kind
-        );
+  const ingestSeriesContainer = (container: any, kind: 'tx' | 'rx') => {
+    if (!container) return;
+    if (Array.isArray(container)) {
+      for (const pt of container) {
+        if (Array.isArray(pt) && pt.length >= 2) {
+          addPoint(pt[0], pt[1], kind);
+        } else if (pt && typeof pt === 'object') {
+          const bpsRaw = pt?.bps ?? pt?.value ?? pt?.rate ?? pt?.y;
+          const kbpsRaw = bpsRaw === undefined ? pt?.kbps : undefined;
+          addPoint(
+            pt?.utc_ms ?? pt?.utc_sec ?? pt?.timestamp ?? pt?.time ?? pt?.ts ?? pt?.x,
+            kbpsRaw !== undefined ? kbpsRaw : bpsRaw,
+            kind,
+            kbpsRaw !== undefined ? 1000 : 1
+          );
+        }
+      }
+    } else if (typeof container === 'object') {
+      for (const [k, v] of Object.entries<any>(container)) {
+        if (v && typeof v === 'object') {
+          addPoint(v?.utc_ms ?? v?.timestamp ?? k, v?.bps ?? v?.value ?? v?.rate, kind);
+        } else {
+          addPoint(k, v, kind);
+        }
+      }
+    }
+  };
+
+  const ingestRowList = (rows: any[]) => {
+    for (const row of rows) {
+      if (Array.isArray(row) && row.length >= 3) {
+        // [ts, rx, tx] tuple shape
+        addPoint(row[0], row[1], 'rx');
+        addPoint(row[0], row[2], 'tx');
+        continue;
+      }
+      if (!row || typeof row !== 'object') continue;
+      const ts = row?.utc_ms ?? row?.utc_sec ?? row?.timestamp ?? row?.time ?? row?.ts ?? row?.date;
+      const txBpsVal = row?.tx_bps ?? row?.sent_bps ?? row?.out_bps ?? row?.tx;
+      const rxBpsVal = row?.rx_bps ?? row?.rcvd_bps ?? row?.in_bps ?? row?.rx;
+      const txKbpsVal = txBpsVal === undefined ? row?.tx_kbps : undefined;
+      const rxKbpsVal = rxBpsVal === undefined ? row?.rx_kbps : undefined;
+      if (Array.isArray(row?.tx)) ingestSeriesContainer(row.tx, 'tx');
+      else if (txBpsVal !== undefined || txKbpsVal !== undefined) {
+        addPoint(ts, txKbpsVal !== undefined ? txKbpsVal : txBpsVal, 'tx', txKbpsVal !== undefined ? 1000 : 1);
+      }
+      if (Array.isArray(row?.rx)) ingestSeriesContainer(row.rx, 'rx');
+      else if (rxBpsVal !== undefined || rxKbpsVal !== undefined) {
+        addPoint(ts, rxKbpsVal !== undefined ? rxKbpsVal : rxBpsVal, 'rx', rxKbpsVal !== undefined ? 1000 : 1);
       }
     }
   };
 
   if (Array.isArray(resNode)) {
-    for (const row of resNode) {
-      if (!row || typeof row !== 'object') continue;
-      const ts = row?.utc_ms ?? row?.timestamp ?? row?.time ?? row?.ts;
-      const tx = row?.tx_bps ?? row?.tx ?? row?.sent_bps ?? row?.out_bps;
-      const rx = row?.rx_bps ?? row?.rx ?? row?.rcvd_bps ?? row?.in_bps;
-      if (tx !== undefined) addPoint(ts, tx, 'tx');
-      if (rx !== undefined) addPoint(ts, rx, 'rx');
-      if (Array.isArray(row?.tx)) ingestArray(row.tx, 'tx');
-      if (Array.isArray(row?.rx)) ingestArray(row.rx, 'rx');
-    }
+    ingestRowList(resNode);
   } else if (typeof resNode === 'object') {
-    const ifaceNode =
-      resNode[interfaceName] && typeof resNode[interfaceName] === 'object'
-        ? resNode[interfaceName]
-        : resNode;
-    ingestArray(ifaceNode.tx ?? ifaceNode.tx_bps ?? ifaceNode.sent, 'tx');
-    ingestArray(ifaceNode.rx ?? ifaceNode.rx_bps ?? ifaceNode.rcvd, 'rx');
+    const matchedKey = Object.keys(resNode).find(
+      (k) => k.trim().toLowerCase() === interfaceName.trim().toLowerCase()
+    );
+    const targetNode = matchedKey !== undefined ? resNode[matchedKey] : resNode;
+
+    if (Array.isArray(targetNode)) {
+      ingestRowList(targetNode);
+    } else if (targetNode && typeof targetNode === 'object') {
+      const nestedList =
+        (Array.isArray(targetNode.history) && targetNode.history) ||
+        (Array.isArray(targetNode.data) && targetNode.data) ||
+        (Array.isArray(targetNode.points) && targetNode.points) ||
+        (Array.isArray(targetNode.samples) && targetNode.samples) ||
+        null;
+      if (nestedList) {
+        ingestRowList(nestedList);
+      }
+      ingestSeriesContainer(targetNode.tx ?? targetNode.tx_bps ?? targetNode.sent ?? targetNode.out, 'tx');
+      ingestSeriesContainer(targetNode.rx ?? targetNode.rx_bps ?? targetNode.rcvd ?? targetNode.in, 'rx');
+    }
   }
 
   const sorted = Array.from(bucketMap.entries())
@@ -720,6 +812,105 @@ function parseTrafficHistoryPayload(
     return sorted.filter((_, idx) => idx % step === 0 || idx === sorted.length - 1);
   }
   return sorted;
+}
+
+async function fetchInterfaceTrafficHistoryAdaptive(params: {
+  connectorId: string;
+  interfaceName: string;
+  vdom: string;
+  windowMode: Exclude<FortigateMonitorWindow, 'live'>;
+  diagnostics: FortigateMonitorModuleDiagnostic[];
+}): Promise<FortigateMonitorTrafficHistoryPoint[]> {
+  const { connectorId, interfaceName, vdom, windowMode, diagnostics } = params;
+  const fortiTimePeriod = windowMode === '1h' ? 'hour' : windowMode === '24h' ? 'day' : 'week';
+  const altTimePeriod = windowMode === '1h' ? '1-hour' : windowMode === '24h' ? '24-hours' : '7-days';
+  const bucketStepMs = windowMode === '1h' ? 10_000 : windowMode === '24h' ? 60_000 : 300_000;
+  const vdomQuery = vdom ? { vdom } : undefined;
+
+  const tryQuery = async (
+    moduleName: string,
+    query: Record<string, string>
+  ): Promise<{ pts: FortigateMonitorTrafficHistoryPoint[]; ok: boolean; httpCode: number | null }> => {
+    try {
+      const resp = await invokeExternalApiConnector<any>(connectorId, {
+        relativePath: '/api/v2/monitor/system/traffic-history/interface',
+        method: 'GET',
+        query,
+      });
+      const fortiErr =
+        resp.data &&
+        typeof resp.data === 'object' &&
+        String((resp.data as any).status || '').toLowerCase() === 'error'
+          ? String((resp.data as any).cli_error || (resp.data as any).error || `HTTP ${resp.httpCode}`)
+          : '';
+      const ok = resp.ok && !fortiErr;
+      const pts = ok && resp.data ? parseTrafficHistoryPayload(resp.data, interfaceName, bucketStepMs) : [];
+      diagnostics.push({
+        module: moduleName,
+        endpoint: `/api/v2/monitor/system/traffic-history/interface?interface=${interfaceName}&time_period=${query.time_period || ''}`,
+        ok,
+        httpCode: resp.httpCode,
+        latencyMs: resp.latencyMs,
+        recordCount: pts.length,
+        ...(fortiErr
+          ? { error: fortiErr }
+          : !ok
+          ? { error: `HTTP ${resp.httpCode}` }
+          : pts.length === 0
+          ? { error: 'Empty ring buffer (check set monitor-bandwidth enable)' }
+          : {}),
+      });
+      return { pts, ok, httpCode: resp.httpCode };
+    } catch (err: any) {
+      diagnostics.push({
+        module: moduleName,
+        endpoint: `/api/v2/monitor/system/traffic-history/interface?interface=${interfaceName}`,
+        ok: false,
+        httpCode: null,
+        latencyMs: 0,
+        recordCount: 0,
+        error: String(err?.message || 'Request failed'),
+      });
+      return { pts: [], ok: false, httpCode: null };
+    }
+  };
+
+  // Attempt 1: standard FortiOS ?interface=<name>&time_period=hour|day|week (+ vdom if set)
+  const r1 = await tryQuery('traffic_history', {
+    ...(vdomQuery || {}),
+    interface: interfaceName,
+    time_period: fortiTimePeriod,
+  });
+  if (r1.pts.length > 0) return r1.pts;
+
+  // Attempt 2: global (without vdom query parameter) when vdom was passed
+  if (vdom) {
+    const r2 = await tryQuery('traffic_history_global', {
+      interface: interfaceName,
+      time_period: fortiTimePeriod,
+    });
+    if (r2.pts.length > 0) return r2.pts;
+  }
+
+  // Attempt 3: alternate time_period syntax (1-hour / 24-hours / 7-days) if rejected or empty
+  const r3 = await tryQuery('traffic_history_alt', {
+    ...(vdomQuery || {}),
+    interface: interfaceName,
+    time_period: altTimePeriod,
+  });
+  if (r3.pts.length > 0) return r3.pts;
+
+  // Attempt 4: interface_name param on builds requiring interface_name when param rejected
+  if (!r1.ok && (r1.httpCode === 400 || r1.httpCode === 404)) {
+    const r4 = await tryQuery('traffic_history_ifname', {
+      ...(vdomQuery || {}),
+      interface_name: interfaceName,
+      time_period: fortiTimePeriod,
+    });
+    if (r4.pts.length > 0) return r4.pts;
+  }
+
+  return [];
 }
 
 // ============================================================================
@@ -846,7 +1037,12 @@ export async function collectFortigateMonitorSnapshot(params: {
     const cachedStatic = STATIC_MONITOR_CACHE.get(cacheKey);
     const useCachedStatic = Boolean(cachedStatic && Date.now() - cachedStatic.cachedAt < STATIC_MONITOR_TTL_MS);
 
-    // Parallel live monitor telemetry queries
+    const resourceUsageQuery =
+      windowMode === 'live'
+        ? undefined
+        : { interval: windowMode === '1h' ? '1-hour' : '24-hour' };
+
+    // Parallel monitor telemetry queries
     const [
       ifaceMonRes,
       resUsageRes,
@@ -862,7 +1058,12 @@ export async function collectFortigateMonitorSnapshot(params: {
       staticFetchRes,
     ] = await Promise.all([
       callFg('interfaces', '/api/v2/monitor/system/interface', { include_aggregate: 'true' }, '/api/v2/monitor/system/interface'),
-      callFg('resource_usage', '/api/v2/monitor/system/resource/usage'),
+      callFg(
+        'resource_usage',
+        '/api/v2/monitor/system/resource/usage',
+        resourceUsageQuery,
+        resourceUsageQuery ? '/api/v2/monitor/system/resource/usage' : undefined
+      ),
       callFg('firewall_auth', '/api/v2/monitor/user/firewall/select', undefined, '/api/v2/monitor/user/firewall'),
       callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
       callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
@@ -970,36 +1171,125 @@ export async function collectFortigateMonitorSnapshot(params: {
       );
     }
 
-    // Fetch forward traffic, WebFilter, DNS & Application Control logs across available stores
-    // Detect active store independently (Forward logs exist on almost all FortiGates even if WebFilter is off)
+    const nowMs = Date.now();
+    const collectedAt = new Date(nowMs).toISOString();
+    const windowMsMap: Record<Exclude<FortigateMonitorWindow, 'live'>, number> = {
+      '1h': 3600 * 1000,
+      '24h': 24 * 3600 * 1000,
+      '7d': 7 * 86400 * 1000,
+    };
+    const logCutoffMs = windowMode !== 'live' ? nowMs - windowMsMap[windowMode] : 0;
+
+    // Fetch FortiView historical analytics (Top Sources, Websites, Applications) + multi-page windowed logs when windowMode !== 'live'
+    const fetchFortiViewAdaptive = async (reportBy: 'source' | 'website' | 'application'): Promise<any[]> => {
+      if (windowMode === 'live') return [];
+      const endSec = Math.floor(nowMs / 1000);
+      const startSec = Math.floor(logCutoffMs / 1000);
+      const fvPeriod = windowMode === '1h' ? '1-hour' : windowMode === '24h' ? '24-hours' : '7-days';
+      let r = await callFg(
+        `fortiview_${reportBy}`,
+        '/api/v2/monitor/fortiview/statistics',
+        {
+          realtime: 'false',
+          report_by: reportBy,
+          start: String(startSec),
+          end: String(endSec),
+          sort_by: 'bytes',
+          count: '60',
+        }
+      );
+      let rows = r.ok ? extractResultsAny(r.data) : [];
+      if (rows.length === 0 && (!r.ok || r.httpCode === 400)) {
+        r = await callFg(`fortiview_${reportBy}_tp`, '/api/v2/monitor/fortiview/statistics', {
+          realtime: 'false',
+          report_by: reportBy,
+          time_period: fvPeriod,
+          sort_by: 'bytes',
+          count: '60',
+        });
+        rows = r.ok ? extractResultsAny(r.data) : [];
+      }
+      return rows;
+    };
+
     const logStores: Array<'disk' | 'memory' | 'fortianalyzer'> = ['disk', 'memory', 'fortianalyzer'];
     let activeStore: 'disk' | 'memory' | 'fortianalyzer' = 'disk';
     let webfilterRows: any[] = [];
     let dnsLogRows: any[] = [];
     let appCtrlLogRows: any[] = [];
     let forwardLogRows: any[] = [];
-    const logRowsLimit = windowMode === 'live' ? '250' : '600';
 
-    const queryLogsAdaptive = async (
+    const queryLogsSinglePage = async (
       moduleName: string,
       store: 'disk' | 'memory' | 'fortianalyzer',
       catPath: string,
-      limit: string
+      rowsPerPage: number,
+      startOffset?: number
     ) => {
       const primary = `/api/v2/log/${store}/${catPath}`;
-      let r = await callFg(moduleName, primary, { rows: limit }, `${primary}/select`);
+      const baseQ: Record<string, string> = {
+        rows: String(rowsPerPage),
+        ...(startOffset && startOffset > 1 ? { start: String(startOffset) } : {}),
+      };
+      let r = await callFg(moduleName, primary, baseQ, `${primary}/select`);
+      if (!r.ok && (r.httpCode === 400 || r.httpCode === 404)) {
+        r = await callFg(`${moduleName}_sys`, `${primary}/system`, baseQ);
+      }
       if (!r.ok && r.httpCode === 400) {
-        r = await callFg(moduleName, primary, { count: limit });
+        r = await callFg(`${moduleName}_cnt`, primary, { count: String(Math.min(500, rowsPerPage)) });
       }
       return r;
     };
 
+    const queryLogsWindowed = async (
+      moduleName: string,
+      store: 'disk' | 'memory' | 'fortianalyzer',
+      catPath: string,
+      maxPages: number
+    ): Promise<{ ok: boolean; httpCode: number | null; rows: any[] }> => {
+      if (windowMode === 'live') {
+        const res = await queryLogsSinglePage(moduleName, store, catPath, 250);
+        return { ok: res.ok, httpCode: res.httpCode, rows: res.ok ? extractResultsAny(res.data) : [] };
+      }
+
+      const pageSize = 1000;
+      const allRows: any[] = [];
+      let lastOk = false;
+      let lastCode: number | null = null;
+
+      for (let page = 0; page < maxPages; page++) {
+        const startIdx = page === 0 ? 1 : page * pageSize + 1;
+        const pageMod = page === 0 ? moduleName : `${moduleName}_p${page + 1}`;
+        const res = await queryLogsSinglePage(pageMod, store, catPath, pageSize, startIdx);
+        lastOk = res.ok;
+        lastCode = res.httpCode;
+        if (!res.ok) break;
+        const batch = extractResultsAny(res.data);
+        if (batch.length === 0) break;
+        allRows.push(...batch);
+
+        // Stop paginating once we've reached timestamps older than the requested window or got a partial page
+        let reachedCutoff = false;
+        for (const r of batch) {
+          const tsMs = parseFortiTimestampMs(r);
+          if (tsMs !== null && tsMs < logCutoffMs) {
+            reachedCutoff = true;
+            break;
+          }
+        }
+        if (reachedCutoff || batch.length < Math.min(400, pageSize)) break;
+      }
+
+      return { ok: lastOk || allRows.length > 0, httpCode: lastCode, rows: allRows };
+    };
+
+    const maxLogPages = windowMode === 'live' ? 1 : windowMode === '1h' ? 2 : 3;
     let foundFwdStore = false;
     for (const store of logStores) {
-      const fwdProbe = await queryLogsAdaptive('traffic_logs', store, 'traffic/forward', logRowsLimit);
+      const fwdProbe = await queryLogsWindowed('traffic_logs', store, 'traffic/forward', maxLogPages);
       if (fwdProbe.ok) {
         activeStore = store;
-        forwardLogRows = extractResultsAny(fwdProbe.data);
+        forwardLogRows = fwdProbe.rows;
         if (forwardLogRows.length > 0) {
           foundFwdStore = true;
           break;
@@ -1010,47 +1300,42 @@ export async function collectFortigateMonitorSnapshot(params: {
     }
 
     const altStore: 'disk' | 'memory' = activeStore === 'disk' ? 'memory' : 'disk';
-    const [wfPrimary, dnsPrimary, appPrimary] = await Promise.all([
-      queryLogsAdaptive('webfilter_logs', activeStore, 'utm/webfilter', logRowsLimit),
-      queryLogsAdaptive('dns_logs', activeStore, 'utm/dns', logRowsLimit),
-      queryLogsAdaptive('app_ctrl_logs', activeStore, 'utm/app-ctrl', logRowsLimit),
+    const [wfPrimary, dnsPrimary, appPrimary, fvSources, fvWebsites, fvApps] = await Promise.all([
+      queryLogsWindowed('webfilter_logs', activeStore, 'utm/webfilter', maxLogPages),
+      queryLogsWindowed('dns_logs', activeStore, 'utm/dns', maxLogPages),
+      queryLogsWindowed('app_ctrl_logs', activeStore, 'utm/app-ctrl', windowMode === 'live' ? 1 : 2),
+      fetchFortiViewAdaptive('source'),
+      fetchFortiViewAdaptive('website'),
+      fetchFortiViewAdaptive('application'),
     ]);
-    if (wfPrimary.ok) webfilterRows = extractResultsAny(wfPrimary.data);
-    if (dnsPrimary.ok) dnsLogRows = extractResultsAny(dnsPrimary.data);
-    if (appPrimary.ok) appCtrlLogRows = extractResultsAny(appPrimary.data);
+    if (wfPrimary.ok) webfilterRows = wfPrimary.rows;
+    if (dnsPrimary.ok) dnsLogRows = dnsPrimary.rows;
+    if (appPrimary.ok) appCtrlLogRows = appPrimary.rows;
 
     // If WebFilter or DNS returned 0 rows on the primary store, also probe the alternate local store (disk<->memory)
     if (webfilterRows.length === 0 || dnsLogRows.length === 0) {
       const [wfAlt, dnsAlt] = await Promise.all([
         webfilterRows.length === 0 && (wfPrimary.ok || wfPrimary.httpCode === 404)
-          ? queryLogsAdaptive('webfilter_logs_alt', altStore, 'utm/webfilter', logRowsLimit)
+          ? queryLogsWindowed('webfilter_logs_alt', altStore, 'utm/webfilter', maxLogPages)
           : Promise.resolve(null),
         dnsLogRows.length === 0 && (dnsPrimary.ok || dnsPrimary.httpCode === 404)
-          ? queryLogsAdaptive('dns_logs_alt', altStore, 'utm/dns', logRowsLimit)
+          ? queryLogsWindowed('dns_logs_alt', altStore, 'utm/dns', maxLogPages)
           : Promise.resolve(null),
       ]);
-      if (wfAlt?.ok) {
-        const rows = extractResultsAny(wfAlt.data);
-        if (rows.length > 0) webfilterRows = rows;
-      }
-      if (dnsAlt?.ok) {
-        const rows = extractResultsAny(dnsAlt.data);
-        if (rows.length > 0) dnsLogRows = rows;
-      }
+      if (wfAlt?.ok && wfAlt.rows.length > 0) webfilterRows = wfAlt.rows;
+      if (dnsAlt?.ok && dnsAlt.rows.length > 0) dnsLogRows = dnsAlt.rows;
     }
     if (!foundFwdStore && forwardLogRows.length === 0 && activeStore !== 'memory') {
-      const fwdMem = await queryLogsAdaptive('traffic_logs_alt', 'memory', 'traffic/forward', logRowsLimit);
-      if (fwdMem.ok) forwardLogRows = extractResultsAny(fwdMem.data);
+      const fwdMem = await queryLogsWindowed('traffic_logs_alt', 'memory', 'traffic/forward', maxLogPages);
+      if (fwdMem.ok) {
+        forwardLogRows = fwdMem.rows;
+        if (forwardLogRows.length > 0) activeStore = 'memory';
+      }
     }
 
-    const nowMs = Date.now();
-    const collectedAt = new Date(nowMs).toISOString();
-    const windowMsMap: Record<Exclude<FortigateMonitorWindow, 'live'>, number> = {
-      '1h': 3600 * 1000,
-      '24h': 24 * 3600 * 1000,
-      '7d': 7 * 86400 * 1000,
-    };
-    const logCutoffMs = windowMode !== 'live' ? nowMs - windowMsMap[windowMode] : 0;
+    const totalRawLogsScanned =
+      forwardLogRows.length + webfilterRows.length + dnsLogRows.length + appCtrlLogRows.length;
+
     const isLogRowInWindow = (row: any): boolean => {
       if (logCutoffMs <= 0) return true;
       const ms = parseFortiTimestampMs(row);
@@ -1200,70 +1485,20 @@ export async function collectFortigateMonitorSnapshot(params: {
       totalWanRxBps = sumRxBps;
     }
 
-    // Helper: Query FortiOS traffic-history/interface adaptively across FortiOS 6.x & 7.x
-    const fetchOneIfaceHistory = async (ifName: string, wMode: Exclude<FortigateMonitorWindow, 'live'>) => {
-      const fortiTimePeriod = wMode === '1h' ? 'hour' : wMode === '24h' ? 'day' : 'week';
-      const altTimePeriod = wMode === '1h' ? '1-hour' : wMode === '24h' ? '24-hours' : '7-days';
-      const bucketStepMs = wMode === '1h' ? 10_000 : wMode === '24h' ? 60_000 : 300_000;
-
-      // Try with configured VDOM first
-      let hr = await callFg('traffic_history', '/api/v2/monitor/system/traffic-history/interface', {
-        interface: ifName,
-        time_period: fortiTimePeriod,
-      });
-      let pts = hr.ok && hr.data ? parseTrafficHistoryPayload(hr.data, ifName, bucketStepMs) : [];
-
-      // Fallback 1: Some FortiOS 6.x/7.x units serve system interface history globally (without vdom query)
-      if (pts.length === 0 && vdom) {
-        const directResp = await invokeExternalApiConnector<any>(connector.id, {
-          relativePath: '/api/v2/monitor/system/traffic-history/interface',
-          method: 'GET',
-          query: { interface: ifName, time_period: fortiTimePeriod },
-        }).catch(() => null);
-        if (directResp?.ok && directResp.data) {
-          pts = parseTrafficHistoryPayload(directResp.data, ifName, bucketStepMs);
-          if (pts.length > 0) {
-            diagnostics.push({
-              module: 'traffic_history_global',
-              endpoint: `/api/v2/monitor/system/traffic-history/interface?interface=${ifName}`,
-              ok: true,
-              httpCode: directResp.httpCode,
-              latencyMs: directResp.latencyMs,
-              recordCount: pts.length,
-            });
-          }
-        }
-      }
-
-      // Fallback 2: Alternate time_period syntax if FortiOS rejected 'hour'/'day'/'week'
-      if (pts.length === 0 && (!hr.ok || hr.httpCode === 400)) {
-        const altResp = await callFg('traffic_history_alt', '/api/v2/monitor/system/traffic-history/interface', {
-          interface: ifName,
-          time_period: altTimePeriod,
-        });
-        if (altResp.ok && altResp.data) {
-          pts = parseTrafficHistoryPayload(altResp.data, ifName, bucketStepMs);
-        }
-      }
-      return pts;
-    };
-
     // Query FortiGate native traffic-history/interface when a FortiOS historical window (1h / 24h / 7d) is selected
     let trafficHistory: FortigateMonitorTrafficHistoryPoint[] = [];
+    let trafficHistorySource: 'fortios_interface_history' | 'fortios_traffic_logs' | 'none' = 'none';
     if (windowMode !== 'live') {
       const bucketStepMs = windowMode === '1h' ? 10_000 : windowMode === '24h' ? 60_000 : 300_000;
-      const targetIfaces = (
+      const primaryTargets = (
         effectiveWanLinks.length > 0
           ? effectiveWanLinks
           : parsedInterfaces.filter((i) => i.role !== 'vpn' && i.linkUp)
       ).slice(0, 4);
 
-      if (targetIfaces.length > 0) {
-        const perIfaceSeries = await Promise.all(
-          targetIfaces.map((iface) => fetchOneIfaceHistory(iface.name, windowMode))
-        );
+      const aggregateIfaceSeries = (seriesList: FortigateMonitorTrafficHistoryPoint[][]) => {
         const bucketMap = new Map<number, { txBps: number; rxBps: number; hasTx: boolean; hasRx: boolean }>();
-        for (const series of perIfaceSeries) {
+        for (const series of seriesList) {
           for (const pt of series) {
             const ms = Date.parse(pt.timestamp);
             if (!Number.isFinite(ms)) continue;
@@ -1289,9 +1524,86 @@ export async function collectFortigateMonitorSnapshot(params: {
           }));
         if (sortedBuckets.length > 180) {
           const step = Math.ceil(sortedBuckets.length / 180);
-          trafficHistory = sortedBuckets.filter((_, idx) => idx % step === 0 || idx === sortedBuckets.length - 1);
-        } else {
-          trafficHistory = sortedBuckets;
+          return sortedBuckets.filter((_, idx) => idx % step === 0 || idx === sortedBuckets.length - 1);
+        }
+        return sortedBuckets;
+      };
+
+      if (primaryTargets.length > 0) {
+        const perIfaceSeries = await Promise.all(
+          primaryTargets.map((iface) =>
+            fetchInterfaceTrafficHistoryAdaptive({
+              connectorId: connector.id,
+              interfaceName: iface.name,
+              vdom: resolvedVdom,
+              windowMode,
+              diagnostics,
+            })
+          )
+        );
+        trafficHistory = aggregateIfaceSeries(perIfaceSeries);
+      }
+
+      // If WAN targets had monitor-bandwidth disabled (0 points), probe top active non-loopback interfaces (e.g. internal/LAN/SD-WAN member)
+      if (trafficHistory.length === 0) {
+        const triedSet = new Set(primaryTargets.map((t) => t.name.toLowerCase()));
+        const secondaryTargets = parsedInterfaces
+          .filter(
+            (i) =>
+              i.linkUp &&
+              !triedSet.has(i.name.toLowerCase()) &&
+              i.role !== 'vpn' &&
+              !/^(?:lo|loopback|naf|modem|vsys|root)/i.test(i.name) &&
+              i.totalBytes > 0
+          )
+          .slice(0, 3);
+        if (secondaryTargets.length > 0) {
+          const secSeries = await Promise.all(
+            secondaryTargets.map((iface) =>
+              fetchInterfaceTrafficHistoryAdaptive({
+                connectorId: connector.id,
+                interfaceName: iface.name,
+                vdom: resolvedVdom,
+                windowMode,
+                diagnostics,
+              })
+            )
+          );
+          trafficHistory = aggregateIfaceSeries(secSeries);
+        }
+      }
+
+      if (trafficHistory.length > 0) {
+        trafficHistorySource = 'fortios_interface_history';
+      } else if (forwardLogRows.length > 0) {
+        // Fallback when set monitor-bandwidth enable is off: aggregate authentic timestamped forward traffic logs
+        const logBucketStepMs = windowMode === '1h' ? 60_000 : windowMode === '24h' ? 600_000 : 3_600_000;
+        const logBucketMap = new Map<number, { txBytes: number; rxBytes: number }>();
+        for (const f of forwardLogRows) {
+          const tsMs = parseFortiTimestampMs(f);
+          if (tsMs === null || tsMs < logCutoffMs) continue;
+          const { txBytes, rxBytes } = extractSessionBytes(f);
+          if (txBytes <= 0 && rxBytes <= 0) continue;
+          const bKey = Math.round(tsMs / logBucketStepMs) * logBucketStepMs;
+          const cur = logBucketMap.get(bKey) || { txBytes: 0, rxBytes: 0 };
+          cur.txBytes += txBytes;
+          cur.rxBytes += rxBytes;
+          logBucketMap.set(bKey, cur);
+        }
+        if (logBucketMap.size > 0) {
+          const stepSec = logBucketStepMs / 1000;
+          const logSeries = Array.from(logBucketMap.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map<FortigateMonitorTrafficHistoryPoint>(([tsMs, val]) => ({
+              timestamp: new Date(tsMs).toISOString(),
+              txBps: Math.round((val.txBytes * 8) / stepSec),
+              rxBps: Math.round((val.rxBytes * 8) / stepSec),
+            }));
+          trafficHistory =
+            logSeries.length > 180
+              ? logSeries.filter((_, idx) => idx % Math.ceil(logSeries.length / 180) === 0 || idx === logSeries.length - 1)
+              : logSeries;
+          trafficHistorySource = 'fortios_traffic_logs';
         }
       }
     }
@@ -1566,6 +1878,12 @@ export async function collectFortigateMonitorSnapshot(params: {
       authRxBytes: number;
       vpnTxBytes: number;
       vpnRxBytes: number;
+      logTxBytes: number;
+      logRxBytes: number;
+      logSessions: number;
+      fortiviewTxBytes: number;
+      fortiviewRxBytes: number;
+      fortiviewSessions: number;
       blockedCount: number;
       sites: Map<string, FortigateMonitorUserSiteEntry>;
       apps: Map<
@@ -1612,6 +1930,12 @@ export async function collectFortigateMonitorSnapshot(params: {
           authRxBytes: 0,
           vpnTxBytes: 0,
           vpnRxBytes: 0,
+          logTxBytes: 0,
+          logRxBytes: 0,
+          logSessions: 0,
+          fortiviewTxBytes: 0,
+          fortiviewRxBytes: 0,
+          fortiviewSessions: 0,
           blockedCount: 0,
           sites: new Map(),
           apps: new Map(),
@@ -2049,6 +2373,9 @@ export async function collectFortigateMonitorSnapshot(params: {
       if (uKey && label) {
         const acc = ensureUserAcc(uKey, label);
         if (net.isIPv4(srcIp)) acc.ips.add(srcIp);
+        acc.logSessions += 1;
+        acc.logTxBytes += txBytes;
+        acc.logRxBytes += rxBytes;
         if (windowMode !== 'live') {
           recordUserTimelineBucket(uKey, tsMs, txBytes, rxBytes);
         }
@@ -2098,14 +2425,115 @@ export async function collectFortigateMonitorSnapshot(params: {
       }
     }
 
+    // Merge FortiView historical analytics (when 1h / 24h / 7d window is selected)
+    let fortiviewRecordsUsed = 0;
+    if (windowMode !== 'live') {
+      for (const row of fvSources) {
+        fortiviewRecordsUsed += 1;
+        const srcIp = String(row?.source || row?.srcip || row?.ip || '').trim();
+        const rawUser = extractScalarName(row?.user ?? row?.unauthuser ?? row?.username);
+        const uKey =
+          (rawUser && rawUser !== 'N/A' ? normalizeShortUser(rawUser).toLowerCase() : '') ||
+          (srcIp && net.isIPv4(srcIp) ? ipToUserKey.get(srcIp) || srcIp : '');
+        const label =
+          (rawUser && rawUser !== 'N/A' ? rawUser : '') ||
+          (uKey && userAccMap.get(uKey)?.username) ||
+          ipToDisplayUser.get(srcIp) ||
+          srcIp;
+        if (!uKey || !label) continue;
+        const { txBytes: fvTx, rxBytes: fvRx } = extractSessionBytes(row);
+        const fvSessions = toNum(row?.sessions ?? row?.count, 0);
+        const acc = ensureUserAcc(uKey, label);
+        if (net.isIPv4(srcIp)) acc.ips.add(srcIp);
+        if (!acc.hostname && (row?.hostname || row?.devname)) {
+          acc.hostname = String(row.hostname || row.devname).trim();
+        }
+        acc.fortiviewTxBytes = Math.max(acc.fortiviewTxBytes, fvTx);
+        acc.fortiviewRxBytes = Math.max(acc.fortiviewRxBytes, fvRx);
+        acc.fortiviewSessions = Math.max(acc.fortiviewSessions, fvSessions);
+      }
+
+      for (const row of fvWebsites) {
+        fortiviewRecordsUsed += 1;
+        const domain =
+          sanitizeDomainToken(row?.website ?? row?.domain ?? row?.hostname ?? row?.host) ||
+          extractDomainFromUrlOrHost(row);
+        if (!domain) continue;
+        const { txBytes: fvTx, rxBytes: fvRx } = extractSessionBytes(row);
+        const fvHits = Math.max(1, toNum(row?.hits ?? row?.requests ?? row?.sessions ?? row?.count, 1));
+        const cat = String(row?.category ?? row?.catdesc ?? 'FortiView Web').trim();
+        const usr = extractScalarName(row?.user ?? row?.srcip);
+        let site = websiteMap.get(domain);
+        if (!site) {
+          site = {
+            domain,
+            category: cat,
+            hits: fvHits,
+            blockedCount: toNum(row?.blocked ?? row?.blocked_count, 0),
+            txBytes: fvTx,
+            rxBytes: fvRx,
+            users: new Set<string>(usr ? [usr] : []),
+            lastSeen: collectedAt,
+          };
+          websiteMap.set(domain, site);
+        } else {
+          site.hits = Math.max(site.hits, fvHits);
+          site.txBytes = Math.max(site.txBytes, fvTx);
+          site.rxBytes = Math.max(site.rxBytes, fvRx);
+          if (usr) site.users.add(usr);
+        }
+      }
+
+      for (const row of fvApps) {
+        fortiviewRecordsUsed += 1;
+        const appName = extractScalarName(row?.application ?? row?.app ?? row?.name);
+        if (!appName || appName.toUpperCase() === 'ALL') continue;
+        const { txBytes: fvTx, rxBytes: fvRx } = extractSessionBytes(row);
+        const fvSess = Math.max(1, toNum(row?.sessions ?? row?.count, 1));
+        const cat = String(row?.category ?? row?.appcat ?? 'FortiView App').trim();
+        let app = appMap.get(appName);
+        if (!app) {
+          app = {
+            name: appName,
+            category: cat,
+            sessionCount: fvSess,
+            txBytes: fvTx,
+            rxBytes: fvRx,
+            users: new Set<string>(),
+            srcIps: new Set<string>(),
+            destMap: new Map(),
+          };
+          appMap.set(appName, app);
+        } else {
+          app.sessionCount = Math.max(app.sessionCount, fvSess);
+          app.txBytes = Math.max(app.txBytes, fvTx);
+          app.rxBytes = Math.max(app.rxBytes, fvRx);
+        }
+      }
+    }
+
     // Build Final Top Users list with cumulative bytes & monotonic rate calculation
     const topUsers: FortigateMonitorTopUser[] = [];
     for (const acc of userAccMap.values()) {
       const ipsArr = Array.from(acc.ips);
       const primaryIp = ipsArr[0] || acc.vpnTunnelIp || '-';
-      const txB = acc.sessionTxBytes > 0 ? acc.sessionTxBytes : Math.max(acc.authTxBytes, acc.vpnTxBytes);
-      const rxB = acc.sessionRxBytes > 0 ? acc.sessionRxBytes : Math.max(acc.authRxBytes, acc.vpnRxBytes);
+      const txB =
+        windowMode === 'live'
+          ? acc.sessionTxBytes > 0
+            ? acc.sessionTxBytes
+            : Math.max(acc.authTxBytes, acc.vpnTxBytes)
+          : Math.max(acc.fortiviewTxBytes, acc.logTxBytes, acc.sessionTxBytes, acc.authTxBytes, acc.vpnTxBytes);
+      const rxB =
+        windowMode === 'live'
+          ? acc.sessionRxBytes > 0
+            ? acc.sessionRxBytes
+            : Math.max(acc.authRxBytes, acc.vpnRxBytes)
+          : Math.max(acc.fortiviewRxBytes, acc.logRxBytes, acc.sessionRxBytes, acc.authRxBytes, acc.vpnRxBytes);
       const totalBytes = txB + rxB;
+      const effectiveSessions =
+        windowMode === 'live'
+          ? acc.sessionCount
+          : Math.max(acc.sessionCount, acc.fortiviewSessions, acc.logSessions);
 
       // Prefer auth/VPN monotonic counters if > 0; fallback to summed per-session monotonic deltas
       let userTxBps: number | null = null;
@@ -2145,7 +2573,7 @@ export async function collectFortigateMonitorSnapshot(params: {
         .slice(0, 12);
 
       const activityTimeline: FortigateMonitorTrafficHistoryPoint[] =
-        acc.timelineBuckets.size >= 2
+        acc.timelineBuckets.size >= 1
           ? Array.from(acc.timelineBuckets.entries())
               .sort((a, b) => a[0] - b[0])
               .map(([tsMs, b]) => ({
@@ -2177,7 +2605,7 @@ export async function collectFortigateMonitorSnapshot(params: {
             : acc.vpnDurationSec ?? acc.authDurationSec,
         authDurationSec: acc.authDurationSec,
         vpnDurationSec: acc.vpnDurationSec,
-        sessionCount: acc.sessionCount,
+        sessionCount: effectiveSessions,
         txBytes: txB,
         rxBytes: rxB,
         totalBytes,
@@ -2286,6 +2714,15 @@ export async function collectFortigateMonitorSnapshot(params: {
       },
       interfaces: parsedInterfaces.slice(0, 32),
       trafficHistory,
+      trafficHistorySource,
+      windowMeta: {
+        requestedWindow: windowMode,
+        logStoreUsed: activeStore,
+        logRowsScanned: totalRawLogsScanned,
+        fortiviewRecordsUsed,
+        earliestDataAt: trafficHistory.length > 0 ? trafficHistory[0].timestamp : null,
+        latestDataAt: trafficHistory.length > 0 ? trafficHistory[trafficHistory.length - 1].timestamp : null,
+      },
       counts: {
         authenticatedUsers: authenticatedUsers.length,
         fssoUsers: rawFsso.length,
@@ -2341,6 +2778,7 @@ export async function collectFortigateInterfaceTrafficHistory(params: {
   vdom: string;
   interfaceInfo: FortigateMonitorWanLink | null;
   trafficHistory: FortigateMonitorTrafficHistoryPoint[];
+  trafficHistorySource: 'fortios_interface_history' | 'none';
   diagnostics: FortigateMonitorModuleDiagnostic[];
 }> {
   const connectorId = String(params.connectorId || '').trim();
@@ -2474,59 +2912,16 @@ export async function collectFortigateInterfaceTrafficHistory(params: {
   }
 
   let trafficHistory: FortigateMonitorTrafficHistoryPoint[] = [];
+  let trafficHistorySource: 'fortios_interface_history' | 'none' = 'none';
   if (windowMode !== 'live') {
-    const fortiTimePeriod = windowMode === '1h' ? 'hour' : windowMode === '24h' ? 'day' : 'week';
-    const altTimePeriod = windowMode === '1h' ? '1-hour' : windowMode === '24h' ? '24-hours' : '7-days';
-    const bucketStepMs = windowMode === '1h' ? 10_000 : windowMode === '24h' ? 60_000 : 300_000;
-
-    const hr = await invokeExternalApiConnector<any>(connector.id, {
-      relativePath: '/api/v2/monitor/system/traffic-history/interface',
-      method: 'GET',
-      query: { ...(vdomQuery || {}), interface: interfaceName, time_period: fortiTimePeriod },
-    }).catch(() => null);
-
-    if (hr?.ok && hr.data) {
-      trafficHistory = parseTrafficHistoryPayload(hr.data, interfaceName, bucketStepMs);
-    }
-    diagnostics.push({
-      module: 'traffic_history',
-      endpoint: `/api/v2/monitor/system/traffic-history/interface?interface=${interfaceName}&time_period=${fortiTimePeriod}`,
-      ok: Boolean(hr?.ok),
-      httpCode: hr?.httpCode ?? null,
-      latencyMs: hr?.latencyMs || 0,
-      recordCount: trafficHistory.length,
-      ...(hr && !hr.ok ? { error: `HTTP ${hr.httpCode}` } : {}),
+    trafficHistory = await fetchInterfaceTrafficHistoryAdaptive({
+      connectorId: connector.id,
+      interfaceName,
+      vdom: vdom || '',
+      windowMode,
+      diagnostics,
     });
-
-    if (trafficHistory.length === 0 && vdom) {
-      const globalHr = await invokeExternalApiConnector<any>(connector.id, {
-        relativePath: '/api/v2/monitor/system/traffic-history/interface',
-        method: 'GET',
-        query: { interface: interfaceName, time_period: fortiTimePeriod },
-      }).catch(() => null);
-      if (globalHr?.ok && globalHr.data) {
-        trafficHistory = parseTrafficHistoryPayload(globalHr.data, interfaceName, bucketStepMs);
-      }
-      diagnostics.push({
-        module: 'traffic_history_global',
-        endpoint: `/api/v2/monitor/system/traffic-history/interface?interface=${interfaceName}`,
-        ok: Boolean(globalHr?.ok),
-        httpCode: globalHr?.httpCode ?? null,
-        latencyMs: globalHr?.latencyMs || 0,
-        recordCount: trafficHistory.length,
-      });
-    }
-
-    if (trafficHistory.length === 0) {
-      const altHr = await invokeExternalApiConnector<any>(connector.id, {
-        relativePath: '/api/v2/monitor/system/traffic-history/interface',
-        method: 'GET',
-        query: { ...(vdomQuery || {}), interface: interfaceName, time_period: altTimePeriod },
-      }).catch(() => null);
-      if (altHr?.ok && altHr.data) {
-        trafficHistory = parseTrafficHistoryPayload(altHr.data, interfaceName, bucketStepMs);
-      }
-    }
+    if (trafficHistory.length > 0) trafficHistorySource = 'fortios_interface_history';
   }
 
   return {
@@ -2536,6 +2931,7 @@ export async function collectFortigateInterfaceTrafficHistory(params: {
     vdom: vdom || 'root',
     interfaceInfo,
     trafficHistory,
+    trafficHistorySource,
     diagnostics,
   };
 }

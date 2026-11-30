@@ -226,6 +226,13 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
 
   // Series for chart
   const chartPoints: Array<{ timestamp: string; txBps: number | null; rxBps: number | null }> = (() => {
+    if (input.timeRange !== 'live' && focusKey && focusedUserObj?.activityTimeline && focusedUserObj.activityTimeline.length > 0) {
+      return focusedUserObj.activityTimeline.map((p) => ({
+        timestamp: p.timestamp,
+        txBps: p.txBps,
+        rxBps: p.rxBps,
+      }));
+    }
     if (input.timeRange !== 'live' && Array.isArray(snap?.trafficHistory) && snap.trafficHistory.length > 0 && !focusKey) {
       return snap.trafficHistory.map((p) => ({
         timestamp: p.timestamp,
@@ -379,11 +386,25 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
     focusRaw;
 
   // KPI Card values
+  const validHistoryRates = chartPoints.filter((p) => p.rxBps !== null || p.txBps !== null);
+  const avgHistRx =
+    validHistoryRates.length > 0
+      ? validHistoryRates.reduce((acc, p) => acc + (p.rxBps || 0), 0) / validHistoryRates.length
+      : null;
+  const avgHistTx =
+    validHistoryRates.length > 0
+      ? validHistoryRates.reduce((acc, p) => acc + (p.txBps || 0), 0) / validHistoryRates.length
+      : null;
+  const resolvedWanRxBps = snap?.wanSummary?.totalRxBps ?? avgHistRx;
+  const resolvedWanTxBps = snap?.wanSummary?.totalTxBps ?? avgHistTx;
+  const resolvedFocusRxBps = focusedUserObj?.rxBps ?? avgHistRx;
+  const resolvedFocusTxBps = focusedUserObj?.txBps ?? avgHistTx;
+
   const kpi1Val = focusKey
     ? formatBytes(focusedUserObj?.totalBytes ?? 0)
-    : `↓ ${formatBps(snap?.wanSummary?.totalRxBps)} / ↑ ${formatBps(snap?.wanSummary?.totalTxBps)}`;
+    : `↓ ${formatBps(resolvedWanRxBps)} / ↑ ${formatBps(resolvedWanTxBps)}`;
   const kpi1Sub = focusKey
-    ? `↓ ${formatBps(focusedUserObj?.rxBps)} · ↑ ${formatBps(focusedUserObj?.txBps)}`
+    ? `↓ ${formatBps(resolvedFocusRxBps)} · ↑ ${formatBps(resolvedFocusTxBps)}`
     : `${isEn ? 'WAN UP' : 'لینک فعال'}: ${snap?.wanSummary?.upWanCount ?? 0}/${snap?.wanSummary?.totalWanCount ?? 0} · ${formatBytes(
         (snap?.wanSummary?.totalTxBytes || 0) + (snap?.wanSummary?.totalRxBytes || 0)
       )}`;

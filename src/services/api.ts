@@ -13219,6 +13219,15 @@ export interface FortigateMonitorSnapshot {
   };
   interfaces: FortigateMonitorWanLink[];
   trafficHistory?: FortigateMonitorTrafficHistoryPoint[];
+  trafficHistorySource?: 'fortios_interface_history' | 'fortios_traffic_logs' | 'none';
+  windowMeta?: {
+    requestedWindow: FortigateMonitorWindow;
+    logStoreUsed: string;
+    logRowsScanned: number;
+    fortiviewRecordsUsed: number;
+    earliestDataAt: string | null;
+    latestDataAt: string | null;
+  };
   counts: {
     authenticatedUsers: number;
     fssoUsers: number;
@@ -13341,6 +13350,7 @@ export interface FortigateInterfaceTrafficHistoryResult {
   vdom: string;
   interfaceInfo: FortigateMonitorWanLink | null;
   trafficHistory: FortigateMonitorTrafficHistoryPoint[];
+  trafficHistorySource?: 'fortios_interface_history' | 'none';
   diagnostics: Array<{
     module: string;
     endpoint: string;

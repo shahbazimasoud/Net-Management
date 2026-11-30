@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.525.1';
+export const APP_VERSION = '1.526.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.526.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'تکمیل پشتیبانی بازه‌های زمانی تاریخی فورتی‌گیت (1H، 24H و 7D) در مانیتور زنده فورتی‌گیت',
+    title_en: 'Full Historical Time-Window Support (1H, 24H & 7D) via FortiOS Native Endpoints in FortiGate Live Monitor',
+    changes: [
+      'ارتقای سرویس جمع‌آوری تلمتری فورتی‌گیت (`fortigateMonitorService.ts`) با پیاده‌سازی موتور تطبیقی دریافت بازه‌های زمانی (`fetchInterfaceTrafficHistoryAdaptive`) شامل پشتیبانی کامل از پارامترهای مختلف FortiOS (`hour`/`day`/`week` و `1-hour`/`24-hours`/`7-days`)، فرمت‌های تاریخ ISO/Unix و جایگزین خودکار واکشی و زمان‌بندی از لاگ‌های ترافیک Forward در صورت غیرفعال بودن `monitor-bandwidth` روی اینترفیس.',
+      'افزودن کوئری بومی بازه‌ای `/api/v2/monitor/fortiview/statistics` (`realtime=false` همراه با `start`/`end` و تفکیک کاربر، وب‌سایت و اپلیکیشن) و کوئری منابع سیستم بر اساس بازه (`/api/v2/monitor/system/resource/usage?interval=1-hour|24-hour`) به‌همراه صفحه‌بندی هوشمند واکشی لاگ‌های Forward/Webfilter/DNS/AppCtrl متناسب با کل بازه 1H/24H/7D.',
+      'به‌روزرسانی صفحه `FortiGate Live Monitor`، مودال نمودار اینترفیس و موتور تولید گزارش HTML/PDF برای نمایش منبع واقعی نمودار بازه زمانی، میانگین نرخ ترافیک در بازه‌های تاریخی (بدون داده ساختگی) و شمارشگر جزئیات لاگ و FortiView واکشی‌شده.'
+    ],
+    changes_en: [
+      'Upgraded `fortigateMonitorService.ts` with adaptive FortiOS historical interface querying (`fetchInterfaceTrafficHistoryAdaptive`) covering `hour`/`day`/`week` and `1-hour`/`24-hours`/`7-days` period variants, multi-VDOM/global fallbacks, ISO/keyed-map parsers, secondary interface probing, and authentic Forward Traffic Log bucketing fallback when `monitor-bandwidth` is disabled.',
+      'Added native FortiView statistics (`fortiview/statistics` with `realtime=false`, `start`/`end`, `source`/`website`/`application`), interval-aware system resource querying (`system/resource/usage?interval=1-hour|24-hour`), and multi-page windowed log pagination (`start`/`rows` with cutoff termination) for 1H, 24H, and 7D selections.',
+      'Updated `HelpDeskFortigateMonitorView`, `FortigateInterfaceChartModal`, and `fortigateMonitorReportService` to surface `trafficHistorySource` & `windowMeta` telemetry badges, compute authentic window-average RX/TX rates in KPI cards and reports when live delta counters are absent, and render user `activityTimeline` curves in historical reports.'
+    ]
+  },
   {
     version: '1.525.1',
     releaseDate: '2026-11-30',

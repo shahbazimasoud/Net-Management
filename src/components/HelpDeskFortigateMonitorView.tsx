@@ -837,6 +837,33 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     }));
   }, [timeRange, liveSeries, perUserLiveSeries, activeSnapshot, focusedUserKey, focusedLiveUser]);
 
+  // Windowed average / latest rate fallback when viewing historical windows (1H / 24H / 7D)
+  const windowRateFallback = useMemo(() => {
+    const valid = chartSeries.filter((p) => p.rxBps !== null || p.txBps !== null);
+    if (valid.length === 0) return { avgRx: null as number | null, avgTx: null as number | null, latestRx: null as number | null, latestTx: null as number | null };
+    let sumRx = 0;
+    let sumTx = 0;
+    let cntRx = 0;
+    let cntTx = 0;
+    for (const pt of valid) {
+      if (pt.rxBps !== null && Number.isFinite(pt.rxBps)) {
+        sumRx += pt.rxBps;
+        cntRx++;
+      }
+      if (pt.txBps !== null && Number.isFinite(pt.txBps)) {
+        sumTx += pt.txBps;
+        cntTx++;
+      }
+    }
+    const last = valid[valid.length - 1];
+    return {
+      avgRx: cntRx > 0 ? sumRx / cntRx : null,
+      avgTx: cntTx > 0 ? sumTx / cntTx : null,
+      latestRx: last?.rxBps ?? null,
+      latestTx: last?.txBps ?? null,
+    };
+  }, [chartSeries]);
+
   // Render clickable IP helper
   const renderIpButton = (ipRaw: string | null | undefined, subtle = false) => {
     const ip = String(ipRaw || '').trim();
@@ -1148,9 +1175,24 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
 
             {timeRange !== 'live' && activeSnapshot && (
               <span className={`text-xs font-mono tabular-nums ${textSecondary}`}>
-                {isEn
-                  ? `FortiOS traffic-history (${activeSnapshot.trafficHistory?.length || 0} pts)`
-                  : `آمار مستقیم فورتی‌گیت (${activeSnapshot.trafficHistory?.length || 0} نقطه)`}
+                {(() => {
+                  const pts = activeSnapshot.trafficHistory?.length || 0;
+                  const meta = activeSnapshot.windowMeta;
+                  const src = activeSnapshot.trafficHistorySource;
+                  if (src === 'fortios_traffic_logs') {
+                    return isEn
+                      ? `FortiOS traffic logs (${pts} buckets · ${meta?.logRowsScanned ?? 0} logs${meta?.fortiviewRecordsUsed ? ` · ${meta.fortiviewRecordsUsed} FortiView` : ''})`
+                      : `لاگ ترافیک فورتی‌گیت (${pts} بازه · ${meta?.logRowsScanned ?? 0} لاگ${meta?.fortiviewRecordsUsed ? ` · ${meta.fortiviewRecordsUsed} FortiView` : ''})`;
+                  }
+                  if (src === 'fortios_interface_history' || pts > 0) {
+                    return isEn
+                      ? `FortiOS traffic-history (${pts} pts${meta?.logRowsScanned ? ` · ${meta.logRowsScanned} logs` : ''}${meta?.fortiviewRecordsUsed ? ` · ${meta.fortiviewRecordsUsed} FortiView` : ''})`
+                      : `تاریخچه بومی فورتی‌گیت (${pts} نقطه${meta?.logRowsScanned ? ` · ${meta.logRowsScanned} لاگ` : ''}${meta?.fortiviewRecordsUsed ? ` · ${meta.fortiviewRecordsUsed} FortiView` : ''})`;
+                  }
+                  return isEn
+                    ? `0 chart pts · ${meta?.logRowsScanned ?? 0} logs · ${meta?.fortiviewRecordsUsed ?? 0} FortiView`
+                    : `۰ نقطه نمودار · ${meta?.logRowsScanned ?? 0} لاگ · ${meta?.fortiviewRecordsUsed ?? 0} FortiView`;
+                })()}
               </span>
             )}
           </div>
@@ -1395,40 +1437,66 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                 </div>
                 <div className={`text-xs font-mono tabular-nums flex items-center gap-3 ${textSecondary}`} dir="ltr">
                   <span className="text-emerald-400">
-                    ↓ {formatBps(focusedLiveUser?.rxBps)}
+                    ↓ {formatBps(focusedLiveUser?.rxBps ?? (timeRange !== 'live' ? windowRateFallback.avgRx : null))}
                   </span>
                   <span className="text-sky-400">
-                    ↑ {formatBps(focusedLiveUser?.txBps)}
+                    ↑ {formatBps(focusedLiveUser?.txBps ?? (timeRange !== 'live' ? windowRateFallback.avgTx : null))}
                   </span>
+                  {timeRange !== 'live' && focusedLiveUser?.rxBps === null && windowRateFallback.avgRx !== null && (
+                    <span className="text-[10px] opacity-80">
+                      ({isEn ? `${timeRange.toUpperCase()} avg` : `میانگین ${timeRange.toUpperCase()}`})
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (
               <div className="space-y-1.5">
-                <div className={`text-xl font-bold font-mono tabular-nums flex items-center gap-2 ${textPrimary}`} dir="ltr">
-                  <span className="text-emerald-400">
-                    ↓ {formatBps(activeSnapshot?.wanSummary?.totalRxBps)}
-                  </span>
-                  <span className={textSecondary}>/</span>
-                  <span className="text-sky-400">
-                    ↑ {formatBps(activeSnapshot?.wanSummary?.totalTxBps)}
-                  </span>
-                </div>
-                <div className={`text-xs ${textSecondary} flex items-center justify-between`}>
-                  <span>
-                    {isEn ? 'WAN Links:' : 'لینک‌های اینترنت:'}{' '}
-                    <strong className={`font-mono tabular-nums ${textPrimary}`}>
-                      {activeSnapshot?.wanSummary?.upWanCount ?? 0}/
-                      {activeSnapshot?.wanSummary?.totalWanCount ?? 0}
-                    </strong>{' '}
-                    {isEn ? 'UP' : 'فعال'}
-                  </span>
-                  <span className="font-mono tabular-nums" dir="ltr">
-                    {formatBytes(
-                      (activeSnapshot?.wanSummary?.totalTxBytes || 0) +
-                        (activeSnapshot?.wanSummary?.totalRxBytes || 0)
-                    )}
-                  </span>
-                </div>
+                {(() => {
+                  const displayRx =
+                    activeSnapshot?.wanSummary?.totalRxBps ??
+                    (timeRange !== 'live' ? windowRateFallback.avgRx : null);
+                  const displayTx =
+                    activeSnapshot?.wanSummary?.totalTxBps ??
+                    (timeRange !== 'live' ? windowRateFallback.avgTx : null);
+                  const usingWindowAvg =
+                    timeRange !== 'live' &&
+                    activeSnapshot?.wanSummary?.totalRxBps === null &&
+                    windowRateFallback.avgRx !== null;
+                  return (
+                    <>
+                      <div className={`text-xl font-bold font-mono tabular-nums flex flex-wrap items-center gap-2 ${textPrimary}`} dir="ltr">
+                        <span className="text-emerald-400">
+                          ↓ {formatBps(displayRx)}
+                        </span>
+                        <span className={textSecondary}>/</span>
+                        <span className="text-sky-400">
+                          ↑ {formatBps(displayTx)}
+                        </span>
+                        {usingWindowAvg && (
+                          <span className={`text-[10px] font-normal ${textSecondary}`}>
+                            ({isEn ? `${timeRange.toUpperCase()} avg` : `میانگین ${timeRange.toUpperCase()}`})
+                          </span>
+                        )}
+                      </div>
+                      <div className={`text-xs ${textSecondary} flex items-center justify-between`}>
+                        <span>
+                          {isEn ? 'WAN Links:' : 'لینک‌های اینترنت:'}{' '}
+                          <strong className={`font-mono tabular-nums ${textPrimary}`}>
+                            {activeSnapshot?.wanSummary?.upWanCount ?? 0}/
+                            {activeSnapshot?.wanSummary?.totalWanCount ?? 0}
+                          </strong>{' '}
+                          {isEn ? 'UP' : 'فعال'}
+                        </span>
+                        <span className="font-mono tabular-nums" dir="ltr">
+                          {formatBytes(
+                            (activeSnapshot?.wanSummary?.totalTxBytes || 0) +
+                              (activeSnapshot?.wanSummary?.totalRxBytes || 0)
+                          )}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -1579,9 +1647,13 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     ? isEn
                       ? `${validRatePoints.length} user activity timeline buckets from FortiOS logs (${timeRange})`
                       : `${validRatePoints.length} بازه ترافیک واقعی کاربر از لاگ‌های فورتی‌گیت (${timeRange})`
+                    : activeSnapshot?.trafficHistorySource === 'fortios_traffic_logs'
+                    ? isEn
+                      ? `${validRatePoints.length} intervals aggregated from FortiOS forward traffic logs (${timeRange.toUpperCase()})`
+                      : `${validRatePoints.length} بازه زمانی استخراج‌شده از لاگ‌های ترافیک فورتی‌گیت (${timeRange.toUpperCase()})`
                     : isEn
-                    ? `${validRatePoints.length} FortiGate native traffic-history points (${timeRange})`
-                    : `${validRatePoints.length} نقطه مستقیم از فورتی‌گیت (${timeRange})`}
+                    ? `${validRatePoints.length} FortiGate native traffic-history points (${timeRange.toUpperCase()})`
+                    : `${validRatePoints.length} نقطه مستقیم از تاریخچه فورتی‌گیت (${timeRange.toUpperCase()})`}
                 </p>
               </div>
               <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
@@ -1600,8 +1672,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               <div className={`h-[220px] rounded-lg px-4 text-center flex items-center justify-center text-xs ${subSurface} ${textSecondary}`}>
                 {loading || refreshing
                   ? isEn
-                    ? 'Sampling real FortiGate interface counters...'
-                    : 'در حال نمونه‌برداری واقعی از شمارنده‌های فورتی‌گیت...'
+                    ? 'Sampling real FortiGate interface counters & historical telemetry...'
+                    : 'در حال دریافت شمارنده‌ها و داده‌های بازه زمانی از فورتی‌گیت...'
                   : timeRange === 'live'
                   ? focusedUserKey
                     ? isEn
@@ -1615,8 +1687,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     ? 'No time-bucketed traffic log samples found for this user in this window.'
                     : 'هیچ داده زمانی ترافیک برای این کاربر در لاگ‌های این بازه یافت نشد.'
                   : isEn
-                  ? 'FortiGate returned 0 traffic-history points for this window (ensure "set monitor-bandwidth enable" is configured on WAN interfaces, or switch Window to Live).'
-                  : 'فورتی‌گیت هیچ داده‌ای در traffic-history برای این بازه برنگرداند (در فورتی‌گیت monitor-bandwidth را روی اینترفیس WAN فعال کنید یا از حالت زنده استفاده کنید).'}
+                  ? `FortiGate returned 0 traffic-history points (${activeSnapshot?.windowMeta?.logRowsScanned ?? 0} traffic logs scanned) for ${timeRange.toUpperCase()}. Enable "set monitor-bandwidth enable" on WAN interfaces or verify FortiOS disk/memory logging, or switch Window to Live.`
+                  : `فورتی‌گیت برای بازه ${timeRange.toUpperCase()} نقطه‌ای در traffic-history برنگرداند (${activeSnapshot?.windowMeta?.logRowsScanned ?? 0} لاگ بررسی شد). گزینه «set monitor-bandwidth enable» را روی اینترفیس WAN یا لاگ‌گیری دیسک/حافظه فورتی‌گیت بررسی کنید یا از حالت زنده استفاده کنید.`}
               </div>
             ) : (
               <div className="relative" dir="ltr">
