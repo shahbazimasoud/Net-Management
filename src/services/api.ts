@@ -12632,6 +12632,12 @@ export interface HelpdeskFortigateAuthServerOption {
   serverHost?: string;
 }
 
+export interface HelpdeskFortigateAuthGroupOption {
+  name: string;
+  groupType: string;
+  memberServers: string[];
+}
+
 export interface HelpdeskFortigateInspectionResult {
   collectedAt: string;
   durationMs: number;
@@ -12673,6 +12679,7 @@ export interface HelpdeskFortigateInspectionResult {
     records: HelpdeskFortigateAuthRecord[];
   };
   authServers: HelpdeskFortigateAuthServerOption[];
+  authGroups?: HelpdeskFortigateAuthGroupOption[];
   endpointDevices: HelpdeskFortigateDetectedDevice[];
   trafficSummary: {
     activeSessionCount: number;
@@ -12874,6 +12881,7 @@ export async function triggerHelpdeskFortigateFirewallAuth(payload: {
   username: string;
   userPassword?: string;
   authServer?: string;
+  userGroup?: string;
   vdom?: string;
   authId?: number | string | null;
   userType?: string;
@@ -12884,6 +12892,12 @@ export async function triggerHelpdeskFortigateFirewallAuth(payload: {
   httpCode: number;
   message: string;
   messageFa: string;
+  verifiedInAuthTable?: boolean;
+  effectiveAccessLikely?: boolean;
+  sessionClearStatus?: 'cleared' | 'unsupported' | 'failed';
+  createdRecord?: HelpdeskFortigateAuthRecord | null;
+  warnings?: string[];
+  warningsFa?: string[];
   rateLimit?: any;
 }> {
   const res = await fetchWithRetry(

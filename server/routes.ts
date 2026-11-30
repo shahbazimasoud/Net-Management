@@ -9984,6 +9984,7 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
   const username = String(req.body?.username || '').trim();
   const userPassword = String(req.body?.userPassword || '');
   const authServer = String(req.body?.authServer || '').trim();
+  const userGroup = String(req.body?.userGroup || '').trim();
   const vdom = String(req.body?.vdom || '').trim();
   const authId = req.body?.authId ?? null;
   const userType = String(req.body?.userType || '').trim();
@@ -10030,6 +10031,7 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
       username,
       userPassword,
       authServer,
+      userGroup: userGroup || undefined,
       vdom,
       authId,
       userType: userType || undefined,
@@ -10062,6 +10064,7 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
         targetIp,
         username,
         authServer: authServer || undefined,
+        userGroup: userGroup || undefined,
         httpCode: result.httpCode,
         operatorVerified: opVerify.verifiedUsername,
       },
@@ -10082,6 +10085,12 @@ apiRouter.post('/helpdesk/fortigate/firewall-auth', async (req: Request, res: Re
       httpCode: result.httpCode,
       message: result.message,
       messageFa: result.messageFa,
+      verifiedInAuthTable: result.verifiedInAuthTable,
+      effectiveAccessLikely: result.effectiveAccessLikely,
+      sessionClearStatus: result.sessionClearStatus,
+      createdRecord: result.createdRecord ?? null,
+      warnings: result.warnings || [],
+      warningsFa: result.warningsFa || [],
       rateLimit: rl,
     });
   } catch (err: any) {

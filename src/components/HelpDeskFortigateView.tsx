@@ -37,6 +37,7 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { isTabAllowed } from '../services/settingsStorage';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import {
+  HelpdeskFortigateAuthRecord,
   HelpdeskFortigateHistoryItem,
   HelpdeskFortigateHistoryResponse,
   clearHelpdeskFortigateHistory,
@@ -153,9 +154,17 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   const [authUsername, setAuthUsername] = useState('');
   const [authUserPassword, setAuthUserPassword] = useState('');
   const [authServerName, setAuthServerName] = useState('');
+  const [authUserGroup, setAuthUserGroup] = useState('');
   const [showAuthUserPassword, setShowAuthUserPassword] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
-  const [authFeedback, setAuthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [authFeedback, setAuthFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    warnings?: string[];
+    createdRecord?: HelpdeskFortigateAuthRecord | null;
+    effectiveAccessLikely?: boolean;
+    sessionClearStatus?: string;
+  } | null>(null);
 
   // History sub-tab state
   const [historyScope, setHistoryScope] = useState<'all' | 'own'>('own');
@@ -480,6 +489,10 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     );
     setAuthUserPassword('');
     setAuthServerName(ram.data?.authServers?.[0]?.name || '');
+    const firstFirewallGroup = ram.data?.authGroups?.find(
+      (g) => !g.groupType.toLowerCase().includes('fsso')
+    );
+    setAuthUserGroup(firstFirewallGroup?.name || '');
     if (authPanelOpen && authMode === mode) {
       setAuthPanelOpen(false);
     } else {
@@ -516,6 +529,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
           ? {
               userPassword: authUserPassword,
               authServer: authServerName.trim() || undefined,
+              userGroup: authUserGroup.trim() || undefined,
             }
           : {
               authId: matchedRec?.id ?? null,
@@ -529,6 +543,10 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       setAuthFeedback({
         ok: true,
         text: isEn ? res.message : res.messageFa || res.message,
+        warnings: isEn ? res.warnings : res.warningsFa || res.warnings,
+        createdRecord: res.createdRecord ?? null,
+        effectiveAccessLikely: res.effectiveAccessLikely,
+        sessionClearStatus: res.sessionClearStatus,
       });
       await runHelpdeskFortigateInspect({ isLivePoll: false });
     } catch (err: any) {
@@ -1697,27 +1715,91 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
 
               {authFeedback && (
                 <div
-                  className={`rounded-lg border p-3 text-xs flex items-start justify-between gap-2 ${
+                  className={`rounded-lg border p-3 text-xs space-y-2 ${
                     authFeedback.ok
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                      ? authFeedback.effectiveAccessLikely === false
+                        ? 'bg-amber-500/10 border-amber-500/35 text-amber-500'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
                       : 'bg-rose-500/10 border-rose-500/30 text-rose-500'
                   }`}
                 >
-                  <div className="flex items-start gap-2 min-w-0">
-                    {authFeedback.ok ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    )}
-                    <span className="leading-relaxed">{authFeedback.text}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {authFeedback.ok ? (
+                        authFeedback.effectiveAccessLikely === false ? (
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                        )
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span className="leading-relaxed break-words" dir={isEn ? 'ltr' : 'rtl'}>
+                        {authFeedback.text}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAuthFeedback(null)}
+                      className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setAuthFeedback(null)}
-                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+
+                  {authFeedback.createdRecord && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono pt-1" dir="ltr">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/15">
+                        User: {authFeedback.createdRecord.username}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/15">
+                        IP: {authFeedback.createdRecord.ipAddress}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/15">
+                        Method: {authFeedback.createdRecord.method}
+                      </span>
+                      {authFeedback.createdRecord.server && authFeedback.createdRecord.server !== '-' && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-500/15">
+                          Server: {authFeedback.createdRecord.server}
+                        </span>
+                      )}
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-semibold ${
+                          authFeedback.createdRecord.groups.length > 0
+                            ? 'bg-emerald-500/15 text-emerald-500'
+                            : 'bg-amber-500/20 text-amber-500'
+                        }`}
+                      >
+                        Groups:{' '}
+                        {authFeedback.createdRecord.groups.length > 0
+                          ? authFeedback.createdRecord.groups.join(', ')
+                          : 'NONE (Empty)'}
+                      </span>
+                      {authFeedback.sessionClearStatus === 'cleared' && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500">
+                          Stale Sessions Cleared
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {authFeedback.warnings && authFeedback.warnings.length > 0 && (
+                    <div
+                      className={`rounded-md border p-2 space-y-1 text-[11px] leading-relaxed ${
+                        isLightMode
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-amber-950/35 border-amber-500/35 text-amber-200'
+                      }`}
+                      dir={isEn ? 'ltr' : 'rtl'}
+                    >
+                      {authFeedback.warnings.map((w, wi) => (
+                        <div key={wi} className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1846,6 +1928,52 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                               {ram.data.authServers.map((s) => (
                                 <option key={`${s.type}-${s.name}`} value={s.name}>
                                   {s.type.toUpperCase()} {s.serverHost ? `(${s.serverHost})` : ''}
+                                </option>
+                              ))}
+                            </datalist>
+                          )}
+                        </div>
+                        <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <label className={`block text-[11px] font-medium ${textMuted}`}>
+                              {isEn
+                                ? 'Firewall User Group (Recommended when policy uses User Groups)'
+                                : 'گروه کاربری فایروال (پیشنهادی در صورت استفاده پالیسی از User Group)'}
+                            </label>
+                            <FieldInfoTooltip
+                              isEn={isEn}
+                              isLightMode={isLightMode}
+                              fieldName={isEn ? 'Firewall User Group & Password' : 'گروه کاربری فایروال و رمز عبور'}
+                              whatIsIt={
+                                isEn
+                                  ? 'Specifies the FortiGate Firewall User Group (from /cmdb/user/group) to associate with the authenticated IP session.'
+                                  : 'نام گروه کاربری فایروال در فورتی‌گیت (/cmdb/user/group) را مشخص می‌کند تا نشست IP به پالیسی‌های مجاز متصل شود.'
+                              }
+                              whyNeeded={
+                                isEn
+                                  ? 'If a firewall policy requires a User Group and the user is added without password verification or a bound group (Groups: Empty), FortiGate displays the entry yet the client PC remains blocked by the policy.'
+                                  : 'اگر پالیسی فورتی‌گیت روی User Group تنظیم شده باشد و کاربر بدون احراز رمز/سرور یا بدون گروه ثبت شود (Groups: خالی)، در لیست ظاهر می‌شود اما ترافیک سیستم کاربر همچنان مسدود می‌ماند.'
+                              }
+                              example="Internet-Users (with AD-LDAP server + user password)"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            list="fg-auth-groups-list"
+                            value={authUserGroup}
+                            onChange={(e) => setAuthUserGroup(e.target.value)}
+                            placeholder={
+                              ram.data.authGroups?.find((g) => !g.groupType.toLowerCase().includes('fsso'))?.name ||
+                              'Firewall-Users'
+                            }
+                            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputCls}`}
+                          />
+                          {ram.data.authGroups && ram.data.authGroups.length > 0 && (
+                            <datalist id="fg-auth-groups-list">
+                              {ram.data.authGroups.map((g) => (
+                                <option key={g.name} value={g.name}>
+                                  {g.groupType} {g.memberServers.length > 0 ? `· ${g.memberServers.join(', ')}` : ''}
                                 </option>
                               ))}
                             </datalist>

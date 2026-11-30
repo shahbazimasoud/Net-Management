@@ -227,6 +227,12 @@ export interface HelpdeskFortigateAuthServerOption {
   serverHost?: string;
 }
 
+export interface HelpdeskFortigateAuthGroupOption {
+  name: string;
+  groupType: string;
+  memberServers: string[];
+}
+
 export interface HelpdeskFortigateInspectionResult {
   collectedAt: string;
   durationMs: number;
@@ -268,6 +274,7 @@ export interface HelpdeskFortigateInspectionResult {
     records: HelpdeskFortigateAuthRecord[];
   };
   authServers: HelpdeskFortigateAuthServerOption[];
+  authGroups: HelpdeskFortigateAuthGroupOption[];
   endpointDevices: HelpdeskFortigateDetectedDevice[];
   trafficSummary: {
     activeSessionCount: number;
@@ -519,6 +526,7 @@ interface StaticCmdbCacheEntry {
   vipByInternalIp: Map<string, Array<{ vipName: string; extIp: string }>>;
   configuredDnsServers: Set<string>;
   authServers: HelpdeskFortigateAuthServerOption[];
+  authGroups: HelpdeskFortigateAuthGroupOption[];
   resolvedVdom: string;
 }
 
@@ -1493,6 +1501,7 @@ async function executeFortigateInspectionCore(params: {
   let vipByInternalIp = new Map<string, Array<{ vipName: string; extIp: string }>>();
   let configuredDnsServers = new Set<string>();
   let authServers: HelpdeskFortigateAuthServerOption[] = [];
+  let authGroupOptions: HelpdeskFortigateAuthGroupOption[] = [];
 
   // Phase 1: Parallel fetch of live state + (when full/cache-miss) CMDB metadata
   const livePromises = [
@@ -1541,6 +1550,7 @@ async function executeFortigateInspectionCore(params: {
     vipByInternalIp = cachedStatic.vipByInternalIp;
     configuredDnsServers = cachedStatic.configuredDnsServers;
     authServers = cachedStatic.authServers;
+    authGroupOptions = cachedStatic.authGroups || [];
 
     [fwAuthRes, fssoRes, deviceRes, bannedRes, sslVpnRes, ipsecVpnRes, broadSessionRes] =
       await Promise.all(livePromises);
@@ -1564,6 +1574,7 @@ async function executeFortigateInspectionCore(params: {
       ipsecP1CmdbA,
       ldapCmdbA,
       radiusCmdbA,
+      userGroupCmdbA,
       sessA,
     ] = await Promise.all([
       callFg('system', '/api/v2/monitor/system/status'),
@@ -1616,6 +1627,11 @@ async function executeFortigateInspectionCore(params: {
       }).catch(() => null),
       invokeExternalApiConnector<any>(connector.id, {
         relativePath: '/api/v2/cmdb/user/radius',
+        method: 'GET',
+        query: vdomQuery,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/cmdb/user/group',
         method: 'GET',
         query: vdomQuery,
       }).catch(() => null),
@@ -1682,6 +1698,23 @@ async function executeFortigateInspectionCore(params: {
     }
     authServers = srvList;
 
+    const groupCmdbList = userGroupCmdbA?.ok ? extractResultsArray(userGroupCmdbA.data) : [];
+    const grpOpts: HelpdeskFortigateAuthGroupOption[] = [];
+    for (const g of groupCmdbList) {
+      const gn = String(g?.name || '').trim();
+      if (!gn) continue;
+      const gType = String(g?.['group-type'] || g?.group_type || 'firewall').trim();
+      const members = Array.isArray(g?.member)
+        ? g.member.map((m: any) => extractScalarName(m?.name ?? m)).filter(Boolean)
+        : [];
+      grpOpts.push({
+        name: gn,
+        groupType: gType,
+        memberServers: members,
+      });
+    }
+    authGroupOptions = grpOpts;
+
     if (ldapCmdbA || radiusCmdbA) {
       moduleDiagnostics.push({
         module: 'auth_servers',
@@ -1710,6 +1743,7 @@ async function executeFortigateInspectionCore(params: {
         vipByInternalIp,
         configuredDnsServers,
         authServers: srvList,
+        authGroups: grpOpts,
         resolvedVdom: vdom || String(sysStatusRes.data?.vdom || 'root'),
       });
     }
@@ -3374,6 +3408,7 @@ async function executeFortigateInspectionCore(params: {
       records: matchedAuthRecords,
     },
     authServers,
+    authGroups: authGroupOptions,
     endpointDevices: matchedDevices,
     trafficSummary: {
       activeSessionCount: sessions.length,
@@ -3433,6 +3468,7 @@ export async function triggerFortigateFirewallAuth(params: {
   username: string;
   userPassword?: string;
   authServer?: string;
+  userGroup?: string;
   vdom?: string;
   authId?: number | string | null;
   userType?: string;
@@ -3441,12 +3477,19 @@ export async function triggerFortigateFirewallAuth(params: {
   httpCode: number;
   message: string;
   messageFa: string;
+  verifiedInAuthTable?: boolean;
+  effectiveAccessLikely?: boolean;
+  sessionClearStatus?: 'cleared' | 'unsupported' | 'failed';
+  createdRecord?: HelpdeskFortigateAuthRecord | null;
+  warnings?: string[];
+  warningsFa?: string[];
 }> {
   const connectorId = String(params.connectorId || '').trim();
   let targetIp = String(params.targetIp || '').trim();
   let username = String(params.username || '').trim();
   const userPassword = String(params.userPassword || '');
   const authServer = String(params.authServer || '').trim();
+  const userGroup = String(params.userGroup || '').trim();
   const requestedVdom = String(params.vdom || '').trim();
   let resolvedAuthId: number | string | null =
     params.authId !== undefined && params.authId !== null && String(params.authId).trim() !== ''
@@ -3508,6 +3551,10 @@ export async function triggerFortigateFirewallAuth(params: {
   let fortiMajorVersion = 0;
   let detectedVdom = '';
   const cachedExact = STATIC_CMDB_CACHE.get(`${connector.id}|${requestedVdom || 'root'}`);
+  let cachedAuthServers: HelpdeskFortigateAuthServerOption[] = cachedExact?.authServers || [];
+  let cachedAuthGroups: HelpdeskFortigateAuthGroupOption[] = cachedExact?.authGroups || [];
+  let cachedPolicies: any[] = cachedExact?.policies || [];
+
   if (cachedExact?.sysStatusData) {
     fortiVersion = String(cachedExact.sysStatusData?.version || '').trim();
     detectedVdom = String(cachedExact.resolvedVdom || cachedExact.sysStatusData?.vdom || '').trim();
@@ -3518,6 +3565,15 @@ export async function triggerFortigateFirewallAuth(params: {
         fortiVersion = String(entry.sysStatusData.version || '').trim();
         if (!detectedVdom) {
           detectedVdom = String(entry.resolvedVdom || entry.sysStatusData?.vdom || '').trim();
+        }
+        if (cachedAuthServers.length === 0 && entry.authServers?.length) {
+          cachedAuthServers = entry.authServers;
+        }
+        if (cachedAuthGroups.length === 0 && entry.authGroups?.length) {
+          cachedAuthGroups = entry.authGroups;
+        }
+        if (cachedPolicies.length === 0 && entry.policies?.length) {
+          cachedPolicies = entry.policies;
         }
         break;
       }
@@ -3575,6 +3631,33 @@ export async function triggerFortigateFirewallAuth(params: {
       }
     }
     return '';
+  };
+
+  const tryBestEffortSessionClose = async (ipToClear: string): Promise<'cleared' | 'unsupported' | 'failed'> => {
+    if (!ipToClear || !net.isIPv4(ipToClear)) return 'unsupported';
+    const clearBodies = [
+      { saddr: ipToClear, ip_version: 'ip4' },
+      { srcip: ipToClear },
+      { ip: ipToClear },
+    ];
+    let sawUnsupported = true;
+    for (const body of clearBodies) {
+      try {
+        const r = await invokeExternalApiConnector<any>(connector.id, {
+          relativePath: '/api/v2/monitor/firewall/session/close',
+          method: 'POST',
+          query,
+          body,
+        });
+        if (r.ok && !extractFortiErrText(r)) return 'cleared';
+        if (r.httpCode !== 404 && r.httpCode !== 405 && r.httpCode !== 501) {
+          sawUnsupported = false;
+        }
+      } catch {
+        sawUnsupported = false;
+      }
+    }
+    return sawUnsupported ? 'unsupported' : 'failed';
   };
 
   if (params.action === 'deauthenticate') {
@@ -3713,7 +3796,6 @@ export async function triggerFortigateFirewallAuth(params: {
       attempts.push(spec);
     };
 
-    // Build candidate IDs to satisfy both FortiOS 6.4 / 7.x id formats (row numeric id, 0 wildcard, or string id)
     const idCandidates: Array<number | string> = [];
     if (numericId !== null) idCandidates.push(numericId);
     if (!idCandidates.includes(0)) idCandidates.push(0);
@@ -3721,7 +3803,6 @@ export async function triggerFortigateFirewallAuth(params: {
 
     for (const m of candidateMethods) {
       if (fortiMajorVersion >= 7) {
-        // FortiOS 7.0+ / 7.2 / 7.4 / 7.6 schema: { users: [ { id, ip, ip_version: 'ip4', method, user_type } ] }
         for (const idVal of idCandidates) {
           pushAttempt({
             relativePath: '/api/v2/monitor/user/firewall/deauth',
@@ -3758,8 +3839,6 @@ export async function triggerFortigateFirewallAuth(params: {
           },
         });
       } else {
-        // FortiOS 6.x (6.0 / 6.2 / 6.4.x) official schema for POST /api/v2/monitor/user/firewall/deauth?vdom=root:
-        // Requires id + ip + ip_version: 'ip4' + method + user_type: 'firewall' (inside users: [...] OR flat JSON body)
         for (const idVal of idCandidates) {
           if (validIp) {
             pushAttempt({
@@ -3842,11 +3921,13 @@ export async function triggerFortigateFirewallAuth(params: {
       if (errTxt) lastErrText = errTxt;
 
       if (attemptResp.ok && !errTxt) {
+        const sessClear = validIp ? await tryBestEffortSessionClose(validIp) : 'unsupported';
         return {
           ok: true,
           httpCode: attemptResp.httpCode,
+          sessionClearStatus: sessClear,
           message: `De-authenticated firewall user "${username || validIp}" (${validIp || `#${resolvedAuthId}`}) via POST /api/v2/monitor/user/firewall/deauth?vdom=${effectiveVdom} on ${apiMetaLabel}.`,
-          messageFa: `احراز هویت کاربر «${username || validIp}» (${validIp || `#${resolvedAuthId}`}) از طریق POST /api/v2/monitor/user/firewall/deauth?vdom=${effectiveVdom} روی ${apiMetaLabel} با موفقیت لغو شد.`,
+          messageFa: `احراز هویت کاربر "${username || validIp}" (${validIp || `#${resolvedAuthId}`}) از طریق POST /api/v2/monitor/user/firewall/deauth?vdom=${effectiveVdom} روی ${apiMetaLabel} با موفقیت لغو شد.`,
         };
       }
 
@@ -3859,7 +3940,6 @@ export async function triggerFortigateFirewallAuth(params: {
         };
       }
 
-      // Continue adaptive schema fallback on HTTP 400 / 404 / 422 / 424 (Failed Dependency) / FortiOS CLI parameter mismatch
       if (
         attemptResp.httpCode !== 400 &&
         attemptResp.httpCode !== 404 &&
@@ -3885,74 +3965,333 @@ export async function triggerFortigateFirewallAuth(params: {
   }
 
   // Action: Authenticate user on FortiGate Firewall Auth / Captive table (adaptive FortiOS 6.x / 7.x)
-  const authAttempts: Array<Record<string, unknown>> =
-    fortiMajorVersion >= 7
-      ? [
-          {
-            ip: targetIp,
-            username,
-            ...(userPassword ? { password: userPassword } : {}),
-            ...(authServer ? { server: authServer } : {}),
-          },
-          {
-            ip: targetIp,
-            ipaddr: targetIp,
-            username,
-            ...(userPassword ? { password: userPassword } : {}),
-            ...(authServer ? { server: authServer } : {}),
-          },
-        ]
-      : [
-          {
-            ip: targetIp,
-            ipaddr: targetIp,
-            username,
-            ...(userPassword ? { password: userPassword } : {}),
-            ...(authServer ? { server: authServer } : {}),
-          },
-          {
-            ip: targetIp,
-            username,
-            ...(userPassword ? { password: userPassword } : {}),
-            ...(authServer ? { server: authServer } : {}),
-          },
-        ];
+  // Step 1: Ensure we have live CMDB user/ldap, user/radius, user/group, and firewall/policy context if not cached
+  if (cachedAuthServers.length === 0 || cachedAuthGroups.length === 0 || cachedPolicies.length === 0) {
+    const [ldapFetch, radiusFetch, grpFetch, polFetch] = await Promise.all([
+      cachedAuthServers.length === 0
+        ? invokeExternalApiConnector<any>(connector.id, {
+            relativePath: '/api/v2/cmdb/user/ldap',
+            method: 'GET',
+            query,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      cachedAuthServers.length === 0
+        ? invokeExternalApiConnector<any>(connector.id, {
+            relativePath: '/api/v2/cmdb/user/radius',
+            method: 'GET',
+            query,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      cachedAuthGroups.length === 0
+        ? invokeExternalApiConnector<any>(connector.id, {
+            relativePath: '/api/v2/cmdb/user/group',
+            method: 'GET',
+            query,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      cachedPolicies.length === 0
+        ? invokeExternalApiConnector<any>(connector.id, {
+            relativePath: '/api/v2/cmdb/firewall/policy',
+            method: 'GET',
+            query,
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
-  let resp = await invokeExternalApiConnector<any>(connector.id, {
-    relativePath: '/api/v2/monitor/user/firewall/auth',
-    method: 'POST',
-    query,
-    body: authAttempts[0],
-  });
-  let fortiErr = extractFortiErrText(resp);
-
-  if ((!resp.ok || fortiErr) && resp.httpCode !== 401 && resp.httpCode !== 403 && authAttempts[1]) {
-    const fb = await invokeExternalApiConnector<any>(connector.id, {
-      relativePath: '/api/v2/monitor/user/firewall/auth',
-      method: 'POST',
-      query,
-      body: authAttempts[1],
-    });
-    const fbErr = extractFortiErrText(fb);
-    if (fb.ok && !fbErr) {
-      resp = fb;
-      fortiErr = '';
-    } else if (fbErr || fb.httpCode) {
-      resp = fb;
-      fortiErr = fbErr;
+    if (cachedAuthServers.length === 0 && (ldapFetch?.ok || radiusFetch?.ok)) {
+      const srvList: HelpdeskFortigateAuthServerOption[] = [];
+      for (const l of extractResultsArray(ldapFetch?.data)) {
+        const n = String(l?.name || '').trim();
+        if (n) srvList.push({ name: n, type: 'ldap', serverHost: String(l?.server || '').trim() });
+      }
+      for (const r of extractResultsArray(radiusFetch?.data)) {
+        const n = String(r?.name || '').trim();
+        if (n) srvList.push({ name: n, type: 'radius', serverHost: String(r?.server || '').trim() });
+      }
+      cachedAuthServers = srvList;
+    }
+    if (cachedAuthGroups.length === 0 && grpFetch?.ok) {
+      cachedAuthGroups = extractResultsArray(grpFetch.data)
+        .map((g: any) => ({
+          name: String(g?.name || '').trim(),
+          groupType: String(g?.['group-type'] || g?.group_type || 'firewall').trim(),
+          memberServers: Array.isArray(g?.member)
+            ? g.member.map((m: any) => extractScalarName(m?.name ?? m)).filter(Boolean)
+            : [],
+        }))
+        .filter((g) => Boolean(g.name));
+    }
+    if (cachedPolicies.length === 0 && polFetch?.ok) {
+      cachedPolicies = extractResultsArray(polFetch.data);
     }
   }
 
-  if (resp.ok && !fortiErr) {
+  // Resolve best auth server when omitted
+  let effectiveAuthServer = authServer;
+  if (!effectiveAuthServer) {
+    if (userGroup) {
+      const matchedGrp = cachedAuthGroups.find(
+        (g) => g.name.toLowerCase() === userGroup.toLowerCase()
+      );
+      if (matchedGrp) {
+        const matchedSrv = cachedAuthServers.find((s) =>
+          matchedGrp.memberServers.some((ms) => ms.toLowerCase() === s.name.toLowerCase())
+        );
+        if (matchedSrv) effectiveAuthServer = matchedSrv.name;
+      }
+    }
+    if (!effectiveAuthServer) {
+      const preferredLdap = cachedAuthServers.find((s) => s.type === 'ldap');
+      effectiveAuthServer = preferredLdap?.name || cachedAuthServers[0]?.name || '';
+    }
+  }
+
+  // Adaptive FortiOS 6.x / 7.x /monitor/user/firewall/auth payloads (structured `users` first so groups & server bind reliably, then flat variants)
+  const buildAuthPayloads = (srvName: string): Array<Record<string, unknown>> => {
+    const commonOptional = {
+      ...(userPassword ? { password: userPassword } : {}),
+      ...(srvName ? { server: srvName } : {}),
+      ...(userGroup ? { user_group: userGroup } : {}),
+    };
+    const modernPrimary: Record<string, unknown> = {
+      users: [
+        {
+          ip: targetIp,
+          ip_version: 'ip4',
+          username,
+          method: 'firewall',
+          user_type: 'firewall',
+          ...commonOptional,
+        },
+      ],
+    };
+    const modernIpv4: Record<string, unknown> = {
+      users: [
+        {
+          ip: targetIp,
+          ip_version: 'ipv4',
+          username,
+          method: 'firewall',
+          user_type: 'firewall',
+          ...commonOptional,
+        },
+      ],
+    };
+    const flatStructured: Record<string, unknown> = {
+      ip: targetIp,
+      ipaddr: targetIp,
+      ip_version: 'ip4',
+      username,
+      method: 'firewall',
+      user_type: 'firewall',
+      ...commonOptional,
+    };
+    const flatMinimal: Record<string, unknown> = {
+      ip: targetIp,
+      ipaddr: targetIp,
+      username,
+      ...(userPassword ? { password: userPassword } : {}),
+      ...(srvName ? { server: srvName } : {}),
+    };
+    return fortiMajorVersion >= 7
+      ? [modernPrimary, flatStructured, modernIpv4, flatMinimal]
+      : [flatStructured, modernPrimary, modernIpv4, flatMinimal];
+  };
+
+  const authAttempts: Array<Record<string, unknown>> = [...buildAuthPayloads(effectiveAuthServer)];
+  if (effectiveAuthServer && !authServer) {
+    // Graceful fallback without auto-picked server in case firewall rejects explicit server when only local user is targeted
+    for (const p of buildAuthPayloads('')) {
+      authAttempts.push(p);
+    }
+  }
+
+  let resp: any = null;
+  let fortiErr = '';
+
+  for (const body of authAttempts) {
+    const attemptResp = await invokeExternalApiConnector<any>(connector.id, {
+      relativePath: '/api/v2/monitor/user/firewall/auth',
+      method: 'POST',
+      query,
+      body,
+    });
+    resp = attemptResp;
+    fortiErr = extractFortiErrText(attemptResp);
+
+    if (attemptResp.ok && !fortiErr) {
+      break;
+    }
+    if (attemptResp.httpCode === 401 || attemptResp.httpCode === 403 || attemptResp.httpCode === 404 || attemptResp.httpCode === 405) {
+      break;
+    }
+  }
+
+  if (resp && resp.ok && !fortiErr) {
+    // Attempt best-effort close of stale pre-auth/captive sessions so client traffic re-evaluates policy immediately
+    const sessionClearStatus = await tryBestEffortSessionClose(targetIp);
+
+    // Wait briefly then re-query live auth table to verify actual groups & entry details created on FortiGate
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const [verifyFwRes, verifyFssoRes] = await Promise.all([
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/user/firewall/select',
+        method: 'GET',
+        query,
+      })
+        .then((r) =>
+          !r.ok && (r.httpCode === 404 || r.httpCode === 400)
+            ? invokeExternalApiConnector<any>(connector.id, {
+                relativePath: '/api/v2/monitor/user/firewall',
+                method: 'GET',
+                query,
+              })
+            : r
+        )
+        .catch(() => null),
+      invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/user/fsso',
+        method: 'GET',
+        query,
+      }).catch(() => null),
+    ]);
+
+    const verifyRows = [
+      ...(verifyFwRes?.ok ? extractResultsArray(verifyFwRes.data).map((r) => ({ ...r, _src: 'firewall' })) : []),
+      ...(verifyFssoRes?.ok ? extractResultsArray(verifyFssoRes.data).map((r) => ({ ...r, _src: 'fsso' })) : []),
+    ];
+
+    const targetNames = new Set<string>([
+      username.toLowerCase(),
+      normalizeShortUsername(username).toLowerCase(),
+    ]);
+
+    const matchedRow = verifyRows.find((r) => {
+      const rIp = String(r?.ipaddr || r?.ip || '').trim();
+      const rUser = extractScalarName(r?.username ?? r?.user_name ?? r?.user);
+      if (rIp === targetIp && (!rUser || doesUsernameMatch(rUser, targetNames))) return true;
+      if (rIp === targetIp) return true;
+      return Boolean(rUser && doesUsernameMatch(rUser, targetNames));
+    });
+
+    const createdRecord: HelpdeskFortigateAuthRecord | null = matchedRow
+      ? {
+          id: matchedRow?.id ?? null,
+          username:
+            extractScalarName(matchedRow?.username ?? matchedRow?.user_name ?? matchedRow?.user) ||
+            username,
+          groups: Array.isArray(matchedRow?.groups)
+            ? matchedRow.groups.map((g: any) => extractScalarName(g?.name ?? g)).filter(Boolean)
+            : matchedRow?.group
+            ? [extractScalarName(matchedRow.group)].filter(Boolean)
+            : [],
+          ipAddress: String(matchedRow?.ipaddr || matchedRow?.ip || targetIp).trim(),
+          sourceInterface: extractScalarName(matchedRow?.srcintf) || '-',
+          method: String(matchedRow?.method || matchedRow?.src_type || 'firewall').trim(),
+          server: extractScalarName(matchedRow?.server) || effectiveAuthServer || '-',
+          durationSec: toNullableNumber(matchedRow?.duration),
+          expirySec: toNullableNumber(matchedRow?.expiry),
+          txBytes: toNumber(matchedRow?.tx_bytes, 0),
+          rxBytes: toNumber(matchedRow?.rx_bytes, 0),
+          vdom: effectiveVdom,
+        }
+      : null;
+
+    // Evaluate why target client PC might still fail to browse despite auth entry appearing
+    const warnings: string[] = [];
+    const warningsFa: string[] = [];
+
+    const fssoGroupsSet = new Set(
+      cachedAuthGroups
+        .filter((g) => g.groupType.toLowerCase().includes('fsso'))
+        .map((g) => g.name.toLowerCase())
+    );
+    const firewallGroupsSet = new Set(
+      cachedAuthGroups
+        .filter((g) => !g.groupType.toLowerCase().includes('fsso'))
+        .map((g) => g.name.toLowerCase())
+    );
+
+    const enabledPolicies = cachedPolicies.filter(
+      (p) => String(p?.status || 'enable').toLowerCase() !== 'disable' && String(p?.action || 'accept').toLowerCase() === 'accept'
+    );
+    const groupUsingPolicies = enabledPolicies.filter(
+      (p) => Array.isArray(p?.groups) && p.groups.length > 0
+    );
+    const hasFirewallGroupPolicy = groupUsingPolicies.some((p) =>
+      p.groups.some((g: any) => {
+        const gName = extractScalarName(g?.name ?? g).toLowerCase();
+        return firewallGroupsSet.has(gName) || (!fssoGroupsSet.has(gName) && gName !== '');
+      })
+    );
+    const hasOnlyFssoPolicies =
+      groupUsingPolicies.length > 0 && !hasFirewallGroupPolicy;
+
+    const verifiedInAuthTable = Boolean(createdRecord);
+    if (!verifiedInAuthTable) {
+      warnings.push(
+        `FortiGate returned HTTP ${resp.httpCode}, but no active entry for ${targetIp} / ${username} appeared in /monitor/user/firewall/select afterward. Check user password, LDAP/RADIUS server object, and Captive Portal status.`
+      );
+      warningsFa.push(
+        `فورتی‌گیت پاسخ HTTP ${resp.httpCode} داد، اما بلافاصله رکوردی برای ${targetIp} / ${username} در جدول زنده احراز هویت مشاهده نشد. رمز عبور کاربر، نام سرور LDAP/RADIUS و وضعیت Captive Portal را بررسی کنید.`
+      );
+    } else if (createdRecord && createdRecord.groups.length === 0 && groupUsingPolicies.length > 0) {
+      warnings.push(
+        `Entry created for ${createdRecord.ipAddress} (${createdRecord.username}), but resolved User Groups list is EMPTY ([]). Group-based Firewall Policies on this VDOM will keep blocking traffic until FortiGate binds a user group — enter the user's AD password and select the LDAP/RADIUS server + Firewall User Group in the form.`
+      );
+      warningsFa.push(
+        `رکورد احراز هویت برای ${createdRecord.username} (${createdRecord.ipAddress}) ثبت شد، اما لیست گروه‌های کاربری آن خالی است (Groups: خالی). تا زمانی که فورتی‌گیت عضویت گروه را احراز نکند، پالیسی‌های مبتنی بر User Group ترافیک سیستم کاربر را عبور نمی‌دهند؛ رمز عبور کاربر و سرور LDAP / گروه فایروال را در فرم وارد کنید.`
+      );
+    }
+
+    if (hasOnlyFssoPolicies) {
+      warnings.push(
+        'Active allow policies on this VDOM filter exclusively by FSSO groups (fsso-service), which ignore manual Firewall Auth entries. Verify FSSO collector logon or add an Active/Firewall User Group to the policy.'
+      );
+      warningsFa.push(
+        'پالیسی‌های اینترنت این VDOM منحصراً از گروه‌های FSSO استفاده می‌کنند و رکورد احراز هویت دستی Firewall Auth را نمی‌پذیرند. وضعیت لاگین FSSO یا افزودن گروه Firewall User در پالیسی را بررسی کنید.'
+      );
+    }
+
+    if (sessionClearStatus !== 'cleared') {
+      warnings.push(
+        'Pre-existing unauthenticated or captive-portal TCP/UDP sessions on FortiGate may remain cached for 30–60s; advise the user to open a new browser tab or flush/re-establish the connection.'
+      );
+      warningsFa.push(
+        'نشست‌های قبلی بدون احراز هویت (یا هدایت‌شده به کپتیو پورتال) ممکن است در جدول Session فورتی‌گیت باقی مانده باشند؛ از کاربر بخواهید تب مرورگر را تازه کند یا چند ثانیه صبر کند.'
+      );
+    }
+
+    const effectiveAccessLikely =
+      verifiedInAuthTable &&
+      !hasOnlyFssoPolicies &&
+      (!(createdRecord && createdRecord.groups.length === 0 && groupUsingPolicies.length > 0));
+
     return {
       ok: true,
       httpCode: resp.httpCode,
-      message: `Firewall authentication succeeded for "${username}" (${targetIp}) via ${apiMetaLabel}.`,
-      messageFa: `احراز هویت فایروال برای کاربر «${username}» با آی‌پی ${targetIp} از طریق ${apiMetaLabel} با موفقیت ثبت شد.`,
+      verifiedInAuthTable,
+      effectiveAccessLikely,
+      sessionClearStatus,
+      createdRecord,
+      warnings,
+      warningsFa,
+      message: `Firewall authentication submitted for user "${username}" (${targetIp}) via ${apiMetaLabel}.${
+        createdRecord
+          ? ` Verified in table${createdRecord.groups.length > 0 ? ` · Groups: ${createdRecord.groups.join(', ')}` : ' · Groups: none resolved'}.`
+          : ''
+      }`,
+      messageFa: `درخواست احراز هویت فایروال برای کاربر "${username}" با آی‌پی ${targetIp} از طریق ${apiMetaLabel} ثبت شد.${
+        createdRecord
+          ? createdRecord.groups.length > 0
+            ? ` در جدول فورتی‌گیت تایید شد (گروه‌ها: ${createdRecord.groups.join(', ')}).`
+            : ' در جدول فورتی‌گیت ظاهر شد اما هیچ گروه کاربری (Groups) به آن متصل نشده است.'
+          : ''
+      }`,
     };
   }
 
-  if (resp.httpCode === 401 || resp.httpCode === 403) {
+  if (resp?.httpCode === 401 || resp?.httpCode === 403) {
     return {
       ok: false,
       httpCode: resp.httpCode,
@@ -3961,7 +4300,7 @@ export async function triggerFortigateFirewallAuth(params: {
     };
   }
 
-  if (resp.httpCode === 404 || resp.httpCode === 405) {
+  if (resp?.httpCode === 404 || resp?.httpCode === 405) {
     return {
       ok: false,
       httpCode: resp.httpCode,
@@ -3972,12 +4311,12 @@ export async function triggerFortigateFirewallAuth(params: {
 
   return {
     ok: false,
-    httpCode: resp.httpCode || 502,
+    httpCode: resp?.httpCode || 502,
     message:
       fortiErr ||
-      `FortiGate (${apiMetaLabel}) rejected firewall authentication (HTTP ${resp.httpCode}). Check user password, auth server/LDAP name, and Captive/Firewall Auth policy on the appliance.`,
+      `FortiGate (${apiMetaLabel}) rejected firewall authentication (HTTP ${resp?.httpCode || 502}). Check user password, auth server/LDAP name, and Captive/Firewall Auth policy on the appliance.`,
     messageFa: fortiErr
       ? `فورتی‌گیت (${apiMetaLabel}) درخواست احراز هویت را رد کرد: ${fortiErr}`
-      : `فورتی‌گیت (${apiMetaLabel}) احراز هویت را رد کرد (HTTP ${resp.httpCode}). رمز کاربر هدف، نام سرور LDAP/RADIUS یا فعال‌بودن پالیسی احراز هویت روی فایروال را بررسی کنید.`,
+      : `فورتی‌گیت (${apiMetaLabel}) احراز هویت را رد کرد (HTTP ${resp?.httpCode || 502}). رمز کاربر هدف، نام سرور LDAP/RADIUS یا فعال‌بودن پالیسی احراز هویت روی فایروال را بررسی کنید.`,
   };
 }

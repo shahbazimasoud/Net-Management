@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.520.1';
+export const APP_VERSION = '1.521.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.521.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'بهبود احراز هویت فورتی‌گیت (FortiGate Authenticate)، انتخاب گروه فایروال، بررسی پس از ثبت و پاک‌سازی سشن',
+    title_en: 'Enhance FortiGate Firewall Authentication with User Group Selection, Post-Auth Verification & Stale Session Flush',
+    changes: [
+      'توسعه `triggerFortigateFirewallAuth` در `server/fortigateHelpdeskService.ts` برای واکشی `/api/v2/cmdb/user/group`، انتخاب خودکار سرور LDAP/RADIUS در صورت خالی‌بودن و ارسال ساختارهای تطبیقی FortiOS 6.x/7.x شامل `ip_version: "ip4"`، `method: "firewall"`، `user_type: "firewall"`، `server` و `user_group`.',
+      'اجرای بررسی زنده پس از احراز هویت از `/api/v2/monitor/user/firewall/select` جهت نمایش وضعیت واقعی گروه‌های کاربر (`Groups`)، بستن سشن‌های مسدود/پورتال قدیمی (`/api/v2/monitor/firewall/session/close` در صورت پشتیبانی فایروال) و هشدار شفاف در صورت خالی‌بودن گروه یا پالیسی‌های صرفاً FSSO.',
+      'رفع تداخل جهت متون دوزبانه (Bidi) در پیام تایید `HelpDeskFortigateView.tsx` برای نمایش صحیح نام کاربری و آی‌پی، به‌همراه افزودن فیلد گروه کاربری فایروال (`Firewall User Group`) و نمایش کارت وضعیت تاییدشده.'
+    ],
+    changes_en: [
+      'Enhanced `triggerFortigateFirewallAuth` in `server/fortigateHelpdeskService.ts` to resolve CMDB `/cmdb/user/group` and LDAP/RADIUS servers and send adaptive FortiOS 6.x/7.x auth payloads with `ip_version: "ip4"`, `method`, `user_type`, `server`, and optional `user_group`.',
+      'Added live post-auth verification against `/monitor/user/firewall/select`, best-effort pre-auth/captive session cleanup (`/monitor/firewall/session/close`), and actionable diagnostics when FortiGate creates a group-less (`Groups: []`) entry or when VDOM policies only allow FSSO groups.',
+      'Fixed RTL/LTR bidi corruption in `HelpDeskFortigateView.tsx` feedback messages, added the optional Firewall User Group datalist selector, and displayed verified record badges & diagnostic warnings.'
+    ]
+  },
   {
     version: '1.520.1',
     releaseDate: '2026-11-30',
