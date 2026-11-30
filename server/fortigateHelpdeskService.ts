@@ -17,6 +17,7 @@ export interface HelpdeskFortigateConnectorOption {
   slug: string;
   baseUrl: string;
   authType: string;
+  username?: string;
   verifySsl: boolean;
   lastTestStatus: 'ok' | 'error' | 'untested';
   lastTestedAt: string | null;
@@ -1101,6 +1102,7 @@ export async function listAvailableFortigateConnectors(): Promise<HelpdeskFortig
       slug: rec.slug,
       baseUrl: rec.baseUrl,
       authType: rec.authType,
+      username: rec.username || '',
       verifySsl: rec.verifySsl,
       lastTestStatus: rec.lastTestStatus,
       lastTestedAt: rec.lastTestedAt,
@@ -3441,12 +3443,16 @@ export async function triggerFortigateFirewallAuth(params: {
   messageFa: string;
 }> {
   const connectorId = String(params.connectorId || '').trim();
-  const targetIp = String(params.targetIp || '').trim();
-  const username = String(params.username || '').trim();
+  let targetIp = String(params.targetIp || '').trim();
+  let username = String(params.username || '').trim();
   const userPassword = String(params.userPassword || '');
   const authServer = String(params.authServer || '').trim();
-  const vdom = String(params.vdom || '').trim();
-  const userType = String(params.userType || '').trim();
+  const requestedVdom = String(params.vdom || '').trim();
+  let resolvedAuthId: number | string | null =
+    params.authId !== undefined && params.authId !== null && String(params.authId).trim() !== ''
+      ? params.authId
+      : null;
+  let userType = String(params.userType || '').trim().toLowerCase();
 
   if (!connectorId) {
     return {
@@ -3456,7 +3462,7 @@ export async function triggerFortigateFirewallAuth(params: {
       messageFa: 'لطفاً ابتدا کانکتور فورتی‌گیت را انتخاب کنید.',
     };
   }
-  const hasAuthId = params.authId !== undefined && params.authId !== null && String(params.authId).trim() !== '';
+
   if (params.action === 'authenticate' && (!targetIp || !net.isIPv4(targetIp))) {
     return {
       ok: false,
@@ -3465,12 +3471,17 @@ export async function triggerFortigateFirewallAuth(params: {
       messageFa: 'برای احراز هویت در فایروال فورتی‌گیت، آدرس IPv4 معتبر کاربر الزامی است.',
     };
   }
-  if (params.action === 'deauthenticate' && !hasAuthId && (!targetIp || !net.isIPv4(targetIp))) {
+  if (
+    params.action === 'deauthenticate' &&
+    resolvedAuthId === null &&
+    !username &&
+    (!targetIp || !net.isIPv4(targetIp))
+  ) {
     return {
       ok: false,
       httpCode: 400,
-      message: 'A valid target IPv4 address (or FortiGate Auth ID) is required to de-authenticate.',
-      messageFa: 'برای لغو احراز هویت در فورتی‌گیت، آدرس IPv4 معتبر یا شناسه کاربر الزامی است.',
+      message: 'A valid target IPv4 address, username, or FortiGate Auth ID is required to de-authenticate.',
+      messageFa: 'برای لغو احراز هویت در فورتی‌گیت، آدرس IPv4 معتبر، نام کاربری یا شناسه کاربر الزامی است.',
     };
   }
   if (params.action === 'authenticate' && !username) {
@@ -3492,105 +3503,373 @@ export async function triggerFortigateFirewallAuth(params: {
     };
   }
 
-  const query = vdom ? { vdom } : undefined;
+  // Detect live FortiOS version & default VDOM from the configured API connector
+  let fortiVersion = '';
+  let fortiMajorVersion = 0;
+  let detectedVdom = '';
+  const cachedStatic = STATIC_CMDB_CACHE.get(`${connector.id}|${requestedVdom || 'root'}`);
+  if (cachedStatic?.sysStatusData) {
+    fortiVersion = String(cachedStatic.sysStatusData?.version || '').trim();
+    detectedVdom = String(cachedStatic.resolvedVdom || cachedStatic.sysStatusData?.vdom || '').trim();
+  }
+  if (!fortiVersion) {
+    try {
+      const st = await invokeExternalApiConnector<any>(connector.id, {
+        relativePath: '/api/v2/monitor/system/status',
+        method: 'GET',
+        query: requestedVdom ? { vdom: requestedVdom } : undefined,
+      });
+      if (st.ok && st.data) {
+        fortiVersion = String(st.data?.version || st.data?.results?.version || '').trim();
+        detectedVdom = String(st.data?.vdom || st.data?.results?.vdom || '').trim();
+      }
+    } catch {
+      // Non-fatal: proceed with adaptive fallback
+    }
+  }
+  if (fortiVersion) {
+    const m = fortiVersion.replace(/^v/i, '').match(/^(\d+)/);
+    if (m) fortiMajorVersion = Number(m[1]) || 0;
+  }
+
+  const effectiveVdom = requestedVdom || detectedVdom || '';
+  const query = effectiveVdom ? { vdom: effectiveVdom } : undefined;
+  const apiMetaLabel = connector.username
+    ? `${connector.name} (${connector.username}${fortiVersion ? ` · FortiOS ${fortiVersion}` : ''})`
+    : `${connector.name}${fortiVersion ? ` (FortiOS ${fortiVersion})` : ''}`;
+
+  const extractFortiErrText = (r: { httpCode: number; data: any }): string => {
+    if (r?.data && typeof r.data === 'object' && String(r.data.status || '').toLowerCase() === 'error') {
+      return String(r.data.cli_error || r.data.message || r.data.error || `FortiOS status=error (${r.httpCode})`);
+    }
+    return '';
+  };
 
   if (params.action === 'deauthenticate') {
-    // Adaptive FortiOS 6.x & 7.x deauth payload attempts: flat ip/id first, then { users: [...] } fallback on HTTP 400
-    const primaryDeauthBody: Record<string, unknown> = {
-      ...(targetIp && net.isIPv4(targetIp) ? { ip: targetIp } : {}),
-      ...(username && username !== '-' ? { username } : {}),
-      ...(hasAuthId ? { id: Number(params.authId) || params.authId } : {}),
-      ...(userType ? { user_type: userType } : {}),
-    };
+    // Query live Firewall & FSSO auth tables on FortiGate if Auth ID, IP, or userType needs live resolution
+    if (resolvedAuthId === null || !targetIp || !net.isIPv4(targetIp) || !userType) {
+      const targetNames = new Set<string>();
+      if (username && username !== '-') {
+        targetNames.add(username.toLowerCase());
+        targetNames.add(normalizeShortUsername(username).toLowerCase());
+      }
+      const [fwListRes, fssoListRes] = await Promise.all([
+        invokeExternalApiConnector<any>(connector.id, {
+          relativePath: '/api/v2/monitor/user/firewall/select',
+          method: 'GET',
+          query,
+        })
+          .then((r) =>
+            !r.ok && (r.httpCode === 404 || r.httpCode === 400)
+              ? invokeExternalApiConnector<any>(connector.id, {
+                  relativePath: '/api/v2/monitor/user/firewall',
+                  method: 'GET',
+                  query,
+                })
+              : r
+          )
+          .catch(() => null),
+        invokeExternalApiConnector<any>(connector.id, {
+          relativePath: '/api/v2/monitor/user/fsso',
+          method: 'GET',
+          query,
+        })
+          .then((r) =>
+            !r.ok && (r.httpCode === 404 || r.httpCode === 400)
+              ? invokeExternalApiConnector<any>(connector.id, {
+                  relativePath: '/api/v2/monitor/user/fsso/select',
+                  method: 'GET',
+                  query,
+                })
+              : r
+          )
+          .catch(() => null),
+      ]);
 
-    let resp = await invokeExternalApiConnector<any>(connector.id, {
-      relativePath: '/api/v2/monitor/user/firewall/deauth',
-      method: 'POST',
-      query,
-      body: primaryDeauthBody,
-    });
+      const combinedRows = [
+        ...(fwListRes?.ok ? extractResultsArray(fwListRes.data).map((r) => ({ ...r, _src: 'firewall' })) : []),
+        ...(fssoListRes?.ok ? extractResultsArray(fssoListRes.data).map((r) => ({ ...r, _src: 'fsso' })) : []),
+      ];
 
-    const isFortyBadReq = (r: any) =>
-      r.httpCode === 400 ||
-      (r.data && typeof r.data === 'object' && String(r.data.status || '').toLowerCase() === 'error' && r.httpCode !== 401 && r.httpCode !== 403);
-
-    if (!resp.ok && isFortyBadReq(resp)) {
-      const fallbackUserEntry: Record<string, unknown> = {
-        ...(hasAuthId ? { id: Number(params.authId) || params.authId } : {}),
-        ...(targetIp && net.isIPv4(targetIp) ? { ip: targetIp } : {}),
-        ...(userType ? { user_type: userType } : { user_type: 'firewall' }),
-      };
-      const fbResp = await invokeExternalApiConnector<any>(connector.id, {
-        relativePath: '/api/v2/monitor/user/firewall/deauth',
-        method: 'POST',
-        query,
-        body: { users: [fallbackUserEntry] },
+      const matchedLive = combinedRows.find((row) => {
+        const rIp = String(row?.ipaddr || row?.ip || '').trim();
+        const rUser = extractScalarName(row?.username ?? row?.user_name ?? row?.user);
+        const rId = row?.id ?? null;
+        if (resolvedAuthId !== null && rId !== null && String(rId) === String(resolvedAuthId)) return true;
+        if (targetIp && net.isIPv4(targetIp) && rIp === targetIp) return true;
+        if (targetNames.size > 0 && rUser && doesUsernameMatch(rUser, targetNames)) return true;
+        return false;
       });
-      if (fbResp.ok || fbResp.httpCode === 401 || fbResp.httpCode === 403) {
-        resp = fbResp;
+
+      if (matchedLive) {
+        if (resolvedAuthId === null && matchedLive.id !== undefined && matchedLive.id !== null) {
+          resolvedAuthId = matchedLive.id;
+        }
+        const matchedIp = String(matchedLive.ipaddr || matchedLive.ip || '').trim();
+        if ((!targetIp || !net.isIPv4(targetIp)) && matchedIp && net.isIPv4(matchedIp)) {
+          targetIp = matchedIp;
+        }
+        const matchedUser = extractScalarName(
+          matchedLive.username ?? matchedLive.user_name ?? matchedLive.user
+        );
+        if ((!username || username === '-') && matchedUser) {
+          username = matchedUser;
+        }
+        if (!userType) {
+          const mMethod = String(matchedLive.method || matchedLive.auth_type || '').toLowerCase();
+          userType =
+            matchedLive._src === 'fsso' || mMethod.includes('fsso')
+              ? 'fsso'
+              : mMethod.includes('forticlient')
+              ? 'forticlient'
+              : 'firewall';
+        }
       }
     }
 
-    const fortiErr =
-      resp.data && typeof resp.data === 'object' && String(resp.data.status || '').toLowerCase() === 'error'
-        ? String(resp.data.cli_error || resp.data.message || resp.data.error || '')
-        : '';
-
-    if (resp.ok && !fortiErr) {
-      return {
-        ok: true,
-        httpCode: resp.httpCode,
-        message: `De-authenticated firewall user "${username || targetIp}" (${targetIp || `#${params.authId}`}) on FortiGate.`,
-        messageFa: `احراز هویت کاربر «${username || targetIp}» (${targetIp || `#${params.authId}`}) در فورتی‌گیت با موفقیت لغو شد.`,
-      };
-    }
-
-    if (resp.httpCode === 401 || resp.httpCode === 403) {
+    if (resolvedAuthId === null && (!targetIp || !net.isIPv4(targetIp))) {
       return {
         ok: false,
-        httpCode: resp.httpCode,
-        message: `FortiGate denied permission (HTTP ${resp.httpCode}): The REST API Admin profile lacks Read/Write access to Firewall User Authentication (authgrp).`,
-        messageFa: `عدم دسترسی روی فورتی‌گیت (HTTP ${resp.httpCode}): اکانت REST API Admin مجوز نوشتن (Read/Write) در بخش احراز هویت کاربران (authgrp) ندارد.`,
+        httpCode: 404,
+        message: `Could not locate an active firewall/FSSO session on ${apiMetaLabel} for "${username || targetIp}" to de-authenticate.`,
+        messageFa: `نشست فعالی در جدول احراز هویت فورتی‌گیت (${apiMetaLabel}) برای کاربر «${username || targetIp}» جهت لغو احراز هویت یافت نشد.`,
       };
     }
 
+    const numericId =
+      resolvedAuthId !== null && !Number.isNaN(Number(resolvedAuthId))
+        ? Number(resolvedAuthId)
+        : resolvedAuthId;
+    const validIp = targetIp && net.isIPv4(targetIp) ? targetIp : '';
+    const candidateTypes: string[] =
+      userType === 'fsso'
+        ? ['fsso', 'firewall']
+        : userType === 'forticlient'
+        ? ['forticlient', 'firewall']
+        : userType
+        ? [userType, 'firewall']
+        : ['firewall'];
+    const uniqueTypes = Array.from(new Set(candidateTypes));
+
+    interface DeauthAttemptSpec {
+      relativePath: string;
+      extraQuery?: Record<string, string>;
+      body?: Record<string, unknown>;
+    }
+
+    const attempts: DeauthAttemptSpec[] = [];
+    for (const ut of uniqueTypes) {
+      if (fortiMajorVersion >= 7) {
+        // FortiOS 7.0+ / 7.2 / 7.4 / 7.6 schema: { users: [ { id?, ip?, ip_version: 'ip4', user_type } ] }
+        const fullUserObj: Record<string, unknown> = {
+          ...(numericId !== null ? { id: numericId } : {}),
+          ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
+          user_type: ut,
+        };
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: { users: [fullUserObj] },
+        });
+        if (numericId !== null && validIp) {
+          attempts.push({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: { users: [{ ip: validIp, ip_version: 'ip4', user_type: ut }] },
+          });
+          attempts.push({
+            relativePath: '/api/v2/monitor/user/firewall/deauth',
+            body: { users: [{ id: numericId, user_type: ut }] },
+          });
+        }
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
+            ...(numericId !== null ? { id: numericId } : {}),
+            user_type: ut,
+          },
+        });
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            ...(validIp ? { ip: validIp } : {}),
+            user_type: ut,
+          },
+        });
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          extraQuery: {
+            ...(validIp ? { ip: validIp } : {}),
+            ...(numericId !== null ? { id: String(numericId) } : {}),
+            user_type: ut,
+          },
+        });
+      } else {
+        // FortiOS 6.x (6.0 / 6.2 / 6.4) or unknown firmware: flat payload / query params first, then users[]
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            ...(validIp ? { ip: validIp } : {}),
+            ...(numericId !== null ? { id: numericId } : {}),
+            user_type: ut,
+          },
+        });
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          extraQuery: {
+            ...(validIp ? { ip: validIp } : {}),
+            ...(numericId !== null ? { id: String(numericId) } : {}),
+            user_type: ut,
+          },
+        });
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            users: [
+              {
+                ...(numericId !== null ? { id: numericId } : {}),
+                ...(validIp ? { ip: validIp } : {}),
+                user_type: ut,
+              },
+            ],
+          },
+        });
+        attempts.push({
+          relativePath: '/api/v2/monitor/user/firewall/deauth',
+          body: {
+            users: [
+              {
+                ...(validIp ? { ip: validIp, ip_version: 'ip4' } : {}),
+                ...(numericId !== null ? { id: numericId } : {}),
+                user_type: ut,
+              },
+            ],
+          },
+        });
+      }
+    }
+
+    let lastResp: any = null;
+    let lastErrText = '';
+
+    for (const spec of attempts) {
+      const mergedQuery = { ...(query || {}), ...(spec.extraQuery || {}) };
+      const attemptResp = await invokeExternalApiConnector<any>(connector.id, {
+        relativePath: spec.relativePath,
+        method: 'POST',
+        query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
+        ...(spec.body ? { body: spec.body } : {}),
+      });
+      lastResp = attemptResp;
+      const errTxt = extractFortiErrText(attemptResp);
+      if (errTxt) lastErrText = errTxt;
+
+      if (attemptResp.ok && !errTxt) {
+        return {
+          ok: true,
+          httpCode: attemptResp.httpCode,
+          message: `De-authenticated firewall user "${username || validIp}" (${validIp || `#${resolvedAuthId}`}) via ${apiMetaLabel}.`,
+          messageFa: `احراز هویت کاربر «${username || validIp}» (${validIp || `#${resolvedAuthId}`}) از طریق ${apiMetaLabel} با موفقیت لغو شد.`,
+        };
+      }
+
+      if (attemptResp.httpCode === 401 || attemptResp.httpCode === 403) {
+        return {
+          ok: false,
+          httpCode: attemptResp.httpCode,
+          message: `FortiGate denied permission (HTTP ${attemptResp.httpCode}) on ${apiMetaLabel}: The REST API Admin profile lacks Read/Write access to Firewall User Authentication (authgrp).`,
+          messageFa: `عدم دسترسی روی فورتی‌گیت (${apiMetaLabel} - کد HTTP ${attemptResp.httpCode}): کاربر API معرفی‌شده مجوز نوشتن (Read/Write) در بخش احراز هویت کاربران (authgrp) ندارد.`,
+        };
+      }
+
+      // Continue adaptive schema fallback on HTTP 400 / 404 / 422 / FortiOS CLI parameter mismatch
+      if (
+        attemptResp.httpCode !== 400 &&
+        attemptResp.httpCode !== 404 &&
+        attemptResp.httpCode !== 422 &&
+        !errTxt
+      ) {
+        break;
+      }
+    }
+
+    const finalCode = lastResp?.httpCode || 502;
     return {
       ok: false,
-      httpCode: resp.httpCode || 502,
-      message: fortiErr || `FortiGate returned HTTP ${resp.httpCode} on firewall deauth.`,
-      messageFa: fortiErr
-        ? `خطای فورتی‌گیت هنگام لغو احراز هویت: ${fortiErr}`
-        : `فورتی‌گیت خطای HTTP ${resp.httpCode} برگرداند.`,
+      httpCode: finalCode,
+      message: lastErrText
+        ? `${lastErrText} [${apiMetaLabel}]`
+        : `FortiGate returned HTTP ${finalCode} on firewall deauth [${apiMetaLabel}].`,
+      messageFa: lastErrText
+        ? `خطای فورتی‌گیت (${apiMetaLabel}) هنگام لغو احراز هویت: ${lastErrText}`
+        : `فورتی‌گیت (${apiMetaLabel}) خطای HTTP ${finalCode} برگرداند.`,
     };
   }
 
-  // Action: Authenticate user on FortiGate Firewall Auth / Captive table
-  const authPayload: Record<string, unknown> = {
-    ip: targetIp,
-    ipaddr: targetIp,
-    username,
-    ...(userPassword ? { password: userPassword } : {}),
-    ...(authServer ? { server: authServer } : {}),
-  };
+  // Action: Authenticate user on FortiGate Firewall Auth / Captive table (adaptive FortiOS 6.x / 7.x)
+  const authAttempts: Array<Record<string, unknown>> =
+    fortiMajorVersion >= 7
+      ? [
+          {
+            ip: targetIp,
+            username,
+            ...(userPassword ? { password: userPassword } : {}),
+            ...(authServer ? { server: authServer } : {}),
+          },
+          {
+            ip: targetIp,
+            ipaddr: targetIp,
+            username,
+            ...(userPassword ? { password: userPassword } : {}),
+            ...(authServer ? { server: authServer } : {}),
+          },
+        ]
+      : [
+          {
+            ip: targetIp,
+            ipaddr: targetIp,
+            username,
+            ...(userPassword ? { password: userPassword } : {}),
+            ...(authServer ? { server: authServer } : {}),
+          },
+          {
+            ip: targetIp,
+            username,
+            ...(userPassword ? { password: userPassword } : {}),
+            ...(authServer ? { server: authServer } : {}),
+          },
+        ];
 
-  const resp = await invokeExternalApiConnector<any>(connector.id, {
+  let resp = await invokeExternalApiConnector<any>(connector.id, {
     relativePath: '/api/v2/monitor/user/firewall/auth',
     method: 'POST',
     query,
-    body: authPayload,
+    body: authAttempts[0],
   });
+  let fortiErr = extractFortiErrText(resp);
 
-  const fortiErr =
-    resp.data && typeof resp.data === 'object' && String(resp.data.status || '').toLowerCase() === 'error'
-      ? String(resp.data.cli_error || resp.data.error || `FortiOS status=error (${resp.httpCode})`)
-      : '';
+  if ((!resp.ok || fortiErr) && resp.httpCode !== 401 && resp.httpCode !== 403 && authAttempts[1]) {
+    const fb = await invokeExternalApiConnector<any>(connector.id, {
+      relativePath: '/api/v2/monitor/user/firewall/auth',
+      method: 'POST',
+      query,
+      body: authAttempts[1],
+    });
+    const fbErr = extractFortiErrText(fb);
+    if (fb.ok && !fbErr) {
+      resp = fb;
+      fortiErr = '';
+    } else if (fbErr || fb.httpCode) {
+      resp = fb;
+      fortiErr = fbErr;
+    }
+  }
 
   if (resp.ok && !fortiErr) {
     return {
       ok: true,
       httpCode: resp.httpCode,
-      message: `Firewall authentication succeeded for "${username}" (${targetIp}) on FortiGate.`,
-      messageFa: `احراز هویت فایروال برای کاربر «${username}» با آی‌پی ${targetIp} در فورتی‌گیت با موفقیت ثبت شد.`,
+      message: `Firewall authentication succeeded for "${username}" (${targetIp}) via ${apiMetaLabel}.`,
+      messageFa: `احراز هویت فایروال برای کاربر «${username}» با آی‌پی ${targetIp} از طریق ${apiMetaLabel} با موفقیت ثبت شد.`,
     };
   }
 
@@ -3598,8 +3877,8 @@ export async function triggerFortigateFirewallAuth(params: {
     return {
       ok: false,
       httpCode: resp.httpCode,
-      message: `Permission denied on FortiGate (HTTP ${resp.httpCode}): Your REST API Admin profile requires Read/Write access to "User & Authentication" (authgrp) to authenticate users.`,
-      messageFa: `عدم دسترسی روی فورتی‌گیت (HTTP ${resp.httpCode}): پروفایل REST API Admin این فایروال مجوز تغییر (Read/Write) در بخش User & Authentication (authgrp) را ندارد.`,
+      message: `Permission denied on FortiGate (${apiMetaLabel} - HTTP ${resp.httpCode}): Your REST API Admin profile requires Read/Write access to "User & Authentication" (authgrp) to authenticate users.`,
+      messageFa: `عدم دسترسی روی فورتی‌گیت (${apiMetaLabel} - HTTP ${resp.httpCode}): پروفایل کاربر API مجوز تغییر (Read/Write) در بخش User & Authentication (authgrp) را ندارد.`,
     };
   }
 
@@ -3607,8 +3886,8 @@ export async function triggerFortigateFirewallAuth(params: {
     return {
       ok: false,
       httpCode: resp.httpCode,
-      message: `Endpoint not supported on this FortiOS firmware (HTTP ${resp.httpCode}): /api/v2/monitor/user/firewall/auth returned ${resp.httpCode}.`,
-      messageFa: `این نسخه FortiOS از متد احراز هویت مستقیم REST (/monitor/user/firewall/auth) پشتیبانی نمی‌کند یا مسیر غیرفعال است (HTTP ${resp.httpCode}).`,
+      message: `Endpoint not supported on this FortiOS firmware (${apiMetaLabel} - HTTP ${resp.httpCode}): /api/v2/monitor/user/firewall/auth returned ${resp.httpCode}.`,
+      messageFa: `این نسخه FortiOS (${apiMetaLabel}) از متد احراز هویت مستقیم REST (/monitor/user/firewall/auth) پشتیبانی نمی‌کند یا مسیر غیرفعال است (HTTP ${resp.httpCode}).`,
     };
   }
 
@@ -3617,9 +3896,9 @@ export async function triggerFortigateFirewallAuth(params: {
     httpCode: resp.httpCode || 502,
     message:
       fortiErr ||
-      `FortiGate rejected firewall authentication (HTTP ${resp.httpCode}). Check user password, auth server/LDAP name, and Captive/Firewall Auth policy on the appliance.`,
+      `FortiGate (${apiMetaLabel}) rejected firewall authentication (HTTP ${resp.httpCode}). Check user password, auth server/LDAP name, and Captive/Firewall Auth policy on the appliance.`,
     messageFa: fortiErr
-      ? `فورتی‌گیت درخواست احراز هویت را رد کرد: ${fortiErr}`
-      : `فورتی‌گیت احراز هویت را رد کرد (HTTP ${resp.httpCode}). رمز کاربر هدف، نام سرور LDAP/RADIUS یا فعال‌بودن پالیسی احراز هویت روی فایروال را بررسی کنید.`,
+      ? `فورتی‌گیت (${apiMetaLabel}) درخواست احراز هویت را رد کرد: ${fortiErr}`
+      : `فورتی‌گیت (${apiMetaLabel}) احراز هویت را رد کرد (HTTP ${resp.httpCode}). رمز کاربر هدف، نام سرور LDAP/RADIUS یا فعال‌بودن پالیسی احراز هویت روی فایروال را بررسی کنید.`,
   };
 }

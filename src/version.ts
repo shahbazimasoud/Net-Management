@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.519.0';
+export const APP_VERSION = '1.519.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.519.1',
+    releaseDate: '2026-11-30',
+    type: 'patch',
+    title: 'رفع خطای اتصال FortiGate Live Monitor و تطبیق هوشمند عملیات De-authenticate و احراز هویت با نسخه FortiOS و کاربر API تعریف‌شده',
+    title_en: 'Fix FortiGate Live Monitor Zero-Attempt Fetch Bug & Make Firewall De-authenticate / Connector Auth FortiOS-Version-Aware',
+    changes: [
+      'رفع باگ حلقه `fetchWithRetry` در `src/services/api.ts` (عدم اجرای حتی یک درخواست هنگام دریافت مقدار `0` در `fetchFortigateMonitorLive` و `exportFortigateMonitorReport` که باعث خطای فوری `Network request ... failed` می‌شد).',
+      'پشتیبانی کامل از کاربر و رمزعبور تعریف‌شده در بخش `Settings -> API` در `server/externalApiService.ts` با احراز هویت خودکار سشن FortiOS (`/logincheck` + کوکی و هدر `X-CSRFTOKEN`) برای حالت Basic و جلوگیری از تکرار تصادفی `/api/v2` در آدرس پایه.',
+      'ارتقای `triggerFortigateFirewallAuth` در `server/fortigateHelpdeskService.ts` برای تشخیص زنده نسخه FortiOS (`/api/v2/monitor/system/status`)، واکشی رکورد کاربر/IP از جداول زنده فایروال و FSSO، و ارسال الگوی دقیق De-authenticate منطبق با FortiOS 6.x یا 7.x+، همراه با نمایش خطای شفاف در `HelpDeskFortigateView.tsx`.'
+    ],
+    changes_en: [
+      'Fixed `fetchWithRetry` in `src/services/api.ts` where `maxRetries = 0` skipped the `fetch()` loop completely in `fetchFortigateMonitorLive` and `exportFortigateMonitorReport`, causing an immediate client-side `Network request ... failed` error.',
+      'Enhanced `server/externalApiService.ts` to normalize accidental `/api/v2` suffixes in connector base URLs and added automatic FortiOS `/logincheck` session cookie + `X-CSRFTOKEN` authentication when a FortiGate connector uses `Basic` username/password credentials.',
+      'Upgraded `triggerFortigateFirewallAuth` (`server/fortigateHelpdeskService.ts`) to inspect the target appliance FortiOS version, resolve active Firewall/FSSO records from the configured connector when needed, and apply version-appropriate FortiOS 7.x vs 6.x de-authentication payloads while preventing silent no-ops in `HelpDeskFortigateView.tsx`.'
+    ]
+  },
   {
     version: '1.519.0',
     releaseDate: '2026-11-29',

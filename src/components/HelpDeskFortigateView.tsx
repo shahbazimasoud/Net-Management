@@ -560,15 +560,32 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
     method: string;
     vdom: string;
   }) => {
-    if (!ram.connectorId || !ram.operatorUsername || !ram.operatorPassword) return;
+    if (!ram.connectorId) {
+      setAuthFeedback({
+        ok: false,
+        text: isEn
+          ? 'Please select a FortiGate API connector first.'
+          : 'لطفاً ابتدا کانکتور فورتی‌گیت را انتخاب کنید.',
+      });
+      return;
+    }
+    if (!ram.operatorUsername.trim() || !ram.operatorPassword) {
+      setAuthFeedback({
+        ok: false,
+        text: isEn
+          ? 'Operator username and password (in the inspection form above) are required to execute FortiGate De-authenticate.'
+          : 'برای اجرای لغو احراز هویت (De-authenticate)، وارد کردن نام کاربری و رمز عبور اپراتور در فرم بالا الزامی است.',
+      });
+      return;
+    }
     setAuthBusy(true);
     setAuthFeedback(null);
     try {
       const res = await triggerHelpdeskFortigateFirewallAuth({
         connectorId: ram.connectorId,
         action: 'deauthenticate',
-        targetIp: rec.ipAddress,
-        username: rec.username,
+        targetIp: rec.ipAddress !== '-' ? rec.ipAddress : '',
+        username: rec.username !== '-' ? rec.username : '',
         authId: rec.id ?? null,
         userType: rec.method.toLowerCase().includes('fsso') ? 'fsso' : 'firewall',
         vdom: rec.vdom || ram.vdom.trim() || undefined,
@@ -953,7 +970,8 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
               ) : (
                 ram.connectors.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.baseUrl.replace(/^https?:\/\//i, '')})
+                    {c.name} ({c.baseUrl.replace(/^https?:\/\//i, '')}
+                    {c.username ? ` · ${c.username}` : ''})
                   </option>
                 ))
               )}
@@ -1739,20 +1757,27 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     </div>
                     <span className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
                       {authMode === 'authenticate'
-                        ? 'POST /monitor/user/firewall/auth'
-                        : 'POST /monitor/user/firewall/deauth'}
+                        ? 'POST /api/v2/monitor/user/firewall/auth'
+                        : 'POST /api/v2/monitor/user/firewall/deauth'}
+                      {ram.data.firewallSystem.version ? ` · FortiOS ${ram.data.firewallSystem.version}` : ''}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-                        {isEn ? 'Target IP Address' : 'آی‌پی سیستم کاربر'}
+                        {authMode === 'authenticate'
+                          ? isEn
+                            ? 'Target IP Address'
+                            : 'آی‌پی سیستم کاربر'
+                          : isEn
+                          ? 'Target IP Address (or leave empty if Username given)'
+                          : 'آی‌پی سیستم کاربر (یا خالی بگذارید اگر نام کاربری وارد شد)'}
                       </label>
                       <input
                         type="text"
                         dir="ltr"
-                        required
+                        required={authMode === 'authenticate' || !authUsername.trim()}
                         value={authTargetIp}
                         onChange={(e) => setAuthTargetIp(e.target.value)}
                         placeholder="10.10.20.45"

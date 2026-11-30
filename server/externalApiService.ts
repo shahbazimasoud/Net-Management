@@ -115,8 +115,13 @@ export function buildTargetUrlWithPath(baseUrl: string, relativePath?: string): 
   if (/[\r\n\0]/.test(rel)) {
     throw new Error('Path contains disallowed characters.');
   }
-  const cleanBase = baseParsed.toString().replace(/\/+$/, '');
   const cleanRel = rel.startsWith('/') ? rel : `/${rel}`;
+  // Guard against accidental /api/v2 duplication if the user pasted a full /api/v2/... path in Base URL
+  if (/^\/api\/v2(?:\/|$)/i.test(cleanRel) && /\/api\/v2(?:\/.*)?$/i.test(baseParsed.pathname)) {
+    baseParsed.pathname = baseParsed.pathname.replace(/\/api\/v2(?:\/.*)?$/i, '') || '/';
+    baseParsed.search = '';
+  }
+  const cleanBase = baseParsed.toString().replace(/\/+$/, '');
   return validateExternalApiUrl(`${cleanBase}${cleanRel}`);
 }
 
@@ -342,6 +347,88 @@ async function executeNodeHttpAdaptive(
   }
 }
 
+interface FortigateWebSession {
+  cookieHeader: string;
+  csrfToken: string;
+  createdAt: number;
+}
+const FORTIGATE_SESSION_CACHE = new Map<string, FortigateWebSession>();
+const FORTIGATE_SESSION_TTL_MS = 4 * 60_000;
+
+function extractFortiSessionFromSetCookie(setCookieHeaders: string | string[] | undefined): {
+  cookieHeader: string;
+  csrfToken: string;
+} | null {
+  const list = Array.isArray(setCookieHeaders)
+    ? setCookieHeaders
+    : typeof setCookieHeaders === 'string'
+    ? [setCookieHeaders]
+    : [];
+  const pairs: string[] = [];
+  let csrfToken = '';
+  let hasAuthCookie = false;
+
+  for (const raw of list) {
+    const firstSeg = String(raw || '').split(';')[0].trim();
+    if (!firstSeg || !firstSeg.includes('=')) continue;
+    const eqIdx = firstSeg.indexOf('=');
+    const k = firstSeg.slice(0, eqIdx).trim();
+    const v = firstSeg.slice(eqIdx + 1).trim();
+    if (!k) continue;
+    pairs.push(`${k}=${v}`);
+    if (/^APSCOOKIE/i.test(k) && v && v !== '0%260') {
+      hasAuthCookie = true;
+    }
+    if (/^ccsrftoken/i.test(k) && v) {
+      csrfToken = v.replace(/^"+|"+$/g, '');
+    }
+  }
+  if (!hasAuthCookie || pairs.length === 0) return null;
+  return { cookieHeader: pairs.join('; '), csrfToken };
+}
+
+async function getOrEstablishFortiWebSession(params: {
+  cacheKey: string;
+  baseUrl: string;
+  username: string;
+  password: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  forceRefresh?: boolean;
+}): Promise<FortigateWebSession | null> {
+  if (!params.username || !params.password) return null;
+  const cached = !params.forceRefresh ? FORTIGATE_SESSION_CACHE.get(params.cacheKey) : undefined;
+  if (cached && Date.now() - cached.createdAt < FORTIGATE_SESSION_TTL_MS) {
+    return cached;
+  }
+
+  const loginUrl = buildTargetUrlWithPath(params.baseUrl, '/logincheck');
+  const formBody = `username=${encodeURIComponent(params.username)}&secretkey=${encodeURIComponent(params.password)}&ajax=1`;
+  const loginRes = await executeNodeHttpAdaptive(loginUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: formBody,
+    verifySsl: params.verifySsl,
+    timeoutMs: Math.min(params.timeoutMs, 10000),
+  });
+
+  if (loginRes.httpCode < 200 || loginRes.httpCode >= 400) {
+    return null;
+  }
+  const parsed = extractFortiSessionFromSetCookie(loginRes.headers['set-cookie']);
+  if (!parsed) return null;
+
+  const session: FortigateWebSession = {
+    cookieHeader: parsed.cookieHeader,
+    csrfToken: parsed.csrfToken,
+    createdAt: Date.now(),
+  };
+  FORTIGATE_SESSION_CACHE.set(params.cacheKey, session);
+  return session;
+}
+
 export interface InvokeExternalApiOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   relativePath?: string;
@@ -418,43 +505,115 @@ export async function invokeExternalApiConnector<T = any>(
     }
 
     const legacyCandidateHeaders = { ...headers };
-    applyAuthToRequest(
-      connector.authType,
-      connector.headerName,
-      connector.username,
-      plainSecret,
-      targetUrl,
-      headers
-    );
+    const method = options.method || 'GET';
 
-    res = await executeNodeHttpAdaptive(targetUrl, {
-      method: options.method || 'GET',
-      headers,
-      body: serializedBody,
-      verifySsl: connector.verifySsl,
-      timeoutMs: effectiveTimeoutMs,
-    });
-
-    // Adaptive FortiOS < 7.0 (e.g. 6.4.x / 6.2.x) fallback:
-    // If Bearer token gets rejected with 401 (Apache/REST API on pre-7.0 requires ?access_token=),
-    // automatically retry using ?access_token=<secret> without Authorization header.
     if (
       connector.provider === 'fortigate' &&
-      connector.authType === 'bearer' &&
-      plainSecret &&
-      res.httpCode === 401
+      connector.authType === 'basic' &&
+      connector.username &&
+      plainSecret
     ) {
-      const fallbackUrl = new URL(targetUrl.toString());
-      fallbackUrl.searchParams.set('access_token', plainSecret);
-      delete legacyCandidateHeaders['Authorization'];
-      delete legacyCandidateHeaders['authorization'];
-      res = await executeNodeHttpAdaptive(fallbackUrl, {
-        method: options.method || 'GET',
-        headers: legacyCandidateHeaders,
+      const session = await getOrEstablishFortiWebSession({
+        cacheKey: connector.id,
+        baseUrl: connector.baseUrl,
+        username: connector.username,
+        password: plainSecret,
+        verifySsl: connector.verifySsl,
+        timeoutMs: effectiveTimeoutMs,
+      });
+      if (session) {
+        const sessHeaders = {
+          ...legacyCandidateHeaders,
+          Cookie: session.cookieHeader,
+          ...(session.csrfToken ? { 'X-CSRFTOKEN': session.csrfToken } : {}),
+        };
+        res = await executeNodeHttpAdaptive(targetUrl, {
+          method,
+          headers: sessHeaders,
+          body: serializedBody,
+          verifySsl: connector.verifySsl,
+          timeoutMs: effectiveTimeoutMs,
+        });
+        if (res.httpCode === 401 || res.httpCode === 403) {
+          const fresh = await getOrEstablishFortiWebSession({
+            cacheKey: connector.id,
+            baseUrl: connector.baseUrl,
+            username: connector.username,
+            password: plainSecret,
+            verifySsl: connector.verifySsl,
+            timeoutMs: effectiveTimeoutMs,
+            forceRefresh: true,
+          });
+          if (fresh) {
+            res = await executeNodeHttpAdaptive(targetUrl, {
+              method,
+              headers: {
+                ...legacyCandidateHeaders,
+                Cookie: fresh.cookieHeader,
+                ...(fresh.csrfToken ? { 'X-CSRFTOKEN': fresh.csrfToken } : {}),
+              },
+              body: serializedBody,
+              verifySsl: connector.verifySsl,
+              timeoutMs: effectiveTimeoutMs,
+            });
+          }
+        }
+      } else {
+        applyAuthToRequest(
+          connector.authType,
+          connector.headerName,
+          connector.username,
+          plainSecret,
+          targetUrl,
+          headers
+        );
+        res = await executeNodeHttpAdaptive(targetUrl, {
+          method,
+          headers,
+          body: serializedBody,
+          verifySsl: connector.verifySsl,
+          timeoutMs: effectiveTimeoutMs,
+        });
+      }
+    } else {
+      applyAuthToRequest(
+        connector.authType,
+        connector.headerName,
+        connector.username,
+        plainSecret,
+        targetUrl,
+        headers
+      );
+
+      res = await executeNodeHttpAdaptive(targetUrl, {
+        method,
+        headers,
         body: serializedBody,
         verifySsl: connector.verifySsl,
         timeoutMs: effectiveTimeoutMs,
       });
+
+      // Adaptive FortiOS < 7.0 (e.g. 6.4.x / 6.2.x) fallback:
+      // If Bearer token gets rejected with 401 (Apache/REST API on pre-7.0 requires ?access_token=),
+      // automatically retry using ?access_token=<secret> without Authorization header.
+      if (
+        connector.provider === 'fortigate' &&
+        connector.authType === 'bearer' &&
+        plainSecret &&
+        res.httpCode === 401
+      ) {
+        const fallbackUrl = new URL(targetUrl.toString());
+        fallbackUrl.searchParams.set('access_token', plainSecret);
+        delete legacyCandidateHeaders['Authorization'];
+        delete legacyCandidateHeaders['authorization'];
+        res = await executeNodeHttpAdaptive(fallbackUrl, {
+          method,
+          headers: legacyCandidateHeaders,
+          body: serializedBody,
+          verifySsl: connector.verifySsl,
+          timeoutMs: effectiveTimeoutMs,
+        });
+      }
     }
   } finally {
     // Scrub local secret reference cleanly from memory
@@ -665,6 +824,40 @@ export async function testExternalApiConnector(params: {
         res = legacyRes;
         usedLegacyFortiQueryFallback = true;
         finalRedactedUrl = redactSecretInUrl(legacyUrl, 'access_token');
+      }
+    } else if (
+      provider === 'fortigate' &&
+      authType === 'basic' &&
+      username &&
+      plainSecret &&
+      (res.httpCode === 401 || res.httpCode === 403)
+    ) {
+      const session = await getOrEstablishFortiWebSession({
+        cacheKey: existing?.id || `draft:${baseUrl}:${username}`,
+        baseUrl,
+        username,
+        password: plainSecret,
+        verifySsl,
+        timeoutMs,
+        forceRefresh: true,
+      });
+      if (session) {
+        const sessHeaders = {
+          ...baseHeaders,
+          Cookie: session.cookieHeader,
+          ...(session.csrfToken ? { 'X-CSRFTOKEN': session.csrfToken } : {}),
+        };
+        delete sessHeaders['Authorization'];
+        delete sessHeaders['authorization'];
+        const sessRes = await executeNodeHttpAdaptive(targetUrl, {
+          method: 'GET',
+          headers: sessHeaders,
+          verifySsl,
+          timeoutMs,
+        });
+        if (sessRes.httpCode >= 200 && sessRes.httpCode < 400) {
+          res = sessRes;
+        }
       }
     }
 

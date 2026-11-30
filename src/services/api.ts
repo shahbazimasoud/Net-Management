@@ -258,22 +258,23 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
   };
 
   let lastError: any = null;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  const totalAttempts = Math.max(1, Number.isFinite(Number(maxRetries)) ? Math.floor(Number(maxRetries)) : 1);
+  for (let attempt = 1; attempt <= totalAttempts; attempt++) {
     try {
       const res = await fetch(url, updatedOptions);
-      if (res.status === 503 && attempt < maxRetries) {
+      if (res.status === 503 && attempt < totalAttempts) {
         await new Promise((r) => setTimeout(r, attempt * 500));
         continue;
       }
       return res;
     } catch (err) {
       lastError = err;
-      if (attempt < maxRetries) {
+      if (attempt < totalAttempts) {
         await new Promise((r) => setTimeout(r, attempt * 500));
       }
     }
   }
-  throw lastError || new Error(`Network request to ${url} failed`);
+  throw lastError || new Error(`Failed to reach panel backend API (${url})`);
 }
 
 async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promise<never> {
@@ -12421,6 +12422,7 @@ export interface HelpdeskFortigateConnectorOption {
   slug: string;
   baseUrl: string;
   authType: string;
+  username?: string;
   verifySsl: boolean;
   lastTestStatus: 'ok' | 'error' | 'untested';
   lastTestedAt: string | null;
@@ -13209,7 +13211,7 @@ export async function fetchFortigateMonitorLive(params?: {
   const res = await fetchWithRetry(
     `${API_BASE}/helpdesk/fortigate-monitor/live${q ? `?${q}` : ''}`,
     { method: 'GET', cache: 'no-store' },
-    0
+    1
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, `Failed to collect live FortiGate telemetry (${res.status})`);
@@ -13246,7 +13248,7 @@ export async function exportFortigateMonitorReport(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     },
-    0
+    1
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, `Failed to export FortiGate Monitor report (${res.status})`);

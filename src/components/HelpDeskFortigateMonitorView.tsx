@@ -733,7 +733,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               ) : (
                 connectors.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.baseUrl})
+                    {c.name} ({c.baseUrl}
+                    {c.username ? ` · ${c.username}` : ''})
                   </option>
                 ))
               )}

@@ -616,10 +616,16 @@ export async function collectFortigateMonitorSnapshot(params: {
         let usedPath = path;
 
         if (!resp.ok && fallbackPath && (resp.httpCode === 404 || resp.httpCode === 400)) {
+          const retryQuery =
+            fallbackPath === path && query && Object.keys(query).length > 0
+              ? vdomQuery
+              : Object.keys(mergedQuery).length > 0
+              ? mergedQuery
+              : undefined;
           const fb = await invokeExternalApiConnector<T>(connector.id, {
             relativePath: fallbackPath,
             method: 'GET',
-            query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
+            query: retryQuery,
           });
           if (fb.ok || fb.httpCode !== 404) {
             resp = fb;
