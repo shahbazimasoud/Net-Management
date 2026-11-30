@@ -732,6 +732,7 @@ function mergeLiveMetricsWithRetainedHistory(
 
   return {
     ...nextData,
+    adDirectoryProfile: nextData.adDirectoryProfile ?? prevRef?.adDirectoryProfile,
     authServers:
       nextData.authServers && nextData.authServers.length > 0
         ? nextData.authServers

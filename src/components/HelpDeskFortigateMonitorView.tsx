@@ -110,9 +110,10 @@ function formatDuration(sec: number | null | undefined, isEn: boolean): string {
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
+  const remS = s % 60;
   if (d > 0) return isEn ? `${d}d ${h}h` : `${d} روز ${h} ساعت`;
   if (h > 0) return isEn ? `${h}h ${m}m` : `${h} ساعت ${m} دقیقه`;
-  if (m > 0) return isEn ? `${m}m ${s % 60}s` : `${m} دقیقه`;
+  if (m > 0) return isEn ? `${m}m ${remS}s` : `${m} دقیقه ${remS} ثانیه`;
   return isEn ? `${s}s` : `${s} ثانیه`;
 }
 
@@ -1328,6 +1329,37 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     {isEn ? 'Groups:' : 'گروه‌ها:'} {focusedLiveUser.groups.join(', ')}
                   </span>
                 )}
+                {(focusedLiveUser?.authDurationSec ?? focusedLiveUser?.durationSec) !== null &&
+                  (focusedLiveUser?.authDurationSec ?? focusedLiveUser?.durationSec) !== undefined && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[11px] ${
+                        isLightMode
+                          ? 'bg-sky-50 border-sky-200 text-sky-800'
+                          : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      {isEn ? 'Auth Duration:' : 'مدت Auth:'}{' '}
+                      {formatDuration(
+                        focusedLiveUser?.authDurationSec ?? focusedLiveUser?.durationSec,
+                        isEn
+                      )}
+                    </span>
+                  )}
+                {focusedLiveUser?.vpnDurationSec !== null &&
+                  focusedLiveUser?.vpnDurationSec !== undefined && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[11px] ${
+                        isLightMode
+                          ? 'bg-violet-50 border-violet-200 text-violet-800'
+                          : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      {isEn ? 'VPN Uptime:' : 'مدت اتصال VPN:'}{' '}
+                      {formatDuration(focusedLiveUser.vpnDurationSec, isEn)}
+                    </span>
+                  )}
               </div>
             </div>
           </div>
@@ -1418,12 +1450,25 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     : 'بدون Auth')
                 : activeSnapshot?.counts?.authenticatedUsers ?? 0}
             </div>
-            <div className={`text-xs mt-1.5 ${textSecondary}`}>
-              {focusedUserKey
-                ? `${isEn ? 'Method:' : 'روش:'} ${focusedLiveUser?.authMethod || '—'}`
-                : isEn
-                ? `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · Firewall Auth: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`
-                : `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · فایروال: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`}
+            <div className={`text-xs mt-1.5 flex flex-wrap items-center justify-between gap-1.5 ${textSecondary}`}>
+              {focusedUserKey ? (
+                <>
+                  <span>{`${isEn ? 'Method:' : 'روش:'} ${focusedLiveUser?.authMethod || '—'}`}</span>
+                  {focusedLiveUser?.authDurationSec !== null &&
+                    focusedLiveUser?.authDurationSec !== undefined && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-400">
+                        <Clock className="w-3 h-3" />
+                        {formatDuration(focusedLiveUser.authDurationSec, isEn)}
+                      </span>
+                    )}
+                </>
+              ) : (
+                <span>
+                  {isEn
+                    ? `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · Firewall Auth: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`
+                    : `FSSO: ${activeSnapshot?.counts?.fssoUsers ?? 0} · فایروال: ${activeSnapshot?.counts?.firewallAuthUsers ?? 0}`}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1444,12 +1489,23 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     : 'عدم اتصال VPN')
                 : activeSnapshot?.counts?.vpnUsers ?? 0}
             </div>
-            <div className={`text-xs mt-1.5 ${textSecondary}`}>
-              {focusedUserKey
-                ? `${isEn ? 'Tunnel IP:' : 'IP تونل:'} ${focusedLiveUser?.vpnTunnelIp || '—'}`
-                : isEn
-                ? `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`
-                : `SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`}
+            <div className={`text-xs mt-1.5 flex flex-wrap items-center justify-between gap-1.5 ${textSecondary}`}>
+              {focusedUserKey ? (
+                <>
+                  <span>{`${isEn ? 'Tunnel IP:' : 'IP تونل:'} ${focusedLiveUser?.vpnTunnelIp || '—'}`}</span>
+                  {focusedLiveUser?.vpnDurationSec !== null &&
+                    focusedLiveUser?.vpnDurationSec !== undefined && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-violet-400">
+                        <Clock className="w-3 h-3" />
+                        {formatDuration(focusedLiveUser.vpnDurationSec, isEn)}
+                      </span>
+                    )}
+                </>
+              ) : (
+                <span>
+                  {`SSL-VPN: ${activeSnapshot?.counts?.sslVpnUsers ?? 0} · IPsec: ${activeSnapshot?.counts?.ipsecVpnUsers ?? 0}`}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1791,6 +1847,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               <div className="space-y-2.5 overflow-y-auto max-h-[240px] pr-1">
                 {displayedTopUsers.slice(0, 7).map((u) => {
                   const pct = Math.max(6, Math.round((u.totalBytes / maxUserBytes) * 100));
+                  const userDurationSec = u.durationSec ?? u.vpnDurationSec ?? u.authDurationSec ?? null;
                   return (
                     <div key={u.key} className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-xs">
@@ -1804,6 +1861,23 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                             {u.username}
                           </button>
                           {renderIpButton(u.primaryIp, true)}
+                          {userDurationSec !== null && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums shrink-0 ${
+                                isLightMode
+                                  ? 'bg-slate-100 border-slate-200 text-slate-700'
+                                  : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                              }`}
+                              title={
+                                isEn
+                                  ? `Connected duration: ${formatDuration(userDurationSec, true)}`
+                                  : `مدت زمان اتصال: ${formatDuration(userDurationSec, false)}`
+                              }
+                            >
+                              <Clock className="w-2.5 h-2.5 text-teal-500" />
+                              {formatDuration(userDurationSec, isEn)}
+                            </span>
+                          )}
                         </div>
                         <span className={`font-mono tabular-nums shrink-0 ${textSecondary}`} dir="ltr">
                           {formatBytes(u.totalBytes)}
@@ -1983,6 +2057,9 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                       <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
                         {isEn ? 'Method / Group' : 'روش / گروه'}
                       </th>
+                      <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                        {isEn ? 'Duration' : 'مدت اتصال'}
+                      </th>
                       <th className={`py-2 font-semibold ${isEn ? 'text-right' : 'text-left'}`}>
                         {isEn ? 'Traffic / Action' : 'ترافیک / عملیات'}
                       </th>
@@ -2017,7 +2094,30 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                           <td className={`py-2 ${textSecondary}`}>
                             <div>{u.method}</div>
                             {u.groups.length > 0 && (
-                              <div className="text-[11px] truncate max-w-[160px]">{u.groups.join(', ')}</div>
+                              <div className="text-[11px] truncate max-w-[160px]" title={u.groups.join(', ')}>
+                                {u.groups.join(', ')}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2">
+                            {u.durationSec !== null && u.durationSec !== undefined ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[11px] tabular-nums ${
+                                  isLightMode
+                                    ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                    : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                                }`}
+                              >
+                                <Clock className="w-3 h-3 shrink-0" />
+                                {formatDuration(u.durationSec, isEn)}
+                              </span>
+                            ) : (
+                              <span className={`font-mono ${textSecondary}`}>—</span>
+                            )}
+                            {u.expirySec !== null && u.expirySec !== undefined && u.expirySec > 0 && (
+                              <div className={`text-[10px] font-mono mt-0.5 ${textSecondary}`}>
+                                {isEn ? 'TTL:' : 'انقضا:'} {formatDuration(u.expirySec, isEn)}
+                              </div>
                             )}
                           </td>
                           <td className={`py-2 ${isEn ? 'text-right' : 'text-left'}`}>
@@ -2134,8 +2234,21 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                         </td>
                         <td className={`py-2 font-mono tabular-nums ${isEn ? 'text-right' : 'text-left'}`} dir="ltr">
                           <div className={textPrimary}>{formatBytes(v.totalBytes)}</div>
-                          <div className={`text-[11px] ${textSecondary}`}>
-                            {formatDuration(v.durationSec, isEn)}
+                          <div className="mt-0.5 inline-flex items-center justify-end gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] ${
+                                v.durationSec !== null && v.durationSec !== undefined
+                                  ? isLightMode
+                                    ? 'bg-violet-50 border-violet-200 text-violet-800'
+                                    : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                                  : isLightMode
+                                  ? 'bg-slate-100 border-slate-200 text-slate-500'
+                                  : 'bg-slate-800/60 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              {formatDuration(v.durationSec, isEn)}
+                            </span>
                           </div>
                         </td>
                       </tr>
@@ -2424,6 +2537,9 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
                       {isEn ? 'Auth / VPN Status' : 'وضعیت Auth / VPN'}
                     </th>
+                    <th className={`py-2 font-semibold ${isEn ? 'text-left' : 'text-right'}`}>
+                      {isEn ? 'Duration' : 'مدت اتصال'}
+                    </th>
                     <th className={`py-2 font-semibold text-right`}>{isEn ? 'Sessions' : 'نشست‌ها'}</th>
                     <th className={`py-2 font-semibold text-right`}>{isEn ? 'Download ↓' : 'دریافت ↓'}</th>
                     <th className={`py-2 font-semibold text-right`}>{isEn ? 'Upload ↑' : 'ارسال ↑'}</th>
@@ -2448,11 +2564,55 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                       </td>
                       <td className="py-2">{renderIpButton(u.primaryIp)}</td>
                       <td className={`py-2 ${textSecondary}`}>
-                        <span>{u.isAuthenticated ? u.authMethod || 'Auth' : isEn ? 'No Auth' : 'بدون Auth'}</span>
-                        {' · '}
-                        <span className={u.isVpnConnected ? 'text-violet-400 font-semibold' : ''}>
-                          {u.isVpnConnected ? `VPN (${u.vpnTunnelIp || u.vpnType})` : isEn ? 'Local' : 'داخلی'}
-                        </span>
+                        <div>
+                          <span>{u.isAuthenticated ? u.authMethod || 'Auth' : isEn ? 'No Auth' : 'بدون Auth'}</span>
+                          {' · '}
+                          <span className={u.isVpnConnected ? 'text-violet-400 font-semibold' : ''}>
+                            {u.isVpnConnected ? `VPN (${u.vpnTunnelIp || u.vpnType})` : isEn ? 'Local' : 'داخلی'}
+                          </span>
+                        </div>
+                        {u.groups && u.groups.length > 0 && (
+                          <div className="text-[11px] truncate max-w-[180px]" title={u.groups.join(', ')}>
+                            {u.groups.slice(0, 3).join(', ')}
+                            {u.groups.length > 3 ? ` +${u.groups.length - 3}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2">
+                        {(() => {
+                          const mainDur = u.durationSec ?? u.vpnDurationSec ?? u.authDurationSec ?? null;
+                          if (mainDur === null && u.authDurationSec == null && u.vpnDurationSec == null) {
+                            return <span className={`font-mono ${textSecondary}`}>—</span>;
+                          }
+                          return (
+                            <div className="flex flex-col gap-0.5 items-start">
+                              {mainDur !== null && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[11px] tabular-nums ${
+                                    u.isVpnConnected
+                                      ? isLightMode
+                                        ? 'bg-violet-50 border-violet-200 text-violet-800'
+                                        : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                                      : isLightMode
+                                      ? 'bg-teal-50 border-teal-200 text-teal-800'
+                                      : 'bg-teal-500/10 border-teal-500/30 text-teal-300'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3 shrink-0" />
+                                  {formatDuration(mainDur, isEn)}
+                                </span>
+                              )}
+                              {u.authDurationSec !== null &&
+                                u.authDurationSec !== undefined &&
+                                u.vpnDurationSec !== null &&
+                                u.vpnDurationSec !== undefined && (
+                                  <span className={`text-[10px] font-mono ${textSecondary}`}>
+                                    {`Auth: ${formatDuration(u.authDurationSec, isEn)} · VPN: ${formatDuration(u.vpnDurationSec, isEn)}`}
+                                  </span>
+                                )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className={`py-2 text-right font-mono tabular-nums ${textPrimary}`}>{u.sessionCount}</td>
                       <td className="py-2 text-right font-mono tabular-nums text-emerald-400" dir="ltr">

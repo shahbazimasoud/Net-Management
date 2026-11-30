@@ -10,6 +10,14 @@ import {
 import { verifyPassword } from './auth';
 import { authenticateLdapUser } from './ldapManager';
 import { invokeExternalApiConnector, normalizeExternalApiUrlInput } from './externalApiService';
+import {
+  discoverDcHostsWithPdc,
+  extractCnFromDn,
+  getAllAttrs,
+  getFirstAttr,
+  ldapSearchEntries,
+  openAuthenticatedLdapSession,
+} from './helpdeskUserService';
 
 export interface HelpdeskFortigateConnectorOption {
   id: string;
@@ -85,6 +93,7 @@ export interface HelpdeskFortigateVpnTunnel {
   tunnelName: string;
   username: string;
   userGroup: string;
+  userGroups?: string[];
   assignedTunnelIp: string;
   remotePublicIp: string;
   remotePort: number | null;
@@ -272,6 +281,19 @@ export interface HelpdeskFortigateInspectionResult {
     primaryMethod: string;
     primaryGroups: string[];
     records: HelpdeskFortigateAuthRecord[];
+  };
+  adDirectoryProfile?: {
+    queried: boolean;
+    available: boolean;
+    username: string;
+    displayName: string;
+    userPrincipalName: string;
+    department: string;
+    title: string;
+    domainName: string;
+    sourceDc: string;
+    groups: Array<{ cn: string; dn: string; isPrimary?: boolean }>;
+    error?: string;
   };
   authServers: HelpdeskFortigateAuthServerOption[];
   authGroups: HelpdeskFortigateAuthGroupOption[];
@@ -704,7 +726,13 @@ function toStringArray(val: unknown): string[] {
       .filter(Boolean);
   }
   if (typeof val === 'string') {
-    return val
+    const trimmed = val.trim();
+    if (!trimmed) return [];
+    // Preserve comma-separated LDAP DNs like "CN=VPN-Users,OU=Groups,DC=corp,DC=local"
+    if (/^(?:CN|OU|DC)=/i.test(trimmed)) {
+      return [trimmed];
+    }
+    return trimmed
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
@@ -714,6 +742,99 @@ function toStringArray(val: unknown): string[] {
     return single ? [single] : [];
   }
   return [];
+}
+
+/**
+ * Extracts FortiGate or AD/FSSO group names from all known FortiOS field variants,
+ * converting full LDAP DNs (e.g. "CN=Internet-Users,OU=Groups,DC=corp,DC=local") into clean CN names.
+ */
+export function extractAllFortiGroups(row: any): string[] {
+  if (!row || typeof row !== 'object') return [];
+  const rawSources = [
+    row.user_group,
+    row.user_groups,
+    row.groups,
+    row.group,
+    row.group_name,
+    row.ad_groups,
+    row.adgroup,
+    row.ad_group,
+    row.fsso_groups,
+    row.ldap_groups,
+    row.usergroup,
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushGroup = (raw: string) => {
+    const cleanRaw = String(raw || '').trim();
+    if (!cleanRaw || cleanRaw === '-' || cleanRaw.toLowerCase() === 'none') return;
+    // Handle multi-DN strings delimited by ';' or '|'
+    const parts = cleanRaw.includes(';')
+      ? cleanRaw.split(';')
+      : cleanRaw.includes('|')
+      ? cleanRaw.split('|')
+      : [cleanRaw];
+    for (const part of parts) {
+      const p = part.trim();
+      if (!p) continue;
+      const dnMatch = p.match(/(?:^|,)CN=([^,]+(?:\\,[^,]+)*)/i);
+      const display = dnMatch?.[1] ? dnMatch[1].replace(/\\,/g, ',').trim() : p;
+      const key = display.toLowerCase();
+      if (display && !seen.has(key)) {
+        seen.add(key);
+        out.push(display);
+      }
+    }
+  };
+  for (const src of rawSources) {
+    if (!src) continue;
+    for (const item of toStringArray(src)) {
+      pushGroup(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizes FortiOS duration/uptime/timestamp fields across FortiOS 6.x & 7.x into elapsed seconds.
+ * Handles direct elapsed seconds, millisecond timestamps, Unix epoch seconds (> Jan 1 2000),
+ * and ISO date strings, preferring positive non-placeholder values.
+ */
+export function extractFortiDurationSec(...candidates: unknown[]): number | null {
+  const parseCandidate = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v) || v < 0) return null;
+      if (v >= 1_000_000_000_000) {
+        return Math.max(0, Math.floor((Date.now() - v) / 1000));
+      }
+      if (v >= 946_684_800) {
+        return Math.max(0, Math.floor(Date.now() / 1000 - v));
+      }
+      return Math.floor(v);
+    }
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (!s) return null;
+      if (/^\d+(?:\.\d+)?$/.test(s)) {
+        return parseCandidate(Number(s));
+      }
+      const parsedMs = Date.parse(s);
+      if (Number.isFinite(parsedMs) && parsedMs > 946_684_800_000) {
+        return Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
+      }
+    }
+    return null;
+  };
+
+  let zeroFallback: number | null = null;
+  for (const cand of candidates) {
+    const val = parseCandidate(cand);
+    if (val === null) continue;
+    if (val > 0) return val;
+    if (zeroFallback === null) zeroFallback = 0;
+  }
+  return zeroFallback;
 }
 
 function extractResultsArray(payload: any): any[] {
@@ -1235,6 +1356,342 @@ export async function verifyHelpdeskOperatorCredentials(params: {
 }
 
 // ============================================================================
+// Fast 60s-Cached Active Directory Group Lookup for FortiGate User Inspection
+// ============================================================================
+
+type FortigateAdProfileResult = NonNullable<
+  HelpdeskFortigateInspectionResult['adDirectoryProfile']
+>;
+
+const FG_AD_PROFILE_CACHE = new Map<
+  string,
+  { cachedAt: number; profile: FortigateAdProfileResult }
+>();
+const FG_AD_PROFILE_TTL_MS = 60_000;
+
+function escapeLdapFilterValue(val: string): string {
+  return String(val || '').replace(/[\\*()\0/]/g, (c) => {
+    switch (c) {
+      case '\\':
+        return '\\5c';
+      case '*':
+        return '\\2a';
+      case '(':
+        return '\\28';
+      case ')':
+        return '\\29';
+      case '\0':
+        return '\\00';
+      default:
+        return '\\2f';
+    }
+  });
+}
+
+async function lookupFortigateUserAdProfile(params: {
+  username: string;
+  operatorUsername?: string;
+  operatorPassword?: string;
+}): Promise<FortigateAdProfileResult> {
+  const rawUser = String(params.username || '').trim();
+  const shortUser = normalizeShortUsername(rawUser);
+  if (!shortUser) {
+    return {
+      queried: false,
+      available: false,
+      username: '',
+      displayName: '',
+      userPrincipalName: '',
+      department: '',
+      title: '',
+      domainName: '',
+      sourceDc: '',
+      groups: [],
+    };
+  }
+
+  const cacheKey = shortUser.toLowerCase();
+  const now = Date.now();
+  const cached = FG_AD_PROFILE_CACHE.get(cacheKey);
+  if (cached && now - cached.cachedAt < (cached.profile.available ? FG_AD_PROFILE_TTL_MS : 15_000)) {
+    return cached.profile;
+  }
+
+  const adConfig = await getActiveDirectoryConfig().catch(() => null as any);
+  const opUser = String(params.operatorUsername || '').trim();
+  const opPass = String(params.operatorPassword || '');
+  const bindUser = String(adConfig?.bindUser || '').trim();
+  const bindPass = String(adConfig?.bindPassword || '');
+
+  const credPairs: Array<{ username: string; password: string }> = [];
+  if (opUser && opPass) credPairs.push({ username: opUser, password: opPass });
+  if (bindUser && bindPass && bindUser.toLowerCase() !== opUser.toLowerCase()) {
+    credPairs.push({ username: bindUser, password: bindPass });
+  }
+
+  const domainHints = Array.from(
+    new Set(
+      [
+        rawUser.includes('@') ? rawUser.split('@')[1] : '',
+        rawUser.includes('\\') ? rawUser.split('\\')[0] : '',
+        opUser.includes('@') ? opUser.split('@')[1] : '',
+        opUser.includes('\\') ? opUser.split('\\')[0] : '',
+        adConfig?.domain || '',
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  if (!adConfig?.server && domainHints.length === 0) {
+    const res: FortigateAdProfileResult = {
+      queried: true,
+      available: false,
+      username: shortUser,
+      displayName: '',
+      userPrincipalName: '',
+      department: '',
+      title: '',
+      domainName: '',
+      sourceDc: '',
+      groups: [],
+      error: 'Active Directory integration is not configured.',
+    };
+    FG_AD_PROFILE_CACHE.set(cacheKey, { cachedAt: now, profile: res });
+    return res;
+  }
+
+  if (credPairs.length === 0) {
+    return {
+      queried: true,
+      available: false,
+      username: shortUser,
+      displayName: '',
+      userPrincipalName: '',
+      department: '',
+      title: '',
+      domainName: String(adConfig?.domain || ''),
+      sourceDc: String(adConfig?.server || ''),
+      groups: [],
+      error: 'No Active Directory bind credentials available for group lookup.',
+    };
+  }
+
+  const runLdapQuery = async (): Promise<FortigateAdProfileResult> => {
+    const { candidates } = await discoverDcHostsWithPdc({
+      adConfig,
+      domainHints,
+    });
+    if (candidates.length === 0) {
+      return {
+        queried: true,
+        available: false,
+        username: shortUser,
+        displayName: '',
+        userPrincipalName: '',
+        department: '',
+        title: '',
+        domainName: String(adConfig?.domain || ''),
+        sourceDc: '',
+        groups: [],
+        error: 'No reachable Active Directory Domain Controller resolved.',
+      };
+    }
+
+    let lastErrors: string[] = [];
+    for (const creds of credPairs) {
+      const { session, errors } = await openAuthenticatedLdapSession({
+        input: {
+          targetUsername: shortUser,
+          adminUsername: creds.username,
+          adminPassword: creds.password,
+          ldapProtocol: adConfig?.useSsl ? 'ldaps' : 'auto',
+        },
+        adConfig,
+        dcCandidates: candidates.slice(0, 3),
+        domainHints,
+      });
+      lastErrors = errors;
+      if (!session) continue;
+
+      try {
+        const searchBase = adConfig?.userSearchBase || adConfig?.baseDn || session.defaultNamingContext;
+        if (!searchBase) continue;
+        const safeUser = escapeLdapFilterValue(shortUser);
+        const safeRaw = escapeLdapFilterValue(rawUser);
+        const filter =
+          rawUser.includes('@')
+            ? `(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=${safeUser})(userPrincipalName=${safeRaw})))`
+            : `(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=${safeUser})(userPrincipalName=${safeUser}@*)))`;
+
+        const entries = await ldapSearchEntries(session.client, searchBase, {
+          scope: 'sub',
+          filter,
+          attributes: [
+            'sAMAccountName',
+            'displayName',
+            'cn',
+            'userPrincipalName',
+            'department',
+            'title',
+            'memberOf',
+            'primaryGroupID',
+          ],
+          sizeLimit: 3,
+        });
+
+        const entry = entries[0];
+        if (!entry) {
+          return {
+            queried: true,
+            available: false,
+            username: shortUser,
+            displayName: '',
+            userPrincipalName: '',
+            department: '',
+            title: '',
+            domainName: session.domainName,
+            sourceDc: session.host,
+            groups: [],
+            error: `User "${shortUser}" not found in Active Directory (${session.domainName || session.host}).`,
+          };
+        }
+
+        const sam = getFirstAttr(entry.attrs, 'sAMAccountName') || shortUser;
+        const displayName = getFirstAttr(entry.attrs, 'displayName') || getFirstAttr(entry.attrs, 'cn') || sam;
+        const upn = getFirstAttr(entry.attrs, 'userPrincipalName');
+        const department = getFirstAttr(entry.attrs, 'department');
+        const title = getFirstAttr(entry.attrs, 'title');
+
+        const groups: Array<{ cn: string; dn: string; isPrimary?: boolean }> = getAllAttrs(
+          entry.attrs,
+          'memberOf'
+        ).map((gDn) => ({
+          cn: extractCnFromDn(gDn),
+          dn: gDn,
+        }));
+
+        const primaryGroupId = getFirstAttr(entry.attrs, 'primaryGroupID');
+        if (primaryGroupId === '513') {
+          groups.unshift({
+            cn: 'Domain Users',
+            dn: `CN=Domain Users,CN=Users,${session.defaultNamingContext}`,
+            isPrimary: true,
+          });
+        } else if (primaryGroupId) {
+          let pgCn = `Primary Group (RID ${primaryGroupId})`;
+          let pgDn = `RID:${primaryGroupId}`;
+          const pgNum = Number(primaryGroupId);
+          if (Number.isInteger(pgNum) && pgNum > 0 && session.defaultNamingContext) {
+            try {
+              const pgRows = await ldapSearchEntries(session.client, session.defaultNamingContext, {
+                scope: 'sub',
+                filter: `(&(objectCategory=group)(primaryGroupToken=${pgNum}))`,
+                attributes: ['cn', 'sAMAccountName', 'distinguishedName'],
+                sizeLimit: 2,
+              });
+              if (pgRows[0]) {
+                pgCn =
+                  getFirstAttr(pgRows[0].attrs, 'cn') ||
+                  getFirstAttr(pgRows[0].attrs, 'sAMAccountName') ||
+                  pgCn;
+                pgDn = pgRows[0].dn || getFirstAttr(pgRows[0].attrs, 'distinguishedName') || pgDn;
+              }
+            } catch {}
+          }
+          groups.unshift({ cn: pgCn, dn: pgDn, isPrimary: true });
+        }
+
+        // Deduplicate preserving primary flag
+        const deduped: Array<{ cn: string; dn: string; isPrimary?: boolean }> = [];
+        const seenDn = new Set<string>();
+        for (const g of groups) {
+          const k = (g.dn || g.cn).toLowerCase();
+          if (seenDn.has(k)) continue;
+          seenDn.add(k);
+          deduped.push(g);
+        }
+
+        return {
+          queried: true,
+          available: true,
+          username: sam,
+          displayName,
+          userPrincipalName: upn,
+          department,
+          title,
+          domainName: session.domainName,
+          sourceDc: session.host,
+          groups: deduped,
+        };
+      } finally {
+        session.close();
+      }
+    }
+
+    return {
+      queried: true,
+      available: false,
+      username: shortUser,
+      displayName: '',
+      userPrincipalName: '',
+      department: '',
+      title: '',
+      domainName: String(adConfig?.domain || ''),
+      sourceDc: String(adConfig?.server || ''),
+      groups: [],
+      error: lastErrors[0] || 'Active Directory LDAP query failed.',
+    };
+  };
+
+  try {
+    const result = await Promise.race<FortigateAdProfileResult>([
+      runLdapQuery(),
+      new Promise<FortigateAdProfileResult>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              queried: true,
+              available: false,
+              username: shortUser,
+              displayName: '',
+              userPrincipalName: '',
+              department: '',
+              title: '',
+              domainName: String(adConfig?.domain || ''),
+              sourceDc: String(adConfig?.server || ''),
+              groups: [],
+              error: 'Active Directory group lookup timed out.',
+            }),
+          2800
+        )
+      ),
+    ]);
+    FG_AD_PROFILE_CACHE.set(cacheKey, { cachedAt: Date.now(), profile: result });
+    if (FG_AD_PROFILE_CACHE.size > 400) {
+      for (const [k, v] of FG_AD_PROFILE_CACHE.entries()) {
+        if (Date.now() - v.cachedAt > FG_AD_PROFILE_TTL_MS) FG_AD_PROFILE_CACHE.delete(k);
+      }
+    }
+    return result;
+  } catch (err: any) {
+    return {
+      queried: true,
+      available: false,
+      username: shortUser,
+      displayName: '',
+      userPrincipalName: '',
+      department: '',
+      title: '',
+      domainName: String(adConfig?.domain || ''),
+      sourceDc: String(adConfig?.server || ''),
+      groups: [],
+      error: err?.message || 'Active Directory group lookup failed.',
+    };
+  }
+}
+
+// ============================================================================
 // Core FortiGate Inspection Engine (With Single-Flight, CMDB Cache & DNS Enrichment)
 // ============================================================================
 
@@ -1244,6 +1701,10 @@ export async function inspectFortigateUserAndTraffic(params: {
   targetUsername?: string;
   vdom?: string;
   pollMode?: 'full' | 'live_metrics';
+  adCredentials?: {
+    username: string;
+    password: string;
+  };
   rateGuardMeta?: {
     limit: number;
     remaining: number;
@@ -1290,6 +1751,7 @@ export async function inspectFortigateUserAndTraffic(params: {
         targetUsername,
         vdom,
         pollMode,
+        adCredentials: params.adCredentials,
         rateGuardMeta: params.rateGuardMeta,
       });
     } finally {
@@ -1311,6 +1773,10 @@ async function executeFortigateInspectionCore(params: {
   targetUsername: string;
   vdom: string;
   pollMode: 'full' | 'live_metrics';
+  adCredentials?: {
+    username: string;
+    password: string;
+  };
   rateGuardMeta?: {
     limit: number;
     remaining: number;
@@ -2134,12 +2600,12 @@ async function executeFortigateInspectionCore(params: {
   const matchedAuthRecords: HelpdeskFortigateAuthRecord[] = [];
   for (const row of rawAuthRows) {
     const ipAddress = String(row?.ipaddr || row?.ip || '').trim();
-    const username = String(row?.username || row?.user_name || row?.user || '').trim();
+    const username = extractScalarName(row?.username ?? row?.user_name ?? row?.user).trim();
     const match =
       (ipAddress && candidateIps.has(ipAddress)) ||
       (username && doesUsernameMatch(username, candidateUsernames));
     if (!match) continue;
-    const groups = toStringArray(row?.user_group || row?.groups || row?.group);
+    const groups = extractAllFortiGroups(row);
     matchedAuthRecords.push({
       id: row?.id ?? null,
       username: username || '-',
@@ -2149,8 +2615,15 @@ async function executeFortigateInspectionCore(params: {
       method:
         String(row?.method || row?.auth_type || (row?._src === 'fsso' ? 'FSSO' : 'Firewall Auth')).trim(),
       server: String(row?.server || row?.auth_server || '-').trim(),
-      durationSec: toNullableNumber(row?.duration),
-      expirySec: toNullableNumber(row?.expiry),
+      durationSec: extractFortiDurationSec(
+        row?.duration,
+        row?.duration_sec,
+        row?.online_time,
+        row?.uptime,
+        row?.start_time,
+        row?.login_time
+      ),
+      expirySec: toNullableNumber(row?.expiry ?? row?.expire ?? row?.expiry_sec),
       txBytes: toNumber(row?.sentbyte ?? row?.sent_bytes ?? row?.tx_bytes, 0),
       rxBytes: toNumber(row?.rcvdbyte ?? row?.rcvd_bytes ?? row?.rx_bytes, 0),
       vdom: String(row?.vdom || firewallSystem.vdom || 'root').trim(),
@@ -2233,18 +2706,32 @@ async function executeFortigateInspectionCore(params: {
             ''
         ).trim();
       if (aip && net.isIPv4(aip)) vpnTunnelIps.add(aip);
+      const sslGroups = extractAllFortiGroups({ ...row, ...sub });
       matchedTunnels.push({
         vpnType: isWeb ? 'ssl_vpn_web' : 'ssl_vpn_tunnel',
         isFortiClientLikely: !isWeb,
         tunnelName: isWeb ? 'SSL-VPN Web Portal' : 'FortiClient SSL-VPN Tunnel',
         username: uName || '-',
-        userGroup: extractScalarName(row?.group_name ?? row?.group),
+        userGroup: sslGroups.join(', '),
+        userGroups: sslGroups,
         assignedTunnelIp: aip || '-',
         remotePublicIp: remIp || '-',
         remotePort: toNullableNumber(sub?.port || row?.port),
         twoFactorAuth: row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
         status: 'up',
-        durationSec: toNullableNumber(row?.duration ?? sub?.duration),
+        durationSec: extractFortiDurationSec(
+          sub?.duration,
+          row?.duration,
+          sub?.duration_sec,
+          row?.duration_sec,
+          sub?.uptime,
+          row?.uptime,
+          sub?.last_login,
+          row?.last_login,
+          sub?.login_time,
+          row?.login_time,
+          row?.start_time
+        ),
         txBytes: toNumber(sub?.out_bytes ?? row?.out_bytes ?? sub?.tx_bytes, 0),
         rxBytes: toNumber(sub?.in_bytes ?? row?.in_bytes ?? sub?.rx_bytes, 0),
         phase2Selectors: [],
@@ -2280,19 +2767,28 @@ async function executeFortigateInspectionCore(params: {
     if (dialupIp && net.isIPv4(dialupIp)) vpnTunnelIps.add(dialupIp);
     for (const sip of selectorIps) vpnTunnelIps.add(sip);
     const isDialup = Boolean(xUser || selectorIps.length > 0 || tName.includes('_'));
+    const ipsecGroups = extractAllFortiGroups(row);
+    const firstP2Creation = proxyList[0]?.creation_time;
 
     matchedTunnels.push({
       vpnType: isDialup ? 'ipsec_dialup' : 'ipsec_tunnel',
       isFortiClientLikely: isDialup,
       tunnelName: tName,
       username: xUser || '-',
-      userGroup: extractScalarName(row?.group),
+      userGroup: ipsecGroups.join(', '),
+      userGroups: ipsecGroups,
       assignedTunnelIp: dialupIp || selectorIps[0] || '-',
       remotePublicIp: rgwy || '-',
       remotePort: toNullableNumber(row?.rport),
       twoFactorAuth: null,
       status: selectors.some((s) => s.status.toLowerCase() === 'up') ? 'up' : String(row?.status || 'up'),
-      durationSec: toNullableNumber(row?.creation_time),
+      durationSec: extractFortiDurationSec(
+        row?.duration,
+        row?.uptime,
+        row?.up_time,
+        row?.creation_time,
+        firstP2Creation
+      ),
       txBytes: toNumber(row?.outgoing_bytes ?? row?.out_bytes, 0),
       rxBytes: toNumber(row?.incoming_bytes ?? row?.in_bytes, 0),
       phase2Selectors: selectors,
@@ -3350,7 +3846,12 @@ async function executeFortigateInspectionCore(params: {
   const isAuthenticated =
     matchedAuthRecords.length > 0 ||
     sessions.some((s) => Boolean(s.username && s.username !== '-'));
-  const authGroups = Array.from(new Set(matchedAuthRecords.flatMap((r) => r.groups)));
+  const authGroups = Array.from(
+    new Set([
+      ...matchedAuthRecords.flatMap((r) => r.groups),
+      ...matchedTunnels.flatMap((t) => t.userGroups || []),
+    ])
+  );
 
   const resolvedUsernamesList = Array.from(
     new Set([
@@ -3362,6 +3863,28 @@ async function executeFortigateInspectionCore(params: {
     ])
   );
   const resolvedIpsList = Array.from(candidateIps);
+  const primaryResolvedUsername = targetUsername || resolvedUsernamesList[0] || '';
+
+  const adDirectoryProfile: HelpdeskFortigateInspectionResult['adDirectoryProfile'] =
+    pollMode === 'full' && primaryResolvedUsername
+      ? await lookupFortigateUserAdProfile({
+          username: primaryResolvedUsername,
+          operatorUsername: params.adCredentials?.username,
+          operatorPassword: params.adCredentials?.password,
+        }).catch((err: any) => ({
+          queried: true,
+          available: false,
+          username: normalizeShortUsername(primaryResolvedUsername),
+          displayName: '',
+          userPrincipalName: '',
+          department: '',
+          title: '',
+          domainName: '',
+          sourceDc: '',
+          groups: [],
+          error: err?.message || 'Active Directory group lookup failed.',
+        }))
+      : undefined;
 
   return {
     collectedAt: new Date().toISOString(),
@@ -3385,7 +3908,7 @@ async function executeFortigateInspectionCore(params: {
         matchedDevices[0]?.ipAddress ||
         resolvedIpsList[0] ||
         '',
-      primaryUsername: targetUsername || resolvedUsernamesList[0] || '',
+      primaryUsername: primaryResolvedUsername,
       discoveredIps: resolvedIpsList,
       discoveredUsernames: resolvedUsernamesList,
       vpnTunnelIps: Array.from(vpnTunnelIps),
@@ -3407,6 +3930,7 @@ async function executeFortigateInspectionCore(params: {
       primaryGroups: authGroups,
       records: matchedAuthRecords,
     },
+    ...(adDirectoryProfile ? { adDirectoryProfile } : {}),
     authServers,
     authGroups: authGroupOptions,
     endpointDevices: matchedDevices,

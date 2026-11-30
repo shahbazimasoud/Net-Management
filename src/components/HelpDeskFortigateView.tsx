@@ -28,6 +28,7 @@ import {
   Trash2,
   UserCheck,
   UserX,
+  Users,
   Wifi,
   X,
 } from 'lucide-react';
@@ -113,11 +114,20 @@ function formatDateDisplay(iso: string | null | undefined, isEn: boolean): strin
 function formatDurationHuman(sec: number | null | undefined, isEn: boolean): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return '-';
   const s = Math.floor(sec);
-  const h = Math.floor(s / 3600);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
   const rem = s % 60;
-  if (h > 0) return isEn ? `${h}h ${m}m` : `${h} ساعت و ${m} دقیقه`;
-  if (m > 0) return isEn ? `${m}m ${rem}s` : `${m} دقیقه و ${rem} ثانیه`;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (d > 0) {
+    return isEn ? `${d}d ${h}h ${pad(m)}m` : `${d} روز و ${h} ساعت و ${m} دقیقه`;
+  }
+  if (h > 0) {
+    return isEn ? `${h}h ${pad(m)}m ${pad(rem)}s` : `${h} ساعت و ${m} دقیقه و ${rem} ثانیه`;
+  }
+  if (m > 0) {
+    return isEn ? `${m}m ${pad(rem)}s` : `${m} دقیقه و ${rem} ثانیه`;
+  }
   return isEn ? `${rem}s` : `${rem} ثانیه`;
 }
 
@@ -146,6 +156,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
   const [vpnPathsViewMode, setVpnPathsViewMode] = useState<'live' | 'retained'>('live');
   const [retainedLogSearch, setRetainedLogSearch] = useState('');
   const [retainedActionFilter, setRetainedActionFilter] = useState<'all' | 'allowed' | 'denied'>('all');
+  const [adGroupSearch, setAdGroupSearch] = useState('');
 
   // Firewall / Captive Auth & De-auth action panel state
   const [authPanelOpen, setAuthPanelOpen] = useState(false);
@@ -1505,7 +1516,36 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
       )}
 
       {/* TAB 1: Overview & Internet Auth */}
-      {ram.data && ram.activeSubTab === 'overview' && (
+      {ram.data && ram.activeSubTab === 'overview' && (() => {
+        const authDurations = (ram.data.internetAuth.records || [])
+          .map((r) => r.durationSec)
+          .filter((d): d is number => d !== null && d !== undefined && Number.isFinite(d) && d >= 0);
+        const primaryAuthDuration = authDurations.length > 0 ? Math.max(...authDurations) : null;
+        const authExpiries = (ram.data.internetAuth.records || [])
+          .map((r) => r.expirySec)
+          .filter((d): d is number => d !== null && d !== undefined && Number.isFinite(d) && d >= 0);
+        const primaryAuthExpiry = authExpiries.length > 0 ? Math.max(...authExpiries) : null;
+        const vpnDurations = (ram.data.vpnStatus.tunnels || [])
+          .map((t) => t.durationSec)
+          .filter((d): d is number => d !== null && d !== undefined && Number.isFinite(d) && d >= 0);
+        const primaryVpnDuration = vpnDurations.length > 0 ? Math.max(...vpnDurations) : null;
+        const sessionDurations = (ram.data.sessions || [])
+          .map((s) => s.durationSec)
+          .filter((d): d is number => d !== null && d !== undefined && Number.isFinite(d) && d >= 0);
+        const maxSessionDuration = sessionDurations.length > 0 ? Math.max(...sessionDurations) : null;
+
+        const adProfile = ram.data.adDirectoryProfile;
+        const fgGroupSet = new Set(
+          (ram.data.internetAuth.primaryGroups || []).map((g) => g.trim().toLowerCase())
+        );
+        const filteredAdGroups = (adProfile?.groups || []).filter((g) =>
+          !adGroupSearch.trim()
+            ? true
+            : g.cn.toLowerCase().includes(adGroupSearch.trim().toLowerCase()) ||
+              g.dn.toLowerCase().includes(adGroupSearch.trim().toLowerCase())
+        );
+
+        return (
         <div className="space-y-5">
           {/* 4 KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -1525,7 +1565,7 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   }`}
                 />
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={`text-base font-bold ${
                     ram.data.internetAuth.status === 'authenticated'
@@ -1547,6 +1587,19 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                     ? 'Not Authenticated'
                     : 'احراز هویت نشده'}
                 </span>
+                {primaryAuthDuration !== null && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold ${
+                      isLightMode
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    }`}
+                    dir="ltr"
+                  >
+                    <Clock className="w-3 h-3 shrink-0" />
+                    {formatDurationHuman(primaryAuthDuration, isEn)}
+                  </span>
+                )}
               </div>
               <div className={`text-[11px] truncate ${textMuted}`}>
                 {isEn ? 'Method:' : 'روش:'} {ram.data.internetAuth.primaryMethod}
@@ -1618,22 +1671,37 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   }`}
                 />
               </div>
-              <div
-                className={`text-base font-bold ${
-                  ram.data.vpnStatus.hasActiveVpn ? 'text-indigo-500' : textPrimary
-                }`}
-              >
-                {ram.data.vpnStatus.hasActiveVpn
-                  ? ram.data.vpnStatus.isFortiClientActive
-                    ? isEn
-                      ? 'FortiClient Connected'
-                      : 'فورتی‌کلاینت متصل است'
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className={`text-base font-bold ${
+                    ram.data.vpnStatus.hasActiveVpn ? 'text-indigo-500' : textPrimary
+                  }`}
+                >
+                  {ram.data.vpnStatus.hasActiveVpn
+                    ? ram.data.vpnStatus.isFortiClientActive
+                      ? isEn
+                        ? 'FortiClient Connected'
+                        : 'فورتی‌کلاینت متصل است'
+                      : isEn
+                      ? 'VPN Connected'
+                      : 'VPN فعال است'
                     : isEn
-                    ? 'VPN Connected'
-                    : 'VPN فعال است'
-                  : isEn
-                  ? 'No Active VPN'
-                  : 'بدون اتصال VPN'}
+                    ? 'No Active VPN'
+                    : 'بدون اتصال VPN'}
+                </span>
+                {ram.data.vpnStatus.hasActiveVpn && primaryVpnDuration !== null && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono tabular-nums font-semibold ${
+                      isLightMode
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                        : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+                    }`}
+                    dir="ltr"
+                  >
+                    <Clock className="w-3 h-3 shrink-0" />
+                    {formatDurationHuman(primaryVpnDuration, isEn)}
+                  </span>
+                )}
               </div>
               <div className={`text-[11px] truncate ${textMuted}`}>
                 {ram.data.vpnStatus.hasActiveVpn
@@ -1643,6 +1711,346 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                   : isEn
                   ? 'Checked SSL-VPN & IPsec tables'
                   : 'بررسی در جداول SSL-VPN و IPsec انجام شد'}
+              </div>
+            </div>
+          </div>
+
+          {/* Sleek Session Duration & Active Directory / FortiGate Groups Showcase */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Left Card: Session & Connection Duration */}
+            <div className={`lg:col-span-5 rounded-xl border p-4 space-y-3.5 ${surfaceBg}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      isLightMode ? 'bg-teal-50 text-teal-600' : 'bg-teal-500/15 text-teal-400'
+                    }`}
+                  >
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`text-xs font-bold truncate ${textPrimary}`}>
+                      {isEn
+                        ? 'Session & Connection Duration'
+                        : 'مدت زمان اتصال و سشن کاربر (Duration)'}
+                    </h3>
+                    <p className={`text-[11px] truncate ${textMuted}`}>
+                      {isEn
+                        ? 'Live FortiGate auth age, expiration & VPN uptime'
+                        : 'زمان سپری‌شده احراز هویت، انقضای سشن و مدت اتصال VPN'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {/* Firewall / FSSO Auth Duration Tile */}
+                <div
+                  className={`rounded-lg border p-3 flex items-center justify-between gap-3 ${
+                    primaryAuthDuration !== null
+                      ? isLightMode
+                        ? 'bg-emerald-50/70 border-emerald-200'
+                        : 'bg-emerald-500/10 border-emerald-500/25'
+                      : subSurfaceBg
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                      <UserCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>
+                        {isEn ? 'Internet / FSSO Auth Duration' : 'مدت زمان احراز هویت اینترنت / FSSO'}
+                      </span>
+                    </div>
+                    <div className={`text-[11px] truncate ${textMuted}`}>
+                      {ram.data.internetAuth.records.length > 0
+                        ? `${ram.data.internetAuth.primaryMethod}${
+                            ram.data.internetAuth.records[0]?.server &&
+                            ram.data.internetAuth.records[0].server !== '-'
+                              ? ` · ${ram.data.internetAuth.records[0].server}`
+                              : ''
+                          }`
+                        : isEn
+                        ? 'No active Firewall/FSSO auth entry'
+                        : 'رکورد فعال احراز هویت فایروال ثبت نشده است'}
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div
+                      className={`text-sm font-bold font-mono tabular-nums ${
+                        primaryAuthDuration !== null ? 'text-emerald-500' : textMuted
+                      }`}
+                    >
+                      {formatDurationHuman(primaryAuthDuration, isEn)}
+                    </div>
+                    {primaryAuthExpiry !== null && (
+                      <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
+                        {isEn ? 'TTL:' : 'باقی‌مانده:'} {formatDurationHuman(primaryAuthExpiry, isEn)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* VPN / FortiClient Connected Duration Tile */}
+                <div
+                  className={`rounded-lg border p-3 flex items-center justify-between gap-3 ${
+                    ram.data.vpnStatus.hasActiveVpn
+                      ? isLightMode
+                        ? 'bg-indigo-50/80 border-indigo-200'
+                        : 'bg-indigo-500/10 border-indigo-500/30'
+                      : subSurfaceBg
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                      <Wifi className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span>
+                        {isEn ? 'VPN / FortiClient Uptime' : 'مدت زمان اتصال به FortiVPN'}
+                      </span>
+                    </div>
+                    <div className={`text-[11px] truncate ${textMuted}`}>
+                      {ram.data.vpnStatus.hasActiveVpn
+                        ? `${ram.data.vpnStatus.primaryVpnType}${
+                            ram.data.vpnStatus.tunnels[0]?.assignedTunnelIp &&
+                            ram.data.vpnStatus.tunnels[0].assignedTunnelIp !== '-'
+                              ? ` · VIP ${ram.data.vpnStatus.tunnels[0].assignedTunnelIp}`
+                              : ''
+                          }`
+                        : isEn
+                        ? 'Not currently connected via SSL-VPN or IPsec'
+                        : 'در حال حاضر متصل به VPN نیست'}
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0">
+                    <div
+                      className={`text-sm font-bold font-mono tabular-nums ${
+                        ram.data.vpnStatus.hasActiveVpn && primaryVpnDuration !== null
+                          ? 'text-indigo-500'
+                          : textMuted
+                      }`}
+                    >
+                      {ram.data.vpnStatus.hasActiveVpn
+                        ? formatDurationHuman(primaryVpnDuration, isEn)
+                        : '-'}
+                    </div>
+                    {ram.data.vpnStatus.hasActiveVpn && (
+                      <div className={`text-[10px] font-mono ${textMuted}`}>
+                        {ram.data.vpnStatus.tunnels.length}{' '}
+                        {isEn ? 'tunnel(s)' : 'تونل فعال'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Longest Live Firewall Session Tile */}
+                <div className={`rounded-lg border p-3 flex items-center justify-between gap-3 ${subSurfaceBg}`}>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                      <Activity className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <span>
+                        {isEn ? 'Longest Active Session Age' : 'بیشترین عمر سشن ترافیکی فعال'}
+                      </span>
+                    </div>
+                    <div className={`text-[11px] truncate ${textMuted}`}>
+                      {isEn
+                        ? `Across ${ram.data.trafficSummary.activeSessionCount} live session(s)`
+                        : `در میان ${ram.data.trafficSummary.activeSessionCount} سشن فعال فایروال`}
+                    </div>
+                  </div>
+                  <div
+                    className={`text-sm font-bold font-mono tabular-nums shrink-0 ${
+                      maxSessionDuration !== null ? 'text-sky-500' : textMuted
+                    }`}
+                  >
+                    {formatDurationHuman(maxSessionDuration, isEn)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Card: Active Directory & FortiGate User Groups */}
+            <div className={`lg:col-span-7 rounded-xl border p-4 space-y-3.5 ${surfaceBg}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      isLightMode ? 'bg-indigo-50 text-indigo-600' : 'bg-indigo-500/15 text-indigo-400'
+                    }`}
+                  >
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`text-xs font-bold truncate ${textPrimary}`}>
+                      {isEn
+                        ? 'Active Directory & FortiGate User Groups'
+                        : 'گروه‌های اکتیو دایرکتوری و فورتی‌گیت کاربر'}
+                    </h3>
+                    <p className={`text-[11px] truncate ${textMuted}`}>
+                      {adProfile?.available
+                        ? `${adProfile.displayName || adProfile.username}${
+                            adProfile.department ? ` · ${adProfile.department}` : ''
+                          }${adProfile.title ? ` (${adProfile.title})` : ''}${
+                            adProfile.domainName ? ` · ${adProfile.domainName}` : ''
+                          }`
+                        : isEn
+                        ? 'Groups reported by FortiGate Auth / FSSO / VPN and Active Directory LDAP'
+                        : 'گروه‌های دریافتی از احراز هویت فورتی‌گیت (Auth/FSSO/VPN) و اکتیو دایرکتوری (LDAP)'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {adProfile?.available && adProfile.groups.length > 6 && (
+                    <div className="relative">
+                      <Search
+                        className={`w-3 h-3 absolute top-2 ${isEn ? 'left-2' : 'right-2'} ${textMuted}`}
+                      />
+                      <input
+                        type="text"
+                        value={adGroupSearch}
+                        onChange={(e) => setAdGroupSearch(e.target.value)}
+                        placeholder={isEn ? 'Filter groups...' : 'فیلتر گروه...'}
+                        className={`py-1 rounded-md border text-[11px] w-36 outline-none ${
+                          isEn ? 'pl-6 pr-2' : 'pr-6 pl-2'
+                        } ${inputCls}`}
+                      />
+                    </div>
+                  )}
+                  <span
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${
+                      isLightMode
+                        ? 'bg-slate-100 border-slate-200 text-slate-700'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {adProfile?.available
+                      ? `AD: ${adProfile.groups.length}`
+                      : `FG: ${ram.data.internetAuth.primaryGroups.length}`}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {/* Active Directory Groups (LDAP) */}
+                <div className={`rounded-lg border p-3 space-y-2 ${subSurfaceBg}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`text-[11px] font-bold flex items-center gap-1.5 ${textPrimary}`}>
+                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'Active Directory Security Groups (LDAP)'
+                          : 'گروه‌های امنیتی اکتیو دایرکتوری (Active Directory)'}
+                      </span>
+                    </span>
+                    {adProfile?.sourceDc && (
+                      <span className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                        DC: {adProfile.sourceDc}
+                      </span>
+                    )}
+                  </div>
+
+                  {!adProfile ? (
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {ram.data.resolvedIdentity.primaryUsername
+                        ? isEn
+                          ? 'Click Inspect to query Active Directory LDAP groups for this user.'
+                          : 'برای دریافت لیست گروه‌های اکتیو دایرکتوری، استعلام کامل (بررسی) را بزنید.'
+                        : isEn
+                        ? 'No username resolved for this IP yet to query Active Directory.'
+                        : 'هنوز نام کاربری برای این IP جهت استعلام از اکتیو دایرکتوری شناسایی نشده است.'}
+                    </div>
+                  ) : !adProfile.available ? (
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {adProfile.error ||
+                        (isEn
+                          ? 'Active Directory group lookup unavailable.'
+                          : 'امکان استعلام گروه‌های اکتیو دایرکتوری در دسترس نیست.')}
+                    </div>
+                  ) : filteredAdGroups.length === 0 ? (
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {adProfile.groups.length === 0
+                        ? isEn
+                          ? 'No Active Directory group memberships found.'
+                          : 'عضویت در هیچ گروه اکتیو دایرکتوری یافت نشد.'
+                        : isEn
+                        ? 'No group matched your filter.'
+                        : 'گروهی با این عبارت یافت نشد.'}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1" dir="ltr">
+                      {filteredAdGroups.map((grp, gIdx) => {
+                        const isMatchedOnFg = fgGroupSet.has(grp.cn.toLowerCase());
+                        return (
+                          <span
+                            key={`${grp.dn}-${gIdx}`}
+                            title={grp.dn}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition ${
+                              grp.isPrimary
+                                ? isLightMode
+                                  ? 'bg-amber-50 border-amber-300 text-amber-800 font-semibold'
+                                  : 'bg-amber-500/15 border-amber-500/35 text-amber-300 font-semibold'
+                                : isMatchedOnFg
+                                ? isLightMode
+                                  ? 'bg-teal-50 border-teal-300 text-teal-800 font-semibold'
+                                  : 'bg-teal-500/15 border-teal-500/35 text-teal-300 font-semibold'
+                                : isLightMode
+                                ? 'bg-white border-slate-200 text-slate-800'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {isMatchedOnFg && <CheckCircle2 className="w-3 h-3 text-teal-500 shrink-0" />}
+                            <span>{grp.cn}</span>
+                            {grp.isPrimary && (
+                              <span className="text-[9px] uppercase tracking-wide opacity-80">
+                                {isEn ? 'Primary' : 'اصلی'}
+                              </span>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* FortiGate Auth / FSSO / VPN Matched Groups */}
+                <div className={`rounded-lg border p-3 space-y-2 ${subSurfaceBg}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-bold flex items-center gap-1.5 ${textPrimary}`}>
+                      <Layers className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'FortiGate Active Session Groups (Auth / FSSO / VPN)'
+                          : 'گروه‌های فعال شناسایی‌شده روی فورتی‌گیت (Auth / FSSO / VPN)'}
+                      </span>
+                    </span>
+                    <span className={`text-[10px] font-mono ${textMuted}`}>
+                      {ram.data.internetAuth.primaryGroups.length}
+                    </span>
+                  </div>
+
+                  {ram.data.internetAuth.primaryGroups.length === 0 ? (
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn
+                        ? 'No explicit user group tag returned by FortiGate Auth / FSSO / VPN tables.'
+                        : 'گروه مستقیمی در رکورد احراز هویت/VPN فورتی‌گیت ثبت نشده است.'}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5" dir="ltr">
+                      {ram.data.internetAuth.primaryGroups.map((g) => (
+                        <span
+                          key={g}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-mono font-semibold ${
+                            isLightMode
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                          <span>{g}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -2064,11 +2472,39 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                             </span>
                           </td>
                           <td className={`py-2 ${textMuted}`}>
-                            {rec.groups.length > 0 ? rec.groups.join(', ') : '-'}
+                            {rec.groups.length > 0 ? (
+                              <div className="flex flex-wrap gap-1 max-w-[220px]" dir="ltr">
+                                {rec.groups.slice(0, 4).map((grp) => (
+                                  <span
+                                    key={grp}
+                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                                      isLightMode
+                                        ? 'bg-slate-100 border-slate-200 text-slate-700'
+                                        : 'bg-slate-800 border-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    {grp}
+                                  </span>
+                                ))}
+                                {rec.groups.length > 4 && (
+                                  <span
+                                    title={rec.groups.join(', ')}
+                                    className="px-1.5 py-0.5 rounded bg-slate-500/15 text-[10px] font-mono"
+                                  >
+                                    +{rec.groups.length - 4}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              '-'
+                            )}
                           </td>
                           <td className={`py-2 text-end font-mono tabular-nums ${textMuted}`}>
                             <div className="inline-flex items-center gap-2">
-                              <span>{formatDurationHuman(rec.durationSec, isEn)}</span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                                <Clock className="w-3 h-3 text-teal-500 shrink-0" />
+                                <span>{formatDurationHuman(rec.durationSec, isEn)}</span>
+                              </span>
                               {(rec.ipAddress !== '-' || rec.id !== null) && (
                                 <button
                                   type="button"
@@ -2185,7 +2621,8 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 2: Bandwidth & Live Speed Charts */}
       {ram.data && ram.activeSubTab === 'bandwidth' && (
@@ -2898,12 +3335,49 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                           {tun.username}
                         </span>
                       </div>
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[10px] font-mono font-bold uppercase">
-                        {tun.status}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-bold ${
+                            tun.durationSec !== null && tun.durationSec !== undefined
+                              ? isLightMode
+                                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                                : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+                              : isLightMode
+                              ? 'bg-slate-100 border-slate-200 text-slate-600'
+                              : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                          title={isEn ? 'Connected Duration' : 'مدت زمان اتصال به VPN'}
+                        >
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isEn ? 'Connected:' : 'مدت اتصال:'}{' '}
+                            {formatDurationHuman(tun.durationSec, isEn)}
+                          </span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[10px] font-mono font-bold uppercase">
+                          {tun.status}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div
+                        className={`col-span-2 sm:col-span-3 rounded-lg border px-3 py-2 flex items-center justify-between gap-2 ${
+                          isLightMode
+                            ? 'bg-indigo-50/60 border-indigo-200'
+                            : 'bg-indigo-500/10 border-indigo-500/25'
+                        }`}
+                      >
+                        <div className={`text-[11px] font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                          <Clock className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span>
+                            {isEn ? 'VPN Connection Duration' : 'مدت زمان اتصال فعال به VPN'}
+                          </span>
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold font-mono tabular-nums text-indigo-500">
+                          {formatDurationHuman(tun.durationSec, isEn)}
+                        </div>
+                      </div>
                       <div>
                         <div className={`text-[10px] ${textMuted}`}>
                           {isEn ? 'Assigned Tunnel IP' : 'آی‌پی تونل (Internal VIP)'}
@@ -2923,22 +3397,38 @@ export const HelpDeskFortigateView: React.FC<HelpDeskFortigateViewProps> = ({
                       </div>
                       <div>
                         <div className={`text-[10px] ${textMuted}`}>
-                          {isEn ? 'User Group / 2FA' : 'گروه / تایید دو مرحله‌ای'}
-                        </div>
-                        <div className={textSecondary}>
-                          {tun.userGroup || '-'}
-                          {tun.twoFactorAuth !== null
-                            ? ` · 2FA: ${tun.twoFactorAuth ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر'}`
-                            : ''}
-                        </div>
-                      </div>
-                      <div>
-                        <div className={`text-[10px] ${textMuted}`}>
-                          {isEn ? 'Duration & Volume (TX/RX)' : 'مدت اتصال و حجم تبادل'}
+                          {isEn ? 'Volume (TX / RX)' : 'حجم تبادل (ارسال / دریافت)'}
                         </div>
                         <div className={`font-mono tabular-nums ${textSecondary}`} dir="ltr">
-                          {formatDurationHuman(tun.durationSec, isEn)} · {formatBytesHuman(tun.txBytes)} /{' '}
-                          {formatBytesHuman(tun.rxBytes)}
+                          {formatBytesHuman(tun.txBytes)} / {formatBytesHuman(tun.rxBytes)}
+                        </div>
+                      </div>
+                      <div className="col-span-2 sm:col-span-3">
+                        <div className={`text-[10px] mb-1 ${textMuted}`}>
+                          {isEn ? 'User Group / 2FA' : 'گروه کاربری / تایید دو مرحله‌ای'}
+                        </div>
+                        <div className={`flex flex-wrap items-center gap-1.5 ${textSecondary}`}>
+                          {tun.userGroups && tun.userGroups.length > 0 ? (
+                            tun.userGroups.map((grp) => (
+                              <span
+                                key={grp}
+                                className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                                  isLightMode
+                                    ? 'bg-white border-slate-200 text-slate-700'
+                                    : 'bg-slate-900 border-slate-700 text-slate-200'
+                                }`}
+                              >
+                                {grp}
+                              </span>
+                            ))
+                          ) : (
+                            <span>{tun.userGroup || '-'}</span>
+                          )}
+                          {tun.twoFactorAuth !== null && (
+                            <span className="text-[11px]">
+                              · 2FA: {tun.twoFactorAuth ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر'}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>

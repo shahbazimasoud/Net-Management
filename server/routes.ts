@@ -9841,6 +9841,14 @@ apiRouter.post('/helpdesk/fortigate/inspect', async (req: Request, res: Response
       targetUsername,
       vdom,
       pollMode,
+      ...(pollMode === 'full' && operatorUsername && operatorPassword
+        ? {
+            adCredentials: {
+              username: operatorUsername,
+              password: operatorPassword,
+            },
+          }
+        : {}),
       rateGuardMeta: {
         limit: rl.limit,
         remaining: rl.remaining,

@@ -470,6 +470,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
       <td class="mono" dir="ltr">${escapeHtml((u.allIps && u.allIps.length > 0 ? u.allIps : [u.ipAddress]).join(', '))}</td>
       <td>${escapeHtml(u.method)}</td>
       <td class="small">${escapeHtml(u.groups.join(', ') || '—')}</td>
+      <td class="mono num" dir="ltr">${escapeHtml(formatDuration(u.durationSec, isEn))}</td>
       <td class="mono num" dir="ltr">${escapeHtml(formatBytes(u.totalBytes))}</td>
     </tr>`
     )
@@ -514,6 +515,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
       <td class="small">${u.isAuthenticated ? escapeHtml(u.authMethod || 'Auth') : isEn ? 'No Auth' : 'بدون Auth'} · ${
         u.isVpnConnected ? `VPN (${escapeHtml(u.vpnTunnelIp || u.vpnType)})` : isEn ? 'Local' : 'داخلی'
       }</td>
+      <td class="mono num" dir="ltr">${escapeHtml(formatDuration(u.durationSec ?? u.vpnDurationSec ?? u.authDurationSec, isEn))}</td>
       <td class="mono num">${u.sessionCount}</td>
       <td class="mono num" dir="ltr">${escapeHtml(u.rxBps !== null ? formatBps(u.rxBps) : formatBytes(u.rxBytes))}</td>
       <td class="mono num" dir="ltr">${escapeHtml(u.txBps !== null ? formatBps(u.txBps) : formatBytes(u.txBytes))}</td>
@@ -951,6 +953,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
                       <th>IP</th>
                       <th>${escapeHtml(isEn ? 'Method' : 'روش')}</th>
                       <th>${escapeHtml(isEn ? 'Groups' : 'گروه‌ها')}</th>
+                      <th class="num">${escapeHtml(isEn ? 'Duration' : 'مدت')}</th>
                       <th class="num">${escapeHtml(isEn ? 'Traffic' : 'ترافیک')}</th>
                     </tr>
                   </thead>
@@ -1037,6 +1040,7 @@ export function buildFortigateMonitorReportDocument(input: GenerateFortigateMoni
                     <th>${escapeHtml(isEn ? 'User' : 'کاربر')}</th>
                     <th>${escapeHtml(isEn ? 'IP Address' : 'آدرس IP')}</th>
                     <th>${escapeHtml(isEn ? 'Auth / VPN' : 'احرازهویت / VPN')}</th>
+                    <th class="num">${escapeHtml(isEn ? 'Duration' : 'مدت')}</th>
                     <th class="num">${escapeHtml(isEn ? 'Sessions' : 'نشست')}</th>
                     <th class="num">RX ↓</th>
                     <th class="num">TX ↑</th>

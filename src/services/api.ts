@@ -12523,6 +12523,7 @@ export interface HelpdeskFortigateVpnTunnel {
   tunnelName: string;
   username: string;
   userGroup: string;
+  userGroups?: string[];
   assignedTunnelIp: string;
   remotePublicIp: string;
   remotePort: number | null;
@@ -12710,6 +12711,19 @@ export interface HelpdeskFortigateInspectionResult {
     primaryMethod: string;
     primaryGroups: string[];
     records: HelpdeskFortigateAuthRecord[];
+  };
+  adDirectoryProfile?: {
+    queried: boolean;
+    available: boolean;
+    username: string;
+    displayName: string;
+    userPrincipalName: string;
+    department: string;
+    title: string;
+    domainName: string;
+    sourceDc: string;
+    groups: Array<{ cn: string; dn: string; isPrimary?: boolean }>;
+    error?: string;
   };
   authServers: HelpdeskFortigateAuthServerOption[];
   authGroups?: HelpdeskFortigateAuthGroupOption[];
@@ -13112,6 +13126,9 @@ export interface FortigateMonitorTopUser {
   vpnType: string;
   vpnTunnelIp: string;
   vpnRemotePublicIp: string;
+  durationSec?: number | null;
+  authDurationSec?: number | null;
+  vpnDurationSec?: number | null;
   sessionCount: number;
   txBytes: number;
   rxBytes: number;

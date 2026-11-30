@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.524.0';
+export const APP_VERSION = '1.525.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.525.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'نمایش دیوریشن اتصال و گروه‌های اکتیودایرکتوری در FortiGate Inspector (نمای کلی و VPN) و مانیتور زنده',
+    title_en: 'Display Connection Durations & Active Directory Groups in FortiGate Inspector (Overview & VPN) and Live Monitor',
+    changes: [
+      'افزودن نمایشگر شکیل «مدت زمان اتصال و سشن» (Auth Duration، انقضای سشن TTL، مدت اتصال VPN و طولانی‌ترین نشست فایروال) و کارت «گروه‌های اکتیو دایرکتوری و فورتی‌گیت» در تب Overview & Internet Auth صفحه FortiGate User, Bandwidth, Policy & VPN Inspector همراه با جستجوی گروه‌ها و تطبیق گروه‌های AD و فورتی‌گیت.',
+      'افزودن واکشی مستقیم گروه‌های امنیتی اکتیودایرکتوری (`memberOf` و `primaryGroupID`) از طریق LDAP در سرویس بازرسی فورتی‌گیت (`fortigateHelpdeskService.ts`) بدون افشای رمز و با کش ایمن ۶۰ ثانیه‌ای و حفظ داده‌های AD در رفرش‌های ۵ ثانیه‌ای `live_metrics`.',
+      'بهبود تب Active VPN & FortiClient Connections برای نمایش برجسته مدت زمان اتصال به VPN (`Connected: ...`) در هدر کارت، بنر اختصاصی داخل هر تونل و نمایش گروه‌های کاربری تونل.',
+      'افزودن ستون و نشانگر مدت زمان اتصال (Duration) در جدول کاربران احرازهویت‌شده، جدول کاربران متصل به VPN، فهرست برترین مصرف‌کنندگان، جدول کامل کاربران فعال و بنر Focus Mode در صفحه FortiGate Live Monitor و گزارش‌های خروجی آن.'
+    ],
+    changes_en: [
+      'Added a dedicated Session & Connection Duration panel (Auth duration + TTL, VPN Uptime, Longest Active Session) and an Active Directory & FortiGate User Groups showcase (with group search and AD-to-FortiGate match badges) inside the Overview & Internet Auth tab of FortiGate User, Bandwidth, Policy & VPN Inspector.',
+      'Added bounded LDAP Active Directory security group resolution (`memberOf` + `primaryGroupID`) in `fortigateHelpdeskService.ts` on full inspection polls with 60s caching and state preservation across 5s `live_metrics` refreshes.',
+      'Enhanced the Active VPN & FortiClient Connections tab with prominent connected-duration pills in tunnel headers, a dedicated VPN Connection Duration banner row per tunnel, and tunnel user group chips.',
+      'Added live connection/auth/VPN duration badges and table columns across Authenticated Users, VPN Connected Users, Top Bandwidth Consumers, All Active & Top Bandwidth Users, Single-User Focus mode, and HTML/PDF exports in FortiGate Live Monitor.'
+    ]
+  },
   {
     version: '1.524.0',
     releaseDate: '2026-11-30',

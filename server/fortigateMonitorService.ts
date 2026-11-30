@@ -2,6 +2,8 @@ import net from 'net';
 import { getExternalApiIntegrationByIdOrSlugFromDb } from './db';
 import { invokeExternalApiConnector } from './externalApiService';
 import {
+  extractAllFortiGroups,
+  extractFortiDurationSec,
   extractScalarName,
   extractSessionBytes,
   extractSessionId,
@@ -136,6 +138,9 @@ export interface FortigateMonitorTopUser {
   vpnType: string;
   vpnTunnelIp: string;
   vpnRemotePublicIp: string;
+  durationSec: number | null;
+  authDurationSec: number | null;
+  vpnDurationSec: number | null;
   sessionCount: number;
   txBytes: number;
   rxBytes: number;
@@ -1318,7 +1323,16 @@ export async function collectFortigateMonitorSnapshot(params: {
       const txBytes = toNum(row?.sentbyte ?? row?.sent_bytes ?? row?.tx_bytes, 0);
       const rxBytes = toNum(row?.rcvdbyte ?? row?.rcvd_bytes ?? row?.rx_bytes, 0);
       const method = String(row?.method || row?.auth_type || (row._src === 'fsso' ? 'FSSO' : 'Firewall Auth')).trim();
-      const groups = toStrList(row?.user_group ?? row?.groups ?? row?.group);
+      const groups = extractAllFortiGroups(row);
+      const rowDuration = extractFortiDurationSec(
+        row?.duration,
+        row?.duration_sec,
+        row?.online_time,
+        row?.uptime,
+        row?.start_time,
+        row?.login_time
+      );
+      const rowExpiry = toNullableNum(row?.expiry ?? row?.expire ?? row?.expiry_sec);
 
       const existingAuth = authUserMap.get(userKey);
       if (existingAuth) {
@@ -1329,6 +1343,12 @@ export async function collectFortigateMonitorSnapshot(params: {
         existingAuth.txBytes += txBytes;
         existingAuth.rxBytes += rxBytes;
         existingAuth.totalBytes = existingAuth.txBytes + existingAuth.rxBytes;
+        if (rowDuration !== null && (existingAuth.durationSec === null || rowDuration > existingAuth.durationSec)) {
+          existingAuth.durationSec = rowDuration;
+        }
+        if (rowExpiry !== null && (existingAuth.expirySec === null || rowExpiry > existingAuth.expirySec)) {
+          existingAuth.expirySec = rowExpiry;
+        }
         if (!existingAuth.hostname && dev?.hostname) existingAuth.hostname = dev.hostname;
         if (existingAuth.id === undefined || existingAuth.id === null) {
           existingAuth.id = row?.id ?? null;
@@ -1351,8 +1371,8 @@ export async function collectFortigateMonitorSnapshot(params: {
           hostname: dev?.hostname || '',
           osName: dev?.osName || '',
           macAddress: dev?.mac || '',
-          durationSec: toNullableNum(row?.duration),
-          expirySec: toNullableNum(row?.expiry),
+          durationSec: rowDuration,
+          expirySec: rowExpiry,
           txBytes,
           rxBytes,
           totalBytes: txBytes + rxBytes,
@@ -1393,18 +1413,31 @@ export async function collectFortigateMonitorSnapshot(params: {
         const cleanName = uName || aip || remIp || 'vpn-user';
         const dKey = `vpn_ssl|${cleanName.toLowerCase()}|${aip || remIp}`;
         const delta = computeDeltaRate(PREV_USER_COUNTERS, `${connector.id}|${dKey}`, txB, rxB, nowMs);
+        const sslGroups = extractAllFortiGroups({ ...row, ...sub });
         vpnUsers.push({
           key: normalizeShortUser(cleanName).toLowerCase() || dKey,
           username: cleanName,
           vpnType: isWeb ? 'ssl_vpn_web' : 'ssl_vpn_tunnel',
           tunnelName: isWeb ? 'SSL-VPN Web' : 'SSL-VPN Tunnel',
-          userGroup: extractScalarName(row?.group_name ?? row?.group),
+          userGroup: sslGroups.join(', '),
           assignedTunnelIp: aip || '-',
           remotePublicIp: remIp || '-',
           remotePort: toNullableNum(sub?.port ?? row?.port),
           twoFactorAuth: row?.two_factor_auth !== undefined ? Boolean(row.two_factor_auth) : null,
           status: 'up',
-          durationSec: toNullableNum(row?.duration ?? sub?.duration),
+          durationSec: extractFortiDurationSec(
+            sub?.duration,
+            row?.duration,
+            sub?.duration_sec,
+            row?.duration_sec,
+            sub?.uptime,
+            row?.uptime,
+            sub?.last_login,
+            row?.last_login,
+            sub?.login_time,
+            row?.login_time,
+            row?.start_time
+          ),
           txBytes: txB,
           rxBytes: rxB,
           totalBytes: txB + rxB,
@@ -1432,18 +1465,26 @@ export async function collectFortigateMonitorSnapshot(params: {
       const cleanName = xUser || tName;
       const dKey = `vpn_ipsec|${cleanName.toLowerCase()}|${dialupIp || rgwy}`;
       const delta = computeDeltaRate(PREV_USER_COUNTERS, `${connector.id}|${dKey}`, txB, rxB, nowMs);
+      const ipsecGroups = extractAllFortiGroups(row);
+      const firstP2Creation = proxyList[0]?.creation_time;
       vpnUsers.push({
         key: normalizeShortUser(cleanName).toLowerCase() || dKey,
         username: cleanName,
         vpnType: isDialup ? 'ipsec_dialup' : 'ipsec_tunnel',
         tunnelName: tName,
-        userGroup: extractScalarName(row?.group),
+        userGroup: ipsecGroups.join(', '),
         assignedTunnelIp: dialupIp || '-',
         remotePublicIp: rgwy || '-',
         remotePort: toNullableNum(row?.rport),
         twoFactorAuth: null,
         status: statusStr || 'up',
-        durationSec: toNullableNum(row?.creation_time),
+        durationSec: extractFortiDurationSec(
+          row?.duration,
+          row?.uptime,
+          row?.up_time,
+          row?.creation_time,
+          firstP2Creation
+        ),
         txBytes: txB,
         rxBytes: rxB,
         totalBytes: txB + rxB,
@@ -1513,6 +1554,8 @@ export async function collectFortigateMonitorSnapshot(params: {
       vpnType: string;
       vpnTunnelIp: string;
       vpnRemotePublicIp: string;
+      authDurationSec: number | null;
+      vpnDurationSec: number | null;
       sessionCount: number;
       sessionTxBytes: number;
       sessionRxBytes: number;
@@ -1557,6 +1600,8 @@ export async function collectFortigateMonitorSnapshot(params: {
           vpnType: '',
           vpnTunnelIp: '',
           vpnRemotePublicIp: '',
+          authDurationSec: null,
+          vpnDurationSec: null,
           sessionCount: 0,
           sessionTxBytes: 0,
           sessionRxBytes: 0,
@@ -1583,6 +1628,9 @@ export async function collectFortigateMonitorSnapshot(params: {
       acc.authMethod = au.method;
       au.groups.forEach((g) => acc.groups.add(g));
       au.allIps.forEach((ip) => acc.ips.add(ip));
+      if (au.durationSec !== null && (acc.authDurationSec === null || au.durationSec > acc.authDurationSec)) {
+        acc.authDurationSec = au.durationSec;
+      }
       if (!acc.hostname && au.hostname) acc.hostname = au.hostname;
       if (!acc.osName && au.osName) acc.osName = au.osName;
       if (!acc.macAddress && au.macAddress) acc.macAddress = au.macAddress;
@@ -1594,6 +1642,16 @@ export async function collectFortigateMonitorSnapshot(params: {
       const acc = ensureUserAcc(vu.key, vu.username);
       acc.isVpnConnected = true;
       acc.vpnType = vu.vpnType;
+      if (vu.userGroup) {
+        vu.userGroup
+          .split(',')
+          .map((g) => g.trim())
+          .filter(Boolean)
+          .forEach((g) => acc.groups.add(g));
+      }
+      if (vu.durationSec !== null && (acc.vpnDurationSec === null || vu.durationSec > acc.vpnDurationSec)) {
+        acc.vpnDurationSec = vu.durationSec;
+      }
       if (vu.assignedTunnelIp && vu.assignedTunnelIp !== '-') {
         acc.vpnTunnelIp = vu.assignedTunnelIp;
         acc.ips.add(vu.assignedTunnelIp);
@@ -2113,6 +2171,12 @@ export async function collectFortigateMonitorSnapshot(params: {
         vpnType: acc.vpnType,
         vpnTunnelIp: acc.vpnTunnelIp,
         vpnRemotePublicIp: acc.vpnRemotePublicIp,
+        durationSec:
+          acc.vpnDurationSec !== null && acc.authDurationSec !== null
+            ? Math.max(acc.vpnDurationSec, acc.authDurationSec)
+            : acc.vpnDurationSec ?? acc.authDurationSec,
+        authDurationSec: acc.authDurationSec,
+        vpnDurationSec: acc.vpnDurationSec,
         sessionCount: acc.sessionCount,
         txBytes: txB,
         rxBytes: rxB,
