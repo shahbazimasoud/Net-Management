@@ -3722,6 +3722,34 @@ export interface HelpdeskUserLockoutEventEntry {
   message?: string;
 }
 
+export interface HelpdeskUserWorkstationLogonEntry {
+  timestamp: string;
+  eventId: number;
+  logonType: string;
+  logonTypeLabelEn: string;
+  logonTypeLabelFa: string;
+  computerName: string;
+  dnsHostName?: string;
+  resolvedIpv4?: string;
+  sourceIp: string;
+  operatingSystem?: string;
+  dcHost: string;
+  serviceName?: string;
+}
+
+export interface HelpdeskUserDistinctComputerEntry {
+  computerName: string;
+  dnsHostName: string;
+  lastSeenIp: string;
+  resolvedIpv4: string;
+  operatingSystem: string;
+  lastLogonAt: string;
+  logonTypeLabelEn: string;
+  logonTypeLabelFa: string;
+  logonCountObserved: number;
+  dcHost: string;
+}
+
 export interface HelpdeskUserInspectionData {
   found: boolean;
   collectedAt: string;
@@ -3843,6 +3871,11 @@ export interface HelpdeskUserInspectionData {
       noteEn: string;
       noteFa: string;
     };
+    recentLogonSessionsStatus?: 'available' | 'empty' | 'unavailable';
+    recentLogonSessionsNoteEn?: string;
+    recentLogonSessionsNoteFa?: string;
+    recentLogonSessions?: HelpdeskUserWorkstationLogonEntry[];
+    distinctLoggedInComputers?: HelpdeskUserDistinctComputerEntry[];
   };
 }
 

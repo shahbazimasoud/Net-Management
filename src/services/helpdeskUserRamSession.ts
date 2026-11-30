@@ -802,6 +802,21 @@ export async function runHelpdeskUserInspect(
                     dcInteractiveRights:
                       secData.logonAndProfile?.dcInteractiveRights ??
                       prev.userData.logonAndProfile.dcInteractiveRights,
+                    recentLogonSessionsStatus:
+                      secData.logonAndProfile?.recentLogonSessionsStatus ??
+                      prev.userData.logonAndProfile.recentLogonSessionsStatus,
+                    recentLogonSessionsNoteEn:
+                      secData.logonAndProfile?.recentLogonSessionsNoteEn ??
+                      prev.userData.logonAndProfile.recentLogonSessionsNoteEn,
+                    recentLogonSessionsNoteFa:
+                      secData.logonAndProfile?.recentLogonSessionsNoteFa ??
+                      prev.userData.logonAndProfile.recentLogonSessionsNoteFa,
+                    recentLogonSessions:
+                      secData.logonAndProfile?.recentLogonSessions ??
+                      prev.userData.logonAndProfile.recentLogonSessions,
+                    distinctLoggedInComputers:
+                      secData.logonAndProfile?.distinctLoggedInComputers ??
+                      prev.userData.logonAndProfile.distinctLoggedInComputers,
                   }
                 : secData.logonAndProfile,
             }

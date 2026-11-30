@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.521.0';
+export const APP_VERSION = '1.522.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.522.0',
+    releaseDate: '2026-11-30',
+    type: 'minor',
+    title: 'افزودن قابلیت استخراج سیستم‌های لاگین‌شده و آدرس IP کاربر در صفحه پشتیبانی اکتیو دایرکتوری',
+    title_en: 'Add Logged-In Systems & Client IP Discovery from Domain Controller Logs in AD HelpDesk',
+    changes: [
+      'افزودن کاوشگر زنده `collectUserRecentLogonSessions` در `server/helpdeskUserService.ts` برای خواندن رویدادهای واقعی ورود کاربر از Security Event Log دامین کنترلرها (`Event ID 4624` ورود موفق، `4768` تیکت کربروس TGT، `4769` سرویس TGS و `4776` احراز NTLM) در ۷ روز گذشته.',
+      'تطبیق خودکار نام سیستم‌ها و IPهای استخراج‌شده با آبجکت‌های `Computer` در اکتیو دایرکتوری (نام DNS و سیستم‌عامل) و کوئری‌های DNS مستقیم/معکوس (PTR / IPv4) بدون هیچ‌گونه داده ساختگی.',
+      'افزودن بخش «سیستم‌های لاگین‌شده و آدرس IP کاربر» در صفحه `Active Directory & User Support HelpDesk` (`HelpDeskUsersView.tsx`) همراه با کارت خلاصه سیستم‌ها، جدول زمانی رویدادهای اخیر، دکمه کپی سریع و راهنمای سه‌بخشی `FieldInfoTooltip`.'
+    ],
+    changes_en: [
+      'Added `collectUserRecentLogonSessions` in `server/helpdeskUserService.ts` to query Domain Controller Windows Security Audit Logs (`Event ID 4624`, `4768`, `4769`, `4776`) over the past 7 days via WinRM.',
+      'Correlated observed client IPv4 addresses and workstation names with Active Directory Computer objects (`dNSHostName`, `operatingSystem`) and bounded reverse/forward DNS resolution using strictly authentic live data.',
+      'Added the Logged-In Systems & Client IP History card and summary telemetry to `HelpDeskUsersView.tsx` with one-click copy controls and bilingual empty/unavailable diagnostics.'
+    ]
+  },
   {
     version: '1.521.0',
     releaseDate: '2026-11-30',

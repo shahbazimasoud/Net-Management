@@ -219,6 +219,34 @@ export interface HelpdeskUserInspectionResult {
   logonAndProfile?: HelpdeskUserLogonAndProfileInfo;
 }
 
+export interface HelpdeskUserWorkstationLogonEntry {
+  timestamp: string;
+  eventId: number;
+  logonType: string;
+  logonTypeLabelEn: string;
+  logonTypeLabelFa: string;
+  computerName: string;
+  dnsHostName?: string;
+  resolvedIpv4?: string;
+  sourceIp: string;
+  operatingSystem?: string;
+  dcHost: string;
+  serviceName?: string;
+}
+
+export interface HelpdeskUserDistinctComputerEntry {
+  computerName: string;
+  dnsHostName: string;
+  lastSeenIp: string;
+  resolvedIpv4: string;
+  operatingSystem: string;
+  lastLogonAt: string;
+  logonTypeLabelEn: string;
+  logonTypeLabelFa: string;
+  logonCountObserved: number;
+  dcHost: string;
+}
+
 export interface HelpdeskUserLogonAndProfileInfo {
   userWorkstationsRaw: string;
   allowedWorkstations: string[];
@@ -246,6 +274,11 @@ export interface HelpdeskUserLogonAndProfileInfo {
     noteEn: string;
     noteFa: string;
   };
+  recentLogonSessionsStatus?: 'available' | 'empty' | 'unavailable';
+  recentLogonSessionsNoteEn?: string;
+  recentLogonSessionsNoteFa?: string;
+  recentLogonSessions?: HelpdeskUserWorkstationLogonEntry[];
+  distinctLoggedInComputers?: HelpdeskUserDistinctComputerEntry[];
 }
 
 export interface HelpdeskUserUnlockResult {
@@ -2263,6 +2296,415 @@ try {
   };
 }
 
+function describeLogonType(eventId: number, rawType: string): {
+  code: string;
+  en: string;
+  fa: string;
+} {
+  if (eventId === 4768) {
+    return { code: 'TGT', en: 'Kerberos TGT Sign-In', fa: 'درخواست تیکت ورود (Kerberos TGT)' };
+  }
+  if (eventId === 4769) {
+    return { code: 'TGS', en: 'Kerberos Service Auth', fa: 'احراز هویت سرویس (Kerberos TGS)' };
+  }
+  if (eventId === 4776) {
+    return { code: 'NTLM', en: 'NTLM Credential Auth', fa: 'احراز هویت NTLM' };
+  }
+  const t = String(rawType || '').trim();
+  switch (t) {
+    case '2':
+      return { code: '2', en: 'Interactive (Console)', fa: 'ورود تعاملی روی سیستم (Interactive)' };
+    case '3':
+      return { code: '3', en: 'Network / SMB Access', fa: 'دسترسی شبکه / فایل‌شیر (Network)' };
+    case '7':
+      return { code: '7', en: 'Workstation Unlock', fa: 'بازکردن قفل صفحه سیستم (Unlock)' };
+    case '10':
+      return { code: '10', en: 'Remote Desktop (RDP)', fa: 'ریموت دسکتاپ (RDP)' };
+    case '11':
+      return { code: '11', en: 'Cached Domain Logon', fa: 'ورود کش‌شده دامین (Cached)' };
+    case '8':
+      return { code: '8', en: 'NetworkCleartext', fa: 'ورود شبکه (Cleartext)' };
+    case '9':
+      return { code: '9', en: 'NewCredentials (RunAs)', fa: 'اعتبار جدید (RunAs)' };
+    default:
+      return {
+        code: t || '4624',
+        en: t ? `Logon Type ${t}` : 'Domain Logon',
+        fa: t ? `نوع ورود ${t}` : 'ورود دامین',
+      };
+  }
+}
+
+async function boundedReversePtr(ip: string, timeoutMs = 350): Promise<string> {
+  if (!ip || !net.isIPv4(ip)) return '';
+  try {
+    const res = await Promise.race<string[]>([
+      dns.promises.reverse(ip).catch(() => []),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve([]), timeoutMs)),
+    ]);
+    return String(res?.[0] || '').trim().replace(/\.$/, '');
+  } catch {
+    return '';
+  }
+}
+
+async function boundedDnsLookupIpv4(hostname: string, timeoutMs = 350): Promise<string> {
+  const clean = String(hostname || '').trim();
+  if (!clean || net.isIPv4(clean)) return net.isIPv4(clean) ? clean : '';
+  try {
+    const res = await Promise.race<{ address?: string } | null>([
+      dns.promises.lookup(clean, { family: 4 }).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    const ip = String(res?.address || '').trim();
+    return net.isIPv4(ip) ? ip : '';
+  } catch {
+    return '';
+  }
+}
+
+async function collectUserRecentLogonSessions(params: {
+  dcHosts: string[];
+  samAccountName: string;
+  adminUsername: string;
+  adminPassword: string;
+  winrmProtocol?: HelpdeskProtocol;
+  ldapClient?: any;
+  defaultNamingContext?: string;
+}): Promise<{
+  status: 'available' | 'empty' | 'unavailable';
+  noteEn: string;
+  noteFa: string;
+  sessions: HelpdeskUserWorkstationLogonEntry[];
+  distinctComputers: HelpdeskUserDistinctComputerEntry[];
+}> {
+  const uniqueHosts = dedupeStrings(params.dcHosts).slice(0, 3);
+  if (uniqueHosts.length === 0) {
+    return {
+      status: 'unavailable',
+      noteEn: 'No Domain Controller host available to query logon workstation & IP audit logs.',
+      noteFa: 'هیچ دامین کنترلری برای بررسی سوابق سیستم‌ها و IP ورود کاربر در دسترس نبود.',
+      sessions: [],
+      distinctComputers: [],
+    };
+  }
+
+  const samB64 = Buffer.from(params.samAccountName, 'utf8').toString('base64');
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$targetSam = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${samB64}')).Trim().ToLower()
+$since = (Get-Date).AddDays(-7)
+$out = @()
+
+try {
+  $evts = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4624,4768,4769,4776; StartTime=$since } -MaxEvents 1600 -ErrorAction Stop
+  foreach ($e in $evts) {
+    $hit = $false
+    foreach ($pr in $e.Properties) {
+      $pv = ([string]$pr.Value).Trim().ToLower()
+      if (-not $pv) { continue }
+      $ps = if ($pv.Contains('\\')) { $pv.Split('\\')[-1] } elseif ($pv.Contains('@')) { $pv.Split('@')[0] } else { $pv }
+      if ($ps -eq $targetSam) { $hit = $true; break }
+    }
+    if (-not $hit) { continue }
+
+    $xml = [xml]$e.ToXml()
+    $data = @{}
+    foreach ($d in $xml.Event.EventData.Data) {
+      if ($d.Name) { $data[$d.Name] = [string]$d.'#text' }
+    }
+
+    $tUser = ([string]($data['TargetUserName'])).Trim().ToLower()
+    if (-not $tUser) { $tUser = ([string]($data['UserName'])).Trim().ToLower() }
+    $tShort = if ($tUser.Contains('\\')) { $tUser.Split('\\')[-1] } elseif ($tUser.Contains('@')) { $tUser.Split('@')[0] } else { $tUser }
+    if ($tShort -ne $targetSam) { continue }
+
+    $rawIp = ([string]($data['IpAddress'])).Trim() -replace '^::ffff:', ''
+    if ($rawIp -eq '-' -or $rawIp -eq '::1' -or $rawIp -eq '127.0.0.1' -or $rawIp -eq '0.0.0.0') { $rawIp = '' }
+
+    $ws = ''
+    if ($e.Id -eq 4624) {
+      $ws = ([string]($data['WorkstationName'])).Trim()
+    } elseif ($e.Id -eq 4776) {
+      $ws = ([string]($data['Workstation'])).Trim()
+    }
+    if ($ws -eq '-' -or $ws -eq '::1' -or $ws -eq '127.0.0.1') { $ws = '' }
+    $ws = $ws -replace '^\\\\\\\\', ''
+
+    $lt = [string]($data['LogonType'])
+    if ($e.Id -eq 4624 -and ($lt -eq '4' -or $lt -eq '5' -or $lt -eq '0') -and -not $rawIp -and -not $ws) { continue }
+    if (-not $rawIp -and -not $ws) { continue }
+
+    $svc = [string]($data['ServiceName'])
+    if ($svc -eq 'krbtgt') { $svc = '' }
+
+    $out += [PSCustomObject]@{
+      eventId = [int]$e.Id
+      timestamp = $e.TimeCreated.ToUniversalTime().ToString('o')
+      dcHost = [string]$e.MachineName
+      logonType = $lt
+      computerName = $ws
+      sourceIp = $rawIp
+      serviceName = $svc
+    }
+    if ($out.Count -ge 25) { break }
+  }
+  [PSCustomObject]@{ ok = $true; host = $env:COMPUTERNAME; events = $out } | ConvertTo-Json -Depth 4 -Compress
+} catch {
+  [PSCustomObject]@{ ok = $false; host = $env:COMPUTERNAME; error = [string]$_.Exception.Message; events = @() } | ConvertTo-Json -Compress
+}
+`;
+
+  const dcResults = await Promise.allSettled(
+    uniqueHosts.map(async (host) => {
+      const execRes = await executeHelpdeskPowerShell(
+        {
+          targetIp: host,
+          protocol: params.winrmProtocol || 'auto',
+          username: params.adminUsername,
+          password: params.adminPassword,
+          timeoutMs: 11000,
+        },
+        psScript
+      );
+      const trimmed = execRes.stdout.trim();
+      const sIdx = trimmed.indexOf('{');
+      const eIdx = trimmed.lastIndexOf('}');
+      if (sIdx === -1 || eIdx < sIdx) {
+        throw new Error(`Invalid response from ${host}`);
+      }
+      const parsed = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
+      if (!parsed.ok) {
+        throw new Error(String(parsed.error || `Security log denied on ${host}`));
+      }
+      const evArr: any[] = Array.isArray(parsed.events)
+        ? parsed.events
+        : parsed.events
+        ? [parsed.events]
+        : [];
+      return { host, evArr };
+    })
+  );
+
+  let anySucceeded = false;
+  const succeededHosts: string[] = [];
+  const errors: string[] = [];
+  const rawEvents: Array<{
+    eventId: number;
+    timestamp: string;
+    dcHost: string;
+    logonType: string;
+    computerName: string;
+    sourceIp: string;
+    serviceName: string;
+  }> = [];
+
+  for (let i = 0; i < dcResults.length; i++) {
+    const r = dcResults[i];
+    const h = uniqueHosts[i];
+    if (r.status === 'fulfilled') {
+      anySucceeded = true;
+      succeededHosts.push(r.value.host);
+      for (const ev of r.value.evArr) {
+        if (!ev) continue;
+        rawEvents.push({
+          eventId: Number(ev.eventId || 0),
+          timestamp: String(ev.timestamp || ''),
+          dcHost: String(ev.dcHost || r.value.host || h).trim(),
+          logonType: String(ev.logonType || '').trim(),
+          computerName: String(ev.computerName || '').trim().replace(/^\\\\/, ''),
+          sourceIp: String(ev.sourceIp || '').trim().replace(/^::ffff:/i, ''),
+          serviceName: String(ev.serviceName || '').trim(),
+        });
+      }
+    } else {
+      errors.push(`${h}: ${r.reason?.message || r.reason}`);
+    }
+  }
+
+  if (!anySucceeded) {
+    const errText = errors.slice(0, 2).join(' | ');
+    return {
+      status: 'unavailable',
+      noteEn: errText
+        ? `WinRM Security Event Log check unavailable (${errText}). Ensure WinRM and Windows Security Log Audit Logon (4624/4768) are enabled on DCs.`
+        : 'WinRM Security Event Log unavailable on Domain Controllers.',
+      noteFa: errText
+        ? `خواندن لاگ امنیتی ورود کاربر از دامین کنترلر در دسترس نبود (${errText}). فعال بودن WinRM و ثبت ممیزی Logon (Event 4624/4768) روی DC را بررسی کنید.`
+        : 'دسترسی WinRM به لاگ امنیتی دامین کنترلر برقرار نشد.',
+      sessions: [],
+      distinctComputers: [],
+    };
+  }
+
+  if (rawEvents.length === 0) {
+    return {
+      status: 'empty',
+      noteEn: `Queried Windows Security Log on ${succeededHosts.join(', ')} (last 7 days, recent events): 0 logon/Kerberos events with client IP or workstation found for ${params.samAccountName}.`,
+      noteFa: `لاگ امنیتی ویندوز روی دامین کنترلر (${succeededHosts.join('، ')}) در ۷ روز گذشته بررسی شد؛ رویداد ورود یا تیکت کربروس شامل نام سیستم یا آدرس IP برای ${params.samAccountName} در رویدادهای اخیر یافت نشد.`,
+      sessions: [],
+      distinctComputers: [],
+    };
+  }
+
+  // Deduplicate exact duplicate entries across DCs
+  const dedupMap = new Map<string, (typeof rawEvents)[number]>();
+  for (const ev of rawEvents) {
+    const key = `${ev.timestamp}|${ev.eventId}|${ev.sourceIp}|${ev.computerName.toLowerCase()}`;
+    if (!dedupMap.has(key)) dedupMap.set(key, ev);
+  }
+  const uniqueRaw = Array.from(dedupMap.values()).sort((a, b) =>
+    b.timestamp.localeCompare(a.timestamp)
+  );
+
+  // Reverse DNS lookup for events that only have an IPv4 address (e.g., 4768 Kerberos TGT)
+  const ipsNeedingPtr = Array.from(
+    new Set(
+      uniqueRaw
+        .filter((e) => e.sourceIp && net.isIPv4(e.sourceIp) && !e.computerName)
+        .map((e) => e.sourceIp)
+    )
+  ).slice(0, 10);
+
+  const ptrMap = new Map<string, string>();
+  if (ipsNeedingPtr.length > 0) {
+    await Promise.all(
+      ipsNeedingPtr.map(async (ip) => {
+        const host = await boundedReversePtr(ip);
+        if (host) ptrMap.set(ip, host);
+      })
+    );
+  }
+
+  // Gather candidate computer names for AD Computer lookup & DNS IPv4 lookup
+  const computerCandidates = Array.from(
+    new Set(
+      uniqueRaw
+        .map((e) => {
+          const fromEvent = e.computerName;
+          const fromPtr = e.sourceIp ? ptrMap.get(e.sourceIp) || '' : '';
+          const rawName = fromEvent || fromPtr;
+          return rawName ? rawName.split('.')[0].toUpperCase() : '';
+        })
+        .filter((n) => Boolean(n) && !net.isIPv4(n))
+    )
+  ).slice(0, 15);
+
+  const adCompInfo = new Map<
+    string,
+    { dnsHostName: string; operatingSystem: string }
+  >();
+
+  if (params.ldapClient && params.defaultNamingContext && computerCandidates.length > 0) {
+    try {
+      const orFilters = computerCandidates
+        .map((c) => {
+          const esc = escapeLdapFilterValue(c);
+          return `(name=${esc})(sAMAccountName=${esc}$)`;
+        })
+        .join('');
+      const compRows = await ldapSearchEntries(params.ldapClient, params.defaultNamingContext, {
+        scope: 'sub',
+        filter: `(&(objectCategory=computer)(|${orFilters}))`,
+        attributes: ['name', 'dNSHostName', 'operatingSystem', 'operatingSystemVersion'],
+        sizeLimit: 25,
+      });
+      for (const r of compRows) {
+        const cnName = getFirstAttr(r.attrs, 'name').toUpperCase();
+        const dnsName = getFirstAttr(r.attrs, 'dNSHostName');
+        const osName = getFirstAttr(r.attrs, 'operatingSystem');
+        const osVer = getFirstAttr(r.attrs, 'operatingSystemVersion');
+        const fullOs = [osName, osVer ? `(${osVer})` : ''].filter(Boolean).join(' ');
+        if (cnName) {
+          adCompInfo.set(cnName, { dnsHostName: dnsName, operatingSystem: fullOs });
+        }
+      }
+    } catch {
+      // Non-fatal: continue with raw event / DNS data
+    }
+  }
+
+  // Forward DNS IPv4 resolution for known computer names (fills resolvedIpv4 when event was NTLM 4776 without IpAddress)
+  const forwardIpMap = new Map<string, string>();
+  await Promise.all(
+    computerCandidates.slice(0, 10).map(async (shortUpper) => {
+      const adEntry = adCompInfo.get(shortUpper);
+      const fqdn = adEntry?.dnsHostName || shortUpper;
+      const ip4 = await boundedDnsLookupIpv4(fqdn);
+      if (ip4) forwardIpMap.set(shortUpper, ip4);
+    })
+  );
+
+  const sessions: HelpdeskUserWorkstationLogonEntry[] = uniqueRaw.slice(0, 30).map((ev) => {
+    const ptrFqdn = ev.sourceIp ? ptrMap.get(ev.sourceIp) || '' : '';
+    const shortComp = (ev.computerName || ptrFqdn.split('.')[0] || '').toUpperCase();
+    const adMeta = shortComp ? adCompInfo.get(shortComp) : undefined;
+    const dnsHostName = adMeta?.dnsHostName || ptrFqdn || undefined;
+    const resolvedIpv4 =
+      (shortComp ? forwardIpMap.get(shortComp) : '') ||
+      (ev.sourceIp && net.isIPv4(ev.sourceIp) ? ev.sourceIp : '') ||
+      undefined;
+    const ltInfo = describeLogonType(ev.eventId, ev.logonType);
+
+    return {
+      timestamp: ev.timestamp,
+      eventId: ev.eventId,
+      logonType: ltInfo.code,
+      logonTypeLabelEn: ltInfo.en,
+      logonTypeLabelFa: ltInfo.fa,
+      computerName: ev.computerName || (ptrFqdn ? ptrFqdn.split('.')[0].toUpperCase() : ''),
+      ...(dnsHostName ? { dnsHostName } : {}),
+      ...(resolvedIpv4 ? { resolvedIpv4 } : {}),
+      sourceIp: ev.sourceIp,
+      ...(adMeta?.operatingSystem ? { operatingSystem: adMeta.operatingSystem } : {}),
+      dcHost: ev.dcHost,
+      ...(ev.serviceName ? { serviceName: ev.serviceName } : {}),
+    };
+  });
+
+  // Aggregate unique observed computers & latest client IPs
+  const compAgg = new Map<string, HelpdeskUserDistinctComputerEntry>();
+  for (const s of sessions) {
+    const aggKey = s.computerName ? s.computerName.toUpperCase() : s.sourceIp;
+    if (!aggKey) continue;
+    const existing = compAgg.get(aggKey);
+    if (!existing) {
+      compAgg.set(aggKey, {
+        computerName: s.computerName || s.dnsHostName || '-',
+        dnsHostName: s.dnsHostName || '',
+        lastSeenIp: s.sourceIp || s.resolvedIpv4 || '',
+        resolvedIpv4: s.resolvedIpv4 || '',
+        operatingSystem: s.operatingSystem || '',
+        lastLogonAt: s.timestamp,
+        logonTypeLabelEn: s.logonTypeLabelEn,
+        logonTypeLabelFa: s.logonTypeLabelFa,
+        logonCountObserved: 1,
+        dcHost: s.dcHost,
+      });
+    } else {
+      existing.logonCountObserved += 1;
+      if (!existing.lastSeenIp && (s.sourceIp || s.resolvedIpv4)) {
+        existing.lastSeenIp = s.sourceIp || s.resolvedIpv4 || '';
+      }
+      if (!existing.dnsHostName && s.dnsHostName) existing.dnsHostName = s.dnsHostName;
+      if (!existing.resolvedIpv4 && s.resolvedIpv4) existing.resolvedIpv4 = s.resolvedIpv4;
+      if (!existing.operatingSystem && s.operatingSystem) existing.operatingSystem = s.operatingSystem;
+    }
+  }
+
+  const distinctComputers = Array.from(compAgg.values()).sort((a, b) =>
+    b.lastLogonAt.localeCompare(a.lastLogonAt)
+  );
+
+  return {
+    status: 'available',
+    noteEn: `Correlated ${sessions.length} logon/auth event(s) across ${distinctComputers.length} workstation(s)/IP(s) from DC Security Log (${succeededHosts.join(', ')}).`,
+    noteFa: `${sessions.length} رویداد ورود روی ${distinctComputers.length} سیستم/آی‌پی از لاگ امنیتی دامین کنترلر (${succeededHosts.join('، ')}) و آبجکت کامپیوترهای AD استخراج شد.`,
+    sessions,
+    distinctComputers,
+  };
+}
+
 function parseUserWorkstations(raw: string): {
   userWorkstationsRaw: string;
   allowedWorkstations: string[];
@@ -2367,6 +2809,11 @@ function buildLogonAndProfileInfo(params: {
   homeDrive: string;
   logonHoursBuf?: Buffer | null;
   dcInteractiveRights: HelpdeskUserLogonAndProfileInfo['dcInteractiveRights'];
+  recentLogonSessionsStatus?: 'available' | 'empty' | 'unavailable';
+  recentLogonSessionsNoteEn?: string;
+  recentLogonSessionsNoteFa?: string;
+  recentLogonSessions?: HelpdeskUserWorkstationLogonEntry[];
+  distinctLoggedInComputers?: HelpdeskUserDistinctComputerEntry[];
 }): HelpdeskUserLogonAndProfileInfo {
   const ws = parseUserWorkstations(params.userWorkstationsRaw);
   const lh = decodeLogonHoursBuffer(params.logonHoursBuf);
@@ -2389,6 +2836,11 @@ function buildLogonAndProfileInfo(params: {
     logonHoursSummaryEn: lh.summaryEn,
     logonHoursSummaryFa: lh.summaryFa,
     dcInteractiveRights: params.dcInteractiveRights,
+    recentLogonSessionsStatus: params.recentLogonSessionsStatus,
+    recentLogonSessionsNoteEn: params.recentLogonSessionsNoteEn,
+    recentLogonSessionsNoteFa: params.recentLogonSessionsNoteFa,
+    recentLogonSessions: params.recentLogonSessions,
+    distinctLoggedInComputers: params.distinctLoggedInComputers,
   };
 }
 
@@ -2970,7 +3422,7 @@ export async function inspectTargetDomainUser(
           err.blockedByException = true;
           throw err;
         }
-        const [evRes, dcRightsRes] = runSecurityStage
+        const [evRes, dcRightsRes, logonSessionsRes] = runSecurityStage
           ? await Promise.all([
               collectUserLockoutSecurityEvents({
                 dcHosts: pdcHost ? [pdcHost, fallbackHost] : [fallbackHost],
@@ -2986,8 +3438,15 @@ export async function inspectTargetDomainUser(
                 adminPassword,
                 winrmProtocol: input.winrmProtocol,
               }).catch(() => null),
+              collectUserRecentLogonSessions({
+                dcHosts: pdcHost ? [pdcHost, fallbackHost, ...dcCandidates] : [fallbackHost, ...dcCandidates],
+                samAccountName: winrmRes.profile.samAccountName,
+                adminUsername,
+                adminPassword,
+                winrmProtocol: input.winrmProtocol,
+              }).catch(() => null),
             ])
-          : [null, null];
+          : [null, null, null];
         if (evRes) {
           winrmRes.security.lockoutEventsStatus = evRes.status;
           winrmRes.security.lockoutEventsNote = evRes.note;
@@ -2996,6 +3455,13 @@ export async function inspectTargetDomainUser(
         }
         if (dcRightsRes && winrmRes.logonAndProfile) {
           winrmRes.logonAndProfile.dcInteractiveRights = dcRightsRes;
+        }
+        if (logonSessionsRes && winrmRes.logonAndProfile) {
+          winrmRes.logonAndProfile.recentLogonSessionsStatus = logonSessionsRes.status;
+          winrmRes.logonAndProfile.recentLogonSessionsNoteEn = logonSessionsRes.noteEn;
+          winrmRes.logonAndProfile.recentLogonSessionsNoteFa = logonSessionsRes.noteFa;
+          winrmRes.logonAndProfile.recentLogonSessions = logonSessionsRes.sessions;
+          winrmRes.logonAndProfile.distinctLoggedInComputers = logonSessionsRes.distinctComputers;
         }
         if (runMailboxStage && winrmRes.mailbox.hasMailbox) {
           const { defaultMailHost, candidates } = buildPrioritizedExchangeCandidates({
@@ -3293,7 +3759,7 @@ export async function inspectTargetDomainUser(
           .slice(0, 4)
       : [];
 
-    const [otherDcResults, secEventsResult, dcRightsResult] = runSecurityStage
+    const [otherDcResults, secEventsResult, dcRightsResult, logonSessionsResult] = runSecurityStage
       ? await Promise.all([
           Promise.all(
             otherDcs.map((h) =>
@@ -3325,6 +3791,15 @@ export async function inspectTargetDomainUser(
             adminUsername,
             adminPassword,
             winrmProtocol: input.winrmProtocol,
+          }),
+          collectUserRecentLogonSessions({
+            dcHosts: pdcHost ? [pdcHost, session.host, ...otherDcs] : [session.host, ...otherDcs],
+            samAccountName: sam,
+            adminUsername,
+            adminPassword,
+            winrmProtocol: input.winrmProtocol,
+            ldapClient: session.client,
+            defaultNamingContext: session.defaultNamingContext,
           }),
         ])
       : [
@@ -3360,6 +3835,19 @@ export async function inspectTargetDomainUser(
               stage === 'overview'
                 ? 'در حال بررسی سیاست ورود محلی دامین کنترلر در مرحله ۲ از ۴...'
                 : 'بررسی سیاست ورود محلی دامین کنترلر در این مرحله درخواست نشده است.',
+          },
+          {
+            status: 'unavailable' as const,
+            noteEn:
+              stage === 'overview'
+                ? 'Logged-in systems & client IPs are loading from Domain Controllers (Step 2/4)...'
+                : 'Logon session telemetry not requested in this stage.',
+            noteFa:
+              stage === 'overview'
+                ? 'در حال استخراج نام سیستم و آدرس IP کاربر از لاگ دامین کنترلرها (مرحله ۲ از ۴)...'
+                : 'دریافت تاریخچه سیستم‌ها و IP در این مرحله درخواست نشده است.',
+            sessions: [] as HelpdeskUserWorkstationLogonEntry[],
+            distinctComputers: [] as HelpdeskUserDistinctComputerEntry[],
           },
         ];
 
@@ -3686,6 +4174,11 @@ export async function inspectTargetDomainUser(
         homeDrive: getFirstAttr(attrs, 'homeDrive'),
         logonHoursBuf: bufs['logonhours']?.[0] || null,
         dcInteractiveRights: dcRightsResult,
+        recentLogonSessionsStatus: logonSessionsResult.status,
+        recentLogonSessionsNoteEn: logonSessionsResult.noteEn,
+        recentLogonSessionsNoteFa: logonSessionsResult.noteFa,
+        recentLogonSessions: logonSessionsResult.sessions,
+        distinctLoggedInComputers: logonSessionsResult.distinctComputers,
       }),
     };
   } finally {

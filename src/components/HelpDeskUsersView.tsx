@@ -50,6 +50,8 @@ import {
   Monitor,
   FolderOpen,
   Terminal,
+  Network,
+  Globe,
   X,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
@@ -3396,6 +3398,261 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                   </div>
                 );
               })()}
+
+              {/* Full-Width Section: Logged-In Systems & Client IP History (Extracted from AD & Domain Controller Logs) */}
+              {(() => {
+                const lp = data.logonAndProfile;
+                const distinctComputers = lp?.distinctLoggedInComputers || [];
+                const recentSessions = lp?.recentLogonSessions || [];
+                const sessStatus = lp?.recentLogonSessionsStatus;
+
+                return (
+                  <div className={`xl:col-span-12 rounded-xl border p-5 space-y-4 ${surfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        <Network className="w-4 h-4 text-sky-500 shrink-0" />
+                        <span className={textPrimary}>
+                          {isEn
+                            ? 'Logged-In Systems & Client IP History (Active Directory & DC Audit)'
+                            : 'سیستم‌های لاگین‌شده و آدرس IP کاربر (استخراج از لاگ دامین کنترلر و AD)'}
+                        </span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          fieldName={
+                            isEn
+                              ? 'User IP & Logged-In Workstations Discovery'
+                              : 'کشف IP و سیستم‌های لاگین‌شده کاربر از اکتیو دایرکتوری'
+                          }
+                          whatIsIt={
+                            isEn
+                              ? 'Queries Domain Controller Security Audit Logs (Event ID 4624 Logon, 4768 Kerberos TGT, 4769 Kerberos Service, 4776 NTLM) over WinRM and correlates discovered hostnames against Active Directory Computer objects and DNS.'
+                              : 'رویدادهای امنیتی ورود کاربر در دامین کنترلرها (Event 4624 ورود موفق، 4768 تیکت کربروس TGT، 4769 سرویس کربروس و 4776 احراز NTLM) را از طریق WinRM خوانده و با آبجکت Computer در AD و DNS تطبیق می‌دهد.'
+                          }
+                          whyNeeded={
+                            isEn
+                              ? 'Active Directory user objects themselves only store LastLogon timestamp (not client IP or PC name). Correlating DC Security Audit events reveals which PC(s) and IP address(es) the user actually signed into.'
+                              : 'آبجکت کاربر در AD فقط زمان آخرین لاگین را نگه می‌دارد و نام سیستم یا IP را ذخیره نمی‌کند؛ استخراج رویدادهای Security دامین کنترلر دقیقاً نشان می‌دهد کاربر با چه IP و روی کدام سیستم وارد دامین شده است.'
+                          }
+                          example={
+                            isEn
+                              ? 'PC-FIN-04 (Windows 11 Pro) · IP: 10.10.20.45 · Event 4624/4768 via DC01'
+                              : 'PC-FIN-04 · آی‌پی: 10.10.20.45 · رویداد 4624/4768 روی DC01'
+                          }
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {ram.loadingSecurity && !ram.securityLoaded ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-sky-500/15 text-sky-500 font-semibold">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>
+                              {isEn ? 'Querying DC Audit Logs (Step 2/4)...' : 'در حال استعلام از دامین کنترلر (مرحله ۲)...'}
+                            </span>
+                          </span>
+                        ) : sessStatus === 'available' ? (
+                          <>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold font-mono">
+                              {isEn
+                                ? `${distinctComputers.length} System(s) · ${recentSessions.length} Event(s)`
+                                : `${distinctComputers.length} سیستم · ${recentSessions.length} رویداد`}
+                            </span>
+                            {distinctComputers[0]?.lastSeenIp && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(distinctComputers[0].lastSeenIp, 'latest-user-ip')}
+                                title={isEn ? 'Copy latest observed IP' : 'کپی آخرین آی‌پی مشاهده‌شده'}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 text-sky-500 font-mono font-semibold hover:bg-sky-500/25 cursor-pointer"
+                                dir="ltr"
+                              >
+                                <Globe className="w-3 h-3" />
+                                <span>{distinctComputers[0].lastSeenIp}</span>
+                                {copiedKey === 'latest-user-ip' ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3 opacity-70" />
+                                )}
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-slate-500/15 text-slate-400 font-medium">
+                            {sessStatus === 'empty'
+                              ? isEn
+                                ? '0 Recent Events'
+                                : '۰ رویداد اخیر'
+                              : isEn
+                              ? 'DC Log Unavailable'
+                              : 'لاگ DC در دسترس نبود'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {distinctComputers.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {distinctComputers.map((comp, ci) => {
+                          const primaryIp = comp.lastSeenIp || comp.resolvedIpv4;
+                          return (
+                            <div
+                              key={`${comp.computerName}-${comp.lastSeenIp}-${ci}`}
+                              className={`rounded-lg border p-3.5 space-y-2 ${subSurfaceBg}`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <Monitor className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopy(comp.computerName, `comp-name-${ci}`)}
+                                      className={`font-mono text-xs font-bold truncate hover:underline cursor-pointer ${textPrimary}`}
+                                      dir="ltr"
+                                      title={isEn ? 'Copy computer name' : 'کپی نام سیستم'}
+                                    >
+                                      {comp.computerName}
+                                    </button>
+                                    {copiedKey === `comp-name-${ci}` && (
+                                      <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                                    )}
+                                  </div>
+                                  {comp.dnsHostName && (
+                                    <div className={`text-[10px] font-mono truncate ${textMuted}`} dir="ltr">
+                                      {comp.dnsHostName}
+                                    </div>
+                                  )}
+                                </div>
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500 text-[10px] font-mono font-semibold shrink-0">
+                                  ×{comp.logonCountObserved}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]" dir="ltr">
+                                {primaryIp ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(primaryIp, `comp-ip-${ci}`)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono font-semibold cursor-pointer ${
+                                      isLightMode
+                                        ? 'bg-white border-sky-200 text-sky-700 hover:bg-sky-50'
+                                        : 'bg-slate-900 border-sky-500/35 text-sky-300 hover:bg-slate-800'
+                                    }`}
+                                    title={isEn ? 'Copy IP address' : 'کپی آدرس IP'}
+                                  >
+                                    <Globe className="w-3 h-3 text-sky-500" />
+                                    <span>{primaryIp}</span>
+                                    {copiedKey === `comp-ip-${ci}` ? (
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="w-3 h-3 opacity-60" />
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className={`text-[10px] font-mono ${textMuted}`}>
+                                    {isEn ? 'IP: Not recorded / DNS unresolved' : 'IP ثبت نشده / DNS نامشخص'}
+                                  </span>
+                                )}
+                                {comp.resolvedIpv4 && comp.lastSeenIp && comp.resolvedIpv4 !== comp.lastSeenIp && (
+                                  <span className={`text-[10px] font-mono ${textMuted}`}>
+                                    DNS: {comp.resolvedIpv4}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className={`text-[11px] space-y-0.5 pt-1 border-t ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+                                <div className={`truncate ${textSecondary}`}>
+                                  {isEn ? comp.logonTypeLabelEn : comp.logonTypeLabelFa}
+                                </div>
+                                {comp.operatingSystem && (
+                                  <div className={`text-[10px] font-mono truncate ${textMuted}`} dir="ltr">
+                                    OS: {comp.operatingSystem}
+                                  </div>
+                                )}
+                                <div className={`flex items-center justify-between gap-2 text-[10px] ${textMuted}`}>
+                                  <span className="font-mono" dir="ltr">
+                                    {formatDateDisplay(comp.lastLogonAt, isEn)}
+                                  </span>
+                                  <span className="font-mono truncate" dir="ltr">
+                                    DC: {comp.dcHost}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {recentSessions.length > 0 ? (
+                      <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+                        <div className={`px-3 py-2 border-b flex items-center justify-between text-[11px] font-semibold ${isLightMode ? 'border-slate-200' : 'border-slate-800'} ${textSecondary}`}>
+                          <span className="flex items-center gap-1.5">
+                            <History className="w-3.5 h-3.5 text-sky-500" />
+                            <span>
+                              {isEn
+                                ? 'Recent Logon & Kerberos Auth Audit Events (Last 7 Days)'
+                                : 'سوابق اخیر ورود و احراز هویت روی سیستم‌ها (۷ روز گذشته)'}
+                            </span>
+                          </span>
+                          <span className={`font-mono ${textMuted}`}>{recentSessions.length}</span>
+                        </div>
+                        <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                          <table className="w-full text-[11px] text-start border-collapse">
+                            <thead>
+                              <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-slate-800 text-slate-400'}`}>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'Event' : 'رویداد'}</th>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'Logon Type' : 'نوع ورود'}</th>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'Computer / System' : 'نام سیستم'}</th>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'Client IP' : 'آدرس IP'}</th>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'Time' : 'زمان'}</th>
+                                <th className="py-1.5 px-2.5 font-medium text-start">{isEn ? 'DC' : 'دامین کنترلر'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className={`divide-y ${isLightMode ? 'divide-slate-200/70' : 'divide-slate-800/70'}`}>
+                              {recentSessions.slice(0, 15).map((s, si) => (
+                                <tr key={`${s.eventId}-${s.timestamp}-${s.sourceIp}-${si}`}>
+                                  <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500 font-mono text-[10px] font-bold">
+                                      {s.eventId}
+                                    </span>
+                                  </td>
+                                  <td className={`py-1.5 px-2.5 ${textSecondary}`}>
+                                    <div>{isEn ? s.logonTypeLabelEn : s.logonTypeLabelFa}</div>
+                                    {s.serviceName && (
+                                      <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
+                                        {s.serviceName}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className={`py-1.5 px-2.5 font-mono font-semibold ${textPrimary}`} dir="ltr">
+                                    {s.computerName || s.dnsHostName || '-'}
+                                  </td>
+                                  <td className={`py-1.5 px-2.5 font-mono ${textSecondary}`} dir="ltr">
+                                    {s.sourceIp || s.resolvedIpv4 || '-'}
+                                  </td>
+                                  <td className={`py-1.5 px-2.5 font-mono whitespace-nowrap ${textMuted}`} dir="ltr">
+                                    {formatDateDisplay(s.timestamp, isEn)}
+                                  </td>
+                                  <td className={`py-1.5 px-2.5 font-mono ${textMuted}`} dir="ltr">
+                                    {s.dcHost}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className={`rounded-lg border p-3 text-[11px] leading-relaxed ${subSurfaceBg} ${textMuted}`}>
+                        {isEn
+                          ? lp?.recentLogonSessionsNoteEn ||
+                            'No recent logon workstation or client IP records returned yet.'
+                          : lp?.recentLogonSessionsNoteFa ||
+                            'هنوز رکوردی از نام سیستم یا آدرس IP ورود کاربر از دامین کنترلر دریافت نشده است.'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -3877,10 +4134,31 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                         label: isEn ? 'Last AD Modification' : 'آخرین تغییر در AD',
                         value: formatDateDisplay(data.profile.whenChanged, isEn),
                       },
+                      {
+                        label: isEn ? 'Latest Observed System (DC Log)' : 'آخرین سیستم لاگین‌شده (لاگ DC)',
+                        value:
+                          data.logonAndProfile?.distinctLoggedInComputers?.[0]?.computerName ||
+                          (ram.loadingSecurity && !ram.securityLoaded
+                            ? isEn
+                              ? 'Checking...'
+                              : 'در حال بررسی...'
+                            : '-'),
+                      },
+                      {
+                        label: isEn ? 'Latest Observed Client IP' : 'آخرین IP مشاهده‌شده کاربر',
+                        value:
+                          data.logonAndProfile?.distinctLoggedInComputers?.[0]?.lastSeenIp ||
+                          data.logonAndProfile?.distinctLoggedInComputers?.[0]?.resolvedIpv4 ||
+                          (ram.loadingSecurity && !ram.securityLoaded
+                            ? isEn
+                              ? 'Checking...'
+                              : 'در حال بررسی...'
+                            : '-'),
+                      },
                     ].map((row, i) => (
                       <div key={i} className={`rounded-lg border p-3 ${subSurfaceBg}`}>
                         <div className={`text-[11px] mb-1 ${textMuted}`}>{row.label}</div>
-                        <div className={`text-xs font-semibold font-mono ${textPrimary}`}>{row.value}</div>
+                        <div className={`text-xs font-semibold font-mono ${textPrimary}`} dir="ltr">{row.value}</div>
                       </div>
                     ))}
                   </div>
