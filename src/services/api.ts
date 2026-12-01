@@ -2416,6 +2416,179 @@ export async function disconnectHelpdeskEndpointShare(
   return res.json();
 }
 
+export interface HelpdeskMappedShareRegistryEntry {
+  orderIndex: number;
+  sid: string;
+  ownerUser: string;
+  profileState: 'loaded' | 'offline';
+  driveLetter: string;
+  remotePath: string;
+  userName: string;
+  providerName: string;
+  providerType: number;
+  connectionType: number;
+  deferFlags: number;
+  registryPath: string;
+}
+
+export interface HelpdeskMappedShareRegistryBackupRecord {
+  id: string;
+  targetIp: string;
+  hostname: string;
+  loggedInUser: string;
+  loggedInUserSid: string;
+  actorName: string;
+  note?: string;
+  includeOfflineProfiles: boolean;
+  entryCount: number;
+  entries: HelpdeskMappedShareRegistryEntry[];
+  regContent: string;
+  createdAt: string;
+  lastRestoredAt?: string;
+  lastRestoredBy?: string;
+}
+
+export interface HelpdeskMappedShareRestorePlanItem {
+  orderIndex: number;
+  sid: string;
+  ownerUser?: string;
+  originalDriveLetter: string;
+  targetDriveLetter: string;
+  remotePath: string;
+  userName?: string;
+  providerName?: string;
+  providerType?: number;
+  connectionType?: number;
+  deferFlags?: number;
+  enabled: boolean;
+}
+
+export interface HelpdeskShareRegistryRestoreResult {
+  targetIp: string;
+  protocolUsed: string;
+  osFamily: 'windows' | 'linux';
+  action: 'share_registry_restore';
+  success: boolean;
+  hostname: string;
+  loggedInUser: string;
+  loggedInUserSid: string;
+  totalRequested: number;
+  restoredCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: Array<{
+    orderIndex: number;
+    sid: string;
+    ownerUser: string;
+    originalDriveLetter: string;
+    targetDriveLetter: string;
+    remotePath: string;
+    registryPath: string;
+    status: 'restored' | 'skipped_exists' | 'failed';
+    message: string;
+  }>;
+  message: string;
+  messageFa: string;
+  executedAt: string;
+}
+
+export async function backupHelpdeskSharesRegistry(
+  payload: HelpdeskConnectionPayload & {
+    includeOfflineProfiles?: boolean;
+    note?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: HelpdeskMappedShareRegistryBackupRecord;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/shares/registry/backup`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to back up mapped network drives registry');
+  return res.json();
+}
+
+export async function listHelpdeskSharesRegistryBackups(params?: {
+  targetIp?: string;
+  limit?: number;
+}): Promise<{
+  success: boolean;
+  scope: 'all' | 'own';
+  backups: HelpdeskMappedShareRegistryBackupRecord[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.targetIp) qs.set('targetIp', params.targetIp);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const query = qs.toString();
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/shares/registry/backups${query ? `?${query}` : ''}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    }
+  );
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to fetch mapped network drive registry backups');
+  return res.json();
+}
+
+export async function parseHelpdeskSharesRegistryImport(content: string): Promise<{
+  success: boolean;
+  data: {
+    format: 'json' | 'reg';
+    hostname: string;
+    targetIp: string;
+    entries: HelpdeskMappedShareRegistryEntry[];
+    regContent: string;
+  };
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/shares/registry/parse`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to parse registry backup file');
+  return res.json();
+}
+
+export async function restoreHelpdeskSharesRegistry(
+  payload: HelpdeskConnectionPayload & {
+    items: HelpdeskMappedShareRestorePlanItem[];
+    overwriteExisting?: boolean;
+    cleanupOldLetterOnRename?: boolean;
+    backupId?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: HelpdeskShareRegistryRestoreResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/shares/registry/restore`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to restore mapped network drives registry');
+  return res.json();
+}
+
+export async function deleteHelpdeskSharesRegistryBackup(id: string): Promise<{ success: boolean }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/shares/registry/backups/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      cache: 'no-store',
+    }
+  );
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to delete registry backup');
+  return res.json();
+}
+
 export async function fetchHelpdeskEndpointLogons(
   payload: HelpdeskConnectionPayload & {
     hoursBack?: number;

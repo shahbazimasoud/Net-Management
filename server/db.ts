@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import { hashPassword } from './auth';
 import { encryptServerSecret, decryptServerSecret, decryptServerSecretWithMeta, decryptVaultSecret, decryptVaultSecretWithMeta } from './vaultCrypto';
 import type { HelpdeskNotificationConfig, HelpdeskNotificationRecipientMode } from '../src/types';
+import type { HelpdeskMappedShareRegistryBackupRecord } from './helpdeskShareRegistry';
 
 const currentDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
 
@@ -319,6 +320,7 @@ export interface FallbackStore {
   helpdesk_group_history?: HelpdeskGroupHistoryRecord[];
   helpdesk_switch_locator_history?: HelpdeskSwitchLocatorHistoryRecord[];
   helpdesk_fortigate_history?: HelpdeskFortigateHistoryRecord[];
+  helpdesk_network_drive_backups?: HelpdeskMappedShareRegistryBackupRecord[];
   helpdesk_exceptions?: HelpdeskExceptionRecord[];
   external_api_integrations?: ExternalApiIntegrationRecord[];
 }
@@ -1791,6 +1793,9 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!Array.isArray(store.helpdesk_exceptions)) {
     store.helpdesk_exceptions = [];
+  }
+  if (!Array.isArray(store.helpdesk_network_drive_backups)) {
+    store.helpdesk_network_drive_backups = [];
   }
   if (!Array.isArray(store.external_api_integrations)) {
     store.external_api_integrations = [];
@@ -3532,6 +3537,18 @@ export async function initDatabase(): Promise<void> {
       `);
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_helpdesk_fortigate_history_ts ON helpdesk_fortigate_history(checked_at DESC)"
+      );
+
+      // 36c. HelpDesk Mapped Network Drives Registry Backups (Strictly HKU\<SID>\Network ONLY)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS helpdesk_network_drive_backups (
+          id VARCHAR(128) PRIMARY KEY,
+          data JSONB NOT NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_helpdesk_nd_backups_ts ON helpdesk_network_drive_backups(created_at DESC)"
       );
 
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
@@ -18247,4 +18264,219 @@ export async function deleteExternalApiIntegrationInDb(id: string): Promise<bool
     }
   }
   return deletedInPg || store.external_api_integrations.length < beforeLen;
+}
+
+// ============================================================================
+// HelpDesk Mapped Network Drives Registry Backups (Strictly HKU\<SID>\Network)
+// ============================================================================
+
+let helpdeskNetworkDriveBackupsTableReady = false;
+
+async function ensureHelpdeskNetworkDriveBackupsTable(): Promise<void> {
+  if (helpdeskNetworkDriveBackupsTableReady || !isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS helpdesk_network_drive_backups (
+      id VARCHAR(128) PRIMARY KEY,
+      data JSONB NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_helpdesk_nd_backups_ts ON helpdesk_network_drive_backups(created_at DESC)`
+  );
+  helpdeskNetworkDriveBackupsTableReady = true;
+}
+
+export async function saveHelpdeskNetworkDriveBackupToDb(
+  record: HelpdeskMappedShareRegistryBackupRecord
+): Promise<HelpdeskMappedShareRegistryBackupRecord> {
+  const store = loadFallbackStore();
+  if (!Array.isArray(store.helpdesk_network_drive_backups)) {
+    store.helpdesk_network_drive_backups = [];
+  }
+  store.helpdesk_network_drive_backups = [
+    record,
+    ...store.helpdesk_network_drive_backups.filter((r) => r?.id !== record.id),
+  ].slice(0, 500);
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskNetworkDriveBackupsTable();
+      await pool.query(
+        `INSERT INTO helpdesk_network_drive_backups (id, data, created_at)
+         VALUES ($1, $2::jsonb, $3::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, created_at = EXCLUDED.created_at`,
+        [record.id, JSON.stringify(record), record.createdAt || new Date().toISOString()]
+      );
+    } catch (e: any) {
+      console.warn('[DB] saveHelpdeskNetworkDriveBackupToDb pg error:', e?.message || e);
+    }
+  }
+  return record;
+}
+
+export async function listHelpdeskNetworkDriveBackupsFromDb(params?: {
+  targetIp?: string;
+  actorAliases?: string[];
+  limit?: number;
+}): Promise<HelpdeskMappedShareRegistryBackupRecord[]> {
+  let rows: HelpdeskMappedShareRegistryBackupRecord[] = [];
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskNetworkDriveBackupsTable();
+      const res = await pool.query(
+        `SELECT data FROM helpdesk_network_drive_backups ORDER BY created_at DESC LIMIT 500`
+      );
+      rows = res.rows.map((r: any) => (typeof r.data === 'string' ? JSON.parse(r.data) : r.data));
+      if (rows.length === 0) {
+        const fb = loadFallbackStore();
+        if (Array.isArray(fb.helpdesk_network_drive_backups) && fb.helpdesk_network_drive_backups.length > 0) {
+          rows = fb.helpdesk_network_drive_backups;
+          for (const item of rows.slice(0, 200)) {
+            if (item?.id) {
+              await pool.query(
+                `INSERT INTO helpdesk_network_drive_backups (id, data, created_at)
+                 VALUES ($1, $2::jsonb, $3::timestamptz)
+                 ON CONFLICT (id) DO NOTHING`,
+                [String(item.id), JSON.stringify(item), item.createdAt || new Date().toISOString()]
+              );
+            }
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn('[DB] listHelpdeskNetworkDriveBackupsFromDb pg fallback:', e?.message || e);
+      const fb = loadFallbackStore();
+      rows = Array.isArray(fb.helpdesk_network_drive_backups) ? fb.helpdesk_network_drive_backups : [];
+    }
+  } else {
+    const fb = loadFallbackStore();
+    rows = Array.isArray(fb.helpdesk_network_drive_backups) ? fb.helpdesk_network_drive_backups : [];
+  }
+
+  rows = [...rows].sort(
+    (a, b) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+  );
+
+  if (params?.actorAliases !== undefined) {
+    const actorSet = normalizeActorMatchSet(params.actorAliases);
+    rows = actorSet
+      ? rows.filter((r) => actorSet.has(String(r?.actorName || '').trim().toLowerCase()))
+      : [];
+  }
+
+  const targetIpFilter = String(params?.targetIp || '').trim().toLowerCase();
+  if (targetIpFilter) {
+    rows = rows.filter(
+      (r) =>
+        String(r?.targetIp || '').trim().toLowerCase() === targetIpFilter ||
+        String(r?.hostname || '').trim().toLowerCase() === targetIpFilter
+    );
+  }
+
+  const limit = Math.max(1, Math.min(200, Number(params?.limit || 100)));
+  return rows.slice(0, limit);
+}
+
+export async function getHelpdeskNetworkDriveBackupByIdFromDb(
+  id: string,
+  actorAliases?: string[]
+): Promise<HelpdeskMappedShareRegistryBackupRecord | null> {
+  const all = await listHelpdeskNetworkDriveBackupsFromDb({ actorAliases, limit: 500 });
+  return all.find((r) => r.id === id) || null;
+}
+
+export async function markHelpdeskNetworkDriveBackupRestoredInDb(
+  id: string,
+  restoredBy: string
+): Promise<void> {
+  const restoredAt = new Date().toISOString();
+  const store = loadFallbackStore();
+  if (Array.isArray(store.helpdesk_network_drive_backups)) {
+    const idx = store.helpdesk_network_drive_backups.findIndex((r) => r?.id === id);
+    if (idx >= 0) {
+      store.helpdesk_network_drive_backups[idx] = {
+        ...store.helpdesk_network_drive_backups[idx],
+        lastRestoredAt: restoredAt,
+        lastRestoredBy: restoredBy,
+      };
+      saveFallbackStore(store);
+    }
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskNetworkDriveBackupsTable();
+      const chk = await pool.query(`SELECT data FROM helpdesk_network_drive_backups WHERE id = $1`, [id]);
+      if (chk.rows.length > 0) {
+        const rec = typeof chk.rows[0].data === 'string' ? JSON.parse(chk.rows[0].data) : chk.rows[0].data;
+        const next = { ...rec, lastRestoredAt: restoredAt, lastRestoredBy: restoredBy };
+        await pool.query(
+          `UPDATE helpdesk_network_drive_backups SET data = $2::jsonb WHERE id = $1`,
+          [id, JSON.stringify(next)]
+        );
+      }
+    } catch (e: any) {
+      console.warn('[DB] markHelpdeskNetworkDriveBackupRestoredInDb pg error:', e?.message || e);
+    }
+  }
+}
+
+export async function deleteHelpdeskNetworkDriveBackupFromDb(
+  id: string,
+  actorAliases?: string[]
+): Promise<{ deleted: boolean }> {
+  const actorSet = actorAliases !== undefined ? normalizeActorMatchSet(actorAliases) : null;
+  if (actorAliases !== undefined && !actorSet) {
+    return { deleted: false };
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.helpdesk_network_drive_backups)
+    ? store.helpdesk_network_drive_backups
+    : [];
+  const beforeLen = list.length;
+  store.helpdesk_network_drive_backups = list.filter((r) => {
+    if (r?.id !== id) return true;
+    if (actorSet && !actorSet.has(String(r?.actorName || '').trim().toLowerCase())) {
+      return true;
+    }
+    return false;
+  });
+  const deletedInFallback = store.helpdesk_network_drive_backups.length < beforeLen;
+  if (deletedInFallback) {
+    saveFallbackStore(store);
+  }
+
+  await ensurePostgresConnection();
+  let deletedInPg = false;
+  if (isPostgresReady && pool) {
+    try {
+      await ensureHelpdeskNetworkDriveBackupsTable();
+      if (actorSet) {
+        const chk = await pool.query(
+          `SELECT data FROM helpdesk_network_drive_backups WHERE id = $1`,
+          [id]
+        );
+        if (chk.rows.length > 0) {
+          const rec = typeof chk.rows[0].data === 'string' ? JSON.parse(chk.rows[0].data) : chk.rows[0].data;
+          if (!actorSet.has(String(rec?.actorName || '').trim().toLowerCase())) {
+            return { deleted: false };
+          }
+        }
+      }
+      const res = await pool.query(
+        `DELETE FROM helpdesk_network_drive_backups WHERE id = $1`,
+        [id]
+      );
+      deletedInPg = (res.rowCount || 0) > 0;
+    } catch (e: any) {
+      console.warn('[DB] deleteHelpdeskNetworkDriveBackupFromDb pg error:', e?.message || e);
+    }
+  }
+  return { deleted: deletedInPg || deletedInFallback };
 }

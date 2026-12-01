@@ -139,7 +139,14 @@ import {
   inspectEndpointCredentials,
   executeEndpointCredentialAction,
   HelpdeskCredentialActionType,
+  backupEndpointMappedSharesRegistry,
+  restoreEndpointMappedSharesRegistry,
 } from './helpdeskService';
+import {
+  HelpdeskMappedShareRegistryBackupRecord,
+  buildMappedSharesRegContent,
+  parseMappedSharesBackupImport,
+} from './helpdeskShareRegistry';
 import {
   inspectTargetDomainUser,
   inspectTargetDomainMailbox,
@@ -323,6 +330,10 @@ import {
   createHelpdeskExceptionInDb,
   updateHelpdeskExceptionInDb,
   deleteHelpdeskExceptionInDb,
+  saveHelpdeskNetworkDriveBackupToDb,
+  listHelpdeskNetworkDriveBackupsFromDb,
+  markHelpdeskNetworkDriveBackupRestoredInDb,
+  deleteHelpdeskNetworkDriveBackupFromDb,
 } from './db';
 import { encryptVaultSecret, decryptVaultSecret, decryptVaultSecretWithMeta } from './vaultCrypto';
 import {
@@ -11990,6 +12001,296 @@ apiRouter.post('/helpdesk/shares/disconnect', async (req: Request, res: Response
       error: msg,
       errorFa: msg,
       rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/shares/registry/backup - Read-only ordered backup strictly from HKEY_USERS\<SID>\Network
+apiRouter.post('/helpdesk/shares/registry/backup', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const includeOfflineProfiles = req.body?.includeOfflineProfiles !== false;
+  const note = req.body?.note ? String(req.body.note).replace(/[\r\n\0]/g, '').trim().slice(0, 200) : '';
+
+  try {
+    const collected = await backupEndpointMappedSharesRegistry({
+      ...target,
+      includeOfflineProfiles,
+    });
+    const backupId = `ndb-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+    const record: HelpdeskMappedShareRegistryBackupRecord = {
+      id: backupId,
+      targetIp: collected.targetIp,
+      hostname: collected.hostname,
+      loggedInUser: collected.loggedInUser,
+      loggedInUserSid: collected.loggedInUserSid,
+      actorName: auth.actorName,
+      note: note || undefined,
+      includeOfflineProfiles: collected.includeOfflineProfiles,
+      entryCount: collected.entries.length,
+      entries: collected.entries,
+      regContent: collected.regContent,
+      createdAt: collected.collectedAt,
+    };
+    await saveHelpdeskNetworkDriveBackupToDb(record);
+
+    await addPortalAuditLog({
+      category: 'system',
+      action: 'helpdesk_shares_registry_backup',
+      title: `بکاپ رجیستری درایوهای اشتراکی از ${record.targetIp} (${record.entryCount} مورد)`,
+      title_en: `HelpDesk Network Drives Registry Backup on ${record.targetIp} (${record.entryCount} entry/entries)`,
+      description: `بکاپ ترتیبی فقط از کلیدهای HKU\\<SID>\\Network روی ${record.hostname} با ${record.entryCount} درایو اشتراکی ذخیره شد.`,
+      description_en: `Captured ordered backup strictly from HKU\\<SID>\\Network on ${record.hostname} (${record.entryCount} entry/entries).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: record.targetIp,
+      clientIp: auth.clientIp,
+      metadata: {
+        backupId: record.id,
+        targetIp: record.targetIp,
+        hostname: record.hostname,
+        entryCount: record.entryCount,
+        includeOfflineProfiles: record.includeOfflineProfiles,
+        protocol: collected.protocolUsed,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: record,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to back up mapped network drives registry');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_shares_registry_backup_failed',
+      title: `خطا در بکاپ رجیستری درایوهای اشتراکی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Network Drives Registry Backup Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|blocked|required|only supported/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// GET /helpdesk/shares/registry/backups - List stored registry backups (optionally filtered by targetIp)
+apiRouter.get('/helpdesk/shares/registry/backups', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    const canViewAll = Boolean(auth.isSuperAdmin);
+    const actorAliases = canViewAll
+      ? undefined
+      : Array.from(
+          new Set(
+            [auth.actorName, auth.user?.username]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+    const targetIp = String(req.query.targetIp || '').trim();
+    const backups = await listHelpdeskNetworkDriveBackupsFromDb({
+      targetIp: targetIp || undefined,
+      actorAliases,
+      limit: Number(req.query.limit || 100),
+    });
+    return res.json({ success: true, scope: canViewAll ? 'all' : 'own', backups });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: String(err?.message || 'Failed to load mapped drive registry backups'),
+    });
+  }
+});
+
+// POST /helpdesk/shares/registry/parse - Parse & strictly validate uploaded .reg / .json backup (Network keys ONLY)
+apiRouter.post('/helpdesk/shares/registry/parse', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    const rawContent = String(req.body?.content || '');
+    const parsed = parseMappedSharesBackupImport(rawContent);
+    const regContent = buildMappedSharesRegContent(parsed.entries, {
+      hostname: parsed.hostname,
+      targetIp: parsed.targetIp,
+    });
+    return res.json({
+      success: true,
+      data: {
+        format: parsed.format,
+        hostname: parsed.hostname || '',
+        targetIp: parsed.targetIp || '',
+        entries: parsed.entries,
+        regContent,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: String(err?.message || 'Invalid registry backup content'),
+      errorFa: String(err?.message || 'فایل بکاپ رجیستری نامعتبر یا خارج از محدوده Network Drives است.'),
+    });
+  }
+});
+
+// POST /helpdesk/shares/registry/restore - Ordered restore strictly to HKEY_USERS\<SID>\Network\<Letter>
+apiRouter.post('/helpdesk/shares/registry/restore', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'actions');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  const overwriteExisting = req.body?.overwriteExisting !== false;
+  const cleanupOldLetterOnRename = req.body?.cleanupOldLetterOnRename !== false;
+  const backupId = req.body?.backupId ? String(req.body.backupId).trim() : '';
+
+  const rl = checkAndRecordHelpdeskWriteRateLimit(auth.actorName, target.targetIp, 'share_registry_restore');
+  if (!rl.allowed) {
+    await logHelpdeskRateLimitAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      targetIp: target.targetIp,
+      actionName: 'share_registry_restore',
+      rl,
+    });
+    return res.status(429).json({
+      success: false,
+      error: rl.reason,
+      errorFa: rl.reasonFa,
+      rateLimit: rl.status,
+    });
+  }
+
+  try {
+    const data = await restoreEndpointMappedSharesRegistry({
+      ...target,
+      items,
+      overwriteExisting,
+      cleanupOldLetterOnRename,
+    });
+    if (backupId) {
+      await markHelpdeskNetworkDriveBackupRestoredInDb(backupId, auth.actorName).catch(() => {});
+    }
+    await addPortalAuditLog({
+      category: 'system',
+      action: 'helpdesk_shares_registry_restore',
+      title: `ریستور رجیستری درایوهای اشتراکی روی ${data.targetIp} (${data.restoredCount}/${data.totalRequested})`,
+      title_en: `HelpDesk Network Drives Registry Restore on ${data.targetIp} (${data.restoredCount}/${data.totalRequested})`,
+      description: data.messageFa,
+      description_en: data.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'failed',
+      severity: 'warning',
+      targetName: data.targetIp,
+      clientIp: auth.clientIp,
+      metadata: {
+        backupId: backupId || null,
+        targetIp: data.targetIp,
+        hostname: data.hostname,
+        restoredCount: data.restoredCount,
+        skippedCount: data.skippedCount,
+        failedCount: data.failedCount,
+        overwriteExisting,
+        cleanupOldLetterOnRename,
+        protocol: data.protocolUsed,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      data,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to restore mapped network drives registry');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_shares_registry_restore_failed',
+      title: `خطا در ریستور رجیستری درایوهای اشتراکی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Network Drives Registry Restore Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: { backupId: backupId || null, itemCount: items.length },
+    });
+    return res.status(/invalid|blocked|required|duplicate|select|only supported/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// DELETE /helpdesk/shares/registry/backups/:id - Delete a saved network drive registry backup
+apiRouter.delete('/helpdesk/shares/registry/backups/:id', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'actions');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    return res.status(400).json({ success: false, error: 'Backup ID is required.' });
+  }
+  try {
+    const canViewAll = Boolean(auth.isSuperAdmin);
+    const actorAliases = canViewAll
+      ? undefined
+      : Array.from(
+          new Set(
+            [auth.actorName, auth.user?.username]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        );
+    const { deleted } = await deleteHelpdeskNetworkDriveBackupFromDb(id, actorAliases);
+    if (!deleted) {
+      return res.status(404).json({
+        success: false,
+        error: 'Backup not found or access denied.',
+        errorFa: 'بکاپ مورد نظر یافت نشد یا دسترسی حذف ندارید.',
+      });
+    }
+    await addPortalAuditLog({
+      category: 'system',
+      action: 'helpdesk_shares_registry_backup_delete',
+      title: `حذف بکاپ رجیستری درایوهای اشتراکی (${id})`,
+      title_en: `Deleted Network Drives Registry Backup (${id})`,
+      description: `بکاپ رجیستری درایوهای شبکه با شناسه ${id} توسط ${auth.actorName} حذف شد.`,
+      description_en: `Deleted network drives registry backup ${id} by ${auth.actorName}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      clientIp: auth.clientIp,
+      metadata: { backupId: id },
+    }).catch(() => {});
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: String(err?.message || 'Failed to delete network drive registry backup'),
     });
   }
 });

@@ -94,6 +94,7 @@ import {
   Terminal,
   Compass,
   AppWindow,
+  DatabaseBackup,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -181,6 +182,9 @@ import {
   inspectEndpointCredentialsApi,
   executeEndpointCredentialActionApi,
   HelpdeskCredentialActionPayload,
+  HelpdeskMappedShareRegistryBackupRecord,
+  backupHelpdeskSharesRegistry,
+  listHelpdeskSharesRegistryBackups,
 } from '../services/api';
 import {
   HelpdeskSubTab,
@@ -202,6 +206,7 @@ import {
 } from './DeleteConfirmModal';
 import { PrintServerConnectModal } from './helpdesk/PrintServerConnectModal';
 import { NetworkShareMapModal } from './helpdesk/NetworkShareMapModal';
+import { NetworkShareRegistryRestoreModal } from './helpdesk/NetworkShareRegistryRestoreModal';
 import { ServicesStartupTab } from './helpdesk/ServicesStartupTab';
 import { RegionFontsTab } from './helpdesk/RegionFontsTab';
 import { FirewallAntivirusTab } from './helpdesk/FirewallAntivirusTab';
@@ -628,6 +633,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     driveLetter?: string;
     scope?: 'active_user' | 'specific_user' | 'all_users';
   }>({});
+  const [isShareRegistryRestoreModalOpen, setIsShareRegistryRestoreModalOpen] = useState(false);
+  const [shareRegistryBackups, setShareRegistryBackups] = useState<HelpdeskMappedShareRegistryBackupRecord[]>([]);
+  const [backingUpShareRegistry, setBackingUpShareRegistry] = useState(false);
+  const [shareBackupResult, setShareBackupResult] = useState<HelpdeskMappedShareRegistryBackupRecord | null>(null);
+  const [selectedShareBackupForRestore, setSelectedShareBackupForRestore] =
+    useState<HelpdeskMappedShareRegistryBackupRecord | null>(null);
 
   // Module 2B: Workstation User Profiles Inventory & Management
   const userProfilesData = ram.userProfilesData;
@@ -1192,6 +1203,11 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       const res = await fetchHelpdeskEndpointShares(payload);
       setSharesData(res.data);
       if (res.rateLimit) setRateLimit(res.rateLimit);
+      listHelpdeskSharesRegistryBackups({ targetIp: payload.targetIp })
+        .then((bkRes) => {
+          if (Array.isArray(bkRes.backups)) setShareRegistryBackups(bkRes.backups);
+        })
+        .catch(() => {});
     } catch (err: any) {
       setSharesData(null);
       setSharesError(
@@ -2060,6 +2076,56 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       },
     });
     setIsShareMapModalOpen(false);
+  };
+
+  const handleBackupSharesRegistry = async () => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setBackingUpShareRegistry(true);
+    setSharesError(null);
+    setShareBackupResult(null);
+    try {
+      const res = await backupHelpdeskSharesRegistry({
+        ...payload,
+        includeOfflineProfiles: true,
+      });
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      const created = res.data;
+      setShareBackupResult(created);
+      setSelectedShareBackupForRestore(created);
+      setShareRegistryBackups((prev) => [
+        created,
+        ...prev.filter((b) => b.id !== created.id),
+      ]);
+    } catch (err: any) {
+      setSharesError(
+        err?.message ||
+          (isEn
+            ? 'Failed to back up mapped network drives registry.'
+            : 'گرفتن بکاپ رجیستری از درایوهای اشتراکی سیستم ناموفق بود.')
+      );
+    } finally {
+      setBackingUpShareRegistry(false);
+    }
+  };
+
+  const handleMinimizeShareRegistryRestoreModal = () => {
+    dockModal({
+      id: 'modal-helpdesk-share-registry-restore',
+      labelEn: 'Registry Backup & Restore',
+      labelFa: 'بکاپ و ریستور رجیستری درایوها',
+      badge: 'Registry',
+      category: 'system',
+      onRestore: () => {
+        undockModal('modal-helpdesk-share-registry-restore');
+        setIsShareRegistryRestoreModalOpen(true);
+      },
+      onClose: () => {
+        undockModal('modal-helpdesk-share-registry-restore');
+        setIsShareRegistryRestoreModalOpen(false);
+      },
+    });
+    setIsShareRegistryRestoreModalOpen(false);
   };
 
   const handleInspectEvents = async (override?: {
@@ -8185,6 +8251,54 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   {!canExecuteActions ? <Lock className="w-3.5 h-3.5" /> : <FolderPlus className="w-3.5 h-3.5" />}
                   <span>{isEn ? 'Map Shared Folder' : 'مپ کردن شیر فولدر'}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleBackupSharesRegistry()}
+                  disabled={!canRunDiagnostics || backingUpShareRegistry}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
+                  title={
+                    isEn
+                      ? 'Back up mapped network drives strictly from HKU\\<SID>\\Network registry'
+                      : 'بکاپ ترتیبی فقط از کلید رجیستری درایوهای اشتراکی (HKU\\<SID>\\Network)'
+                  }
+                >
+                  {backingUpShareRegistry ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <DatabaseBackup className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isEn ? 'Backup Registry' : 'بکاپ رجیستری درایوها'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    undockModal('modal-helpdesk-share-registry-restore');
+                    setSelectedShareBackupForRestore(null);
+                    setIsShareRegistryRestoreModalOpen(true);
+                  }}
+                  disabled={!canRunDiagnostics}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border disabled:opacity-50 text-xs font-semibold transition cursor-pointer ${
+                    isLightMode
+                      ? 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{isEn ? 'Restore / Backups' : 'ریستور / بکاپ‌ها'}</span>
+                  {shareRegistryBackups.length > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        isLightMode
+                          ? 'bg-indigo-100 text-indigo-800'
+                          : 'bg-indigo-500/20 text-indigo-300'
+                      }`}
+                    >
+                      {shareRegistryBackups.length}
+                    </span>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -8213,6 +8327,75 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 </div>
                 {shareActionResult.rawOutput && (
                   <div className={`font-mono text-[11px] ${textMuted}`}>{shareActionResult.rawOutput}</div>
+                )}
+              </div>
+            )}
+
+            {shareBackupResult && (
+              <div className="p-3.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-indigo-500">
+                    <DatabaseBackup className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isEn
+                        ? `Registry backup captured from ${shareBackupResult.hostname} (${shareBackupResult.entryCount} mapped share(s), HKU\\<SID>\\Network only).`
+                        : `بکاپ رجیستری درایوهای اشتراکی از ${shareBackupResult.hostname} ذخیره شد (${shareBackupResult.entryCount} مورد، محدود به کلید HKU\\<SID>\\Network).`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([shareBackupResult.regContent], {
+                          type: 'text/plain;charset=utf-8',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `network-drives-${shareBackupResult.hostname || shareBackupResult.targetIp}-${shareBackupResult.id}.reg`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        isLightMode
+                          ? 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+                          : 'bg-slate-900 hover:bg-slate-800 text-slate-100 border-slate-700'
+                      }`}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{isEn ? 'Download .reg' : 'دانلود فایل .reg'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        undockModal('modal-helpdesk-share-registry-restore');
+                        setSelectedShareBackupForRestore(shareBackupResult);
+                        setIsShareRegistryRestoreModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{isEn ? 'Review / Restore' : 'بازبینی و ریستور'}</span>
+                    </button>
+                  </div>
+                </div>
+                {shareBackupResult.entries.length > 0 && (
+                  <div dir="ltr" className={`font-mono text-[11px] flex flex-wrap gap-2 ${textMuted}`}>
+                    {shareBackupResult.entries.map((e) => (
+                      <span
+                        key={`${e.orderIndex}-${e.sid}-${e.driveLetter}`}
+                        className={`px-2 py-0.5 rounded border ${
+                          isLightMode
+                            ? 'bg-white/80 border-indigo-200 text-slate-700'
+                            : 'bg-slate-900/80 border-indigo-500/30 text-slate-300'
+                        }`}
+                      >
+                        #{e.orderIndex} {e.driveLetter} → {e.remotePath}
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -17792,6 +17975,30 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         initialScope={shareModalPrefill.scope}
         onRateLimitUpdate={(rl) => setRateLimit(rl)}
         onMapped={(result) => {
+          setShareActionResult(result);
+          handleInspectShares();
+        }}
+      />
+
+      {/* Network Share Registry Backup & Ordered Restore Modal */}
+      <NetworkShareRegistryRestoreModal
+        isOpen={isShareRegistryRestoreModalOpen}
+        onClose={() => setIsShareRegistryRestoreModalOpen(false)}
+        onMinimize={handleMinimizeShareRegistryRestoreModal}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        canRunDiagnostics={canRunDiagnostics}
+        canExecuteActions={canExecuteActions}
+        buildPayload={buildPayload}
+        workstationIp={sharesData?.targetIp || healthData?.targetIp || targetIp.trim()}
+        hostname={sharesData?.hostname || healthData?.hostname || ''}
+        detectedLoggedInUser={sharesData?.loggedInUser || healthData?.loggedInUser || ''}
+        userProfiles={sharesData?.userProfiles || []}
+        usedDriveLetters={sharesData?.usedDriveLetters || []}
+        initialSelectedBackup={selectedShareBackupForRestore}
+        onBackupsChanged={(list) => setShareRegistryBackups(list)}
+        onRateLimitUpdate={(rl) => setRateLimit(rl)}
+        onRestored={(result) => {
           setShareActionResult(result);
           handleInspectShares();
         }}

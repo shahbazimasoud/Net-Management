@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.526.2';
+export const APP_VERSION = '1.527.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.527.0',
+    releaseDate: '2026-12-01',
+    type: 'minor',
+    title: 'بکاپ و ریستور ترتیبی رجیستری درایوهای اشتراکی (HKU\\<SID>\\Network) همراه با مودال بازبینی و ویرایش حروف درایو در Agentless HelpDesk',
+    title_en: 'Add Registry-Only Backup & Ordered Restore Review Modal for Mapped Network Drives in Agentless Endpoint HelpDesk',
+    changes: [
+      'افزودن ماژول تخصصی `server/helpdeskShareRegistry.ts` و توابع WinRM بدون تغییر در سایر بخش‌های رجیستری (`backupEndpointMappedSharesRegistry` و `restoreEndpointMappedSharesRegistry`) با محدودیت قفل‌شده و قطعی صرفاً روی شاخه `HKEY_USERS\\<SID>\\Network\\<DriveLetter>` (خواندن و بازگردانی پروفایل‌های لودشده و آفلاین `NTUSER.DAT` بدون دستکاری هیچ کلید دیگری در رجیستری ویندوز).',
+      'افزودن جدول PostgreSQL (`helpdesk_network_drive_backups` در `server/db.ts`) به همراه مسیرهای API جدید (`/helpdesk/shares/registry/backup`، `/backups`، `/parse`، `/restore` و `DELETE /backups/:id`) دارای کنترل دسترسی RBAC، Rate-Limit، ثبت کامل Audit Log، خروجی استاندارد `.reg` (Windows Registry Editor v5.00) و پارسر ایمن فایل‌های `.reg` / `.json` با رد خودکار هر کلید خارج از محدوده `Network\\<Letter>`.',
+      'افزودن دکمه‌های «بکاپ رجیستری درایوها» و «ریستور / بکاپ‌ها» در بخش `Mapped Network Drives & Shared Folders` و طراحی مودال اختصاصی `NetworkShareRegistryRestoreModal` (دارای دکمه‌های بستن، مینیمایز به ToolsDock و تمام‌صفحه، با حفظ حریم فوتر و تم تیره/روشن) برای نمایش لیست ترتیبی درایوها و حروف پیشنهادی پیش از ریستور، امکان تغییر حرف درایو (`D:` تا `Z:`)، تغییر مسیر UNC، کاربر مقصد یا ترتیب، و دکمه تأیید و ریستور به همان شکل و ترتیب.'
+    ],
+    changes_en: [
+      'Added `server/helpdeskShareRegistry.ts` and strict registry-scoped WinRM backend handlers (`backupEndpointMappedSharesRegistry`, `restoreEndpointMappedSharesRegistry`) confined exclusively to `HKEY_USERS\\<SID>\\Network\\<DriveLetter>` (supporting loaded and offline `NTUSER.DAT` user hives without touching any unrelated registry paths).',
+      'Added PostgreSQL persistence (`helpdesk_network_drive_backups` in `server/db.ts`) and RBAC/audit-protected endpoints (`/helpdesk/shares/registry/backup`, `/backups`, `/parse`, `/restore`, and `DELETE /backups/:id`) with authentic `.reg` v5 export and a strict `.reg`/`.json` import parser that rejects any key outside `Network\\<DriveLetter>`.',
+      'Added "Backup Registry" and "Restore / Backups" controls inside `#hd-section-mapped-shares` (`HelpDeskView.tsx`) plus `NetworkShareRegistryRestoreModal` (with full Close/Minimize/Fullscreen, `bottom-8` clearance, EN/FA i18n, and theme support) letting engineers review exact restore order and drive letters, customize letters/paths/order, or click OK to restore as-is.'
+    ]
+  },
   {
     version: '1.526.2',
     releaseDate: '2026-12-01',

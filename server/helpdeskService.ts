@@ -26,6 +26,14 @@ import {
   runDomainAdminSmbRpcPowerShell,
 } from './helpdeskSmbRpcTransport';
 import { HelpdeskExceptionRecord, HelpdeskExceptionRuleType, listHelpdeskExceptionsFromDb } from './db';
+import {
+  ACTIVE_USER_SID_SENTINEL,
+  HelpdeskMappedShareRegistryEntry,
+  HelpdeskMappedShareRestorePlanItem,
+  buildMappedSharesRegContent,
+  normalizeShareRegistryEntry,
+  validateMappedShareRestorePlan,
+} from './helpdeskShareRegistry';
 
 export type HelpdeskProtocol = 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc' | 'ssh';
 export type HelpdeskResolvedProtocol = 'winrm_https' | 'winrm_http' | 'smb_rpc' | 'ssh';
@@ -48,6 +56,7 @@ export type HelpdeskWriteAction =
   | 'printer_install'
   | 'share_map'
   | 'share_disconnect'
+  | 'share_registry_restore'
   | 'process_terminate'
   | 'temp_clean'
   | 'gpupdate_force'
@@ -10688,6 +10697,511 @@ PY
       managedRuleName,
     },
     rawOutput: String(parsed.output || ''),
+    executedAt: new Date().toISOString(),
+  };
+}
+
+export interface HelpdeskShareRegistryBackupResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  loggedInUser: string;
+  loggedInUserSid: string;
+  includeOfflineProfiles: boolean;
+  entries: HelpdeskMappedShareRegistryEntry[];
+  regContent: string;
+  collectedAt: string;
+}
+
+export interface HelpdeskShareRegistryRestoreItemResult {
+  orderIndex: number;
+  sid: string;
+  ownerUser: string;
+  originalDriveLetter: string;
+  targetDriveLetter: string;
+  remotePath: string;
+  registryPath: string;
+  status: 'restored' | 'skipped_exists' | 'failed';
+  message: string;
+}
+
+export interface HelpdeskShareRegistryRestoreResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  osFamily: 'windows' | 'linux';
+  action: 'share_registry_restore';
+  success: boolean;
+  hostname: string;
+  loggedInUser: string;
+  loggedInUserSid: string;
+  totalRequested: number;
+  restoredCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: HelpdeskShareRegistryRestoreItemResult[];
+  message: string;
+  messageFa: string;
+  executedAt: string;
+}
+
+export async function backupEndpointMappedSharesRegistry(
+  input: HelpdeskTargetInput & {
+    includeOfflineProfiles?: boolean;
+  }
+): Promise<HelpdeskShareRegistryBackupResult> {
+  const includeOfflineProfiles = input.includeOfflineProfiles !== false;
+
+  const ps = `
+$ErrorActionPreference = 'SilentlyContinue'
+$includeOffline = ${includeOfflineProfiles ? '$true' : '$false'}
+${PS_HELPDESK_DETECT_LOGGED_USER}
+
+$profileRows = @()
+$sidToName = @{}
+$seenSid = @{}
+
+try {
+  $plist = Get-ChildItem -Path 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList' -ErrorAction SilentlyContinue
+  foreach ($pk in $plist) {
+    $sid = [string]$pk.PSChildName
+    if ($sid -notmatch '^S-1-5-21-[0-9-]{6,120}$') { continue }
+    $props = Get-ItemProperty -Path $pk.PSPath -ErrorAction SilentlyContinue
+    $pPath = if ($props -and $props.ProfileImagePath) { [string]$props.ProfileImagePath } else { '' }
+    $acctName = ''
+    try {
+      $sidObj = New-Object System.Security.Principal.SecurityIdentifier($sid)
+      $acctName = $sidObj.Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+      if ($pPath) { $acctName = Split-Path -Path $pPath -Leaf } else { $acctName = $sid }
+    }
+    $isLoaded = Test-Path ("Registry::HKEY_USERS\\" + $sid)
+    $sidToName[$sid] = $acctName
+    $seenSid[$sid] = $true
+    $profileRows += [PSCustomObject]@{
+      sid = $sid
+      username = $acctName
+      profilePath = $pPath
+      isLoaded = $isLoaded
+      isActive = ($userSid -and $sid -eq $userSid)
+    }
+  }
+} catch {}
+
+if ($userSid -and $userSid -match '^S-1-5-21-[0-9-]{6,120}$' -and -not $seenSid.ContainsKey($userSid)) {
+  $acctName = if ($loggedUser) { $loggedUser } else { $userSid }
+  $sidToName[$userSid] = $acctName
+  $seenSid[$userSid] = $true
+  $profileRows += [PSCustomObject]@{
+    sid = $userSid
+    username = $acctName
+    profilePath = ''
+    isLoaded = (Test-Path ("Registry::HKEY_USERS\\" + $userSid))
+    isActive = $true
+  }
+}
+
+$orderedProfiles = @($profileRows | Sort-Object -Property @{Expression='isActive';Descending=$true}, @{Expression='isLoaded';Descending=$true}, @{Expression='username';Descending=$false})
+$entries = @()
+
+function Read-NetworkRegistryEntries($hiveRoot, $realSid, $ownerName, $profState) {
+  $list = @()
+  $netRoot = "$hiveRoot\\Network"
+  if (-not (Test-Path $netRoot)) { return $list }
+  foreach ($nk in (Get-ChildItem -Path $netRoot -ErrorAction SilentlyContinue | Sort-Object -Property PSChildName)) {
+    $letter = ([string]$nk.PSChildName).Trim().ToUpper()
+    if ($letter -notmatch '^[D-Z]$') { continue }
+    $props = Get-ItemProperty -Path $nk.PSPath -ErrorAction SilentlyContinue
+    $remote = if ($props -and $props.RemotePath) { [string]$props.RemotePath } else { '' }
+    if (-not $remote) { continue }
+    $uName = if ($props -and $null -ne $props.UserName) { [string]$props.UserName } else { '' }
+    $prov = if ($props -and $props.ProviderName) { [string]$props.ProviderName } else { 'Microsoft Windows Network' }
+    $pType = if ($props -and $null -ne $props.ProviderType) { [int64]$props.ProviderType } else { 131072 }
+    $cType = if ($props -and $null -ne $props.ConnectionType) { [int64]$props.ConnectionType } else { 1 }
+    $dFlags = if ($props -and $null -ne $props.DeferFlags) { [int64]$props.DeferFlags } else { 4 }
+    $list += [PSCustomObject]@{
+      sid = $realSid
+      ownerUser = $ownerName
+      profileState = $profState
+      driveLetter = ($letter + ':')
+      remotePath = $remote
+      userName = $uName
+      providerName = $prov
+      providerType = $pType
+      connectionType = $cType
+      deferFlags = $dFlags
+    }
+  }
+  return $list
+}
+
+foreach ($pr in $orderedProfiles) {
+  $sid = [string]$pr.sid
+  $owner = [string]$pr.username
+  if (Test-Path ("Registry::HKEY_USERS\\" + $sid)) {
+    $entries += Read-NetworkRegistryEntries ("Registry::HKEY_USERS\\" + $sid) $sid $owner 'loaded'
+  } elseif ($includeOffline -and $pr.profilePath) {
+    $ntDat = Join-Path ([string]$pr.profilePath) 'NTUSER.DAT'
+    if (Test-Path $ntDat) {
+      $tmpName = 'NetTopoBk_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+      & reg.exe load ("HKU\\" + $tmpName) $ntDat 2>&1 | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        try {
+          $entries += Read-NetworkRegistryEntries ("Registry::HKEY_USERS\\" + $tmpName) $sid $owner 'offline'
+        } finally {
+          [gc]::Collect()
+          [gc]::WaitForPendingFinalizers()
+          Start-Sleep -Milliseconds 150
+          & reg.exe unload ("HKU\\" + $tmpName) 2>&1 | Out-Null
+        }
+      }
+    }
+  }
+}
+
+[PSCustomObject]@{
+  hostname = $env:COMPUTERNAME
+  loggedInUser = $loggedUser
+  loggedInUserSid = $userSid
+  entries = $entries
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+  const lx = `
+python3 - <<'PY'
+import json
+print(json.dumps({"hostname": "", "loggedInUser": "", "loggedInUserSid": "", "entries": []}))
+PY
+`;
+
+  const execRes = await executeHardcodedScripts({ ...input, timeoutMs: 40000 }, ps, lx);
+  if (execRes.osFamily !== 'windows') {
+    throw new Error(
+      'Windows Registry backup of mapped network drives (HKEY_USERS\\<SID>\\Network) is only supported on Windows endpoints.'
+    );
+  }
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'backup mapped shares registry');
+  const rawEntries = Array.isArray(parsed.entries)
+    ? parsed.entries
+    : parsed.entries
+    ? [parsed.entries]
+    : [];
+
+  const entries: HelpdeskMappedShareRegistryEntry[] = [];
+  rawEntries.forEach((raw: any) => {
+    try {
+      entries.push(normalizeShareRegistryEntry(raw, entries.length + 1));
+    } catch {
+      // Skip malformed non-UNC or non-standard subkeys safely
+    }
+  });
+
+  const collectedAt = new Date().toISOString();
+  const hostname = String(parsed.hostname || execRes.host);
+  const regContent = buildMappedSharesRegContent(entries, {
+    hostname,
+    targetIp: execRes.host,
+    createdAt: collectedAt,
+  });
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname,
+    loggedInUser: String(parsed.loggedInUser || ''),
+    loggedInUserSid: String(parsed.loggedInUserSid || ''),
+    includeOfflineProfiles,
+    entries,
+    regContent,
+    collectedAt,
+  };
+}
+
+export async function restoreEndpointMappedSharesRegistry(
+  input: HelpdeskTargetInput & {
+    items: HelpdeskMappedShareRestorePlanItem[];
+    overwriteExisting?: boolean;
+    cleanupOldLetterOnRename?: boolean;
+  }
+): Promise<HelpdeskShareRegistryRestoreResult> {
+  const validatedItems = validateMappedShareRestorePlan(input.items);
+  const overwriteExisting = input.overwriteExisting !== false;
+  const cleanupOldLetterOnRename = input.cleanupOldLetterOnRename !== false;
+
+  const planPayload = {
+    overwriteExisting,
+    cleanupOldLetterOnRename,
+    items: validatedItems,
+  };
+  const planB64 = utf8Base64(JSON.stringify(planPayload));
+
+  const ps = `
+$ErrorActionPreference = 'Stop'
+$planJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${planB64}'))
+$plan = ConvertFrom-Json -InputObject $planJson
+${PS_HELPDESK_DETECT_LOGGED_USER}
+
+$overwriteExisting = [bool]$plan.overwriteExisting
+$cleanupOldLetter = [bool]$plan.cleanupOldLetterOnRename
+$tempLoadedHives = @{}
+$sidHiveRoots = @{}
+$sidAccountMap = @{}
+
+function Resolve-TargetSidValue($rawSid) {
+  $s = [string]$rawSid
+  if ($s -eq '${ACTIVE_USER_SID_SENTINEL}') {
+    if ($userSid -and $userSid -match '^S-1-5-21-[0-9-]{6,120}$') {
+      return $userSid
+    }
+    throw "Backup contains HKEY_CURRENT_USER entries, but no active logged-in user SID was detected on this workstation."
+  }
+  if ($s -notmatch '^S-1-5-21-[0-9-]{6,120}$') {
+    throw "Invalid target SID '$s'."
+  }
+  return $s
+}
+
+function Get-OrMountSidHiveRoot($sid) {
+  if ($sidHiveRoots.ContainsKey($sid)) { return $sidHiveRoots[$sid] }
+  $loadedPath = "Registry::HKEY_USERS\\" + $sid
+  if (Test-Path $loadedPath) {
+    $sidHiveRoots[$sid] = $loadedPath
+    return $loadedPath
+  }
+  $pKey = Get-ItemProperty -Path ("Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + $sid) -ErrorAction SilentlyContinue
+  if (-not $pKey -or -not $pKey.ProfileImagePath) {
+    throw "User profile SID '$sid' was not found in ProfileList on this workstation."
+  }
+  $ntDat = Join-Path ([string]$pKey.ProfileImagePath) 'NTUSER.DAT'
+  if (-not (Test-Path $ntDat)) {
+    throw "Profile registry hive NTUSER.DAT not found for SID '$sid'."
+  }
+  $tmpName = 'NetTopoRst_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+  $loadOut = & reg.exe load ("HKU\\" + $tmpName) $ntDat 2>&1
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to load profile hive for $($sid): $($loadOut | Out-String)"
+  }
+  $tempLoadedHives[$sid] = $tmpName
+  $rootPath = "Registry::HKEY_USERS\\" + $tmpName
+  $sidHiveRoots[$sid] = $rootPath
+  return $rootPath
+}
+
+function Get-SidDisplayName($sid, $fallbackOwner) {
+  if ($sidAccountMap.ContainsKey($sid)) { return $sidAccountMap[$sid] }
+  $acct = if ($fallbackOwner) { [string]$fallbackOwner } else { $sid }
+  try {
+    $acct = (New-Object System.Security.Principal.SecurityIdentifier($sid)).Translate([System.Security.Principal.NTAccount]).Value
+  } catch {}
+  $sidAccountMap[$sid] = $acct
+  return $acct
+}
+
+$results = @()
+$restoredCount = 0
+$skippedCount = 0
+$failedCount = 0
+
+try {
+  $orderedItems = @($plan.items | Sort-Object -Property @{Expression='orderIndex';Descending=$false})
+
+  # Collect letters kept unchanged per SID so rename-cleanup never deletes a preserved share
+  $unchangedKeys = @{}
+  foreach ($it in $orderedItems) {
+    if (-not [bool]$it.enabled) { continue }
+    try {
+      $rSid = Resolve-TargetSidValue $it.sid
+      $origL = ([string]$it.originalDriveLetter).Trim().ToUpper().TrimEnd(':')
+      $targL = ([string]$it.targetDriveLetter).Trim().ToUpper().TrimEnd(':')
+      if ($origL -and $origL -eq $targL) {
+        $unchangedKeys["$rSid|$origL"] = $true
+      }
+    } catch {}
+  }
+
+  # Phase 1: Cleanup ONLY old Network\<Letter> keys whose drive letter was renamed (handles swaps Z<->Y cleanly)
+  if ($cleanupOldLetter) {
+    foreach ($it in $orderedItems) {
+      if (-not [bool]$it.enabled) { continue }
+      $origL = ([string]$it.originalDriveLetter).Trim().ToUpper().TrimEnd(':')
+      $targL = ([string]$it.targetDriveLetter).Trim().ToUpper().TrimEnd(':')
+      if ($origL -match '^[D-Z]$' -and $targL -match '^[D-Z]$' -and $origL -ne $targL) {
+        try {
+          $rSid = Resolve-TargetSidValue $it.sid
+          if (-not $unchangedKeys.ContainsKey("$rSid|$origL")) {
+            $hRoot = Get-OrMountSidHiveRoot $rSid
+            $oldNetKey = "$hRoot\\Network\\$origL"
+            if (Test-Path $oldNetKey) {
+              Remove-Item -Path $oldNetKey -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  # Phase 2: Write strictly HKEY_USERS\<SID>\Network\<Letter> entries in exact orderIndex order
+  foreach ($it in $orderedItems) {
+    if (-not [bool]$it.enabled) { continue }
+    $ordIdx = [int]$it.orderIndex
+    $origDl = ([string]$it.originalDriveLetter).Trim().ToUpper()
+    $targDl = ([string]$it.targetDriveLetter).Trim().ToUpper()
+    $letterOnly = $targDl.TrimEnd(':')
+    $uncVal = [string]$it.remotePath
+    $rawSidStr = [string]$it.sid
+
+    try {
+      if ($letterOnly -notmatch '^[D-Z]$') {
+        throw "Invalid target drive letter '$targDl'. Only D:-Z: allowed."
+      }
+      $rSid = Resolve-TargetSidValue $rawSidStr
+      $ownerDisplay = Get-SidDisplayName $rSid $it.ownerUser
+      $hRoot = Get-OrMountSidHiveRoot $rSid
+      $netRoot = "$hRoot\\Network"
+      $netKey = "$netRoot\\$letterOnly"
+      $canonicalRegPath = "HKEY_USERS\\$rSid\\Network\\$letterOnly"
+
+      if ((Test-Path $netKey) -and (-not $overwriteExisting)) {
+        $skippedCount++
+        $results += [PSCustomObject]@{
+          orderIndex = $ordIdx
+          sid = $rSid
+          ownerUser = $ownerDisplay
+          originalDriveLetter = $origDl
+          targetDriveLetter = ($letterOnly + ':')
+          remotePath = $uncVal
+          registryPath = $canonicalRegPath
+          status = 'skipped_exists'
+          message = "Skipped: registry key $canonicalRegPath already exists."
+        }
+        continue
+      }
+
+      if (-not (Test-Path $netRoot)) { New-Item -Path $netRoot -Force | Out-Null }
+      if (-not (Test-Path $netKey)) { New-Item -Path $netKey -Force | Out-Null }
+
+      $uName = if ($null -ne $it.userName) { [string]$it.userName } else { '' }
+      $provName = if ($it.providerName) { [string]$it.providerName } else { 'Microsoft Windows Network' }
+      $provType = if ($null -ne $it.providerType) { [int64]$it.providerType } else { 131072 }
+      $connType = if ($null -ne $it.connectionType) { [int64]$it.connectionType } else { 1 }
+      $defFlags = if ($null -ne $it.deferFlags) { [int64]$it.deferFlags } else { 4 }
+
+      Set-ItemProperty -Path $netKey -Name 'RemotePath' -Value $uncVal -Type String -Force
+      Set-ItemProperty -Path $netKey -Name 'UserName' -Value $uName -Type String -Force
+      Set-ItemProperty -Path $netKey -Name 'ProviderName' -Value $provName -Type String -Force
+      Set-ItemProperty -Path $netKey -Name 'ProviderType' -Value $provType -Type DWord -Force
+      Set-ItemProperty -Path $netKey -Name 'ConnectionType' -Value $connType -Type DWord -Force
+      Set-ItemProperty -Path $netKey -Name 'DeferFlags' -Value $defFlags -Type DWord -Force
+
+      $restoredCount++
+      $results += [PSCustomObject]@{
+        orderIndex = $ordIdx
+        sid = $rSid
+        ownerUser = $ownerDisplay
+        originalDriveLetter = $origDl
+        targetDriveLetter = ($letterOnly + ':')
+        remotePath = $uncVal
+        registryPath = $canonicalRegPath
+        status = 'restored'
+        message = "Restored $canonicalRegPath -> $uncVal"
+      }
+    } catch {
+      $failedCount++
+      $results += [PSCustomObject]@{
+        orderIndex = $ordIdx
+        sid = $rawSidStr
+        ownerUser = [string]$it.ownerUser
+        originalDriveLetter = $origDl
+        targetDriveLetter = $targDl
+        remotePath = $uncVal
+        registryPath = "HKEY_USERS\\$rawSidStr\\Network\\$letterOnly"
+        status = 'failed'
+        message = $_.Exception.Message
+      }
+    }
+  }
+} finally {
+  if ($tempLoadedHives.Count -gt 0) {
+    [gc]::Collect()
+    [gc]::WaitForPendingFinalizers()
+    Start-Sleep -Milliseconds 150
+    foreach ($tmpHiveName in $tempLoadedHives.Values) {
+      & reg.exe unload ("HKU\\" + $tmpHiveName) 2>&1 | Out-Null
+    }
+  }
+}
+
+[PSCustomObject]@{
+  ok = ($failedCount -eq 0 -and $restoredCount -ge 0)
+  hostname = $env:COMPUTERNAME
+  loggedInUser = $loggedUser
+  loggedInUserSid = $userSid
+  restoredCount = $restoredCount
+  skippedCount = $skippedCount
+  failedCount = $failedCount
+  results = $results
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+  const lx = `
+python3 - <<'PY'
+import json
+print(json.dumps({"ok": False, "hostname": "", "loggedInUser": "", "loggedInUserSid": "", "restoredCount": 0, "skippedCount": 0, "failedCount": 1, "results": []}))
+PY
+`;
+
+  const execRes = await executeHardcodedScripts({ ...input, timeoutMs: 45000 }, ps, lx);
+  if (execRes.osFamily !== 'windows') {
+    throw new Error(
+      'Restoring Windows Registry mapped network drives (HKEY_USERS\\<SID>\\Network) is only supported on Windows endpoints.'
+    );
+  }
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'restore mapped shares registry');
+  const rawResults = Array.isArray(parsed.results)
+    ? parsed.results
+    : parsed.results
+    ? [parsed.results]
+    : [];
+
+  const results: HelpdeskShareRegistryRestoreItemResult[] = rawResults.map((r: any, i: number) => ({
+    orderIndex: Number(r?.orderIndex || i + 1),
+    sid: String(r?.sid || ''),
+    ownerUser: String(r?.ownerUser || ''),
+    originalDriveLetter: String(r?.originalDriveLetter || ''),
+    targetDriveLetter: String(r?.targetDriveLetter || ''),
+    remotePath: String(r?.remotePath || ''),
+    registryPath: String(r?.registryPath || ''),
+    status:
+      r?.status === 'skipped_exists' || r?.status === 'failed' ? r.status : 'restored',
+    message: String(r?.message || ''),
+  }));
+
+  const restoredCount = Number(parsed.restoredCount || 0);
+  const skippedCount = Number(parsed.skippedCount || 0);
+  const failedCount = Number(parsed.failedCount || 0);
+  const totalRequested = validatedItems.filter((x) => x.enabled).length;
+  const hostname = String(parsed.hostname || execRes.host);
+  const success = failedCount === 0 && (restoredCount > 0 || skippedCount > 0);
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    osFamily: execRes.osFamily,
+    action: 'share_registry_restore',
+    success,
+    hostname,
+    loggedInUser: String(parsed.loggedInUser || ''),
+    loggedInUserSid: String(parsed.loggedInUserSid || ''),
+    totalRequested,
+    restoredCount,
+    skippedCount,
+    failedCount,
+    results,
+    message: `Registry restore on ${hostname}: ${restoredCount} restored, ${skippedCount} skipped, ${failedCount} failed (HKU\\<SID>\\Network only).`,
+    messageFa: `ریستور رجیستری درایوهای اشتراکی روی ${hostname}: ${restoredCount} مورد بازیابی، ${skippedCount} مورد رد شده و ${failedCount} خطا (فقط کلید HKU\\<SID>\\Network).`,
     executedAt: new Date().toISOString(),
   };
 }
