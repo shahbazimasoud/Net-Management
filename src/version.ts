@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.526.1';
+export const APP_VERSION = '1.526.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.526.2',
+    releaseDate: '2026-12-01',
+    type: 'patch',
+    title: 'رفع محدودیت ثابت عدد ۱۵۰ در بخش Authenticated Users مانیتور زنده فورتی‌گیت و افزودن صفحه‌بندی کامل REST API',
+    title_en: 'Fix Static 150 Cap in FortiGate Live Monitor Authenticated Users & Add Full FortiOS Monitor Pagination',
+    changes: [
+      'حذف برش ثابت ۱۵۰تایی (`slice(0, 150)`) از آرایه‌های `authenticatedUsers` و `vpnUsers` در `fortigateMonitorService.ts` (افزایش سقف ایمنی به ۲۵۰۰ کاربر و `topUsers` به ۳۰۰ کاربر) و جلوگیری از جمع‌شدن تکراری حجم ترافیک برای IP یکسان هنگام همپوشانی `firewall/select?include_fsso=true` و `user/fsso`.',
+      'پیاده‌سازی موتور صفحه‌بندی تطبیقی `fetchPaginatedFortiMonitorRows` با پارامترهای `start` و `count`، تشخیص `matched_count` / `limit_reached`، پیمایش تمام صفحات ۱۰۰/۱۵۰/۲۰۰تایی در فیرم‌ورهای دارای سقف پیش‌فرض، محافظت در برابر تکرار صفحه در فیرم‌ورهای قدیمی و بازگشت خودکار در خطای HTTP 400 برای مسیرهای `user/firewall/select`، `user/fsso`، `user/device/query`، `vpn/ssl` و `vpn/ipsec` در مانیتور زنده و بازرس فورتی‌گیت.',
+      'افزودن نمایشگر هوشمند ۲۰۰ ردیفی با دکمه «نمایش همه» در جدول کاربران احرازهویت‌شده و VPN صفحه `FortiGate Live Monitor` ضمن نمایش همیشگی تعداد واقعی کل کاربران در هدر، کارت KPI و فیلتر جستجو.'
+    ],
+    changes_en: [
+      'Removed the hardcoded `slice(0, 150)` truncation from `authenticatedUsers` and `vpnUsers` in `fortigateMonitorService.ts` (raising safe bounds to 2,500 users and `topUsers` to 300) and prevented byte double-counting when the same user IP appears in both `user/firewall/select?include_fsso=true` and `user/fsso`.',
+      'Added adaptive FortiOS REST pagination (`fetchPaginatedFortiMonitorRows`) using `start`/`count`, `matched_count`/`limit_reached`, implicit 100/150/200-row batch continuation, duplicate-page protection, and automatic HTTP 400 fallback across `user/firewall/select`, `user/fsso`, `user/device/query`, `vpn/ssl`, and `vpn/ipsec` in both Live Monitor and Inspector.',
+      'Added a 200-row expandable DOM window ("Show all / Collapse") to the Authenticated Users and VPN Users tables in `HelpDeskFortigateMonitorView` while preserving live full counts and search across all authenticated users.'
+    ]
+  },
   {
     version: '1.526.1',
     releaseDate: '2026-11-30',

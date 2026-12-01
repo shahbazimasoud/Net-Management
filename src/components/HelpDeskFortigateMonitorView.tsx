@@ -207,6 +207,8 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [siteSearch, setSiteSearch] = useState<string>('');
   const [userSearch, setUserSearch] = useState<string>('');
   const [showAllInterfaces, setShowAllInterfaces] = useState<boolean>(false);
+  const [showAllAuthUsers, setShowAllAuthUsers] = useState<boolean>(false);
+  const [showAllVpnUsers, setShowAllVpnUsers] = useState<boolean>(false);
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
 
   // RBAC-gated HTML & PDF export states
@@ -2138,7 +2140,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${dividerCls}`}>
-                    {filteredAuthUsers.map((u) => {
+                    {(showAllAuthUsers ? filteredAuthUsers : filteredAuthUsers.slice(0, 200)).map((u) => {
                       const rowKey = `${u.key}|${u.ipAddress}`;
                       const isRowBusy = deauthBusyKey === rowKey;
                       return (
@@ -2225,6 +2227,32 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                   </tbody>
                 </table>
               )}
+              {filteredAuthUsers.length > 200 && (
+                <div className={`pt-2 mt-2 border-t ${dividerCls} flex items-center justify-between text-[11px] ${textSecondary}`}>
+                  <span>
+                    {showAllAuthUsers
+                      ? isEn
+                        ? `Showing all ${filteredAuthUsers.length} authenticated users`
+                        : `نمایش تمام ${filteredAuthUsers.length} کاربر احرازهویت‌شده`
+                      : isEn
+                      ? `Showing 200 of ${filteredAuthUsers.length} authenticated users`
+                      : `نمایش ۲۰۰ از ${filteredAuthUsers.length} کاربر احرازهویت‌شده`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllAuthUsers((p) => !p)}
+                    className="text-sky-400 hover:text-sky-300 font-semibold cursor-pointer"
+                  >
+                    {showAllAuthUsers
+                      ? isEn
+                        ? 'Collapse to 200'
+                        : 'نمایش ۲۰۰ مورد اول'
+                      : isEn
+                      ? `Show all ${filteredAuthUsers.length}`
+                      : `نمایش همه (${filteredAuthUsers.length})`}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -2284,7 +2312,7 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${dividerCls}`}>
-                    {filteredVpnUsers.map((v, idx) => (
+                    {(showAllVpnUsers ? filteredVpnUsers : filteredVpnUsers.slice(0, 200)).map((v, idx) => (
                       <tr key={`${v.key}|${v.assignedTunnelIp}|${idx}`} className={tableRowHover}>
                         <td className="py-2 pr-2">
                           <button
@@ -2327,6 +2355,32 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
                     ))}
                   </tbody>
                 </table>
+              )}
+              {filteredVpnUsers.length > 200 && (
+                <div className={`pt-2 mt-2 border-t ${dividerCls} flex items-center justify-between text-[11px] ${textSecondary}`}>
+                  <span>
+                    {showAllVpnUsers
+                      ? isEn
+                        ? `Showing all ${filteredVpnUsers.length} VPN connections`
+                        : `نمایش تمام ${filteredVpnUsers.length} اتصال VPN`
+                      : isEn
+                      ? `Showing 200 of ${filteredVpnUsers.length} VPN connections`
+                      : `نمایش ۲۰۰ از ${filteredVpnUsers.length} اتصال VPN`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllVpnUsers((p) => !p)}
+                    className="text-violet-400 hover:text-violet-300 font-semibold cursor-pointer"
+                  >
+                    {showAllVpnUsers
+                      ? isEn
+                        ? 'Collapse to 200'
+                        : 'نمایش ۲۰۰ مورد اول'
+                      : isEn
+                      ? `Show all ${filteredVpnUsers.length}`
+                      : `نمایش همه (${filteredVpnUsers.length})`}
+                  </button>
+                </div>
               )}
             </div>
           </div>

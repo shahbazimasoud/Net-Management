@@ -8,6 +8,7 @@ import {
   extractScalarName,
   extractSessionBytes,
   extractSessionId,
+  fetchPaginatedFortiMonitorRows,
   FortiClockCalibration,
   getEffectiveFgNowMs,
   isFssoCollectorStatusRow,
@@ -1043,8 +1044,42 @@ export async function collectFortigateMonitorSnapshot(params: {
       }
     };
 
+    const callFgPaginated = async (
+      moduleName: string,
+      path: string,
+      extraQuery?: Record<string, string>,
+      fallbackPath?: string
+    ): Promise<{ ok: boolean; data: any; httpCode: number | null; error?: string; latencyMs: number }> => {
+      const res = await fetchPaginatedFortiMonitorRows({
+        connectorId: connector.id,
+        path,
+        fallbackPath,
+        vdomQuery,
+        extraQuery,
+        pageSize: 500,
+        maxPages: 12,
+        onHttpDateMs: (ms) => observedHttpDatesMs.push(ms),
+      });
+      diagnostics.push({
+        module: moduleName,
+        endpoint: res.usedPath,
+        ok: res.ok,
+        httpCode: res.httpCode,
+        latencyMs: res.latencyMs,
+        recordCount: res.ok ? res.rows.length : 0,
+        ...(res.error && !res.ok ? { error: res.error } : {}),
+      });
+      return {
+        ok: res.ok,
+        data: res.data,
+        httpCode: res.httpCode,
+        error: res.error,
+        latencyMs: res.latencyMs,
+      };
+    };
+
     const fetchFirewallAuthAdaptive = async () => {
-      const primary = await callFg(
+      const primary = await callFgPaginated(
         'firewall_auth',
         '/api/v2/monitor/user/firewall/select',
         { include_fsso: 'true', include_wad: 'true' },
@@ -1052,7 +1087,7 @@ export async function collectFortigateMonitorSnapshot(params: {
       );
       if (primary.ok && extractResultsAny(primary.data).length > 0) return primary;
       if (primary.ok) {
-        const bare = await callFg(
+        const bare = await callFgPaginated(
           'firewall_auth',
           '/api/v2/monitor/user/firewall/select',
           undefined,
@@ -1061,7 +1096,7 @@ export async function collectFortigateMonitorSnapshot(params: {
         if (bare.ok && extractResultsAny(bare.data).length > 0) return bare;
         return primary;
       }
-      return callFg('firewall_auth', '/api/v2/monitor/user/firewall');
+      return callFgPaginated('firewall_auth', '/api/v2/monitor/user/firewall');
     };
 
     const cacheKey = `${connector.id}|${vdom || 'default'}`;
@@ -1096,10 +1131,10 @@ export async function collectFortigateMonitorSnapshot(params: {
         resourceUsageQuery ? '/api/v2/monitor/system/resource/usage' : undefined
       ),
       fetchFirewallAuthAdaptive(),
-      callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
-      callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
-      callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
-      callFg('devices', '/api/v2/monitor/user/device/query', undefined, '/api/v2/monitor/user/detected-device/select'),
+      callFgPaginated('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
+      callFgPaginated('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
+      callFgPaginated('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
+      callFgPaginated('devices', '/api/v2/monitor/user/device/query', undefined, '/api/v2/monitor/user/detected-device/select'),
       callFg('banned', '/api/v2/monitor/user/banned/select'),
       callFg('sdwan_health', '/api/v2/monitor/virtual-wan/health-check'),
       callFg('sdwan_members', '/api/v2/monitor/virtual-wan/members'),
@@ -1750,12 +1785,18 @@ export async function collectFortigateMonitorSnapshot(params: {
 
       const existingAuth = authUserMap.get(userKey);
       if (existingAuth) {
-        if (ipAddress && !existingAuth.allIps.includes(ipAddress)) existingAuth.allIps.push(ipAddress);
+        const sameIpAlreadyTracked = Boolean(ipAddress && existingAuth.allIps.includes(ipAddress));
+        if (ipAddress && !sameIpAlreadyTracked) existingAuth.allIps.push(ipAddress);
         for (const g of groups) {
           if (!existingAuth.groups.includes(g)) existingAuth.groups.push(g);
         }
-        existingAuth.txBytes += txBytes;
-        existingAuth.rxBytes += rxBytes;
+        if (sameIpAlreadyTracked) {
+          existingAuth.txBytes = Math.max(existingAuth.txBytes, txBytes);
+          existingAuth.rxBytes = Math.max(existingAuth.rxBytes, rxBytes);
+        } else {
+          existingAuth.txBytes += txBytes;
+          existingAuth.rxBytes += rxBytes;
+        }
         existingAuth.totalBytes = existingAuth.txBytes + existingAuth.rxBytes;
         if (rowDuration !== null && (existingAuth.durationSec === null || rowDuration > existingAuth.durationSec)) {
           existingAuth.durationSec = rowDuration;
@@ -2916,9 +2957,9 @@ export async function collectFortigateMonitorSnapshot(params: {
         bannedIps: bannedIps.length,
         blockedEvents: recentBlocks.length,
       },
-      authenticatedUsers: authenticatedUsers.slice(0, 150),
-      vpnUsers: vpnUsers.slice(0, 150),
-      topUsers: topUsers.slice(0, 80),
+      authenticatedUsers: authenticatedUsers.slice(0, 2500),
+      vpnUsers: vpnUsers.slice(0, 2500),
+      topUsers: topUsers.slice(0, 300),
       topWebsites,
       topApplications,
       security: {

@@ -1368,6 +1368,302 @@ function extractResultsArray(payload: any): any[] {
   return [];
 }
 
+export function extractFortiResultsFlex(payload: any): any[] {
+  const arr = extractResultsArray(payload);
+  if (arr.length > 0) return arr;
+  if (payload?.results && typeof payload.results === 'object' && !Array.isArray(payload.results)) {
+    const entries = Object.entries(payload.results);
+    if (entries.length > 0 && entries.every(([, val]) => val && typeof val === 'object')) {
+      return entries.map(([k, val]) => ({ ...(val as Record<string, any>), _key: k }));
+    }
+  }
+  return [];
+}
+
+function buildFortiMonitorRowFingerprint(row: any): string {
+  if (!row || typeof row !== 'object') return String(row ?? '');
+  const id = row?.id ?? row?._key ?? '';
+  const user = extractScalarName(row?.username ?? row?.user_name ?? row?.user ?? row?.xauth_user ?? row?.peerid);
+  const ip = String(row?.ipaddr || row?.ip || row?.ipv4_address || row?.aip || row?.assigned_ip || row?.tun_id_str || '').trim();
+  const remIp = String(row?.remote_host || row?.rgwy || row?.remote_gw || '').trim();
+  const mac = String(row?.mac || '').trim().toLowerCase();
+  const name = extractScalarName(row?.name);
+  const ts = String(row?.start_time ?? row?.last_login_timestamp ?? row?.login_time ?? row?.last_login_time ?? '').trim();
+  const iface = String(row?.srcintf || row?.intf || row?.detected_interface || '').trim();
+  const composite = `${id}|${user}|${ip}|${remIp}|${mac}|${name}|${ts}|${iface}`;
+  if (composite !== '|||||||') return composite;
+  try {
+    return JSON.stringify(row);
+  } catch {
+    return String(row);
+  }
+}
+
+export interface PaginatedFortiMonitorResult {
+  ok: boolean;
+  data: any;
+  rows: any[];
+  httpCode: number | null;
+  error?: string;
+  latencyMs: number;
+  usedPath: string;
+  matchedCount: number | null;
+  pagesFetched: number;
+}
+
+export type FortiMonitorRawRequester = (req: {
+  relativePath: string;
+  query?: Record<string, string>;
+}) => Promise<{
+  ok: boolean;
+  data: any;
+  httpCode: number | null;
+  latencyMs: number;
+  responseDateMs?: number;
+}>;
+
+/**
+ * Fetches all rows from a FortiOS monitor list endpoint using `start` & `count` pagination,
+ * handling FortiOS default 150-row page limits, `matched_count`/`limit_reached` envelopes,
+ * older FortiOS builds that reject `start`/`count` with HTTP 400, and duplicate-page guards.
+ */
+export async function fetchPaginatedFortiMonitorRows(params: {
+  connectorId: string;
+  path: string;
+  fallbackPath?: string;
+  vdomQuery?: Record<string, string>;
+  extraQuery?: Record<string, string>;
+  pageSize?: number;
+  maxPages?: number;
+  maxRows?: number;
+  onHttpDateMs?: (ms: number) => void;
+  requester?: FortiMonitorRawRequester;
+}): Promise<PaginatedFortiMonitorResult> {
+  const pageSize = Math.max(50, Math.min(1000, params.pageSize ?? 500));
+  const maxPages = Math.max(1, Math.min(30, params.maxPages ?? 12));
+  const maxRows = Math.max(pageSize, params.maxRows ?? 5000);
+  const requester: FortiMonitorRawRequester =
+    params.requester ||
+    ((req) =>
+      invokeExternalApiConnector<any>(params.connectorId, {
+        relativePath: req.relativePath,
+        method: 'GET',
+        query: req.query,
+      }));
+
+  const parseFortiErr = (resp: { ok: boolean; data: any; httpCode: number | null }) => {
+    const fortiErr =
+      resp.data &&
+      typeof resp.data === 'object' &&
+      String((resp.data as any).status || '').toLowerCase() === 'error'
+        ? String((resp.data as any).cli_error || (resp.data as any).error || `FortiOS API error (${resp.httpCode})`)
+        : '';
+    const ok = resp.ok && !fortiErr;
+    return { ok, fortiErr };
+  };
+
+  interface Page0Attempt {
+    path: string;
+    extra: Record<string, string>;
+    paginated: boolean;
+  }
+
+  const attempts: Page0Attempt[] = [
+    {
+      path: params.path,
+      extra: params.extraQuery || {},
+      paginated: true,
+    },
+    {
+      path: params.path,
+      extra: params.extraQuery || {},
+      paginated: false,
+    },
+  ];
+  if (params.fallbackPath) {
+    attempts.push({
+      path: params.fallbackPath,
+      extra: params.extraQuery || {},
+      paginated: true,
+    });
+    attempts.push({
+      path: params.fallbackPath,
+      extra: params.extraQuery || {},
+      paginated: false,
+    });
+    if (params.extraQuery && Object.keys(params.extraQuery).length > 0) {
+      attempts.push({
+        path: params.fallbackPath,
+        extra: {},
+        paginated: false,
+      });
+    }
+  }
+
+  let totalLatencyMs = 0;
+  let chosenAttempt: Page0Attempt | null = null;
+  let firstResp: { ok: boolean; data: any; httpCode: number | null; latencyMs: number; responseDateMs?: number } | null = null;
+  let lastErr = '';
+
+  for (const att of attempts) {
+    const queryObj: Record<string, string> = {
+      ...(params.vdomQuery || {}),
+      ...att.extra,
+      ...(att.paginated ? { start: '0', count: String(pageSize) } : {}),
+    };
+    try {
+      const resp = await requester({
+        relativePath: att.path,
+        query: Object.keys(queryObj).length > 0 ? queryObj : undefined,
+      });
+      totalLatencyMs += resp.latencyMs || 0;
+      if (resp.responseDateMs && params.onHttpDateMs) params.onHttpDateMs(resp.responseDateMs);
+      const { ok, fortiErr } = parseFortiErr(resp);
+      firstResp = resp;
+      if (ok) {
+        chosenAttempt = att;
+        break;
+      }
+      lastErr =
+        fortiErr ||
+        (resp.httpCode === 401
+          ? 'HTTP 401 Unauthorized (Check REST API token / Trusted Hosts)'
+          : resp.httpCode === 403
+          ? `HTTP 403 Forbidden (Admin profile lacks read access to ${att.path})`
+          : `HTTP ${resp.httpCode}`);
+      if (resp.httpCode === 401 || resp.httpCode === 403) {
+        return {
+          ok: false,
+          data: resp.data,
+          rows: [],
+          httpCode: resp.httpCode,
+          error: lastErr,
+          latencyMs: totalLatencyMs,
+          usedPath: att.path,
+          matchedCount: null,
+          pagesFetched: 1,
+        };
+      }
+      // If not a parameter/route rejection, stop retrying variants
+      if (resp.httpCode !== 400 && resp.httpCode !== 404 && !fortiErr) {
+        break;
+      }
+    } catch (err: any) {
+      lastErr = String(err?.message || 'Request failed');
+      return {
+        ok: false,
+        data: null,
+        rows: [],
+        httpCode: null,
+        error: lastErr,
+        latencyMs: totalLatencyMs,
+        usedPath: att.path,
+        matchedCount: null,
+        pagesFetched: 0,
+      };
+    }
+  }
+
+  if (!chosenAttempt || !firstResp) {
+    return {
+      ok: false,
+      data: firstResp?.data ?? null,
+      rows: [],
+      httpCode: firstResp?.httpCode ?? null,
+      error: lastErr || 'FortiOS monitor query failed',
+      latencyMs: totalLatencyMs,
+      usedPath: params.path,
+      matchedCount: null,
+      pagesFetched: firstResp ? 1 : 0,
+    };
+  }
+
+  const allRows: any[] = [];
+  const seenFingerprints = new Set<string>();
+  const appendBatch = (batch: any[]): number => {
+    let added = 0;
+    for (const row of batch) {
+      const fp = buildFortiMonitorRowFingerprint(row);
+      if (seenFingerprints.has(fp)) continue;
+      seenFingerprints.add(fp);
+      allRows.push(row);
+      added += 1;
+    }
+    return added;
+  };
+
+  let lastBatch = extractFortiResultsFlex(firstResp.data);
+  appendBatch(lastBatch);
+  const firstBatchLen = lastBatch.length;
+  const implicitCapHit = firstBatchLen === 100 || firstBatchLen === 150 || firstBatchLen === 200;
+  let matchedCount = toNullableNumber(firstResp.data?.matched_count ?? firstResp.data?.total);
+  let limitReached = Boolean(firstResp.data?.limit_reached);
+  let pagesFetched = 1;
+  let offset = lastBatch.length;
+
+  const hasMorePages = (): boolean => {
+    if (!chosenAttempt?.paginated) return false;
+    if (pagesFetched >= maxPages || allRows.length >= maxRows) return false;
+    if (lastBatch.length === 0) return false;
+    if (matchedCount !== null) return offset < matchedCount && allRows.length < matchedCount;
+    // Continue across full pages when FortiOS reported limit_reached, filled pageSize, or hit a common implicit batch cap (100/150/200)
+    return limitReached || lastBatch.length >= pageSize || (implicitCapHit && lastBatch.length === firstBatchLen);
+  };
+
+  while (hasMorePages()) {
+    const queryObj: Record<string, string> = {
+      ...(params.vdomQuery || {}),
+      ...chosenAttempt.extra,
+      start: String(offset),
+      count: String(pageSize),
+    };
+    try {
+      const nextResp = await requester({
+        relativePath: chosenAttempt.path,
+        query: queryObj,
+      });
+      totalLatencyMs += nextResp.latencyMs || 0;
+      if (nextResp.responseDateMs && params.onHttpDateMs) params.onHttpDateMs(nextResp.responseDateMs);
+      const { ok } = parseFortiErr(nextResp);
+      if (!ok) break;
+      pagesFetched += 1;
+      lastBatch = extractFortiResultsFlex(nextResp.data);
+      if (lastBatch.length === 0) break;
+      const pageMatched = toNullableNumber(nextResp.data?.matched_count ?? nextResp.data?.total);
+      if (pageMatched !== null) matchedCount = pageMatched;
+      limitReached = Boolean(nextResp.data?.limit_reached);
+      const added = appendBatch(lastBatch);
+      if (added === 0) {
+        // Firmware ignored `start` and returned identical page 0 rows
+        break;
+      }
+      offset += lastBatch.length;
+    } catch {
+      break;
+    }
+  }
+
+  const envelope =
+    firstResp.data && typeof firstResp.data === 'object' && !Array.isArray(firstResp.data)
+      ? {
+          ...firstResp.data,
+          results: allRows,
+          matched_count: matchedCount ?? allRows.length,
+        }
+      : { results: allRows, matched_count: matchedCount ?? allRows.length };
+
+  return {
+    ok: true,
+    data: envelope,
+    rows: allRows,
+    httpCode: firstResp.httpCode,
+    latencyMs: totalLatencyMs,
+    usedPath: chosenAttempt.path,
+    matchedCount,
+    pagesFetched,
+  };
+}
+
 function protocolNumberToName(protoNum: number | null, rawProto?: unknown): string {
   const s = String(rawProto ?? '').trim().toUpperCase();
   if (s && !/^\d+$/.test(s)) return s;
@@ -2386,6 +2682,40 @@ async function executeFortigateInspectionCore(params: {
     }
   };
 
+  const callFgPaginated = async (
+    moduleName: HelpdeskFortigateModuleDiagnostic['module'],
+    path: string,
+    extraQuery?: Record<string, string>,
+    fallbackPath?: string
+  ): Promise<{ ok: boolean; data: any; httpCode: number | null; error?: string; latencyMs: number }> => {
+    const res = await fetchPaginatedFortiMonitorRows({
+      connectorId: connector.id,
+      path,
+      fallbackPath,
+      vdomQuery,
+      extraQuery,
+      pageSize: 500,
+      maxPages: 12,
+      onHttpDateMs: (ms) => observedHttpDatesMs.push(ms),
+    });
+    moduleDiagnostics.push({
+      module: moduleName,
+      endpoint: res.usedPath,
+      ok: res.ok,
+      httpCode: res.httpCode,
+      latencyMs: res.latencyMs,
+      recordCount: res.ok ? res.rows.length : 0,
+      ...(res.error && !res.ok ? { error: res.error } : {}),
+    });
+    return {
+      ok: res.ok,
+      data: res.data,
+      httpCode: res.httpCode,
+      error: res.error,
+      latencyMs: res.latencyMs,
+    };
+  };
+
   const fetchFirewallAuthAdaptive = async (): Promise<{
     ok: boolean;
     data: any;
@@ -2393,7 +2723,7 @@ async function executeFortigateInspectionCore(params: {
     error?: string;
     latencyMs: number;
   }> => {
-    const primary = await callFg(
+    const primary = await callFgPaginated(
       'firewall_auth',
       '/api/v2/monitor/user/firewall/select',
       { include_fsso: 'true', include_wad: 'true' },
@@ -2401,7 +2731,7 @@ async function executeFortigateInspectionCore(params: {
     );
     if (primary.ok && extractResultsArray(primary.data).length > 0) return primary;
     if (primary.ok) {
-      const bare = await callFg(
+      const bare = await callFgPaginated(
         'firewall_auth',
         '/api/v2/monitor/user/firewall/select',
         undefined,
@@ -2410,7 +2740,7 @@ async function executeFortigateInspectionCore(params: {
       if (bare.ok && extractResultsArray(bare.data).length > 0) return bare;
       return primary;
     }
-    return callFg('firewall_auth', '/api/v2/monitor/user/firewall');
+    return callFgPaginated('firewall_auth', '/api/v2/monitor/user/firewall');
   };
 
   const fetchSessionsAdaptive = async (
@@ -2527,16 +2857,16 @@ async function executeFortigateInspectionCore(params: {
   // Phase 1: Parallel fetch of live state + (when full/cache-miss) CMDB metadata
   const livePromises = [
     fetchFirewallAuthAdaptive(),
-    callFg('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
-    callFg(
+    callFgPaginated('fsso', '/api/v2/monitor/user/fsso', undefined, '/api/v2/monitor/user/fsso/select'),
+    callFgPaginated(
       'devices',
       '/api/v2/monitor/user/device/query',
       undefined,
       '/api/v2/monitor/user/detected-device/select'
     ),
     callFg('banned', '/api/v2/monitor/user/banned/select'),
-    callFg('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
-    callFg('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
+    callFgPaginated('ssl_vpn', '/api/v2/monitor/vpn/ssl', undefined, '/api/v2/monitor/vpn/ssl/select'),
+    callFgPaginated('ipsec_vpn', '/api/v2/monitor/vpn/ipsec', undefined, '/api/v2/monitor/vpn/ipsec/select'),
     fetchSessionsAdaptive(),
   ] as const;
 
