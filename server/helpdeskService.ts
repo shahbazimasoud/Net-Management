@@ -24,6 +24,7 @@ import {
   wrapSpnegoNegTokenInit,
   wrapSpnegoNegTokenResp,
   runDomainAdminSmbRpcPowerShell,
+  openSmbRpcPersistentShellBridge,
 } from './helpdeskSmbRpcTransport';
 import { HelpdeskExceptionRecord, HelpdeskExceptionRuleType, listHelpdeskExceptionsFromDb } from './db';
 import {
@@ -34200,6 +34201,70 @@ public class NetTopoConPtyHost {
     }
   }
 }
+
+public class NetTopoFramedPipeOutStream : Stream {
+  private readonly Stream _inner;
+  private readonly object _lock = new object();
+  private long _lastWriteTicks = DateTime.UtcNow.Ticks;
+  private bool _closed = false;
+  private readonly Thread _keepaliveThread;
+
+  public NetTopoFramedPipeOutStream(Stream inner) {
+    _inner = inner;
+    _keepaliveThread = new Thread(() => {
+      try {
+        while (!_closed) {
+          Thread.Sleep(2000);
+          if (_closed) break;
+          long elapsedMs = (DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastWriteTicks)) / TimeSpan.TicksPerMillisecond;
+          if (elapsedMs >= 8000) {
+            WriteLineLocked("K");
+          }
+        }
+      } catch {}
+    });
+    _keepaliveThread.IsBackground = true;
+    _keepaliveThread.Start();
+  }
+
+  private void WriteLineLocked(string line) {
+    byte[] bytes = Encoding.ASCII.GetBytes(line + "\n");
+    lock (_lock) {
+      if (_closed) return;
+      _inner.Write(bytes, 0, bytes.Length);
+      _inner.Flush();
+      Interlocked.Exchange(ref _lastWriteTicks, DateTime.UtcNow.Ticks);
+    }
+  }
+
+  public void SendExit(int code) {
+    try { WriteLineLocked("E:" + code.ToString()); } catch {}
+    _closed = true;
+  }
+
+  public override bool CanRead { get { return false; } }
+  public override bool CanSeek { get { return false; } }
+  public override bool CanWrite { get { return true; } }
+  public override long Length { get { throw new NotSupportedException(); } }
+  public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+  public override void Flush() {
+    lock (_lock) {
+      if (!_closed) _inner.Flush();
+    }
+  }
+  public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+  public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+  public override void SetLength(long value) { throw new NotSupportedException(); }
+  public override void Write(byte[] buffer, int offset, int count) {
+    if (buffer == null || count <= 0) return;
+    string b64 = Convert.ToBase64String(buffer, offset, count);
+    WriteLineLocked("O:" + b64);
+  }
+  protected override void Dispose(bool disposing) {
+    _closed = true;
+    base.Dispose(disposing);
+  }
+}
 `;
 
 function buildWindowsPersistentConPtyHostScript(opts: {
@@ -34449,6 +34514,465 @@ try {
 `;
 }
 
+function buildWindowsSmbPersistentHostScript(opts: {
+  shell: 'cmd' | 'powershell';
+  executionContext: 'domain_admin' | 'current_user';
+  workingDirectory: string;
+  cols: number;
+  rows: number;
+  inPipeName: string;
+  outPipeName: string;
+  startedRelPath: string;
+  readyRelPath: string;
+  errRelPath: string;
+}): string {
+  const wdB64 = opts.workingDirectory ? Buffer.from(opts.workingDirectory, 'utf8').toString('base64') : '';
+  const csB64 = Buffer.from(CS_CONPTY_HOST_SOURCE, 'utf8').toString('base64');
+  const fallbackExe = opts.shell === 'cmd' ? 'cmd.exe' : 'powershell.exe';
+  const fallbackArgs = opts.shell === 'cmd' ? '/Q' : '-NoLogo -NoExit -Command -';
+
+  // Build inner ScheduledTask script for current_user context (runs inside active interactive user session)
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const innerCmdLine =
+    opts.shell === 'cmd'
+      ? opts.workingDirectory
+        ? `cmd.exe /K cd /d "${opts.workingDirectory.replace(/"/g, '')}"`
+        : 'cmd.exe'
+      : opts.workingDirectory
+      ? `powershell.exe -NoLogo -NoExit -Command "Set-Location -LiteralPath '${opts.workingDirectory.replace(/'/g, "''")}'"`
+      : 'powershell.exe -NoLogo';
+
+  const innerChildScript = buildWindowsPersistentConPtyHostScript({
+    shell: opts.shell,
+    commandLine: innerCmdLine,
+    workingDirectory: opts.workingDirectory,
+    cols: opts.cols,
+    rows: opts.rows,
+  }).replace(
+    '$inStream = [Console]::OpenStandardInput()\n$outStream = [Console]::OpenStandardOutput()',
+    `
+$pipeInClient = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'NetTopoIn_${nonce}', [System.IO.Pipes.PipeDirection]::In)
+$pipeOutClient = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'NetTopoOut_${nonce}', [System.IO.Pipes.PipeDirection]::Out)
+$pipeInClient.Connect(12000)
+$pipeOutClient.Connect(12000)
+$inStream = $pipeInClient
+$outStream = $pipeOutClient
+`.trim()
+  );
+  const innerChildB64 = encodePowerShellBase64(innerChildScript);
+
+  return `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::InputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$startedPath = "$env:SystemRoot\\${opts.startedRelPath}"
+$readyPath = "$env:SystemRoot\\${opts.readyRelPath}"
+$errPath = "$env:SystemRoot\\${opts.errRelPath}"
+try { [System.IO.File]::WriteAllText($startedPath, '1', $utf8NoBom) } catch {}
+
+$smbInSrv = $null
+$smbOutSrv = $null
+$readyWritten = $false
+
+try {
+  ${PS_HELPDESK_DETECT_LOGGED_USER}
+  $reqWd = ''
+  if ('${wdB64}') { $reqWd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${wdB64}')).Trim() }
+  if ($reqWd -and -not (Test-Path -LiteralPath $reqWd -PathType Container)) {
+    $errJson = ([PSCustomObject]@{
+      ok = $false
+      statusCode = 400
+      errorCode = 'INVALID_WORKING_DIR'
+      error = "Working directory does not exist: $reqWd"
+      errorFa = "مسیر کاری روی سیستم یافت نشد: $reqWd"
+    } | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText($errPath, $errJson, $utf8NoBom)
+    exit 1
+  }
+
+  $execCtx = '${opts.executionContext}'
+  if ($execCtx -eq 'current_user') {
+    $acctTail = if ($loggedUser -and $loggedUser.Contains('\\')) { $loggedUser.Split('\\')[-1] } else { [string]$loggedUser }
+    if (-not $loggedUser -or $acctTail -match '^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$') {
+      $errJson = ([PSCustomObject]@{
+        ok = $false
+        statusCode = 409
+        errorCode = 'NO_ACTIVE_USER'
+        error = 'No active interactive Windows user session is currently logged on. Switch execution context to Domain Admin or wait for user sign-in.'
+        errorFa = 'هیچ نشست فعالی از کاربر روی این سیستم لاگین نکرده است؛ برای باز کردن ترمینال، دسترسی را روی دامین ادمین قرار دهید.'
+      } | ConvertTo-Json -Compress)
+      [System.IO.File]::WriteAllText($errPath, $errJson, $utf8NoBom)
+      exit 1
+    }
+  }
+
+  $resolvedWd = if ($reqWd) { (Resolve-Path -LiteralPath $reqWd).Path } else { 'C:\\Windows\\System32' }
+  $who = try { ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) } catch { [string]$env:USERNAME }
+
+  $smbPs = New-Object System.IO.Pipes.PipeSecurity
+  $sidAdmins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+  $sidSystem = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+  $smbPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sidAdmins, 'FullControl', 'Allow')))
+  $smbPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sidSystem, 'FullControl', 'Allow')))
+
+  $smbInSrv = New-Object System.IO.Pipes.NamedPipeServerStream('${opts.inPipeName}', [System.IO.Pipes.PipeDirection]::In, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 8192, 8192, $smbPs)
+  $smbOutSrv = New-Object System.IO.Pipes.NamedPipeServerStream('${opts.outPipeName}', [System.IO.Pipes.PipeDirection]::Out, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 16384, 16384, $smbPs)
+
+  $arSmbOut = $smbOutSrv.BeginWaitForConnection($null, $null)
+  $arSmbIn = $smbInSrv.BeginWaitForConnection($null, $null)
+
+  $readyJson = ([PSCustomObject]@{
+    ok = $true
+    computerName = [string]$env:COMPUTERNAME
+    loggedInUser = [string]$loggedUser
+    currentIdentity = [string]$who
+    resolvedWorkingDirectory = [string]$resolvedWd
+  } | ConvertTo-Json -Depth 4 -Compress)
+  [System.IO.File]::WriteAllText($readyPath, $readyJson, $utf8NoBom)
+  $readyWritten = $true
+
+  if (-not $arSmbOut.AsyncWaitHandle.WaitOne(25000)) { throw 'SMB2 output named pipe client did not connect within 25s.' }
+  if (-not $arSmbIn.AsyncWaitHandle.WaitOne(25000)) { throw 'SMB2 input named pipe client did not connect within 25s.' }
+  $smbOutSrv.EndWaitForConnection($arSmbOut)
+  $smbInSrv.EndWaitForConnection($arSmbIn)
+
+  $ErrorActionPreference = 'Continue'
+  $csCompiled = $false
+  try {
+    $csCode = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${csB64}'))
+    if (-not ('NetTopoConPtyHost' -as [type])) {
+      Add-Type -TypeDefinition $csCode -Language CSharp -ErrorAction Stop
+    }
+    $csCompiled = $true
+  } catch {
+    $csCompiled = $false
+  }
+
+  $cols = [int16]${Math.max(40, Math.min(320, Math.floor(opts.cols || 120)))}
+  $rows = [int16]${Math.max(10, Math.min(120, Math.floor(opts.rows || 32)))}
+  $outStream = $null
+
+  if ($execCtx -eq 'current_user') {
+    $tName = 'NetTopo_ConPty_${nonce}'
+    $inName = 'NetTopoIn_${nonce}'
+    $outName = 'NetTopoOut_${nonce}'
+    $userPs = New-Object System.IO.Pipes.PipeSecurity
+    if ($userSid) {
+      try {
+        $sidUsr = New-Object System.Security.Principal.SecurityIdentifier($userSid)
+        $userPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sidUsr, 'FullControl', 'Allow')))
+      } catch {
+        $userPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($loggedUser, 'FullControl', 'Allow')))
+      }
+    } else {
+      $userPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($loggedUser, 'FullControl', 'Allow')))
+    }
+    $userPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sidAdmins, 'FullControl', 'Allow')))
+    $userPs.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sidSystem, 'FullControl', 'Allow')))
+    $pipeInSrv = New-Object System.IO.Pipes.NamedPipeServerStream($inName, [System.IO.Pipes.PipeDirection]::Out, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 4096, 4096, $userPs)
+    $pipeOutSrv = New-Object System.IO.Pipes.NamedPipeServerStream($outName, [System.IO.Pipes.PipeDirection]::In, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 8192, 8192, $userPs)
+    $framedOut = if ($csCompiled) { New-Object NetTopoFramedPipeOutStream($smbOutSrv) } else { $null }
+    $userWriteLock = New-Object System.Object
+
+    try {
+      $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ${innerChildB64}'
+      $pri = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive -RunLevel Limited
+      $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4)
+      Register-ScheduledTask -TaskName $tName -Action $act -Principal $pri -Settings $st -Force | Out-Null
+      Start-ScheduledTask -TaskName $tName
+
+      $arUIn = $pipeInSrv.BeginWaitForConnection($null, $null)
+      $arUOut = $pipeOutSrv.BeginWaitForConnection($null, $null)
+      if (-not $arUIn.AsyncWaitHandle.WaitOne(12000)) { throw "Interactive session user '$loggedUser' did not connect input pipe within 12s." }
+      if (-not $arUOut.AsyncWaitHandle.WaitOne(12000)) { throw "Interactive session user '$loggedUser' did not connect output pipe within 12s." }
+      $pipeInSrv.EndWaitForConnection($arUIn)
+      $pipeOutSrv.EndWaitForConnection($arUOut)
+
+      $outTask = [PowerShell]::Create()
+      [void]$outTask.AddScript({
+        param($src, $dst, $lk, $rawPipe)
+        $buf = New-Object byte[] 8192
+        try {
+          while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+            if ($dst -ne $null) {
+              $dst.Write($buf, 0, $n)
+              $dst.Flush()
+            } else {
+              $lineB = [System.Text.Encoding]::ASCII.GetBytes(('O:' + [Convert]::ToBase64String($buf, 0, $n)) + "\`n")
+              [System.Threading.Monitor]::Enter($lk)
+              try { $rawPipe.Write($lineB, 0, $lineB.Length); $rawPipe.Flush() } finally { [System.Threading.Monitor]::Exit($lk) }
+            }
+          }
+        } catch {}
+      }).AddArgument($pipeOutSrv).AddArgument($framedOut).AddArgument($userWriteLock).AddArgument($smbOutSrv)
+      $outAsync = $outTask.BeginInvoke()
+
+      $inTask = [PowerShell]::Create()
+      [void]$inTask.AddScript({
+        param($srcPipe, $dstPipe, $enc)
+        try {
+          $sr = New-Object System.IO.StreamReader($srcPipe, [System.Text.Encoding]::UTF8)
+          $sw = New-Object System.IO.StreamWriter($dstPipe, $enc)
+          $sw.AutoFlush = $true
+          while (($line = $sr.ReadLine()) -ne $null) {
+            if ($line -eq 'K') { continue }
+            $sw.WriteLine($line)
+            if ($line -eq 'X') { break }
+          }
+        } catch {}
+      }).AddArgument($smbInSrv).AddArgument($pipeInSrv).AddArgument($utf8NoBom)
+      $inAsync = $inTask.BeginInvoke()
+
+      $lastKaAt = [DateTime]::UtcNow
+      while (-not $outAsync.IsCompleted -and -not $inAsync.IsCompleted) {
+        Start-Sleep -Milliseconds 80
+        if ($framedOut -eq $null -and (([DateTime]::UtcNow - $lastKaAt).TotalSeconds -ge 8)) {
+          $kaB = [System.Text.Encoding]::ASCII.GetBytes("K\`n")
+          [System.Threading.Monitor]::Enter($userWriteLock)
+          try { $smbOutSrv.Write($kaB, 0, $kaB.Length); $smbOutSrv.Flush() } catch {} finally { [System.Threading.Monitor]::Exit($userWriteLock) }
+          $lastKaAt = [DateTime]::UtcNow
+        }
+      }
+
+      if ($framedOut -ne $null) {
+        $framedOut.SendExit(0)
+      } else {
+        $exitB = [System.Text.Encoding]::ASCII.GetBytes("E:0\`n")
+        [System.Threading.Monitor]::Enter($userWriteLock)
+        try { $smbOutSrv.Write($exitB, 0, $exitB.Length); $smbOutSrv.Flush() } catch {} finally { [System.Threading.Monitor]::Exit($userWriteLock) }
+      }
+      try { Stop-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue | Out-Null } catch {}
+      try { $pipeInSrv.Dispose() } catch {}
+      try { $pipeOutSrv.Dispose() } catch {}
+      try { $outTask.Dispose() } catch {}
+      try { $inTask.Dispose() } catch {}
+    } finally {
+      try { Stop-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue | Out-Null } catch {}
+      try { Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
+      try { $pipeInSrv.Dispose() } catch {}
+      try { $pipeOutSrv.Dispose() } catch {}
+      if ($framedOut -ne $null) { try { $framedOut.Dispose() } catch {} }
+    }
+    exit 0
+  }
+
+  # Domain Admin direct ConPTY on SMB Named Pipes
+  $targetCmdLine = if ('${opts.shell}' -eq 'cmd') {
+    if ('${wdB64}') { 'cmd.exe /K cd /d "' + $resolvedWd.Replace('"', '') + '"' } else { 'cmd.exe' }
+  } else {
+    if ('${wdB64}') { 'powershell.exe -NoLogo -NoExit -Command "Set-Location -LiteralPath ''' + $resolvedWd.Replace("'", "''") + '''"' } else { 'powershell.exe -NoLogo' }
+  }
+
+  if ($csCompiled) {
+    $framedOut = New-Object NetTopoFramedPipeOutStream($smbOutSrv)
+    $conPtyFailed = $false
+    try {
+      $rc = [NetTopoConPtyHost]::Run($targetCmdLine, $resolvedWd, $cols, $rows, $smbInSrv, $framedOut)
+      $framedOut.SendExit($rc)
+      try { $framedOut.Dispose() } catch {}
+      exit $rc
+    } catch {
+      $errTxt = [string]$_.Exception.Message
+      if ($errTxt -match 'CreatePseudoConsole|unavailable|EntryPointNotFound') {
+        $warnBytes = [System.Text.Encoding]::UTF8.GetBytes("[Legacy Pipe PTY Fallback - ConPTY unavailable: $errTxt]\`r\`n")
+        $framedOut.Write($warnBytes, 0, $warnBytes.Length)
+        $conPtyFailed = $true
+      } else {
+        $errOutBytes = [System.Text.Encoding]::UTF8.GetBytes("\`r\`n[Terminal Host Error: $errTxt]\`r\`n")
+        $framedOut.Write($errOutBytes, 0, $errOutBytes.Length)
+        $framedOut.SendExit(1)
+        try { $framedOut.Dispose() } catch {}
+        exit 1
+      }
+    }
+    if ($conPtyFailed) {
+      # Keep $framedOut active for legacy ProcessStartInfo fallback below
+      $outStream = $framedOut
+    }
+  }
+
+  # Legacy Windows (<10 1809 / Server 2016) fallback using framed output
+  $smbWriteLock = New-Object System.Object
+  $sendFramedLine = {
+    param([string]$line)
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($line + "\`n")
+    [System.Threading.Monitor]::Enter($smbWriteLock)
+    try { $smbOutSrv.Write($bytes, 0, $bytes.Length); $smbOutSrv.Flush() } finally { [System.Threading.Monitor]::Exit($smbWriteLock) }
+  }
+  $sendOut = {
+    param([string]$txt)
+    if (-not $txt) { return }
+    $b = [System.Text.Encoding]::UTF8.GetBytes($txt)
+    if ($outStream -ne $null) {
+      $outStream.Write($b, 0, $b.Length)
+    } else {
+      & $sendFramedLine ('O:' + [Convert]::ToBase64String($b))
+    }
+  }
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = '${fallbackExe}'
+  $psi.Arguments = '${fallbackArgs}'
+  if ($resolvedWd -and (Test-Path -LiteralPath $resolvedWd -PathType Container)) { $psi.WorkingDirectory = $resolvedWd }
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+  $p = New-Object System.Diagnostics.Process
+  $p.StartInfo = $psi
+  [void]$p.Start()
+
+  $outJob = [PowerShell]::Create()
+  [void]$outJob.AddScript({
+    param($r, $o, $lk, $rawPipe)
+    try {
+      $buf = New-Object char[] 4096
+      while (($n = $r.Read($buf, 0, $buf.Length)) -gt 0) {
+        $b = [System.Text.Encoding]::UTF8.GetBytes((New-Object string($buf, 0, $n)))
+        if ($o -ne $null) {
+          $o.Write($b, 0, $b.Length)
+        } else {
+          $lineB = [System.Text.Encoding]::ASCII.GetBytes(('O:' + [Convert]::ToBase64String($b)) + "\`n")
+          [System.Threading.Monitor]::Enter($lk)
+          try { $rawPipe.Write($lineB, 0, $lineB.Length); $rawPipe.Flush() } finally { [System.Threading.Monitor]::Exit($lk) }
+        }
+      }
+    } catch {}
+  }).AddArgument($p.StandardOutput).AddArgument($outStream).AddArgument($smbWriteLock).AddArgument($smbOutSrv)
+  $null = $outJob.BeginInvoke()
+
+  $errJob = [PowerShell]::Create()
+  [void]$errJob.AddScript({
+    param($r, $o, $lk, $rawPipe)
+    try {
+      $buf = New-Object char[] 4096
+      while (($n = $r.Read($buf, 0, $buf.Length)) -gt 0) {
+        $b = [System.Text.Encoding]::UTF8.GetBytes((New-Object string($buf, 0, $n)))
+        if ($o -ne $null) {
+          $o.Write($b, 0, $b.Length)
+        } else {
+          $lineB = [System.Text.Encoding]::ASCII.GetBytes(('O:' + [Convert]::ToBase64String($b)) + "\`n")
+          [System.Threading.Monitor]::Enter($lk)
+          try { $rawPipe.Write($lineB, 0, $lineB.Length); $rawPipe.Flush() } finally { [System.Threading.Monitor]::Exit($lk) }
+        }
+      }
+    } catch {}
+  }).AddArgument($p.StandardError).AddArgument($outStream).AddArgument($smbWriteLock).AddArgument($smbOutSrv)
+  $null = $errJob.BeginInvoke()
+
+  $inQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+  $inSignal = New-Object System.Threading.AutoResetEvent($false)
+  $inJob = [PowerShell]::Create()
+  [void]$inJob.AddScript({
+    param($pipeIn, $q, $sig)
+    try {
+      $sr = New-Object System.IO.StreamReader($pipeIn, [System.Text.Encoding]::UTF8)
+      while (($pkt = $sr.ReadLine()) -ne $null) {
+        $q.Enqueue($pkt)
+        [void]$sig.Set()
+        if ($pkt -eq 'X') { break }
+      }
+    } catch {}
+    $q.Enqueue('__EOF__')
+    [void]$sig.Set()
+  }).AddArgument($smbInSrv).AddArgument($inQueue).AddArgument($inSignal)
+  $null = $inJob.BeginInvoke()
+
+  if ('${opts.shell}' -eq 'powershell') {
+    & $sendOut ("PS " + $resolvedWd + "> ")
+  }
+  $lineBuf = New-Object System.Text.StringBuilder
+  $lastLegKaAt = [DateTime]::UtcNow
+  $stopLegacy = $false
+  while (-not $stopLegacy -and -not $p.HasExited) {
+    [void]$inSignal.WaitOne(200)
+    $pkt = $null
+    while ($inQueue.TryDequeue([ref]$pkt)) {
+      if ($pkt -eq '__EOF__') {
+        $stopLegacy = $true
+        break
+      }
+      if ($pkt -eq 'K') { continue }
+      if ($pkt.StartsWith('I:')) {
+        $chunk = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pkt.Substring(2)))
+        foreach ($ch in $chunk.ToCharArray()) {
+          if ($ch -eq [char]3) {
+            [void]$lineBuf.Clear()
+            & $sendOut "^C\`r\`n"
+            if ('${opts.shell}' -eq 'powershell') { & $sendOut ("PS " + $resolvedWd + "> ") }
+          } elseif ($ch -eq [char]8 -or $ch -eq [char]127) {
+            if ($lineBuf.Length -gt 0) {
+              [void]$lineBuf.Remove($lineBuf.Length - 1, 1)
+              & $sendOut "\`b \`b"
+            }
+          } elseif ($ch -eq [char]13 -or $ch -eq [char]10) {
+            $cmdLineTxt = $lineBuf.ToString()
+            [void]$lineBuf.Clear()
+            & $sendOut "\`r\`n"
+            if ('${opts.shell}' -eq 'powershell') {
+              if ($cmdLineTxt.Trim().ToLower() -eq 'exit') {
+                $p.StandardInput.WriteLine('exit')
+              } elseif ($cmdLineTxt.Trim()) {
+                $p.StandardInput.WriteLine($cmdLineTxt + '; Write-Host -NoNewline ("PS " + (Get-Location).Path + "> ")')
+              } else {
+                & $sendOut ("PS " + (Get-Location).Path + "> ")
+              }
+            } else {
+              $p.StandardInput.WriteLine($cmdLineTxt)
+            }
+            $p.StandardInput.Flush()
+          } elseif ([int][char]$ch -ge 32) {
+            [void]$lineBuf.Append($ch)
+            & $sendOut ([string]$ch)
+          }
+        }
+      } elseif ($pkt -eq 'X') {
+        try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+        $stopLegacy = $true
+        break
+      }
+    }
+    if (-not $stopLegacy -and $outStream -eq $null -and (([DateTime]::UtcNow - $lastLegKaAt).TotalSeconds -ge 8)) {
+      try { & $sendFramedLine 'K' } catch {}
+      $lastLegKaAt = [DateTime]::UtcNow
+    }
+  }
+  try { $p.WaitForExit(3000) } catch {}
+  try { $outJob.Dispose(); $errJob.Dispose(); $inJob.Dispose(); $inSignal.Dispose() } catch {}
+  $rc = $p.ExitCode
+  if ($outStream -ne $null) {
+    $outStream.SendExit($rc)
+    try { $outStream.Dispose() } catch {}
+  } else {
+    & $sendFramedLine ('E:' + $rc)
+  }
+  exit $rc
+} catch {
+  $errMsg = [string]$_.Exception.Message
+  if (-not $readyWritten) {
+    $errJson = ([PSCustomObject]@{ ok = $false; statusCode = 502; errorCode = 'SMB_PTY_INIT_FAILED'; error = $errMsg } | ConvertTo-Json -Compress)
+    try { [System.IO.File]::WriteAllText($errPath, $errJson, $utf8NoBom) } catch {}
+  } elseif ($smbOutSrv -ne $null -and $smbOutSrv.IsConnected) {
+    try {
+      $b = [System.Text.Encoding]::UTF8.GetBytes("\`r\`n[SMB/RPC Terminal Error: $errMsg]\`r\`n")
+      $lineB = [System.Text.Encoding]::ASCII.GetBytes(('O:' + [Convert]::ToBase64String($b)) + "\`nE:1\`n")
+      $smbOutSrv.Write($lineB, 0, $lineB.Length)
+      $smbOutSrv.Flush()
+    } catch {}
+  }
+  exit 1
+} finally {
+  if ($smbInSrv -ne $null) { try { $smbInSrv.Dispose() } catch {} }
+  if ($smbOutSrv -ne $null) { try { $smbOutSrv.Dispose() } catch {} }
+}
+`;
+}
+
 async function resolveInteractiveShellRoute(input: HelpdeskTargetInput): Promise<{
   host: string;
   protocol: HelpdeskResolvedProtocol;
@@ -34469,27 +34993,24 @@ async function resolveInteractiveShellRoute(input: HelpdeskTargetInput): Promise
     return { host, protocol: 'ssh', port: input.port || 22, jeaConfigName };
   }
   if (requested === 'smb_rpc') {
-    throw new HelpdeskCommandExecutionError(
-      'SMB/RPC (port 445) supports single-command execution only. Enable WinRM (5985/5986) or OpenSSH (22) for a persistent interactive xterm.js terminal.',
-      'پروتکل SMB/RPC (پورت ۴۴۵) فقط اجرای تک‌دستور را پشتیبانی می‌کند. برای ترمینال تعاملی پایدار xterm.js باید WinRM (پورت ۵۹۸۵/۵۹۸۶) یا OpenSSH (پورت ۲۲) فعال باشد.',
-      'INTERACTIVE_REQUIRES_WINRM_OR_SSH',
-      400
-    );
+    return { host, protocol: 'smb_rpc', port: input.port || 445, jeaConfigName };
   }
 
-  // Prefer persistent interactive transports: WinRM HTTPS (5986) -> WinRM HTTP (5985) -> OpenSSH (22)
-  const [p5986, p5985, p22] = await Promise.all([
+  // Prefer persistent interactive transports: WinRM HTTPS (5986) -> WinRM HTTP (5985) -> OpenSSH (22) -> Domain Admin SMB/RPC (445)
+  const [p5986, p5985, p22, p445] = await Promise.all([
     tcpPortOpen(host, 5986, 1200),
     tcpPortOpen(host, 5985, 1200),
     tcpPortOpen(host, 22, 1200),
+    tcpPortOpen(host, 445, 1200),
   ]);
   if (p5986) return { host, protocol: 'winrm_https', port: 5986, jeaConfigName };
   if (p5985) return { host, protocol: 'winrm_http', port: 5985, jeaConfigName };
   if (p22) return { host, protocol: 'ssh', port: 22, jeaConfigName };
+  if (p445) return { host, protocol: 'smb_rpc', port: 445, jeaConfigName };
 
   throw new HelpdeskCommandExecutionError(
-    `Endpoint ${host} has no reachable interactive shell transport (WinRM 5986/5985 or OpenSSH 22).`,
-    `هیچ پورت ترمینال تعاملی (WinRM 5986/5985 یا OpenSSH 22) روی سیستم ${host} در دسترس نیست.`,
+    `Endpoint ${host} has no reachable interactive shell transport (WinRM 5986/5985, OpenSSH 22, or SMB/RPC 445).`,
+    `هیچ پورت ترمینال تعاملی (WinRM 5986/5985، OpenSSH 22 یا SMB/RPC 445) روی سیستم ${host} در دسترس نیست.`,
     'INTERACTIVE_PORT_UNREACHABLE',
     502
   );
@@ -34760,7 +35281,7 @@ export async function openPersistentHelpdeskShellSession(
   }
 
   // --------------------------------------------------------------------------
-  // TRANSPORT 2: WINDOWS WINRM PERSISTENT SHELL (ConPTY + Legacy Pipe Fallback)
+  // TRANSPORT 2 & 3: WINDOWS PERSISTENT SHELL (SMB/RPC 445 or WINRM 5985/5986)
   // --------------------------------------------------------------------------
   if (shell === 'bash') {
     throw new HelpdeskCommandExecutionError(
@@ -34771,6 +35292,98 @@ export async function openPersistentHelpdeskShellSession(
     );
   }
 
+  const openViaSmbRpc = async (smbPort: number): Promise<HelpdeskPersistentShellSession> => {
+    const runId = crypto.randomBytes(6).toString('hex');
+    const inPipeName = `NetTopoPtyIn_${runId}`;
+    const outPipeName = `NetTopoPtyOut_${runId}`;
+    const startedRelPath = `Temp\\nt_pty_${runId}.started`;
+    const readyRelPath = `Temp\\nt_pty_${runId}.ready`;
+    const errRelPath = `Temp\\nt_pty_${runId}.err`;
+
+    const smbScript = buildWindowsSmbPersistentHostScript({
+      shell,
+      executionContext,
+      workingDirectory,
+      cols,
+      rows,
+      inPipeName,
+      outPipeName,
+      startedRelPath,
+      readyRelPath,
+      errRelPath,
+    });
+
+    let bridge;
+    try {
+      bridge = await openSmbRpcPersistentShellBridge({
+        host: route.host,
+        port: smbPort,
+        username,
+        password,
+        runId,
+        psScript: smbScript,
+        inPipeName,
+        outPipeName,
+        startedRelPath,
+        readyRelPath,
+        errRelPath,
+        onOutput: options.onOutput,
+        onExit: options.onExit,
+        onError: options.onError,
+      });
+    } catch (err: any) {
+      if (err?.errorCode) {
+        throw new HelpdeskCommandExecutionError(
+          String(err.message || 'SMB/RPC interactive terminal error'),
+          String(err.errorFa || err.message || 'خطا در برقراری نشست ترمینال SMB/RPC.'),
+          String(err.errorCode),
+          Number(err.statusCode || 400)
+        );
+      }
+      throw err;
+    }
+
+    const ready = bridge.readyInfo || {};
+    const hostname = String(ready.computerName || route.host);
+    const loggedInUser = String(ready.loggedInUser || '');
+    const resolvedWd = String(ready.resolvedWorkingDirectory || workingDirectory || 'C:\\Windows\\System32');
+    const currentIdentity = String(ready.currentIdentity || username);
+
+    return {
+      host: route.host,
+      osFamily: 'windows',
+      protocolUsed: 'smb_rpc',
+      portUsed: smbPort,
+      hostname,
+      shell,
+      executionContext,
+      executedAs: executionContext === 'current_user' ? loggedInUser : currentIdentity,
+      loggedInUser,
+      resolvedWorkingDirectory: resolvedWd,
+      mode: 'conpty',
+      write: (data: string) => {
+        if (data) {
+          bridge.writePacket('I:' + Buffer.from(data, 'utf-8').toString('base64'));
+        }
+      },
+      resize: (c: number, r: number) => {
+        const safeC = Math.max(20, Math.min(320, Math.floor(c || 120)));
+        const safeR = Math.max(5, Math.min(120, Math.floor(r || 32)));
+        bridge.writePacket(`R:${safeC},${safeR}`);
+      },
+      close: () => bridge.close(),
+    };
+  };
+
+  if (route.protocol === 'smb_rpc') {
+    return openViaSmbRpc(route.port);
+  }
+
+  // --------------------------------------------------------------------------
+  // TRANSPORT 3: WINDOWS WINRM PERSISTENT SHELL (ConPTY + Legacy Pipe Fallback)
+  // --------------------------------------------------------------------------
+
+  const requestedProto = input.protocol || 'auto';
   const useHttps = route.protocol === 'winrm_https';
   const preflightWinRm = new NativeWinRmSession({
     host: route.host,
@@ -34810,6 +35423,17 @@ $who = try { ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) } 
       throw new Error(preRes.stderr.trim().slice(0, 400));
     }
     preInfo = parseJsonFromStdout<any>(preRes.stdout, 'interactive shell preflight');
+  } catch (winrmErr: any) {
+    if (requestedProto === 'auto' && !route.jeaConfigName && (await tcpPortOpen(route.host, 445, 1000))) {
+      try {
+        return await openViaSmbRpc(445);
+      } catch (smbErr: any) {
+        throw new Error(
+          `WinRM (${route.port}) failed: ${winrmErr?.message || 'unknown'} | SMB/RPC (445) fallback also failed: ${smbErr?.message || 'unknown'}`
+        );
+      }
+    }
+    throw winrmErr;
   } finally {
     preflightWinRm.destroy();
   }

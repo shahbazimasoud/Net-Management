@@ -940,8 +940,8 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                 title={isEn ? 'Persistent Terminal Engine (xterm.js)' : 'موتور ترمینال تعاملی زنده (xterm.js)'}
                 whatIsIt={
                   isEn
-                    ? 'Connects once over WebSocket to a persistent Windows ConPTY (powershell.exe / cmd.exe) or OpenSSH PTY session.'
-                    : 'یک بار از طریق WebSocket به نشست واقعی و پیوسته ConPTY ویندوز (PowerShell / CMD) یا OpenSSH PTY متصل می‌شود.'
+                    ? 'Connects once over WebSocket to a persistent Windows ConPTY (WinRM 5985/5986 or Domain Admin SMB/RPC 445) or OpenSSH PTY session.'
+                    : 'یک بار از طریق WebSocket به نشست واقعی و پیوسته ConPTY ویندوز (از طریق WinRM یا پورت ۴۴۵ SMB/RPC) یا OpenSSH PTY متصل می‌شود.'
                 }
                 whyNeeded={
                   isEn

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.536.1';
+export const APP_VERSION = '1.537.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.537.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'پشتیبانی کامل از ترمینال تعاملی زنده xterm.js روی پروتکل SMB/RPC (پورت ۴۴۵) بدون نیاز به WinRM یا OpenSSH',
+    title_en: 'HelpDesk: Full Persistent Interactive ConPTY Terminal over SMB/RPC (TCP 445) via Dual-Socket SMB2 Named Pipes',
+    changes: [
+      'رفع کامل خطای `SMB/RPC (port 445) supports single-command execution only` در تب `Command Prompt و PowerShell` هلپ‌دسک و پیاده‌سازی موتور کامل ترمینال تعاملی زنده روی پورت `445` بدون نیاز به فعال‌سازی WinRM یا OpenSSH.',
+      'افزودن متدهای خواندن و نوشتن دوطرفه Named Pipe در `helpdeskSmbRpcTransport.ts` (`openSmbRpcPersistentShellBridge`) با دو سوکت مجزای SMB2 (`rxClient` و `txClient` برای جلوگیری از قفل تمام‌دوپلکس)، کنترل دسترسی مبتنی بر SID مستقل از زبان ویندوز و Keepalive پایدار.',
+      'پشتیبانی کامل از هر دو حالت **Domain Admin (ConPTY مستقیم)** و **Current Logged-in User (ScheduledTask با نشست تعاملی کاربر)** روی لوله نام‌گذاری‌شده SMB، به همراه Fallback خودکار از WinRM ناموفق به پورت `445` در حالت `Auto`.'
+    ],
+    changes_en: [
+      'Resolved the `SMB/RPC (port 445) supports single-command execution only` blocker in the HelpDesk `Command Prompt & PowerShell` tab by implementing full persistent ConPTY/xterm.js terminal streaming natively over SMB2/DCERPC (TCP 445).',
+      'Added full-duplex SMB2 Named Pipe streaming primitives (`readPipeChunk`, `writePipeChunk`, and `openSmbRpcPersistentShellBridge`) in `server/helpdeskSmbRpcTransport.ts` using separate RX/TX SMB2 TCP connections, framed `O:/K:/E:` & `I:/R:/X` transport, UTF-8 multi-byte chunk decoding, and locale-independent SID pipe ACLs.',
+      'Enabled SMB/RPC interactive shell routing in `server/helpdeskService.ts` for both explicit `smb_rpc` selection and automatic `Auto` fallback (both `5986 -> 5985 -> 22 -> 445` probe and post-WinRM failure fallback), supporting both Domain Admin ConPTY and Current User interactive bridges.'
+    ]
+  },
   {
     version: '1.536.1',
     releaseDate: '2026-12-02',

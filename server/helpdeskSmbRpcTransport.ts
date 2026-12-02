@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import net from 'net';
+import { StringDecoder } from 'string_decoder';
 
 // ============================================================================
 // 1. SHARED NTLMv2 + SPNEGO (RFC 4178 / MS-NLMP) CRYPTO ENGINE
@@ -677,7 +678,12 @@ const NT_STATUS = {
   SHARING_VIOLATION: 0xc0000043,
   LOGON_FAILURE: 0xc000006d,
   ACCOUNT_RESTRICTION: 0xc000006e,
+  PIPE_NOT_AVAILABLE: 0xc00000ac,
+  PIPE_BUSY: 0xc00000ae,
   BAD_NETWORK_NAME: 0xc00000cc,
+  CANCELLED: 0xc0000120,
+  FILE_CLOSED: 0xc0000128,
+  PIPE_BROKEN: 0xc000014b,
 } as const;
 
 function formatNtStatusError(status: number, context: string): Error {
@@ -759,6 +765,9 @@ class Smb2Client {
         clearTimeout(timer);
         this.socket = sock;
         sock.setNoDelay(true);
+        try {
+          sock.setKeepAlive(true, 15000);
+        } catch {}
         sock.on('data', (chunk: Buffer) => this.onData(chunk));
         sock.on('error', (err: Error) => this.failAll(err));
         sock.on('close', () => this.failAll(new Error(`SMB2 connection to ${this.host}:${this.port} closed.`)));
@@ -1255,6 +1264,80 @@ class Smb2Client {
       return Buffer.alloc(0);
     }
     return Buffer.from(res.body.subarray(outOffset, outOffset + outLen));
+  }
+
+  async readPipeChunk(
+    treeId: number,
+    fileId: Buffer,
+    maxBytes = 32768,
+    timeoutMs = 45000
+  ): Promise<Buffer | null> {
+    const chunkMax = Math.max(256, Math.min(this.maxReadSize, maxBytes));
+    const body = Buffer.alloc(49);
+    body.writeUInt16LE(49, 0); // StructureSize
+    body[2] = 0; // Padding
+    body[3] = 0; // Flags
+    body.writeUInt32LE(chunkMax, 4); // Length
+    body.writeBigUInt64LE(0n, 8); // Offset = 0 for named pipes
+    fileId.copy(body, 16, 0, 16);
+    body.writeUInt32LE(1, 32); // MinimumCount = 1 (wake immediately on any byte)
+    body.writeUInt32LE(0, 36); // Channel
+    body.writeUInt32LE(0, 40); // RemainingBytes
+    body.writeUInt16LE(0, 44); // ReadChannelInfoOffset
+    body.writeUInt16LE(0, 46); // ReadChannelInfoLength
+    body[48] = 0;
+
+    const res = await this.request(SMB2_CMD.READ, body, treeId, { timeoutMs });
+    if (
+      res.status === NT_STATUS.END_OF_FILE ||
+      res.status === NT_STATUS.PIPE_BROKEN ||
+      res.status === NT_STATUS.CANCELLED ||
+      res.status === NT_STATUS.FILE_CLOSED
+    ) {
+      return null;
+    }
+    if (res.status !== NT_STATUS.SUCCESS && res.status !== 0x80000005 /* STATUS_BUFFER_OVERFLOW */) {
+      throw formatNtStatusError(res.status, 'READ (NamedPipe)');
+    }
+    const dataOffset = res.body[2] - 64;
+    const dataLen = res.body.readUInt32LE(4);
+    if (dataLen === 0 || dataOffset < 0 || dataOffset + dataLen > res.body.length) {
+      return Buffer.alloc(0);
+    }
+    return Buffer.from(res.body.subarray(dataOffset, dataOffset + dataLen));
+  }
+
+  async writePipeChunk(
+    treeId: number,
+    fileId: Buffer,
+    data: Buffer,
+    timeoutMs = 15000
+  ): Promise<void> {
+    const chunkMax = Math.max(4096, Math.min(this.maxWriteSize, 32768));
+    let offset = 0;
+    while (offset < data.length) {
+      const chunk = data.subarray(offset, Math.min(data.length, offset + chunkMax));
+      const fixed = Buffer.alloc(48);
+      fixed.writeUInt16LE(49, 0); // StructureSize
+      fixed.writeUInt16LE(64 + 48, 2); // DataOffset
+      fixed.writeUInt32LE(chunk.length, 4); // Length
+      fixed.writeBigUInt64LE(0n, 8); // Offset = 0 for named pipes
+      fileId.copy(fixed, 16, 0, 16);
+      fixed.writeUInt32LE(0, 32); // Channel
+      fixed.writeUInt32LE(0, 36); // RemainingBytes
+      fixed.writeUInt16LE(0, 40); // WriteChannelInfoOffset
+      fixed.writeUInt16LE(0, 42); // WriteChannelInfoLength
+      fixed.writeUInt32LE(0, 44); // Flags
+
+      const res = await this.request(SMB2_CMD.WRITE, Buffer.concat([fixed, chunk]), treeId, {
+        timeoutMs,
+      });
+      if (res.status !== NT_STATUS.SUCCESS) {
+        throw formatNtStatusError(res.status, 'WRITE (NamedPipe)');
+      }
+      const written = res.body.readUInt32LE(4);
+      offset += written > 0 ? written : chunk.length;
+    }
   }
 }
 
@@ -1765,5 +1848,396 @@ export async function runDomainAdminSmbRpcNativeCmd(opts: {
     }
     await client.logoff();
     client.destroy();
+  }
+}
+
+// ============================================================================
+// 6. PERSISTENT INTERACTIVE ConPTY SHELL OVER SMB2 NAMED PIPES (TCP 445)
+// ============================================================================
+
+export interface SmbRpcPersistentShellBridgeOptions {
+  host: string;
+  port?: number;
+  username: string;
+  password: string;
+  runId: string;
+  psScript: string;
+  inPipeName: string;
+  outPipeName: string;
+  startedRelPath: string;
+  readyRelPath: string;
+  errRelPath: string;
+  onOutput: (data: string) => void;
+  onExit: (code: number, reason?: string) => void;
+  onError: (err: Error) => void;
+}
+
+export interface SmbRpcPersistentShellBridge {
+  readyInfo: Record<string, any>;
+  serverDomain: string;
+  writePacket: (pktLine: string) => void;
+  close: () => Promise<void>;
+}
+
+export async function openSmbRpcPersistentShellBridge(
+  opts: SmbRpcPersistentShellBridgeOptions
+): Promise<SmbRpcPersistentShellBridge> {
+  const port = opts.port || 445;
+  const svcName = `NetTopoPty_${opts.runId}`;
+  const psRelPath = `Temp\\nt_pty_${opts.runId}.ps1`;
+
+  const rxClient = new Smb2Client(opts.host, port, 90000);
+  const txClient = new Smb2Client(opts.host, port, 20000);
+
+  let rxAdminTreeId: number | null = null;
+  let rxIpcTreeId: number | null = null;
+  let txIpcTreeId: number | null = null;
+  let svcPipeId: Buffer | null = null;
+  let hScm: Buffer | null = null;
+  let hSvc: Buffer | null = null;
+  let outPipeId: Buffer | null = null;
+  let inPipeId: Buffer | null = null;
+  let callId = 1;
+  let closed = false;
+  let txKeepaliveTimer: NodeJS.Timeout | null = null;
+
+  const rpcCall = async (opnum: number, opName: string, stub: Buffer): Promise<Buffer> => {
+    if (rxIpcTreeId === null || !svcPipeId) throw new Error('SVCCTL pipe is not open.');
+    const reqPkt = buildDceRpcRequest(callId++, opnum, stub);
+    const resp = await rxClient.pipeTransceive(rxIpcTreeId, svcPipeId, reqPkt);
+    return parseDceRpcResponseStub(resp, opName);
+  };
+
+  const cleanupBootstrapArtifacts = async () => {
+    if (rxAdminTreeId !== null) {
+      await rxClient.deleteFileBestEffort(rxAdminTreeId, psRelPath).catch(() => {});
+      await rxClient.deleteFileBestEffort(rxAdminTreeId, opts.startedRelPath).catch(() => {});
+      await rxClient.deleteFileBestEffort(rxAdminTreeId, opts.readyRelPath).catch(() => {});
+      await rxClient.deleteFileBestEffort(rxAdminTreeId, opts.errRelPath).catch(() => {});
+    }
+  };
+
+  const closeAll = async () => {
+    if (closed) return;
+    closed = true;
+    if (txKeepaliveTimer) {
+      clearInterval(txKeepaliveTimer);
+      txKeepaliveTimer = null;
+    }
+    if (txIpcTreeId !== null && inPipeId) {
+      await txClient.writePipeChunk(txIpcTreeId, inPipeId, Buffer.from('X\n', 'ascii'), 1500).catch(() => {});
+      await txClient.closeFile(txIpcTreeId, inPipeId).catch(() => {});
+      inPipeId = null;
+    }
+    if (txIpcTreeId !== null) {
+      await txClient.treeDisconnect(txIpcTreeId).catch(() => {});
+      txIpcTreeId = null;
+    }
+    await txClient.logoff().catch(() => {});
+    txClient.destroy();
+
+    if (rxIpcTreeId !== null && outPipeId) {
+      await rxClient.closeFile(rxIpcTreeId, outPipeId).catch(() => {});
+      outPipeId = null;
+    }
+    await cleanupBootstrapArtifacts().catch(() => {});
+    if (rxAdminTreeId !== null) {
+      await rxClient.treeDisconnect(rxAdminTreeId).catch(() => {});
+      rxAdminTreeId = null;
+    }
+    if (rxIpcTreeId !== null) {
+      await rxClient.treeDisconnect(rxIpcTreeId).catch(() => {});
+      rxIpcTreeId = null;
+    }
+    await rxClient.logoff().catch(() => {});
+    rxClient.destroy();
+  };
+
+  try {
+    await rxClient.connect();
+    await rxClient.negotiate();
+    const { serverDomain } = await rxClient.authenticate(opts.username, opts.password);
+
+    rxAdminTreeId = await rxClient.treeConnect('ADMIN$');
+    const psPayload = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(opts.psScript, 'utf-8'),
+    ]);
+    await rxClient.writeFileAll(rxAdminTreeId, psRelPath, psPayload);
+
+    rxIpcTreeId = await rxClient.treeConnect('IPC$');
+    const openedSvc = await rxClient.createFile(rxIpcTreeId, 'svcctl', {
+      desiredAccess: 0x0012019f,
+      shareAccess: 0x00000003,
+      createDisposition: 1,
+      createOptions: 0x00000040,
+      fileAttributes: 0,
+    });
+    svcPipeId = openedSvc.fileId;
+
+    const bindResp = await rxClient.pipeTransceive(rxIpcTreeId, svcPipeId, buildDceRpcBind(callId++));
+    if (bindResp.length < 24 || bindResp[2] !== 12) {
+      throw new Error('Windows Service Control Manager (\\pipe\\svcctl) rejected DCERPC Bind.');
+    }
+
+    const openScmStub = Buffer.alloc(12);
+    openScmStub.writeUInt32LE(0, 0);
+    openScmStub.writeUInt32LE(0, 4);
+    openScmStub.writeUInt32LE(0x000f003f, 8);
+    const scmRes = await rpcCall(15, 'ROpenSCManagerW', openScmStub);
+    if (scmRes.length < 24) throw new Error('Invalid ROpenSCManagerW response from endpoint.');
+    const scmRc = scmRes.readUInt32LE(20);
+    if (scmRc !== 0) {
+      throw new Error(
+        `ROpenSCManagerW failed with Win32 error ${scmRc}. Ensure the account is a Domain Admin or unrestricted local Administrator.`
+      );
+    }
+    hScm = Buffer.from(scmRes.subarray(0, 20));
+
+    const cmdLine = `%COMSPEC% /Q /C start "" /B "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -InputFormat None -ExecutionPolicy Bypass -File "%SystemRoot%\\${psRelPath}" < NUL`;
+    const svcNameNdr = encodeNdrUnicodeString(svcName);
+    const displayNameNdr = encodeNdrUnicodeString(`NetTopology HelpDesk PTY (${opts.runId})`, 0x00020000);
+    const svcParams = Buffer.alloc(16);
+    svcParams.writeUInt32LE(0x000f01ff, 0);
+    svcParams.writeUInt32LE(0x00000010, 4);
+    svcParams.writeUInt32LE(0x00000003, 8);
+    svcParams.writeUInt32LE(0x00000000, 12);
+    const binPathNdr = encodeNdrUnicodeString(cmdLine);
+    const tailNulls = Buffer.alloc(28);
+
+    const createSvcRes = await rpcCall(
+      12,
+      'RCreateServiceW',
+      Buffer.concat([hScm, svcNameNdr, displayNameNdr, svcParams, binPathNdr, tailNulls])
+    );
+    if (createSvcRes.length < 28) throw new Error('Invalid RCreateServiceW response from endpoint.');
+    const createRc = createSvcRes.readUInt32LE(24);
+    if (createRc !== 0) {
+      throw new Error(`RCreateServiceW failed with Win32 error ${createRc}.`);
+    }
+    hSvc = Buffer.from(createSvcRes.subarray(4, 24));
+
+    const startRes = await rpcCall(19, 'RStartServiceW', Buffer.concat([hSvc, Buffer.alloc(8)]));
+    const startRc = startRes.length >= 4 ? startRes.readUInt32LE(0) : 0;
+    if (startRc !== 0 && startRc !== 1053 && startRc !== 1067) {
+      throw new Error(`RStartServiceW failed with Win32 error ${startRc}.`);
+    }
+
+    await rpcCall(2, 'RDeleteService', hSvc).catch(() => {});
+    await rpcCall(0, 'RCloseServiceHandle', hSvc).catch(() => {});
+    hSvc = null;
+    await rpcCall(0, 'RCloseServiceHandle', hScm).catch(() => {});
+    hScm = null;
+    await rxClient.closeFile(rxIpcTreeId, svcPipeId).catch(() => {});
+    svcPipeId = null;
+
+    // Wait for remote NamedPipeServerStreams to bind and emit ready/error metadata
+    const deadline = Date.now() + 22000;
+    let readyBuf: Buffer | null = null;
+    let errBuf: Buffer | null = null;
+    let pollIdx = 0;
+    while (Date.now() < deadline) {
+      errBuf = await rxClient.readFileIfExists(rxAdminTreeId, opts.errRelPath);
+      if (errBuf !== null) break;
+      readyBuf = await rxClient.readFileIfExists(rxAdminTreeId, opts.readyRelPath);
+      if (readyBuf !== null) break;
+      const delayMs = pollIdx < 10 ? 90 : pollIdx < 25 ? 160 : 250;
+      pollIdx++;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+
+    if (errBuf !== null) {
+      const rawErr = errBuf.toString('utf-8').replace(/^\uFEFF/, '').trim();
+      let parsedErr: any = null;
+      try {
+        parsedErr = JSON.parse(rawErr);
+      } catch {}
+      const errObj: any = new Error(
+        String(parsedErr?.error || rawErr || 'SMB/RPC interactive terminal initialization failed.')
+      );
+      if (parsedErr?.errorFa) errObj.errorFa = String(parsedErr.errorFa);
+      if (parsedErr?.errorCode) errObj.errorCode = String(parsedErr.errorCode);
+      if (parsedErr?.statusCode) errObj.statusCode = Number(parsedErr.statusCode);
+      throw errObj;
+    }
+
+    if (readyBuf === null) {
+      const startedBuf = await rxClient.readFileIfExists(rxAdminTreeId, opts.startedRelPath).catch(() => null);
+      if (!startedBuf) {
+        throw new Error(
+          `SMB/RPC interactive shell on ${opts.host} timed out before PowerShell started (check Endpoint Antivirus / AppLocker / PowerShell policy blocking %SystemRoot%\\Temp scripts).`
+        );
+      }
+      throw new Error(`SMB/RPC interactive shell on ${opts.host} timed out waiting for ConPTY Named Pipe readiness.`);
+    }
+
+    let readyInfo: Record<string, any> = {};
+    try {
+      readyInfo = JSON.parse(readyBuf.toString('utf-8').replace(/^\uFEFF/, '').trim() || '{}');
+    } catch {}
+
+    await cleanupBootstrapArtifacts();
+    await rxClient.treeDisconnect(rxAdminTreeId).catch(() => {});
+    rxAdminTreeId = null;
+
+    // Connect dedicated txClient for non-blocking full-duplex pipe writes
+    await txClient.connect();
+    await txClient.negotiate();
+    await txClient.authenticate(opts.username, opts.password);
+    txIpcTreeId = await txClient.treeConnect('IPC$');
+
+    const openPipeWithRetry = async (
+      client: Smb2Client,
+      treeId: number,
+      pipeName: string,
+      desiredAccess: number
+    ): Promise<Buffer> => {
+      let lastErr: any;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const opened = await client.createFile(treeId, pipeName, {
+            desiredAccess,
+            shareAccess: 0x00000003,
+            createDisposition: 1,
+            createOptions: 0x00000040,
+            fileAttributes: 0,
+          });
+          return opened.fileId;
+        } catch (err: any) {
+          lastErr = err;
+          if (/0xC0000034|0xC00000AC|0xC00000AE/i.test(String(err?.message || '')) && attempt < 7) {
+            await new Promise((r) => setTimeout(r, 120));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr;
+    };
+
+    // Open output pipe (read-only) on rxClient and input pipe (write-only) on txClient
+    outPipeId = await openPipeWithRetry(rxClient, rxIpcTreeId, opts.outPipeName, 0x00120089);
+    inPipeId = await openPipeWithRetry(txClient, txIpcTreeId, opts.inPipeName, 0x00120116);
+
+    // Sequentially coalesce outgoing input packets on txClient
+    const pendingPackets: string[] = [];
+    let flushingTx = false;
+    const flushTxQueue = async () => {
+      if (flushingTx || closed || txIpcTreeId === null || !inPipeId) return;
+      flushingTx = true;
+      try {
+        while (!closed && pendingPackets.length > 0 && txIpcTreeId !== null && inPipeId) {
+          const coalescedLines: string[] = [];
+          let accB64Buffers: Buffer[] = [];
+          while (pendingPackets.length > 0 && coalescedLines.length + (accB64Buffers.length ? 1 : 0) < 20) {
+            const pkt = pendingPackets.shift()!;
+            if (pkt.startsWith('I:')) {
+              accB64Buffers.push(Buffer.from(pkt.slice(2), 'base64'));
+            } else {
+              if (accB64Buffers.length > 0) {
+                coalescedLines.push('I:' + Buffer.concat(accB64Buffers).toString('base64'));
+                accB64Buffers = [];
+              }
+              coalescedLines.push(pkt);
+            }
+          }
+          if (accB64Buffers.length > 0) {
+            coalescedLines.push('I:' + Buffer.concat(accB64Buffers).toString('base64'));
+          }
+          const payloadBuf = Buffer.from(coalescedLines.join('\n') + '\n', 'ascii');
+          await txClient.writePipeChunk(txIpcTreeId, inPipeId, payloadBuf, 15000);
+        }
+      } catch (sendErr: any) {
+        if (!closed) {
+          opts.onError(sendErr instanceof Error ? sendErr : new Error(String(sendErr)));
+        }
+      } finally {
+        flushingTx = false;
+        if (!closed && pendingPackets.length > 0) {
+          void flushTxQueue();
+        }
+      }
+    };
+
+    const writePacket = (pktLine: string) => {
+      if (closed) return;
+      pendingPackets.push(pktLine);
+      void flushTxQueue();
+    };
+
+    // Prevent SMB2 server / firewall idle autodisconnect on txClient during read-only observation
+    txKeepaliveTimer = setInterval(() => {
+      if (!closed && pendingPackets.length === 0) {
+        writePacket('K');
+      }
+    }, 45000);
+
+    // Start background Named Pipe framed output streaming loop on rxClient
+    void (async () => {
+      const utf8Decoder = new StringDecoder('utf8');
+      let lineAcc = '';
+      let exitCodeSeen: number | null = null;
+      try {
+        while (!closed && rxIpcTreeId !== null && outPipeId) {
+          const chunk = await rxClient.readPipeChunk(rxIpcTreeId, outPipeId, 32768, 90000);
+          if (closed) break;
+          if (chunk === null) {
+            const tail = utf8Decoder.end();
+            if (tail) opts.onOutput(tail);
+            await closeAll();
+            opts.onExit(exitCodeSeen ?? 0, 'SMB/RPC interactive shell closed');
+            break;
+          }
+          if (chunk.length === 0) continue;
+          lineAcc += chunk.toString('ascii');
+          let nlIdx: number;
+          while ((nlIdx = lineAcc.indexOf('\n')) !== -1) {
+            const rawLine = lineAcc.slice(0, nlIdx).replace(/\r$/, '');
+            lineAcc = lineAcc.slice(nlIdx + 1);
+            if (!rawLine) continue;
+            if (rawLine.startsWith('O:')) {
+              const rawBytes = Buffer.from(rawLine.slice(2), 'base64');
+              if (rawBytes.length > 0) {
+                const decoded = utf8Decoder.write(rawBytes);
+                if (decoded) opts.onOutput(decoded);
+              }
+            } else if (rawLine.startsWith('E:')) {
+              const parsedCode = parseInt(rawLine.slice(2), 10);
+              exitCodeSeen = Number.isFinite(parsedCode) ? parsedCode : 0;
+              const tail = utf8Decoder.end();
+              if (tail) opts.onOutput(tail);
+              await closeAll();
+              opts.onExit(exitCodeSeen, 'Remote shell exited');
+              return;
+            }
+          }
+        }
+      } catch (loopErr: any) {
+        if (!closed) {
+          await closeAll();
+          opts.onError(loopErr instanceof Error ? loopErr : new Error(String(loopErr)));
+        }
+      }
+    })();
+
+    return {
+      readyInfo,
+      serverDomain,
+      writePacket,
+      close: closeAll,
+    };
+  } catch (err) {
+    if (hSvc && rxIpcTreeId !== null && svcPipeId) {
+      await rpcCall(2, 'RDeleteService', hSvc).catch(() => {});
+      await rpcCall(0, 'RCloseServiceHandle', hSvc).catch(() => {});
+    }
+    if (hScm && rxIpcTreeId !== null && svcPipeId) {
+      await rpcCall(0, 'RCloseServiceHandle', hScm).catch(() => {});
+    }
+    if (rxIpcTreeId !== null && svcPipeId) {
+      await rxClient.closeFile(rxIpcTreeId, svcPipeId).catch(() => {});
+    }
+    await closeAll();
+    throw err;
   }
 }
