@@ -2750,7 +2750,42 @@ export async function fetchHelpdeskEndpointLogons(
       sourceIp: string;
       sourceHost: string;
       sessionName: string;
+      logonId?: string;
+      sessionId?: string;
       failureReason?: string;
+    }>;
+    preWindowEvents?: Array<{
+      id: string;
+      timestamp: string;
+      eventType:
+        | 'logon'
+        | 'logoff'
+        | 'lock'
+        | 'unlock'
+        | 'rdp_disconnect'
+        | 'rdp_reconnect'
+        | 'failed';
+      eventId: number;
+      channel: string;
+      username: string;
+      domain: string;
+      logonTypeCode: number;
+      logonTypeLabel: string;
+      logonTypeLabelFa: string;
+      sourceIp: string;
+      sourceHost: string;
+      sessionName: string;
+      logonId?: string;
+      sessionId?: string;
+      failureReason?: string;
+    }>;
+    systemEvents?: Array<{
+      id: string;
+      timestamp: string;
+      eventType: 'shutdown' | 'boot' | 'sleep' | 'wake';
+      eventId: number;
+      channel: string;
+      detail?: string;
     }>;
     summary: {
       activeUsersCount: number;

@@ -11273,7 +11273,18 @@ export interface HelpdeskWorkstationLogonEvent {
   sourceIp: string;
   sourceHost: string;
   sessionName: string;
+  logonId?: string;
+  sessionId?: string;
   failureReason?: string;
+}
+
+export interface HelpdeskSystemPowerEvent {
+  id: string;
+  timestamp: string;
+  eventType: 'shutdown' | 'boot' | 'sleep' | 'wake';
+  eventId: number;
+  channel: string;
+  detail?: string;
 }
 
 export interface HelpdeskUserLogonsResult {
@@ -11292,6 +11303,8 @@ export interface HelpdeskUserLogonsResult {
   activeSessions: HelpdeskActiveUserSession[];
   userSummaries: HelpdeskWorkstationUserSummary[];
   events: HelpdeskWorkstationLogonEvent[];
+  preWindowEvents?: HelpdeskWorkstationLogonEvent[];
+  systemEvents?: HelpdeskSystemPowerEvent[];
   summary: {
     activeUsersCount: number;
     disconnectedCount: number;
@@ -11362,16 +11375,24 @@ export async function collectEndpointUserLogons(
   options?: { hoursBack?: number; maxEvents?: number }
 ): Promise<HelpdeskUserLogonsResult> {
   const hoursBack = Math.max(1, Math.min(720, Math.floor(Number(options?.hoursBack) || 168)));
-  const maxEvents = Math.max(20, Math.min(600, Math.floor(Number(options?.maxEvents) || 350)));
+  const maxEvents = Math.max(20, Math.min(1200, Math.floor(Number(options?.maxEvents) || 500)));
+  const windowMs = hoursBack * 3600 * 1000;
+  const preWindowMs = (hoursBack + 168) * 3600 * 1000;
 
   const ps = `
 $ErrorActionPreference = 'SilentlyContinue'
 ${PS_HELPDESK_DETECT_LOGGED_USER}
 
 $isScreenLocked = $false
+$lockSessionIds = @{}
 try {
-  $lockUi = Get-CimInstance Win32_Process -Filter "Name='LogonUI.exe'" -ErrorAction SilentlyContinue
-  if ($lockUi) { $isScreenLocked = $true }
+  $lockProcs = @(Get-CimInstance Win32_Process -Filter "Name='LogonUI.exe'" -ErrorAction SilentlyContinue)
+  if ($lockProcs.Count -gt 0) {
+    $isScreenLocked = $true
+    foreach ($lp in $lockProcs) {
+      if ($null -ne $lp.SessionId) { $lockSessionIds[[string]$lp.SessionId] = $true }
+    }
+  }
 } catch {}
 
 $activeSessions = @()
@@ -11401,8 +11422,6 @@ try {
       if (-not $line -or $line.Trim().Length -lt 6) { continue }
       $isCurr = $line.TrimStart().StartsWith('>')
       $clean = $line.TrimStart('>').Trim()
-      # Format 1 (with sessionname): USERNAME  SESSIONNAME  ID  STATE  IDLE_TIME  LOGON_TIME...
-      # Format 2 (disconnected / blank sessionname): USERNAME  ID  STATE  IDLE_TIME  LOGON_TIME...
       $u = ''; $sname = ''; $sidNum = ''; $stRaw = ''; $idle = ''; $lTimeRaw = ''
       if ($clean -match '^(\\S+)\\s+(\\S+)\\s+(\\d+)\\s+(Active|Disc|Disconnected|Conn|Down|Idle|Listen)\\s+(\\S+)\\s+(.+)$') {
         $u = $Matches[1]; $sname = $Matches[2]; $sidNum = $Matches[3]; $stRaw = $Matches[4]; $idle = $Matches[5]; $lTimeRaw = $Matches[6].Trim()
@@ -11412,7 +11431,8 @@ try {
         $u = $Matches[1]; $sname = $Matches[2].Trim(); $sidNum = $Matches[3]; $stRaw = $Matches[4]; $idle = $Matches[5]; $lTimeRaw = $Matches[6].Trim()
       }
       if (-not $u) { continue }
-      $stNorm = if ($stRaw -imatch '^Disc') { 'disconnected' } elseif ($isScreenLocked -and $sname -imatch 'console') { 'locked' } elseif ($stRaw -imatch '^Idle') { 'idle' } else { 'active' }
+      $sessLocked = $lockSessionIds.ContainsKey([string]$sidNum) -or ($lockSessionIds.Count -eq 0 -and $isScreenLocked -and $sname -imatch 'console')
+      $stNorm = if ($stRaw -imatch '^Disc') { 'disconnected' } elseif ($sessLocked) { 'locked' } elseif ($stRaw -imatch '^Idle') { 'idle' } else { 'active' }
       $lType = if ($sname -imatch '^rdp') { 'RDP' } elseif ($sname -imatch '^console') { 'Console' } else { 'Interactive' }
       $lIso = Parse-DateTimeToIso $lTimeRaw
       $key = "$($u.ToLower())|$sidNum"
@@ -11453,9 +11473,9 @@ if ($activeSessions.Count -eq 0 -and $loggedUser) {
   }
 }
 
-# Match domain prefixes & session start times from Win32_LogonSession (Types 2, 7, 10, 11)
+# Match domain prefixes & exact WMI StartTime (unambiguous culture-free UTC timestamp)
 try {
-  $wmiSessions = @(Get-CimInstance Win32_LogonSession -ErrorAction SilentlyContinue | Where-Object { $_.LogonType -in @(2, 7, 10, 11) })
+  $wmiSessions = @(Get-CimInstance Win32_LogonSession -ErrorAction SilentlyContinue | Where-Object { $_.LogonType -in @(2, 7, 10, 11) } | Sort-Object StartTime)
   $wmiLinks = @(Get-CimInstance Win32_LoggedOnUser -ErrorAction SilentlyContinue)
   $acctByLogonId = @{}
   foreach ($lnk in $wmiLinks) {
@@ -11474,8 +11494,9 @@ try {
         $ac = $acctByLogonId[$lid]
         if ($ac.Name -ieq $as.username) {
           if (-not $as.domain -and $ac.Domain) { $as.domain = $ac.Domain }
-          if (-not $as.logonTime -and $ws.StartTime) {
-            $as.logonTime = ([DateTime]$ws.StartTime).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          if ($ws.StartTime -and $ws.LogonType -in @(2, 10, 11)) {
+            $wmiIso = ([DateTime]$ws.StartTime).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            if (-not $as.logonTime) { $as.logonTime = $wmiIso }
           }
           if ($ws.LogonType -eq 10 -and $as.logonType -eq 'Interactive') { $as.logonType = 'RDP' }
         }
@@ -11484,91 +11505,128 @@ try {
   }
 } catch {}
 
-# 3. Collect Windows Security Logon/Logoff/Lock/Unlock/Failed Events
-$startTime = (Get-Date).AddHours(-${hoursBack})
+# Helper to convert a Security / LSM WinEvent into structured normalized record
+function Convert-WinLogonEvent($ev, [string]$channelName) {
+  $evId = [int]$ev.Id
+  $xml = [xml]$ev.ToXml()
+  $dMap = @{}
+  foreach ($d in $xml.Event.EventData.Data) {
+    if ($d.Name) { $dMap[[string]$d.Name] = [string]$d.'#text' }
+  }
+  # NOTE: Events 4778/4779 store user/domain/logonId/IP in AccountName/AccountDomain/LogonID/ClientAddress instead of TargetUserName!
+  $tUser = [string]$dMap['TargetUserName']
+  if (-not $tUser -or $tUser -eq '-') { $tUser = [string]$dMap['AccountName'] }
+  if (-not $tUser -or $tUser -eq '-') { return $null }
+  if ($tUser.EndsWith('$')) { return $null }
+  if ($tUser -imatch '^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE|ANONYMOUS LOGON|DWM-\\d+|UMFD-\\d+)$') { return $null }
+
+  $tDom = [string]$dMap['TargetDomainName']
+  if (-not $tDom -or $tDom -eq '-') { $tDom = [string]$dMap['AccountDomain'] }
+  if ($tDom -imatch '^(NT AUTHORITY|Window Manager|Font Driver Host)$') { return $null }
+
+  $lt = 0
+  if ($dMap.ContainsKey('LogonType')) { [void][int]::TryParse([string]$dMap['LogonType'], [ref]$lt) }
+
+  # 4624: keep only interactive/unlock/RDP/cached (2,7,10,11,12)
+  # 4634: ignore LogonType 7 & 12 (unlock-verification LSA token teardown, NOT session logoff) and LogonType 3/5 noise
+  if ($evId -eq 4624 -and ($lt -notin @(2, 7, 10, 11, 12))) { return $null }
+  if ($evId -eq 4634 -and ($lt -notin @(2, 10, 11))) { return $null }
+
+  $ip = [string]$dMap['IpAddress']
+  if (-not $ip -or $ip -eq '-' -or $ip -eq '::1') { $ip = [string]$dMap['ClientAddress'] }
+  if ($ip -eq '-' -or $ip -eq '::1' -or $ip -eq 'LOCAL') { $ip = '' }
+  $wsName = [string]$dMap['WorkstationName']
+  if (-not $wsName -or $wsName -eq '-') { $wsName = [string]$dMap['ClientName'] }
+  if ($wsName -eq '-') { $wsName = '' }
+  $sName = [string]$dMap['SessionName']
+  if ($sName -eq '-') { $sName = '' }
+  $logonIdHex = [string]$dMap['TargetLogonId']
+  if (-not $logonIdHex -or $logonIdHex -eq '-') { $logonIdHex = [string]$dMap['LogonID'] }
+  if ($logonIdHex -eq '-' -or $logonIdHex -eq '0x0') { $logonIdHex = '' }
+  $sessIdAttr = [string]$dMap['SessionId']
+  if (-not $sessIdAttr -or $sessIdAttr -eq '-') { $sessIdAttr = [string]$dMap['SessionID'] }
+
+  $eType = switch ($evId) {
+    4624 { if ($lt -eq 7) { 'unlock' } else { 'logon' } }
+    4625 { 'failed' }
+    4634 { 'logoff' }
+    4647 { 'logoff' }
+    4778 { 'rdp_reconnect' }
+    4779 { 'rdp_disconnect' }
+    4800 { 'lock' }
+    4801 { 'unlock' }
+    default { 'logon' }
+  }
+
+  $tsIso = if ($ev.TimeCreated) { $ev.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+  if (-not $tsIso) { return $null }
+
+  return [PSCustomObject]@{
+    id = "sec-$($ev.RecordId)"
+    timestamp = $tsIso
+    eventType = $eType
+    eventId = $evId
+    channel = $channelName
+    username = $tUser
+    domain = $tDom
+    logonTypeCode = $lt
+    sourceIp = $ip
+    sourceHost = $wsName
+    sessionName = $sName
+    logonId = $logonIdHex.ToLower()
+    sessionId = $sessIdAttr
+    failureSubStatus = if ($evId -eq 4625) { [string]$dMap['SubStatus'] } else { '' }
+  }
+}
+
+# 3. Collect Windows Security Logon/Logoff/Lock/Unlock/RDP/Failed Events (with XPath filtering so Network LT3 never truncates Interactive logs)
+$nowDt = Get-Date
+$startTime = $nowDt.AddHours(-${hoursBack})
+$preWindowStart = $nowDt.AddHours(-(${hoursBack} + 168))
 $events = @()
+$preWindowEvents = @()
+$systemEvents = @()
 $securityOk = $true
 $securityNote = ''
 $rdpIpByUser = @{}
 
 try {
-  # Query lock/unlock/logoff/RDP/failed first so noisy LogonType 3 (network/WinRM) 4624/4634 cannot crowd them out
   $secRawDirect = @(Get-WinEvent -FilterHashtable @{
     LogName = 'Security'
-    Id = @(4625, 4647, 4778, 4779, 4800, 4801)
+    Id = @(4647, 4778, 4779, 4800, 4801)
     StartTime = $startTime
-  } -MaxEvents 600 -ErrorAction Stop)
+  } -MaxEvents 1200 -ErrorAction SilentlyContinue)
+
+  $secRawFailed = @(Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = @(4625)
+    StartTime = $startTime
+  } -MaxEvents 150 -ErrorAction SilentlyContinue)
+
   $secRawLogon = @()
   try {
+    $xpathLogon = "*[System[(EventID=4624 or EventID=4634) and TimeCreated[timediff(@SystemTime) <= ${windowMs}]] and EventData[Data[@Name='LogonType'] and (Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12')]]"
+    $secRawLogon = @(Get-WinEvent -LogName 'Security' -FilterXPath $xpathLogon -MaxEvents 1800 -ErrorAction Stop)
+  } catch {
     $secRawLogon = @(Get-WinEvent -FilterHashtable @{
       LogName = 'Security'
       Id = @(4624, 4634)
       StartTime = $startTime
-    } -MaxEvents 1500 -ErrorAction SilentlyContinue)
-  } catch {}
-  $secRaw = @($secRawDirect + $secRawLogon | Sort-Object -Property TimeCreated -Descending)
+    } -MaxEvents 2500 -ErrorAction SilentlyContinue)
+  }
+
+  $secRaw = @($secRawDirect + $secRawLogon + $secRawFailed | Sort-Object -Property TimeCreated -Descending)
   $seenRecIds = @{}
   foreach ($ev in $secRaw) {
     $recKey = [string]$ev.RecordId
     if ($recKey -and $seenRecIds.ContainsKey($recKey)) { continue }
     if ($recKey) { $seenRecIds[$recKey] = $true }
-    $evId = [int]$ev.Id
-    $xml = [xml]$ev.ToXml()
-    $dMap = @{}
-    foreach ($d in $xml.Event.EventData.Data) {
-      if ($d.Name) { $dMap[[string]$d.Name] = [string]$d.'#text' }
+    $conv = Convert-WinLogonEvent $ev 'Security'
+    if ($null -eq $conv) { continue }
+    if ($conv.sourceIp -and ($conv.eventType -eq 'logon' -or $conv.eventType -eq 'rdp_reconnect') -and -not $rdpIpByUser.ContainsKey($conv.username.ToLower())) {
+      $rdpIpByUser[$conv.username.ToLower()] = $conv.sourceIp
     }
-    $tUser = [string]$dMap['TargetUserName']
-    if (-not $tUser -or $tUser -eq '-') { continue }
-    if ($tUser.EndsWith('$')) { continue }
-    if ($tUser -imatch '^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE|ANONYMOUS LOGON|DWM-\\d+|UMFD-\\d+)$') { continue }
-
-    $tDom = [string]$dMap['TargetDomainName']
-    if ($tDom -imatch '^(NT AUTHORITY|Window Manager|Font Driver Host)$') { continue }
-
-    $lt = 0
-    if ($dMap.ContainsKey('LogonType')) { [void][int]::TryParse([string]$dMap['LogonType'], [ref]$lt) }
-
-    # Filter out noisy internal network/service auth on 4624/4634 unless RemoteInteractive/Interactive/Unlock/Cached
-    if (($evId -eq 4624 -or $evId -eq 4634) -and ($lt -notin @(2, 7, 10, 11, 12))) { continue }
-
-    $ip = [string]$dMap['IpAddress']
-    if ($ip -eq '-' -or $ip -eq '::1') { $ip = '' }
-    $wsName = [string]$dMap['WorkstationName']
-    if ($wsName -eq '-') { $wsName = '' }
-    $sName = [string]$dMap['SessionName']
-    if ($sName -eq '-') { $sName = '' }
-
-    $eType = switch ($evId) {
-      4624 { if ($lt -eq 7) { 'unlock' } else { 'logon' } }
-      4625 { 'failed' }
-      4634 { 'logoff' }
-      4647 { 'logoff' }
-      4778 { 'rdp_reconnect' }
-      4779 { 'rdp_disconnect' }
-      4800 { 'lock' }
-      4801 { 'unlock' }
-      default { 'logon' }
-    }
-
-    if ($ip -and ($eType -eq 'logon' -or $eType -eq 'rdp_reconnect') -and -not $rdpIpByUser.ContainsKey($tUser.ToLower())) {
-      $rdpIpByUser[$tUser.ToLower()] = $ip
-    }
-
-    $events += [PSCustomObject]@{
-      id = "sec-$($ev.RecordId)"
-      timestamp = if ($ev.TimeCreated) { $ev.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
-      eventType = $eType
-      eventId = $evId
-      channel = 'Security'
-      username = $tUser
-      domain = $tDom
-      logonTypeCode = $lt
-      sourceIp = $ip
-      sourceHost = $wsName
-      sessionName = $sName
-      failureSubStatus = if ($evId -eq 4625) { [string]$dMap['SubStatus'] } else { '' }
-    }
+    $events += $conv
     if ($events.Count -ge ${maxEvents}) { break }
   }
 } catch {
@@ -11576,14 +11634,40 @@ try {
   $securityNote = [string]$_.Exception.Message
 }
 
-# 4. Also inspect TerminalServices-LocalSessionManager/Operational (captures interactive/RDP logons & source IPs even if Security Audit Logon is disabled)
+# 3B. Collect Pre-Window Seed Events (up to 7 days prior to windowStart so state at windowStart is known accurately)
+try {
+  $preDirect = @(Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = @(4647, 4778, 4779, 4800, 4801)
+    StartTime = $preWindowStart
+    EndTime = $startTime
+  } -MaxEvents 80 -ErrorAction SilentlyContinue)
+  $preLogon = @()
+  try {
+    $xpathPre = "*[System[(EventID=4624 or EventID=4634) and TimeCreated[timediff(@SystemTime) > ${windowMs} and timediff(@SystemTime) <= ${preWindowMs}]] and EventData[Data[@Name='LogonType'] and (Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12')]]"
+    $preLogon = @(Get-WinEvent -LogName 'Security' -FilterXPath $xpathPre -MaxEvents 80 -ErrorAction Stop)
+  } catch {}
+  $preCombined = @($preDirect + $preLogon | Sort-Object -Property TimeCreated -Descending)
+  $seenPreUsers = @{}
+  foreach ($pev in $preCombined) {
+    $convPre = Convert-WinLogonEvent $pev 'Security'
+    if ($null -eq $convPre) { continue }
+    $uk = $convPre.username.ToLower()
+    if (-not $seenPreUsers.ContainsKey($uk)) {
+      $seenPreUsers[$uk] = $true
+      $preWindowEvents += $convPre
+    }
+  }
+} catch {}
+
+# 4. Also inspect TerminalServices-LocalSessionManager/Operational (captures interactive/RDP logons & disconnects/reconnects even if Security Audit is disabled)
 try {
   $lsmFilter = @{
     LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'
     Id = @(21, 23, 24, 25)
     StartTime = $startTime
   }
-  $lsmRaw = @(Get-WinEvent -FilterHashtable $lsmFilter -MaxEvents 150 -ErrorAction SilentlyContinue)
+  $lsmRaw = @(Get-WinEvent -FilterHashtable $lsmFilter -MaxEvents 400 -ErrorAction SilentlyContinue)
   foreach ($ev in $lsmRaw) {
     $evId = [int]$ev.Id
     $xml = [xml]$ev.ToXml()
@@ -11625,19 +11709,19 @@ try {
       default { 'logon' }
     }
     $ltCode = if ($addr) { 10 } else { 2 }
-    # Deduplicate against Security event within 6 seconds for same user & eventType
     $dup = $false
     foreach ($ex in $events) {
       if ($ex.username -ieq $uName -and $ex.eventType -eq $eType -and $ex.timestamp -and $tsIso) {
         $diff = [Math]::Abs(([DateTime]::Parse($ex.timestamp) - [DateTime]::Parse($tsIso)).TotalSeconds)
         if ($diff -le 6) {
           if ($addr -and -not $ex.sourceIp) { $ex.sourceIp = $addr }
+          if ($sessIdVal -and -not $ex.sessionId) { $ex.sessionId = $sessIdVal }
           $dup = $true
           break
         }
       }
     }
-    if (-not $dup -and $events.Count -lt ${maxEvents}) {
+    if (-not $dup) {
       $events += [PSCustomObject]@{
         id = "lsm-$($ev.RecordId)"
         timestamp = $tsIso
@@ -11650,10 +11734,72 @@ try {
         sourceIp = $addr
         sourceHost = ''
         sessionName = if ($sessIdVal) { "Session #$sessIdVal" } else { '' }
+        logonId = ''
+        sessionId = $sessIdVal
         failureSubStatus = ''
       }
     }
   }
+} catch {}
+
+# 4B. Collect System Power & Reboot/Shutdown/Sleep Boundaries (closes unlogged sign-offs on reboot/power loss)
+try {
+  $sysRaw = @(Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    Id = @(1074, 6005, 6006, 6008)
+    StartTime = $preWindowStart
+  } -MaxEvents 120 -ErrorAction SilentlyContinue)
+  foreach ($sev in $sysRaw) {
+    $sidEv = [int]$sev.Id
+    $sts = if ($sev.TimeCreated) { $sev.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+    if (-not $sts) { continue }
+    $sType = if ($sidEv -eq 6005) { 'boot' } else { 'shutdown' }
+    $systemEvents += [PSCustomObject]@{
+      id = "sys-$($sev.RecordId)"
+      timestamp = $sts
+      eventType = $sType
+      eventId = $sidEv
+      channel = 'System'
+      detail = if ($sidEv -eq 1074) { 'Restart / Shutdown Initiated (1074)' } elseif ($sidEv -eq 6006) { 'Clean Shutdown (6006)' } elseif ($sidEv -eq 6008) { 'Unexpected Shutdown (6008)' } else { 'System Boot (6005)' }
+    }
+  }
+  $sleepRaw = @(Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    ProviderName = 'Microsoft-Windows-Kernel-Power'
+    Id = @(42)
+    StartTime = $startTime
+  } -MaxEvents 80 -ErrorAction SilentlyContinue)
+  foreach ($sl in $sleepRaw) {
+    $slTs = if ($sl.TimeCreated) { $sl.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+    if (-not $slTs) { continue }
+    $systemEvents += [PSCustomObject]@{
+      id = "pwr-$($sl.RecordId)"
+      timestamp = $slTs
+      eventType = 'sleep'
+      eventId = 42
+      channel = 'Kernel-Power'
+      detail = 'System Sleep / Standby (42)'
+    }
+  }
+  $wakeRaw = @(Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    ProviderName = 'Microsoft-Windows-Power-Troubleshooter'
+    Id = @(1)
+    StartTime = $startTime
+  } -MaxEvents 80 -ErrorAction SilentlyContinue)
+  foreach ($wk in $wakeRaw) {
+    $wkTs = if ($wk.TimeCreated) { $wk.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '' }
+    if (-not $wkTs) { continue }
+    $systemEvents += [PSCustomObject]@{
+      id = "wake-$($wk.RecordId)"
+      timestamp = $wkTs
+      eventType = 'wake'
+      eventId = 1
+      channel = 'Power-Troubleshooter'
+      detail = 'System Wake from Sleep (1)'
+    }
+  }
+  $systemEvents = @($systemEvents | Sort-Object -Property timestamp)
 } catch {}
 
 # Enrich active session sourceIp from RDP events if matched
@@ -11665,7 +11811,7 @@ foreach ($as in $activeSessions) {
 }
 
 # Sort all events newest-first
-$events = @($events | Sort-Object -Property timestamp -Descending)
+$events = @($events | Sort-Object -Property timestamp -Descending | Select-Object -First ${maxEvents})
 
 # 5. Build Workstation Users Summary combining ProfileList FILETIME + Win32_NetworkLoginProfile + ActiveSessions + Events
 $netProfilesByUser = @{}
@@ -11803,6 +11949,8 @@ $userSummaries = @($userSummariesMap.Values | Sort-Object -Property @{Expression
   activeSessions = $activeSessions
   userSummaries = $userSummaries
   events = $events
+  preWindowEvents = $preWindowEvents
+  systemEvents = $systemEvents
 } | ConvertTo-Json -Depth 6 -Compress
 `;
 
@@ -11814,6 +11962,12 @@ hostname = socket.gethostname()
 active_sessions = []
 user_map = {}
 events = []
+pre_window_events = []
+system_events = []
+is_screen_locked = False
+now_utc = datetime.datetime.now(datetime.timezone.utc)
+window_start = now_utc - datetime.timedelta(hours=${hoursBack})
+pre_window_start = now_utc - datetime.timedelta(hours=${hoursBack} + 168)
 
 def ensure_user(u):
     if u not in user_map:
@@ -11824,6 +11978,23 @@ def ensure_user(u):
             "logonCountInWindow": 0, "totalLogonsOnSystem": 0, "failedCountInWindow": 0
         }
     return user_map[u]
+
+locked_users = set()
+try:
+    lctl = subprocess.check_output(["loginctl", "list-sessions", "--no-legend"], text=True, stderr=subprocess.DEVNULL)
+    for lline in lctl.splitlines():
+        lparts = lline.split()
+        if len(lparts) >= 3:
+            sid, _, uname = lparts[0], lparts[1], lparts[2]
+            try:
+                lval = subprocess.check_output(["loginctl", "show-session", sid, "-p", "LockedHint", "--value"], text=True, stderr=subprocess.DEVNULL).strip().lower()
+                if lval == "yes":
+                    locked_users.add(uname)
+                    is_screen_locked = True
+            except Exception:
+                pass
+except Exception:
+    pass
 
 try:
     who_out = subprocess.check_output(["who", "-u"], text=True, stderr=subprocess.DEVNULL)
@@ -11844,15 +12015,16 @@ try:
             iso = datetime.datetime.strptime(dt_str, "%Y-%m-%d %H:%M").astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         except Exception:
             pass
+        st = "locked" if (u in locked_users and ltype == "Console") else "active"
         active_sessions.append({
             "username": u, "domain": "", "sessionName": tty, "sessionId": tty,
-            "state": "active", "logonType": ltype, "idleTime": "0m" if idle == "." else idle,
+            "state": st, "logonType": ltype, "idleTime": "0m" if idle == "." else idle,
             "logonTime": iso, "logonTimeDisplay": dt_str, "sourceIp": src,
             "isCurrentConsoleOwner": True
         })
         us = ensure_user(u)
         us["isCurrentlyLoggedIn"] = True
-        us["currentState"] = "active"
+        us["currentState"] = st
         us["currentSessionName"] = tty
         if src: us["lastSourceIp"] = src
         us["lastLogonType"] = ltype
@@ -11861,15 +12033,38 @@ try:
 except Exception:
     pass
 
+def parse_wtmp_dt(s):
+    try:
+        return datetime.datetime.strptime(s, "%a %b %d %H:%M:%S %Y").astimezone(datetime.timezone.utc)
+    except Exception:
+        return None
+
+pre_latest_by_user = {}
 try:
-    last_out = subprocess.check_output(["last", "-F", "-w", "-n", "120"], text=True, stderr=subprocess.DEVNULL)
+    last_out = subprocess.check_output(["last", "-F", "-x", "-w", "-n", "200"], text=True, stderr=subprocess.DEVNULL)
     for idx, line in enumerate(last_out.splitlines(), 1):
-        if not line.strip() or line.startswith("wtmp ") or line.startswith("reboot "):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("wtmp ") or stripped.startswith("runlevel "):
             continue
         parts = line.split()
         if len(parts) < 7:
             continue
         u, tty = parts[0], parts[1]
+        if u in ("reboot", "shutdown"):
+            dt_matches = re.findall(r"([A-Z][a-z]{2}\\s+[A-Z][a-z]{2}\\s+\\d+\\s+\\d{2}:\\d{2}:\\d{2}\\s+\\d{4})", line)
+            if dt_matches:
+                dt_sys = parse_wtmp_dt(dt_matches[0])
+                if dt_sys and dt_sys >= pre_window_start:
+                    system_events.append({
+                        "id": f"sys-lx-{idx}",
+                        "timestamp": dt_sys.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "eventType": "boot" if u == "reboot" else "shutdown",
+                        "eventId": 6005 if u == "reboot" else 6006,
+                        "channel": "wtmp",
+                        "detail": "System Boot (wtmp)" if u == "reboot" else "System Shutdown (wtmp)"
+                    })
+            continue
+
         src = ""
         rest_idx = 2
         if re.match(r"^[0-9a-fA-F\\.:]+$", parts[2]) and parts[2] not in ("Mon","Tue","Wed","Thu","Fri","Sat","Sun"):
@@ -11877,34 +12072,41 @@ try:
             rest_idx = 3
         tail_str = " ".join(parts[rest_idx:])
         dt_matches = re.findall(r"([A-Z][a-z]{2}\\s+[A-Z][a-z]{2}\\s+\\d+\\s+\\d{2}:\\d{2}:\\d{2}\\s+\\d{4})", tail_str)
-        iso = ""
-        logout_iso = ""
-        if dt_matches:
-            try:
-                dt = datetime.datetime.strptime(dt_matches[0], "%a %b %d %H:%M:%S %Y").astimezone(datetime.timezone.utc)
-                iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            except Exception:
-                pass
-            if len(dt_matches) >= 2:
-                try:
-                    dt_out = datetime.datetime.strptime(dt_matches[1], "%a %b %d %H:%M:%S %Y").astimezone(datetime.timezone.utc)
-                    logout_iso = dt_out.strftime("%Y-%m-%dT%H:%M:%SZ")
-                except Exception:
-                    pass
+        dt_in = parse_wtmp_dt(dt_matches[0]) if dt_matches else None
+        dt_out = parse_wtmp_dt(dt_matches[1]) if len(dt_matches) >= 2 else None
+        iso = dt_in.strftime("%Y-%m-%dT%H:%M:%SZ") if dt_in else ""
+        logout_iso = dt_out.strftime("%Y-%m-%dT%H:%M:%SZ") if dt_out else ""
         ltype = 10 if src or "pts/" in tty else 2
-        if logout_iso:
-            events.append({
+
+        if dt_out:
+            ev_out = {
                 "id": f"wtmp-{idx}-off", "timestamp": logout_iso, "eventType": "logoff", "eventId": 23,
                 "channel": "wtmp", "username": u, "domain": "", "logonTypeCode": ltype,
                 "sourceIp": src, "sourceHost": "", "sessionName": tty, "failureSubStatus": ""
-            })
-        events.append({
-            "id": f"wtmp-{idx}", "timestamp": iso, "eventType": "logon", "eventId": 21,
-            "channel": "wtmp", "username": u, "domain": "", "logonTypeCode": ltype,
-            "sourceIp": src, "sourceHost": "", "sessionName": tty, "failureSubStatus": ""
-        })
+            }
+            if dt_out >= window_start:
+                events.append(ev_out)
+            elif dt_out >= pre_window_start:
+                prev = pre_latest_by_user.get(u)
+                if not prev or ev_out["timestamp"] > prev["timestamp"]:
+                    pre_latest_by_user[u] = ev_out
+
+        if dt_in:
+            ev_in = {
+                "id": f"wtmp-{idx}", "timestamp": iso, "eventType": "logon", "eventId": 21,
+                "channel": "wtmp", "username": u, "domain": "", "logonTypeCode": ltype,
+                "sourceIp": src, "sourceHost": "", "sessionName": tty, "failureSubStatus": ""
+            }
+            if dt_in >= window_start:
+                events.append(ev_in)
+            elif dt_in >= pre_window_start:
+                prev = pre_latest_by_user.get(u)
+                if not prev or ev_in["timestamp"] > prev["timestamp"]:
+                    pre_latest_by_user[u] = ev_in
+
         us = ensure_user(u)
-        us["logonCountInWindow"] += 1
+        if dt_in and dt_in >= window_start:
+            us["logonCountInWindow"] += 1
         if iso and (not us["lastLogonTime"] or iso > us["lastLogonTime"]):
             us["lastLogonTime"] = iso
             if src: us["lastSourceIp"] = src
@@ -11913,17 +12115,21 @@ try:
 except Exception:
     pass
 
+pre_window_events = list(pre_latest_by_user.values())
 events.sort(key=lambda x: x.get("timestamp") or "", reverse=True)
+system_events.sort(key=lambda x: x.get("timestamp") or "")
 logged_user = active_sessions[0]["username"] if active_sessions else ""
 print(json.dumps({
     "hostname": hostname,
     "loggedInUser": logged_user,
-    "isScreenLocked": False,
+    "isScreenLocked": is_screen_locked,
     "securityLogAccessible": True,
     "securityLogNote": "",
     "activeSessions": active_sessions,
     "userSummaries": sorted(user_map.values(), key=lambda x: (not x["isCurrentlyLoggedIn"], x["lastLogonTime"]), reverse=False),
-    "events": events[:${maxEvents}]
+    "events": events[:${maxEvents}],
+    "preWindowEvents": pre_window_events,
+    "systemEvents": system_events
 }))
 PY
 `;
@@ -11985,7 +12191,7 @@ PY
     failedCountInWindow: Number(u.failedCountInWindow) || 0,
   }));
 
-  const events: HelpdeskWorkstationLogonEvent[] = rawEvents.map((ev: any, idx: number) => {
+  const mapWorkstationEvent = (ev: any, idx: number): HelpdeskWorkstationLogonEvent => {
     const ltCode = Number(ev.logonTypeCode) || 0;
     const desc = describeWindowsLogonType(ltCode);
     const eType: HelpdeskWorkstationLogonEvent['eventType'] =
@@ -12011,12 +12217,39 @@ PY
       sourceIp: String(ev.sourceIp || ''),
       sourceHost: String(ev.sourceHost || ''),
       sessionName: String(ev.sessionName || ''),
+      logonId: ev.logonId ? String(ev.logonId) : undefined,
+      sessionId: ev.sessionId ? String(ev.sessionId) : undefined,
       failureReason:
         eType === 'failed' && ev.failureSubStatus
           ? describeWindowsFailureSubStatus(String(ev.failureSubStatus))
           : undefined,
     };
-  });
+  };
+
+  const events: HelpdeskWorkstationLogonEvent[] = rawEvents.map(mapWorkstationEvent);
+  const rawPreEvents: any[] = Array.isArray(parsed.preWindowEvents)
+    ? parsed.preWindowEvents
+    : parsed.preWindowEvents
+    ? [parsed.preWindowEvents]
+    : [];
+  const preWindowEvents: HelpdeskWorkstationLogonEvent[] = rawPreEvents.map(mapWorkstationEvent);
+
+  const rawSysEvents: any[] = Array.isArray(parsed.systemEvents)
+    ? parsed.systemEvents
+    : parsed.systemEvents
+    ? [parsed.systemEvents]
+    : [];
+  const systemEvents: HelpdeskSystemPowerEvent[] = rawSysEvents.map((s: any, idx: number) => ({
+    id: String(s.id || `sys-${idx}`),
+    timestamp: String(s.timestamp || ''),
+    eventType:
+      s.eventType === 'boot' || s.eventType === 'sleep' || s.eventType === 'wake'
+        ? s.eventType
+        : 'shutdown',
+    eventId: Number(s.eventId) || 0,
+    channel: String(s.channel || 'System'),
+    detail: s.detail ? String(s.detail) : undefined,
+  }));
 
   const activeUsersCount = activeSessions.filter((s) => s.state !== 'disconnected').length;
   const disconnectedCount = activeSessions.filter((s) => s.state === 'disconnected').length;
@@ -12051,6 +12284,8 @@ PY
     activeSessions,
     userSummaries,
     events,
+    preWindowEvents,
+    systemEvents,
     summary: {
       activeUsersCount,
       disconnectedCount,

@@ -99,6 +99,7 @@ import {
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isUserSuperAdmin, isUserDomainAdmin } from '../utils/rbac';
+import { computeSessionDurationAnalytics } from '../utils/sessionDurationAnalytics';
 import {
   fetchHelpdeskStatus,
   fetchHelpdeskEndpointHealth,
@@ -4594,369 +4595,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }, []);
 
-  const userDurationAnalytics = useMemo(() => {
-    if (!logonsData) return null;
-
-    type StateKind = 'logged_in' | 'locked' | 'logged_off';
-    type SubStateKind = 'active' | 'locked' | 'rdp_disconnected' | 'logged_off';
-    interface ComputedInterval {
-      id: string;
-      userKey: string;
-      displayName: string;
-      state: StateKind;
-      subState: SubStateKind;
-      startMs: number;
-      endMs: number;
-      durationMs: number;
-      startReason: string;
-      endReason: string;
-      isOngoing: boolean;
-      isUnclosedFallback?: boolean;
-    }
-    interface ComputedUserBreakdown {
-      userKey: string;
-      displayName: string;
-      isCurrentlyLoggedIn: boolean;
-      currentState: 'active' | 'locked' | 'disconnected' | 'offline';
-      loggedInMs: number;
-      lockedMs: number;
-      loggedOffMs: number;
-      totalTrackedMs: number;
-      loggedInPct: number;
-      lockedPct: number;
-      loggedOffPct: number;
-      loginCount: number;
-      lockCount: number;
-      logoffCount: number;
-      failedCount: number;
-      currentSessionDurationMs: number;
-      hasAuditLockEvents: boolean;
-      hasMissingLogoffGap: boolean;
-      intervals: ComputedInterval[];
-    }
-
-    const collectedParsed = logonsData.collectedAt ? new Date(logonsData.collectedAt).getTime() : NaN;
-    const windowEndMs = Number.isNaN(collectedParsed) ? Date.now() : collectedParsed;
-    const windowHours = Math.max(1, Number(logonsData.hoursBack || logonsHoursBack || 168));
-    const windowStartMs = windowEndMs - windowHours * 3600_000;
-
-    const normKey = (raw: string) => {
-      const s = String(raw || '').trim();
-      if (!s) return '';
-      const short = s.includes('\\') ? s.split('\\').pop() || s : s;
-      return short.trim().toLowerCase();
-    };
-
-    const userDisplayMap = new Map<string, string>();
-    const registerDisplay = (rawUser: string, rawDomain?: string) => {
-      const k = normKey(rawUser);
-      if (!k || k.endsWith('$')) return '';
-      const candidate =
-        rawDomain && !rawUser.includes('\\') ? `${rawDomain}\\${rawUser}` : String(rawUser || '').trim();
-      const prev = userDisplayMap.get(k);
-      if (!prev || (candidate.includes('\\') && !prev.includes('\\'))) {
-        userDisplayMap.set(k, candidate);
-      }
-      return k;
-    };
-
-    const activeSessions: any[] = Array.isArray(logonsData.activeSessions) ? logonsData.activeSessions : [];
-    const userSummaries: any[] = Array.isArray(logonsData.userSummaries) ? logonsData.userSummaries : [];
-    const allEvents: any[] = Array.isArray(logonsData.events) ? logonsData.events : [];
-
-    for (const as of activeSessions) registerDisplay(as.username, as.domain);
-    for (const us of userSummaries) registerDisplay(us.username);
-    for (const ev of allEvents) registerDisplay(ev.username, ev.domain);
-
-    const activeByUser = new Map<string, any>();
-    const sessPriority: Record<string, number> = { active: 4, locked: 3, disconnected: 2, idle: 1 };
-    for (const as of activeSessions) {
-      const k = normKey(as.username);
-      if (!k) continue;
-      const existing = activeByUser.get(k);
-      if (!existing || (sessPriority[as.state] || 0) > (sessPriority[existing.state] || 0)) {
-        activeByUser.set(k, as);
-      }
-    }
-
-    const summaryByUser = new Map<string, any>();
-    for (const us of userSummaries) {
-      const k = normKey(us.username);
-      if (k && !summaryByUser.has(k)) summaryByUser.set(k, us);
-    }
-
-    const eventsByUser = new Map<string, any[]>();
-    const failedCountByUser = new Map<string, number>();
-    for (const ev of allEvents) {
-      const k = normKey(ev.username);
-      if (!k) continue;
-      if (ev.eventType === 'failed') {
-        failedCountByUser.set(k, (failedCountByUser.get(k) || 0) + 1);
-        continue;
-      }
-      const tsMs = ev.timestamp ? new Date(ev.timestamp).getTime() : NaN;
-      if (Number.isNaN(tsMs)) continue;
-      const list = eventsByUser.get(k) || [];
-      list.push({ ...ev, tsMs });
-      eventsByUser.set(k, list);
-    }
-
-    const mapEventToState = (evType: string): { state: StateKind; sub: SubStateKind } => {
-      switch (evType) {
-        case 'lock':
-          return { state: 'locked', sub: 'locked' };
-        case 'rdp_disconnect':
-          return { state: 'locked', sub: 'rdp_disconnected' };
-        case 'logoff':
-          return { state: 'logged_off', sub: 'logged_off' };
-        default:
-          return { state: 'logged_in', sub: 'active' };
-      }
-    };
-
-    const describeReason = (ev: any): string => {
-      if (!ev) return '—';
-      if (ev.eventType === 'logon') return `Logon (ID ${ev.eventId || 4624})`;
-      if (ev.eventType === 'unlock') return `Unlock (ID ${ev.eventId || 4801})`;
-      if (ev.eventType === 'rdp_reconnect') return `RDP Reconnect (ID ${ev.eventId || 4778})`;
-      if (ev.eventType === 'lock') return `Lock (ID ${ev.eventId || 4800})`;
-      if (ev.eventType === 'rdp_disconnect') return `RDP Disconnect (ID ${ev.eventId || 4779})`;
-      if (ev.eventType === 'logoff') return `Logoff (ID ${ev.eventId || 4647})`;
-      return String(ev.eventType || 'Event');
-    };
-
-    const profiles: ComputedUserBreakdown[] = [];
-
-    for (const [uKey, displayName] of userDisplayMap.entries()) {
-      const activeSess = activeByUser.get(uKey);
-      const uSummary = summaryByUser.get(uKey);
-      const rawEvs = (eventsByUser.get(uKey) || [])
-        .filter((e) => e.tsMs <= windowEndMs + 120_000)
-        .sort((a, b) => a.tsMs - b.tsMs);
-
-      const stateEvents = rawEvs.filter((e) => e.tsMs >= windowStartMs - 1000);
-      const intervals: ComputedInterval[] = [];
-      let loginCount = 0;
-      let lockCount = 0;
-      let logoffCount = 0;
-      let hasAuditLockEvents = false;
-      let hasMissingLogoffGap = false;
-
-      const pushInterval = (
-        state: StateKind,
-        subState: SubStateKind,
-        startMs: number,
-        endMs: number,
-        startReason: string,
-        endReason: string,
-        isOngoing: boolean,
-        isUnclosedFallback = false
-      ) => {
-        const s = Math.max(windowStartMs, Math.min(windowEndMs, startMs));
-        const e = Math.max(s, Math.min(windowEndMs, endMs));
-        if (e <= s) return;
-        const last = intervals[intervals.length - 1];
-        if (last && last.state === state && last.subState === subState && Math.abs(last.endMs - s) <= 2000 && !last.isUnclosedFallback && !isUnclosedFallback) {
-          last.endMs = e;
-          last.durationMs = last.endMs - last.startMs;
-          last.endReason = endReason;
-          last.isOngoing = isOngoing;
-          return;
-        }
-        intervals.push({
-          id: `${uKey}-${intervals.length}-${s}`,
-          userKey: uKey,
-          displayName,
-          state,
-          subState,
-          startMs: s,
-          endMs: e,
-          durationMs: e - s,
-          startReason,
-          endReason,
-          isOngoing,
-          isUnclosedFallback,
-        });
-      };
-
-      if (stateEvents.length > 0) {
-        const firstEv = stateEvents[0];
-        let curState: StateKind = 'logged_off';
-        let curSub: SubStateKind = 'logged_off';
-        let curReason = 'Window Start (Offline)';
-        if (firstEv.eventType === 'lock' || firstEv.eventType === 'logoff' || firstEv.eventType === 'rdp_disconnect') {
-          curState = 'logged_in';
-          curSub = 'active';
-          curReason = 'Window Start (Active Session)';
-        } else if (firstEv.eventType === 'unlock' || firstEv.eventType === 'rdp_reconnect') {
-          curState = 'locked';
-          curSub = firstEv.eventType === 'rdp_reconnect' ? 'rdp_disconnected' : 'locked';
-          curReason = 'Window Start (Locked/Disconnected)';
-        }
-        let curStart = windowStartMs;
-
-        for (const ev of stateEvents) {
-          if (ev.eventType === 'lock' || ev.eventType === 'rdp_disconnect' || ev.eventType === 'unlock') {
-            hasAuditLockEvents = true;
-          }
-          const evTs = Math.max(windowStartMs, Math.min(windowEndMs, ev.tsMs));
-          const mapped = mapEventToState(ev.eventType);
-          const evDesc = describeReason(ev);
-
-          if (ev.eventType === 'logon' || ev.eventType === 'rdp_reconnect') loginCount += 1;
-          else if (ev.eventType === 'lock' || ev.eventType === 'rdp_disconnect') lockCount += 1;
-          else if (ev.eventType === 'logoff') logoffCount += 1;
-
-          if (mapped.state !== curState || (mapped.state === 'locked' && mapped.sub !== curSub)) {
-            pushInterval(curState, curSub, curStart, evTs, curReason, evDesc, false);
-            curState = mapped.state;
-            curSub = mapped.sub;
-            curStart = evTs;
-            curReason = evDesc;
-          }
-        }
-
-        // Trailing interval up to windowEndMs
-        if (activeSess) {
-          const liveState: StateKind =
-            activeSess.state === 'locked' || activeSess.state === 'disconnected' ? 'locked' : 'logged_in';
-          const liveSub: SubStateKind =
-            activeSess.state === 'locked'
-              ? 'locked'
-              : activeSess.state === 'disconnected'
-              ? 'rdp_disconnected'
-              : 'active';
-          if (curState === liveState) {
-            pushInterval(curState, curSub, curStart, windowEndMs, curReason, 'Current Live Session', true);
-          } else if (curState === 'logged_off') {
-            const liveLogonMs = activeSess.logonTime ? new Date(activeSess.logonTime).getTime() : NaN;
-            if (!Number.isNaN(liveLogonMs) && liveLogonMs > curStart && liveLogonMs < windowEndMs) {
-              pushInterval('logged_off', 'logged_off', curStart, liveLogonMs, curReason, 'Live Session Logon', false);
-              pushInterval(liveState, liveSub, liveLogonMs, windowEndMs, 'Live Session Logon', 'Current Live Session', true);
-            } else {
-              pushInterval(liveState, liveSub, curStart, windowEndMs, 'Active Live Session', 'Current Live Session', true);
-            }
-          } else {
-            // Live session transitioned to locked/active even if latest lock/unlock wasn't in Security log
-            pushInterval(liveState, liveSub, curStart, windowEndMs, curReason, 'Current Live State', true);
-          }
-        } else {
-          // User is currently offline
-          if (curState === 'logged_off') {
-            pushInterval('logged_off', 'logged_off', curStart, windowEndMs, curReason, 'Currently Offline', true);
-          } else {
-            const unloadMs = uSummary?.lastLogoffTime ? new Date(uSummary.lastLogoffTime).getTime() : NaN;
-            if (!Number.isNaN(unloadMs) && unloadMs > curStart && unloadMs <= windowEndMs) {
-              pushInterval(curState, curSub, curStart, unloadMs, curReason, 'Profile Unload / Logoff', false);
-              pushInterval('logged_off', 'logged_off', unloadMs, windowEndMs, 'Profile Unload / Logoff', 'Currently Offline', true);
-            } else {
-              hasMissingLogoffGap = true;
-              pushInterval('logged_off', 'logged_off', curStart, windowEndMs, 'Unrecorded Sign-Off / Reboot', 'Currently Offline', true, true);
-            }
-          }
-        }
-      } else {
-        // Zero state events in window: infer strictly from activeSessions & ProfileList/NetworkLogin timestamps
-        if (activeSess) {
-          const liveState: StateKind =
-            activeSess.state === 'locked' || activeSess.state === 'disconnected' ? 'locked' : 'logged_in';
-          const liveSub: SubStateKind =
-            activeSess.state === 'locked'
-              ? 'locked'
-              : activeSess.state === 'disconnected'
-              ? 'rdp_disconnected'
-              : 'active';
-          const rawStart = activeSess.logonTime ? new Date(activeSess.logonTime).getTime() : NaN;
-          if (!Number.isNaN(rawStart) && rawStart > windowStartMs && rawStart < windowEndMs) {
-            pushInterval('logged_off', 'logged_off', windowStartMs, rawStart, 'Window Start (Offline)', 'Live Session Logon', false);
-            pushInterval(liveState, liveSub, rawStart, windowEndMs, 'Live Session Logon', 'Current Live Session', true);
-            loginCount = Math.max(loginCount, 1);
-          } else {
-            pushInterval(liveState, liveSub, windowStartMs, windowEndMs, 'Active Before Window', 'Current Live Session', true);
-          }
-        } else {
-          const onMs = uSummary?.lastLogonTime ? new Date(uSummary.lastLogonTime).getTime() : NaN;
-          const offMs = uSummary?.lastLogoffTime ? new Date(uSummary.lastLogoffTime).getTime() : NaN;
-          if (!Number.isNaN(onMs) && !Number.isNaN(offMs) && offMs > onMs && offMs > windowStartMs && onMs < windowEndMs) {
-            const s = Math.max(windowStartMs, onMs);
-            const e = Math.min(windowEndMs, offMs);
-            if (s > windowStartMs) {
-              pushInterval('logged_off', 'logged_off', windowStartMs, s, 'Window Start (Offline)', 'Profile Load', false);
-            }
-            pushInterval('logged_in', 'active', s, e, 'Profile Load', 'Profile Unload', false);
-            if (e < windowEndMs) {
-              pushInterval('logged_off', 'logged_off', e, windowEndMs, 'Profile Unload', 'Currently Offline', true);
-            }
-            loginCount = Math.max(loginCount, 1);
-            logoffCount = Math.max(logoffCount, 1);
-          } else {
-            pushInterval('logged_off', 'logged_off', windowStartMs, windowEndMs, 'Window Start (Offline)', 'Currently Offline', true);
-          }
-        }
-      }
-
-      let loggedInMs = 0;
-      let lockedMs = 0;
-      let loggedOffMs = 0;
-      for (const iv of intervals) {
-        if (iv.state === 'logged_in') loggedInMs += iv.durationMs;
-        else if (iv.state === 'locked') lockedMs += iv.durationMs;
-        else loggedOffMs += iv.durationMs;
-      }
-      const totalTrackedMs = Math.max(1, loggedInMs + lockedMs + loggedOffMs);
-      const lastInterval = intervals[intervals.length - 1];
-      const currentSessionDurationMs = lastInterval?.isOngoing ? lastInterval.durationMs : 0;
-
-      const currentState: ComputedUserBreakdown['currentState'] = activeSess
-        ? activeSess.state === 'locked'
-          ? 'locked'
-          : activeSess.state === 'disconnected'
-          ? 'disconnected'
-          : 'active'
-        : uSummary?.isCurrentlyLoggedIn
-        ? uSummary.currentState || 'active'
-        : 'offline';
-
-      profiles.push({
-        userKey: uKey,
-        displayName,
-        isCurrentlyLoggedIn: Boolean(activeSess || uSummary?.isCurrentlyLoggedIn),
-        currentState,
-        loggedInMs,
-        lockedMs,
-        loggedOffMs,
-        totalTrackedMs,
-        loggedInPct: Math.round((loggedInMs / totalTrackedMs) * 1000) / 10,
-        lockedPct: Math.round((lockedMs / totalTrackedMs) * 1000) / 10,
-        loggedOffPct: Math.round((loggedOffMs / totalTrackedMs) * 1000) / 10,
-        loginCount,
-        lockCount,
-        logoffCount,
-        failedCount: failedCountByUser.get(uKey) || Number(uSummary?.failedCountInWindow || 0),
-        currentSessionDurationMs,
-        hasAuditLockEvents,
-        hasMissingLogoffGap,
-        intervals: [...intervals].sort((a, b) => b.startMs - a.startMs), // newest interval first for display
-      });
-    }
-
-    profiles.sort((a, b) => {
-      if (a.isCurrentlyLoggedIn !== b.isCurrentlyLoggedIn) return a.isCurrentlyLoggedIn ? -1 : 1;
-      if (b.loggedInMs + b.lockedMs !== a.loggedInMs + a.lockedMs) {
-        return b.loggedInMs + b.lockedMs - (a.loggedInMs + a.lockedMs);
-      }
-      return a.displayName.localeCompare(b.displayName);
-    });
-
-    const primaryConsoleKey = normKey(logonsData.activeLoggedInUser || activeSessions[0]?.username || '');
-    return {
-      windowStartMs,
-      windowEndMs,
-      windowHours,
-      primaryConsoleKey,
-      profiles,
-    };
-  }, [logonsData, logonsHoursBack]);
+  const userDurationAnalytics = useMemo(
+    () => computeSessionDurationAnalytics(logonsData, logonsHoursBack),
+    [logonsData, logonsHoursBack]
+  );
 
   const activeDurationProfile = useMemo(() => {
     if (!userDurationAnalytics || userDurationAnalytics.profiles.length === 0) return null;
@@ -5079,11 +4721,19 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           lockedSeconds: Math.round(p.lockedMs / 1000),
           lockedHMS: formatDurationHMS(p.lockedMs),
           lockedPercent: p.lockedPct,
+          screenLockedSeconds: Math.round(p.screenLockedMs / 1000),
+          screenLockedHMS: formatDurationHMS(p.screenLockedMs),
+          screenLockedPercent: p.screenLockedPct,
+          rdpDisconnectedSeconds: Math.round(p.rdpDisconnectedMs / 1000),
+          rdpDisconnectedHMS: formatDurationHMS(p.rdpDisconnectedMs),
+          rdpDisconnectedPercent: p.rdpDisconnectedPct,
           loggedOffSeconds: Math.round(p.loggedOffMs / 1000),
           loggedOffHMS: formatDurationHMS(p.loggedOffMs),
           loggedOffPercent: p.loggedOffPct,
           loginCount: p.loginCount,
           lockCount: p.lockCount,
+          screenLockCount: p.screenLockCount,
+          rdpDisconnectCount: p.rdpDisconnectCount,
           logoffCount: p.logoffCount,
           failedAttempts: p.failedCount,
           intervals: p.intervals.map((iv) => ({
@@ -5165,12 +4815,15 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           isEn ? 'Current State' : 'وضعیت فعلی',
           isEn ? 'Logged In Time (HH:MM:SS)' : 'مدت لاگین فعال',
           isEn ? 'Logged In %' : 'درصد لاگین',
-          isEn ? 'Locked / Disconnected Time (HH:MM:SS)' : 'مدت قفل / قطع‌اتصال',
-          isEn ? 'Locked %' : 'درصد قفل',
+          isEn ? 'Locked + Disconnected Total (HH:MM:SS)' : 'مجموع قفل + قطع‌اتصال',
+          isEn ? 'Locked Total %' : 'درصد قفل/قطع کل',
+          isEn ? 'Screen Locked (HH:MM:SS)' : 'مدت قفل صفحه',
+          isEn ? 'RDP Disconnected (HH:MM:SS)' : 'مدت قطع‌اتصال RDP',
           isEn ? 'Logged Off Time (HH:MM:SS)' : 'مدت لاگ‌اوت (آفلاین)',
           isEn ? 'Logged Off %' : 'درصد لاگ‌اوت',
           isEn ? 'Logins' : 'تعداد ورود',
-          isEn ? 'Locks' : 'تعداد قفل',
+          isEn ? 'Screen Locks' : 'تعداد قفل صفحه',
+          isEn ? 'RDP Disconnects' : 'تعداد قطع RDP',
           isEn ? 'Logoffs' : 'تعداد خروج',
           isEn ? 'Failed Logins' : 'ورود ناموفق',
         ]
@@ -5188,10 +4841,13 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             `${p.loggedInPct}%`,
             formatDurationHMS(p.lockedMs),
             `${p.lockedPct}%`,
+            formatDurationHMS(p.screenLockedMs),
+            formatDurationHMS(p.rdpDisconnectedMs),
             formatDurationHMS(p.loggedOffMs),
             `${p.loggedOffPct}%`,
             p.loginCount,
-            p.lockCount,
+            p.screenLockCount,
+            p.rdpDisconnectCount,
             p.logoffCount,
             p.failedCount,
           ]
@@ -5255,9 +4911,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           <td><strong>${escapeHtmlSafe(p.displayName)}</strong></td>
           <td>${escapeHtmlSafe(p.currentState)}</td>
           <td style="color:#059669;font-weight:700">${escapeHtmlSafe(formatDurationHMS(p.loggedInMs))} (${p.loggedInPct}%)<div class="sub">${escapeHtmlSafe(formatDurationHuman(p.loggedInMs))}</div></td>
-          <td style="color:#d97706;font-weight:700">${escapeHtmlSafe(formatDurationHMS(p.lockedMs))} (${p.lockedPct}%)<div class="sub">${escapeHtmlSafe(formatDurationHuman(p.lockedMs))}</div></td>
+          <td style="color:#d97706;font-weight:700">${escapeHtmlSafe(formatDurationHMS(p.lockedMs))} (${p.lockedPct}%)<div class="sub">${escapeHtmlSafe(isEn ? `Lock: ${formatDurationHMS(p.screenLockedMs)} · RDP Disc: ${formatDurationHMS(p.rdpDisconnectedMs)}` : `قفل: ${formatDurationHMS(p.screenLockedMs)} · قطع RDP: ${formatDurationHMS(p.rdpDisconnectedMs)}`)}</div></td>
           <td style="color:#475569;font-weight:700">${escapeHtmlSafe(formatDurationHMS(p.loggedOffMs))} (${p.loggedOffPct}%)<div class="sub">${escapeHtmlSafe(formatDurationHuman(p.loggedOffMs))}</div></td>
-          <td>${p.loginCount} / ${p.lockCount} / ${p.logoffCount}</td>
+          <td>${p.loginCount} / ${p.screenLockCount}+${p.rdpDisconnectCount} / ${p.logoffCount}</td>
         </tr>`
       )
       .join('');
@@ -5306,7 +4962,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       targetProfile
         ? `<div class="kpis">
             <div class="kpi"><div>${escapeHtmlSafe(isEn ? 'Logged In (Active)' : 'مجموع زمان لاگین (فعال)')}</div><div class="kpi-val" style="color:#059669">${escapeHtmlSafe(formatDurationHMS(targetProfile.loggedInMs))} (${targetProfile.loggedInPct}%)</div><div class="sub">${escapeHtmlSafe(formatDurationHuman(targetProfile.loggedInMs))}</div></div>
-            <div class="kpi"><div>${escapeHtmlSafe(isEn ? 'Locked / Disconnected' : 'مجموع زمان قفل / قطع‌اتصال')}</div><div class="kpi-val" style="color:#d97706">${escapeHtmlSafe(formatDurationHMS(targetProfile.lockedMs))} (${targetProfile.lockedPct}%)</div><div class="sub">${escapeHtmlSafe(formatDurationHuman(targetProfile.lockedMs))}</div></div>
+            <div class="kpi"><div>${escapeHtmlSafe(isEn ? 'Locked / Disconnected' : 'مجموع زمان قفل / قطع‌اتصال')}</div><div class="kpi-val" style="color:#d97706">${escapeHtmlSafe(formatDurationHMS(targetProfile.lockedMs))} (${targetProfile.lockedPct}%)</div><div class="sub">${escapeHtmlSafe(isEn ? `Screen Lock: ${formatDurationHMS(targetProfile.screenLockedMs)} (${targetProfile.screenLockCount}) · RDP Disc: ${formatDurationHMS(targetProfile.rdpDisconnectedMs)} (${targetProfile.rdpDisconnectCount})` : `قفل صفحه: ${formatDurationHMS(targetProfile.screenLockedMs)} (${targetProfile.screenLockCount}) · قطع RDP: ${formatDurationHMS(targetProfile.rdpDisconnectedMs)} (${targetProfile.rdpDisconnectCount})`)}</div></div>
             <div class="kpi"><div>${escapeHtmlSafe(isEn ? 'Logged Off (Offline)' : 'مجموع زمان لاگ‌اوت (خروج)')}</div><div class="kpi-val" style="color:#475569">${escapeHtmlSafe(formatDurationHMS(targetProfile.loggedOffMs))} (${targetProfile.loggedOffPct}%)</div><div class="sub">${escapeHtmlSafe(formatDurationHuman(targetProfile.loggedOffMs))}</div></div>
           </div>`
         : ''
@@ -5318,9 +4974,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       <th>${escapeHtmlSafe(isEn ? 'User' : 'کاربر')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Current State' : 'وضعیت فعلی')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Logged In' : 'زمان لاگین')}</th>
-      <th>${escapeHtmlSafe(isEn ? 'Locked' : 'زمان قفل')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'Locked / Disconnected' : 'قفل / قطع‌اتصال')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Logged Off' : 'زمان لاگ‌اوت')}</th>
-      <th>${escapeHtmlSafe(isEn ? 'Events (In/Lock/Out)' : 'تعداد (ورود/قفل/خروج)')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'Events (In / Lock+Disc / Out)' : 'تعداد (ورود / قفل+قطع / خروج)')}</th>
     </tr></thead><tbody>${summaryRowsHtml}</tbody></table>
   </div>
   <div class="card">
@@ -15476,7 +15132,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className={`font-semibold ${isLightMode ? 'text-amber-800' : 'text-amber-300'}`}>
-                            {isEn ? 'Locked / Disconnected' : 'مجموع زمان قفل (Locked)'}
+                            {isEn ? 'Locked / Disconnected' : 'قفل صفحه و قطع‌اتصال'}
                           </span>
                           <span className="font-mono font-bold text-amber-500 tabular-nums" dir="ltr">
                             {activeDurationProfile.lockedPct}%
@@ -15485,11 +15141,22 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                         <div className="mt-1.5 text-lg font-extrabold font-mono tabular-nums text-amber-500" dir="ltr">
                           {formatDurationHMS(activeDurationProfile.lockedMs)}
                         </div>
-                        <div className={`mt-0.5 text-[11px] ${textMuted}`}>
-                          {formatDurationHuman(activeDurationProfile.lockedMs)} ·{' '}
-                          {isEn
-                            ? `${activeDurationProfile.lockCount} lock(s)`
-                            : `${activeDurationProfile.lockCount} بار قفل`}
+                        <div className={`mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] ${textMuted}`}>
+                          <span>
+                            {isEn ? 'Lock' : 'قفل'}:{' '}
+                            <strong className="font-mono tabular-nums" dir="ltr">
+                              {formatDurationHMS(activeDurationProfile.screenLockedMs)}
+                            </strong>{' '}
+                            ({activeDurationProfile.screenLockCount})
+                          </span>
+                          <span className="opacity-50">·</span>
+                          <span>
+                            {isEn ? 'RDP Disc' : 'قطع RDP'}:{' '}
+                            <strong className="font-mono tabular-nums" dir="ltr">
+                              {formatDurationHMS(activeDurationProfile.rdpDisconnectedMs)}
+                            </strong>{' '}
+                            ({activeDurationProfile.rdpDisconnectCount})
+                          </span>
                         </div>
                       </div>
 
@@ -15563,11 +15230,18 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                             title={`${isEn ? 'Logged In' : 'لاگین'}: ${formatDurationHuman(activeDurationProfile.loggedInMs)} (${activeDurationProfile.loggedInPct}%)`}
                           />
                         )}
-                        {activeDurationProfile.lockedPct > 0 && (
+                        {activeDurationProfile.screenLockedPct > 0 && (
                           <div
-                            style={{ width: `${activeDurationProfile.lockedPct}%` }}
+                            style={{ width: `${activeDurationProfile.screenLockedPct}%` }}
                             className="bg-amber-500 h-full transition-all"
-                            title={`${isEn ? 'Locked' : 'قفل'}: ${formatDurationHuman(activeDurationProfile.lockedMs)} (${activeDurationProfile.lockedPct}%)`}
+                            title={`${isEn ? 'Screen Locked' : 'قفل صفحه'}: ${formatDurationHuman(activeDurationProfile.screenLockedMs)} (${activeDurationProfile.screenLockedPct}%)`}
+                          />
+                        )}
+                        {activeDurationProfile.rdpDisconnectedPct > 0 && (
+                          <div
+                            style={{ width: `${activeDurationProfile.rdpDisconnectedPct}%` }}
+                            className="bg-orange-500 h-full transition-all"
+                            title={`${isEn ? 'RDP Disconnected' : 'قطع‌اتصال RDP'}: ${formatDurationHuman(activeDurationProfile.rdpDisconnectedMs)} (${activeDurationProfile.rdpDisconnectedPct}%)`}
                           />
                         )}
                         {activeDurationProfile.loggedOffPct > 0 && (
@@ -15586,7 +15260,11 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                            <span>{isEn ? 'Locked / Disconnected' : 'قفل / قطع‌اتصال'}</span>
+                            <span>{isEn ? 'Screen Locked' : 'قفل صفحه'}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-orange-500" />
+                            <span>{isEn ? 'RDP Disconnected' : 'قطع‌اتصال RDP'}</span>
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <span className={`w-2.5 h-2.5 rounded-sm ${isLightMode ? 'bg-slate-300' : 'bg-slate-700'}`} />
@@ -15598,8 +15276,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                           <span className="text-[11px] text-amber-500">
                             {activeDurationProfile.hasMissingLogoffGap
                               ? isEn
-                                ? 'Note: An unclosed session ended without a 4634 logoff event (e.g., power loss/reboot); offline fallback was applied to prevent inflated active time.'
-                                : 'توجه: یک نشست بدون رویداد خروج (مانند ری‌استارت ناگهانی) بسته شده و زمان باقیمانده جهت جلوگیری از خطا در محاسبه، آفلاین در نظر گرفته شده است.'
+                                ? 'Note: An unclosed session ended without a 4634 logoff event (e.g., log rotation/abrupt stop); offline fallback was applied to prevent inflated active time.'
+                                : 'توجه: یک نشست بدون رویداد خروج (مانند چرخش لاگ یا توقف ناگهانی) بسته شده و زمان باقیمانده جهت جلوگیری از خطا در محاسبه، آفلاین در نظر گرفته شده است.'
                               : isEn
                               ? 'Note: No historical lock/unlock (4800/4801) audit events appeared in this window (Windows Audit Other Logon/Logoff Events may not be enabled).'
                               : 'توجه: در این بازه رویداد تاریخی قفل/بازگشایی (۴۸۰۰/۴۸۰۱) ثبت نشده است (ممکن است Audit قفل در ویندوز فعال نباشد).'}
@@ -15627,9 +15305,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                               <tr>
                                 <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'User' : 'کاربر'}</th>
                                 <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Logged In' : 'مدت لاگین'}</th>
-                                <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Locked' : 'مدت قفل'}</th>
+                                <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Locked / Disconnected' : 'قفل / قطع‌اتصال'}</th>
                                 <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Logged Off' : 'مدت لاگ‌اوت'}</th>
-                                <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Counts (In/Lock/Out)' : 'تعداد (ورود/قفل/خروج)'}</th>
+                                <th className="px-3.5 py-2 text-start font-semibold">{isEn ? 'Counts (In/Lock+Disc/Out)' : 'تعداد (ورود/قفل+قطع/خروج)'}</th>
                               </tr>
                             </thead>
                             <tbody className={`divide-y ${isLightMode ? 'divide-slate-200' : 'divide-slate-800'}`}>
@@ -15662,13 +15340,20 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                                       {formatDurationHMS(p.loggedInMs)} <span className="text-[10px] opacity-80">({p.loggedInPct}%)</span>
                                     </td>
                                     <td className="px-3.5 py-2 font-mono tabular-nums text-amber-500 font-semibold" dir="ltr">
-                                      {formatDurationHMS(p.lockedMs)} <span className="text-[10px] opacity-80">({p.lockedPct}%)</span>
+                                      <div>
+                                        {formatDurationHMS(p.lockedMs)} <span className="text-[10px] opacity-80">({p.lockedPct}%)</span>
+                                      </div>
+                                      {(p.screenLockedMs > 0 || p.rdpDisconnectedMs > 0) && (
+                                        <div className={`text-[10px] font-normal ${textMuted}`}>
+                                          L:{formatDurationHMS(p.screenLockedMs)} · D:{formatDurationHMS(p.rdpDisconnectedMs)}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className={`px-3.5 py-2 font-mono tabular-nums ${textMuted}`} dir="ltr">
                                       {formatDurationHMS(p.loggedOffMs)} <span className="text-[10px] opacity-80">({p.loggedOffPct}%)</span>
                                     </td>
                                     <td className={`px-3.5 py-2 font-mono tabular-nums ${textMuted}`} dir="ltr">
-                                      {p.loginCount} / {p.lockCount} / {p.logoffCount}
+                                      {p.loginCount} / {p.screenLockCount}+{p.rdpDisconnectCount} / {p.logoffCount}
                                     </td>
                                   </tr>
                                 );

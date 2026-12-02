@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.533.0';
+export const APP_VERSION = '1.534.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.534.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'رفع ریشه‌ای باگ‌های محاسبه دقیق زمان حضور، قفل صفحه، قطع‌اتصال RDP و خروج در Session Time Breakdown',
+    title_en: 'HelpDesk: Root-Cause Fix for Accurate Logged-In, Screen-Locked, RDP-Disconnected & Logged-Off Session Time Breakdown',
+    changes: [
+      'رفع کامل باگ نادیده‌گرفته شدن رویدادهای `4778` (RDP Reconnect) و `4779` (RDP Disconnect) در ویندوز از طریق خواندن صحیح فیلدهای `AccountName` / `AccountDomain` / `LogonID` / `ClientAddress` در XML لاگ Security.',
+      'حذف کامل خطای لاگ‌اوت کاذب پس از باز کردن قفل صفحه با فیلتر کردن رویداد `4634` با `LogonType 7` و `12`، ردیابی `logonId` نشست فعال برای نادیده‌گرفتن خروج‌های فرعی UAC/RunAs، و استفاده از `-FilterXPath` جهت جلوگیری از بریده شدن لاگ‌های تعاملی در اثر ترافیک `LogonType 3`.',
+      'افزودن تشخیص دقیق `LogonUI.exe` بر اساس `SessionId` و جمع‌آوری رویدادهای پیش از پنجره (`preWindowEvents`) و مرزهای خاموشی/ریستارت/خواب سیستم (`1074`, `6005`, `6006`, `6008`, `Kernel-Power 42` و رویدادهای `reboot`/`shutdown` لینوکس + `loginctl LockedHint`) جهت بسته شدن دقیق نشست‌های باز در زمان خاموشی.',
+      'بازنویسی کامل موتور محاسبه زمان‌بندی در `src/utils/sessionDurationAnalytics.ts` برای جلوگیری از بازنویسی قهقرایی ساعات کارکرد فعال به حالت قفل و تفکیک شفاف و خروجی دقیق مدت «قفل صفحه» از «قطع‌اتصال RDP» در کارت‌ها، نوار نسبت، جدول و گزارش‌های CSV/HTML/JSON.'
+    ],
+    changes_en: [
+      'Fixed silent dropping of Windows Security `4778` (RDP Reconnect) and `4779` (RDP Disconnect) events in `collectEndpointUserLogons` by parsing `AccountName`, `AccountDomain`, `LogonID`, and `ClientAddress` attributes when `TargetUserName` is absent.',
+      'Eliminated false instant logoff wipes after screen unlock by excluding `4634` (`LogonType 7` / `12` LSA unlock token teardown), filtering secondary UAC/RunAs teardowns via active `logonId` tracking, and applying server-side XML `-FilterXPath` so network `LogonType 3` traffic cannot truncate interactive logon history.',
+      'Added per-session `LogonUI.exe` lock matching, pre-window state seeding (`preWindowEvents`), and Windows/Linux system power boundaries (`1074`, `6005`, `6006`, `6008`, `Kernel-Power 42`, `Power-Troubleshooter 1`, and `last -x` + `loginctl LockedHint`) so unlogged reboots/shutdowns close sessions at the exact shutdown boundary without overnight active inflation.',
+      'Extracted `src/utils/sessionDurationAnalytics.ts` to stop retroactive overwrites of historical `logged_in` hours on live lock, normalize percentages to exactly 100.0%, deduplicate concurrent `4779` + `4800` bursts, and display/export distinct `Screen Locked` vs `RDP Disconnected` totals across KPI cards, tables, and CSV/HTML/JSON reports.'
+    ]
+  },
   {
     version: '1.533.0',
     releaseDate: '2026-12-02',
