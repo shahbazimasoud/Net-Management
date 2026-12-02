@@ -162,6 +162,7 @@ import {
   fetchHelpdeskBatteryReport,
   renameHelpdeskComputer,
   runHelpdeskDiagnosticsSuite,
+  fetchHelpdeskReliabilityMonitor,
   fetchHelpdeskUserProfiles,
   manageHelpdeskUserProfile,
   HelpdeskProfileActionType,
@@ -873,7 +874,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setCredentialsActionError = setRamField('credentialsActionError');
   const [credentialsBusyKey, setCredentialsBusyKey] = useState<string | null>(null);
 
-  // Diagnostics Suite (13-Check Interactive Troubleshooter)
+  // Diagnostics Suite (15-Check Interactive Troubleshooter & Reliability Monitor)
   const diagnosticsData = ram.diagnosticsData;
   const setDiagnosticsData = setRamField('diagnosticsData');
   const loadingDiagnostics = ram.loadingDiagnostics;
@@ -882,6 +883,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setDiagnosticsError = setRamField('diagnosticsError');
   const diagnosticsSelectedChecks = ram.diagnosticsSelectedChecks;
   const setDiagnosticsSelectedChecks = setRamField('diagnosticsSelectedChecks');
+  const reliabilityData = ram.reliabilityData;
+  const setReliabilityData = setRamField('reliabilityData');
+  const loadingReliability = ram.loadingReliability;
+  const setLoadingReliability = setRamField('loadingReliability');
+  const reliabilityError = ram.reliabilityError;
+  const setReliabilityError = setRamField('reliabilityError');
+  const reliabilityDays = ram.reliabilityDays;
+  const setReliabilityDays = setRamField('reliabilityDays');
   const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
   const pendingScrollSectionRef = useRef<{ tab: HelpdeskSubTab; sectionId: string; startedAt: number } | null>(null);
@@ -3567,7 +3576,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       programsData ||
       servicesStartupData ||
       regionFontsData ||
-      batteryData;
+      batteryData ||
+      reliabilityData;
     if (!anyEndpoint) return null;
 
     const hostname = String(
@@ -3579,6 +3589,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         gpoData?.hostname ||
         logonsData?.hostname ||
         diagnosticsData?.hostname ||
+        reliabilityData?.hostname ||
         sharesData?.hostname ||
         virtualMemoryData?.hostname ||
         userProfilesData?.hostname ||
@@ -3835,6 +3846,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         checks: checksToRun,
       });
       setDiagnosticsData(res.data);
+      if (checksToRun.includes('system_reliability') && res.data?.reliabilityAnalysis) {
+        setReliabilityData(res.data.reliabilityAnalysis);
+        setReliabilityError(null);
+      }
       if (res.rateLimit) setRateLimit(res.rateLimit);
     } catch (err: any) {
       setDiagnosticsError(
@@ -3843,6 +3858,32 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       );
     } finally {
       setLoadingDiagnostics(false);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleRunReliabilityMonitor = async (overrideDays?: number) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    const daysToUse = overrideDays ?? reliabilityDays ?? 30;
+    setLoadingReliability(true);
+    setReliabilityError(null);
+    try {
+      const res = await fetchHelpdeskReliabilityMonitor({
+        ...payload,
+        days: daysToUse,
+      });
+      setReliabilityData(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+    } catch (err: any) {
+      setReliabilityError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to inspect system reliability monitor telemetry.'
+            : 'دریافت اطلاعات پایش قابلیت اطمینان سیستم ناموفق بود.')
+      );
+    } finally {
+      setLoadingReliability(false);
       notifyHelpdeskAuditUpdated();
     }
   };
@@ -4090,6 +4131,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         handleInspectUserProfiles();
       } else if (tab === 'hardware' && !hardwareData && !loadingHardware) handleInspectHardware();
       else if (tab === 'network' && !networkData && !loadingNetwork) handleInspectNetwork();
+      else if (tab === 'events' && canViewEventViewer && !eventData && !loadingEvents) handleInspectEvents();
+      else if (tab === 'programs' && !programsData && !loadingPrograms) handleInspectPrograms();
       else if (tab === 'services_startup') {
         if (!servicesStartupData && !loadingServicesStartup) handleInspectServicesStartup();
         if (!msconfigEnvData && !loadingMsconfigEnv) handleInspectMsconfigEnv();
@@ -6241,7 +6284,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'health' && loadingHealth) ||
             (tab.id === 'disks_shares' && (loadingShares || loadingTempScan || loadingHealth || loadingVirtualMemory)) ||
             (tab.id === 'user_profiles' && loadingUserProfiles) ||
-            (tab.id === 'diagnostics' && loadingDiagnostics) ||
+            (tab.id === 'diagnostics' && (loadingDiagnostics || loadingReliability)) ||
             (tab.id === 'hardware' && loadingHardware) ||
             (tab.id === 'network' && loadingNetwork) ||
             (tab.id === 'switch_port' && loadingSwitchPort) ||
@@ -6263,7 +6306,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'health' && Boolean(healthData)) ||
             (tab.id === 'disks_shares' && Boolean((healthData?.disks?.length || 0) > 0 || sharesData || tempScanData || virtualMemoryData)) ||
             (tab.id === 'user_profiles' && Boolean(userProfilesData)) ||
-            (tab.id === 'diagnostics' && Boolean(diagnosticsData)) ||
+            (tab.id === 'diagnostics' && Boolean(diagnosticsData || reliabilityData)) ||
             (tab.id === 'hardware' && Boolean(hardwareData)) ||
             (tab.id === 'network' && Boolean(networkData)) ||
             (tab.id === 'switch_port' && Boolean(switchPortData)) ||
@@ -9052,6 +9095,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           loading={loadingDiagnostics}
           error={diagnosticsError}
           selectedChecks={diagnosticsSelectedChecks}
+          reliabilityData={reliabilityData}
+          loadingReliability={loadingReliability}
+          reliabilityError={reliabilityError}
+          reliabilityDays={reliabilityDays}
+          onChangeReliabilityDays={setReliabilityDays}
+          onRunReliabilityOnly={handleRunReliabilityMonitor}
           onOpenConfigModal={() => setIsDiagnosticsModalOpen(true)}
           onRunQuickSelected={() => handleRunDiagnosticsSuite()}
           onJumpToSection={handleJumpToHelpdeskSection}

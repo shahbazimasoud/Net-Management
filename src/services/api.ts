@@ -3272,6 +3272,7 @@ export type HelpdeskDiagnosticCheckId =
   | 'windows_integrity'
   | 'windows_update_last'
   | 'active_directory_policy'
+  | 'system_reliability'
   | 'drivers_status'
   | 'cpu_ram_usage'
   | 'top_resource_apps';
@@ -3288,6 +3289,7 @@ export const ALL_HELPDESK_DIAGNOSTIC_CHECKS: HelpdeskDiagnosticCheckId[] = [
   'windows_integrity',
   'windows_update_last',
   'active_directory_policy',
+  'system_reliability',
   'drivers_status',
   'cpu_ram_usage',
   'top_resource_apps',

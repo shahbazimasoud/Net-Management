@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.529.0';
+export const APP_VERSION = '1.530.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.530.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'فاز ۳ پایش قابلیت اطمینان سیستم: رابط کاربری System Reliability Monitor، نمودار روند پایداری و چک پانزدهم دیاگنوستیک در HelpDesk',
+    title_en: 'Phase 3: System Reliability Monitor UI, Daily Stability Trend Chart & 15th Diagnostic Check Integration in Endpoint HelpDesk',
+    changes: [
+      'افزودن چک پانزدهم `system_reliability` به `ALL_HELPDESK_DIAGNOSTIC_CHECKS` (`src/services/api.ts`) و پنجره انتخاب موارد دیاگنوستیک (`DiagnosticsConfigModal.tsx`) با راهنمای سه‌گانه `FieldInfoTooltip` و پشتیبانی کامل از تم روشن/تیره و دو زبان.',
+      'ایجاد کامپوننت تخصصی `SystemReliabilityPanel.tsx` درون تب دیاگنوستیگ هلپ‌دسک شامل بنر شفاف وضعیت واقعی RAC/OS (بدون ساخت عدد ساختگی در صورت غیرفعال بودن RAC یا سیستم لینوکس)، ۶ کارت شاخص کلیدی (`Stability Index`، تعداد رویدادها/کدهای مجزا، کرش و هنگ، BSOD/دیسک، آپدیت و سرویس، Minidump یا سرویس‌های ناموفق Systemd)، نمودار تعاملی SVG روند روزانه پایداری و حجم خطاها، نمایشگر فایل‌های Crash Dump و لیست قابل جستجو و فیلتر کد خطاهای گروه‌بندی‌شده با پیش‌نمایش بازشونده تحلیل ریشه‌ای، دستورات تعمیر قابل کپی و دکمه‌های پرش به تب‌های هلپ‌دسک.',
+      'همگام‌سازی استیت RAM سشن (`helpdeskRamSession.ts`) و `HelpDeskView.tsx` برای اسکن مستقل ۱۴ یا ۳۰ روزه پایداری سیستم، همگام‌سازی خودکار خروجی `reliabilityAnalysis` از پکیج ۱۵گانه دیاگنوستیک و تکمیل بارگذاری خودکار تب‌های `events` و `programs` هنگام پرش از میان‌برهای خطا.'
+    ],
+    changes_en: [
+      'Registered the 15th diagnostic check (`system_reliability`) in `ALL_HELPDESK_DIAGNOSTIC_CHECKS` (`src/services/api.ts`) and `DiagnosticsConfigModal.tsx` with bilingual metadata and 3-part `FieldInfoTooltip`.',
+      'Built `src/components/helpdesk/SystemReliabilityPanel.tsx` inside the HelpDesk Diagnostics tab: authentic RAC/OS telemetry status notice (strictly N/A instead of fabricated scores when RAC history is empty/disabled or Linux journal mode is active), 6 structured tabular-numeral KPI tiles, responsive inline SVG daily stability & incident volume trend chart with day hover inspection, Crash Dump / Systemd failed unit panel, and searchable/filterable grouped error code explorer with expandable root-cause preview, copyable remediation commands, and HelpDesk jump shortcuts.',
+      'Wired RAM session persistence (`helpdeskRamSession.ts`) and `HelpDeskView.tsx` for standalone 14d/30d reliability scans, automatic `reliabilityAnalysis` sync from 15-check suite runs, and auto-loading of `events` and `programs` tabs on diagnostic jump actions.'
+    ]
+  },
   {
     version: '1.529.0',
     releaseDate: '2026-12-02',

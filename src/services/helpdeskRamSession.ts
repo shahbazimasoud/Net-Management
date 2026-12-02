@@ -30,6 +30,7 @@ import {
   HelpdeskConnectionPayload,
   HelpdeskDiagnosticCheckId,
   ALL_HELPDESK_DIAGNOSTIC_CHECKS,
+  HelpdeskReliabilityMonitorData,
 } from './api';
 
 export type HelpdeskSubTab =
@@ -252,11 +253,15 @@ export interface HelpdeskRamState {
   loadingDomainUser: boolean;
   domainUserError: string | null;
 
-  // Diagnostics Tab (Configurable 13-Check Troubleshooter)
+  // Diagnostics Tab (Configurable 15-Check Troubleshooter & System Reliability Monitor)
   diagnosticsData: any | null;
   loadingDiagnostics: boolean;
   diagnosticsError: string | null;
   diagnosticsSelectedChecks: HelpdeskDiagnosticCheckId[];
+  reliabilityData: HelpdeskReliabilityMonitorData | null;
+  loadingReliability: boolean;
+  reliabilityError: string | null;
+  reliabilityDays: number;
 }
 
 function createInitialHelpdeskRamState(ownerUserId: string | null = null): HelpdeskRamState {
@@ -417,6 +422,10 @@ function createInitialHelpdeskRamState(ownerUserId: string | null = null): Helpd
     loadingDiagnostics: false,
     diagnosticsError: null,
     diagnosticsSelectedChecks: [...ALL_HELPDESK_DIAGNOSTIC_CHECKS],
+    reliabilityData: null,
+    loadingReliability: false,
+    reliabilityError: null,
+    reliabilityDays: 30,
   };
 }
 
@@ -497,6 +506,7 @@ export function stopHelpdeskPrefetch(): void {
       loadingDomainUser: false,
       loadingDiskHealth: false,
       loadingBattery: false,
+      loadingReliability: false,
     };
     emitChange();
   }
@@ -652,6 +662,9 @@ export async function runHelpdeskSequentialConnect(options: {
     diagnosticsData: null,
     loadingDiagnostics: false,
     diagnosticsError: null,
+    reliabilityData: null,
+    loadingReliability: false,
+    reliabilityError: null,
   });
 
   const steps: Array<{

@@ -22,6 +22,7 @@ import {
   CircuitBoard,
   Layers,
   Building2,
+  ShieldAlert,
 } from 'lucide-react';
 import { ModalHeaderControls } from '../common/ModalHeaderControls';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
@@ -210,6 +211,21 @@ export const DIAGNOSTIC_CHECK_CATALOG: DiagnosticCheckCatalogItem[] = [
     icon: Building2,
   },
   {
+    id: 'system_reliability',
+    category: 'system_storage',
+    titleEn: 'System Reliability Monitor & Exception Codes',
+    titleFa: 'پایش قابلیت اطمینان سیستم و کد خطاها (Reliability)',
+    descEn: 'Reads Windows Reliability Stability Index, crash/hang exception codes (0xC0000005, 0x8007xxxx), BSOD minidumps, or Linux systemd/journal errors.',
+    descFa: 'خواندن شاخص پایداری سیستم (Reliability Monitor)، استخراج کد خطاهای کرش و هنگ، دامپ‌های BSOD و خطاهای بحرانی systemd/journal در لینوکس.',
+    whatEn: 'Collects Win32_ReliabilityStabilityMetrics & Win32_ReliabilityRecords (with automatic fallback to Application/System/WER/WHEA Event Logs and Minidumps) or Linux systemd/journalctl logs.',
+    whatFa: 'شاخص پایداری روزانه و سوابق خطای Reliability ویندوز (یا لاگ‌های Event Viewer و فایل‌های Minidump و همچنین systemd/journalctl لینوکس) را جمع‌آوری و کد خطاها را گروه‌بندی می‌کند.',
+    whyEn: 'Reveals recurring app crashes, driver faults, BSOD stop codes, disk I/O warnings, and failed updates with root-cause checklists and jump shortcuts.',
+    whyFa: 'علت کرش‌های تکراری برنامه‌ها، خطای درایورها، بلو اسکرین، خطاهای دیسک و شکست آپدیت را به همراه چک‌لیست تحلیل ریشه‌ای و دکمه پرش به ابزار رفع خطا نمایش می‌دهد.',
+    exampleEn: 'Stability 7.4/10 · 0xC0000005 (outlook.exe) · 0 Minidumps',
+    exampleFa: 'شاخص پایداری 7.4 از 10 · کد 0xC0000005 در outlook.exe · ۰ Minidump',
+    icon: ShieldAlert,
+  },
+  {
     id: 'drivers_status',
     category: 'hardware_perf',
     titleEn: 'Hardware & Device Driver Health',
@@ -338,8 +354,8 @@ export const DiagnosticsConfigModal: React.FC<DiagnosticsConfigModalProps> = ({
     },
     {
       id: 'system_storage',
-      titleEn: 'Storage, Active Directory, GPO, Integrity & Updates',
-      titleFa: 'دیسک، اکتیودایرکتوری و پالیسی، سلامت ویندوز و آپدیت‌ها',
+      titleEn: 'Storage, AD/GPO, Integrity, Updates & Reliability',
+      titleFa: 'دیسک، اکتیودایرکتوری و پالیسی، سلامت ویندوز، آپدیت و پایداری',
       icon: HardDrive,
       accent: 'text-amber-500',
     },

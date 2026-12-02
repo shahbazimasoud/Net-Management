@@ -19,9 +19,14 @@ import {
 } from 'lucide-react';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
 import { DIAGNOSTIC_CHECK_CATALOG } from './DiagnosticsConfigModal';
-import { ALL_HELPDESK_DIAGNOSTIC_CHECKS, HelpdeskDiagnosticCheckId } from '../../services/api';
+import {
+  ALL_HELPDESK_DIAGNOSTIC_CHECKS,
+  HelpdeskDiagnosticCheckId,
+  HelpdeskReliabilityMonitorData,
+} from '../../services/api';
 import { HelpdeskSubTab } from '../../services/helpdeskRamSession';
 import { TimeoutAntivirusHint } from './TimeoutAntivirusHint';
+import { SystemReliabilityPanel } from './SystemReliabilityPanel';
 
 interface DiagnosticsTabProps {
   isLightMode: boolean;
@@ -33,6 +38,12 @@ interface DiagnosticsTabProps {
   loading: boolean;
   error: string | null;
   selectedChecks: HelpdeskDiagnosticCheckId[];
+  reliabilityData: HelpdeskReliabilityMonitorData | null;
+  loadingReliability: boolean;
+  reliabilityError: string | null;
+  reliabilityDays: number;
+  onChangeReliabilityDays: (days: number) => void;
+  onRunReliabilityOnly: (overrideDays?: number) => void;
   onOpenConfigModal: () => void;
   onRunQuickSelected: () => void;
   onJumpToSection: (tab: HelpdeskSubTab, sectionId: string) => void;
@@ -49,6 +60,12 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
   loading,
   error,
   selectedChecks,
+  reliabilityData,
+  loadingReliability,
+  reliabilityError,
+  reliabilityDays,
+  onChangeReliabilityDays,
+  onRunReliabilityOnly,
   onOpenConfigModal,
   onRunQuickSelected,
   onJumpToSection,
@@ -146,8 +163,8 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
                   title={isEn ? 'Endpoint Diagnostics' : 'دیاگنوستیگ هوشمند'}
                   whatIsIt={
                     isEn
-                      ? `Runs ${ALL_HELPDESK_DIAGNOSTIC_CHECKS.length} customizable live checks (IP/DNS, Gateway, Link Speed, Routes, Proxy, Internet, VPN, OS Drive/Temp/Recycle Bin, Windows Integrity, Last Update, Active Directory & GPO/Groups, Drivers, CPU/RAM, Top Apps) and gives one-click jump buttons to fix each finding.`
-                      : `${ALL_HELPDESK_DIAGNOSTIC_CHECKS.length} بررسی کلیدی شامل شبکه، اینترنت، پروکسی، VPN، اکتیودایرکتوری و پالیسی/گروه‌ها، فضای درایو C و سطل زباله، سلامت ویندوز، آخرین آپدیت، درایورها، CPU/RAM و برنامه‌های پرمصرف را به‌صورت یکجا اجرا می‌کند.`
+                      ? `Runs ${ALL_HELPDESK_DIAGNOSTIC_CHECKS.length} customizable live checks (IP/DNS, Gateway, Link Speed, Routes, Proxy, Internet, VPN, OS Drive/Temp/Recycle Bin, Windows Integrity, Last Update, Active Directory & GPO/Groups, System Reliability & Error Codes, Drivers, CPU/RAM, Top Apps) and gives one-click jump buttons to fix each finding.`
+                      : `${ALL_HELPDESK_DIAGNOSTIC_CHECKS.length} بررسی کلیدی شامل شبکه، اینترنت، پروکسی، VPN، اکتیودایرکتوری و پالیسی/گروه‌ها، فضای درایو C و سطل زباله، سلامت ویندوز، آخرین آپدیت، پایش پایداری سیستم (Reliability)، درایورها، CPU/RAM و برنامه‌های پرمصرف را به‌صورت یکجا اجرا می‌کند.`
                   }
                   whyNeeded={
                     isEn
@@ -256,8 +273,8 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
           </div>
           <p className={`text-xs max-w-lg mx-auto ${textMuted}`}>
             {isEn
-              ? 'Inspecting IP/DNS, gateway ping, link speed, routing table, proxy, internet reachability, VPN, C: drive & Recycle Bin, Windows integrity, last update, drivers, CPU/RAM, and heavy processes.'
-              : 'در حال بررسی IP/DNS، پینگ گیت‌وی، سرعت لینک شبکه، روت‌ها، پروکسی، اینترنت، VPN، فضای درایو ویندوز و سطل زباله، سلامت ویندوز، آخرین آپدیت، درایورها و منابع مصرفی...'}
+              ? 'Inspecting IP/DNS, gateway ping, link speed, routing table, proxy, internet reachability, VPN, C: drive & Recycle Bin, Windows integrity, last update, system reliability & crash codes, drivers, CPU/RAM, and heavy processes.'
+              : 'در حال بررسی IP/DNS، پینگ گیت‌وی، سرعت لینک شبکه، روت‌ها، پروکسی، اینترنت، VPN، فضای درایو ویندوز و سطل زباله، سلامت ویندوز، آخرین آپدیت، پایداری و کد خطاهای سیستم، درایورها و منابع مصرفی...'}
           </p>
         </div>
       )}
@@ -648,6 +665,24 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
           )}
         </>
       )}
+
+      {/* Dedicated System Reliability Monitor & Clickable Error Code Advisor */}
+      <SystemReliabilityPanel
+        isLightMode={isLightMode}
+        isEn={isEn}
+        targetIp={targetIp}
+        canRunDiagnostics={canRunDiagnostics}
+        canControlAntivirus={canControlAntivirus}
+        data={reliabilityData}
+        loading={loadingReliability}
+        suiteLoading={loading}
+        error={reliabilityError}
+        days={reliabilityDays}
+        onChangeDays={onChangeReliabilityDays}
+        onRunScan={onRunReliabilityOnly}
+        onJumpToSection={onJumpToSection}
+        onGoToAntivirus={onGoToAntivirus}
+      />
     </div>
   );
 };
