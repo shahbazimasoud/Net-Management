@@ -819,6 +819,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: false,
     canInstallHelpdeskSoftware: true,
+    canManageHelpdeskCertificates: true,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -830,6 +831,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskProgramsTab: true,
     canViewHelpdeskRegionFontsTab: true,
     canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskCertificatesTab: true,
     canViewHelpdeskBrowserManageTab: true,
     canViewHelpdeskMaintenanceTab: true,
     canViewHelpdeskBatteryTab: true,
@@ -960,6 +962,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
     canInstallHelpdeskSoftware: false,
+    canManageHelpdeskCertificates: false,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -971,6 +974,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskProgramsTab: true,
     canViewHelpdeskRegionFontsTab: true,
     canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskCertificatesTab: true,
     canViewHelpdeskBrowserManageTab: true,
     canViewHelpdeskMaintenanceTab: true,
     canViewHelpdeskBatteryTab: true,
@@ -1101,6 +1105,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: true,
     canInstallHelpdeskSoftware: true,
+    canManageHelpdeskCertificates: true,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -1112,6 +1117,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskProgramsTab: true,
     canViewHelpdeskRegionFontsTab: true,
     canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskCertificatesTab: true,
     canViewHelpdeskBrowserManageTab: true,
     canViewHelpdeskMaintenanceTab: true,
     canViewHelpdeskBatteryTab: true,
@@ -2380,6 +2386,23 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         pData.canInstallHelpdeskSoftware =
           isSuper || isHelpdesk || (programsAllowed && Boolean(pData.canExecuteHelpdeskActions));
         changed = true;
+      }
+      if (pData.canViewHelpdeskCertificatesTab === undefined || pData.canManageHelpdeskCertificates === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        const diagAllowed =
+          isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics));
+        if (pData.canViewHelpdeskCertificatesTab === undefined) {
+          pData.canViewHelpdeskCertificatesTab = diagAllowed;
+          changed = true;
+        }
+        if (pData.canManageHelpdeskCertificates === undefined) {
+          pData.canManageHelpdeskCertificates =
+            isSuper ||
+            isHelpdesk ||
+            (Boolean(pData.canViewHelpdeskCertificatesTab) && Boolean(pData.canExecuteHelpdeskActions));
+          changed = true;
+        }
       }
       if (pData.targetHelpdeskIpScope === undefined) {
         pData.targetHelpdeskIpScope = 'all';
@@ -5688,6 +5711,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canManageHelpdeskCredentials: false,
       canExecuteHelpdeskCommands: false,
       canInstallHelpdeskSoftware: false,
+      canManageHelpdeskCertificates: false,
       canViewHelpdeskHealthTab: false,
       canViewHelpdeskLoginsTab: false,
       canViewHelpdeskDisksSharesTab: false,
@@ -5699,6 +5723,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskProgramsTab: false,
       canViewHelpdeskRegionFontsTab: false,
       canViewHelpdeskSecurityAvTab: false,
+      canViewHelpdeskCertificatesTab: false,
       canViewHelpdeskBrowserManageTab: false,
       canViewHelpdeskMaintenanceTab: false,
       canViewHelpdeskBatteryTab: false,
@@ -6100,6 +6125,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canManageHelpdeskCredentials: true,
       canExecuteHelpdeskCommands: true,
       canInstallHelpdeskSoftware: true,
+      canManageHelpdeskCertificates: true,
       canViewHelpdeskHealthTab: true,
       canViewHelpdeskLoginsTab: true,
       canViewHelpdeskDisksSharesTab: true,
@@ -6111,6 +6137,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskProgramsTab: true,
       canViewHelpdeskRegionFontsTab: true,
       canViewHelpdeskSecurityAvTab: true,
+      canViewHelpdeskCertificatesTab: true,
       canViewHelpdeskBrowserManageTab: true,
       canViewHelpdeskMaintenanceTab: true,
       canViewHelpdeskBatteryTab: true,
@@ -6273,6 +6300,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
     canInstallHelpdeskSoftware: false,
+    canManageHelpdeskCertificates: false,
     canViewHelpdeskHealthTab: false,
     canViewHelpdeskLoginsTab: false,
     canViewHelpdeskDisksSharesTab: false,
@@ -6284,6 +6312,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskProgramsTab: false,
     canViewHelpdeskRegionFontsTab: false,
     canViewHelpdeskSecurityAvTab: false,
+    canViewHelpdeskCertificatesTab: false,
     canViewHelpdeskBrowserManageTab: false,
     canViewHelpdeskMaintenanceTab: false,
     canViewHelpdeskBatteryTab: false,

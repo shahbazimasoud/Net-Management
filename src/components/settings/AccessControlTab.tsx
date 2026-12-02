@@ -441,6 +441,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskBrowserHistory: false,
       canExecuteHelpdeskCommands: false,
       canInstallHelpdeskSoftware: false,
+      canManageHelpdeskCertificates: false,
       canViewHelpdeskHealthTab: false,
       canViewHelpdeskLoginsTab: false,
       canViewHelpdeskDisksSharesTab: false,
@@ -452,6 +453,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskProgramsTab: false,
       canViewHelpdeskRegionFontsTab: false,
       canViewHelpdeskSecurityAvTab: false,
+      canViewHelpdeskCertificatesTab: false,
       canViewHelpdeskBrowserManageTab: false,
       canViewHelpdeskMaintenanceTab: false,
       canViewHelpdeskBatteryTab: false,
@@ -1171,6 +1173,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       'canViewHelpdeskProgramsTab',
       'canViewHelpdeskRegionFontsTab',
       'canViewHelpdeskSecurityAvTab',
+      'canViewHelpdeskCertificatesTab',
       'canViewHelpdeskCredentials',
       'canViewHelpdeskBrowserManageTab',
       'canViewHelpdeskBrowserHistory',
@@ -1183,7 +1186,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       'canViewHelpdeskHistoryTab',
     ];
     const epTabsEnabledCount = isSuper
-      ? 22
+      ? 23
       : epTabKeys.filter((k) => {
           const val = (policy as any)[k];
           if (val !== undefined) return Boolean(val);
@@ -1199,7 +1202,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
               isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
             }`}>
-              EP ({epTabsEnabledCount}/22)
+              EP ({epTabsEnabledCount}/23)
             </span>
           )}
           {hasAdUser && (

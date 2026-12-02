@@ -337,16 +337,26 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canExecuteHelpdeskCommands:
         initialPolicy.canExecuteHelpdeskCommands ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
-      canInstallHelpdeskSoftware:
-        initialPolicy.canInstallHelpdeskSoftware ??
-        Boolean(
-          initialPolicy.id === 'policy-super-admin' ||
-            (initialPolicy.priority || 0) >= 100 ||
-            initialPolicy.id === 'policy-helpdesk' ||
-            (initialPolicy.canViewHelpdesk !== false &&
-              (initialPolicy.canViewHelpdeskProgramsTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
-              initialPolicy.canExecuteHelpdeskActions === true)
-        ),
+        canInstallHelpdeskSoftware:
+          initialPolicy.canInstallHelpdeskSoftware ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false &&
+                (initialPolicy.canViewHelpdeskProgramsTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
+                initialPolicy.canExecuteHelpdeskActions === true)
+          ),
+        canManageHelpdeskCertificates:
+          initialPolicy.canManageHelpdeskCertificates ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false &&
+                (initialPolicy.canViewHelpdeskCertificatesTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
+                initialPolicy.canExecuteHelpdeskActions === true)
+          ),
       ...((): Partial<AccessPolicy> => {
         const isElev =
           initialPolicy.id === 'policy-super-admin' ||
@@ -373,6 +383,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           canViewHelpdeskProgramsTab: initialPolicy.canViewHelpdeskProgramsTab ?? diagFallback,
           canViewHelpdeskRegionFontsTab: initialPolicy.canViewHelpdeskRegionFontsTab ?? diagFallback,
           canViewHelpdeskSecurityAvTab: initialPolicy.canViewHelpdeskSecurityAvTab ?? diagFallback,
+          canViewHelpdeskCertificatesTab: initialPolicy.canViewHelpdeskCertificatesTab ?? diagFallback,
           canViewHelpdeskBrowserManageTab: initialPolicy.canViewHelpdeskBrowserManageTab ?? diagFallback,
           canViewHelpdeskMaintenanceTab: initialPolicy.canViewHelpdeskMaintenanceTab ?? maintFallback,
           canViewHelpdeskBatteryTab: initialPolicy.canViewHelpdeskBatteryTab ?? diagFallback,
@@ -913,6 +924,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                 (initialPolicy.canViewHelpdeskProgramsTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
                 initialPolicy.canExecuteHelpdeskActions === true)
           ),
+        canManageHelpdeskCertificates:
+          initialPolicy.canManageHelpdeskCertificates ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false &&
+                (initialPolicy.canViewHelpdeskCertificatesTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
+                initialPolicy.canExecuteHelpdeskActions === true)
+          ),
         ...((): Partial<AccessPolicy> => {
           const isElev =
             initialPolicy.id === 'policy-super-admin' ||
@@ -939,6 +960,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             canViewHelpdeskProgramsTab: initialPolicy.canViewHelpdeskProgramsTab ?? diagFallback,
             canViewHelpdeskRegionFontsTab: initialPolicy.canViewHelpdeskRegionFontsTab ?? diagFallback,
             canViewHelpdeskSecurityAvTab: initialPolicy.canViewHelpdeskSecurityAvTab ?? diagFallback,
+            canViewHelpdeskCertificatesTab: initialPolicy.canViewHelpdeskCertificatesTab ?? diagFallback,
             canViewHelpdeskBrowserManageTab: initialPolicy.canViewHelpdeskBrowserManageTab ?? diagFallback,
             canViewHelpdeskMaintenanceTab: initialPolicy.canViewHelpdeskMaintenanceTab ?? maintFallback,
             canViewHelpdeskBatteryTab: initialPolicy.canViewHelpdeskBatteryTab ?? diagFallback,
@@ -2046,6 +2068,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskProgramsTab: enabled,
         canViewHelpdeskRegionFontsTab: enabled,
         canViewHelpdeskSecurityAvTab: enabled,
+        canViewHelpdeskCertificatesTab: enabled,
         canViewHelpdeskCredentials: enabled,
         canViewHelpdeskBrowserManageTab: enabled,
         canViewHelpdeskBrowserHistory: enabled,
@@ -2079,6 +2102,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewAllHelpdeskHistory: enabled,
         canManageHelpdeskCredentials: enabled,
         canInstallHelpdeskSoftware: enabled,
+        canManageHelpdeskCertificates: enabled,
         canExportHelpdeskFortigateReports: enabled,
       };
     });
@@ -2794,6 +2818,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       'canViewHelpdeskProgramsTab',
       'canViewHelpdeskRegionFontsTab',
       'canViewHelpdeskSecurityAvTab',
+      'canViewHelpdeskCertificatesTab',
       'canViewHelpdeskCredentials',
       'canViewHelpdeskBrowserManageTab',
       'canViewHelpdeskBrowserHistory',
@@ -9210,13 +9235,13 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                     <div className="text-xs leading-relaxed space-y-0.5">
                       <p className="font-bold">
                         {isEn
-                          ? 'HelpDesk Workspace Pages, All 22 Endpoint Sub-Tabs & Operational Permissions'
-                          : 'کنترل متمرکز صفحات هلپ‌دسک، تمامی ۲۲ تب پشتیبانی سیستم کاربران و مجوزهای عملیاتی'}
+                          ? 'HelpDesk Workspace Pages, All 23 Endpoint Sub-Tabs & Operational Permissions'
+                          : 'کنترل متمرکز صفحات هلپ‌دسک، تمامی ۲۳ تب پشتیبانی سیستم کاربران و مجوزهای عملیاتی'}
                       </p>
                       <p className={`text-[11px] ${isLightMode ? 'text-sky-900/90' : 'text-sky-200/80'}`}>
                         {isEn
-                          ? 'Configure per-tab visibility inside Agentless Endpoint HelpDesk alongside all granular HelpDesk diagnostic, repair, AD, power, message, and FortiGate permissions in one unified PostgreSQL RBAC tab.'
-                          : 'نمایش و دسترسی به تک‌تک تب‌های صفحه هلپ‌دسک (Agentless Endpoint HelpDesk) به همراه تمامی اختیارات عملیاتی و صفحات زیرمجموعه هلپ‌دسک را به‌صورت یکپارچه در این تب تنظیم کنید.'}
+                          ? 'Configure per-tab visibility inside Agentless Endpoint HelpDesk alongside all granular HelpDesk diagnostic, repair, AD, power, message, certificate, and FortiGate permissions in one unified PostgreSQL RBAC tab.'
+                          : 'نمایش و دسترسی به تک‌تک تب‌های صفحه هلپ‌دسک (Agentless Endpoint HelpDesk) به همراه تمامی اختیارات عملیاتی، گواهی‌نامه‌ها و صفحات زیرمجموعه هلپ‌دسک را به‌صورت یکپارچه در این تب تنظیم کنید.'}
                       </p>
                     </div>
                   </div>
@@ -9247,7 +9272,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                   )}
                 </div>
 
-                {/* Section 1: All 22 Agentless Endpoint HelpDesk Sub-Tabs */}
+                {/* Section 1: All 23 Agentless Endpoint HelpDesk Sub-Tabs */}
                 <div
                   className={`p-4 rounded-xl border space-y-3.5 ${
                     isLightMode
@@ -9260,8 +9285,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                       <Monitor className="w-4 h-4 text-sky-400" />
                       <h4 className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
                         {isEn
-                          ? `1. Agentless Endpoint HelpDesk — Individual Tab Access (${helpdeskEnabledTabCount}/22 Enabled)`
-                          : `۱. دسترسی مجزای تمامی ۲۲ تب صفحه هلپ‌دسک سیستم کاربران (${helpdeskEnabledTabCount}/۲۲ فعال)`}
+                          ? `1. Agentless Endpoint HelpDesk — Individual Tab Access (${helpdeskEnabledTabCount}/23 Enabled)`
+                          : `۱. دسترسی مجزای تمامی ۲۳ تب صفحه هلپ‌دسک سیستم کاربران (${helpdeskEnabledTabCount}/۲۳ فعال)`}
                       </h4>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -9620,6 +9645,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         exampleEn: 'Enabled for HelpDesk Technicians & Auditors; cross-operator visibility requires grant below',
                         exampleFa: 'فعال برای کارشناسان هلپ‌دسک و ممیزان؛ مشاهده تاریخچه همه اپراتورها مجوز جداگانه دارد',
                       },
+                      {
+                        key: 'canViewHelpdeskCertificatesTab',
+                        tabNum: 23,
+                        labelEn: 'Windows Certificates & PKI Store',
+                        labelFa: 'گواهی‌نامه‌های ویندوز و PKI',
+                        descEn: 'Inspect LocalMachine & CurrentUser certificates, expiry countdowns, purpose analysis & export public PEM',
+                        descFa: 'مشاهده گواهی‌نامه‌های LocalMachine و کاربر، شمارش معکوس انقضا، کاربرد هر گواهی و خروجی عمومی',
+                        whatEn: 'Grants visibility and read/export access to Tab 23 (Windows Certificates & PKI Store Manager) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۲۳ (مدیریت گواهی‌نامه‌های ویندوز، تاریخ انقضا، شمارش معکوس روزهای باقیمانده و تشخیص کاربرد گواهی).',
+                        whyEn: 'Allows HelpDesk technicians to diagnose expired VPN/Wi-Fi/IIS/Root certificates safely while keeping install/delete separated below.',
+                        whyFa: 'امکان بررسی علت قطعی VPN/وای‌فای یا خطاهای SSL ناشی از انقضای گواهی را بدون دادن مجوز نصب/حذف ریشه‌ای فراهم می‌کند.',
+                        exampleEn: 'Enabled for Tier-1/Tier-2 HelpDesk & Auditors; installing/deleting certs requires canManageHelpdeskCertificates',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و ممیزان؛ نصب یا حذف گواهی نیازمند مجوز مجزای زیر است',
+                      },
                     ]
                       .filter((item) => {
                         const q = hdTabPermSearch.trim().toLowerCase();
@@ -9943,6 +9982,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'بررسی لیست برنامه‌ها و آپدیت‌های موجود را از عملیات پرریسک نصب و اجرای فایل‌های نصاب روی سیستم کاربران تفکیک می‌کند.',
                         example: 'Enabled for Desktop Engineers & Tier-2 HelpDesk; disabled for Read-Only Auditors',
                         exampleFa: 'فعال برای مهندسان دسکتاپ و پشتیبان‌های سطح ۲؛ غیرفعال برای ناظران فقط‌خواندنی',
+                      },
+                      {
+                        key: 'canManageHelpdeskCertificates',
+                        labelEn: 'HelpDesk: Install & Delete Windows Certificates / PFX / Root CAs (Tab 23)',
+                        labelFa: 'هلپ‌دسک: نصب و حذف گواهی‌نامه‌های ویندوز، PFX و Root CA (تب ۲۳)',
+                        descEn: 'Install .cer/.crt/.pem/.pfx certificates into LocalMachine or CurrentUser stores & remove certificates in Tab 23',
+                        descFa: 'نصب گواهی‌های سازمانی و PFX در مخزن سیستم/کاربر و حذف گواهی‌های منقضی‌شده یا ناامن در تب ۲۳',
+                        what: 'Authorizes installing public/PFX certificates and deleting certificates from Windows LocalMachine and CurrentUser stores inside Tab 23.',
+                        why: 'Adding untrusted Root CAs or removing machine/VPN private key certificates directly alters endpoint cryptographic trust.',
+                        whatFa: 'مجوز نصب فایل گواهی (.cer/.crt/.pem/.pfx) در مخازن Root/CA/Personal ویندوز و حذف گواهی‌ها در تب گواهی‌نامه‌ها.',
+                        whyFa: 'افزودن Root CA یا حذف گواهی‌های دارای کلید خصوصی مستقیماً بر زنجیره اعتماد، VPN و اتصال وب سیستم اثر می‌گذارد.',
+                        example: 'Enabled for Infrastructure Admins & Tier-2 HelpDesk; disabled for Read-Only Auditors',
+                        exampleFa: 'فعال برای مدیران زیرساخت و کارشناسان سطح ۲؛ غیرفعال برای ناظران فقط‌خواندنی',
                       },
                     ].map((item) => {
                       const isChecked = Boolean((draftPolicy as any)[item.key]);

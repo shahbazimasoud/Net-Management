@@ -87,6 +87,12 @@ import {
   searchEndpointWingetCatalog,
   installOrUpdateEndpointProgram,
   HelpdeskSoftwareDeploySourceType,
+  collectEndpointCertificates,
+  installEndpointCertificate,
+  deleteEndpointCertificate,
+  exportEndpointCertificatePem,
+  HelpdeskCertScope,
+  HelpdeskCertStoreName,
   collectEndpointHardwareInventory,
   collectEndpointServicesAndStartup,
   manageEndpointService,
@@ -8002,6 +8008,8 @@ async function resolveHelpdeskAuth(
     | 'region_fonts_action'
     | 'security_av_tab'
     | 'security_av_action'
+    | 'certificates_tab'
+    | 'certificates_manage'
     | 'browser_manage_tab'
     | 'browser_manage_action'
     | 'maintenance_tab'
@@ -8100,6 +8108,13 @@ async function resolveHelpdeskAuth(
         : canRawActions));
   const canRegionFontsTab = tabPerm('canViewHelpdeskRegionFontsTab', canDiagnostics);
   const canSecurityAvTab = tabPerm('canViewHelpdeskSecurityAvTab', canDiagnostics);
+  const canCertificatesTab = tabPerm('canViewHelpdeskCertificatesTab', canDiagnostics);
+  const canManageCertificates =
+    hasFullHelpdeskAccess ||
+    (canCertificatesTab &&
+      (effectivePolicy?.canManageHelpdeskCertificates !== undefined
+        ? effectivePolicy.canManageHelpdeskCertificates === true
+        : canRawActions));
   const canBrowserManageTab = tabPerm('canViewHelpdeskBrowserManageTab', canDiagnostics);
   const canMaintenanceTab = tabPerm(
     'canViewHelpdeskMaintenanceTab',
@@ -8251,6 +8266,10 @@ async function resolveHelpdeskAuth(
       ? canSecurityAvTab
       : requiredPerm === 'security_av_action'
       ? canSecurityAvTab && canRawActions
+      : requiredPerm === 'certificates_tab'
+      ? canCertificatesTab
+      : requiredPerm === 'certificates_manage'
+      ? canManageCertificates
       : requiredPerm === 'browser_manage_tab'
       ? canBrowserManageTab
       : requiredPerm === 'browser_manage_action'
@@ -8444,6 +8463,14 @@ async function resolveHelpdeskAuth(
       security_av_action: {
         en: 'Access denied: Your policy lacks permission to modify Firewall or Antivirus settings (canViewHelpdeskSecurityAvTab + canExecuteHelpdeskActions).',
         fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر تنظیمات فایروال یا آنتی‌ویروس سیستم کاربر است.',
+      },
+      certificates_tab: {
+        en: 'Access denied: Your policy does not permit accessing Windows Certificates & PKI tab (canViewHelpdeskCertificatesTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب گواهی‌نامه‌های ویندوز و PKI (canViewHelpdeskCertificatesTab) است.',
+      },
+      certificates_manage: {
+        en: 'Access denied: Your policy lacks permission to install or delete Windows certificates on user endpoints (canViewHelpdeskCertificatesTab + canManageHelpdeskCertificates).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز نصب یا حذف گواهی‌نامه‌های ویندوز روی سیستم کاربر (canManageHelpdeskCertificates) است.',
       },
       browser_manage_tab: {
         en: 'Access denied: Your policy does not permit accessing Browser Management tab (canViewHelpdeskBrowserManageTab).',
@@ -8763,6 +8790,8 @@ async function resolveHelpdeskAuth(
       canInstallHelpdeskSoftware: canInstallSoftware,
       canViewHelpdeskRegionFontsTab: canRegionFontsTab,
       canViewHelpdeskSecurityAvTab: canSecurityAvTab,
+      canViewHelpdeskCertificatesTab: canCertificatesTab,
+      canManageHelpdeskCertificates: canManageCertificates,
       canViewHelpdeskBrowserManageTab: canBrowserManageTab,
       canViewHelpdeskMaintenanceTab: canMaintenanceTab,
       canViewHelpdeskBatteryTab: canBatteryTab,
@@ -15950,6 +15979,267 @@ apiRouter.post('/helpdesk/programs/install', async (req: Request, res: Response)
         errorFa: msg,
         rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
       });
+  }
+});
+
+// POST /helpdesk/certificates/list - Inspect LocalMachine & CurrentUser Windows Certificates (Expiry Countdown & Purpose Analysis)
+apiRouter.post('/helpdesk/certificates/list', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'certificates_tab');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  try {
+    const data = await collectEndpointCertificates(target);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_certificates_inspect',
+      title: `بازبینی گواهی‌نامه‌های امنیتی روی ${data.targetIp}`,
+      title_en: `HelpDesk Windows Certificates Inspected on ${data.targetIp}`,
+      details: `تعداد ${data.totalCount} گواهی (${data.expiredCount} منقضی‌شده، ${data.expiringSoon30Count} نزدیک به انقضا زیر ۳۰ روز) شناسایی شد.`,
+      details_en: `Collected ${data.totalCount} certificates (${data.expiredCount} expired, ${data.expiringSoon30Count} expiring <= 30d).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'device',
+        name: data.hostname || data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          protocol: data.protocolUsed,
+          totalCount: data.totalCount,
+          expiredCount: data.expiredCount,
+          expiringSoon30Count: data.expiringSoon30Count,
+          localMachineCount: data.localMachineCount,
+          currentUserCount: data.currentUserCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Endpoint certificates inspection failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_certificates_inspect_failed',
+      title: `خطا در خواندن گواهی‌نامه‌های ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Certificates Inspection Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|required/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/certificates/install - Install .cer/.crt/.pem/.der/.pfx Certificate into Windows Store
+apiRouter.post('/helpdesk/certificates/install', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'certificates_manage');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rl = checkAndRecordHelpdeskWriteRateLimit(auth.actorName, target.targetIp, 'cert_install');
+  if (!rl.allowed) {
+    await logHelpdeskRateLimitAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      targetIp: target.targetIp,
+      actionName: 'cert_install',
+      rl,
+    });
+    return res.status(429).json({ success: false, error: rl.reason, errorFa: rl.reasonFa, rateLimit: rl.status });
+  }
+
+  const scope = String(req.body?.scope || '').trim() as HelpdeskCertScope;
+  const storeName = String(req.body?.storeName || '').trim() as HelpdeskCertStoreName;
+  const fileName = String(req.body?.fileName || '').trim() || undefined;
+  const certContentBase64 = typeof req.body?.certContentBase64 === 'string' ? req.body.certContentBase64 : '';
+  const pfxPassword = typeof req.body?.pfxPassword === 'string' ? req.body.pfxPassword : undefined;
+  const exportable = Boolean(req.body?.exportable);
+  const friendlyName = String(req.body?.friendlyName || '').trim() || undefined;
+
+  try {
+    const data = await installEndpointCertificate(target, {
+      scope,
+      storeName,
+      fileName,
+      certContentBase64,
+      pfxPassword,
+      exportable,
+      friendlyName,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_certificate_install',
+      title: `نصب گواهی در ${scope}\\${storeName} روی ${data.targetIp}`,
+      title_en: `HelpDesk Installed Certificate in ${scope}\\${storeName} on ${data.targetIp}`,
+      details: data.messageFa,
+      details_en: data.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'failed',
+      severity: 'warning',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          scope,
+          storeName,
+          fileName,
+          friendlyName,
+          exportable,
+          thumbprint: data.details?.thumbprint,
+          installedCount: data.details?.installedCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Certificate installation failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_certificate_install_failed',
+      title: `خطا در نصب گواهی روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Certificate Install Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: { scope, storeName, fileName },
+    });
+    return res.status(/invalid|required|size|between|password/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/certificates/delete - Remove Certificate by Scope, Store & Thumbprint
+apiRouter.post('/helpdesk/certificates/delete', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'certificates_manage');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rl = checkAndRecordHelpdeskWriteRateLimit(auth.actorName, target.targetIp, 'cert_delete');
+  if (!rl.allowed) {
+    await logHelpdeskRateLimitAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      targetIp: target.targetIp,
+      actionName: 'cert_delete',
+      rl,
+    });
+    return res.status(429).json({ success: false, error: rl.reason, errorFa: rl.reasonFa, rateLimit: rl.status });
+  }
+
+  const scope = String(req.body?.scope || '').trim() as HelpdeskCertScope;
+  const storeName = String(req.body?.storeName || '').trim() as HelpdeskCertStoreName;
+  const thumbprint = String(req.body?.thumbprint || '').trim();
+
+  try {
+    const data = await deleteEndpointCertificate(target, { scope, storeName, thumbprint });
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_certificate_delete',
+      title: `حذف گواهی (${thumbprint.slice(0, 12)}) از ${scope}\\${storeName} روی ${data.targetIp}`,
+      title_en: `HelpDesk Removed Certificate ${thumbprint.slice(0, 12)} from ${scope}\\${storeName} on ${data.targetIp}`,
+      details: data.messageFa,
+      details_en: data.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'failed',
+      severity: 'warning',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: { scope, storeName, thumbprint, removedCount: data.details?.removedCount },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Certificate deletion failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_certificate_delete_failed',
+      title: `خطا در حذف گواهی روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Certificate Delete Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: { scope, storeName, thumbprint },
+    });
+    return res.status(/invalid|required|not found/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/certificates/export - Export Public Certificate as PEM (.cer)
+apiRouter.post('/helpdesk/certificates/export', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'certificates_tab');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const scope = String(req.body?.scope || '').trim() as HelpdeskCertScope;
+  const storeName = String(req.body?.storeName || '').trim() as HelpdeskCertStoreName;
+  const thumbprint = String(req.body?.thumbprint || '').trim();
+  try {
+    const data = await exportEndpointCertificatePem(target, { scope, storeName, thumbprint });
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_certificate_export',
+      title: `خروجی گواهی عمومی (${thumbprint.slice(0, 12)}) از ${data.targetIp}`,
+      title_en: `HelpDesk Exported Public Certificate (${thumbprint.slice(0, 12)}) from ${data.targetIp}`,
+      details: `فایل گواهی عمومی ${data.subject} از ${scope}\\${storeName} دریافت شد.`,
+      details_en: `Exported public X.509 PEM certificate for ${data.subject} from ${scope}\\${storeName}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: { scope, storeName, thumbprint },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Certificate export failed');
+    return res.status(/invalid|required|not found/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
   }
 });
 

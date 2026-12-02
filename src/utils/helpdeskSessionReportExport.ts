@@ -8,6 +8,7 @@ import type {
   HelpdeskUserProfilesResult,
   HelpdeskVirtualMemoryResult,
   HelpdeskReliabilityMonitorData,
+  HelpdeskCertificatesListResult,
 } from '../services/api';
 import type { HelpdeskSubTab } from '../services/helpdeskRamSession';
 import { renderHtmlTelLinks } from './phoneLinks';
@@ -34,7 +35,7 @@ export interface HelpdeskReportSectionCatalogItem {
   whyFa: string;
   exampleEn: string;
   exampleFa: string;
-  rbacGate?: 'events' | 'credentials' | 'browser_history';
+  rbacGate?: 'events' | 'credentials' | 'browser_history' | 'certificates';
 }
 
 export const HELPDESK_REPORT_CATEGORIES: Array<{
@@ -209,6 +210,21 @@ export const HELPDESK_REPORT_SECTIONS_CATALOG: HelpdeskReportSectionCatalogItem[
     whyFa: 'انطباق امنیتی سیستم و تشخیص غیرفعال بودن محافظت لحظه‌ای یا قدیمی بودن آپدیت آنتی‌ویروس را نشان می‌دهد.',
     exampleEn: 'Defender Active (RTP On) · Firewall Domain/Private/Public ON',
     exampleFa: 'Defender فعال · فایروال در هر ۳ پروفایل روشن',
+  },
+  {
+    id: 'certificates',
+    category: 'network_security',
+    labelEn: 'Windows Certificates & PKI Store',
+    labelFa: 'گواهی‌نامه‌های ویندوز و مخزن PKI',
+    descEn: 'Machine & User X.509 certificates, exact days until expiry, Root/CA trust anchors & certificate purpose.',
+    descFa: 'گواهی‌نامه‌های سیستم و کاربر، شمارش روزهای باقی‌مانده تا انقضا، Root/CAهای مورد اعتماد و کاربرد هر گواهی.',
+    whatEn: 'Inventories LocalMachine and CurrentUser certificate stores with expiration countdowns and plain-language purposes.',
+    whatFa: 'فهرست گواهی‌نامه‌های LocalMachine و CurrentUser همراه با تاریخ و شمارش روزهای باقی‌مانده تا انقضا و شرح کاربرد را ثبت می‌کند.',
+    whyEn: 'Catches expired VPN/802.1X client certs or missing corporate Root CAs before users suffer TLS/HTTPS outages.',
+    whyFa: 'گواهی‌های منقضی‌شده VPN و کلاینت یا نبود Root CAهای داخلی سازمان را پیش از بروز اختلال شناسایی می‌کند.',
+    exampleEn: '42 Certs · 0 Expired · 1 Expiring <= 30d · Corp Root CA Trusted',
+    exampleFa: '۴۲ گواهی · ۰ منقضی · ۱ گواهی نزدیک به انقضا · Root CA سازمانی فعال',
+    rbacGate: 'certificates',
   },
   {
     id: 'credentials',
@@ -405,6 +421,8 @@ export interface HelpdeskSessionReportSnapshot {
   regionFontsError?: string | null;
   securityAvData: any | null;
   securityAvError?: string | null;
+  certificatesData?: HelpdeskCertificatesListResult | null;
+  certificatesError?: string | null;
   credentialsData: HelpdeskCredentialsInspectResult | null;
   credentialsError?: string | null;
   browserManageData: HelpdeskBrowserManageInspectResult | null;
@@ -643,6 +661,25 @@ export function getHelpdeskReportSectionStatus(
           : 'Not fetched',
         badgeFa: hasData
           ? `${s.securityAvData?.antivirus?.products?.length || 0} آنتی‌ویروس`
+          : err
+          ? 'خطا'
+          : 'دریافت‌نشده',
+      };
+    }
+    case 'certificates': {
+      const hasData = Boolean(s.certificatesData);
+      const err = s.certificatesError || undefined;
+      return {
+        hasData,
+        hasError: Boolean(err),
+        errorMessage: err,
+        badgeEn: hasData
+          ? `${s.certificatesData?.summary?.total || 0} certs (${s.certificatesData?.summary?.expired || 0} exp)`
+          : err
+          ? 'Error'
+          : 'Not fetched',
+        badgeFa: hasData
+          ? `${s.certificatesData?.summary?.total || 0} گواهی (${s.certificatesData?.summary?.expired || 0} منقضی)`
           : err
           ? 'خطا'
           : 'دریافت‌نشده',
@@ -1434,6 +1471,50 @@ function renderSectionBody(
         );
       }
       return parts.join('');
+    }
+
+    case 'certificates': {
+      const cd = s.certificatesData;
+      if (!cd) return emptyStateHtml(isEn, s.certificatesError, !s.certificatesError);
+      const sm = cd.summary;
+      const kvs = kvGrid([
+        { label: isEn ? 'Total Certificates' : 'کل گواهی‌نامه‌ها', valueHtml: `${fmt(sm.total)} (${sm.machineCount} Machine · ${sm.userCount} User)` },
+        { label: isEn ? 'Expired / Critical <= 14d' : 'منقضی‌شده / بحرانی <= ۱۴ روز', valueHtml: `${fmt(sm.expired)} / ${fmt(sm.critical)}` },
+        { label: isEn ? 'Expiring <= 60d / Healthy' : 'هشدار <= ۶۰ روز / سالم', valueHtml: `${fmt(sm.warning)} / ${fmt(sm.healthy)}` },
+        { label: isEn ? 'With Private Key / Root CAs' : 'دارای کلید خصوصی / Root CA', valueHtml: `${fmt(sm.withPrivateKey)} / ${fmt(sm.caRoots)}` },
+      ]);
+      const certs = capRows(cd.certificates, rowCap, isEn);
+      return (
+        kvs +
+        (certs.items.length > 0
+          ? renderTable(
+              [
+                isEn ? 'Subject CN' : 'نام گواهی (Subject)',
+                isEn ? 'Scope / Store' : 'دامنه / مخزن',
+                isEn ? 'Purpose' : 'کاربرد گواهی',
+                isEn ? 'Days Left' : 'روز باقی‌مانده',
+                isEn ? 'Expires' : 'تاریخ انقضا',
+                isEn ? 'Issuer' : 'صادرکننده',
+              ],
+              certs.items.map((c) => [
+                fmt(c.subjectCn || c.friendlyName || c.thumbprint),
+                `${fmt(c.scope)}\\${fmt(c.storeName)}`,
+                esc(isEn ? c.purposeTitleEn : c.purposeTitleFa),
+                c.daysRemaining < 0
+                  ? isEn
+                    ? `Expired ${Math.abs(c.daysRemaining)}d ago`
+                    : `${Math.abs(c.daysRemaining)} روز گذشته`
+                  : isEn
+                  ? `${c.daysRemaining}d left`
+                  : `${c.daysRemaining} روز`,
+                fmt(c.notAfterIso ? c.notAfterIso.slice(0, 10) : ''),
+                fmt(c.issuerCn || c.issuer),
+              ]),
+              [0, 1, 4, 5],
+              certs.note
+            )
+          : emptyStateHtml(isEn, null, false))
+      );
     }
 
     case 'credentials': {

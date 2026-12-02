@@ -17,6 +17,8 @@ import {
   fetchHelpdeskMsconfigAndEnv,
   fetchHelpdeskRegionAndFonts,
   fetchHelpdeskSecurityAndAv,
+  fetchHelpdeskCertificates,
+  HelpdeskCertificatesListResult,
   inspectHelpdeskDomainUser,
   fetchHelpdeskUserProfiles,
   HelpdeskUserProfilesResult,
@@ -52,6 +54,7 @@ export type HelpdeskSubTab =
   | 'services_startup'
   | 'region_fonts'
   | 'security_av'
+  | 'certificates'
   | 'credentials'
   | 'browser_manage'
   | 'browser_history'
@@ -223,6 +226,13 @@ export interface HelpdeskRamState {
   securityAvActionResult: any | null;
   securityAvActionError: string | null;
   securityAvDisabledInSession: string[];
+
+  // Tab 6E-Certs: Windows Certificates & PKI Store
+  certificatesData: HelpdeskCertificatesListResult | null;
+  loadingCertificates: boolean;
+  certificatesError: string | null;
+  certActionResult: any | null;
+  certActionError: string | null;
 
   // Tab 6F: Web Browser History (On-demand, RBAC Super Admin default only)
   browserHistoryData: HelpdeskBrowserHistoryResult | null;
@@ -411,6 +421,12 @@ function createInitialHelpdeskRamState(ownerUserId: string | null = null): Helpd
     securityAvActionError: null,
     securityAvDisabledInSession: [],
 
+    certificatesData: null,
+    loadingCertificates: false,
+    certificatesError: null,
+    certActionResult: null,
+    certActionError: null,
+
     browserHistoryData: null,
     loadingBrowserHistory: false,
     browserHistoryError: null,
@@ -551,6 +567,7 @@ export function stopHelpdeskPrefetch(): void {
       loadingMsconfigEnv: false,
       loadingRegionFonts: false,
       loadingSecurityAv: false,
+      loadingCertificates: false,
       loadingBrowserHistory: false,
       loadingBrowserManage: false,
       loadingGpo: false,
@@ -688,6 +705,11 @@ export async function runHelpdeskSequentialConnect(options: {
     regionFontsError: null,
     regionFontsActionResult: null,
     regionFontsActionError: null,
+    certificatesData: null,
+    loadingCertificates: false,
+    certificatesError: null,
+    certActionResult: null,
+    certActionError: null,
     browserHistoryData: null,
     loadingBrowserHistory: false,
     browserHistoryError: null,
@@ -1134,6 +1156,38 @@ export async function runHelpdeskSequentialConnect(options: {
                 (isEn
                   ? 'Failed to inspect endpoint firewall and antivirus status.'
                   : 'خطا در دریافت وضعیت فایروال و آنتی‌ویروس سیستم کاربر.'),
+            });
+          }
+        }
+        return true;
+      },
+    },
+    {
+      id: 'certificates',
+      labelEn: 'Certificates & PKI Store',
+      labelFa: 'گواهی‌نامه‌های سیستم (PKI)',
+      concurrent: true,
+      run: async () => {
+        patchHelpdeskRamSnapshot({ loadingCertificates: true, certificatesError: null });
+        try {
+          const certRes = await fetchHelpdeskCertificates(payload);
+          if (!isCancelled()) {
+            patchHelpdeskRamSnapshot({
+              certificatesData: certRes.data,
+              loadingCertificates: false,
+              ...(certRes.rateLimit ? { rateLimit: certRes.rateLimit } : {}),
+            });
+          }
+        } catch (err: any) {
+          if (!isCancelled()) {
+            patchHelpdeskRamSnapshot({
+              certificatesData: null,
+              loadingCertificates: false,
+              certificatesError:
+                (isEn ? err?.message : err?.errorFa || err?.message) ||
+                (isEn
+                  ? 'Failed to inspect endpoint certificates.'
+                  : 'خطا در دریافت لیست گواهی‌نامه‌های سیستم کاربر.'),
             });
           }
         }

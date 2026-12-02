@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.539.1';
+export const APP_VERSION = '1.540.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.540.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'افزودن تب تخصصی مدیریت گواهی‌نامه‌های ویندوز و مخزن PKI در هلپ‌دسک (شمارش روزهای باقی‌مانده تا انقضا، تحلیل کاربرد هر گواهی، نصب، حذف و خروجی)',
+    title_en: 'HelpDesk: Add Windows Certificates & PKI Store Management Tab (Days-Until-Expiry Tracking, Purpose Analyzer, Install, Delete & Export + RBAC)',
+    changes: [
+      'افزودن تب جدید **`گواهی‌نامه‌ها (Certificates)`** به صفحه `Agentless Endpoint HelpDesk` برای بررسی زنده تمام گواهی‌نامه‌های مخزن `LocalMachine` و کاربر فعال `CurrentUser` (با اسکن خودکار نشست تعاملی کاربر از طریق `ScheduledTask` حتی روی اتصالات SYSTEM/ادمین) و همچنین مخازن گواهی لینوکس.',
+      'محاسبه دقیق تعداد **روزهای باقی‌مانده تا تاریخ انقضا** (`Expired`، بحرانی `<= ۱۴ روز`، هشدار `<= ۶۰ روز`، سالم و دارای کلید خصوصی) همراه با کارت‌های KPI تعاملی و فیلترهای سریع.',
+      'افزودن موتور تحلیل هوشمند **«این گواهی برای چیست؟» (`classifyCertificatePurpose`)** با توضیح دوزبانه کاربرد واقعی هر گواهی (Root CA سازمانی/ویندوز، گواهی احراز هویت کلاینت VPN/802.1X، SSL/HTTPS سرور، RDP، امضای کد، EFS، Smart Card، WinRM/Kerberos و غیره) و پیامد حذف یا انقضای آن.',
+      'امکان **نصب گواهی‌نامه جدید** (آپلود `.cer/.crt/.pem/.der/.pfx/.p12` یا متن PEM، انتخاب `LocalMachine`/`CurrentUser` و مخزن مقصد `Root`/`CA`/`My`/`TrustedPublisher`/`TrustedPeople`/`AuthRoot`/`Disallowed`، رمز PFX فقط در حافظه RAM بدون ذخیره یا لاگ)، **دانلود گواهی عمومی (`.cer PEM`)** و **حذف امن** با تاییدیه `DeleteConfirmModal` و منوی سه‌نقطه Portal.',
+      'افزودن مجوزهای اختصاصی `canViewHelpdeskCertificatesTab` و `canManageHelpdeskCertificates` در `Access Policy`، پایگاه داده PostgreSQL، مسیرهای `/api/helpdesk/certificates/*` و گزارش جامع HTML/PDF.'
+    ],
+    changes_en: [
+      'Added a dedicated **`Certificates & PKI`** tab (#23) inside `Agentless Endpoint HelpDesk` providing live X.509 certificate inventory across `LocalMachine` (`My`, `Root`, `CA`, `AuthRoot`, `TrustedPeople`, `TrustedPublisher`, `Disallowed`) and active desktop `CurrentUser` stores (via an interactive `ScheduledTask` helper over WinRM/SMB), plus Linux CA anchors.',
+      'Added exact **days-until-expiry countdown badges** (`expired`, `critical <= 14d`, `warning <= 60d`, `healthy`, `not_yet_valid`), private-key/CA indicators, interactive KPI cards, multi-axis filters, and 25-row pagination.',
+      'Built an intelligent **`What Is This Certificate For?`** X.509 purpose classifier (`classifyCertificatePurpose`) decoding EKUs, key usages, SANs, CA constraints, issuer trust roots, and private-key presence into plain-English/Persian explanations plus impact warnings if removed or expired.',
+      'Added remote **Certificate Installation** (`.cer`, `.crt`, `.pem`, `.der`, `.pfx`/`.p12` upload or pasted PEM block, target scope/store selector, exportable flag, friendly name, RAM-only PFX password never persisted or audited), **Public `.cer` PEM Export**, and **Safe Certificate Removal** via single 3-dots portal row menus and `DeleteConfirmModal`.',
+      'Enforced full PostgreSQL-authoritative RBAC (`canViewHelpdeskCertificatesTab` & `canManageHelpdeskCertificates`) across `AccessPolicyModal`, `/api/helpdesk/certificates/*` routes, `helpdeskRamSession` prefetch, and HTML/PDF endpoint session reports.'
+    ]
+  },
   {
     version: '1.539.1',
     releaseDate: '2026-12-02',

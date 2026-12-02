@@ -146,7 +146,9 @@ export type HelpdeskWriteAction =
   | 'cred_purge_stale'
   | 'cred_purge_network'
   | 'cred_purge_office'
-  | 'command_shell_exec';
+  | 'command_shell_exec'
+  | 'cert_install'
+  | 'cert_delete';
 
 export type HelpdeskProcessCategory =
   | 'user_app'
@@ -37612,6 +37614,1424 @@ $who = try { ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) } 
     close: closeSession,
   };
 }
+
+// ============================================================================
+// MODULE: WINDOWS CERTIFICATE STORES & PKI LIFECYCLE MANAGEMENT
+// ============================================================================
+
+export type HelpdeskCertScope = 'LocalMachine' | 'CurrentUser';
+export type HelpdeskCertStoreName =
+  | 'My'
+  | 'Root'
+  | 'CA'
+  | 'AuthRoot'
+  | 'TrustedPeople'
+  | 'TrustedPublisher'
+  | 'Disallowed';
+
+export interface HelpdeskCertificateItem {
+  id: string;
+  scope: HelpdeskCertScope;
+  storeName: string;
+  storeLabelEn: string;
+  storeLabelFa: string;
+  ownerUser?: string;
+  subject: string;
+  commonName: string;
+  issuer: string;
+  issuerCn: string;
+  friendlyName: string;
+  thumbprint: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  daysRemaining: number;
+  expiryStatus: 'expired' | 'critical' | 'warning' | 'healthy' | 'not_yet_valid';
+  isSelfSigned: boolean;
+  isCa: boolean;
+  hasPrivateKey: boolean;
+  signatureAlgorithm: string;
+  keyAlgorithm: string;
+  keySizeBits: number;
+  sanList: string[];
+  enhancedKeyUsages: Array<{ oid: string; name: string }>;
+  keyUsage: string;
+  purposeCategory: string;
+  purposeTitleEn: string;
+  purposeTitleFa: string;
+  purposeDescriptionEn: string;
+  purposeDescriptionFa: string;
+  impactIfRemovedEn: string;
+  impactIfRemovedFa: string;
+}
+
+export interface HelpdeskCertificatesListResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  activeDesktopUser: string;
+  sessionIdentity: string;
+  userStoreSource: string;
+  totalCount: number;
+  expiredCount: number;
+  expiringSoon30Count: number;
+  expiringSoon60Count: number;
+  localMachineCount: number;
+  currentUserCount: number;
+  withPrivateKeyCount: number;
+  rootCaCount: number;
+  certificates: HelpdeskCertificateItem[];
+  storeCounts: Record<string, number>;
+  collectedAt: string;
+}
+
+const ALLOWED_CERT_SCOPES: ReadonlyArray<HelpdeskCertScope> = ['LocalMachine', 'CurrentUser'];
+const ALLOWED_CERT_STORES: ReadonlyArray<HelpdeskCertStoreName> = [
+  'My',
+  'Root',
+  'CA',
+  'AuthRoot',
+  'TrustedPeople',
+  'TrustedPublisher',
+  'Disallowed',
+];
+
+function getCertStoreLabel(storeName: string): { en: string; fa: string } {
+  switch (storeName) {
+    case 'My':
+      return { en: 'Personal (My)', fa: 'گواهی‌های شخصی / سیستم (Personal / My)' };
+    case 'Root':
+      return { en: 'Trusted Root CAs', fa: 'مراجع صدور ریشه مورد اعتماد (Root)' };
+    case 'CA':
+      return { en: 'Intermediate CAs', fa: 'مراجع صدور میانی (Intermediate CA)' };
+    case 'AuthRoot':
+      return { en: 'Third-Party Root CAs', fa: 'مراجع ریشه شخص ثالث (AuthRoot)' };
+    case 'TrustedPeople':
+      return { en: 'Trusted People', fa: 'افراد و همکاران مورد اعتماد (Trusted People)' };
+    case 'TrustedPublisher':
+      return { en: 'Trusted Publishers', fa: 'ناشران نرم‌افزار مورد اعتماد (Trusted Publishers)' };
+    case 'Disallowed':
+      return { en: 'Untrusted / Disallowed', fa: 'گواهی‌های مسدودشده / نامعتبر (Disallowed)' };
+    default:
+      return { en: storeName, fa: storeName };
+  }
+}
+
+function extractCnFromDn(dn: string): string {
+  const s = String(dn || '').trim();
+  if (!s) return '';
+  const mCn = s.match(/(?:^|,\s*)CN=("[^"]+"|[^,]+)/i);
+  if (mCn && mCn[1]) return mCn[1].replace(/^"|"$/g, '').trim();
+  const mO = s.match(/(?:^|,\s*)O=("[^"]+"|[^,]+)/i);
+  if (mO && mO[1]) return mO[1].replace(/^"|"$/g, '').trim();
+  const mOu = s.match(/(?:^|,\s*)OU=("[^"]+"|[^,]+)/i);
+  if (mOu && mOu[1]) return mOu[1].replace(/^"|"$/g, '').trim();
+  return s.slice(0, 80);
+}
+
+function classifyCertificatePurpose(raw: {
+  storeName: string;
+  scope: HelpdeskCertScope;
+  subject: string;
+  issuer: string;
+  friendlyName: string;
+  isCa: boolean;
+  isSelfSigned: boolean;
+  hasPrivateKey: boolean;
+  enhancedKeyUsages: Array<{ oid: string; name: string }>;
+  keyUsage: string;
+  sanList: string[];
+}): {
+  purposeCategory: string;
+  purposeTitleEn: string;
+  purposeTitleFa: string;
+  purposeDescriptionEn: string;
+  purposeDescriptionFa: string;
+  impactIfRemovedEn: string;
+  impactIfRemovedFa: string;
+} {
+  const store = raw.storeName;
+  const ekuOids = new Set(raw.enhancedKeyUsages.map((e) => String(e.oid || '').trim()));
+  const textHint = `${raw.subject} ${raw.issuer} ${raw.friendlyName} ${(raw.sanList || []).join(' ')}`.toLowerCase();
+
+  if (store === 'Disallowed') {
+    return {
+      purposeCategory: 'untrusted_blocklist',
+      purposeTitleEn: 'Untrusted / Revoked Blocklist',
+      purposeTitleFa: 'فهرست سیاه / گواهی مسدودشده',
+      purposeDescriptionEn:
+        'Explicitly placed in Windows Disallowed store. Windows rejects TLS connections, software signatures, and trust chains matching this certificate.',
+      purposeDescriptionFa:
+        'این گواهی به‌طور صریح در مخزن مسدودشده ویندوز قرار دارد؛ ویندوز هرگونه اتصال HTTPS، امضای کد یا زنجیره اعتماد متصل به این سرتیفیکت را مسدود می‌کند.',
+      impactIfRemovedEn:
+        'Removing from Disallowed stops explicitly blocking this certificate unless revoked via CRL/OCSP.',
+      impactIfRemovedFa:
+        'با حذف این مورد از فهرست سیاه، مسدودسازی صریح محلی آن برداشته می‌شود.',
+    };
+  }
+
+  if (store === 'Root' || store === 'AuthRoot') {
+    const isFirewallOrCorp =
+      /forti|palo|sophos|checkpoint|proxy|inspect|zscaler|kerio|mikrotik|internal|corp|adcs|ca\b/i.test(textHint);
+    return {
+      purposeCategory: 'root_ca',
+      purposeTitleEn: isFirewallOrCorp
+        ? 'Enterprise / Firewall Root CA Trust Anchor'
+        : 'Trusted Root Certification Authority (Root CA)',
+      purposeTitleFa: isFirewallOrCorp
+        ? 'مرجع ریشه سازمانی / فایروال (Root CA)'
+        : 'مرجع صدور ریشه مورد اعتماد (Root CA)',
+      purposeDescriptionEn: isFirewallOrCorp
+        ? 'Trust anchor allowing Windows, browsers, and system services to trust internal Active Directory PKI, SSL inspection firewall/proxy traffic, or private company apps without TLS warnings.'
+        : 'Top-level Root Certification Authority used by Windows to verify the authenticity of website SSL/TLS certificates, signed code, and subordinate CAs.',
+      purposeDescriptionFa: isFirewallOrCorp
+        ? 'مرجع اعتماد ریشه برای سرویس‌های داخلی سازمان، دامین کنترلر AD، یا فایروال SSL Inspection (مانند FortiGate/Proxy) که باعث باز شدن امن سایت‌ها و سامانه‌های داخلی بدون خطای سرتیفیکت می‌شود.'
+        : 'مرجع صدور ریشه سطح بالا برای تایید اصالت گواهی‌های SSL/TLS وب‌سایت‌ها، سرویس‌های امن و گواهی‌های میانی در ویندوز و مرورگرها.',
+      impactIfRemovedEn:
+        'CRITICAL: Deleting a needed Root CA will immediately trigger SSL/TLS untrusted errors across HTTPS websites, VPNs, Outlook, or internal enterprise portals.',
+      impactIfRemovedFa:
+        'هشدار مهم: حذف Root CA مورد نیاز باعث ایجاد خطای غیرمعتبر بودن گواهی (Untrusted SSL) در مرورگرها، پرتال‌های داخلی، VPN و نرم‌افزارهای سازمانی می‌شود.',
+    };
+  }
+
+  if (store === 'CA') {
+    return {
+      purposeCategory: 'intermediate_ca',
+      purposeTitleEn: 'Intermediate Certification Authority (Sub-CA)',
+      purposeTitleFa: 'مرجع صدور میانی (Intermediate CA)',
+      purposeDescriptionEn:
+        'Issuing/Subordinate CA that links end-entity server or user certificates back to a Trusted Root CA.',
+      purposeDescriptionFa:
+        'مرجع صدور میانی که زنجیره اعتماد را بین گواهی نهایی (سرور یا کاربر) و مرجع ریشه اصلی (Root CA) برقرار می‌کند.',
+      impactIfRemovedEn:
+        'Removing an active Intermediate CA can break certificate chain validation until Windows downloads or re-receives the chain.',
+      impactIfRemovedFa:
+        'حذف این گواهی ممکن است زنجیره تایید گواهی‌های صادرشده از آن را دچار خطای زنجیره اعتماد کند.',
+    };
+  }
+
+  if (store === 'TrustedPublisher') {
+    return {
+      purposeCategory: 'code_signing',
+      purposeTitleEn: 'Trusted Software / Driver Publisher',
+      purposeTitleFa: 'ناشر معتبر نرم‌افزار، درایور و اسکریپت',
+      purposeDescriptionEn:
+        'Authorizes signed PowerShell scripts, kernel drivers, MSI installers, and enterprise apps from this publisher to run without security prompts.',
+      purposeDescriptionFa:
+        'به ویندوز اجازه می‌دهد درایورها، بسته‌های نصبی، اسکریپت‌های PowerShell و نرم‌افزارهای امضاشده توسط این ناشر را به‌عنوان کد معتبر اجرا کند.',
+      impactIfRemovedEn:
+        'Signed enterprise tools, drivers, or PowerShell login scripts from this publisher may fail AllSigned checks or show publisher warnings.',
+      impactIfRemovedFa:
+        'نرم‌افزارها، درایورها یا اسکریپت‌های امضاشده این ناشر ممکن است با اخطار امنیتی روبرو شوند یا تحت پالیسی AllSigned اجرا نشوند.',
+    };
+  }
+
+  if (store === 'TrustedPeople') {
+    return {
+      purposeCategory: 'trusted_peer',
+      purposeTitleEn: 'Trusted Peer / Direct Trust Certificate',
+      purposeTitleFa: 'گواهی اعتماد مستقیم (Trusted People)',
+      purposeDescriptionEn:
+        'Used for direct peer trust such as S/MIME encrypted email recipients, self-signed WinRM hosts, or EFS file sharing.',
+      purposeDescriptionFa:
+        'برای اعتماد مستقیم به افراد یا هاست‌ها در ایمیل رمزگذاری‌شده (S/MIME)، ارتباط مستقیم سرویس‌ها یا اشتراک فایل EFS استفاده می‌شود.',
+      impactIfRemovedEn:
+        'Peer trust validation for direct S/MIME or service endpoints using this certificate will stop.',
+      impactIfRemovedFa:
+        'اعتماد مستقیم به فرستنده/سرویس متناظر در ارتباطات S/MIME یا سرویس‌های جفت‌شده قطع می‌شود.',
+    };
+  }
+
+  // Leaf / Personal Store ('My') and specific Extended Key Usages:
+  if (ekuOids.has('1.3.6.1.4.1.311.54.1.2') || /remote desktop/i.test(textHint)) {
+    return {
+      purposeCategory: 'rdp_remote',
+      purposeTitleEn: 'Remote Desktop (RDP / TLS) Host Certificate',
+      purposeTitleFa: 'گواهی احراز هویت ریموت دسکتاپ (RDP Host)',
+      purposeDescriptionEn:
+        'Secures incoming RDP connections to this Windows host with TLS encryption and machine identity verification.',
+      purposeDescriptionFa:
+        'برای رمزگذاری TLS و تایید هویت سرور هنگام اتصال Remote Desktop (RDP) به این سیستم استفاده می‌شود (در صورت انقضا، اخطار هویت RDP نمایش داده می‌شود).',
+      impactIfRemovedEn:
+        'Windows RDP will fall back to generating a new self-signed certificate and clients may see identity warning prompts.',
+      impactIfRemovedFa:
+        'ویندوز یک گواهی جدید خودامضا می‌سازد و کلاینت‌های RDP با هشدار تغییر هویت سیستم مواجه می‌شوند.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.4.1.311.10.3.4') || ekuOids.has('1.3.6.1.4.1.311.10.3.4.1')) {
+    return {
+      purposeCategory: 'efs_encryption',
+      purposeTitleEn: 'Windows Encrypting File System (EFS) Key',
+      purposeTitleFa: 'کلید رمزگذاری فایل‌های ویندوز (EFS)',
+      purposeDescriptionEn:
+        'Used by NTFS Encrypting File System (EFS) to encrypt/decrypt protected local user files or act as a Data Recovery Agent.',
+      purposeDescriptionFa:
+        'برای رمزگذاری و بازگشایی فایل‌ها و پوشه‌های رمزگذاری‌شده (EFS) روی درایو NTFS استفاده می‌شود.',
+      impactIfRemovedEn:
+        'DANGER: Deleting an EFS certificate that has the only private key for encrypted NTFS files makes those files permanently unreadable!',
+      impactIfRemovedFa:
+        'خطر از دست رفتن اطلاعات: در صورت داشتن فایل‌های رمزگذاری‌شده با EFS، حذف کلید خصوصی این گواهی دسترسی به آن فایل‌ها را غیرممکن می‌کند!',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.4.1.311.20.2.2')) {
+    return {
+      purposeCategory: 'smartcard_logon',
+      purposeTitleEn: 'Smart Card / Windows Hello Logon Certificate',
+      purposeTitleFa: 'گواهی ورود کارت هوشمند / Windows Hello',
+      purposeDescriptionEn:
+        'Authenticates the user or device against Active Directory / Entra ID for Smart Card or certificate-based Windows sign-in and VPN.',
+      purposeDescriptionFa:
+        'برای ورود بدون رمز یا با کارت هوشمند به ویندوز، دامین اکتیو دایرکتوری و احراز هویت VPN به کار می‌رود.',
+      impactIfRemovedEn:
+        'Users relying on certificate/Smart Card sign-in will lose passwordless or token-based logon until re-enrolled.',
+      impactIfRemovedFa:
+        'ورود مبتنی بر گواهی یا کارت هوشمند برای این کاربر تا زمان صدور مجدد از کار می‌افتد.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.5.2.3.5') || ekuOids.has('1.3.6.1.4.1.311.20.2')) {
+    return {
+      purposeCategory: 'kdc_dc',
+      purposeTitleEn: 'Domain Controller / Kerberos Authentication (PKINIT)',
+      purposeTitleFa: 'گواهی احراز هویت دامین کنترلر / Kerberos',
+      purposeDescriptionEn:
+        'Issued for Active Directory LDAPS, Domain Controller authentication, and Kerberos PKINIT certificate logon.',
+      purposeDescriptionFa:
+        'برای ارتباط امن LDAPS، احراز هویت کنترلر دامین اکتیو دایرکتوری و Kerberos PKINIT استفاده می‌شود.',
+      impactIfRemovedEn:
+        'LDAPS (TCP 636) and smartcard Kerberos logins against this host may fail immediately.',
+      impactIfRemovedFa:
+        'ارتباطات LDAPS و ورودهای Kerberos مبتنی بر گواهی روی این سرور ممکن است مختل شود.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.5.5.7.3.1') && !raw.isCa) {
+    const hasClientToo = ekuOids.has('1.3.6.1.5.5.7.3.2');
+    return {
+      purposeCategory: 'tls_server',
+      purposeTitleEn: hasClientToo
+        ? 'TLS Server & Client Authentication Certificate'
+        : 'HTTPS / TLS Server Authentication Certificate',
+      purposeTitleFa: hasClientToo
+        ? 'گواهی دوجانبه سرور HTTPS و احراز هویت کلاینت'
+        : 'گواهی سرور وب / HTTPS / سرویس TLS',
+      purposeDescriptionEn:
+        'Presents server identity over TLS for IIS, local web services, WinRM HTTPS (5986), API endpoints, or mutual TLS services.',
+      purposeDescriptionFa:
+        'برای رمزگذاری و تایید هویت سرویس‌های تحت TLS روی این سیستم (مانند WinRM HTTPS، وب‌سرویس داخلی، IIS یا سرویس‌های شبکه) استفاده می‌شود.',
+      impactIfRemovedEn:
+        'Services bound to this certificate thumbprint (IIS, WinRM HTTPS, local agents) will fail TLS handshakes or stop accepting HTTPS connections.',
+      impactIfRemovedFa:
+        'سرویس‌هایی که به Thumbprint این گواهی متصل هستند (مثل IIS یا WinRM HTTPS) ارتباط SSL/TLS خود را از دست می‌دهند.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.5.5.7.3.2')) {
+    return {
+      purposeCategory: 'client_vpn_auth',
+      purposeTitleEn: 'Client Identity / VPN / 802.1X Wi-Fi Certificate',
+      purposeTitleFa: 'گواهی هویت کلاینت (VPN / وای‌فای 802.1X / پورتال)',
+      purposeDescriptionEn:
+        'Proves user or computer identity to corporate SSL/IPsec VPN gateways, 802.1X wired/Wi-Fi RADIUS servers, or internal client-cert portals.',
+      purposeDescriptionFa:
+        'هویت کاربر یا سیستم را برای اتصال به VPN سازمانی، شبکه Wi-Fi/LAN مبتنی بر 802.1X (RADIUS) یا پورتال‌های نیازمند گواهی کلاینت تایید می‌کند.',
+      impactIfRemovedEn:
+        'Corporate VPN connections, 802.1X Wi-Fi access, or internal portal SSO using this client certificate will disconnect or fail authentication.',
+      impactIfRemovedFa:
+        'اتصال VPN سازمانی، اینترنت Wi-Fi با احراز هویت گواهی یا ورود به سامانه‌های داخلی متوقف می‌شود.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.5.5.7.3.4')) {
+    return {
+      purposeCategory: 'email_smime',
+      purposeTitleEn: 'Secure Email (S/MIME) Signing & Encryption',
+      purposeTitleFa: 'گواهی امضا و رمزنگاری ایمیل (S/MIME)',
+      purposeDescriptionEn:
+        'Signs outgoing emails in Outlook/mail clients and decrypts encrypted corporate messages addressed to the user.',
+      purposeDescriptionFa:
+        'برای امضای دیجیتال ایمیل‌های ارسالی و رمزگشایی ایمیل‌های محرمانه (S/MIME) در Outlook استفاده می‌شود.',
+      impactIfRemovedEn:
+        'Previously S/MIME encrypted emails cannot be decrypted without restoring the PFX backup.',
+      impactIfRemovedFa:
+        'ایمیل‌های رمزگذاری‌شده قبلی با این گواهی بدون نسخه پشتیبان PFX قابل بازگشایی نخواهند بود.',
+    };
+  }
+
+  if (ekuOids.has('1.3.6.1.5.5.7.3.3')) {
+    return {
+      purposeCategory: 'code_signing',
+      purposeTitleEn: 'Code & Script Signing Certificate',
+      purposeTitleFa: 'گواهی امضای دیجیتال کد و اسکریپت',
+      purposeDescriptionEn:
+        'Used to cryptographically sign executables, PowerShell scripts, and internal tools.',
+      purposeDescriptionFa:
+        'برای امضای دیجیتال فایل‌های اجرایی، درایورها و اسکریپت‌های داخلی استفاده می‌شود.',
+      impactIfRemovedEn:
+        'New builds/scripts cannot be signed with this identity if private key is removed.',
+      impactIfRemovedFa:
+        'در صورت حذف کلید خصوصی، امکان امضای کدها یا اسکریپت‌های جدید با این هویت از بین می‌رود.',
+    };
+  }
+
+  if (raw.isCa) {
+    return {
+      purposeCategory: 'root_ca',
+      purposeTitleEn: 'Certification Authority Certificate (CA)',
+      purposeTitleFa: 'گواهی مرجع صدور (Certification Authority)',
+      purposeDescriptionEn:
+        'Contains Basic Constraints CA=True and is authorized to sign other certificates in a PKI hierarchy.',
+      purposeDescriptionFa:
+        'دارای پرچم مرجع صدور (CA=True) بوده و قابلیت امضا و صدور سایر گواهی‌ها را در ساختار PKI دارد.',
+      impactIfRemovedEn:
+        'Issued certificates chaining to this CA may fail validation.',
+      impactIfRemovedFa:
+        'گواهی‌های صادرشده تحت این مرجع ممکن است با خطای اعتبار زنجیره مواجه شوند.',
+    };
+  }
+
+  return {
+    purposeCategory: 'general',
+    purposeTitleEn: raw.hasPrivateKey
+      ? 'Personal X.509 Identity Certificate (With Private Key)'
+      : 'General Public X.509 Certificate',
+    purposeTitleFa: raw.hasPrivateKey
+      ? 'گواهی هویت شخصی X.509 (دارای کلید خصوصی)'
+      : 'گواهی دیجیتال عمومی X.509',
+    purposeDescriptionEn: raw.hasPrivateKey
+      ? `Stored in ${raw.scope}\\${store} with an associated private key for application authentication, document signing, or secure transport.`
+      : `Stored in ${raw.scope}\\${store} for identity verification or trust chain matching.`,
+    purposeDescriptionFa: raw.hasPrivateKey
+      ? `در مخزن ${raw.scope}\\${store} همراه با کلید خصوصی نگهداری می‌شود و برای احراز هویت برنامه، امضا یا ارتباط امن به کار می‌رود.`
+      : `در مخزن ${raw.scope}\\${store} به عنوان گواهی عمومی جهت تطبیق هویت یا زنجیره اعتماد نگهداری می‌شود.`,
+    impactIfRemovedEn: raw.hasPrivateKey
+      ? 'Removing a certificate with a private key permanently deletes its local private key unless backed up as PFX.'
+      : 'Applications referencing this thumbprint may lose trust or identity validation.',
+    impactIfRemovedFa: raw.hasPrivateKey
+      ? 'حذف گواهی دارای کلید خصوصی، کلید محلی آن را نیز پاک می‌کند (مگر آنکه فایل بکاپ PFX موجود باشد).'
+      : 'برنامه‌هایی که به این گواهی تکیه دارند ممکن است اعتبارسنجی هویت خود را از دست بدهند.',
+  };
+}
+
+function getWinCertUserTaskHelperPs(): string {
+  return `
+function Get-NetTopoCertActiveUser {
+  try {
+    $exps = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    foreach ($exp in $exps) {
+      if ([int]$exp.SessionId -le 0) { continue }
+      $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue
+      $sidObj = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+      if ($own -and $own.User) {
+        $full = if ($own.Domain) { "$($own.Domain)\\$($own.User)" } else { [string]$own.User }
+        return [PSCustomObject]@{ FullUser = $full; Sid = if ($sidObj -and $sidObj.Sid) { [string]$sidObj.Sid } else { '' } }
+      }
+    }
+  } catch {}
+  try {
+    $csUser = [string](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+    if ($csUser) {
+      $sidStr = ''
+      try { $sidStr = (New-Object System.Security.Principal.NTAccount($csUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
+      return [PSCustomObject]@{ FullUser = $csUser; Sid = $sidStr }
+    }
+  } catch {}
+  return $null
+}
+
+function Run-NetTopoCertUserTask {
+  param(
+    [string]$ChildScriptBody,
+    [hashtable]$Tokens = @{},
+    [int]$TimeoutMs = 20000
+  )
+  if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+    return [PSCustomObject]@{ Ok = $false; Error = 'ScheduledTasks module unavailable.' }
+  }
+  $activeUsr = Get-NetTopoCertActiveUser
+  if (-not $activeUsr -or (-not $activeUsr.FullUser -and -not $activeUsr.Sid)) {
+    return [PSCustomObject]@{ Ok = $false; Error = 'No active desktop user session.' }
+  }
+
+  $runId = [guid]::NewGuid().ToString('N').Substring(0, 10)
+  $taskName = "NetTopo_Cert_$runId"
+  $psPath = Join-Path "$env:SystemRoot\\Temp" "nt_cert_$runId.ps1"
+  $outPath = Join-Path "$env:SystemRoot\\Temp" "nt_cert_$runId.json"
+  $donePath = Join-Path "$env:SystemRoot\\Temp" "nt_cert_$runId.done"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+  $body = $ChildScriptBody.Replace('__OUT_FILE__', $outPath.Replace("'", "''")).Replace('__DONE_FILE__', $donePath.Replace("'", "''"))
+  foreach ($k in $Tokens.Keys) {
+    $valStr = [string]$Tokens[$k]
+    $body = $body.Replace([string]$k, $valStr.Replace("'", "''"))
+  }
+
+  try {
+    [System.IO.File]::WriteAllText($psPath, $body, $utf8NoBom)
+    [System.IO.File]::WriteAllText($outPath, '', $utf8NoBom)
+    $sidAdmins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    foreach ($fp in @($psPath, $outPath)) {
+      try {
+        $acl = Get-Acl -LiteralPath $fp
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')), 'FullControl', 'Allow')))
+        $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdmins, 'FullControl', 'Allow')))
+        if ($activeUsr.Sid) {
+          $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($activeUsr.Sid)), 'Modify', 'Allow')))
+        } else {
+          $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($activeUsr.FullUser, 'Modify', 'Allow')))
+        }
+        Set-Acl -LiteralPath $fp -AclObject $acl
+      } catch {}
+    }
+
+    $principalId = if ($activeUsr.Sid) { $activeUsr.Sid } else { $activeUsr.FullUser }
+    $psExe = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    $act = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $psPath + '"')
+    $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+    $priL = New-ScheduledTaskPrincipal -UserId $principalId -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $taskName -Action $act -Principal $priL -Settings $st -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(8000, $TimeoutMs))
+    $doneOk = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 180
+      if (Test-Path -LiteralPath $donePath) { $doneOk = $true; break }
+    }
+    if ($doneOk -and (Test-Path -LiteralPath $outPath)) {
+      $raw = [System.IO.File]::ReadAllText($outPath, [System.Text.Encoding]::UTF8)
+      if (-not [string]::IsNullOrWhiteSpace($raw)) {
+        return [PSCustomObject]@{ Ok = $true; Data = ($raw | ConvertFrom-Json); User = $activeUsr.FullUser; Error = '' }
+      }
+    }
+    return [PSCustomObject]@{ Ok = $false; User = $activeUsr.FullUser; Error = "Interactive user cert task timed out." }
+  } catch {
+    return [PSCustomObject]@{ Ok = $false; User = $activeUsr.FullUser; Error = $_.Exception.Message }
+  } finally {
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $psPath -Force -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $outPath -Force -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $donePath -Force -ErrorAction SilentlyContinue | Out-Null
+  }
+}
+`;
+}
+
+function getWinCertReaderFuncPs(): string {
+  return `
+function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$OwnerLabel) {
+  $list = New-Object System.Collections.Generic.List[object]
+  try {
+    $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$Scope
+    $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, $sl)
+    $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+    try {
+      foreach ($c in $st.Certificates) {
+        try {
+          $ekuList = New-Object System.Collections.Generic.List[object]
+          $sanArr = New-Object System.Collections.Generic.List[string]
+          $keyUsageTxt = ''
+          $isCa = $false
+          foreach ($ext in $c.Extensions) {
+            try {
+              if ($ext -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]) {
+                $isCa = [bool]$ext.CertificateAuthority
+              } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]) {
+                $keyUsageTxt = [string]$ext.KeyUsages
+              } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
+                foreach ($oid in $ext.EnhancedKeyUsages) {
+                  $ekuList.Add([PSCustomObject]@{ oid = [string]$oid.Value; name = [string]($oid.FriendlyName) })
+                }
+              } elseif ($ext.Oid -and $ext.Oid.Value -eq '2.5.29.17') {
+                $fmt = $ext.Format($true)
+                foreach ($ln in ($fmt -split "\`n")) {
+                  $tl = $ln.Trim()
+                  if ($tl) { $sanArr.Add($tl) }
+                }
+              }
+            } catch {}
+          }
+          $keySize = 0
+          $keyAlgo = ''
+          try {
+            if ($c.PublicKey -and $c.PublicKey.Oid) {
+              $keyAlgo = [string]$c.PublicKey.Oid.FriendlyName
+              if (-not $keyAlgo) { $keyAlgo = [string]$c.PublicKey.Oid.Value }
+            }
+            if ($c.PublicKey -and $c.PublicKey.Key) {
+              $keySize = [int]$c.PublicKey.Key.KeySize
+            }
+          } catch {}
+          if ($keySize -eq 0) {
+            try {
+              $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c)
+              if ($rsa) { $keySize = [int]$rsa.KeySize; if (-not $keyAlgo) { $keyAlgo = 'RSA' } }
+            } catch {}
+          }
+          if ($keySize -eq 0) {
+            try {
+              $ecd = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c)
+              if ($ecd) { $keySize = [int]$ecd.KeySize; if (-not $keyAlgo) { $keyAlgo = 'ECC/ECDSA' } }
+            } catch {}
+          }
+          $list.Add([PSCustomObject]@{
+            scope = $Scope
+            storeName = $StoreName
+            ownerUser = $OwnerLabel
+            subject = [string]$c.Subject
+            issuer = [string]$c.Issuer
+            friendlyName = [string]$c.FriendlyName
+            thumbprint = ([string]$c.Thumbprint).ToUpperInvariant()
+            serialNumber = [string]$c.SerialNumber
+            notBefore = $c.NotBefore.ToUniversalTime().ToString('o')
+            notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
+            isCa = $isCa
+            hasPrivateKey = [bool]$c.HasPrivateKey
+            signatureAlgorithm = if ($c.SignatureAlgorithm) { [string]($c.SignatureAlgorithm.FriendlyName) } else { '' }
+            keyAlgorithm = $keyAlgo
+            keySizeBits = $keySize
+            sanList = @($sanArr | Select-Object -First 20)
+            enhancedKeyUsages = @($ekuList)
+            keyUsage = $keyUsageTxt
+          })
+        } catch {}
+      }
+    } finally {
+      $st.Close()
+    }
+  } catch {}
+  return $list
+}
+`;
+}
+
+function mapRawCertificates(rawCerts: any[], nowMs: number): HelpdeskCertificateItem[] {
+  const seen = new Set<string>();
+  const out: HelpdeskCertificateItem[] = [];
+  for (const rc of rawCerts) {
+    if (!rc) continue;
+    const scope: HelpdeskCertScope = rc.scope === 'CurrentUser' ? 'CurrentUser' : 'LocalMachine';
+    const storeName = String(rc.storeName || 'My').trim();
+    const thumbprint = String(rc.thumbprint || '').trim().toUpperCase();
+    if (!thumbprint) continue;
+    const uniqKey = `${scope}|${storeName}|${thumbprint}`;
+    if (seen.has(uniqKey)) continue;
+    seen.add(uniqKey);
+
+    const subject = String(rc.subject || '').trim();
+    const issuer = String(rc.issuer || '').trim();
+    const friendlyName = String(rc.friendlyName || '').trim();
+    const notBeforeStr = String(rc.notBefore || '');
+    const notAfterStr = String(rc.notAfter || '');
+    const notBeforeMs = Date.parse(notBeforeStr);
+    const notAfterMs = Date.parse(notAfterStr);
+    const daysRemaining = Number.isFinite(notAfterMs)
+      ? Math.floor((notAfterMs - nowMs) / 86400000)
+      : 0;
+
+    let expiryStatus: HelpdeskCertificateItem['expiryStatus'] = 'healthy';
+    if (Number.isFinite(notBeforeMs) && nowMs < notBeforeMs) {
+      expiryStatus = 'not_yet_valid';
+    } else if (daysRemaining < 0) {
+      expiryStatus = 'expired';
+    } else if (daysRemaining <= 14) {
+      expiryStatus = 'critical';
+    } else if (daysRemaining <= 60) {
+      expiryStatus = 'warning';
+    }
+
+    const ekuList: Array<{ oid: string; name: string }> = Array.isArray(rc.enhancedKeyUsages)
+      ? rc.enhancedKeyUsages.map((e: any) => ({
+          oid: String(e?.oid || '').trim(),
+          name: String(e?.name || e?.oid || '').trim(),
+        }))
+      : [];
+    const sanList: string[] = Array.isArray(rc.sanList)
+      ? rc.sanList.map((s: any) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const isCa = Boolean(rc.isCa);
+    const isSelfSigned = Boolean(subject && issuer && subject.toLowerCase() === issuer.toLowerCase());
+    const hasPrivateKey = Boolean(rc.hasPrivateKey);
+    const keyUsage = String(rc.keyUsage || '').trim();
+
+    const storeLabels = getCertStoreLabel(storeName);
+    const purpose = classifyCertificatePurpose({
+      storeName,
+      scope,
+      subject,
+      issuer,
+      friendlyName,
+      isCa,
+      isSelfSigned,
+      hasPrivateKey,
+      enhancedKeyUsages: ekuList,
+      keyUsage,
+      sanList,
+    });
+
+    out.push({
+      id: uniqKey,
+      scope,
+      storeName,
+      storeLabelEn: storeLabels.en,
+      storeLabelFa: storeLabels.fa,
+      ...(rc.ownerUser ? { ownerUser: String(rc.ownerUser) } : {}),
+      subject,
+      commonName: friendlyName || extractCnFromDn(subject) || thumbprint.slice(0, 12),
+      issuer,
+      issuerCn: extractCnFromDn(issuer) || issuer.slice(0, 60),
+      friendlyName,
+      thumbprint,
+      serialNumber: String(rc.serialNumber || '').trim(),
+      notBefore: notBeforeStr,
+      notAfter: notAfterStr,
+      daysRemaining,
+      expiryStatus,
+      isSelfSigned,
+      isCa,
+      hasPrivateKey,
+      signatureAlgorithm: String(rc.signatureAlgorithm || '').trim(),
+      keyAlgorithm: String(rc.keyAlgorithm || '').trim(),
+      keySizeBits: Number(rc.keySizeBits || 0) || 0,
+      sanList,
+      enhancedKeyUsages: ekuList,
+      keyUsage,
+      ...purpose,
+    });
+  }
+  return out;
+}
+
+export async function collectEndpointCertificates(
+  input: HelpdeskTargetInput
+): Promise<HelpdeskCertificatesListResult> {
+  const winPs = `
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinCertUserTaskHelperPs()}
+${getWinCertReaderFuncPs()}
+
+$hostName = $env:COMPUTERNAME
+$sessId = ''
+try { $sessId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+$activeUsr = Get-NetTopoCertActiveUser
+$activeLabel = if ($activeUsr -and $activeUsr.FullUser) { [string]$activeUsr.FullUser } else { '' }
+
+$allCerts = New-Object System.Collections.Generic.List[object]
+$machineStores = @('My', 'Root', 'CA', 'AuthRoot', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')
+foreach ($ms in $machineStores) {
+  foreach ($item in (Read-NetTopoCertStore 'LocalMachine' $ms 'SYSTEM / Machine')) {
+    $allCerts.Add($item)
+  }
+}
+
+$userStoreSource = 'session_current_user'
+$userStores = @('My', 'Root', 'CA', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')
+$needInteractiveUserScan = $false
+if ($activeLabel) {
+  $curLeaf = ($sessId -split '\\\\')[-1].ToLowerInvariant()
+  $actLeaf = ($activeLabel -split '\\\\')[-1].ToLowerInvariant()
+  if (-not $sessId -or $sessId -match 'SYSTEM$' -or ($actLeaf -and $curLeaf -ne $actLeaf)) {
+    $needInteractiveUserScan = $true
+  }
+}
+
+if ($needInteractiveUserScan) {
+  $childCertPs = @'
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$outFile = '__OUT_FILE__'
+$doneFile = '__DONE_FILE__'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+try {
+${getWinCertReaderFuncPs()}
+  $owner = ''
+  try { $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+  $uList = New-Object System.Collections.Generic.List[object]
+  foreach ($us in @('My', 'Root', 'CA', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')) {
+    foreach ($it in (Read-NetTopoCertStore 'CurrentUser' $us $owner)) {
+      $uList.Add($it)
+    }
+  }
+  [System.IO.File]::WriteAllText($outFile, (ConvertTo-Json -InputObject @($uList) -Depth 5 -Compress), $utf8)
+} catch {
+  try { [System.IO.File]::WriteAllText($outFile, '[]', $utf8) } catch {}
+} finally {
+  try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
+}
+'@
+  $taskRes = Run-NetTopoCertUserTask -ChildScriptBody $childCertPs -TimeoutMs 20000
+  if ($taskRes.Ok -and $taskRes.Data) {
+    $userStoreSource = "interactive_desktop_user:$($taskRes.User)"
+    foreach ($uc in @($taskRes.Data)) {
+      if ($uc -and $uc.thumbprint) { $allCerts.Add($uc) }
+    }
+  } else {
+    foreach ($us in $userStores) {
+      foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
+        $allCerts.Add($item)
+      }
+    }
+  }
+} else {
+  foreach ($us in $userStores) {
+    foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
+      $allCerts.Add($item)
+    }
+  }
+}
+
+[PSCustomObject]@{
+  hostname = $hostName
+  activeDesktopUser = $activeLabel
+  sessionIdentity = $sessId
+  userStoreSource = $userStoreSource
+  certificates = @($allCerts)
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import glob, json, os, socket, subprocess, datetime
+
+hostname = socket.gethostname()
+certs = []
+seen = set()
+
+search_files = []
+for pat in [
+    "/usr/local/share/ca-certificates/*.crt",
+    "/usr/local/share/ca-certificates/*.pem",
+    "/etc/pki/ca-trust/source/anchors/*",
+    "/etc/ssl/certs/*.pem",
+]:
+    search_files.extend(sorted(glob.glob(pat))[:160])
+
+for fp in search_files:
+    if not os.path.isfile(fp):
+        continue
+    try:
+        r = subprocess.run(
+            ["openssl", "x509", "-in", fp, "-noout", "-subject", "-issuer", "-serial", "-fingerprint", "-sha1", "-dates"],
+            capture_output=True, text=True, timeout=4
+        )
+        if r.returncode != 0:
+            continue
+        info = {}
+        for line in (r.stdout or "").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                info[k.strip()] = v.strip()
+        fp_hex = info.get("sha1 Fingerprint", "").replace(":", "").upper()
+        if not fp_hex or fp_hex in seen:
+            continue
+        seen.add(fp_hex)
+        def parse_dt(s):
+            for fmt in ("%b %d %H:%M:%S %Y %Z", "%b  %d %H:%M:%S %Y %Z"):
+                try:
+                    return datetime.datetime.strptime(s, fmt).replace(tzinfo=datetime.timezone.utc).isoformat()
+                except Exception:
+                    pass
+            return ""
+        store = "Root" if ("ca-certificates" in fp or "anchors" in fp or "ssl/certs" in fp) else "My"
+        certs.append({
+            "scope": "LocalMachine",
+            "storeName": store,
+            "ownerUser": "root / Linux CA",
+            "subject": info.get("subject", ""),
+            "issuer": info.get("issuer", ""),
+            "friendlyName": os.path.basename(fp),
+            "thumbprint": fp_hex,
+            "serialNumber": info.get("serial", ""),
+            "notBefore": parse_dt(info.get("notBefore", "")),
+            "notAfter": parse_dt(info.get("notAfter", "")),
+            "isCa": True,
+            "hasPrivateKey": False,
+            "signatureAlgorithm": "",
+            "keyAlgorithm": "",
+            "keySizeBits": 0,
+            "sanList": [],
+            "enhancedKeyUsages": [],
+            "keyUsage": "",
+        })
+    except Exception:
+        pass
+
+print(json.dumps({
+    "hostname": hostname,
+    "activeDesktopUser": "",
+    "sessionIdentity": "linux",
+    "userStoreSource": "linux_ca_trust",
+    "certificates": certs,
+}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(70000, input.timeoutMs || 70000) },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'inspect endpoint certificates');
+  const nowMs = Date.now();
+  const certs = mapRawCertificates(Array.isArray(parsed.certificates) ? parsed.certificates : [], nowMs);
+
+  // Sort expired/expiring soonest first so technicians spot risk immediately, then alphabetically by CN
+  certs.sort((a, b) => a.daysRemaining - b.daysRemaining || a.commonName.localeCompare(b.commonName));
+
+  const storeCounts: Record<string, number> = {};
+  let expiredCount = 0;
+  let expiringSoon30Count = 0;
+  let expiringSoon60Count = 0;
+  let localMachineCount = 0;
+  let currentUserCount = 0;
+  let withPrivateKeyCount = 0;
+  let rootCaCount = 0;
+
+  for (const c of certs) {
+    storeCounts[c.storeName] = (storeCounts[c.storeName] || 0) + 1;
+    if (c.daysRemaining < 0) expiredCount++;
+    else if (c.daysRemaining <= 30) expiringSoon30Count++;
+    else if (c.daysRemaining <= 60) expiringSoon60Count++;
+    if (c.scope === 'LocalMachine') localMachineCount++;
+    else currentUserCount++;
+    if (c.hasPrivateKey) withPrivateKeyCount++;
+    if (c.storeName === 'Root' || c.storeName === 'AuthRoot') rootCaCount++;
+  }
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname: String(parsed.hostname || execRes.host),
+    activeDesktopUser: String(parsed.activeDesktopUser || ''),
+    sessionIdentity: String(parsed.sessionIdentity || ''),
+    userStoreSource: String(parsed.userStoreSource || ''),
+    totalCount: certs.length,
+    expiredCount,
+    expiringSoon30Count,
+    expiringSoon60Count,
+    localMachineCount,
+    currentUserCount,
+    withPrivateKeyCount,
+    rootCaCount,
+    certificates: certs,
+    storeCounts,
+    collectedAt: new Date().toISOString(),
+  };
+}
+
+export interface HelpdeskCertInstallOptions {
+  scope: HelpdeskCertScope;
+  storeName: HelpdeskCertStoreName;
+  fileName?: string;
+  certContentBase64: string;
+  pfxPassword?: string;
+  exportable?: boolean;
+  friendlyName?: string;
+}
+
+export async function installEndpointCertificate(
+  input: HelpdeskTargetInput,
+  options: HelpdeskCertInstallOptions
+): Promise<HelpdeskActionResult> {
+  if (!ALLOWED_CERT_SCOPES.includes(options.scope)) {
+    throw new Error('Invalid certificate store scope. Allowed: LocalMachine or CurrentUser.');
+  }
+  if (!ALLOWED_CERT_STORES.includes(options.storeName)) {
+    throw new Error(`Invalid certificate store name "${options.storeName}".`);
+  }
+  const rawB64 = String(options.certContentBase64 || '').replace(/\s+/g, '');
+  if (!rawB64 || rawB64.length < 32) {
+    throw new Error('Certificate file content is required.');
+  }
+  const certBytes = Buffer.from(rawB64, 'base64');
+  if (certBytes.length === 0 || certBytes.length > 5 * 1024 * 1024) {
+    throw new Error('Certificate payload size must be between 1 byte and 5 MB.');
+  }
+
+  const safeFriendly = String(options.friendlyName || '').replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 120);
+  const safeFileName = String(options.fileName || 'certificate.cer')
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 80);
+  const certB64 = certBytes.toString('base64');
+  const pwdB64 = Buffer.from(String(options.pfxPassword || ''), 'utf8').toString('base64');
+  const friendlyB64 = Buffer.from(safeFriendly, 'utf8').toString('base64');
+  const exportableFlag = Boolean(options.exportable);
+
+  const winPs = `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinCertUserTaskHelperPs()}
+
+$scope = '${options.scope}'
+$storeName = '${options.storeName}'
+$certB64 = '${certB64}'
+$pwdB64 = '${pwdB64}'
+$friendlyB64 = '${friendlyB64}'
+$exportable = ${exportableFlag ? '$true' : '$false'}
+
+function Install-CertIntoStore([string]$TargetScope, [string]$TargetStore, [string]$C64, [string]$P64, [string]$F64, [bool]$IsExp) {
+  $bytes = [Convert]::FromBase64String($C64)
+  $pwdStr = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($P64))
+  $fName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($F64))
+
+  $flags = if ($TargetScope -eq 'LocalMachine') {
+    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::MachineKeySet -bor [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+  } else {
+    [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+  }
+  if ($IsExp) {
+    $flags = $flags -bor [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+  }
+
+  $col = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2Collection
+  $ctype = [System.Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($bytes)
+  if ($ctype -eq [System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx -or $pwdStr) {
+    $col.Import($bytes, $pwdStr, $flags)
+  } else {
+    $col.Import($bytes, $null, $flags)
+  }
+  if ($col.Count -eq 0) {
+    throw 'Uploaded certificate contains 0 X.509 certificates.'
+  }
+
+  $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$TargetScope
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($TargetStore, $sl)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $installed = New-Object System.Collections.Generic.List[object]
+  try {
+    foreach ($c in $col) {
+      if ($fName) {
+        try { $c.FriendlyName = $fName } catch {}
+      }
+      $st.Add($c)
+      $installed.Add([PSCustomObject]@{
+        subject = [string]$c.Subject
+        thumbprint = ([string]$c.Thumbprint).ToUpperInvariant()
+        notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
+        hasPrivateKey = [bool]$c.HasPrivateKey
+      })
+    }
+  } finally {
+    $st.Close()
+  }
+  return @($installed)
+}
+
+$sessId = ''
+try { $sessId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+$activeUsr = Get-NetTopoCertActiveUser
+$activeLabel = if ($activeUsr -and $activeUsr.FullUser) { [string]$activeUsr.FullUser } else { '' }
+$useInteractiveUser = $false
+if ($scope -eq 'CurrentUser' -and $activeLabel) {
+  $curLeaf = ($sessId -split '\\\\')[-1].ToLowerInvariant()
+  $actLeaf = ($activeLabel -split '\\\\')[-1].ToLowerInvariant()
+  if (-not $sessId -or $sessId -match 'SYSTEM$' -or ($actLeaf -and $curLeaf -ne $actLeaf)) {
+    $useInteractiveUser = $true
+  }
+}
+
+if ($useInteractiveUser) {
+  $childInstPs = @'
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$outFile = '__OUT_FILE__'
+$doneFile = '__DONE_FILE__'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+try {
+  $bytes = [Convert]::FromBase64String('__CERT_B64__')
+  $pwdStr = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PWD_B64__'))
+  $fName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__FRIENDLY_B64__'))
+  $isExp = ('__EXP_FLAG__' -eq '1')
+  $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+  if ($isExp) { $flags = $flags -bor [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable }
+  $col = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2Collection
+  $ctype = [System.Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($bytes)
+  if ($ctype -eq [System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx -or $pwdStr) {
+    $col.Import($bytes, $pwdStr, $flags)
+  } else {
+    $col.Import($bytes, $null, $flags)
+  }
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('__STORE_NAME__', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $inst = New-Object System.Collections.Generic.List[object]
+  try {
+    foreach ($c in $col) {
+      if ($fName) { try { $c.FriendlyName = $fName } catch {} }
+      $st.Add($c)
+      $inst.Add([PSCustomObject]@{ subject = [string]$c.Subject; thumbprint = ([string]$c.Thumbprint).ToUpperInvariant(); notAfter = $c.NotAfter.ToUniversalTime().ToString('o'); hasPrivateKey = [bool]$c.HasPrivateKey })
+    }
+  } finally { $st.Close() }
+  [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $true; items = @($inst); err = '' } | ConvertTo-Json -Depth 5 -Compress), $utf8)
+} catch {
+  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; items = @(); err = $_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
+} finally {
+  try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
+}
+'@
+  $tRes = Run-NetTopoCertUserTask -ChildScriptBody $childInstPs -Tokens @{
+    '__CERT_B64__' = $certB64
+    '__PWD_B64__' = $pwdB64
+    '__FRIENDLY_B64__' = $friendlyB64
+    '__EXP_FLAG__' = if ($exportable) { '1' } else { '0' }
+    '__STORE_NAME__' = $storeName
+  } -TimeoutMs 25000
+  if (-not $tRes.Ok -or -not $tRes.Data -or -not $tRes.Data.ok) {
+    $errMsg = if ($tRes.Data -and $tRes.Data.err) { [string]$tRes.Data.err } else { [string]$tRes.Error }
+    throw "CurrentUser certificate install failed ($activeLabel): $errMsg"
+  }
+  [PSCustomObject]@{
+    ok = $true
+    scope = $scope
+    storeName = $storeName
+    targetContext = "Interactive User ($activeLabel)"
+    installed = @($tRes.Data.items)
+  } | ConvertTo-Json -Depth 5 -Compress
+  return
+}
+
+$items = Install-CertIntoStore $scope $storeName $certB64 $pwdB64 $friendlyB64 $exportable
+[PSCustomObject]@{
+  ok = $true
+  scope = $scope
+  storeName = $storeName
+  targetContext = $sessId
+  installed = @($items)
+} | ConvertTo-Json -Depth 5 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import base64, json, os, shutil, subprocess
+
+cert_b64 = '${certB64}'
+fname = '${safeFileName}'
+if not fname.lower().endswith(('.crt', '.pem')):
+    fname = fname.rsplit('.', 1)[0] + '.crt'
+raw = base64.b64decode(cert_b64)
+target_dir = None
+cmd = None
+if os.path.isdir('/usr/local/share/ca-certificates') and shutil.which('update-ca-certificates'):
+    target_dir = '/usr/local/share/ca-certificates'
+    cmd = ['update-ca-certificates']
+elif os.path.isdir('/etc/pki/ca-trust/source/anchors') and shutil.which('update-ca-trust'):
+    target_dir = '/etc/pki/ca-trust/source/anchors'
+    cmd = ['update-ca-trust', 'extract']
+else:
+    raise SystemExit('Linux CA anchor directory (update-ca-certificates / update-ca-trust) not found.')
+
+dest = os.path.join(target_dir, fname)
+with open(dest, 'wb') as f:
+    f.write(raw)
+subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=30)
+print(json.dumps({"ok": True, "scope": "LocalMachine", "storeName": "Root", "targetContext": dest, "installed": [{"subject": fname, "thumbprint": "LINUX-ANCHOR", "notAfter": "", "hasPrivateKey": False}]}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: 45000 },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'install certificate on endpoint');
+  const installedList: any[] = Array.isArray(parsed.installed) ? parsed.installed : [];
+  const firstThumb = String(installedList[0]?.thumbprint || '');
+  const firstSubject = String(installedList[0]?.subject || safeFileName);
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    osFamily: execRes.osFamily,
+    action: 'cert_install',
+    success: Boolean(parsed.ok),
+    message: `Installed ${installedList.length} certificate(s) ("${firstSubject}") into ${options.scope}\\${options.storeName} on ${execRes.host}.`,
+    messageFa: `تعداد ${installedList.length} گواهی («${firstSubject}») با موفقیت در مخزن ${options.scope}\\${options.storeName} روی سیستم ${execRes.host} نصب شد.`,
+    details: {
+      scope: options.scope,
+      storeName: options.storeName,
+      fileName: safeFileName,
+      targetContext: String(parsed.targetContext || ''),
+      thumbprint: firstThumb,
+      subject: firstSubject,
+      installedCount: installedList.length,
+      installedSummary: installedList
+        .map((it: any) => `${it.subjectCn || it.subject || ''} (${it.thumbprint || ''})`)
+        .join('; ')
+        .slice(0, 600),
+    },
+    rawOutput: execRes.stdout.slice(0, 1500),
+    executedAt: new Date().toISOString(),
+  };
+}
+
+export async function deleteEndpointCertificate(
+  input: HelpdeskTargetInput,
+  options: { scope: HelpdeskCertScope; storeName: HelpdeskCertStoreName; thumbprint: string }
+): Promise<HelpdeskActionResult> {
+  if (!ALLOWED_CERT_SCOPES.includes(options.scope)) {
+    throw new Error('Invalid certificate store scope.');
+  }
+  if (!ALLOWED_CERT_STORES.includes(options.storeName)) {
+    throw new Error(`Invalid certificate store name "${options.storeName}".`);
+  }
+  const thumb = String(options.thumbprint || '').replace(/[:\s-]/g, '').toUpperCase();
+  if (!/^[A-F0-9]{40,64}$/.test(thumb)) {
+    throw new Error('Valid certificate SHA-1/SHA-256 thumbprint is required.');
+  }
+
+  const winPs = `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinCertUserTaskHelperPs()}
+
+$scope = '${options.scope}'
+$storeName = '${options.storeName}'
+$thumb = '${thumb}'
+
+function Remove-CertFromStore([string]$TargetScope, [string]$TargetStore, [string]$TargetThumb) {
+  $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$TargetScope
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($TargetStore, $sl)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $removedSubjects = New-Object System.Collections.Generic.List[string]
+  try {
+    $matches = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $TargetThumb, $false)
+    foreach ($m in @($matches)) {
+      $removedSubjects.Add([string]$m.Subject)
+      $st.Remove($m)
+    }
+  } finally {
+    $st.Close()
+  }
+  return @($removedSubjects)
+}
+
+$sessId = ''
+try { $sessId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+$activeUsr = Get-NetTopoCertActiveUser
+$activeLabel = if ($activeUsr -and $activeUsr.FullUser) { [string]$activeUsr.FullUser } else { '' }
+$useInteractiveUser = $false
+if ($scope -eq 'CurrentUser' -and $activeLabel) {
+  $curLeaf = ($sessId -split '\\\\')[-1].ToLowerInvariant()
+  $actLeaf = ($activeLabel -split '\\\\')[-1].ToLowerInvariant()
+  if (-not $sessId -or $sessId -match 'SYSTEM$' -or ($actLeaf -and $curLeaf -ne $actLeaf)) {
+    $useInteractiveUser = $true
+  }
+}
+
+if ($useInteractiveUser) {
+  $childDelPs = @'
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$outFile = '__OUT_FILE__'
+$doneFile = '__DONE_FILE__'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+try {
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('__STORE_NAME__', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $rem = New-Object System.Collections.Generic.List[string]
+  try {
+    $matches = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, '__THUMB__', $false)
+    foreach ($m in @($matches)) {
+      $rem.Add([string]$m.Subject)
+      $st.Remove($m)
+    }
+  } finally { $st.Close() }
+  [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = ($rem.Count -gt 0); removed = @($rem); err = '' } | ConvertTo-Json -Compress), $utf8)
+} catch {
+  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; removed = @(); err = $_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
+} finally {
+  try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
+}
+'@
+  $tRes = Run-NetTopoCertUserTask -ChildScriptBody $childDelPs -Tokens @{ '__STORE_NAME__' = $storeName; '__THUMB__' = $thumb } -TimeoutMs 20000
+  if ($tRes.Ok -and $tRes.Data -and $tRes.Data.ok) {
+    [PSCustomObject]@{ ok = $true; removedCount = @($tRes.Data.removed).Count; subjects = @($tRes.Data.removed) } | ConvertTo-Json -Compress
+    return
+  }
+}
+
+$remList = Remove-CertFromStore $scope $storeName $thumb
+if ($remList.Count -eq 0) {
+  throw "Certificate with thumbprint $thumb was not found in $scope\\$storeName."
+}
+[PSCustomObject]@{
+  ok = $true
+  removedCount = $remList.Count
+  subjects = @($remList)
+} | ConvertTo-Json -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import glob, json, os, shutil, subprocess
+
+target_fp = '${thumb}'
+removed = []
+for pat in ["/usr/local/share/ca-certificates/*", "/etc/pki/ca-trust/source/anchors/*"]:
+    for fp in glob.glob(pat):
+        if not os.path.isfile(fp):
+            continue
+        r = subprocess.run(["openssl", "x509", "-in", fp, "-noout", "-fingerprint", "-sha1"], capture_output=True, text=True, timeout=4)
+        if r.returncode == 0:
+            hexv = r.stdout.split("=", 1)[-1].strip().replace(":", "").upper()
+            if hexv == target_fp:
+                os.remove(fp)
+                removed.append(fp)
+
+if not removed:
+    raise SystemExit("Certificate anchor not found in writable Linux CA anchor directories.")
+if shutil.which("update-ca-certificates"):
+    subprocess.run(["update-ca-certificates"], check=True, capture_output=True, text=True, timeout=30)
+elif shutil.which("update-ca-trust"):
+    subprocess.run(["update-ca-trust", "extract"], check=True, capture_output=True, text=True, timeout=30)
+print(json.dumps({"ok": True, "removedCount": len(removed), "subjects": removed}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: 40000 },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'delete certificate from endpoint');
+  const subjects: string[] = Array.isArray(parsed.subjects) ? parsed.subjects.map(String) : [];
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    osFamily: execRes.osFamily,
+    action: 'cert_delete',
+    success: Boolean(parsed.ok),
+    message: `Removed certificate "${subjects[0] || thumb}" (${thumb}) from ${options.scope}\\${options.storeName} on ${execRes.host}.`,
+    messageFa: `گواهی «${subjects[0] || thumb}» با موفقیت از مخزن ${options.scope}\\${options.storeName} روی سیستم ${execRes.host} حذف شد.`,
+    details: {
+      scope: options.scope,
+      storeName: options.storeName,
+      thumbprint: thumb,
+      removedCount: Number(parsed.removedCount || subjects.length || 1),
+      subjectsSummary: subjects.join('; ').slice(0, 600),
+    },
+    rawOutput: execRes.stdout.slice(0, 1000),
+    executedAt: new Date().toISOString(),
+  };
+}
+
+export async function exportEndpointCertificatePem(
+  input: HelpdeskTargetInput,
+  options: { scope: HelpdeskCertScope; storeName: HelpdeskCertStoreName; thumbprint: string }
+): Promise<{
+  targetIp: string;
+  thumbprint: string;
+  subject: string;
+  pemContent: string;
+}> {
+  if (!ALLOWED_CERT_SCOPES.includes(options.scope)) {
+    throw new Error('Invalid certificate store scope.');
+  }
+  if (!ALLOWED_CERT_STORES.includes(options.storeName)) {
+    throw new Error(`Invalid certificate store name "${options.storeName}".`);
+  }
+  const thumb = String(options.thumbprint || '').replace(/[:\s-]/g, '').toUpperCase();
+  if (!/^[A-F0-9]{40,64}$/.test(thumb)) {
+    throw new Error('Valid certificate thumbprint is required.');
+  }
+
+  const winPs = `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+${getWinCertUserTaskHelperPs()}
+$scope = '${options.scope}'
+$storeName = '${options.storeName}'
+$thumb = '${thumb}'
+
+function Export-CertPemFromStore([string]$TargetScope, [string]$TargetStore, [string]$TargetThumb) {
+  $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$TargetScope
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($TargetStore, $sl)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+  try {
+    $matches = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $TargetThumb, $false)
+    if ($matches.Count -eq 0) { return $null }
+    $c = $matches[0]
+    $rawB64 = [Convert]::ToBase64String($c.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert), [System.Base64FormattingOptions]::InsertLineBreaks)
+    $pem = "-----BEGIN CERTIFICATE-----\`n" + $rawB64 + "\`n-----END CERTIFICATE-----\`n"
+    return [PSCustomObject]@{ subject = [string]$c.Subject; pem = $pem }
+  } finally {
+    $st.Close()
+  }
+}
+
+$res = Export-CertPemFromStore $scope $storeName $thumb
+if ($null -eq $res -and $scope -eq 'CurrentUser') {
+  $childExp = @'
+$ErrorActionPreference = 'Stop'
+$outFile = '__OUT_FILE__'
+$doneFile = '__DONE_FILE__'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+try {
+  $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('__STORE_NAME__', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+  $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+  try {
+    $m = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, '__THUMB__', $false)
+    if ($m.Count -eq 0) { throw 'Not found' }
+    $c = $m[0]
+    $b64 = [Convert]::ToBase64String($c.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert), [System.Base64FormattingOptions]::InsertLineBreaks)
+    $pem = "-----BEGIN CERTIFICATE-----\`n" + $b64 + "\`n-----END CERTIFICATE-----\`n"
+    [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $true; subject = [string]$c.Subject; pem = $pem } | ConvertTo-Json -Compress), $utf8)
+  } finally { $st.Close() }
+} catch {
+  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; subject = ''; pem = '' } | ConvertTo-Json -Compress), $utf8) } catch {}
+} finally {
+  try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
+}
+'@
+  $tRes = Run-NetTopoCertUserTask -ChildScriptBody $childExp -Tokens @{ '__STORE_NAME__' = $storeName; '__THUMB__' = $thumb } -TimeoutMs 15000
+  if ($tRes.Ok -and $tRes.Data -and $tRes.Data.ok) {
+    $res = [PSCustomObject]@{ subject = $tRes.Data.subject; pem = $tRes.Data.pem }
+  }
+}
+if ($null -eq $res) {
+  throw "Certificate $thumb not found in $scope\\$storeName."
+}
+[PSCustomObject]@{ subject = $res.subject; pem = $res.pem } | ConvertTo-Json -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import glob, json, os, subprocess
+
+target_fp = '${thumb}'
+for pat in ["/usr/local/share/ca-certificates/*", "/etc/pki/ca-trust/source/anchors/*", "/etc/ssl/certs/*.pem"]:
+    for fp in glob.glob(pat):
+        if not os.path.isfile(fp):
+            continue
+        r = subprocess.run(["openssl", "x509", "-in", fp, "-noout", "-fingerprint", "-sha1", "-subject"], capture_output=True, text=True, timeout=4)
+        if r.returncode == 0 and target_fp in r.stdout.replace(":", "").upper():
+            pem_r = subprocess.run(["openssl", "x509", "-in", fp, "-outform", "PEM"], capture_output=True, text=True, timeout=4)
+            subj = [l.split("=", 1)[-1].strip() for l in r.stdout.splitlines() if l.startswith("subject=")]
+            print(json.dumps({"subject": subj[0] if subj else fp, "pem": pem_r.stdout}))
+            raise SystemExit(0)
+raise SystemExit("Certificate not found.")
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: 30000 },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'export public certificate');
+  return {
+    targetIp: execRes.host,
+    thumbprint: thumb,
+    subject: String(parsed.subject || thumb),
+    pemContent: String(parsed.pem || ''),
+  };
+}
+
 
 
 

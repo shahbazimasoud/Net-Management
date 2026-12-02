@@ -98,6 +98,7 @@ import {
   Upload,
   Package,
   ArrowUpCircle,
+  Award,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -162,6 +163,11 @@ import {
   toggleHelpdeskFirewallProfile,
   createHelpdeskFirewallRule,
   manageHelpdeskFirewallRule,
+  fetchHelpdeskCertificates,
+  installHelpdeskCertificate,
+  deleteHelpdeskCertificate,
+  exportHelpdeskCertificate,
+  HelpdeskCertificateItem,
   fetchHelpdeskDiskHealth,
   executeHelpdeskSystemRepair,
   inspectHelpdeskDomainUser,
@@ -212,6 +218,7 @@ import {
   DeleteConfirmModal,
   DeletePrinterTarget,
   DeleteNetworkShareTarget,
+  DeleteCertificateTarget,
 } from './DeleteConfirmModal';
 import { PrintServerConnectModal } from './helpdesk/PrintServerConnectModal';
 import { NetworkShareMapModal } from './helpdesk/NetworkShareMapModal';
@@ -219,6 +226,7 @@ import { NetworkShareRegistryRestoreModal } from './helpdesk/NetworkShareRegistr
 import { ServicesStartupTab } from './helpdesk/ServicesStartupTab';
 import { RegionFontsTab } from './helpdesk/RegionFontsTab';
 import { FirewallAntivirusTab } from './helpdesk/FirewallAntivirusTab';
+import { WindowsCertificatesTab } from './helpdesk/WindowsCertificatesTab';
 import { DiagnosticsTab } from './helpdesk/DiagnosticsTab';
 import { DiagnosticsConfigModal } from './helpdesk/DiagnosticsConfigModal';
 import { ReliabilityErrorDetailModal } from './helpdesk/ReliabilityErrorDetailModal';
@@ -389,6 +397,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const canViewProgramsTab = resolveEndpointTabPerm('canViewHelpdeskProgramsTab', canRunDiagnostics);
   const canViewRegionFontsTab = resolveEndpointTabPerm('canViewHelpdeskRegionFontsTab', canRunDiagnostics);
   const canViewSecurityAvTab = resolveEndpointTabPerm('canViewHelpdeskSecurityAvTab', canRunDiagnostics);
+  const canViewCertificatesTab = resolveEndpointTabPerm('canViewHelpdeskCertificatesTab', canRunDiagnostics);
   const canViewBrowserManageTab = resolveEndpointTabPerm('canViewHelpdeskBrowserManageTab', canRunDiagnostics);
   const canViewBatteryTab = resolveEndpointTabPerm('canViewHelpdeskBatteryTab', canRunDiagnostics);
   const canViewServicesStartupTab = resolveEndpointTabPerm('canViewHelpdeskServicesStartupTab', canRunDiagnostics);
@@ -488,6 +497,17 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 ? effectivePolicy.canInstallHelpdeskSoftware === true
                 : canExecuteActions))
         );
+  const [serverCanManageCertificates, setServerCanManageCertificates] = useState<boolean | null>(null);
+  const canManageCertificates =
+    serverCanManageCertificates !== null
+      ? serverCanManageCertificates
+      : Boolean(
+          hasElevatedHelpdesk ||
+            (canViewCertificatesTab &&
+              (effectivePolicy?.canManageHelpdeskCertificates !== undefined
+                ? effectivePolicy.canManageHelpdeskCertificates === true
+                : canExecuteActions))
+        );
   const allowedSubTabMap = useMemo<Record<HelpdeskSubTab, boolean>>(
     () => ({
       health: canViewHealthTab,
@@ -502,6 +522,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       programs: canViewProgramsTab,
       region_fonts: canViewRegionFontsTab,
       security_av: canViewSecurityAvTab,
+      certificates: canViewCertificatesTab,
       credentials: canViewCredentials,
       browser_manage: canViewBrowserManageTab,
       browser_history: canViewBrowserHistory,
@@ -526,6 +547,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       canViewProgramsTab,
       canViewRegionFontsTab,
       canViewSecurityAvTab,
+      canViewCertificatesTab,
       canViewCredentials,
       canViewBrowserManageTab,
       canViewBrowserHistory,
@@ -554,6 +576,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           'programs',
           'region_fonts',
           'security_av',
+          'certificates',
           'credentials',
           'browser_manage',
           'browser_history',
@@ -1027,6 +1050,20 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setSecurityAvDisabledInSession = setRamField('securityAvDisabledInSession');
   const [securityAvBusyKey, setSecurityAvBusyKey] = useState<string | null>(null);
 
+  // Windows Certificates & PKI Store
+  const certificatesData = ram.certificatesData;
+  const setCertificatesData = setRamField('certificatesData');
+  const loadingCertificates = ram.loadingCertificates;
+  const setLoadingCertificates = setRamField('loadingCertificates');
+  const certificatesError = ram.certificatesError;
+  const setCertificatesError = setRamField('certificatesError');
+  const certActionResult = ram.certActionResult;
+  const setCertActionResult = setRamField('certActionResult');
+  const certActionError = ram.certActionError;
+  const setCertActionError = setRamField('certActionError');
+  const [certBusyKey, setCertBusyKey] = useState<string | null>(null);
+  const [certDeleteTarget, setCertDeleteTarget] = useState<DeleteCertificateTarget | null>(null);
+
   // Web Browser History (On-demand, RBAC Super Admin default only)
   const browserHistoryData = ram.browserHistoryData;
   const setBrowserHistoryData = setRamField('browserHistoryData');
@@ -1214,6 +1251,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         if (typeof res.permissions?.canInstallHelpdeskSoftware === 'boolean') {
           setServerCanInstallSoftware(res.permissions.canInstallHelpdeskSoftware);
         }
+        if (typeof res.permissions?.canManageHelpdeskCertificates === 'boolean') {
+          setServerCanManageCertificates(res.permissions.canManageHelpdeskCertificates);
+        }
         if (typeof res.permissions?.canViewAllConnectionHistory === 'boolean') {
           setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         }
@@ -1231,6 +1271,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             'canViewHelpdeskProgramsTab',
             'canViewHelpdeskRegionFontsTab',
             'canViewHelpdeskSecurityAvTab',
+            'canViewHelpdeskCertificatesTab',
             'canViewHelpdeskBrowserManageTab',
             'canViewHelpdeskMaintenanceTab',
             'canViewHelpdeskBatteryTab',
@@ -3378,6 +3419,150 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     }
   };
 
+  const handleInspectCertificates = async () => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setLoadingCertificates(true);
+    setCertificatesError(null);
+    try {
+      const res = await fetchHelpdeskCertificates(payload);
+      setCertificatesData(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+    } catch (err: any) {
+      setCertificatesData(null);
+      setCertificatesError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to inspect Windows Certificates & PKI stores.'
+            : 'خطا در دریافت لیست گواهی‌نامه‌های سیستم کاربر.')
+      );
+    } finally {
+      setLoadingCertificates(false);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleInstallCertificate = async (params: {
+    scope: 'LocalMachine' | 'CurrentUser';
+    storeName: 'My' | 'Root' | 'CA' | 'AuthRoot' | 'TrustedPeople' | 'TrustedPublisher' | 'Disallowed';
+    fileName?: string;
+    fileContentBase64?: string;
+    pemContent?: string;
+    pfxPassword?: string;
+    exportable?: boolean;
+    friendlyName?: string;
+  }) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setCertBusyKey('cert:install');
+    setCertActionError(null);
+    setCertActionResult(null);
+    try {
+      const res = await installHelpdeskCertificate({ ...payload, ...params });
+      setCertActionResult(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      await handleInspectCertificates();
+    } catch (err: any) {
+      setCertActionError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to install certificate on endpoint.'
+            : 'نصب گواهی‌نامه روی سیستم کاربر با خطا مواجه شد.')
+      );
+      throw err;
+    } finally {
+      setCertBusyKey(null);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleRequestDeleteCertificate = (cert: HelpdeskCertificateItem) => {
+    setCertDeleteTarget({
+      type: 'windows_certificate',
+      id: cert.id,
+      name: cert.subjectCn || cert.friendlyName || cert.thumbprint,
+      host: activeSessionSummary?.hostname || targetIp.trim(),
+      scope: cert.scope,
+      storeName: cert.storeName,
+      thumbprint: cert.thumbprint,
+      issuerCn: cert.issuerCn,
+      notAfter: cert.notAfterIso,
+      daysRemaining: cert.daysRemaining,
+      hasPrivateKey: cert.hasPrivateKey,
+      purposeTitle: isEn ? cert.purposeTitleEn : cert.purposeTitleFa,
+    });
+  };
+
+  const handleConfirmDeleteCertificate = async (certTarget: DeleteCertificateTarget) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setCertBusyKey(`cert:${certTarget.thumbprint}`);
+    setCertActionError(null);
+    setCertActionResult(null);
+    try {
+      const res = await deleteHelpdeskCertificate({
+        ...payload,
+        scope: certTarget.scope,
+        storeName: certTarget.storeName,
+        thumbprint: certTarget.thumbprint,
+        subjectCn: certTarget.name,
+      });
+      setCertActionResult(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      await handleInspectCertificates();
+    } catch (err: any) {
+      setCertActionError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to delete certificate from endpoint.'
+            : 'حذف گواهی‌نامه از سیستم کاربر با خطا مواجه شد.')
+      );
+    } finally {
+      setCertBusyKey(null);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleExportCertificate = async (cert: HelpdeskCertificateItem) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setCertBusyKey(`cert:${cert.thumbprint}`);
+    setCertActionError(null);
+    try {
+      const res = await exportHelpdeskCertificate({
+        ...payload,
+        scope: cert.scope,
+        storeName: cert.storeName,
+        thumbprint: cert.thumbprint,
+      });
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      if (res.data?.pemContent) {
+        const blob = new Blob([res.data.pemContent], { type: 'application/x-x509-ca-cert' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = res.data.fileName || `${cert.thumbprint}.cer`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        setCertActionResult({
+          success: true,
+          message: `Exported public certificate "${res.data.fileName}".`,
+          messageFa: `فایل گواهی عمومی «${res.data.fileName}» با موفقیت ذخیره و دانلود شد.`,
+        });
+      }
+    } catch (err: any) {
+      setCertActionError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn ? 'Failed to export certificate.' : 'خروجی گرفتن گواهی‌نامه با خطا مواجه شد.')
+      );
+    } finally {
+      setCertBusyKey(null);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
   const handleInspectBrowserHistory = async (overrideHoursBack?: number) => {
     if (!canViewBrowserHistory) return;
     const payload = buildPayload();
@@ -3907,6 +4092,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       programsData ||
       servicesStartupData ||
       regionFontsData ||
+      certificatesData ||
       batteryData ||
       reliabilityData;
     if (!anyEndpoint) return null;
@@ -3917,6 +4103,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         hardwareData?.hostname ||
         networkData?.hostname ||
         securityAvData?.hostname ||
+        certificatesData?.hostname ||
         gpoData?.hostname ||
         logonsData?.hostname ||
         diagnosticsData?.hostname ||
@@ -4323,6 +4510,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         regionFontsError: source.regionFontsError,
         securityAvData: source.securityAvData,
         securityAvError: source.securityAvError,
+        certificatesData: source.certificatesData,
+        certificatesError: source.certificatesError,
         credentialsData: source.credentialsData,
         credentialsError: source.credentialsError,
         browserManageData: source.browserManageData,
@@ -4436,6 +4625,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       case 'security_av':
         await handleInspectSecurityAv();
         break;
+      case 'certificates':
+        if (canViewCertificatesTab) await handleInspectCertificates();
+        break;
       case 'credentials':
         if (canViewCredentials) await handleInspectCredentials();
         break;
@@ -4504,6 +4696,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         if (!msconfigEnvData && !loadingMsconfigEnv) handleInspectMsconfigEnv();
       } else if (tab === 'region_fonts' && !regionFontsData && !loadingRegionFonts) handleInspectRegionFonts();
       else if (tab === 'security_av' && !securityAvData && !loadingSecurityAv) handleInspectSecurityAv();
+      else if (tab === 'certificates' && canViewCertificatesTab && !certificatesData && !loadingCertificates) handleInspectCertificates();
       else if (tab === 'updates') {
         if (!sysInfoData && !loadingSysInfo) handleInspectSysInfo();
         if (!updateStatusData && !loadingUpdateStatus) handleInspectUpdateStatus('auto', true);
@@ -6240,6 +6433,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'Firewall & Antivirus',
             labelFa: 'فایروال و آنتی‌ویروس',
           },
+          {
+            id: 'certificates' as HelpdeskSubTab,
+            icon: Award,
+            labelEn: 'Certificates & PKI',
+            labelFa: 'گواهی‌نامه‌ها (Certificates)',
+          },
           ...(canViewCredentials
             ? [
                 {
@@ -6334,6 +6533,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'services_startup' && (loadingServicesStartup || loadingMsconfigEnv)) ||
             (tab.id === 'region_fonts' && loadingRegionFonts) ||
             (tab.id === 'security_av' && loadingSecurityAv) ||
+            (tab.id === 'certificates' && loadingCertificates) ||
             (tab.id === 'credentials' && loadingCredentials) ||
             (tab.id === 'browser_manage' && loadingBrowserManage) ||
             (tab.id === 'browser_history' && loadingBrowserHistory) ||
@@ -6357,6 +6557,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'services_startup' && Boolean(servicesStartupData || msconfigEnvData)) ||
             (tab.id === 'region_fonts' && Boolean(regionFontsData)) ||
             (tab.id === 'security_av' && Boolean(securityAvData)) ||
+            (tab.id === 'certificates' && Boolean(certificatesData)) ||
             (tab.id === 'credentials' && Boolean(credentialsData)) ||
             (tab.id === 'browser_manage' && Boolean(browserManageData)) ||
             (tab.id === 'browser_history' && Boolean(browserHistoryData)) ||
@@ -6403,6 +6604,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     handleInspectRegionFonts();
                   } else if (tab.id === 'security_av' && !securityAvData && !loadingSecurityAv) {
                     handleInspectSecurityAv();
+                  } else if (tab.id === 'certificates' && canViewCertificatesTab && !certificatesData && !loadingCertificates) {
+                    handleInspectCertificates();
                   } else if (tab.id === 'credentials' && canViewCredentials && !credentialsData && !loadingCredentials) {
                     handleInspectCredentials();
                   } else if (tab.id === 'browser_manage' && !browserManageData && !loadingBrowserManage) {
@@ -17359,6 +17562,33 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       )}
 
       {/* =================================================================== */}
+      {/* TAB 6E-PKI: WINDOWS CERTIFICATES & PKI STORE                        */}
+      {/* =================================================================== */}
+      {activeSubTab === 'certificates' && canViewCertificatesTab && (
+        <WindowsCertificatesTab
+          isLightMode={isLightMode}
+          isEn={isEn}
+          targetIp={targetIp}
+          hasCredentials={Boolean(username.trim() && password)}
+          canManageCertificates={canManageCertificates}
+          data={certificatesData}
+          loading={loadingCertificates}
+          error={certificatesError}
+          actionResult={certActionResult}
+          actionError={certActionError}
+          busyKey={certBusyKey}
+          onClearActionBanner={() => {
+            setCertActionResult(null);
+            setCertActionError(null);
+          }}
+          onRefresh={handleInspectCertificates}
+          onInstallCertificate={handleInstallCertificate}
+          onRequestDeleteCertificate={handleRequestDeleteCertificate}
+          onExportCertificate={handleExportCertificate}
+        />
+      )}
+
+      {/* =================================================================== */}
       {/* TAB 6H: WINDOWS CREDENTIAL MANAGER (ZERO-PASSWORD METADATA)         */}
       {/* =================================================================== */}
       {activeSubTab === 'credentials' && canViewCredentials && (
@@ -18389,6 +18619,15 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         isLightMode={isLightMode}
       />
 
+      {/* Standard Certificate Removal Confirmation Modal */}
+      <DeleteConfirmModal
+        isOpen={Boolean(certDeleteTarget)}
+        onClose={() => setCertDeleteTarget(null)}
+        target={certDeleteTarget}
+        onConfirmDeleteCertificate={handleConfirmDeleteCertificate}
+        isLightMode={isLightMode}
+      />
+
       {/* Interactive Diagnostics Selection & Launch Modal */}
       <DiagnosticsConfigModal
         isOpen={isDiagnosticsModalOpen}
@@ -18436,6 +18675,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         canViewEventViewer={canViewEventViewer}
         canViewCredentials={canViewCredentials}
         canViewBrowserHistory={canViewBrowserHistory}
+        canViewCertificatesTab={canViewCertificatesTab}
         onFetchSection={handleFetchReportSection}
         getLatestSnapshot={() => buildReportSnapshotFromSource(getHelpdeskRamSnapshot())}
       />

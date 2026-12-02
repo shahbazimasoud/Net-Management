@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Trash2, Box, Server, ShieldCheck, X, AlertCircle, StickyNote, Paperclip, FolderTree, Printer, FolderX } from 'lucide-react';
+import { AlertTriangle, Trash2, Box, Server, ShieldCheck, X, AlertCircle, StickyNote, Paperclip, FolderTree, Printer, FolderX, Award } from 'lucide-react';
 import { MountedHardwareDevice } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -101,6 +101,21 @@ export interface DeleteNetworkShareTarget {
   managedRuleName?: string;
 }
 
+export interface DeleteCertificateTarget {
+  type: 'windows_certificate';
+  id: string;
+  name: string;
+  host?: string;
+  scope: 'LocalMachine' | 'CurrentUser' | 'System';
+  storeName: string;
+  thumbprint: string;
+  issuerCn?: string;
+  notAfter?: string;
+  daysRemaining?: number;
+  hasPrivateKey?: boolean;
+  purposeTitle?: string;
+}
+
 export interface DeleteGenericTarget {
   type: 'generic';
   id: string;
@@ -120,6 +135,7 @@ export type DeleteTarget =
   | DeleteDeviceGroupTarget
   | DeletePrinterTarget
   | DeleteNetworkShareTarget
+  | DeleteCertificateTarget
   | DeleteGenericTarget;
 
 interface DeleteConfirmModalProps {
@@ -136,6 +152,7 @@ interface DeleteConfirmModalProps {
   onConfirmDeleteGroup?: (groupId: string) => void;
   onConfirmDeletePrinter?: (printerTarget: DeletePrinterTarget) => void;
   onConfirmDeleteNetworkShare?: (shareTarget: DeleteNetworkShareTarget) => void;
+  onConfirmDeleteCertificate?: (certTarget: DeleteCertificateTarget) => void;
   onConfirm?: () => void;
   isLightMode?: boolean;
 }
@@ -154,6 +171,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   onConfirmDeleteGroup,
   onConfirmDeletePrinter,
   onConfirmDeleteNetworkShare,
+  onConfirmDeleteCertificate,
   onConfirm,
   isLightMode: propIsLightMode,
 }) => {
@@ -187,6 +205,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   const isDeviceGroup = target.type === 'device_group';
   const isPrinter = target.type === 'printer';
   const isNetworkShare = target.type === 'network_share';
+  const isCertificate = target.type === 'windows_certificate';
   const isGeneric = target.type === 'generic';
   const rackTarget = isRack ? (target as DeleteRackTarget) : null;
   const rackDeviceTarget = isRackDevice ? (target as DeleteRackDeviceTarget) : null;
@@ -195,6 +214,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   const groupTarget = isDeviceGroup ? (target as DeleteDeviceGroupTarget) : null;
   const printerTarget = isPrinter ? (target as DeletePrinterTarget) : null;
   const shareTarget = isNetworkShare ? (target as DeleteNetworkShareTarget) : null;
+  const certTarget = isCertificate ? (target as DeleteCertificateTarget) : null;
   const genericTarget = isGeneric ? (target as DeleteGenericTarget) : null;
   const deviceTarget = target.type === 'device' ? (target as DeleteDeviceTarget) : null;
   const hasMountedDevices = (rackTarget?.devices?.length || 0) > 0;
@@ -255,6 +275,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 <Printer className="w-5 h-5" />
               ) : isNetworkShare ? (
                 <FolderX className="w-5 h-5" />
+              ) : isCertificate ? (
+                <Award className="w-5 h-5" />
               ) : (
                 <AlertTriangle className="w-5 h-5" />
               )}
@@ -289,6 +311,10 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                   ? isEn
                     ? `Disconnect Mapped Share (${shareTarget?.driveLetter || shareTarget?.remotePath})`
                     : `قطع اتصال پوشه اشتراکی («${shareTarget?.driveLetter || shareTarget?.remotePath}»)`
+                  : isCertificate
+                  ? isEn
+                    ? `Delete Certificate ("${target.name}")`
+                    : `حذف گواهی‌نامه («${target.name}»)`
                   : isGeneric
                   ? isEn
                     ? `Delete ${genericTarget?.category || 'Item'} ("${target.name}")`
@@ -631,6 +657,60 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                   : 'این عملیات فقط اتصال درایو شبکه/رجیستری کاربر (و در حالت همه کاربران، قانون Logon مربوطه) را روی سیستم کلاینت قطع می‌کند و هیچ فایلی را از روی فایل سرور حذف نمی‌کند.'}
               </p>
             </div>
+          ) : isCertificate ? (
+            /* Windows Certificate Deletion Content */
+            <div className="space-y-3">
+              <div className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
+                isLightMode
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-rose-950/25 border-rose-500/40 text-rose-200'
+              }`}>
+                <div className={`flex items-center gap-2 font-bold ${isLightMode ? 'text-rose-700' : 'text-rose-300'}`}>
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isEn ? 'Confirm Endpoint Certificate Removal' : 'تایید حذف گواهی‌نامه از سیستم کاربر'}
+                  </span>
+                </div>
+                <p className={`leading-relaxed ${isLightMode ? 'text-slate-700' : 'text-slate-200'}`}>
+                  {isEn
+                    ? `Are you sure you want to permanently remove "${certTarget?.name}" from ${certTarget?.scope}\\${certTarget?.storeName} on ${certTarget?.host || 'this endpoint'}?`
+                    : `آیا از حذف دائمی گواهی‌نامه «${certTarget?.name}» از مخزن ${certTarget?.scope}\\${certTarget?.storeName} روی سیستم ${certTarget?.host || 'کاربر'} اطمینان دارید؟`}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono pt-1">
+                  <span className={`px-2 py-0.5 rounded ${isLightMode ? 'bg-slate-200 text-slate-800' : 'bg-slate-800 text-slate-300'}`}>
+                    {certTarget?.scope}\{certTarget?.storeName}
+                  </span>
+                  {certTarget?.thumbprint && (
+                    <span className={`px-2 py-0.5 rounded ${isLightMode ? 'bg-slate-200 text-slate-800' : 'bg-slate-800 text-slate-300'}`}>
+                      Thumbprint: <strong>{certTarget.thumbprint.slice(0, 16)}…</strong>
+                    </span>
+                  )}
+                  {certTarget?.purposeTitle && (
+                    <span className={`px-2 py-0.5 rounded font-sans ${isLightMode ? 'bg-sky-100 text-sky-900 border border-sky-200' : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'}`}>
+                      {certTarget.purposeTitle}
+                    </span>
+                  )}
+                </div>
+                {(certTarget?.hasPrivateKey || certTarget?.storeName === 'Root' || certTarget?.storeName === 'AuthRoot') && (
+                  <div className={`p-2 rounded-lg border text-[11px] font-semibold ${
+                    isLightMode ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                  }`}>
+                    {certTarget?.hasPrivateKey
+                      ? isEn
+                        ? 'Warning: This certificate owns an associated private key on the workstation. Deleting it will also purge its private key and may break client authentication, VPN, or EFS.'
+                        : 'هشدار مهم: این گواهی دارای کلید خصوصی (Private Key) روی سیستم است. با حذف آن، کلید خصوصی نیز پاک می‌شود و ممکن است اتصال VPN، احراز هویت کلاینت یا فایل‌های رمزگذاری‌شده از کار بیفتد.'
+                      : isEn
+                      ? 'Caution: Removing a Trusted Root CA can cause TLS/HTTPS warnings or break corporate internal websites and LDAPS trust.'
+                      : 'توجه: حذف یک ریشه اعتماد (Root CA) ممکن است باعث خطای HTTPS/TLS در مرورگرها یا قطع اعتماد سرویس‌های داخلی سازمان شود.'}
+                  </div>
+                )}
+              </div>
+              <p className={`text-[11px] leading-relaxed ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                {isEn
+                  ? 'This action cannot be undone unless you re-import the certificate (and PFX private key if applicable).'
+                  : 'این عملیات قابل بازگشت نیست مگر اینکه فایل گواهی (و در صورت داشتن کلید خصوصی، فایل PFX آن) مجدداً نصب شود.'}
+              </p>
+            </div>
           ) : (
             /* Device Deletion Content */
             <div className="space-y-3">
@@ -814,6 +894,23 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             >
               <FolderX className="w-4 h-4" />
               <span>{isEn ? 'Disconnect Share' : 'قطع اتصال (Disconnect)'}</span>
+            </button>
+          ) : isCertificate ? (
+            <button
+              type="button"
+              id="confirm-delete-certificate-btn"
+              onClick={() => {
+                if (certTarget && onConfirmDeleteCertificate) {
+                  onConfirmDeleteCertificate(certTarget);
+                } else if (onConfirm) {
+                  onConfirm();
+                }
+                onClose();
+              }}
+              className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold border border-rose-500/50 shadow-lg transition active:scale-95 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>{isEn ? 'Delete Certificate' : 'حذف گواهی‌نامه'}</span>
             </button>
           ) : isGeneric ? (
             <button

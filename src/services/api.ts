@@ -1086,6 +1086,8 @@ export async function fetchHelpdeskStatus(): Promise<{
     canInstallHelpdeskSoftware?: boolean;
     canViewHelpdeskRegionFontsTab?: boolean;
     canViewHelpdeskSecurityAvTab?: boolean;
+    canViewHelpdeskCertificatesTab?: boolean;
+    canManageHelpdeskCertificates?: boolean;
     canViewHelpdeskBrowserManageTab?: boolean;
     canViewHelpdeskMaintenanceTab?: boolean;
     canViewHelpdeskBatteryTab?: boolean;
@@ -3155,6 +3157,191 @@ export async function installHelpdeskProgram(
     body: JSON.stringify(payload),
   });
   if (!res.ok) await parseErrorAndThrow(res, 'Failed to deploy or upgrade software package on endpoint');
+  return res.json();
+}
+
+export type HelpdeskCertScope = 'LocalMachine' | 'CurrentUser' | 'System';
+export type HelpdeskCertStoreName =
+  | 'My'
+  | 'Root'
+  | 'CA'
+  | 'AuthRoot'
+  | 'TrustedPeople'
+  | 'TrustedPublisher'
+  | 'Disallowed'
+  | 'LinuxCA';
+
+export interface HelpdeskCertificateItem {
+  id: string;
+  scope: HelpdeskCertScope;
+  storeName: HelpdeskCertStoreName;
+  storePath: string;
+  subject: string;
+  subjectCn: string;
+  issuer: string;
+  issuerCn: string;
+  friendlyName: string;
+  thumbprint: string;
+  serialNumber: string;
+  notBeforeIso: string;
+  notAfterIso: string;
+  daysRemaining: number;
+  expiryStatus: 'expired' | 'critical' | 'warning' | 'healthy' | 'not_yet_valid';
+  hasPrivateKey: boolean;
+  isSelfSigned: boolean;
+  isCa: boolean;
+  signatureAlgorithm: string;
+  publicKeyAlgorithm: string;
+  keySizeBits: number | null;
+  enhancedKeyUsages: string[];
+  keyUsage: string;
+  sanList: string[];
+  version: number;
+  purposeCategory: string;
+  purposeTitleEn: string;
+  purposeTitleFa: string;
+  purposeDescriptionEn: string;
+  purposeDescriptionFa: string;
+  impactIfRemovedEn: string;
+  impactIfRemovedFa: string;
+  ownerUser?: string;
+}
+
+export interface HelpdeskCertificatesListResult {
+  targetIp: string;
+  hostname?: string;
+  osFamily: 'windows' | 'linux';
+  protocolUsed: string;
+  collectedAtIso: string;
+  interactiveUserAttempted: boolean;
+  interactiveUserName?: string;
+  userStoreAvailable: boolean;
+  userStoreNote?: string;
+  summary: {
+    total: number;
+    expired: number;
+    critical: number;
+    warning: number;
+    healthy: number;
+    withPrivateKey: number;
+    caRoots: number;
+    machineCount: number;
+    userCount: number;
+  };
+  certificates: HelpdeskCertificateItem[];
+}
+
+export async function fetchHelpdeskCertificates(
+  payload: HelpdeskConnectionPayload & {
+    scopeFilter?: 'all' | 'LocalMachine' | 'CurrentUser';
+    storeFilter?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: HelpdeskCertificatesListResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/certificates/list`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to inspect endpoint certificates');
+  return res.json();
+}
+
+export async function installHelpdeskCertificate(
+  payload: HelpdeskConnectionPayload & {
+    scope: 'LocalMachine' | 'CurrentUser';
+    storeName: 'My' | 'Root' | 'CA' | 'AuthRoot' | 'TrustedPeople' | 'TrustedPublisher' | 'Disallowed';
+    fileName?: string;
+    fileContentBase64?: string;
+    pemContent?: string;
+    pfxPassword?: string;
+    exportable?: boolean;
+    friendlyName?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: {
+    targetIp: string;
+    osFamily: 'windows' | 'linux';
+    protocolUsed: string;
+    scope: string;
+    storeName: string;
+    installedCount: number;
+    installedThumbprints: string[];
+    installedSubjects: string[];
+    message: string;
+    messageFa: string;
+  };
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/certificates/install`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to install certificate on endpoint');
+  return res.json();
+}
+
+export async function deleteHelpdeskCertificate(
+  payload: HelpdeskConnectionPayload & {
+    scope: 'LocalMachine' | 'CurrentUser' | 'System';
+    storeName: string;
+    thumbprint: string;
+    subjectCn?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: {
+    targetIp: string;
+    scope: string;
+    storeName: string;
+    thumbprint: string;
+    removedCount: number;
+    hadPrivateKey?: boolean;
+    message: string;
+    messageFa: string;
+  };
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/certificates/delete`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to delete certificate from endpoint');
+  return res.json();
+}
+
+export async function exportHelpdeskCertificate(
+  payload: HelpdeskConnectionPayload & {
+    scope: 'LocalMachine' | 'CurrentUser' | 'System';
+    storeName: string;
+    thumbprint: string;
+  }
+): Promise<{
+  success: boolean;
+  data: {
+    fileName: string;
+    pemContent: string;
+    thumbprint: string;
+    subject?: string;
+  };
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/certificates/export`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to export certificate from endpoint');
   return res.json();
 }
 

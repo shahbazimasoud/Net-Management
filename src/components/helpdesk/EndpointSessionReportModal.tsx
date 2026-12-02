@@ -38,6 +38,7 @@ interface EndpointSessionReportModalProps {
   canViewEventViewer: boolean;
   canViewCredentials: boolean;
   canViewBrowserHistory: boolean;
+  canViewCertificatesTab?: boolean;
   onFetchSection: (sectionId: HelpdeskReportSectionId) => Promise<void>;
   getLatestSnapshot?: () => HelpdeskSessionReportSnapshot;
 }
@@ -53,6 +54,7 @@ export const EndpointSessionReportModal: React.FC<EndpointSessionReportModalProp
   canViewEventViewer,
   canViewCredentials,
   canViewBrowserHistory,
+  canViewCertificatesTab = true,
   onFetchSection,
   getLatestSnapshot,
 }) => {
@@ -79,9 +81,10 @@ export const EndpointSessionReportModal: React.FC<EndpointSessionReportModalProp
       if (sec.rbacGate === 'events' && !canViewEventViewer) return false;
       if (sec.rbacGate === 'credentials' && !canViewCredentials) return false;
       if (sec.rbacGate === 'browser_history' && !canViewBrowserHistory) return false;
+      if (sec.rbacGate === 'certificates' && !canViewCertificatesTab) return false;
       return true;
     });
-  }, [canViewEventViewer, canViewCredentials, canViewBrowserHistory]);
+  }, [canViewEventViewer, canViewCredentials, canViewBrowserHistory, canViewCertificatesTab]);
 
   const sectionStatuses = useMemo(() => {
     const map = new Map<HelpdeskReportSectionId, ReturnType<typeof getHelpdeskReportSectionStatus>>();

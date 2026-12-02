@@ -1089,6 +1089,7 @@ export interface AccessPolicy {
   canManageHelpdeskCredentials?: boolean;
   canExecuteHelpdeskCommands?: boolean;
   canInstallHelpdeskSoftware?: boolean;
+  canManageHelpdeskCertificates?: boolean;
 
   // 8b-tabs. Granular Per-Tab Permissions for Agentless Endpoint HelpDesk
   canViewHelpdeskHealthTab?: boolean;
@@ -1102,6 +1103,7 @@ export interface AccessPolicy {
   canViewHelpdeskProgramsTab?: boolean;
   canViewHelpdeskRegionFontsTab?: boolean;
   canViewHelpdeskSecurityAvTab?: boolean;
+  canViewHelpdeskCertificatesTab?: boolean;
   canViewHelpdeskBrowserManageTab?: boolean;
   canViewHelpdeskMaintenanceTab?: boolean;
   canViewHelpdeskBatteryTab?: boolean;
