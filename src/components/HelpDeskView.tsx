@@ -14442,8 +14442,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                       fieldName={isEn ? 'Endpoint Screen Messaging' : 'ارسال پیام به صفحه کاربر'}
                       whatIsIt={
                         isEn
-                          ? 'Displays an on-screen notification box directly on the remote workstation monitor (Windows msg.exe / interactive desktop popup or Linux notify-send/wall).'
-                          : 'یک پنجره پیام فوری را مستقیماً روی صفحه نمایش سیستم کاربر (ویندوز msg.exe / پاپ‌آپ تعاملی یا لینوکس notify-send/wall) به کاربر نشان می‌دهد.'
+                          ? 'Displays an on-screen notification box directly on the remote workstation monitor (Windows wscript.exe desktop popup / WTSSendMessage / msg.exe or Linux notify-send/wall).'
+                          : 'یک پنجره پیام فوری را مستقیماً روی صفحه نمایش سیستم کاربر (ویندوز wscript.exe / پاپ‌آپ دسکتاپ / msg.exe یا لینوکس notify-send/wall) به کاربر نشان می‌دهد.'
                       }
                       whyNeeded={
                         isEn

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.537.0';
+export const APP_VERSION = '1.537.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.537.1',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع ریشه‌ای عدم نمایش پیام روی سیستم کاربر در بخش Send Interactive Message با استفاده از wscript.exe و WTSSendMessage',
+    title_en: 'HelpDesk: Fix Endpoint Interactive Screen Messaging Delivery via UTF-16 wscript.exe Desktop Host & WTSSendMessageW',
+    changes: [
+      'رفع مشکل عدم نمایش پنجره پیام در بخش `Send Interactive Message to Endpoint Screen` تب `User Logins, Sessions & Power`؛ جایگزینی مسیر اولویت قبلی `msg.exe` با اجرای بومی **Windows Script Host (`wscript.exe`)** دارای فایل اسکریپت `UTF-16 LE BOM` (`WScript.Shell Popup` همراه با Fallback خودکار به `WScript.Echo`) درون نشست تعاملی کاربر با تایید واقعی اجرا و اعطای مجوز NTFS مبتنی بر SID.',
+      'افزودن شناسایی دقیق نشست دسکتاپ فعال از طریق پردازش `explorer.exe` (`SessionId`، نام کامل دامنه و `SID`) در کنار `quser.exe` و پشتیبانی از نام‌های کاربری دارای فاصله.',
+      'افزودن لایه Fallback مستقیم Win32 **`WTSSendMessageW` (`wtsapi32.dll`)** با پشتیبانی کامل از کاراکترهای فارسی یونیکد پیش از Fallback نهایی `msg.exe`.'
+    ],
+    changes_en: [
+      'Fixed silent non-delivery in HelpDesk `Send Interactive Message to Endpoint Screen` by replacing the unreliable `msg.exe`-first flow with native **Windows Script Host (`wscript.exe`)** executing a UTF-16 LE BOM script (`WScript.Shell Popup` with automatic `WScript.Echo` fallback) inside the active user interactive desktop session, backed by SID-based file ACLs and verified launch acknowledgment.',
+      'Improved active desktop session discovery by querying `explorer.exe` (`GetOwner`, `GetOwnerSid`, `SessionId`) alongside `quser.exe` and widened recipient validation for local usernames containing spaces.',
+      'Added a Unicode-safe Win32 **`WTSSendMessageW` (`wtsapi32.dll`)** fallback targeting active desktop Session IDs prior to the final `msg.exe` fallback, and updated the UI tooltip copy.'
+    ]
+  },
   {
     version: '1.537.0',
     releaseDate: '2026-12-02',

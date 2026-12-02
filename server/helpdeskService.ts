@@ -23961,7 +23961,7 @@ export async function sendEndpointUserMessage(
   }
   const title = String(options.title || 'IT HelpDesk Message').trim().slice(0, 80) || 'IT HelpDesk Message';
   const recipient = String(options.recipient || '*').trim() || '*';
-  if (!/^(\*|[a-zA-Z0-9._\\@-]{1,128})$/.test(recipient)) {
+  if (!/^(\*|[a-zA-Z0-9 ._\-\\@]{1,128})$/.test(recipient)) {
     throw new Error('Invalid recipient session/username format.');
   }
   const displaySeconds = Math.max(10, Math.min(120, Math.floor(Number(options.displaySeconds) || 45)));
@@ -23984,100 +23984,312 @@ $rcpt = [string]$cfg.recipient
 $secs = [int]$cfg.displaySeconds
 if ($secs -lt 10) { $secs = 45 }
 
-function Get-ActiveSessionsMsg {
-  $list = @()
-  $lines = @(& quser.exe 2>$null)
-  if ($lines.Count -lt 2) { return $list }
-  foreach ($l in $lines | Select-Object -Skip 1) {
-    if ([string]::IsNullOrWhiteSpace($l)) { continue }
-    $clean = $l.TrimStart('>', ' ')
-    if ($clean -match '^(\\S+)\\s+(?:(\\S+)\\s+)?(\\d+)\\s+(Active|Disc|Conn|Listen|Idle)\\s+(.*)$') {
-      $list += [PSCustomObject]@{ user = $matches[1]; sessionName = $matches[2]; id = $matches[3]; state = $matches[4] }
+function Get-DesktopSessionsMsg {
+  $byKey = @{}
+  try {
+    $exps = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    foreach ($exp in $exps) {
+      $sidNum = [int]$exp.SessionId
+      if ($sidNum -le 0) { continue }
+      $fullUser = ''
+      $bareUser = ''
+      $userSid = ''
+      try {
+        $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue
+        if ($own -and $own.User) {
+          $bareUser = [string]$own.User
+          $fullUser = if ($own.Domain) { "$($own.Domain)\\$($own.User)" } else { [string]$own.User }
+        }
+      } catch {}
+      try {
+        $sidObj = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        if ($sidObj -and $sidObj.Sid) { $userSid = [string]$sidObj.Sid }
+      } catch {}
+      $key = "$sidNum|$fullUser"
+      if (-not $byKey.ContainsKey($key) -and ($fullUser -or $userSid)) {
+        $byKey[$key] = [PSCustomObject]@{ user = $bareUser; fullUser = $fullUser; sid = $userSid; sessionId = [string]$sidNum; state = 'Active' }
+      }
     }
+  } catch {}
+
+  try {
+    $lines = @(& quser.exe 2>$null)
+    if ($lines.Count -ge 2) {
+      foreach ($l in $lines | Select-Object -Skip 1) {
+        if ([string]::IsNullOrWhiteSpace($l)) { continue }
+        $clean = $l.TrimStart('>', ' ')
+        if ($clean -match '^(\\S+)\\s+(?:(\\S+)\\s+)?(\\d+)\\s+(Active|Disc|Conn|Listen|Idle)\\s+(.*)$') {
+          $qUser = [string]$matches[1]
+          $qId = [string]$matches[3]
+          $qState = [string]$matches[4]
+          if ($qId -eq '0') { continue }
+          $existing = @($byKey.Values | Where-Object { $_.sessionId -eq $qId -or $_.user -ieq $qUser })
+          if ($existing.Count -eq 0) {
+            $byKey["$qId|$qUser"] = [PSCustomObject]@{ user = $qUser; fullUser = $qUser; sid = ''; sessionId = $qId; state = $qState }
+          }
+        }
+      }
+    }
+  } catch {}
+  return @($byKey.Values)
+}
+
+function ConvertTo-VbsConcatExpr([string]$txt) {
+  if ([string]::IsNullOrEmpty($txt)) { return '""' }
+  $lines = $txt -split "\\r?\\n"
+  $parts = @()
+  foreach ($ln in $lines) {
+    $esc = $ln.Replace('"', '""')
+    $parts += ('"' + $esc + '"')
   }
-  return $list
+  return ($parts -join ' & vbCrLf & ')
 }
 
 $delivered = $false
-$method = ''
+$methods = @()
 $notes = @()
 
-# 1. Primary path: Native Windows msg.exe
-$msgExe = "$env:SystemRoot\\System32\\msg.exe"
-if (-not (Test-Path $msgExe)) { $msgExe = 'msg.exe' }
-try {
-  $fullText = "[$msgTitle] \`r\`n$msgBody"
-  $targetArg = if ($rcpt -and $rcpt -ne '*') { $rcpt } else { '*' }
-  if ($rcpt -and $rcpt -ne '*' -and $rcpt.Contains('\\')) {
-    $targetArg = $rcpt.Split('\\')[-1]
-  }
-  $msgOut = (& $msgExe $targetArg "/TIME:$secs" $fullText 2>&1 | Out-String).Trim()
-  if ($LASTEXITCODE -eq 0) {
-    $delivered = $true
-    $method = 'msg.exe'
-    $notes += if ($msgOut) { $msgOut } else { "msg.exe delivered to $targetArg" }
+$allSessions = @(Get-DesktopSessionsMsg)
+$csUser = ''
+try { $csUser = [string](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName } catch {}
+
+$targets = @()
+if ($rcpt -and $rcpt -ne '*') {
+  $bare = if ($rcpt.Contains('\\')) { $rcpt.Split('\\')[-1] } else { $rcpt }
+  $matched = @($allSessions | Where-Object { $_.sessionId -eq $rcpt -or $_.user -ieq $bare -or $_.fullUser -ieq $rcpt })
+  if ($matched.Count -gt 0) {
+    $targets = $matched
+  } elseif ($rcpt -notmatch '^\\d+$') {
+    $resolvedFull = if ($csUser -and ($csUser -like "*\\$bare" -or $csUser -ieq $rcpt)) { $csUser } else { $rcpt }
+    $resolvedSid = ''
+    try { $resolvedSid = (New-Object System.Security.Principal.NTAccount($resolvedFull)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
+    $targets += [PSCustomObject]@{ user = $bare; fullUser = $resolvedFull; sid = $resolvedSid; sessionId = ''; state = 'Unknown' }
   } else {
-    $notes += "msg.exe notice: $msgOut"
+    $targets += [PSCustomObject]@{ user = ''; fullUser = ''; sid = ''; sessionId = $rcpt; state = 'Unknown' }
   }
-} catch {
-  $notes += "msg.exe unavailable: $($_.Exception.Message)"
+} else {
+  $activeTargets = @($allSessions | Where-Object { $_.state -eq 'Active' })
+  if ($activeTargets.Count -gt 0) {
+    $targets = $activeTargets
+  } elseif ($csUser) {
+    $csBare = if ($csUser.Contains('\\')) { $csUser.Split('\\')[-1] } else { $csUser }
+    $csSid = ''
+    try { $csSid = (New-Object System.Security.Principal.NTAccount($csUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
+    $targets += [PSCustomObject]@{ user = $csBare; fullUser = $csUser; sid = $csSid; sessionId = ''; state = 'Active' }
+  }
 }
 
-# 2. Fallback path: Ephemeral Interactive Scheduled Task GUI dialog for active logged-in desktop user
-if (-not $delivered) {
-  $sessions = @(Get-ActiveSessionsMsg | Where-Object { $_.state -eq 'Active' -and $_.id -ne '0' })
-  $targetUsers = @()
-  if ($rcpt -and $rcpt -ne '*') {
-    $bare = if ($rcpt.Contains('\\')) { $rcpt.Split('\\')[-1] } else { $rcpt }
-    $matchS = @($sessions | Where-Object { $_.id -eq $rcpt -or $_.user -ieq $bare -or $_.user -ieq $rcpt })
-    foreach ($s in $matchS) { if ($s.user) { $targetUsers += [string]$s.user } }
-    if ($targetUsers.Count -eq 0 -and ($rcpt -notmatch '^\\d+$')) { $targetUsers += $rcpt }
-  } else {
-    foreach ($s in $sessions) { if ($s.user) { $targetUsers += [string]$s.user } }
+# Resolve missing SIDs / full domain names from NTAccount if needed
+foreach ($t in $targets) {
+  if (-not $t.sid -and ($t.fullUser -or $t.user)) {
+    $cand = if ($t.fullUser -and $t.fullUser.Contains('\\')) { $t.fullUser } elseif ($csUser -and $csUser -like "*\\$($t.user)") { $csUser } else { $t.user }
+    if ($cand) {
+      $t.fullUser = $cand
+      try { $t.sid = (New-Object System.Security.Principal.NTAccount($cand)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
+    }
   }
-
-  $csUser = ''
-  try { $csUser = [string](Get-CimInstance Win32_ComputerSystem).UserName } catch {}
-  if ($targetUsers.Count -eq 0 -and $csUser) { $targetUsers += $csUser }
-  $targetUsers = @($targetUsers | Select-Object -Unique)
-
-  foreach ($tu in $targetUsers) {
-    $runUser = if ($csUser -and ($csUser -like "*\\$tu" -or $csUser -ieq $tu)) { $csUser } else { $tu }
-    $taskName = "NetTopo_Msg_" + ([guid]::NewGuid().ToString('N').Substring(0, 8))
-    $innerScript = @"
-\$d = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payloadB64}')) | ConvertFrom-Json
-try {
-  Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-  [System.Windows.Forms.MessageBox]::Show([string]\$d.message, [string]\$d.title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly) | Out-Null
-} catch {
-  try {
-    \$ws = New-Object -ComObject WScript.Shell
-    [void]\$ws.Popup([string]\$d.message, [int]\$d.displaySeconds, [string]\$d.title, 4096 + 64)
-  } catch {}
 }
-"@
-    $innerB64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($innerScript))
+
+# 1. Primary path: Native Windows Script Host (wscript.exe) Interactive Popup + WScript.Echo fallback (full Unicode/Persian safe)
+$wscriptExe = "$env:SystemRoot\\System32\\wscript.exe"
+$hasSchedCmdlets = [bool](Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)
+if ((Test-Path -LiteralPath $wscriptExe) -and $hasSchedCmdlets) {
+  $sidUsers = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  $msgExpr = ConvertTo-VbsConcatExpr $msgBody
+  $ttlExpr = ConvertTo-VbsConcatExpr $msgTitle
+
+  foreach ($t in ($targets | Where-Object { $_.fullUser -or $_.sid })) {
+    $runId = [guid]::NewGuid().ToString('N').Substring(0, 10)
+    $taskName = "NetTopo_Msg_$runId"
+    $vbsLeaf = "nt_msg_$runId.vbs"
+    $vbsPath = Join-Path "$env:SystemRoot\\Temp" $vbsLeaf
+    $ackPath = Join-Path "$env:SystemRoot\\Temp" "nt_msg_$runId.ack"
+
+    $ackEsc = $ackPath.Replace('"', '""')
+    $vbsLines = @(
+      'Option Explicit',
+      'Dim fso, ackF, sh, rc, msgTxt, ttlTxt',
+      ('msgTxt = ' + $msgExpr),
+      ('ttlTxt = ' + $ttlExpr),
+      'On Error Resume Next',
+      'Set fso = CreateObject("Scripting.FileSystemObject")',
+      ('Set ackF = fso.OpenTextFile("' + $ackEsc + '", 2, True, 0)'),
+      'If Err.Number = 0 Then',
+      '  ackF.Write "SHOWN"',
+      '  ackF.Close',
+      'End If',
+      'Err.Clear',
+      'Set sh = CreateObject("WScript.Shell")',
+      ('rc = sh.Popup(msgTxt, ' + $secs + ', ttlTxt, 4160)'),
+      'If Err.Number <> 0 Or IsEmpty(rc) Then',
+      '  Err.Clear',
+      '  WScript.Echo ttlTxt & vbCrLf & vbCrLf & msgTxt',
+      'End If',
+      'On Error Resume Next',
+      'fso.DeleteFile WScript.ScriptFullName, True'
+    )
+    $vbsCode = ($vbsLines -join "\`r\`n") + "\`r\`n"
+
+    $taskLaunched = $false
     try {
-      $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $innerB64"
-      $pri = New-ScheduledTaskPrincipal -UserId $runUser -LogonType Interactive -RunLevel Limited
-      $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+      [System.IO.File]::WriteAllText($vbsPath, $vbsCode, [System.Text.Encoding]::Unicode)
+      [System.IO.File]::WriteAllText($ackPath, '', $utf8NoBom)
+
+      try {
+        $aclVbs = Get-Acl -LiteralPath $vbsPath
+        $aclVbs.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidUsers, 'ReadAndExecute', 'Allow')))
+        if ($t.sid) {
+          $aclVbs.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($t.sid)), 'ReadAndExecute', 'Allow')))
+        }
+        Set-Acl -LiteralPath $vbsPath -AclObject $aclVbs
+      } catch {}
+      try {
+        $aclAck = Get-Acl -LiteralPath $ackPath
+        $aclAck.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidUsers, 'Modify', 'Allow')))
+        if ($t.sid) {
+          $aclAck.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($t.sid)), 'Modify', 'Allow')))
+        }
+        Set-Acl -LiteralPath $ackPath -AclObject $aclAck
+      } catch {}
+
+      $principalId = if ($t.sid) { [string]$t.sid } else { [string]$t.fullUser }
+      $act = New-ScheduledTaskAction -Execute $wscriptExe -Argument ('//Nologo "' + $vbsPath + '"')
+      $pri = New-ScheduledTaskPrincipal -UserId $principalId -LogonType Interactive -RunLevel Limited
+      $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
       Register-ScheduledTask -TaskName $taskName -Action $act -Principal $pri -Settings $st -Force | Out-Null
       Start-ScheduledTask -TaskName $taskName
-      Start-Sleep -Milliseconds 350
-      $delivered = $true
-      $method = 'Interactive-Popup'
-      $notes += "Popup displayed for $runUser"
+
+      $deadline = [DateTime]::UtcNow.AddMilliseconds(3500)
+      while ([DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+        $ackTxt = ''
+        try { if (Test-Path -LiteralPath $ackPath) { $ackTxt = [System.IO.File]::ReadAllText($ackPath) } } catch {}
+        if ($ackTxt -match 'SHOWN') {
+          $taskLaunched = $true
+          break
+        }
+        $procHit = $null
+        try {
+          $procHit = Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$vbsLeaf*" } | Select-Object -First 1
+        } catch {}
+        if ($procHit) {
+          $taskLaunched = $true
+          break
+        }
+        $tInfo = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($tInfo -and ([string]$tInfo.State -eq 'Ready')) {
+          $lastInfo = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+          if ($lastInfo -and $lastInfo.LastRunTime -and $lastInfo.LastRunTime.Year -gt 2000 -and $lastInfo.LastTaskResult -ne 0) {
+            break
+          }
+        }
+      }
+
+      if ($taskLaunched) {
+        $delivered = $true
+        $methods += 'wscript.exe'
+        $whoLbl = if ($t.fullUser) { $t.fullUser } else { $principalId }
+        $notes += "wscript.exe dialog shown for $whoLbl"
+      } else {
+        $lastRc = ''
+        try {
+          $li = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+          if ($li) { $lastRc = " (LastTaskResult=$($li.LastTaskResult))" }
+        } catch {}
+        $notes += "wscript.exe task did not confirm launch for $($t.fullUser)$lastRc"
+      }
     } catch {
-      $notes += "Interactive popup failed for $runUser: $($_.Exception.Message)"
+      $notes += "wscript.exe failed for $($t.fullUser): $($_.Exception.Message)"
     } finally {
       Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+      Remove-Item -LiteralPath $ackPath -Force -ErrorAction SilentlyContinue | Out-Null
+      if (-not $taskLaunched) {
+        Remove-Item -LiteralPath $vbsPath -Force -ErrorAction SilentlyContinue | Out-Null
+      }
     }
+  }
+}
+
+# 2. Fallback path: Direct Win32 WTSSendMessageW (wtsapi32.dll) targeting active numeric SessionIds (Unicode safe)
+if (-not $delivered) {
+  $wtsIds = @($targets | Where-Object { $_.sessionId -match '^\\d+$' -and $_.sessionId -ne '0' } | ForEach-Object { [int]$_.sessionId } | Select-Object -Unique)
+  if ($wtsIds.Count -gt 0) {
+    try {
+      $wtsCs = @"
+using System;
+using System.Runtime.InteropServices;
+public static class NetTopoWtsMsg {
+  [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool WTSSendMessage(
+    IntPtr hServer,
+    int SessionId,
+    string pTitle,
+    int TitleLength,
+    string pMessage,
+    int MessageLength,
+    int Style,
+    int Timeout,
+    out int pResponse,
+    bool bWait
+  );
+  public static int Send(int sid, string ttl, string msg, int sec) {
+    int resp = 0;
+    int tBytes = (ttl == null ? 0 : ttl.Length * 2);
+    int mBytes = (msg == null ? 0 : msg.Length * 2);
+    bool ok = WTSSendMessage(IntPtr.Zero, sid, ttl ?? "", tBytes, msg ?? "", mBytes, 0x00050040, sec, out resp, false);
+    return ok ? 0 : Marshal.GetLastWin32Error();
+  }
+}
+"@
+      if (-not ('NetTopoWtsMsg' -as [type])) {
+        Add-Type -TypeDefinition $wtsCs -Language CSharp -ErrorAction Stop
+      }
+      foreach ($sidNum in $wtsIds) {
+        $errRc = [NetTopoWtsMsg]::Send($sidNum, $msgTitle, $msgBody, $secs)
+        if ($errRc -eq 0) {
+          $delivered = $true
+          $methods += 'WTSSendMessage'
+          $notes += "WTSSendMessageW delivered to session $sidNum"
+        } else {
+          $notes += "WTSSendMessageW session $sidNum returned Win32 error $errRc"
+        }
+      }
+    } catch {
+      $notes += "WTSSendMessageW unavailable: $($_.Exception.Message)"
+    }
+  }
+}
+
+# 3. Final fallback: Native Windows msg.exe
+if (-not $delivered) {
+  $msgExe = "$env:SystemRoot\\System32\\msg.exe"
+  if (Test-Path -LiteralPath $msgExe) {
+    try {
+      $fullText = "[$msgTitle] \`r\`n$msgBody"
+      $targetArg = if ($rcpt -and $rcpt -ne '*') { $rcpt } else { '*' }
+      if ($rcpt -and $rcpt -ne '*' -and $rcpt.Contains('\\')) {
+        $targetArg = $rcpt.Split('\\')[-1]
+      }
+      $msgOut = (& $msgExe $targetArg "/TIME:$secs" $fullText 2>&1 | Out-String).Trim()
+      if ($LASTEXITCODE -eq 0) {
+        $delivered = $true
+        $methods += 'msg.exe'
+        $notes += if ($msgOut) { $msgOut } else { "msg.exe delivered to $targetArg" }
+      } else {
+        $notes += "msg.exe notice (exit $LASTEXITCODE): $msgOut"
+      }
+    } catch {
+      $notes += "msg.exe error: $($_.Exception.Message)"
+    }
+  } else {
+    $notes += 'msg.exe not found in System32'
   }
 }
 
 [PSCustomObject]@{
   ok = [bool]$delivered
-  method = $method
+  method = (($methods | Select-Object -Unique) -join ', ')
   recipient = $rcpt
   output = ($notes -join ' | ')
 } | ConvertTo-Json -Compress
