@@ -332,6 +332,9 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.id === 'policy-helpdesk' ||
             (initialPolicy.canViewHelpdesk !== false && initialPolicy.canExecuteHelpdeskActions === true)
         ),
+      canExecuteHelpdeskCommands:
+        initialPolicy.canExecuteHelpdeskCommands ??
+        Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
       targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
       allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
       blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -850,6 +853,9 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
               initialPolicy.id === 'policy-helpdesk' ||
               (initialPolicy.canViewHelpdesk !== false && initialPolicy.canExecuteHelpdeskActions === true)
           ),
+        canExecuteHelpdeskCommands:
+          initialPolicy.canExecuteHelpdeskCommands ??
+          Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
         targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
         allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
         blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -1942,6 +1948,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskBrowserHistory: enabled,
         canViewHelpdeskCredentials: enabled,
         canManageHelpdeskCredentials: enabled,
+        canExecuteHelpdeskCommands: enabled,
         canBatchOperate: enabled,
         canViewSessionRecordings: enabled,
         canPlaybackSessionRecordings: enabled,
@@ -7401,6 +7408,17 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whatFa: 'اجازه حذف کرندشیال‌های تاریخ‌گذشته یا مشکل‌ساز در Credential Manager کاربر و پاک‌سازی کش Kerberos تحت محدودیت نرخ و ممیزی کامل.',
                         why: 'Separates read-only inspection from destructive credential cleanup so Tier-1 observers can view while only authorized HelpDesk operators can clear caches.',
                         whyFa: 'امکان تفکیک دسترسی مشاهده فقط‌خواندنی از عملیات حذف را فراهم می‌کند تا فقط کارشناسان مجاز بتوانند کرندشیال‌ها را پاک‌سازی کنند.',
+                      },
+                      {
+                        key: 'canExecuteHelpdeskCommands',
+                        labelEn: 'HelpDesk: Remote Command Prompt (CMD) & PowerShell Execution',
+                        labelFa: 'هلپ‌دسک: اجرای مستقیم دستورات Command Prompt و PowerShell روی سیستم کاربر',
+                        descEn: 'Execute ad-hoc CMD / PowerShell commands on target workstations under Domain Admin / session credentials or inside the currently logged-in user desktop session (Super Admin / Domain Admin enabled by default)',
+                        descFa: 'امکان اجرای مستقیم دستورات Command Prompt و PowerShell روی سیستم مقصد با دسترسی دامین ادمین (نشست) یا در نشست کاربر جاری لاگین‌شده (به‌صورت پیش‌فرض فقط برای سوپرادمین و دامین ادمین فعال است)',
+                        what: 'Authorizes the Command Prompt & PowerShell tab in Agentless Endpoint HelpDesk (POST /api/helpdesk/command/execute) with selectable execution context (Domain Admin vs Current User).',
+                        whatFa: 'مجوز دسترسی به تب Command Prompt و PowerShell در صفحه هلپ‌دسک و اجرای دستورات متنی با انتخاب سطح دسترسی دامین ادمین یا کاربر جاری سیستم.',
+                        why: 'Arbitrary remote shell execution has broad administrative impact and is restricted by default to Super Admin and Domain Admins unless explicitly granted to senior technicians.',
+                        whyFa: 'اجرای دلخواه دستورات شل روی ایستگاه‌های کاری قدرت بالایی دارد و طبق اصل حداقل دسترسی فقط برای سوپرادمین، دامین ادمین یا کارشناسان مجازشده فعال می‌شود.',
                       },
                       {
                         key: 'canBatchOperate',

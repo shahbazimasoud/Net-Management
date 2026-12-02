@@ -31,6 +31,9 @@ import {
   HelpdeskDiagnosticCheckId,
   ALL_HELPDESK_DIAGNOSTIC_CHECKS,
   HelpdeskReliabilityMonitorData,
+  HelpdeskRemoteShellType,
+  HelpdeskRemoteExecutionContext,
+  HelpdeskRemoteCommandResult,
 } from './api';
 
 export type HelpdeskSubTab =
@@ -53,8 +56,14 @@ export type HelpdeskSubTab =
   | 'browser_manage'
   | 'browser_history'
   | 'maintenance'
+  | 'command_shell'
   | 'hardware_domain'
   | 'history';
+
+export interface HelpdeskRemoteCommandHistoryItem {
+  id: string;
+  result: HelpdeskRemoteCommandResult;
+}
 
 export interface HelpdeskRateLimitState {
   windowMinutes: number;
@@ -262,6 +271,15 @@ export interface HelpdeskRamState {
   loadingReliability: boolean;
   reliabilityError: string | null;
   reliabilityDays: number;
+
+  // Command Prompt & PowerShell Remote Execution Tab (On-demand only)
+  commandShellSelectedShell: HelpdeskRemoteShellType;
+  commandShellSelectedContext: HelpdeskRemoteExecutionContext;
+  commandShellWorkingDir: string;
+  commandShellTimeoutSec: number;
+  commandShellHistory: HelpdeskRemoteCommandHistoryItem[];
+  runningCommandShell: boolean;
+  commandShellError: string | null;
 }
 
 function createInitialHelpdeskRamState(ownerUserId: string | null = null): HelpdeskRamState {
@@ -426,6 +444,14 @@ function createInitialHelpdeskRamState(ownerUserId: string | null = null): Helpd
     loadingReliability: false,
     reliabilityError: null,
     reliabilityDays: 30,
+
+    commandShellSelectedShell: 'powershell',
+    commandShellSelectedContext: 'domain_admin',
+    commandShellWorkingDir: '',
+    commandShellTimeoutSec: 30,
+    commandShellHistory: [],
+    runningCommandShell: false,
+    commandShellError: null,
   };
 }
 
@@ -507,6 +533,7 @@ export function stopHelpdeskPrefetch(): void {
       loadingDiskHealth: false,
       loadingBattery: false,
       loadingReliability: false,
+      runningCommandShell: false,
     };
     emitChange();
   }
@@ -663,6 +690,9 @@ export async function runHelpdeskSequentialConnect(options: {
     loadingDiagnostics: false,
     diagnosticsError: null,
     reliabilityData: null,
+    commandShellHistory: [],
+    runningCommandShell: false,
+    commandShellError: null,
     loadingReliability: false,
     reliabilityError: null,
   });

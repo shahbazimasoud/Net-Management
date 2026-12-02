@@ -1073,6 +1073,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskBrowserHistory?: boolean;
     canViewHelpdeskCredentials?: boolean;
     canManageHelpdeskCredentials?: boolean;
+    canExecuteHelpdeskCommands?: boolean;
   };
   rateLimit: {
     windowMinutes: number;
@@ -1934,6 +1935,57 @@ export async function executeEndpointCredentialActionApi(
     body: JSON.stringify(payload),
   });
   if (!res.ok) await parseErrorAndThrow(res, 'Failed to execute Credential Manager operation');
+  return res.json();
+}
+
+export type HelpdeskRemoteShellType = 'cmd' | 'powershell' | 'bash';
+export type HelpdeskRemoteExecutionContext = 'domain_admin' | 'current_user';
+
+export interface HelpdeskRemoteCommandResult {
+  targetIp: string;
+  protocolUsed: 'winrm_https' | 'winrm_http' | 'smb_rpc' | 'ssh';
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  command: string;
+  workingDirectory: string;
+  resolvedWorkingDirectory: string;
+  executedAs: string;
+  loggedInUser: string;
+  sessionUsername: string;
+  exitCode: number;
+  success: boolean;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  executedAt: string;
+}
+
+export async function executeHelpdeskRemoteCommand(
+  payload: HelpdeskConnectionPayload & {
+    shell: HelpdeskRemoteShellType;
+    executionContext: HelpdeskRemoteExecutionContext;
+    command: string;
+    workingDirectory?: string;
+    timeoutSeconds?: number;
+  }
+): Promise<{
+  success: boolean;
+  data: HelpdeskRemoteCommandResult;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/command/execute`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to execute remote command on endpoint');
   return res.json();
 }
 

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.531.0';
+export const APP_VERSION = '1.532.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.532.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'افزودن تب جدید Command Prompt و PowerShell در HelpDesk با انتخاب دسترسی دامین ادمین یا کاربر جاری',
+    title_en: 'HelpDesk: Added Command Prompt & PowerShell Execution Tab with Domain Admin vs Current User Context',
+    changes: [
+      'افزودن تب مستقل `Command Prompt و PowerShell` (`command_shell`) به صفحه `Agentless Endpoint HelpDesk` شامل کامپوننت `CommandShellTab.tsx` با پشتیبانی کامل از تم تیره/روشن، زبان فارسی/انگلیسی، الگوهای آماده عیب‌یابی، تنظیم مسیر کاری (`Working Directory`)، محدودیت زمان اجرا، نمایش زنده `stdout` / `stderr` / کد خروج (`Exit Code`) و خروجی `.txt`.',
+      'پیاده‌سازی موتور اجرای واقعی سمت سرور (`executeEndpointCommandShell` و مسیر `POST /api/helpdesk/command/execute`) با امکان انتخاب پوسته (`PowerShell`، `Command Prompt / cmd.exe` یا `Bash` در لینوکس) و انتخاب دقیق سطح دسترسی اجرا بین «دامین ادمین / حساب نشست» و «کاربر جاری لاگین‌شده در نشست تعاملی سیستم» (با `ScheduledTask Interactive` در ویندوز و `sudo -u` در لینوکس) همراه با بررسی زنده `whoami` و خطای صریح در صورت عدم حضور کاربر فعال.',
+      'افزودن مجوز اختصاصی `canExecuteHelpdeskCommands` در پالیسی دسترسی PostgreSQL (`AccessPolicyModal` و `server/db.ts`)، اعمال قوانین استثنائات و ثبت کامل تمامی دستورات، خروجی کد خروج و هویت اجراکننده در `Portal Audit Log`.'
+    ],
+    changes_en: [
+      'Added dedicated `Command Prompt & PowerShell` (`command_shell`) tab in `Agentless Endpoint HelpDesk` via `src/components/helpdesk/CommandShellTab.tsx` with full Dark/Light theme support, strict bilingual EN/FA i18n, diagnostic snippet templates, optional working directory, configurable timeout (15–120s), and copyable/exportable execution transcript cards.',
+      'Implemented real backend execution (`executeEndpointCommandShell` & `POST /api/helpdesk/command/execute`) supporting PowerShell (`powershell.exe` / `pwsh`), Command Prompt (`cmd.exe`), and Linux Bash under two selectable execution contexts: `Domain Admin / Session Credentials` vs `Current Logged-In User` (executing inside the active interactive desktop user session on Windows via `ScheduledTask` or Linux via `sudo -u`), reporting genuine `whoami`, `stdout`, `stderr`, exit code, and explicit errors if no active user session is logged in.',
+      'Added PostgreSQL-authoritative RBAC permission `canExecuteHelpdeskCommands` (`AccessPolicyModal`, `server/db.ts`, `server/routes.ts`) defaulting to Super Admin and Domain Admins, enforced exception blocklist rules, and recorded all command executions in `Portal Audit Log` without logging passwords.'
+    ]
+  },
   {
     version: '1.531.0',
     releaseDate: '2026-12-02',

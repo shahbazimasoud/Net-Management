@@ -439,6 +439,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canSendHelpdeskMessage: false,
       canViewAllHelpdeskHistory: false,
       canViewHelpdeskBrowserHistory: false,
+      canExecuteHelpdeskCommands: false,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],

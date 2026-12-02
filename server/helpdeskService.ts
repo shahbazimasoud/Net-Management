@@ -140,7 +140,8 @@ export type HelpdeskWriteAction =
   | 'cred_delete'
   | 'cred_purge_stale'
   | 'cred_purge_network'
-  | 'cred_purge_office';
+  | 'cred_purge_office'
+  | 'command_shell_exec';
 
 export type HelpdeskProcessCategory =
   | 'user_app'
@@ -32176,6 +32177,662 @@ try {
     executedAt: new Date().toISOString(),
   };
 }
+
+// ============================================================================
+// 21. REMOTE COMMAND PROMPT (CMD) & POWERSHELL EXECUTION ENGINE
+//     (Domain Admin / Session Credentials vs Active Interactive Logged-In User)
+// ============================================================================
+
+export type HelpdeskRemoteShellType = 'cmd' | 'powershell' | 'bash';
+export type HelpdeskRemoteExecutionContext = 'domain_admin' | 'current_user';
+
+export interface HelpdeskRemoteCommandInput {
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  command: string;
+  workingDirectory?: string;
+  timeoutSeconds?: number;
+}
+
+export interface HelpdeskRemoteCommandResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  command: string;
+  workingDirectory: string;
+  resolvedWorkingDirectory: string;
+  executedAs: string;
+  loggedInUser: string;
+  sessionUsername: string;
+  exitCode: number;
+  success: boolean;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  executedAt: string;
+}
+
+export class HelpdeskCommandExecutionError extends Error {
+  errorFa: string;
+  errorCode: string;
+  statusCode: number;
+
+  constructor(message: string, messageFa: string, errorCode = 'COMMAND_EXEC_FAILED', statusCode = 502) {
+    super(message);
+    this.name = 'HelpdeskCommandExecutionError';
+    this.errorFa = messageFa;
+    this.errorCode = errorCode;
+    this.statusCode = statusCode;
+  }
+}
+
+function buildWindowsCommandProcessBlock(opts: {
+  shell: 'cmd' | 'powershell';
+  command: string;
+  workDirB64: string;
+  nonce: string;
+  timeoutSeconds: number;
+  maxOutputChars: number;
+  jobDirExpr: string;
+  cleanupJobDir: boolean;
+}): string {
+  const { shell, command, workDirB64, nonce, timeoutSeconds, maxOutputChars, jobDirExpr, cleanupJobDir } = opts;
+  const timeoutMs = timeoutSeconds * 1000;
+  const cmdUtf8B64 = Buffer.from(command, 'utf8').toString('base64');
+  const psWrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$ErrorActionPreference = 'Continue'\n${command}`;
+  const psUserB64 = encodePowerShellBase64(psWrapped);
+
+  return `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$jobDir = ${jobDirExpr}
+if (-not (Test-Path -LiteralPath $jobDir)) {
+  New-Item -ItemType Directory -Path $jobDir -Force | Out-Null
+}
+$cmdFileToClean = ''
+try {
+  $reqWd = ''
+  if ('${workDirB64}') {
+    $reqWd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${workDirB64}')).Trim()
+  }
+  $resolvedWd = ''
+  if ($reqWd) {
+    $expandedWd = [Environment]::ExpandEnvironmentVariables($reqWd)
+    if (-not (Test-Path -LiteralPath $expandedWd -PathType Container)) {
+      $sw.Stop()
+      [PSCustomObject]@{
+        ok = $false
+        errorCode = 'INVALID_WORKING_DIR'
+        error = "Working directory does not exist on endpoint: $expandedWd"
+        errorFa = "مسیر کاری (Working Directory) روی سیستم مقصد یافت نشد: $expandedWd"
+        durationMs = [int]$sw.ElapsedMilliseconds
+      } | ConvertTo-Json -Depth 4 -Compress
+      return
+    }
+    $resolvedWd = (Resolve-Path -LiteralPath $expandedWd).ProviderPath
+  } else {
+    if ($env:USERPROFILE -and (Test-Path -LiteralPath $env:USERPROFILE -PathType Container)) {
+      $resolvedWd = $env:USERPROFILE
+    } else {
+      $resolvedWd = "$env:SystemDrive\\"
+    }
+  }
+
+  $execWhoami = ''
+  try { $execWhoami = (& whoami.exe 2>$null | Out-String).Trim() } catch {}
+  if (-not $execWhoami) {
+    try { $execWhoami = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+  }
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.WorkingDirectory = $resolvedWd
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+  if ('${shell}' -eq 'cmd') {
+    $rawCmdText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cmdUtf8B64}'))
+    $batPath = Join-Path $jobDir 'exec_${nonce}.cmd'
+    $cmdFileToClean = $batPath
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $batContent = "@echo off\`r\`nchcp 65001 >nul\`r\`n$rawCmdText\`r\`n"
+    [System.IO.File]::WriteAllText($batPath, $batContent, $utf8NoBom)
+    $psi.FileName = 'cmd.exe'
+    $psi.Arguments = '/d /c "' + $batPath + '"'
+  } else {
+    $psi.FileName = 'powershell.exe'
+    $psi.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${psUserB64}'
+  }
+
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $outTask = $p.StandardOutput.ReadToEndAsync()
+  $errTask = $p.StandardError.ReadToEndAsync()
+
+  $timedOut = $false
+  $finished = $p.WaitForExit(${timeoutMs})
+  if (-not $finished) {
+    $timedOut = $true
+    try { & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null } catch {}
+    try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+  }
+  try { [void]$p.WaitForExit(1500) } catch {}
+
+  $stdoutRaw = ''
+  $stderrRaw = ''
+  try { if ($outTask.Wait(2000) -and $null -ne $outTask.Result) { $stdoutRaw = [string]$outTask.Result } } catch {}
+  try { if ($errTask.Wait(2000) -and $null -ne $errTask.Result) { $stderrRaw = [string]$errTask.Result } } catch {}
+
+  $exitCode = if ($timedOut) { 124 } else { [int]$p.ExitCode }
+  $stdoutTrunc = $false
+  $stderrTrunc = $false
+  if ($stdoutRaw.Length -gt ${maxOutputChars}) {
+    $stdoutRaw = $stdoutRaw.Substring(0, ${maxOutputChars})
+    $stdoutTrunc = $true
+  }
+  if ($stderrRaw.Length -gt ${maxOutputChars}) {
+    $stderrRaw = $stderrRaw.Substring(0, ${maxOutputChars})
+    $stderrTrunc = $true
+  }
+
+  $sw.Stop()
+  [PSCustomObject]@{
+    ok = $true
+    computerName = [string]$env:COMPUTERNAME
+    resolvedWorkingDirectory = [string]$resolvedWd
+    executedAs = [string]$execWhoami
+    exitCode = $exitCode
+    timedOut = [bool]$timedOut
+    durationMs = [int]$sw.ElapsedMilliseconds
+    stdout = $stdoutRaw
+    stderr = $stderrRaw
+    stdoutTruncated = [bool]$stdoutTrunc
+    stderrTruncated = [bool]$stderrTrunc
+  } | ConvertTo-Json -Depth 4 -Compress
+} finally {
+  if ($cmdFileToClean -and (Test-Path -LiteralPath $cmdFileToClean)) {
+    Remove-Item -LiteralPath $cmdFileToClean -Force -ErrorAction SilentlyContinue
+  }
+  ${
+    cleanupJobDir
+      ? `if ($jobDir -and (Test-Path -LiteralPath $jobDir)) { Remove-Item -LiteralPath $jobDir -Recurse -Force -ErrorAction SilentlyContinue }`
+      : ''
+  }
+}
+`;
+}
+
+export async function executeEndpointCommandShell(
+  input: HelpdeskTargetInput,
+  options: HelpdeskRemoteCommandInput
+): Promise<HelpdeskRemoteCommandResult> {
+  const rawShell = String(options?.shell || 'powershell').trim().toLowerCase();
+  if (rawShell !== 'cmd' && rawShell !== 'powershell' && rawShell !== 'bash') {
+    throw new HelpdeskCommandExecutionError(
+      'Invalid shell mode. Allowed values: cmd, powershell, bash.',
+      'نوع پوسته دستوری نامعتبر است. مقادیر مجاز: cmd، powershell یا bash.',
+      'INVALID_SHELL',
+      400
+    );
+  }
+  const shell: HelpdeskRemoteShellType = rawShell;
+
+  const rawCtx = String(options?.executionContext || 'domain_admin').trim().toLowerCase();
+  if (rawCtx !== 'domain_admin' && rawCtx !== 'current_user') {
+    throw new HelpdeskCommandExecutionError(
+      'Invalid execution context. Allowed values: domain_admin, current_user.',
+      'سطح دسترسی اجرا نامعتبر است. مقادیر مجاز: domain_admin یا current_user.',
+      'INVALID_CONTEXT',
+      400
+    );
+  }
+  const executionContext: HelpdeskRemoteExecutionContext = rawCtx;
+
+  const command = String(options?.command ?? '').replace(/\r\n/g, '\n');
+  if (!command.trim()) {
+    throw new HelpdeskCommandExecutionError(
+      'Command input cannot be empty.',
+      'متن دستور نمی‌تواند خالی باشد.',
+      'EMPTY_COMMAND',
+      400
+    );
+  }
+  if (command.length > 8000) {
+    throw new HelpdeskCommandExecutionError(
+      'Command exceeds the maximum length of 8,000 characters.',
+      'طول دستور از سقف مجاز ۸۰۰۰ کاراکتر بیشتر است.',
+      'COMMAND_TOO_LONG',
+      400
+    );
+  }
+  if (command.includes('\0')) {
+    throw new HelpdeskCommandExecutionError(
+      'Command contains disallowed NUL control characters.',
+      'دستور شامل کاراکتر کنترلی غیرمجاز است.',
+      'INVALID_CHARACTERS',
+      400
+    );
+  }
+
+  const workingDirectory = String(options?.workingDirectory || '').trim();
+  if (workingDirectory.length > 260 || /[\r\n\0]/.test(workingDirectory)) {
+    throw new HelpdeskCommandExecutionError(
+      'Working directory path is invalid or exceeds 260 characters.',
+      'مسیر پوشه کاری (Working Directory) نامعتبر است یا بیش از ۲۶۰ کاراکتر دارد.',
+      'INVALID_WORKING_DIR',
+      400
+    );
+  }
+
+  const timeoutSeconds = Math.max(5, Math.min(120, Math.floor(Number(options?.timeoutSeconds) || 30)));
+  const maxOutputChars = 131072; // 128 KB per stream to remain safely inside WinRM/JSON bounds
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const workDirB64 = workingDirectory ? Buffer.from(workingDirectory, 'utf8').toString('base64') : '';
+
+  let winPs = '';
+  if (shell === 'bash') {
+    winPs = `
+[PSCustomObject]@{
+  ok = $false
+  errorCode = 'UNSUPPORTED_SHELL_WINDOWS'
+  error = 'Bash shell mode is intended for Linux endpoints. Select Command Prompt (CMD) or PowerShell for Windows workstations.'
+  errorFa = 'پوسته Bash مخصوص سیستم‌های لینوکسی است. برای سیستم‌های ویندوزی از Command Prompt (CMD) یا PowerShell استفاده کنید.'
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+  } else if (executionContext === 'domain_admin') {
+    const innerRunBlock = buildWindowsCommandProcessBlock({
+      shell,
+      command,
+      workDirB64,
+      nonce,
+      timeoutSeconds,
+      maxOutputChars,
+      jobDirExpr: `Join-Path $env:SystemRoot 'Temp\\NetTopoCmd_${nonce}'`,
+      cleanupJobDir: true,
+    });
+    const innerEncoded = encodePowerShellBase64(innerRunBlock);
+    winPs = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+${PS_HELPDESK_DETECT_LOGGED_USER}
+$rawJson = ''
+$rawLines = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '${innerEncoded}'
+if ($rawLines) {
+  $rawJson = ($rawLines | Out-String).Trim()
+}
+if (-not $rawJson) {
+  throw 'Remote shell wrapper did not return execution output.'
+}
+$obj = ConvertFrom-Json -InputObject $rawJson
+if ($obj.ok -eq $false) {
+  $obj | Add-Member -NotePropertyName loggedInUser -NotePropertyValue ([string]$loggedUser) -Force
+  $obj | ConvertTo-Json -Depth 5 -Compress
+  return
+}
+[PSCustomObject]@{
+  ok = $true
+  computerName = [string]$obj.computerName
+  loggedInUser = [string]$loggedUser
+  resolvedWorkingDirectory = [string]$obj.resolvedWorkingDirectory
+  executedAs = [string]$obj.executedAs
+  exitCode = [int]$obj.exitCode
+  timedOut = [bool]$obj.timedOut
+  durationMs = [int]$obj.durationMs
+  stdout = [string]$obj.stdout
+  stderr = [string]$obj.stderr
+  stdoutTruncated = [bool]$obj.stdoutTruncated
+  stderrTruncated = [bool]$obj.stderrTruncated
+} | ConvertTo-Json -Depth 5 -Compress
+`;
+  } else {
+    // current_user: execute inside the currently logged-in desktop user's interactive Windows session
+    const runnerBlock = buildWindowsCommandProcessBlock({
+      shell,
+      command,
+      workDirB64,
+      nonce,
+      timeoutSeconds,
+      maxOutputChars,
+      jobDirExpr: `''`, // replaced dynamically in wrapper below
+      cleanupJobDir: false,
+    });
+
+    winPs = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+${PS_HELPDESK_DETECT_LOGGED_USER}
+if (-not $loggedUser) {
+  [PSCustomObject]@{
+    ok = $false
+    errorCode = 'NO_ACTIVE_USER'
+    error = 'No active interactive Windows user session is currently logged on. Switch execution context to Domain Admin or wait for user sign-in.'
+    errorFa = 'هیچ نشست فعالی از کاربر روی این سیستم لاگین نکرده است؛ برای اجرا، دسترسی را به دامین ادمین تغییر دهید یا منتظر ورود کاربر بمانید.'
+    loggedInUser = ''
+  } | ConvertTo-Json -Depth 4 -Compress
+  return
+}
+$acctTail = if ($loggedUser.Contains('\\')) { $loggedUser.Split('\\')[-1] } else { $loggedUser }
+if ($acctTail -match '^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$') {
+  [PSCustomObject]@{
+    ok = $false
+    errorCode = 'NO_ACTIVE_USER'
+    error = "Detected system account ($loggedUser) instead of an interactive user session."
+    errorFa = "به جای نشست کاربر واقعی، اکانت سیستمی ($loggedUser) تشخیص داده شد."
+    loggedInUser = $loggedUser
+  } | ConvertTo-Json -Depth 4 -Compress
+  return
+}
+
+$profPath = ''
+if ($userSid) {
+  try {
+    $pk = Get-ItemProperty -Path ("Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + $userSid) -ErrorAction SilentlyContinue
+    if ($pk -and $pk.ProfileImagePath) { $profPath = [string]$pk.ProfileImagePath }
+  } catch {}
+}
+$baseTemp = Join-Path $env:SystemRoot 'Temp'
+if ($profPath -and (Test-Path -LiteralPath (Join-Path $profPath 'AppData\\Local\\Temp') -PathType Container)) {
+  $baseTemp = Join-Path $profPath 'AppData\\Local\\Temp'
+}
+$jobDir = Join-Path $baseTemp 'NetTopoCmd_${nonce}'
+New-Item -ItemType Directory -Path $jobDir -Force | Out-Null
+try {
+  & icacls.exe $jobDir /grant "$($loggedUser):(OI)(CI)F" /T /Q 2>$null | Out-Null
+} catch {}
+
+$tName = 'NetTopo_CmdShell_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$resultFile = Join-Path $jobDir 'result.json'
+$resultTmpFile = Join-Path $jobDir 'result.json.tmp'
+
+$innerScriptTemplate = @'
+$ErrorActionPreference = 'Stop'
+$utf8NoBomOut = New-Object System.Text.UTF8Encoding($false)
+$resJsonOut = & {
+__RUNNER_BODY__
+}
+if ($resJsonOut) {
+  $joinedRes = ($resJsonOut | Out-String).Trim()
+  [System.IO.File]::WriteAllText('__RESULT_TMP__', $joinedRes, $utf8NoBomOut)
+  Move-Item -LiteralPath '__RESULT_TMP__' -Destination '__RESULT_FINAL__' -Force
+}
+'@
+
+$innerBody = @'
+${runnerBlock.replace("$jobDir = ''", "$jobDir = '__JOB_DIR__'")}
+'@
+$innerBody = $innerBody.Replace('__JOB_DIR__', $jobDir.Replace("'", "''"))
+$finalInnerScript = $innerScriptTemplate.Replace('__RUNNER_BODY__', $innerBody).Replace('__RESULT_TMP__', $resultTmpFile.Replace("'", "''")).Replace('__RESULT_FINAL__', $resultFile.Replace("'", "''"))
+$finalInnerB64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($finalInnerScript))
+
+try {
+  $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ' + $finalInnerB64)
+  $pri = New-ScheduledTaskPrincipal -UserId $loggedUser -LogonType Interactive -RunLevel Limited
+  $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds ${timeoutSeconds + 15})
+  Register-ScheduledTask -TaskName $tName -Action $act -Principal $pri -Settings $st -Force | Out-Null
+  Start-ScheduledTask -TaskName $tName
+
+  $maxPolls = ${Math.ceil((timeoutSeconds + 12) * 4)}
+  for ($i = 0; $i -lt $maxPolls; $i++) {
+    if (Test-Path -LiteralPath $resultFile) { break }
+    Start-Sleep -Milliseconds 250
+    if (Test-Path -LiteralPath $resultFile) { break }
+    $ti = Get-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue
+    if (-not $ti -or $ti.State -ne 'Running') {
+      Start-Sleep -Milliseconds 350
+      break
+    }
+  }
+
+  if (-not (Test-Path -LiteralPath $resultFile)) {
+    $lastRes = ''
+    try {
+      $tInfo = Get-ScheduledTaskInfo -TaskName $tName -ErrorAction SilentlyContinue
+      if ($tInfo) { $lastRes = (' (LastTaskResult=0x' + ([int64]$tInfo.LastTaskResult).ToString('X') + ')') }
+    } catch {}
+    [PSCustomObject]@{
+      ok = $false
+      errorCode = 'INTERACTIVE_TASK_NO_OUTPUT'
+      error = "Interactive session command for user $loggedUser did not return output$lastRes. Verify the user has an active desktop session."
+      errorFa = "اجرای دستور در نشست کاربر جاری ($loggedUser) خروجی برنگرداند$lastRes. مطمئن شوید کاربر روی سیستم لاگین فعال دارد."
+      loggedInUser = $loggedUser
+    } | ConvertTo-Json -Depth 4 -Compress
+    return
+  }
+
+  $rawOut = [System.IO.File]::ReadAllText($resultFile, [System.Text.Encoding]::UTF8)
+  $obj = ConvertFrom-Json -InputObject $rawOut
+  if ($obj.ok -eq $false) {
+    $obj | Add-Member -NotePropertyName loggedInUser -NotePropertyValue ([string]$loggedUser) -Force
+    $obj | ConvertTo-Json -Depth 5 -Compress
+    return
+  }
+  [PSCustomObject]@{
+    ok = $true
+    computerName = [string]$obj.computerName
+    loggedInUser = [string]$loggedUser
+    resolvedWorkingDirectory = [string]$obj.resolvedWorkingDirectory
+    executedAs = [string]$obj.executedAs
+    exitCode = [int]$obj.exitCode
+    timedOut = [bool]$obj.timedOut
+    durationMs = [int]$obj.durationMs
+    stdout = [string]$obj.stdout
+    stderr = [string]$obj.stderr
+    stdoutTruncated = [bool]$obj.stdoutTruncated
+    stderrTruncated = [bool]$obj.stderrTruncated
+  } | ConvertTo-Json -Depth 5 -Compress
+} finally {
+  Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+  if (Test-Path -LiteralPath $jobDir) {
+    Remove-Item -LiteralPath $jobDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+`;
+  }
+
+  const cmdUtf8B64ForLinux = Buffer.from(command, 'utf8').toString('base64');
+  const linuxSh = `
+python3 - <<'PY'
+import base64, json, os, pwd, shutil, socket, subprocess, time
+
+shell_mode = "${shell}"
+exec_ctx = "${executionContext}"
+cmd_text = base64.b64decode("${cmdUtf8B64ForLinux}").decode("utf-8", errors="replace")
+req_wd = base64.b64decode("${workDirB64}").decode("utf-8", errors="replace").strip() if "${workDirB64}" else ""
+timeout_sec = ${timeoutSeconds}
+max_chars = ${maxOutputChars}
+hostname = socket.gethostname()
+
+def detect_logged_user():
+    try:
+        out = subprocess.check_output(["loginctl", "list-sessions", "--no-legend"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            cols = line.split()
+            if len(cols) >= 3 and cols[2] != "root":
+                return cols[2]
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["who"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            cols = line.split()
+            if cols and cols[0] != "root":
+                return cols[0]
+    except Exception:
+        pass
+    return ""
+
+logged_user = detect_logged_user()
+
+if shell_mode == "cmd":
+    print(json.dumps({
+        "ok": False,
+        "errorCode": "UNSUPPORTED_SHELL_LINUX",
+        "error": "Windows Command Prompt (cmd.exe) is not supported on Linux endpoints. Select PowerShell (pwsh) or Bash.",
+        "errorFa": "پوسته Command Prompt ویندوز (cmd.exe) روی سیستم‌های لینوکسی پشتیبانی نمی‌شود. از Bash یا PowerShell استفاده کنید.",
+        "loggedInUser": logged_user,
+    }))
+    raise SystemExit(0)
+
+target_user = ""
+if exec_ctx == "current_user":
+    if not logged_user:
+        print(json.dumps({
+            "ok": False,
+            "errorCode": "NO_ACTIVE_USER",
+            "error": "No active non-root user session is currently logged on this Linux endpoint.",
+            "errorFa": "هیچ نشست فعال غیرروت روی این سیستم لینوکسی لاگین نکرده است.",
+            "loggedInUser": "",
+        }))
+        raise SystemExit(0)
+    target_user = logged_user
+
+if req_wd:
+    if not os.path.isdir(req_wd):
+        print(json.dumps({
+            "ok": False,
+            "errorCode": "INVALID_WORKING_DIR",
+            "error": f"Working directory does not exist on endpoint: {req_wd}",
+            "errorFa": f"مسیر کاری (Working Directory) روی سیستم مقصد یافت نشد: {req_wd}",
+            "loggedInUser": logged_user,
+        }))
+        raise SystemExit(0)
+    resolved_wd = os.path.abspath(req_wd)
+else:
+    if target_user:
+        try:
+            resolved_wd = pwd.getpwnam(target_user).pw_dir or "/"
+        except Exception:
+            resolved_wd = "/"
+    else:
+        resolved_wd = os.path.expanduser("~") or "/"
+
+argv = None
+if shell_mode == "powershell":
+    pwsh_bin = shutil.which("pwsh")
+    if not pwsh_bin:
+        print(json.dumps({
+            "ok": False,
+            "errorCode": "PWSH_NOT_INSTALLED",
+            "error": "PowerShell Core (pwsh) is not installed on this Linux endpoint. Switch shell mode to Bash.",
+            "errorFa": "پاورشل لینوکس (pwsh) روی این سیستم نصب نیست. حالت پوسته را روی Bash قرار دهید.",
+            "loggedInUser": logged_user,
+        }))
+        raise SystemExit(0)
+    encoded_pwsh = base64.b64encode(cmd_text.encode("utf-16-le")).decode("ascii")
+    inner_argv = [pwsh_bin, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_pwsh]
+else:
+    bash_bin = shutil.which("bash") or "/bin/sh"
+    inner_argv = [bash_bin, "-lc", cmd_text]
+
+if target_user:
+    argv = ["sudo", "-n", "-u", target_user, "-H", *inner_argv]
+else:
+    argv = inner_argv
+
+exec_as = target_user or pwd.getpwuid(os.geteuid()).pw_name
+t0 = time.monotonic()
+timed_out = False
+stdout_raw = ""
+stderr_raw = ""
+exit_code = 0
+
+try:
+    proc = subprocess.run(argv, cwd=resolved_wd, capture_output=True, text=True, timeout=timeout_sec)
+    stdout_raw = proc.stdout or ""
+    stderr_raw = proc.stderr or ""
+    exit_code = int(proc.returncode)
+except subprocess.TimeoutExpired as te:
+    timed_out = True
+    exit_code = 124
+    stdout_raw = (te.stdout.decode("utf-8", errors="replace") if isinstance(te.stdout, bytes) else (te.stdout or ""))
+    stderr_raw = (te.stderr.decode("utf-8", errors="replace") if isinstance(te.stderr, bytes) else (te.stderr or ""))
+except Exception as ex:
+    exit_code = 1
+    stderr_raw = str(ex)
+
+duration_ms = int((time.monotonic() - t0) * 1000)
+stdout_trunc = len(stdout_raw) > max_chars
+stderr_trunc = len(stderr_raw) > max_chars
+if stdout_trunc:
+    stdout_raw = stdout_raw[:max_chars]
+if stderr_trunc:
+    stderr_raw = stderr_raw[:max_chars]
+
+print(json.dumps({
+    "ok": True,
+    "computerName": hostname,
+    "loggedInUser": logged_user,
+    "resolvedWorkingDirectory": resolved_wd,
+    "executedAs": exec_as,
+    "exitCode": exit_code,
+    "timedOut": timed_out,
+    "durationMs": duration_ms,
+    "stdout": stdout_raw,
+    "stderr": stderr_raw,
+    "stdoutTruncated": stdout_trunc,
+    "stderrTruncated": stderr_trunc,
+}))
+PY
+`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: (timeoutSeconds + 25) * 1000 },
+    winPs,
+    linuxSh
+  );
+
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'remote command execution');
+  if (parsed?.ok === false) {
+    const code = String(parsed.errorCode || 'COMMAND_EXEC_FAILED');
+    const status = code === 'NO_ACTIVE_USER' ? 409 : code.startsWith('INVALID_') || code.startsWith('UNSUPPORTED_') || code === 'PWSH_NOT_INSTALLED' ? 400 : 502;
+    throw new HelpdeskCommandExecutionError(
+      String(parsed.error || 'Command execution could not be completed.'),
+      String(parsed.errorFa || parsed.error || 'اجرای دستور روی سیستم مقصد با خطا مواجه شد.'),
+      code,
+      status
+    );
+  }
+
+  const exitCode = Number(parsed?.exitCode ?? 0);
+  const timedOut = Boolean(parsed?.timedOut);
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname: String(parsed?.computerName || ''),
+    shell,
+    executionContext,
+    command,
+    workingDirectory,
+    resolvedWorkingDirectory: String(parsed?.resolvedWorkingDirectory || workingDirectory || ''),
+    executedAs: String(parsed?.executedAs || input.username || ''),
+    loggedInUser: String(parsed?.loggedInUser || ''),
+    sessionUsername: String(input.username || ''),
+    exitCode,
+    success: !timedOut && exitCode === 0,
+    timedOut,
+    durationMs: Math.max(0, Number(parsed?.durationMs) || 0),
+    stdout: String(parsed?.stdout || ''),
+    stderr: String(parsed?.stderr || ''),
+    stdoutTruncated: Boolean(parsed?.stdoutTruncated),
+    stderrTruncated: Boolean(parsed?.stderrTruncated),
+    executedAt: new Date().toISOString(),
+  };
+}
+
 
 
 

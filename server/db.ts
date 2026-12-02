@@ -817,6 +817,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskBrowserHistory: false,
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
+    canExecuteHelpdeskCommands: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -938,6 +939,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskBrowserHistory: false,
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
+    canExecuteHelpdeskCommands: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -1059,6 +1061,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskBrowserHistory: true,
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
+    canExecuteHelpdeskCommands: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -2224,6 +2227,11 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
           isSuper ||
           isHelpdesk ||
           (Boolean(pData.canViewHelpdeskCredentials) && Boolean(pData.canExecuteHelpdeskActions));
+        changed = true;
+      }
+      if (pData.canExecuteHelpdeskCommands === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        pData.canExecuteHelpdeskCommands = isSuper;
         changed = true;
       }
       if (pData.canViewHelpdeskUsers === undefined) {
@@ -5580,6 +5588,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskBrowserHistory: false,
       canViewHelpdeskCredentials: false,
       canManageHelpdeskCredentials: false,
+      canExecuteHelpdeskCommands: false,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -5972,6 +5981,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskBrowserHistory: true,
       canViewHelpdeskCredentials: true,
       canManageHelpdeskCredentials: true,
+      canExecuteHelpdeskCommands: true,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -6125,6 +6135,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskBrowserHistory: false,
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
+    canExecuteHelpdeskCommands: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],

@@ -187,6 +187,7 @@ import {
   HelpdeskMappedShareRegistryBackupRecord,
   backupHelpdeskSharesRegistry,
   listHelpdeskSharesRegistryBackups,
+  executeHelpdeskRemoteCommand,
 } from '../services/api';
 import {
   HelpdeskSubTab,
@@ -222,6 +223,7 @@ import { SwitchPortTab } from './helpdesk/SwitchPortTab';
 import { BrowserHistoryTab } from './helpdesk/BrowserHistoryTab';
 import { BrowserManageTab } from './helpdesk/BrowserManageTab';
 import { CredentialManagerTab } from './helpdesk/CredentialManagerTab';
+import { CommandShellTab } from './helpdesk/CommandShellTab';
 import { EndpointSessionReportModal } from './helpdesk/EndpointSessionReportModal';
 import {
   HelpdeskReportSectionId,
@@ -414,6 +416,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               (effectivePolicy?.canManageHelpdeskCredentials !== undefined
                 ? effectivePolicy.canManageHelpdeskCredentials === true
                 : effectivePolicy?.canExecuteHelpdeskActions === true))
+        );
+  const [serverCanExecuteCommands, setServerCanExecuteCommands] = useState<boolean | null>(null);
+  const canExecuteCommands =
+    serverCanExecuteCommands !== null
+      ? serverCanExecuteCommands
+      : Boolean(
+          hasElevatedHelpdesk ||
+            (canExecuteActions && effectivePolicy?.canExecuteHelpdeskCommands === true)
         );
 
   // Volatile JS RAM-Only Session State (preserved across sidebar page navigation, NEVER stored in localStorage or DB!)
@@ -893,6 +903,22 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setReliabilityError = setRamField('reliabilityError');
   const reliabilityDays = ram.reliabilityDays;
   const setReliabilityDays = setRamField('reliabilityDays');
+
+  // Command Prompt & PowerShell Remote Execution Tab (RAM session state)
+  const commandShellSelectedShell = ram.commandShellSelectedShell;
+  const setCommandShellSelectedShell = setRamField('commandShellSelectedShell');
+  const commandShellSelectedContext = ram.commandShellSelectedContext;
+  const setCommandShellSelectedContext = setRamField('commandShellSelectedContext');
+  const commandShellWorkingDir = ram.commandShellWorkingDir;
+  const setCommandShellWorkingDir = setRamField('commandShellWorkingDir');
+  const commandShellTimeoutSec = ram.commandShellTimeoutSec;
+  const setCommandShellTimeoutSec = setRamField('commandShellTimeoutSec');
+  const commandShellHistory = ram.commandShellHistory;
+  const setCommandShellHistory = setRamField('commandShellHistory');
+  const runningCommandShell = ram.runningCommandShell;
+  const setRunningCommandShell = setRamField('runningCommandShell');
+  const commandShellError = ram.commandShellError;
+  const setCommandShellError = setRamField('commandShellError');
   const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
   const [selectedReliabilityErrorGroup, setSelectedReliabilityErrorGroup] =
     useState<HelpdeskReliabilityGroupedError | null>(null);
@@ -1011,6 +1037,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         if (typeof res.permissions?.canManageHelpdeskCredentials === 'boolean') {
           setServerCanManageCredentials(res.permissions.canManageHelpdeskCredentials);
         }
+        if (typeof res.permissions?.canExecuteHelpdeskCommands === 'boolean') {
+          setServerCanExecuteCommands(res.permissions.canExecuteHelpdeskCommands);
+        }
         if (typeof res.permissions?.canViewAllConnectionHistory === 'boolean') {
           setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         }
@@ -1028,7 +1057,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     if (!canViewCredentials && activeSubTab === 'credentials') {
       setActiveSubTab('health');
     }
-  }, [canViewBrowserHistory, canViewCredentials, activeSubTab]);
+    if (!canExecuteCommands && activeSubTab === 'command_shell') {
+      setActiveSubTab('health');
+    }
+  }, [canViewBrowserHistory, canViewCredentials, canExecuteCommands, activeSubTab]);
 
   // Hydrate proxy/gateway form inputs when remounting with an active network snapshot in RAM
   const syncNetworkFormDefaults = useCallback((netData: any) => {
@@ -3522,6 +3554,46 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       );
     } finally {
       setSendingEndpointMsg(false);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleExecuteCommandShell = async (rawCommand: string) => {
+    if (!canExecuteCommands) {
+      setCommandShellError(
+        isEn
+          ? 'Access denied: Executing Command Prompt or PowerShell commands requires Super Admin, Domain Admin, or explicit RBAC permission (canExecuteHelpdeskCommands).'
+          : 'عدم دسترسی: اجرای دستورات Command Prompt و PowerShell نیازمند نقش سوپرادمین، دامین ادمین یا مجوز صریح RBAC است.'
+      );
+      return;
+    }
+    const payload = buildPayload();
+    if (!payload) return;
+    if (!rawCommand.trim()) return;
+
+    setRunningCommandShell(true);
+    setCommandShellError(null);
+    try {
+      const res = await executeHelpdeskRemoteCommand({
+        ...payload,
+        shell: commandShellSelectedShell,
+        executionContext: commandShellSelectedContext,
+        command: rawCommand,
+        workingDirectory: commandShellWorkingDir.trim() || undefined,
+        timeoutSeconds: commandShellTimeoutSec,
+      });
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setCommandShellHistory((prev) => [{ id: entryId, result: res.data }, ...(prev || [])].slice(0, 60));
+    } catch (err: any) {
+      setCommandShellError(
+        (isEn ? err?.message : err?.errorFa || err?.message) ||
+          (isEn
+            ? 'Failed to execute remote command on the target workstation.'
+            : 'خطا در اجرای دستور روی سیستم مقصد.')
+      );
+    } finally {
+      setRunningCommandShell(false);
       notifyHelpdeskAuditUpdated();
     }
   };
@@ -6288,6 +6360,16 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'System Repair, GPO & AD Members',
             labelFa: 'تعمیر سیستم، GPO و اعضای AD',
           },
+          ...(canExecuteCommands
+            ? [
+                {
+                  id: 'command_shell' as HelpdeskSubTab,
+                  icon: Terminal,
+                  labelEn: 'Command Prompt & PowerShell',
+                  labelFa: 'Command Prompt و PowerShell',
+                },
+              ]
+            : []),
           {
             id: 'hardware_domain' as HelpdeskSubTab,
             icon: BatteryCharging,
@@ -6342,6 +6424,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'browser_manage' && loadingBrowserManage) ||
             (tab.id === 'browser_history' && loadingBrowserHistory) ||
             (tab.id === 'maintenance' && (loadingGpo || loadingDomainUser || loadingDiskHealth)) ||
+            (tab.id === 'command_shell' && runningCommandShell) ||
             (tab.id === 'hardware_domain' && loadingBattery) ||
             (tab.id === 'history' && loadingHistory);
           const hasTabData =
@@ -6364,6 +6447,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'browser_manage' && Boolean(browserManageData)) ||
             (tab.id === 'browser_history' && Boolean(browserHistoryData)) ||
             (tab.id === 'maintenance' && Boolean(gpoData || domainUserData || diskHealthData)) ||
+            (tab.id === 'command_shell' && commandShellHistory.length > 0) ||
             (tab.id === 'hardware_domain' && Boolean(batteryData)) ||
             (tab.id === 'history' && Boolean(historyStats?.totalConnections));
           const hasSecurityDisableAlert =
@@ -17195,6 +17279,47 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           hoursBack={browserHistoryHoursBack}
           onChangeHoursBack={setBrowserHistoryHoursBack}
           onFetchHistory={handleInspectBrowserHistory}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 7C: COMMAND PROMPT & POWERSHELL REMOTE EXECUTION                */}
+      {/* =================================================================== */}
+      {activeSubTab === 'command_shell' && canExecuteCommands && (
+        <CommandShellTab
+          isLightMode={isLightMode}
+          isEn={isEn}
+          targetIp={targetIp}
+          hostname={activeSessionSummary?.hostname || healthData?.hostname || ''}
+          osFamily={activeSessionSummary?.osFamily || healthData?.osFamily || 'unknown'}
+          sessionUsername={username}
+          detectedLoggedInUser={
+            activeSessionSummary?.loggedInUser ||
+            detectedEndpointActiveUser ||
+            commandShellHistory[0]?.result?.loggedInUser ||
+            ''
+          }
+          hasCredentials={Boolean(targetIp.trim() && username.trim() && password)}
+          canExecuteCommands={canExecuteCommands}
+          canViewSecurityAv={canRunDiagnostics}
+          canControlAntivirus={canExecuteActions}
+          selectedShell={commandShellSelectedShell}
+          selectedContext={commandShellSelectedContext}
+          workingDirectory={commandShellWorkingDir}
+          timeoutSeconds={commandShellTimeoutSec}
+          history={commandShellHistory}
+          running={runningCommandShell}
+          error={commandShellError}
+          onChangeShell={setCommandShellSelectedShell}
+          onChangeContext={setCommandShellSelectedContext}
+          onChangeWorkingDirectory={setCommandShellWorkingDir}
+          onChangeTimeoutSeconds={setCommandShellTimeoutSec}
+          onExecute={handleExecuteCommandShell}
+          onClearHistory={() => {
+            setCommandShellHistory([]);
+            setCommandShellError(null);
+          }}
+          onNavigateToSecurityAv={() => setActiveSubTab('security_av')}
         />
       )}
 

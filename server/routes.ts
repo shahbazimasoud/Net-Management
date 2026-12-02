@@ -142,6 +142,10 @@ import {
   HelpdeskCredentialActionType,
   backupEndpointMappedSharesRegistry,
   restoreEndpointMappedSharesRegistry,
+  executeEndpointCommandShell,
+  HelpdeskCommandExecutionError,
+  HelpdeskRemoteShellType,
+  HelpdeskRemoteExecutionContext,
 } from './helpdeskService';
 import {
   HelpdeskMappedShareRegistryBackupRecord,
@@ -7995,6 +7999,7 @@ async function resolveHelpdeskAuth(
     | 'browser_history'
     | 'credentials_view'
     | 'credentials_manage'
+    | 'command_shell'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8098,6 +8103,10 @@ async function resolveHelpdeskAuth(
       (effectivePolicy?.canManageHelpdeskCredentials !== undefined
         ? effectivePolicy.canManageHelpdeskCredentials === true
         : effectivePolicy?.canExecuteHelpdeskActions === true));
+  // HelpDesk Remote Command Prompt & PowerShell (strict RBAC: Super Admin, Domain Admin, or explicit canExecuteHelpdeskCommands)
+  const canExecuteCommands =
+    hasFullHelpdeskAccess ||
+    (canActions && effectivePolicy?.canExecuteHelpdeskCommands === true);
 
   const allowed =
     requiredPerm === 'status'
@@ -8154,6 +8163,8 @@ async function resolveHelpdeskAuth(
       ? canViewCredentials
       : requiredPerm === 'credentials_manage'
       ? canManageCredentials
+      : requiredPerm === 'command_shell'
+      ? canExecuteCommands
       : canPowerControl;
 
   if (!allowed) {
@@ -8285,6 +8296,10 @@ async function resolveHelpdeskAuth(
       credentials_manage: {
         en: 'Access denied: Your policy does not permit deleting cached credentials or purging auth caches (canManageHelpdeskCredentials).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز حذف کرندشیال‌ها و پاک‌سازی کش احراز هویت (canManageHelpdeskCredentials) است.',
+      },
+      command_shell: {
+        en: 'Access denied: Executing remote Command Prompt (CMD) or PowerShell commands requires Super Admin, Domain Admin, or explicit RBAC permission (canExecuteHelpdeskCommands).',
+        fa: 'عدم دسترسی: اجرای مستقیم دستورات Command Prompt و PowerShell نیازمند نقش سوپرادمین، دامین ادمین یا مجوز صریح RBAC (canExecuteHelpdeskCommands) است.',
       },
     };
 
@@ -8447,6 +8462,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskBrowserHistory: canViewBrowserHistory,
       canViewHelpdeskCredentials: canViewCredentials,
       canManageHelpdeskCredentials: canManageCredentials,
+      canExecuteHelpdeskCommands: canExecuteCommands,
     },
   };
 }
@@ -14828,6 +14844,119 @@ apiRouter.post('/helpdesk/credentials/action', async (req: Request, res: Respons
       success: false,
       error: msg,
       errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// Lightweight per-actor burst limit for interactive Command Prompt / PowerShell troubleshooting (30 cmds / 60s)
+const helpdeskShellBurstTimestamps = new Map<string, number[]>();
+
+// POST /helpdesk/command/execute - Remote Command Prompt (CMD) & PowerShell Execution (Domain Admin vs Current Logged-In User)
+apiRouter.post('/helpdesk/command/execute', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'command_shell');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rlStatus = getHelpdeskRateLimitStatus(auth.actorName);
+  if (rlStatus.isFrozen) {
+    return res.status(429).json({
+      success: false,
+      error: `Safety circuit breaker is temporarily active until ${rlStatus.freezeUntilIso}. Remote command execution is paused.`,
+      errorFa: `محدودیت امنیتی تا ساعت ${rlStatus.freezeUntilIso} فعال است و اجرای دستور موقتاً متوقف شده است.`,
+      rateLimit: rlStatus,
+    });
+  }
+
+  const now = Date.now();
+  const actorKey = String(auth.actorName || 'anonymous').trim().toLowerCase();
+  const recentShellHits = (helpdeskShellBurstTimestamps.get(actorKey) || []).filter((ts) => now - ts <= 60_000);
+  if (recentShellHits.length >= 30) {
+    return res.status(429).json({
+      success: false,
+      error: 'Command shell burst limit reached (max 30 commands per minute). Please wait a few seconds before running another command.',
+      errorFa: 'سقف ارسال سریع دستور (حداکثر ۳۰ دستور در دقیقه) پر شده است. لطفاً چند ثانیه صبر کنید.',
+      rateLimit: rlStatus,
+    });
+  }
+  recentShellHits.push(now);
+  helpdeskShellBurstTimestamps.set(actorKey, recentShellHits);
+
+  const shell = String(req.body?.shell || 'powershell').trim().toLowerCase() as HelpdeskRemoteShellType;
+  const executionContext = String(req.body?.executionContext || 'domain_admin').trim().toLowerCase() as HelpdeskRemoteExecutionContext;
+  const command = String(req.body?.command ?? '');
+  const workingDirectory = req.body?.workingDirectory ? String(req.body.workingDirectory) : '';
+  const timeoutSeconds = req.body?.timeoutSeconds !== undefined ? Number(req.body.timeoutSeconds) : 30;
+  const cmdPreview = command.trim().replace(/\s+/g, ' ').slice(0, 180);
+
+  try {
+    const data = await executeEndpointCommandShell(target, {
+      shell,
+      executionContext,
+      command,
+      workingDirectory,
+      timeoutSeconds,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: `helpdesk_command_shell_${data.shell}_${data.executionContext}`,
+      title: `اجرای دستور ${data.shell.toUpperCase()} (${data.executionContext === 'current_user' ? 'کاربر جاری' : 'دامین ادمین'}) روی ${data.targetIp}`,
+      title_en: `HelpDesk ${data.shell.toUpperCase()} Command (${data.executionContext === 'current_user' ? 'Current User' : 'Domain Admin'}) on ${data.targetIp}`,
+      details: `کاربر اجراکننده روی سیستم: ${data.executedAs || '-'} | کد خروج: ${data.exitCode}${data.timedOut ? ' (تایم‌اوت)' : ''} | دستور: ${cmdPreview}`,
+      details_en: `Executed as: ${data.executedAs || '-'} | Exit Code: ${data.exitCode}${data.timedOut ? ' (Timed Out)' : ''} | Command: ${cmdPreview}`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'warning',
+      severity: data.executionContext === 'domain_admin' ? 'warning' : 'info',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          targetIp: data.targetIp,
+          hostname: data.hostname,
+          shell: data.shell,
+          executionContext: data.executionContext,
+          executedAs: data.executedAs,
+          loggedInUser: data.loggedInUser,
+          exitCode: data.exitCode,
+          timedOut: data.timedOut,
+          durationMs: data.durationMs,
+          commandPreview: cmdPreview,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const isCmdErr = err instanceof HelpdeskCommandExecutionError;
+    const msg = String(err?.message || 'Failed to execute command on target endpoint.');
+    const msgFa = isCmdErr ? err.errorFa : msg;
+    const statusCode = isCmdErr ? err.statusCode : /invalid|blocked|required|empty|too long/i.test(msg) ? 400 : 502;
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_command_shell_failed',
+      title: `خطا در اجرای دستور ${shell.toUpperCase()} روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk ${shell.toUpperCase()} Command Failed on ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: {
+        shell,
+        executionContext,
+        commandPreview: cmdPreview,
+        errorCode: isCmdErr ? err.errorCode : undefined,
+      },
+    });
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: msgFa,
+      errorCode: isCmdErr ? err.errorCode : undefined,
       rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
     });
   }
