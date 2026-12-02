@@ -440,6 +440,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewAllHelpdeskHistory: false,
       canViewHelpdeskBrowserHistory: false,
       canExecuteHelpdeskCommands: false,
+      canInstallHelpdeskSoftware: false,
       canViewHelpdeskHealthTab: false,
       canViewHelpdeskLoginsTab: false,
       canViewHelpdeskDisksSharesTab: false,

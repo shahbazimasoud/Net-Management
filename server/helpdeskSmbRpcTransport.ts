@@ -2264,3 +2264,76 @@ export async function openSmbRpcPersistentShellBridge(
     throw err;
   }
 }
+
+export async function stageTempFileViaAdminSmb(opts: {
+  host: string;
+  port?: number;
+  username: string;
+  password: string;
+  adminTempFileName: string;
+  data: Buffer;
+  timeoutMs?: number;
+}): Promise<{ serverDomain: string; remoteRelPath: string }> {
+  const safeName = String(opts.adminTempFileName || '').trim();
+  if (
+    !safeName ||
+    safeName.length > 180 ||
+    /[\\/:*?"<>|\x00-\x1F\x7F]/.test(safeName) ||
+    safeName.includes('..')
+  ) {
+    throw new Error('Invalid temporary staging filename for SMB ADMIN$ transfer.');
+  }
+  const relPath = `Temp\\${safeName}`;
+  const client = new Smb2Client(
+    opts.host,
+    opts.port || 445,
+    Math.max(15000, Math.min(60000, opts.timeoutMs || 30000))
+  );
+  let adminTreeId: number | null = null;
+  try {
+    await client.connect();
+    await client.negotiate();
+    const { serverDomain } = await client.authenticate(opts.username, opts.password);
+    adminTreeId = await client.treeConnect('ADMIN$');
+    await client.writeFileAll(adminTreeId, relPath, opts.data);
+    return { serverDomain, remoteRelPath: relPath };
+  } finally {
+    if (adminTreeId !== null) {
+      await client.treeDisconnect(adminTreeId).catch(() => {});
+    }
+    await client.logoff().catch(() => {});
+    client.destroy();
+  }
+}
+
+export async function deleteTempFileViaAdminSmb(opts: {
+  host: string;
+  port?: number;
+  username: string;
+  password: string;
+  adminTempFileName: string;
+}): Promise<void> {
+  const safeName = String(opts.adminTempFileName || '').trim();
+  if (!safeName || /[\\/:*?"<>|\x00-\x1F\x7F]/.test(safeName) || safeName.includes('..')) {
+    return;
+  }
+  const relPath = `Temp\\${safeName}`;
+  const client = new Smb2Client(opts.host, opts.port || 445, 12000);
+  let adminTreeId: number | null = null;
+  try {
+    await client.connect();
+    await client.negotiate();
+    await client.authenticate(opts.username, opts.password);
+    adminTreeId = await client.treeConnect('ADMIN$');
+    await client.deleteFileBestEffort(adminTreeId, relPath);
+  } catch {
+    // Best-effort cleanup only
+  } finally {
+    if (adminTreeId !== null) {
+      await client.treeDisconnect(adminTreeId).catch(() => {});
+    }
+    await client.logoff().catch(() => {});
+    client.destroy();
+  }
+}
+

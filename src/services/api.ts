@@ -1083,6 +1083,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskSwitchPortTab?: boolean;
     canViewHelpdeskPrintersTab?: boolean;
     canViewHelpdeskProgramsTab?: boolean;
+    canInstallHelpdeskSoftware?: boolean;
     canViewHelpdeskRegionFontsTab?: boolean;
     canViewHelpdeskSecurityAvTab?: boolean;
     canViewHelpdeskBrowserManageTab?: boolean;
@@ -3092,6 +3093,68 @@ export async function uninstallHelpdeskProgram(
     body: JSON.stringify(payload),
   });
   if (!res.ok) await parseErrorAndThrow(res, 'Failed to uninstall application from endpoint');
+  return res.json();
+}
+
+export async function checkHelpdeskWingetUpgrades(payload: HelpdeskConnectionPayload): Promise<{
+  success: boolean;
+  data: any;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/programs/winget-check`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to scan package updates on endpoint');
+  return res.json();
+}
+
+export async function searchHelpdeskWingetCatalog(
+  payload: HelpdeskConnectionPayload & { query: string }
+): Promise<{
+  success: boolean;
+  data: any;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/programs/winget-search`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to search software repository catalog');
+  return res.json();
+}
+
+export async function installHelpdeskProgram(
+  payload: HelpdeskConnectionPayload & {
+    sourceType: 'winget' | 'unc_or_url' | 'uploaded_file';
+    wingetAction?: 'install' | 'upgrade';
+    packageId?: string;
+    packageIds?: string[];
+    upgradeAll?: boolean;
+    scope?: 'machine' | 'user' | 'default';
+    sourceUrlOrUnc?: string;
+    fileName?: string;
+    fileContentBase64?: string;
+    installerType?: 'auto' | 'msi' | 'exe' | 'msix' | 'deb' | 'rpm';
+    silentArgs?: string;
+    expectedSha256?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: any;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/programs/install`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to deploy or upgrade software package on endpoint');
   return res.json();
 }
 

@@ -337,6 +337,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canExecuteHelpdeskCommands:
         initialPolicy.canExecuteHelpdeskCommands ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      canInstallHelpdeskSoftware:
+        initialPolicy.canInstallHelpdeskSoftware ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.id === 'policy-helpdesk' ||
+            (initialPolicy.canViewHelpdesk !== false &&
+              (initialPolicy.canViewHelpdeskProgramsTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
+              initialPolicy.canExecuteHelpdeskActions === true)
+        ),
       ...((): Partial<AccessPolicy> => {
         const isElev =
           initialPolicy.id === 'policy-super-admin' ||
@@ -893,6 +903,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canExecuteHelpdeskCommands:
           initialPolicy.canExecuteHelpdeskCommands ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        canInstallHelpdeskSoftware:
+          initialPolicy.canInstallHelpdeskSoftware ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.id === 'policy-helpdesk' ||
+              (initialPolicy.canViewHelpdesk !== false &&
+                (initialPolicy.canViewHelpdeskProgramsTab ?? initialPolicy.canRunHelpdeskDiagnostics) === true &&
+                initialPolicy.canExecuteHelpdeskActions === true)
+          ),
         ...((): Partial<AccessPolicy> => {
           const isElev =
             initialPolicy.id === 'policy-super-admin' ||
@@ -2058,6 +2078,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canSendHelpdeskMessage: enabled,
         canViewAllHelpdeskHistory: enabled,
         canManageHelpdeskCredentials: enabled,
+        canInstallHelpdeskSoftware: enabled,
         canExportHelpdeskFortigateReports: enabled,
       };
     });
@@ -9420,12 +9441,12 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                       {
                         key: 'canViewHelpdeskProgramsTab',
                         tabNum: 10,
-                        labelEn: 'Installed Programs (Add / Remove)',
-                        labelFa: 'برنامه‌های نصب‌شده (Add / Remove)',
-                        descEn: 'Enumerate installed MSI/EXE/Linux packages with optional remote uninstall action',
-                        descFa: 'مشاهده فهرست نرم‌افزارهای نصب‌شده سیستم/کاربر و امکان حذف کنترل‌شده برنامه‌ها',
-                        whatEn: 'Grants access to Tab 10 (Installed Programs Inventory & Uninstall) inside Endpoint HelpDesk.',
-                        whatFa: 'مجوز مشاهده تب ۱۰ (لیست نرم‌افزارهای نصب‌شده و امکان حذف از راه دور در صورت داشتن مجوز عملیات).',
+                        labelEn: 'Installed Programs & Software Push (Add / Remove)',
+                        labelFa: 'برنامه‌های نصب‌شده و استقرار نرم‌افزار (Add / Remove)',
+                        descEn: 'Enumerate installed MSI/EXE/Linux packages, inspect Winget upgrades & optionally push/uninstall apps',
+                        descFa: 'مشاهده نرم‌افزارهای نصب‌شده، بررسی آپدیت‌های Winget و امکان نصب یا حذف از راه دور (با مجوز عملیات)',
+                        whatEn: 'Grants access to Tab 10 (Add / Remove Programs, Winget Catalog & Remote Software Deployment) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۱۰ (لیست نرم‌افزارهای نصب‌شده، بررسی آپدیت‌ها و نصب/حذف کنترل‌شده در صورت داشتن مجوز عملیاتی).',
                         whyEn: 'Prevents unauthorized software inventory scraping or unintended uninstallation of business applications.',
                         whyFa: 'از مشاهده یا حذف غیرمجاز نرم‌افزارهای سازمانی روی سیستم کاربران جلوگیری می‌کند.',
                         exampleEn: 'Enabled for Desktop Engineering & HelpDesk Tier-2 Technicians',
@@ -9909,6 +9930,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'مجوز خروجی گرفتن گزارش‌های حساس ترافیکی و وب‌گردی را از مشاهده داشبورد تفکیک می‌کند.',
                         example: 'Enabled for Security Managers, NOC Leads & Administrators',
                         exampleFa: 'فعال برای مدیران امنیت، سرپرستان NOC و ادمین‌ها',
+                      },
+                      {
+                        key: 'canInstallHelpdeskSoftware',
+                        labelEn: 'HelpDesk: Remote Software Install, Winget Upgrade & MSI/EXE Push (Tab 10)',
+                        labelFa: 'هلپ‌دسک: نصب و ارتقای از راه دور نرم‌افزار (Winget / MSI / EXE - تب ۱۰)',
+                        descEn: 'Push MSI/EXE/DEB/RPM packages, install from UNC/URL, and trigger Winget upgrades inside Tab 10',
+                        descFa: 'اجرای نصب بی‌صدا (Silent) بسته‌های MSI/EXE، ارتقای دسته‌جمعی Winget و نصب از مسیر شبکه/لینک در تب ۱۰',
+                        what: 'Authorizes remote software installation, batch Winget upgrades, and silent MSI/EXE binary push inside Tab 10.',
+                        whatFa: 'مجوز نصب از راه دور بسته‌های نرم‌افزاری (Winget، مسیر شبکه UNC، لینک یا آپلود مستقیم MSI/EXE) در تب برنامه‌ها.',
+                        why: 'Separates read-only installed software & upgrade auditing from deploying new executables onto user workstations.',
+                        whyFa: 'بررسی لیست برنامه‌ها و آپدیت‌های موجود را از عملیات پرریسک نصب و اجرای فایل‌های نصاب روی سیستم کاربران تفکیک می‌کند.',
+                        example: 'Enabled for Desktop Engineers & Tier-2 HelpDesk; disabled for Read-Only Auditors',
+                        exampleFa: 'فعال برای مهندسان دسکتاپ و پشتیبان‌های سطح ۲؛ غیرفعال برای ناظران فقط‌خواندنی',
                       },
                     ].map((item) => {
                       const isChecked = Boolean((draftPolicy as any)[item.key]);

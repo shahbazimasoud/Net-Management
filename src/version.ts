@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.538.0';
+export const APP_VERSION = '1.539.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.539.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'نصب و ارتقای از راه دور نرم‌افزار (Winget / MSI / EXE / URL / UNC) در هلپ‌دسک با RBAC اختصاصی و قانون اجباری دسترسی تب‌های جدید',
+    title_en: 'HelpDesk: Remote Software & Patch Push (Winget / MSI / EXE / UNC / URL) + Dedicated Access Policy RBAC & Rule 22 Mandate',
+    changes: [
+      'ارتقای کامل تب `Add / Remove Programs` (`programs`) به سوئیت سه‌گانه مدیریت نرم‌افزار: مشاهده/حذف ایمن برنامه‌های نصب‌شده، بررسی و ارتقای گروهی/تکی آپدیت‌ها و جستجوی زنده مخزن از طریق `Winget` (و `APT/DNF` در لینوکس)، و نصب بی‌صدای فایل نصاب (آپلود مستقیم تا ۷۰ مگابایت روی `SMB2 ADMIN$` یا جریان امن `WinRM/SSH`، مسیر شبکه `UNC` یا لینک `HTTP(S)`).',
+      'پشتیبانی از پیش‌فرض‌های نصب سایلنت (`MSI /qn /norestart`، `Inno /VERYSILENT`، `NSIS /S`)، راستی‌آزمایی هش `SHA-256` در کلاینت، سرور و سیستم مقصد، ثبت کد خروج (`0`/`3010`/`1641`) با هشدار نیاز به ری‌استارت و پاک‌سازی خودکار فایل‌های موقت.',
+      'افزودن مجوز اختصاصی `canInstallHelpdeskSoftware` در ساختار Access Policy، مایگریشن PostgreSQL، کنترل‌پنل تب `HelpDesk Tabs & Access` همراه با راهنمای سه‌بخشی و اعمال کامل سرور/کلاینت.',
+      'تصویب و درج قانون قطعی **بند ۲۲** در `AGENTS.md` و `GEMINI.md` مبنی بر الزام تعریف دسترسی RBAC در `Access Policy` همزمان با اضافه شدن هر تب یا قابلیت جدید در پنل.'
+    ],
+    changes_en: [
+      'Upgraded the HelpDesk `Add / Remove Programs` (`programs`) tab into a full remote software management suite with 3 sub-views: Installed Applications Inventory & Safe Uninstall, Live `Winget` Updates Scanner & Repository Catalog Search/Install (`APT`/`DNF` on Linux), and Silent Package Push.',
+      'Added multi-source remote installer push supporting direct browser uploads (up to 70 MB via fast `SMB2 ADMIN$` binary staging with chunked `WinRM/SSH` fallback), domain `UNC` shares, and `HTTP(S)` URLs (SSRF-hardened), complete with automatic browser/server/endpoint `SHA-256` verification, silent presets, MSI verbose log capture, reboot-needed (`3010`/`1641`) detection, and temp cleanup.',
+      'Enforced dedicated PostgreSQL-authoritative RBAC permission `canInstallHelpdeskSoftware` in `AccessPolicyModal` (`HelpDesk Tabs & Access` tab with 3-part `FieldInfoTooltip`), backend `/api/helpdesk/programs/*` routes, and UI gating.',
+      'Codified **Mandatory Rule 22** in both `AGENTS.md` and `GEMINI.md` requiring synchronized `Access Policy` RBAC definitions, UI toggles, PostgreSQL persistence, and server/client guards whenever any new tab or operational capability is introduced.'
+    ]
+  },
   {
     version: '1.538.0',
     releaseDate: '2026-12-02',

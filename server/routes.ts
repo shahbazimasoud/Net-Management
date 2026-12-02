@@ -83,6 +83,10 @@ import {
   executeEndpointUserSessionAction,
   collectEndpointPrograms,
   uninstallEndpointProgram,
+  checkEndpointWingetUpgrades,
+  searchEndpointWingetCatalog,
+  installOrUpdateEndpointProgram,
+  HelpdeskSoftwareDeploySourceType,
   collectEndpointHardwareInventory,
   collectEndpointServicesAndStartup,
   manageEndpointService,
@@ -7993,6 +7997,7 @@ async function resolveHelpdeskAuth(
     | 'printers_action'
     | 'programs_tab'
     | 'programs_action'
+    | 'programs_install'
     | 'region_fonts_tab'
     | 'region_fonts_action'
     | 'security_av_tab'
@@ -8087,6 +8092,12 @@ async function resolveHelpdeskAuth(
   const canSwitchPortTab = tabPerm('canViewHelpdeskSwitchPortTab', canDiagnostics);
   const canPrintersTab = tabPerm('canViewHelpdeskPrintersTab', canDiagnostics);
   const canProgramsTab = tabPerm('canViewHelpdeskProgramsTab', canDiagnostics);
+  const canInstallSoftware =
+    hasFullHelpdeskAccess ||
+    (canProgramsTab &&
+      (effectivePolicy?.canInstallHelpdeskSoftware !== undefined
+        ? effectivePolicy.canInstallHelpdeskSoftware === true
+        : canRawActions));
   const canRegionFontsTab = tabPerm('canViewHelpdeskRegionFontsTab', canDiagnostics);
   const canSecurityAvTab = tabPerm('canViewHelpdeskSecurityAvTab', canDiagnostics);
   const canBrowserManageTab = tabPerm('canViewHelpdeskBrowserManageTab', canDiagnostics);
@@ -8230,6 +8241,8 @@ async function resolveHelpdeskAuth(
       ? canProgramsTab
       : requiredPerm === 'programs_action'
       ? canProgramsTab && canRawActions
+      : requiredPerm === 'programs_install'
+      ? canInstallSoftware
       : requiredPerm === 'region_fonts_tab'
       ? canRegionFontsTab
       : requiredPerm === 'region_fonts_action'
@@ -8411,6 +8424,10 @@ async function resolveHelpdeskAuth(
       programs_action: {
         en: 'Access denied: Your policy lacks permission to uninstall endpoint programs (canViewHelpdeskProgramsTab + canExecuteHelpdeskActions).',
         fa: 'عدم دسترسی: پالیسی شما فاقد مجوز حذف برنامه‌های نصب‌شده سیستم کاربر است.',
+      },
+      programs_install: {
+        en: 'Access denied: Your policy lacks permission to install or update remote software via Winget/MSI/EXE (canViewHelpdeskProgramsTab + canInstallHelpdeskSoftware).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز نصب یا ارتقای از راه دور نرم‌افزار روی سیستم کاربر (canInstallHelpdeskSoftware) است.',
       },
       region_fonts_tab: {
         en: 'Access denied: Your policy does not permit accessing Region, Languages & Fonts tab (canViewHelpdeskRegionFontsTab).',
@@ -8743,6 +8760,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskSwitchPortTab: canSwitchPortTab,
       canViewHelpdeskPrintersTab: canPrintersTab,
       canViewHelpdeskProgramsTab: canProgramsTab,
+      canInstallHelpdeskSoftware: canInstallSoftware,
       canViewHelpdeskRegionFontsTab: canRegionFontsTab,
       canViewHelpdeskSecurityAvTab: canSecurityAvTab,
       canViewHelpdeskBrowserManageTab: canBrowserManageTab,
@@ -15730,6 +15748,208 @@ apiRouter.post('/helpdesk/programs/uninstall', async (req: Request, res: Respons
       errorFa: msg,
       rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
     });
+  }
+});
+
+// POST /helpdesk/programs/winget-check - Scan Available Package Updates (winget upgrade / apt / dnf)
+apiRouter.post('/helpdesk/programs/winget-check', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'programs_tab');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  try {
+    const data = await checkEndpointWingetUpgrades(target);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_programs_winget_check',
+      title: `بررسی آپدیت نرم‌افزارها (${data.packageManager}) روی ${data.targetIp} (${data.totalUpgrades} مورد)`,
+      title_en: `HelpDesk Winget/Package Update Scan on ${data.targetIp} (${data.totalUpgrades} updates)`,
+      details: data.available
+        ? `تعداد ${data.totalUpgrades} بسته قابل ارتقا از طریق ${data.packageManager} روی ${data.hostname} شناسایی شد.`
+        : data.unavailableReasonFa || 'مدیر بسته در سیستم در دسترس نیست.',
+      details_en: data.available
+        ? `Detected ${data.totalUpgrades} upgradable software package(s) via ${data.packageManager} on ${data.hostname}.`
+        : data.unavailableReason || 'Package manager is unavailable.',
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'device',
+        name: data.hostname || data.targetIp,
+        ip: data.targetIp,
+        metadata: { packageManager: data.packageManager, available: data.available, totalUpgrades: data.totalUpgrades },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Package update check failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_programs_winget_check_failed',
+      title: `خطا در بررسی آپدیت نرم‌افزارها روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Package Update Scan Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|required/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/programs/winget-search - Live Search Package Repository (winget search / apt-cache / dnf)
+apiRouter.post('/helpdesk/programs/winget-search', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'programs_tab');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const query = String(req.body?.query || '').trim();
+  try {
+    const data = await searchEndpointWingetCatalog(target, query);
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Package catalog search failed');
+    return res.status(/invalid|required|character/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/programs/install - Remote Software & Patch Push (Winget / MSI / EXE / URL / UNC)
+apiRouter.post('/helpdesk/programs/install', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'programs_install');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const sourceType = String(req.body?.sourceType || '').trim() as HelpdeskSoftwareDeploySourceType;
+  const wingetAction = req.body?.wingetAction === 'upgrade' ? 'upgrade' : 'install';
+  const rlAction: HelpdeskWriteAction =
+    sourceType === 'winget' && wingetAction === 'upgrade' ? 'program_winget_upgrade' : 'program_install';
+
+  const rl = checkAndRecordHelpdeskWriteRateLimit(auth.actorName, target.targetIp, rlAction);
+  if (!rl.allowed) {
+    await logHelpdeskRateLimitAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      targetIp: target.targetIp,
+      actionName: rlAction,
+      rl,
+    });
+    return res.status(429).json({ success: false, error: rl.reason, errorFa: rl.reasonFa, rateLimit: rl.status });
+  }
+
+  const packageId = String(req.body?.packageId || '').trim() || undefined;
+  const packageIds = Array.isArray(req.body?.packageIds)
+    ? req.body.packageIds.map((v: any) => String(v || '').trim()).filter(Boolean)
+    : undefined;
+  const upgradeAll = Boolean(req.body?.upgradeAll);
+  const scope =
+    req.body?.scope === 'machine' || req.body?.scope === 'user' ? req.body.scope : 'default';
+  const uncOrUrlPath =
+    String(req.body?.uncOrUrlPath || req.body?.sourceUrlOrUnc || '').trim() || undefined;
+  const fileName = String(req.body?.fileName || '').trim() || undefined;
+  const fileContentBase64 =
+    typeof req.body?.fileContentBase64 === 'string' ? req.body.fileContentBase64 : undefined;
+  const installerType =
+    ['auto', 'msi', 'exe', 'msix', 'deb', 'rpm'].includes(String(req.body?.installerType || ''))
+      ? (String(req.body?.installerType) as any)
+      : 'auto';
+  const silentArgs = String(req.body?.silentArgs || '').trim() || undefined;
+  const expectedSha256 = String(req.body?.expectedSha256 || '').trim() || undefined;
+
+  try {
+    const data = await installOrUpdateEndpointProgram(target, {
+      sourceType,
+      wingetAction,
+      packageId,
+      packageIds,
+      upgradeAll,
+      scope,
+      uncOrUrlPath,
+      fileName,
+      fileContentBase64,
+      installerType,
+      silentArgs,
+      expectedSha256,
+    });
+
+    const label =
+      fileName ||
+      packageId ||
+      (packageIds && packageIds.length > 0 ? `${packageIds.length} packages` : '') ||
+      (upgradeAll ? 'All Winget Updates' : uncOrUrlPath || sourceType);
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: rlAction === 'program_winget_upgrade' ? 'helpdesk_program_winget_upgrade' : 'helpdesk_program_install',
+      title: `استقرار / ارتقای نرم‌افزار «${label}» روی ${data.targetIp}`,
+      title_en: `HelpDesk Software Push "${label}" on ${data.targetIp}`,
+      details: data.messageFa,
+      details_en: data.message,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: data.success ? 'success' : 'failed',
+      severity: data.success ? 'info' : 'warning',
+      target: {
+        type: 'device',
+        name: data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          sourceType,
+          wingetAction: sourceType === 'winget' ? wingetAction : undefined,
+          packageId,
+          packageCount: packageIds?.length,
+          fileName,
+          installerType,
+          exitCode: data.details?.exitCode,
+          rebootRequired: data.details?.rebootRequired,
+          sha256: data.details?.sha256,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Remote software deployment failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_program_install_failed',
+      title: `خطا در نصب / ارتقای نرم‌افزار روی ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Software Deployment Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+      metadata: {
+        sourceType,
+        packageId,
+        fileName,
+        uncOrUrlPath,
+      },
+    });
+    return res
+      .status(/invalid|required|unsupported|blocked|mismatch|size|character|exceed/i.test(msg) ? 400 : 502)
+      .json({
+        success: false,
+        error: msg,
+        errorFa: msg,
+        rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+      });
   }
 });
 

@@ -818,6 +818,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: false,
+    canInstallHelpdeskSoftware: true,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -958,6 +959,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
+    canInstallHelpdeskSoftware: false,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -1098,6 +1100,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: true,
+    canInstallHelpdeskSoftware: true,
     canViewHelpdeskHealthTab: true,
     canViewHelpdeskLoginsTab: true,
     canViewHelpdeskDisksSharesTab: true,
@@ -2365,6 +2368,17 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         pData.canViewHelpdeskDiagnosticsTab = diagAllowed;
         pData.canViewHelpdeskUpdatesTab = diagAllowed;
         pData.canViewHelpdeskHistoryTab = isSuper || isHelpdesk || Boolean(pData.canViewHelpdesk);
+        changed = true;
+      }
+      if (pData.canInstallHelpdeskSoftware === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        const programsAllowed =
+          pData.canViewHelpdeskProgramsTab !== undefined
+            ? Boolean(pData.canViewHelpdeskProgramsTab)
+            : Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics);
+        pData.canInstallHelpdeskSoftware =
+          isSuper || isHelpdesk || (programsAllowed && Boolean(pData.canExecuteHelpdeskActions));
         changed = true;
       }
       if (pData.targetHelpdeskIpScope === undefined) {
@@ -5673,6 +5687,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskCredentials: false,
       canManageHelpdeskCredentials: false,
       canExecuteHelpdeskCommands: false,
+      canInstallHelpdeskSoftware: false,
       canViewHelpdeskHealthTab: false,
       canViewHelpdeskLoginsTab: false,
       canViewHelpdeskDisksSharesTab: false,
@@ -6084,6 +6099,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskCredentials: true,
       canManageHelpdeskCredentials: true,
       canExecuteHelpdeskCommands: true,
+      canInstallHelpdeskSoftware: true,
       canViewHelpdeskHealthTab: true,
       canViewHelpdeskLoginsTab: true,
       canViewHelpdeskDisksSharesTab: true,
@@ -6256,6 +6272,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
+    canInstallHelpdeskSoftware: false,
     canViewHelpdeskHealthTab: false,
     canViewHelpdeskLoginsTab: false,
     canViewHelpdeskDisksSharesTab: false,

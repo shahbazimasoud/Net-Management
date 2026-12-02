@@ -25,6 +25,8 @@ import {
   wrapSpnegoNegTokenResp,
   runDomainAdminSmbRpcPowerShell,
   openSmbRpcPersistentShellBridge,
+  stageTempFileViaAdminSmb,
+  deleteTempFileViaAdminSmb,
 } from './helpdeskSmbRpcTransport';
 import { HelpdeskExceptionRecord, HelpdeskExceptionRuleType, listHelpdeskExceptionsFromDb } from './db';
 import {
@@ -87,6 +89,8 @@ export type HelpdeskWriteAction =
   | 'session_lock'
   | 'session_logoff'
   | 'program_uninstall'
+  | 'program_install'
+  | 'program_winget_upgrade'
   | 'service_start'
   | 'service_stop'
   | 'service_restart'
@@ -13742,6 +13746,1282 @@ PY`;
       rebootRequired: reb,
     },
     rawOutput: String(parsed.output || ''),
+    executedAt: new Date().toISOString(),
+  };
+}
+
+export interface HelpdeskWingetUpgradeItem {
+  name: string;
+  id: string;
+  currentVersion: string;
+  availableVersion: string;
+  source: string;
+}
+
+export interface HelpdeskWingetUpgradesResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  packageManager: 'winget' | 'apt' | 'dnf' | 'none';
+  available: boolean;
+  managerVersion: string;
+  managerPath: string;
+  unavailableReason?: string;
+  unavailableReasonFa?: string;
+  totalUpgrades: number;
+  upgrades: HelpdeskWingetUpgradeItem[];
+  rawOutput?: string;
+  checkedAt: string;
+}
+
+export interface HelpdeskWingetSearchItem {
+  name: string;
+  id: string;
+  version: string;
+  match: string;
+  source: string;
+}
+
+export interface HelpdeskWingetSearchResult {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  packageManager: 'winget' | 'apt' | 'dnf' | 'none';
+  available: boolean;
+  query: string;
+  unavailableReason?: string;
+  unavailableReasonFa?: string;
+  results: HelpdeskWingetSearchItem[];
+  searchedAt: string;
+}
+
+export type HelpdeskSoftwareDeploySourceType = 'winget' | 'unc_or_url' | 'uploaded_file';
+
+export interface HelpdeskSoftwareDeployOptions {
+  sourceType: HelpdeskSoftwareDeploySourceType;
+  wingetAction?: 'install' | 'upgrade';
+  packageId?: string;
+  packageIds?: string[];
+  upgradeAll?: boolean;
+  scope?: 'machine' | 'user' | 'default';
+  uncOrUrlPath?: string;
+  installerType?: 'auto' | 'msi' | 'exe' | 'msix' | 'deb' | 'rpm';
+  silentArgs?: string;
+  expectedSha256?: string;
+  fileName?: string;
+  fileContentBase64?: string;
+}
+
+const SAFE_PKG_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9.+:_-]{0,127}$/;
+const SAFE_SILENT_ARGS_BAD_REGEX = /[\x00-\x1F\x7F;&|`$><\r\n]/;
+const ALLOWED_INSTALLER_EXTS = ['.msi', '.exe', '.msix', '.deb', '.rpm'];
+
+function getWinWingetFinderPs(): string {
+  return `
+function Resolve-NetTopoWinget {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  try {
+    $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+      $candidates.Add($cmd.Source)
+    }
+  } catch {}
+  try {
+    if ($env:ProgramFiles) {
+      $appDirs = Get-ChildItem -Path "$env:ProgramFiles\\WindowsApps" -Filter "Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+      foreach ($d in $appDirs) {
+        $cand = Join-Path $d.FullName "winget.exe"
+        if (Test-Path -LiteralPath $cand) { $candidates.Add($cand) }
+      }
+    }
+  } catch {}
+  try {
+    if ($env:LOCALAPPDATA) {
+      $localWinget = Join-Path $env:LOCALAPPDATA "Microsoft\\WindowsApps\\winget.exe"
+      if (Test-Path -LiteralPath $localWinget) { $candidates.Add($localWinget) }
+    }
+  } catch {}
+  try {
+    $userDirs = Get-ChildItem -Path "C:\\Users" -Directory -ErrorAction SilentlyContinue
+    foreach ($ud in $userDirs) {
+      $uw = Join-Path $ud.FullName "AppData\\Local\\Microsoft\\WindowsApps\\winget.exe"
+      if (Test-Path -LiteralPath $uw) { $candidates.Add($uw) }
+    }
+  } catch {}
+
+  $lastErr = ''
+  foreach ($exe in ($candidates | Select-Object -Unique)) {
+    try {
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $exe
+      $psi.Arguments = "--version"
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+      $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+      $p = [System.Diagnostics.Process]::Start($psi)
+      if ($p.WaitForExit(12000)) {
+        $vOut = ($p.StandardOutput.ReadToEnd()).Trim()
+        $vErr = ($p.StandardError.ReadToEnd()).Trim()
+        if ($p.ExitCode -eq 0 -and $vOut) {
+          return [PSCustomObject]@{ Found = $true; Path = $exe; Version = $vOut; Error = '' }
+        } elseif ($vErr) {
+          $lastErr = $vErr
+        }
+      } else {
+        try { $p.Kill() } catch {}
+      }
+    } catch {
+      $lastErr = $_.Exception.Message
+    }
+  }
+  return [PSCustomObject]@{
+    Found = $false
+    Path = ''
+    Version = ''
+    Error = if ($lastErr) { $lastErr } else { 'winget.exe (Microsoft.DesktopAppInstaller) was not found or is not accessible in the current security context.' }
+  }
+}
+
+function Invoke-NetTopoWinget {
+  param([string]$WingetExe, [string[]]$ArgList, [int]$TimeoutMs = 90000)
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $WingetExe
+  $escaped = $ArgList | ForEach-Object {
+    if ($_ -match '[\\s"]') { '"' + ($_ -replace '"', '\\"') + '"' } else { $_ }
+  }
+  $psi.Arguments = ($escaped -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+  $p = New-Object System.Diagnostics.Process
+  $p.StartInfo = $psi
+  [void]$p.Start()
+  try { $p.StandardInput.Close() } catch {}
+  $errJob = [PowerShell]::Create()
+  [void]$errJob.AddScript({ param($sr); try { return $sr.ReadToEnd() } catch { return '' } }).AddArgument($p.StandardError)
+  $errAsync = $errJob.BeginInvoke()
+  $outTxt = $p.StandardOutput.ReadToEnd()
+  if (-not $p.WaitForExit($TimeoutMs)) {
+    try { $p.Kill() } catch {}
+    try { $errJob.Dispose() } catch {}
+    return [PSCustomObject]@{ ExitCode = -1; Stdout = $outTxt; Stderr = "Winget command timed out after $TimeoutMs ms." }
+  }
+  $errColl = $errJob.EndInvoke($errAsync)
+  try { $errJob.Dispose() } catch {}
+  $errTxt = if ($errColl -and $errColl.Count -gt 0) { [string]$errColl[0] } else { '' }
+  return [PSCustomObject]@{ ExitCode = [int]$p.ExitCode; Stdout = [string]$outTxt; Stderr = [string]$errTxt }
+}
+
+function Parse-NetTopoWingetTable {
+  param([string]$RawText)
+  $rows = New-Object System.Collections.Generic.List[object]
+  if ([string]::IsNullOrWhiteSpace($RawText)) { return $rows }
+  $lines = @($RawText -split "\`r?\`n")
+  $sepIdx = -1
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^-{10,}\\s*$') {
+      $sepIdx = $i
+      break
+    }
+  }
+  if ($sepIdx -lt 1) { return $rows }
+  $hdrLine = $lines[$sepIdx - 1]
+  $colMatches = [regex]::Matches($hdrLine, '\\S+\\s*')
+  if ($colMatches.Count -lt 3) { return $rows }
+
+  for ($r = $sepIdx + 1; $r -lt $lines.Count; $r++) {
+    $line = $lines[$r]
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    if ($line -match '^\\d+\\s+upgrade') { break }
+    if ($line.Length -lt ($colMatches[1].Index + 1)) { continue }
+    $cols = @()
+    for ($c = 0; $c -lt $colMatches.Count; $c++) {
+      $start = $colMatches[$c].Index
+      if ($start -ge $line.Length) { $cols += ''; continue }
+      if ($c -eq $colMatches.Count - 1) {
+        $cols += $line.Substring($start).Trim()
+      } else {
+        $nextStart = $colMatches[$c + 1].Index
+        $len = [Math]::Max(0, [Math]::Min($nextStart, $line.Length) - $start)
+        $cols += $line.Substring($start, $len).Trim()
+      }
+    }
+    if ($cols.Count -ge 3 -and $cols[1] -and $cols[1] -notmatch '\\s') {
+      $rows.Add([PSCustomObject]@{
+        col0 = $cols[0]
+        col1 = $cols[1]
+        col2 = if ($cols.Count -gt 2) { $cols[2] } else { '' }
+        col3 = if ($cols.Count -gt 3) { $cols[3] } else { '' }
+        col4 = if ($cols.Count -gt 4) { $cols[4] } else { '' }
+      })
+    }
+  }
+  return $rows
+}
+`;
+}
+
+function sanitizeInstallSilentArgs(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 220) {
+    throw new Error('Silent installer arguments exceed maximum allowed length (220 characters).');
+  }
+  if (SAFE_SILENT_ARGS_BAD_REGEX.test(trimmed)) {
+    throw new Error('Invalid characters detected in silent installer arguments.');
+  }
+  return trimmed;
+}
+
+function validateUncOrHttpUrl(rawPath: string): { kind: 'unc' | 'url'; normalized: string; fileName: string } {
+  const trimmed = String(rawPath || '').trim();
+  if (!trimmed || trimmed.length > 512) {
+    throw new Error('Network UNC path or HTTP(S) URL is required (max 512 characters).');
+  }
+  if (/[\x00-\x1F\x7F;&|`$><\r\n"']/.test(trimmed) || trimmed.includes('..')) {
+    throw new Error('Invalid or unsafe characters detected in installer path or URL.');
+  }
+  if (/^\\\\[a-zA-Z0-9._-]+\\[^\\/:*?"<>|]+/.test(trimmed)) {
+    const segs = trimmed.split('\\').filter(Boolean);
+    const leaf = segs[segs.length - 1] || '';
+    const dotIdx = leaf.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? leaf.slice(dotIdx).toLowerCase() : '';
+    if (!ALLOWED_INSTALLER_EXTS.includes(ext)) {
+      throw new Error(`Unsupported installer extension "${ext || 'none'}". Allowed: ${ALLOWED_INSTALLER_EXTS.join(', ')}`);
+    }
+    return { kind: 'unc', normalized: trimmed, fileName: leaf };
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    throw new Error('Installer source must be a valid UNC share path (\\\\server\\share\\setup.msi) or HTTP(S) URL.');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('Only HTTP or HTTPS URLs are permitted for remote package downloads.');
+  }
+  const hostLow = (parsedUrl.hostname || '').toLowerCase();
+  if (
+    !hostLow ||
+    hostLow === 'localhost' ||
+    hostLow === '0.0.0.0' ||
+    hostLow === '::1' ||
+    hostLow === '[::1]' ||
+    hostLow.startsWith('127.') ||
+    hostLow.startsWith('169.254.')
+  ) {
+    throw new Error('Loopback and link-local metadata addresses are blocked for remote installer URLs.');
+  }
+  const urlPath = parsedUrl.pathname || '';
+  const leafRaw = decodeURIComponent(urlPath.split('/').pop() || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const dotIdx = leafRaw.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? leafRaw.slice(dotIdx).toLowerCase() : '';
+  if (!ALLOWED_INSTALLER_EXTS.includes(ext)) {
+    throw new Error(`URL filename must end with an allowed package extension (${ALLOWED_INSTALLER_EXTS.join(', ')}).`);
+  }
+  return { kind: 'url', normalized: parsedUrl.toString(), fileName: leafRaw || `installer${ext}` };
+}
+
+function sanitizeUploadedInstallerName(rawName: string): { safeName: string; ext: string } {
+  const base = String(rawName || '')
+    .split(/[\\/]/)
+    .pop() || '';
+  const clean = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120);
+  const dotIdx = clean.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? clean.slice(dotIdx).toLowerCase() : '';
+  if (!clean || !ALLOWED_INSTALLER_EXTS.includes(ext)) {
+    throw new Error(`Unsupported installer file "${base}". Allowed extensions: ${ALLOWED_INSTALLER_EXTS.join(', ')}`);
+  }
+  return { safeName: clean, ext };
+}
+
+export async function checkEndpointWingetUpgrades(
+  input: HelpdeskTargetInput
+): Promise<HelpdeskWingetUpgradesResult> {
+  const winPs = `
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinWingetFinderPs()}
+$hostName = $env:COMPUTERNAME
+$wg = Resolve-NetTopoWinget
+if (-not $wg.Found) {
+  [PSCustomObject]@{
+    hostname = $hostName
+    packageManager = 'none'
+    available = $false
+    managerVersion = ''
+    managerPath = ''
+    unavailableReason = $wg.Error
+    upgrades = @()
+    rawOutput = ''
+  } | ConvertTo-Json -Depth 4 -Compress
+  return
+}
+$res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('upgrade', '--accept-source-agreements', '--disable-interactivity') -TimeoutMs 110000
+$parsedRows = Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr)
+$upgrades = New-Object System.Collections.Generic.List[object]
+foreach ($r in $parsedRows) {
+  $upgrades.Add([PSCustomObject]@{
+    name = [string]$r.col0
+    id = [string]$r.col1
+    currentVersion = [string]$r.col2
+    availableVersion = [string]$r.col3
+    source = if ($r.col4) { [string]$r.col4 } else { 'winget' }
+  })
+}
+$combinedOut = (($res.Stdout + "\`n" + $res.Stderr).Trim())
+if ($combinedOut.Length -gt 3500) { $combinedOut = $combinedOut.Substring(0, 3500) }
+[PSCustomObject]@{
+  hostname = $hostName
+  packageManager = 'winget'
+  available = $true
+  managerVersion = $wg.Version
+  managerPath = $wg.Path
+  unavailableReason = ''
+  upgrades = $upgrades
+  rawOutput = $combinedOut
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import json, shutil, socket, subprocess, re
+
+hostname = socket.gethostname()
+upgrades = []
+pkg_mgr = "none"
+ver = ""
+path = ""
+reason = ""
+
+if shutil.which("apt"):
+    pkg_mgr = "apt"
+    path = shutil.which("apt") or ""
+    try:
+        vr = subprocess.run(["apt", "--version"], capture_output=True, text=True, timeout=10)
+        ver = (vr.stdout or "").splitlines()[0].strip() if vr.stdout else "apt"
+    except Exception:
+        ver = "apt"
+    r = subprocess.run(["apt", "list", "--upgradable"], capture_output=True, text=True, timeout=60)
+    for line in (r.stdout or "").splitlines():
+        if "/" not in line or line.startswith("Listing"):
+            continue
+        m = re.match(r'^([^/\\s]+)/\\S+\\s+(\\S+)\\s+\\S+\\s+\\[upgradable from:\\s+([^\\]]+)\\]', line)
+        if m:
+            upgrades.append({
+                "name": m.group(1),
+                "id": m.group(1),
+                "currentVersion": m.group(3),
+                "availableVersion": m.group(2),
+                "source": "apt",
+            })
+elif shutil.which("dnf"):
+    pkg_mgr = "dnf"
+    path = shutil.which("dnf") or ""
+    try:
+        vr = subprocess.run(["dnf", "--version"], capture_output=True, text=True, timeout=10)
+        ver = (vr.stdout or "").splitlines()[0].strip() if vr.stdout else "dnf"
+    except Exception:
+        ver = "dnf"
+    r = subprocess.run(["dnf", "check-update", "-q"], capture_output=True, text=True, timeout=60)
+    for line in (r.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            pkg_name = parts[0].split(".")[0]
+            upgrades.append({
+                "name": pkg_name,
+                "id": pkg_name,
+                "currentVersion": "installed",
+                "availableVersion": parts[1],
+                "source": parts[2],
+            })
+else:
+    reason = "Neither apt nor dnf package manager was found on this Linux endpoint."
+
+print(json.dumps({
+    "hostname": hostname,
+    "packageManager": pkg_mgr,
+    "available": pkg_mgr != "none",
+    "managerVersion": ver,
+    "managerPath": path,
+    "unavailableReason": reason,
+    "upgrades": upgrades,
+    "rawOutput": ""
+}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(120000, input.timeoutMs || 120000) },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'check available winget/package upgrades');
+  const rawUpgrades: any[] = Array.isArray(parsed.upgrades) ? parsed.upgrades : [];
+  const upgrades: HelpdeskWingetUpgradeItem[] = rawUpgrades
+    .filter((u) => u && String(u.id || '').trim())
+    .map((u) => ({
+      name: String(u.name || u.id || '').trim(),
+      id: String(u.id || '').trim(),
+      currentVersion: String(u.currentVersion || '').trim(),
+      availableVersion: String(u.availableVersion || '').trim(),
+      source: String(u.source || 'winget').trim(),
+    }));
+
+  const available = Boolean(parsed.available);
+  const unavailRaw = String(parsed.unavailableReason || '').trim();
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname: String(parsed.hostname || execRes.host),
+    packageManager: (parsed.packageManager || 'none') as any,
+    available,
+    managerVersion: String(parsed.managerVersion || ''),
+    managerPath: String(parsed.managerPath || ''),
+    ...(available
+      ? {}
+      : {
+          unavailableReason:
+            unavailRaw ||
+            'Winget (Windows Package Manager) is not installed or accessible under the current session on this endpoint.',
+          unavailableReasonFa:
+            unavailRaw
+              ? `ابزار Winget در این سیستم در دسترس نیست: ${unavailRaw}`
+              : 'ابزار Winget روی این سیستم نصب نشده یا در نشست فعلی قابل فراخوانی نیست (از بخش Deploy MSI/EXE/URL استفاده کنید).',
+        }),
+    totalUpgrades: upgrades.length,
+    upgrades,
+    ...(parsed.rawOutput ? { rawOutput: String(parsed.rawOutput) } : {}),
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export async function searchEndpointWingetCatalog(
+  input: HelpdeskTargetInput,
+  rawQuery: string
+): Promise<HelpdeskWingetSearchResult> {
+  const query = String(rawQuery || '').trim();
+  if (query.length < 2 || query.length > 80 || /[\x00-\x1F\x7F;&|`$><\r\n"']/.test(query)) {
+    throw new Error('Search query must be 2–80 characters and free of shell metacharacters.');
+  }
+  const queryB64 = Buffer.from(query, 'utf8').toString('base64');
+
+  const winPs = `
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinWingetFinderPs()}
+$hostName = $env:COMPUTERNAME
+$q = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${queryB64}'))
+$wg = Resolve-NetTopoWinget
+if (-not $wg.Found) {
+  [PSCustomObject]@{
+    hostname = $hostName
+    packageManager = 'none'
+    available = $false
+    unavailableReason = $wg.Error
+    results = @()
+  } | ConvertTo-Json -Depth 4 -Compress
+  return
+}
+$res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('search', '--query', $q, '--accept-source-agreements', '--disable-interactivity') -TimeoutMs 65000
+$parsedRows = Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr)
+$items = New-Object System.Collections.Generic.List[object]
+$count = 0
+foreach ($r in $parsedRows) {
+  if ($count -ge 40) { break }
+  $items.Add([PSCustomObject]@{
+    name = [string]$r.col0
+    id = [string]$r.col1
+    version = [string]$r.col2
+    match = [string]$r.col3
+    source = if ($r.col4) { [string]$r.col4 } else { 'winget' }
+  })
+  $count++
+}
+[PSCustomObject]@{
+  hostname = $hostName
+  packageManager = 'winget'
+  available = $true
+  unavailableReason = ''
+  results = $items
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import base64, json, shutil, socket, subprocess
+
+hostname = socket.gethostname()
+q = base64.b64decode('${queryB64}').decode('utf-8', errors='ignore').strip()
+results = []
+pkg_mgr = "none"
+reason = ""
+
+if shutil.which("apt-cache"):
+    pkg_mgr = "apt"
+    r = subprocess.run(["apt-cache", "search", q], capture_output=True, text=True, timeout=30)
+    for line in (r.stdout or "").splitlines()[:40]:
+        if " - " in line:
+            pkg_id, desc = line.split(" - ", 1)
+            results.append({
+                "name": pkg_id.strip(),
+                "id": pkg_id.strip(),
+                "version": "repo",
+                "match": desc.strip()[:120],
+                "source": "apt",
+            })
+elif shutil.which("dnf"):
+    pkg_mgr = "dnf"
+    r = subprocess.run(["dnf", "search", "-q", q], capture_output=True, text=True, timeout=35)
+    for line in (r.stdout or "").splitlines():
+        if " : " in line and not line.startswith("="):
+            left, desc = line.split(" : ", 1)
+            pkg_id = left.strip().split(".")[0]
+            results.append({
+                "name": pkg_id,
+                "id": pkg_id,
+                "version": "repo",
+                "match": desc.strip()[:120],
+                "source": "dnf",
+            })
+            if len(results) >= 40:
+                break
+else:
+    reason = "Neither apt-cache nor dnf was found on this Linux endpoint."
+
+print(json.dumps({
+    "hostname": hostname,
+    "packageManager": pkg_mgr,
+    "available": pkg_mgr != "none",
+    "unavailableReason": reason,
+    "results": results,
+}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(75000, input.timeoutMs || 75000) },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'search remote software catalog');
+  const rawResults: any[] = Array.isArray(parsed.results) ? parsed.results : [];
+  const available = Boolean(parsed.available);
+  const unavailRaw = String(parsed.unavailableReason || '').trim();
+
+  return {
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    osFamily: execRes.osFamily,
+    hostname: String(parsed.hostname || execRes.host),
+    packageManager: (parsed.packageManager || 'none') as any,
+    available,
+    query,
+    ...(available
+      ? {}
+      : {
+          unavailableReason: unavailRaw || 'Package manager catalog is unavailable on this endpoint.',
+          unavailableReasonFa: unavailRaw
+            ? `امکان جستجو در مخزن پکیج وجود ندارد: ${unavailRaw}`
+            : 'مدیر بسته Winget/APT/DNF در این سیستم در دسترس نیست.',
+        }),
+    results: rawResults.map((r) => ({
+      name: String(r.name || r.id || '').trim(),
+      id: String(r.id || '').trim(),
+      version: String(r.version || '').trim(),
+      match: String(r.match || '').trim(),
+      source: String(r.source || '').trim(),
+    })),
+    searchedAt: new Date().toISOString(),
+  };
+}
+
+export async function installOrUpdateEndpointProgram(
+  input: HelpdeskTargetInput,
+  options: HelpdeskSoftwareDeployOptions
+): Promise<HelpdeskActionResult> {
+  const sourceType = options.sourceType;
+  if (!['winget', 'unc_or_url', 'uploaded_file'].includes(sourceType)) {
+    throw new Error('Invalid software deployment source type.');
+  }
+
+  const expectedShaRaw = String(options.expectedSha256 || '').trim().toLowerCase();
+  if (expectedShaRaw && !/^[a-f0-9]{64}$/.test(expectedShaRaw)) {
+    throw new Error('Expected SHA-256 checksum must be a valid 64-character hexadecimal digest.');
+  }
+
+  const silentArgs = sanitizeInstallSilentArgs(options.silentArgs);
+  const scope = options.scope === 'machine' || options.scope === 'user' ? options.scope : 'default';
+
+  // ---- MODE 1: WINGET (OR LINUX APT/DNF) INSTALL OR UPGRADE ----
+  if (sourceType === 'winget') {
+    const actionMode: 'install' | 'upgrade' = options.wingetAction === 'upgrade' ? 'upgrade' : 'install';
+    const upgradeAll = actionMode === 'upgrade' && Boolean(options.upgradeAll);
+    const idList: string[] = [];
+    if (Array.isArray(options.packageIds)) {
+      for (const rawId of options.packageIds) {
+        const cleanId = String(rawId || '').trim();
+        if (!cleanId) continue;
+        if (!SAFE_PKG_ID_REGEX.test(cleanId)) {
+          throw new Error(`Invalid package ID "${cleanId}".`);
+        }
+        idList.push(cleanId);
+      }
+    }
+    const singleId = String(options.packageId || '').trim();
+    if (singleId) {
+      if (!SAFE_PKG_ID_REGEX.test(singleId)) {
+        throw new Error(`Invalid package ID "${singleId}".`);
+      }
+      if (!idList.includes(singleId)) idList.unshift(singleId);
+    }
+    if (!upgradeAll && idList.length === 0) {
+      throw new Error('A valid Winget or Linux package ID is required.');
+    }
+    if (idList.length > 15) {
+      throw new Error('Maximum 15 packages can be upgraded in a single batch request.');
+    }
+
+    const idsB64 = Buffer.from(JSON.stringify(idList), 'utf8').toString('base64');
+    const argsB64 = Buffer.from(silentArgs, 'utf8').toString('base64');
+
+    const winPs = `
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+${getWinWingetFinderPs()}
+$actionMode = '${actionMode}'
+$upgradeAll = ${upgradeAll ? '$true' : '$false'}
+$scope = '${scope}'
+$ids = @(ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${idsB64}'))))
+$customArgs = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argsB64}'))
+
+$wg = Resolve-NetTopoWinget
+if (-not $wg.Found) {
+  [PSCustomObject]@{ ok = $false; exitCode = -1; rebootRequired = $false; targetLabel = ($ids -join ', '); output = $wg.Error } | ConvertTo-Json -Compress
+  return
+}
+
+$logLines = New-Object System.Collections.Generic.List[string]
+$overallOk = $true
+$rebootReq = $false
+$lastCode = 0
+
+if ($upgradeAll) {
+  $argArr = @('upgrade', '--all', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+  $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $argArr -TimeoutMs 240000
+  $lastCode = $r.ExitCode
+  $rebootReq = ($lastCode -eq 3010 -or $lastCode -eq 1641)
+  $overallOk = ($lastCode -eq 0 -or $lastCode -eq 3010 -or $lastCode -eq 1641)
+  $logLines.Add("winget upgrade --all -> ExitCode=$lastCode")
+  if ($r.Stdout) { $logLines.Add($r.Stdout.Trim()) }
+  if ($r.Stderr) { $logLines.Add($r.Stderr.Trim()) }
+} else {
+  foreach ($pkgId in $ids) {
+    $baseArgs = @($actionMode, '--id', [string]$pkgId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    if ($actionMode -eq 'install' -and ($scope -eq 'machine' -or $scope -eq 'user')) {
+      $baseArgs += @('--scope', $scope)
+    }
+    if ($customArgs) {
+      $baseArgs += @('--override', $customArgs)
+    }
+    $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $baseArgs -TimeoutMs 210000
+    # Some manifests reject explicit --scope; retry once cleanly without --scope if exit code indicates unsupported scope
+    if ($r.ExitCode -ne 0 -and ($baseArgs -contains '--scope') -and (($r.Stdout + $r.Stderr) -match 'scope|applicable installer')) {
+      $retryArgs = @($actionMode, '--id', [string]$pkgId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+      if ($customArgs) { $retryArgs += @('--override', $customArgs) }
+      $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $retryArgs -TimeoutMs 210000
+    }
+    $lastCode = $r.ExitCode
+    if ($lastCode -eq 3010 -or $lastCode -eq 1641) { $rebootReq = $true }
+    $stepOk = ($lastCode -eq 0 -or $lastCode -eq 3010 -or $lastCode -eq 1641)
+    if (-not $stepOk) { $overallOk = $false }
+    $logLines.Add("[$pkgId] winget $actionMode -> ExitCode=$lastCode")
+    if ($r.Stdout) { $logLines.Add($r.Stdout.Trim()) }
+    if ($r.Stderr) { $logLines.Add($r.Stderr.Trim()) }
+  }
+}
+
+$joined = ($logLines -join "\`n").Trim()
+if ($joined.Length -gt 3500) { $joined = $joined.Substring($joined.Length - 3500) }
+$lbl = if ($upgradeAll) { 'All Available Winget Packages' } else { ($ids -join ', ') }
+
+[PSCustomObject]@{
+  ok = $overallOk
+  exitCode = $lastCode
+  rebootRequired = $rebootReq
+  targetLabel = $lbl
+  output = $joined
+} | ConvertTo-Json -Compress
+`;
+
+    const linuxSh = `python3 - <<'PY'
+import base64, json, shutil, subprocess, re
+
+action_mode = '${actionMode}'
+upgrade_all = ${upgradeAll ? 'True' : 'False'}
+ids = json.loads(base64.b64decode('${idsB64}').decode('utf-8', errors='ignore'))
+
+for p in ids:
+    if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9.+:_-]{0,127}$', p):
+        print(json.dumps({"ok": False, "exitCode": 1, "rebootRequired": False, "targetLabel": p, "output": f"Invalid package name: {p}"}))
+        raise SystemExit(0)
+
+if shutil.which("apt-get"):
+    if upgrade_all:
+        subprocess.run(["apt-get", "update", "-qq"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["apt-get", "upgrade", "-y"], capture_output=True, text=True, timeout=240)
+        lbl = "All APT Packages"
+    else:
+        cmd = ["apt-get", "install", "-y"] + (["--only-upgrade"] if action_mode == "upgrade" else []) + ids
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        lbl = ", ".join(ids)
+elif shutil.which("dnf"):
+    if upgrade_all:
+        r = subprocess.run(["dnf", "upgrade", "-y"], capture_output=True, text=True, timeout=240)
+        lbl = "All DNF Packages"
+    else:
+        sub = "upgrade" if action_mode == "upgrade" else "install"
+        r = subprocess.run(["dnf", sub, "-y"] + ids, capture_output=True, text=True, timeout=240)
+        lbl = ", ".join(ids)
+else:
+    print(json.dumps({"ok": False, "exitCode": 1, "rebootRequired": False, "targetLabel": ", ".join(ids), "output": "No supported Linux package manager (apt-get / dnf) found."}))
+    raise SystemExit(0)
+
+out = ((r.stdout or "") + "\\n" + (r.stderr or "")).strip()
+print(json.dumps({
+    "ok": r.returncode == 0,
+    "exitCode": r.returncode,
+    "rebootRequired": False,
+    "targetLabel": lbl,
+    "output": out[-3000:],
+}))
+PY`;
+
+    const execRes = await executeHardcodedScripts(
+      { ...input, timeoutMs: 260000 },
+      winPs,
+      linuxSh
+    );
+    const parsed = parseJsonFromStdout<any>(execRes.stdout, `winget ${actionMode}`);
+    const ok = Boolean(parsed.ok);
+    const reb = Boolean(parsed.rebootRequired);
+    const lbl = String(parsed.targetLabel || idList.join(', ') || 'Packages');
+
+    return {
+      targetIp: execRes.host,
+      protocolUsed: execRes.protocolUsed,
+      osFamily: execRes.osFamily,
+      action: actionMode === 'upgrade' ? 'program_winget_upgrade' : 'program_install',
+      success: ok,
+      message: ok
+        ? `Successfully executed ${actionMode} for "${lbl}" on ${execRes.host}.${reb ? ' A system restart is required to finish installation.' : ''}`
+        : `Package ${actionMode} for "${lbl}" failed on ${execRes.host} (ExitCode=${parsed.exitCode ?? -1}).`,
+      messageFa: ok
+        ? `عملیات ${actionMode === 'upgrade' ? 'ارتقا (Upgrade)' : 'نصب (Install)'} برای «${lbl}» روی سیستم ${execRes.host} با موفقیت انجام شد.${reb ? ' برای تکمیل نصب، ری‌استارت سیستم توصیه می‌شود.' : ''}`
+        : `عملیات ${actionMode === 'upgrade' ? 'ارتقا' : 'نصب'} برای «${lbl}» روی ${execRes.host} ناموفق بود (کد خروج: ${parsed.exitCode ?? -1}).`,
+      details: {
+        sourceType: 'winget',
+        wingetAction: actionMode,
+        packageLabel: lbl,
+        exitCode: Number(parsed.exitCode ?? -1),
+        rebootRequired: reb,
+      },
+      rawOutput: String(parsed.output || ''),
+      executedAt: new Date().toISOString(),
+    };
+  }
+
+  // ---- MODE 2: UNC NETWORK SHARE OR HTTP(S) URL INSTALLER ----
+  if (sourceType === 'unc_or_url') {
+    const validatedSrc = validateUncOrHttpUrl(options.uncOrUrlPath || '');
+    const ext = validatedSrc.fileName.slice(validatedSrc.fileName.lastIndexOf('.')).toLowerCase();
+    const detectedType =
+      options.installerType && options.installerType !== 'auto'
+        ? options.installerType
+        : ext === '.msi'
+        ? 'msi'
+        : ext === '.msix'
+        ? 'msix'
+        : ext === '.deb'
+        ? 'deb'
+        : ext === '.rpm'
+        ? 'rpm'
+        : 'exe';
+
+    const srcB64 = Buffer.from(validatedSrc.normalized, 'utf8').toString('base64');
+    const fileNameB64 = Buffer.from(validatedSrc.fileName, 'utf8').toString('base64');
+    const argsB64 = Buffer.from(silentArgs, 'utf8').toString('base64');
+    const runId = crypto.randomBytes(5).toString('hex');
+
+    const winPs = `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$srcKind = '${validatedSrc.kind}'
+$srcUri = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${srcB64}'))
+$leafName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fileNameB64}'))
+$instType = '${detectedType}'
+$customArgs = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argsB64}'))
+$expectedSha = '${expectedShaRaw}'
+
+$workDir = Join-Path $env:SystemRoot "Temp\\NetTopoPkg_${runId}"
+New-Item -Path $workDir -ItemType Directory -Force | Out-Null
+$localInstaller = Join-Path $workDir $leafName
+$msiLog = Join-Path $workDir "install.log"
+$downloadedTemp = $false
+
+try {
+  if ($srcKind -eq 'url') {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+    Invoke-WebRequest -Uri $srcUri -OutFile $localInstaller -UseBasicParsing -TimeoutSec 180
+    $downloadedTemp = $true
+  } else {
+    if (-not (Test-Path -LiteralPath $srcUri)) {
+      throw "UNC installer path not found or access denied from endpoint: $srcUri"
+    }
+    Copy-Item -LiteralPath $srcUri -Destination $localInstaller -Force
+    $downloadedTemp = $true
+  }
+
+  $actualSha = (Get-FileHash -LiteralPath $localInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($expectedSha -and ($actualSha -ne $expectedSha)) {
+    throw "SHA-256 verification failed! Expected $expectedSha but target received $actualSha."
+  }
+
+  $code = -1
+  $logTail = ''
+  if ($instType -eq 'msix') {
+    Add-AppxPackage -Path $localInstaller -ErrorAction Stop
+    $code = 0
+    $logTail = "Add-AppxPackage succeeded for $leafName (SHA-256: $actualSha)"
+  } elseif ($instType -eq 'msi') {
+    $effArgs = if ($customArgs) { $customArgs } else { '/qn /norestart REBOOT=ReallySuppress' }
+    $fullArgs = "/i \`"$localInstaller\`" $effArgs /L*v \`"$msiLog\`""
+    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $fullArgs -Wait -PassThru -NoNewWindow
+    $code = [int]$p.ExitCode
+    if (Test-Path -LiteralPath $msiLog) {
+      $tailLines = Get-Content -LiteralPath $msiLog -Tail 25 -ErrorAction SilentlyContinue
+      if ($tailLines) { $logTail = ($tailLines -join "\`n") }
+    }
+  } else {
+    $effArgs = if ($customArgs) { $customArgs } else { '/S' }
+    if ($effArgs) {
+      $p = Start-Process -FilePath $localInstaller -ArgumentList $effArgs -Wait -PassThru -NoNewWindow
+    } else {
+      $p = Start-Process -FilePath $localInstaller -Wait -PassThru -NoNewWindow
+    }
+    $code = [int]$p.ExitCode
+    $logTail = "Executed '$leafName' ($effArgs) -> ExitCode=$code (SHA-256: $actualSha)"
+  }
+
+  $ok = ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641)
+  $reb = ($code -eq 3010 -or $code -eq 1641)
+  [PSCustomObject]@{
+    ok = $ok
+    exitCode = $code
+    rebootRequired = $reb
+    sha256 = $actualSha
+    fileName = $leafName
+    output = $logTail
+  } | ConvertTo-Json -Compress
+} catch {
+  [PSCustomObject]@{
+    ok = $false
+    exitCode = -1
+    rebootRequired = $false
+    sha256 = ''
+    fileName = $leafName
+    output = $_.Exception.Message
+  } | ConvertTo-Json -Compress
+} finally {
+  if ($downloadedTemp -and (Test-Path -LiteralPath $workDir)) {
+    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+`;
+
+    const linuxSh = `python3 - <<'PY'
+import base64, hashlib, json, os, shutil, subprocess, urllib.request
+
+src_kind = '${validatedSrc.kind}'
+src_uri = base64.b64decode('${srcB64}').decode('utf-8', errors='ignore')
+leaf = base64.b64decode('${fileNameB64}').decode('utf-8', errors='ignore')
+expected_sha = '${expectedShaRaw}'
+tmp_path = f"/tmp/nettopo_pkg_${runId}_{leaf}"
+
+if src_kind != 'url':
+    print(json.dumps({"ok": False, "exitCode": 1, "rebootRequired": False, "fileName": leaf, "output": "Windows UNC shares are not directly supported on Linux endpoints; use HTTP(S) URL or Upload File."}))
+    raise SystemExit(0)
+
+try:
+    urllib.request.urlretrieve(src_uri, tmp_path)
+    with open(tmp_path, 'rb') as f:
+        actual_sha = hashlib.sha256(f.read()).hexdigest().lower()
+    if expected_sha and actual_sha != expected_sha:
+        raise RuntimeError(f"SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
+
+    if leaf.endswith('.deb') and shutil.which('apt-get'):
+        r = subprocess.run(['apt-get', 'install', '-y', tmp_path], capture_output=True, text=True, timeout=240)
+    elif leaf.endswith('.rpm') and shutil.which('dnf'):
+        r = subprocess.run(['dnf', 'install', '-y', tmp_path], capture_output=True, text=True, timeout=240)
+    else:
+        raise RuntimeError(f"Unsupported Linux package format or missing apt-get/dnf for {leaf}")
+
+    out = ((r.stdout or '') + '\\n' + (r.stderr or '')).strip()
+    print(json.dumps({"ok": r.returncode == 0, "exitCode": r.returncode, "rebootRequired": False, "sha256": actual_sha, "fileName": leaf, "output": out[-2500:]}))
+except Exception as ex:
+    print(json.dumps({"ok": False, "exitCode": -1, "rebootRequired": False, "fileName": leaf, "output": str(ex)}))
+finally:
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
+PY`;
+
+    const execRes = await executeHardcodedScripts(
+      { ...input, timeoutMs: 260000 },
+      winPs,
+      linuxSh
+    );
+    const parsed = parseJsonFromStdout<any>(execRes.stdout, `deploy ${validatedSrc.fileName}`);
+    const ok = Boolean(parsed.ok);
+    const reb = Boolean(parsed.rebootRequired);
+
+    return {
+      targetIp: execRes.host,
+      protocolUsed: execRes.protocolUsed,
+      osFamily: execRes.osFamily,
+      action: 'program_install',
+      success: ok,
+      message: ok
+        ? `Remote package "${validatedSrc.fileName}" installed successfully on ${execRes.host} (ExitCode=${parsed.exitCode ?? 0}).${reb ? ' Reboot required to complete setup.' : ''}`
+        : `Failed to install "${validatedSrc.fileName}" on ${execRes.host}: ${parsed.output}`,
+      messageFa: ok
+        ? `بسته نرم‌افزاری «${validatedSrc.fileName}» با موفقیت روی سیستم ${execRes.host} نصب شد (کد خروج: ${parsed.exitCode ?? 0}).${reb ? ' برای تکمیل نصب، ری‌استارت سیستم مورد نیاز است.' : ''}`
+        : `نصب بسته «${validatedSrc.fileName}» روی ${execRes.host} ناموفق بود: ${parsed.output}`,
+      details: {
+        sourceType: 'unc_or_url',
+        fileName: validatedSrc.fileName,
+        sourcePath: validatedSrc.normalized,
+        installerType: detectedType,
+        sha256: String(parsed.sha256 || expectedShaRaw || ''),
+        exitCode: Number(parsed.exitCode ?? -1),
+        rebootRequired: reb,
+      },
+      rawOutput: String(parsed.output || ''),
+      executedAt: new Date().toISOString(),
+    };
+  }
+
+  // ---- MODE 3: DIRECT BROWSER FILE UPLOAD PUSH (.MSI / .EXE / .MSIX / .DEB / .RPM) ----
+  const { safeName, ext } = sanitizeUploadedInstallerName(options.fileName || '');
+  const rawB64 = String(options.fileContentBase64 || '')
+    .replace(/^data:[^;]+;base64,/, '')
+    .replace(/\s+/g, '');
+  if (!rawB64) {
+    throw new Error('Installer file content is empty.');
+  }
+  const fileBuf = Buffer.from(rawB64, 'base64');
+  const MAX_PKG_BYTES = 70 * 1024 * 1024; // 70 MB binary cap (~93.5 MB base64, safely inside Express 100MB JSON envelope)
+  if (fileBuf.length === 0 || fileBuf.length > MAX_PKG_BYTES) {
+    throw new Error(
+      `Installer file size must be between 1 byte and ${Math.round(MAX_PKG_BYTES / (1024 * 1024))} MB.`
+    );
+  }
+  const actualBufSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex').toLowerCase();
+  if (expectedShaRaw && actualBufSha256 !== expectedShaRaw) {
+    throw new Error(
+      `Uploaded file SHA-256 mismatch! Expected ${expectedShaRaw}, computed ${actualBufSha256}.`
+    );
+  }
+
+  const detectedType =
+    options.installerType && options.installerType !== 'auto'
+      ? options.installerType
+      : ext === '.msi'
+      ? 'msi'
+      : ext === '.msix'
+      ? 'msix'
+      : ext === '.deb'
+      ? 'deb'
+      : ext === '.rpm'
+      ? 'rpm'
+      : 'exe';
+
+  const runId = crypto.randomBytes(5).toString('hex');
+  const stagedAdminTempName = `nt_pkg_${runId}_${safeName}`;
+  const argsB64 = Buffer.from(silentArgs, 'utf8').toString('base64');
+  const fileNameB64 = Buffer.from(safeName, 'utf8').toString('base64');
+
+  // Helper to build Windows install PS once file is present at $stagedPath
+  const buildWinInstallBody = (stagedExpr: string) => `
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$stagedPath = ${stagedExpr}
+$leafName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fileNameB64}'))
+$instType = '${detectedType}'
+$customArgs = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argsB64}'))
+$expectedSha = '${actualBufSha256}'
+$msiLog = "$stagedPath.install.log"
+try {
+  if (-not (Test-Path -LiteralPath $stagedPath)) {
+    throw "Staged installer file not found on target at $stagedPath."
+  }
+  $actualSha = (Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualSha -ne $expectedSha) {
+    throw "Endpoint SHA-256 verification failed ($actualSha != $expectedSha)."
+  }
+  $code = -1
+  $logTail = ''
+  if ($instType -eq 'msix') {
+    Add-AppxPackage -Path $stagedPath -ErrorAction Stop
+    $code = 0
+    $logTail = "Add-AppxPackage succeeded for $leafName"
+  } elseif ($instType -eq 'msi') {
+    $effArgs = if ($customArgs) { $customArgs } else { '/qn /norestart REBOOT=ReallySuppress' }
+    $fullArgs = "/i \`"$stagedPath\`" $effArgs /L*v \`"$msiLog\`""
+    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $fullArgs -Wait -PassThru -NoNewWindow
+    $code = [int]$p.ExitCode
+    if (Test-Path -LiteralPath $msiLog) {
+      $tailLines = Get-Content -LiteralPath $msiLog -Tail 25 -ErrorAction SilentlyContinue
+      if ($tailLines) { $logTail = ($tailLines -join "\`n") }
+    }
+    if (-not $logTail) { $logTail = "msiexec.exe /i $leafName $effArgs -> ExitCode=$code" }
+  } else {
+    $effArgs = if ($customArgs) { $customArgs } else { '/S' }
+    if ($effArgs) {
+      $p = Start-Process -FilePath $stagedPath -ArgumentList $effArgs -Wait -PassThru -NoNewWindow
+    } else {
+      $p = Start-Process -FilePath $stagedPath -Wait -PassThru -NoNewWindow
+    }
+    $code = [int]$p.ExitCode
+    $logTail = "Executed '$leafName' ($effArgs) -> ExitCode=$code"
+  }
+  $ok = ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641)
+  $reb = ($code -eq 3010 -or $code -eq 1641)
+  [PSCustomObject]@{
+    ok = $ok
+    exitCode = $code
+    rebootRequired = $reb
+    sha256 = $actualSha
+    fileName = $leafName
+    output = $logTail
+  } | ConvertTo-Json -Compress
+} catch {
+  [PSCustomObject]@{
+    ok = $false
+    exitCode = -1
+    rebootRequired = $false
+    sha256 = $expectedSha
+    fileName = $leafName
+    output = $_.Exception.Message
+  } | ConvertTo-Json -Compress
+} finally {
+  if (Test-Path -LiteralPath $stagedPath) { Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $msiLog) { Remove-Item -LiteralPath $msiLog -Force -ErrorAction SilentlyContinue }
+}
+`;
+
+  // Try native high-speed SMB2 ADMIN$ binary transfer first on Windows endpoints when TCP 445 is open
+  const route = await resolveConnectionRoute(input);
+  const canTrySmbUpload =
+    route.protocol === 'smb_rpc' ||
+    ((route.protocol === 'winrm_https' || route.protocol === 'winrm_http') &&
+      (input.protocol || 'auto') === 'auto' &&
+      (await tcpPortOpen(route.host, 445, 900)));
+
+  if (canTrySmbUpload) {
+    let smbStaged = false;
+    try {
+      await stageTempFileViaAdminSmb({
+        host: route.host,
+        port: route.protocol === 'smb_rpc' ? route.port : 445,
+        username: String(input.username || '').trim(),
+        password: String(input.password || ''),
+        adminTempFileName: stagedAdminTempName,
+        data: fileBuf,
+        timeoutMs: 45000,
+      });
+      smbStaged = true;
+
+      const winPs = buildWinInstallBody(`"$env:SystemRoot\\Temp\\${stagedAdminTempName}"`);
+      const execRes = await executeHardcodedScripts(
+        { ...input, timeoutMs: 260000 },
+        winPs,
+        'echo "Linux endpoint"'
+      );
+      const parsed = parseJsonFromStdout<any>(execRes.stdout, `install staged ${safeName}`);
+      const ok = Boolean(parsed.ok);
+      const reb = Boolean(parsed.rebootRequired);
+
+      return {
+        targetIp: execRes.host,
+        protocolUsed: execRes.protocolUsed,
+        osFamily: 'windows',
+        action: 'program_install',
+        success: ok,
+        message: ok
+          ? `Uploaded & installed "${safeName}" (${(fileBuf.length / (1024 * 1024)).toFixed(2)} MB, SMB2 staged) on ${execRes.host} (ExitCode=${parsed.exitCode ?? 0}).${reb ? ' System restart recommended.' : ''}`
+          : `Failed to install uploaded package "${safeName}" on ${execRes.host}: ${parsed.output}`,
+        messageFa: ok
+          ? `فایل نصاب «${safeName}» (${(fileBuf.length / (1024 * 1024)).toFixed(2)} مگابایت از طریق SMB2) روی سیستم ${execRes.host} منتقل و نصب شد (کد خروج: ${parsed.exitCode ?? 0}).${reb ? ' ری‌استارت سیستم توصیه می‌شود.' : ''}`
+          : `نصب فایل «${safeName}» روی ${execRes.host} ناموفق بود: ${parsed.output}`,
+        details: {
+          sourceType: 'uploaded_file',
+          transferMethod: 'smb2_admin_share',
+          fileName: safeName,
+          sizeBytes: fileBuf.length,
+          sha256: actualBufSha256,
+          installerType: detectedType,
+          exitCode: Number(parsed.exitCode ?? -1),
+          rebootRequired: reb,
+        },
+        rawOutput: String(parsed.output || ''),
+        executedAt: new Date().toISOString(),
+      };
+    } catch (smbErr: any) {
+      if (smbStaged) {
+        await deleteTempFileViaAdminSmb({
+          host: route.host,
+          port: 445,
+          username: String(input.username || '').trim(),
+          password: String(input.password || ''),
+          adminTempFileName: stagedAdminTempName,
+        }).catch(() => {});
+      }
+      // If user explicitly forced smb_rpc, bubble SMB error; otherwise fall through to chunked WinRM/SSH transfer
+      if (route.protocol === 'smb_rpc') {
+        throw smbErr;
+      }
+    }
+  }
+
+  // Fallback / WinRM / SSH chunked Base64 upload staging (safe under WinRM envelope limits)
+  const cleanB64 = fileBuf.toString('base64');
+  const CHUNK_LEN = 180000;
+  const totalChunks = Math.max(1, Math.ceil(cleanB64.length / CHUNK_LEN));
+  let finalParsed: any = null;
+  let lastHost = route.host;
+  let lastProto: HelpdeskResolvedProtocol = route.protocol;
+  let lastOsFamily: 'windows' | 'linux' = 'windows';
+
+  for (let i = 0; i < totalChunks; i++) {
+    const part = cleanB64.slice(i * CHUNK_LEN, (i + 1) * CHUNK_LEN);
+    const isFirst = i === 0;
+    const isLast = i === totalChunks - 1;
+    const pyMode = isFirst ? 'w' : 'a';
+
+    const winPs = `
+$ErrorActionPreference = 'Stop'
+$b64File = Join-Path $env:SystemRoot "Temp\\nt_pkg_${runId}.b64"
+$stagedFile = Join-Path $env:SystemRoot "Temp\\${stagedAdminTempName}"
+$chunk = '${part}'
+${isFirst ? `[System.IO.File]::WriteAllText($b64File, $chunk)` : `[System.IO.File]::AppendAllText($b64File, $chunk)`}
+${
+  !isLast
+    ? `[PSCustomObject]@{ ok = $true; staged = $true } | ConvertTo-Json -Compress`
+    : `
+try {
+  $allB64 = [System.IO.File]::ReadAllText($b64File)
+  $bytes = [Convert]::FromBase64String($allB64)
+  [System.IO.File]::WriteAllBytes($stagedFile, $bytes)
+} finally {
+  if (Test-Path -LiteralPath $b64File) { Remove-Item -LiteralPath $b64File -Force -ErrorAction SilentlyContinue }
+}
+${buildWinInstallBody('$stagedFile')}
+`
+}
+`;
+
+    const linuxSh = `python3 - <<'PY'
+import base64, hashlib, json, os, shutil, subprocess
+
+fn = base64.b64decode('${fileNameB64}').decode('utf-8', errors='ignore').strip()
+b64_tmp = "/tmp/nt_pkg_${runId}.b64"
+pkg_tmp = f"/tmp/${stagedAdminTempName}"
+chunk = '${part}'
+with open(b64_tmp, '${pyMode}', encoding='ascii') as f:
+    f.write(chunk)
+
+if not ${isLast ? 'True' : 'False'}:
+    print(json.dumps({"ok": True, "staged": True}))
+else:
+    try:
+        with open(b64_tmp, 'r', encoding='ascii') as f:
+            raw = base64.b64decode(f.read())
+        with open(pkg_tmp, 'wb') as out_f:
+            out_f.write(raw)
+        actual_sha = hashlib.sha256(raw).hexdigest().lower()
+        if actual_sha != '${actualBufSha256}':
+            raise RuntimeError("Uploaded package SHA-256 verification failed on Linux target.")
+        if fn.endswith('.deb') and shutil.which('apt-get'):
+            r = subprocess.run(['apt-get', 'install', '-y', pkg_tmp], capture_output=True, text=True, timeout=240)
+        elif fn.endswith('.rpm') and shutil.which('dnf'):
+            r = subprocess.run(['dnf', 'install', '-y', pkg_tmp], capture_output=True, text=True, timeout=240)
+        else:
+            raise RuntimeError(f"Unsupported Linux package format ({fn}) or missing apt-get/dnf.")
+        out = ((r.stdout or '') + '\\n' + (r.stderr or '')).strip()
+        print(json.dumps({"ok": r.returncode == 0, "exitCode": r.returncode, "rebootRequired": False, "sha256": actual_sha, "fileName": fn, "output": out[-2500:]}))
+    except Exception as ex:
+        print(json.dumps({"ok": False, "exitCode": -1, "rebootRequired": False, "fileName": fn, "output": str(ex)}))
+    finally:
+        for p in (b64_tmp, pkg_tmp):
+            if os.path.exists(p):
+                os.remove(p)
+PY`;
+
+    const execRes = await executeHardcodedScripts(
+      { ...input, timeoutMs: isLast ? 260000 : 60000 },
+      winPs,
+      linuxSh
+    );
+    lastHost = execRes.host;
+    lastProto = execRes.protocolUsed;
+    lastOsFamily = execRes.osFamily;
+    if (isLast) {
+      finalParsed = parseJsonFromStdout<any>(execRes.stdout, `install chunked ${safeName}`);
+    }
+  }
+
+  const ok = Boolean(finalParsed?.ok);
+  const reb = Boolean(finalParsed?.rebootRequired);
+
+  return {
+    targetIp: lastHost,
+    protocolUsed: lastProto,
+    osFamily: lastOsFamily,
+    action: 'program_install',
+    success: ok,
+    message: ok
+      ? `Uploaded & installed "${safeName}" (${(fileBuf.length / (1024 * 1024)).toFixed(2)} MB) on ${lastHost} (ExitCode=${finalParsed?.exitCode ?? 0}).${reb ? ' System restart recommended.' : ''}`
+      : `Failed to install uploaded package "${safeName}" on ${lastHost}: ${finalParsed?.output || 'Unknown error'}`,
+    messageFa: ok
+      ? `فایل نصاب «${safeName}» (${(fileBuf.length / (1024 * 1024)).toFixed(2)} مگابایت) روی سیستم ${lastHost} منتقل و نصب شد (کد خروج: ${finalParsed?.exitCode ?? 0}).${reb ? ' ری‌استارت سیستم توصیه می‌شود.' : ''}`
+      : `نصب فایل «${safeName}» روی ${lastHost} ناموفق بود: ${finalParsed?.output || 'خطای نامشخص'}`,
+    details: {
+      sourceType: 'uploaded_file',
+      transferMethod: 'chunked_session_staging',
+      fileName: safeName,
+      sizeBytes: fileBuf.length,
+      sha256: actualBufSha256,
+      installerType: detectedType,
+      exitCode: Number(finalParsed?.exitCode ?? -1),
+      rebootRequired: reb,
+    },
+    rawOutput: String(finalParsed?.output || ''),
     executedAt: new Date().toISOString(),
   };
 }

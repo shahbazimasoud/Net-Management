@@ -95,6 +95,9 @@ import {
   Compass,
   AppWindow,
   DatabaseBackup,
+  Upload,
+  Package,
+  ArrowUpCircle,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -137,6 +140,9 @@ import {
   uninstallHelpdeskHotfix,
   fetchHelpdeskPrograms,
   uninstallHelpdeskProgram,
+  checkHelpdeskWingetUpgrades,
+  searchHelpdeskWingetCatalog,
+  installHelpdeskProgram,
   fetchHelpdeskHardwareInventory,
   fetchHelpdeskServicesAndStartup,
   executeHelpdeskServiceAction,
@@ -225,6 +231,7 @@ import { BrowserManageTab } from './helpdesk/BrowserManageTab';
 import { CredentialManagerTab } from './helpdesk/CredentialManagerTab';
 import { CommandShellTab } from './helpdesk/CommandShellTab';
 import { EndpointSessionReportModal } from './helpdesk/EndpointSessionReportModal';
+import { WingetUpdatesPanel, PushSoftwarePackagePanel } from './helpdesk/ProgramsDeployPanels';
 import {
   HelpdeskReportSectionId,
   HelpdeskSessionReportSnapshot,
@@ -469,6 +476,17 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       : Boolean(
           hasElevatedHelpdesk ||
             (canViewHelpdeskModule && effectivePolicy?.canExecuteHelpdeskCommands === true)
+        );
+  const [serverCanInstallSoftware, setServerCanInstallSoftware] = useState<boolean | null>(null);
+  const canInstallSoftware =
+    serverCanInstallSoftware !== null
+      ? serverCanInstallSoftware
+      : Boolean(
+          hasElevatedHelpdesk ||
+            (canViewProgramsTab &&
+              (effectivePolicy?.canInstallHelpdeskSoftware !== undefined
+                ? effectivePolicy.canInstallHelpdeskSoftware === true
+                : canExecuteActions))
         );
   const allowedSubTabMap = useMemo<Record<HelpdeskSubTab, boolean>>(
     () => ({
@@ -943,6 +961,24 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const [expandedProgramId, setExpandedProgramId] = useState<string | null>(null);
   const [confirmUninstallProgId, setConfirmUninstallProgId] = useState<string | null>(null);
   const [uninstallingProgId, setUninstallingProgId] = useState<string | null>(null);
+  const [programsSubView, setProgramsSubView] = useState<'installed' | 'winget' | 'deploy'>('installed');
+  const wingetUpgradesData = ram.wingetUpgradesData;
+  const setWingetUpgradesData = setRamField('wingetUpgradesData');
+  const loadingWingetUpgrades = ram.loadingWingetUpgrades;
+  const setLoadingWingetUpgrades = setRamField('loadingWingetUpgrades');
+  const wingetUpgradesError = ram.wingetUpgradesError;
+  const setWingetUpgradesError = setRamField('wingetUpgradesError');
+  const wingetSearchData = ram.wingetSearchData;
+  const setWingetSearchData = setRamField('wingetSearchData');
+  const loadingWingetSearch = ram.loadingWingetSearch;
+  const setLoadingWingetSearch = setRamField('loadingWingetSearch');
+  const wingetSearchError = ram.wingetSearchError;
+  const setWingetSearchError = setRamField('wingetSearchError');
+  const programDeployResult = ram.programDeployResult;
+  const setProgramDeployResult = setRamField('programDeployResult');
+  const programDeployError = ram.programDeployError;
+  const setProgramDeployError = setRamField('programDeployError');
+  const [deployingProgram, setDeployingProgram] = useState(false);
 
   // Services & Startup Programs (Windows Services + Registry/Folder/Task Startup Management)
   const servicesStartupData = ram.servicesStartupData;
@@ -1174,6 +1210,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         }
         if (typeof res.permissions?.canExecuteHelpdeskCommands === 'boolean') {
           setServerCanExecuteCommands(res.permissions.canExecuteHelpdeskCommands);
+        }
+        if (typeof res.permissions?.canInstallHelpdeskSoftware === 'boolean') {
+          setServerCanInstallSoftware(res.permissions.canInstallHelpdeskSoftware);
         }
         if (typeof res.permissions?.canViewAllConnectionHistory === 'boolean') {
           setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
@@ -2680,6 +2719,97 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       );
     } finally {
       setUninstallingProgId(null);
+      notifyHelpdeskAuditUpdated();
+    }
+  };
+
+  const handleScanWingetUpgrades = async () => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setLoadingWingetUpgrades(true);
+    setWingetUpgradesError(null);
+    try {
+      const res = await checkHelpdeskWingetUpgrades(payload);
+      setWingetUpgradesData(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+    } catch (err: any) {
+      setWingetUpgradesData(null);
+      setWingetUpgradesError(
+        err?.message ||
+          (isEn
+            ? 'Failed to scan Winget / package updates on endpoint.'
+            : 'خطا در بررسی آپدیت بسته‌های نرم‌افزاری روی سیستم کاربر.')
+      );
+    } finally {
+      setLoadingWingetUpgrades(false);
+    }
+  };
+
+  const handleSearchWingetCatalog = async (query: string) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setLoadingWingetSearch(true);
+    setWingetSearchError(null);
+    try {
+      const res = await searchHelpdeskWingetCatalog({ ...payload, query });
+      setWingetSearchData(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+    } catch (err: any) {
+      setWingetSearchData(null);
+      setWingetSearchError(
+        err?.message ||
+          (isEn
+            ? 'Failed to search software catalog from endpoint.'
+            : 'جستجو در مخزن نرم‌افزار با خطا مواجه شد.')
+      );
+    } finally {
+      setLoadingWingetSearch(false);
+    }
+  };
+
+  const handleDeploySoftware = async (deployOpts: {
+    sourceType: 'winget' | 'unc_or_url' | 'uploaded_file';
+    wingetAction?: 'install' | 'upgrade';
+    packageId?: string;
+    packageIds?: string[];
+    upgradeAll?: boolean;
+    scope?: 'machine' | 'user' | 'default';
+    sourceUrlOrUnc?: string;
+    fileName?: string;
+    fileContentBase64?: string;
+    installerType?: 'auto' | 'msi' | 'exe' | 'msix' | 'deb' | 'rpm';
+    silentArgs?: string;
+    expectedSha256?: string;
+  }) => {
+    const payload = buildPayload();
+    if (!payload) return;
+    setDeployingProgram(true);
+    setProgramDeployError(null);
+    setProgramDeployResult(null);
+    try {
+      const res = await installHelpdeskProgram({
+        ...payload,
+        ...deployOpts,
+      });
+      setProgramDeployResult(res.data);
+      if (res.rateLimit) setRateLimit(res.rateLimit);
+      try {
+        await handleInspectPrograms();
+      } catch {}
+      if (deployOpts.sourceType === 'winget' && deployOpts.wingetAction === 'upgrade') {
+        try {
+          await handleScanWingetUpgrades();
+        } catch {}
+      }
+    } catch (err: any) {
+      setProgramDeployError(
+        err?.message ||
+          (isEn
+            ? 'Remote software deployment or upgrade failed.'
+            : 'استقرار یا ارتقای از راه دور نرم‌افزار با خطا مواجه شد.')
+      );
+    } finally {
+      setDeployingProgram(false);
       notifyHelpdeskAuditUpdated();
     }
   };
@@ -16427,7 +16557,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {filteredAndSortedPrograms.length > 0 && (
+                {programsSubView === 'installed' && filteredAndSortedPrograms.length > 0 && (
                   <button
                     type="button"
                     onClick={handleExportProgramsCsv}
@@ -16441,17 +16571,141 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     <span>{isEn ? 'Export CSV' : 'خروجی CSV'}</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleInspectPrograms}
-                  disabled={loadingPrograms || !targetIp.trim()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingPrograms ? 'animate-spin' : ''}`} />
-                  <span>{isEn ? 'Refresh Programs List' : 'بروزرسانی لیست برنامه‌ها'}</span>
-                </button>
+                {programsSubView === 'installed' && (
+                  <button
+                    type="button"
+                    onClick={handleInspectPrograms}
+                    disabled={loadingPrograms || !targetIp.trim()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingPrograms ? 'animate-spin' : ''}`} />
+                    <span>{isEn ? 'Refresh Programs List' : 'بروزرسانی لیست برنامه‌ها'}</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* Sub-View Switcher: Installed Apps / Winget Updates & Catalog / Push MSI-EXE-URL-UNC */}
+            <div
+              className={`flex flex-wrap items-center gap-2 p-1.5 rounded-xl border ${
+                isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/70 border-slate-800'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setProgramsSubView('installed')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  programsSubView === 'installed'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : isLightMode
+                    ? 'text-slate-700 hover:bg-white'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <PackageCheck className="w-3.5 h-3.5" />
+                <span>
+                  {isEn
+                    ? `Installed Apps${programsData ? ` (${programsData.totalCount})` : ''}`
+                    : `برنامه‌های نصب‌شده${programsData ? ` (${programsData.totalCount})` : ''}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setProgramsSubView('winget')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  programsSubView === 'winget'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : isLightMode
+                    ? 'text-slate-700 hover:bg-white'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                <span>
+                  {isEn
+                    ? `Winget Updates & Catalog${
+                        wingetUpgradesData?.available ? ` (${wingetUpgradesData.totalUpgrades})` : ''
+                      }`
+                    : `آپدیت و مخزن Winget${
+                        wingetUpgradesData?.available ? ` (${wingetUpgradesData.totalUpgrades})` : ''
+                      }`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setProgramsSubView('deploy')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  programsSubView === 'deploy'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : isLightMode
+                    ? 'text-slate-700 hover:bg-white'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Push MSI / EXE / URL / UNC' : 'نصب از فایل، لینک یا شبکه'}</span>
+                {!canInstallSoftware && <Lock className="w-3 h-3 opacity-80" />}
+              </button>
+            </div>
+
+            {programsSubView === 'winget' && (
+              <WingetUpdatesPanel
+                isLightMode={isLightMode}
+                isEn={isEn}
+                targetIp={targetIp}
+                canInstallSoftware={canInstallSoftware}
+                canExecuteActions={canExecuteActions}
+                canViewSecurityAvTab={canViewSecurityAvTab}
+                onGoToSecurityAv={handleGoToSecurityAv}
+                surfaceBg={surfaceBg}
+                subSurfaceBg={subSurfaceBg}
+                textPrimary={textPrimary}
+                textMuted={textMuted}
+                inputCls={inputCls}
+                wingetUpgradesData={wingetUpgradesData}
+                loadingWingetUpgrades={loadingWingetUpgrades}
+                wingetUpgradesError={wingetUpgradesError}
+                wingetSearchData={wingetSearchData}
+                loadingWingetSearch={loadingWingetSearch}
+                wingetSearchError={wingetSearchError}
+                deployingProgram={deployingProgram}
+                programDeployResult={programDeployResult}
+                programDeployError={programDeployError}
+                onClearDeployResult={() => setProgramDeployResult(null)}
+                onClearDeployError={() => setProgramDeployError(null)}
+                onScanWingetUpgrades={handleScanWingetUpgrades}
+                onSearchWingetCatalog={handleSearchWingetCatalog}
+                onDeploySoftware={handleDeploySoftware}
+              />
+            )}
+
+            {programsSubView === 'deploy' && (
+              <PushSoftwarePackagePanel
+                isLightMode={isLightMode}
+                isEn={isEn}
+                targetIp={targetIp}
+                canInstallSoftware={canInstallSoftware}
+                canExecuteActions={canExecuteActions}
+                canViewSecurityAvTab={canViewSecurityAvTab}
+                onGoToSecurityAv={handleGoToSecurityAv}
+                surfaceBg={surfaceBg}
+                subSurfaceBg={subSurfaceBg}
+                textPrimary={textPrimary}
+                textMuted={textMuted}
+                inputCls={inputCls}
+                deployingProgram={deployingProgram}
+                programDeployResult={programDeployResult}
+                programDeployError={programDeployError}
+                onClearDeployResult={() => setProgramDeployResult(null)}
+                onClearDeployError={() => setProgramDeployError(null)}
+                onDeploySoftware={handleDeploySoftware}
+              />
+            )}
+
+            {programsSubView === 'installed' && (
+              <>
 
             {programsError && (
               <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 flex items-start gap-2.5 text-xs text-rose-500">
@@ -17005,6 +17259,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   ? 'Connect to a workstation above or click "Refresh Programs List" to load installed applications.'
                   : 'ابتدا به سیستم کاربر متصل شوید یا دکمه «بروزرسانی لیست برنامه‌ها» را بزنید.'}
               </div>
+            )}
+              </>
             )}
           </div>
         </div>

@@ -441,3 +441,27 @@
 > **English Directive:**
 > 1. **Full RBAC Exposure in Both `Navigation` and `Global & Templates` Tabs**: Every new page, sub-page, view, or operational workspace MUST register a PostgreSQL-persisted permission boolean exposed synchronously inside BOTH the **Navigation & Views** tab AND the **Global & Templates** tab of `AccessPolicyModal` (including `Select All`/`Deselect All` helpers, 3-part `FieldInfoTooltip`, and `AccessControlTab` summary badges), enforced cleanly across `Sidebar`/`isTabAllowed` and backend Express route guards (`server/routes.ts`).
 > 2. **Strict Super-Admin-Only Cross-Operator History Visibility (Fail-Closed Per-Operator Isolation)**: Every page featuring an Inspection, Lookup, Check, or Connection History table/tab MUST enforce fail-closed server-side and database-layer per-operator isolation (`actorName`/`username` matching without `fullName` collisions; empty `actorAliases` strictly returning `0` rows / `403 Forbidden` via `scopedOwn && !actorSet` in `server/db.ts`). **ONLY `Super Admin` (`auth.isSuperAdmin`)** may view, delete, or clear other operators' history records (`scope: 'all'`); all other roles — including Domain Admins and custom policies — are strictly confined to their own records (`scope: 'own'`).
+
+---
+
+## 22. قانون قطعی تعریف دسترسی هر تب یا قابلیت جدید در Access Policy (Mandatory RBAC Exposure for Every New Tab & Feature)
+
+> [!CRITICAL]
+> **الزام تعریف دسترسی در Access Policy برای هر تب و زیرتب جدید (MANDATORY ACCESS POLICY PERMISSION FOR EVERY NEW TAB OR CAPABILITY)**
+> هر زمان تب، زیرتب، یا قابلیت عملیاتی جدیدی به سامانه (به‌ویژه در ماژول **Agentless Endpoint HelpDesk** و صفحات آن) اضافه می‌شود، توسعه‌دهنده یا هوش مصنوعی **موظف است بدون نیاز به یادآوری، کنترل دسترسی آن را هم‌زمان در تمامی لایه‌های زیر تعریف و اعمال کند**:
+>
+> 1. **تعریف کلید مجوز اختصاصی در مدل پالیسی و PostgreSQL (`src/types.ts` + `server/db.ts` + `src/services/settingsStorage.ts`)**:
+>    - افزودن فیلد boolean صریح به `AccessPolicy` (همراه با مقداردهی در پالیسی‌های پیش‌فرض و مایگریشن خودکار استارتاپ در `server/db.ts`).
+> 2. **ارائه کنترل در تب اختصاصی Access Policy (`src/components/settings/AccessPolicyModal.tsx` و `AccessControlTab.tsx`)**:
+>    - برای تب‌ها و عملیات هلپ‌دسک، کلید دسترسی و توضیحات دوزبانه آن به همراه کادر راهنمای سه‌بخشی `FieldInfoTooltip` باید حتماً در تب **`تب‌ها و دسترسی‌های هلپ‌دسک` (`activeTab === 'helpdesk_tabs'`)** و توابع `Select All / Deselect All` اضافه شود (و برای سایر بخش‌ها در تب مرتبط `Navigation` / `Global` / `Servers` / `Devices`).
+> 3. **اعمال اقتدارگرایانه در بک‌اند و فرانت‌اند (`server/routes.ts` و کامپوننت هدف)**:
+>    - بررسی مجوز در `resolveHelpdeskAuth` (و گارد مسیرهای API در `server/routes.ts`) و پنهان‌سازی/قفل کردن تب یا عملیات در رابط کاربری هنگام نداشتن دسترسی (`status 403` در صورت تلاش غیرمجاز).
+>
+> ---
+>
+> **English Directive:**
+> Whenever ANY new tab, sub-tab, or operational feature is added to the application (especially inside **Agentless Endpoint HelpDesk**), its RBAC permission MUST be implemented simultaneously across all layers without waiting for a separate user prompt:
+> 1. **PostgreSQL & Type Registration**: Define an explicit boolean permission flag on `AccessPolicy` (`src/types.ts`), seed built-in templates and startup migration backfill in `server/db.ts`, and mirror defaults in `src/services/settingsStorage.ts` and `AccessControlTab.tsx`.
+> 2. **Dedicated Access Policy Tab UI**: Expose the toggle with 3-part bilingual `FieldInfoTooltip` and `Select All / Deselect All` wiring inside the dedicated **`HelpDesk Tabs & Access`** (`helpdesk_tabs`) tab of `AccessPolicyModal.tsx` (or the corresponding Navigation/Global/Server/Device tab for non-HelpDesk modules).
+> 3. **Authoritative Backend & Frontend Enforcement**: Enforce the permission in `resolveHelpdeskAuth` and Express route guards (`server/routes.ts`, returning `403 Forbidden` with EN/FA messages) and expose it via `/api/helpdesk/status` so the frontend gates visibility and actions accurately.
+

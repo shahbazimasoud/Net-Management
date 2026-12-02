@@ -184,12 +184,20 @@ export interface HelpdeskRamState {
   updateActionResult: any | null;
   updateActionError: string | null;
 
-  // Tab 6B: Add / Remove Programs
+  // Tab 6B: Add / Remove Programs + Winget / MSI / EXE Remote Push
   programsData: any | null;
   loadingPrograms: boolean;
   programsError: string | null;
   programActionResult: any | null;
   programActionError: string | null;
+  wingetUpgradesData: any | null;
+  loadingWingetUpgrades: boolean;
+  wingetUpgradesError: string | null;
+  wingetSearchData: any | null;
+  loadingWingetSearch: boolean;
+  wingetSearchError: string | null;
+  programDeployResult: any | null;
+  programDeployError: string | null;
 
   // Tab 6C: Services, Startup, MSConfig & Environment Variables
   servicesStartupData: any | null;
@@ -372,6 +380,14 @@ function createInitialHelpdeskRamState(ownerUserId: string | null = null): Helpd
     programsError: null,
     programActionResult: null,
     programActionError: null,
+    wingetUpgradesData: null,
+    loadingWingetUpgrades: false,
+    wingetUpgradesError: null,
+    wingetSearchData: null,
+    loadingWingetSearch: false,
+    wingetSearchError: null,
+    programDeployResult: null,
+    programDeployError: null,
 
     servicesStartupData: null,
     loadingServicesStartup: false,
