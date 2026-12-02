@@ -38125,7 +38125,7 @@ function Run-NetTopoCertUserTask {
 function getWinCertReaderFuncPs(): string {
   return `
 function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$OwnerLabel) {
-  $list = New-Object System.Collections.Generic.List[object]
+  $list = New-Object System.Collections.ArrayList
   try {
     $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$Scope
     $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, $sl)
@@ -38133,8 +38133,8 @@ function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$Owne
     try {
       foreach ($c in $st.Certificates) {
         try {
-          $ekuList = New-Object System.Collections.Generic.List[object]
-          $sanArr = New-Object System.Collections.Generic.List[string]
+          $ekuList = New-Object System.Collections.ArrayList
+          $sanArr = New-Object System.Collections.ArrayList
           $keyUsageTxt = ''
           $isCa = $false
           foreach ($ext in $c.Extensions) {
@@ -38145,13 +38145,13 @@ function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$Owne
                 $keyUsageTxt = [string]$ext.KeyUsages
               } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
                 foreach ($oid in $ext.EnhancedKeyUsages) {
-                  $ekuList.Add([PSCustomObject]@{ oid = [string]$oid.Value; name = [string]($oid.FriendlyName) })
+                  [void]$ekuList.Add([PSCustomObject]@{ oid = [string]$oid.Value; name = [string]($oid.FriendlyName) })
                 }
               } elseif ($ext.Oid -and $ext.Oid.Value -eq '2.5.29.17') {
                 $fmt = $ext.Format($true)
                 foreach ($ln in ($fmt -split "\`n")) {
                   $tl = $ln.Trim()
-                  if ($tl) { $sanArr.Add($tl) }
+                  if ($tl -and $sanArr.Count -lt 20) { [void]$sanArr.Add($tl) }
                 }
               }
             } catch {}
@@ -38179,10 +38179,10 @@ function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$Owne
               if ($ecd) { $keySize = [int]$ecd.KeySize; if (-not $keyAlgo) { $keyAlgo = 'ECC/ECDSA' } }
             } catch {}
           }
-          $list.Add([PSCustomObject]@{
-            scope = $Scope
-            storeName = $StoreName
-            ownerUser = $OwnerLabel
+          [void]$list.Add([PSCustomObject]@{
+            scope = [string]$Scope
+            storeName = [string]$StoreName
+            ownerUser = [string]$OwnerLabel
             subject = [string]$c.Subject
             issuer = [string]$c.Issuer
             friendlyName = [string]$c.FriendlyName
@@ -38190,14 +38190,14 @@ function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$Owne
             serialNumber = [string]$c.SerialNumber
             notBefore = $c.NotBefore.ToUniversalTime().ToString('o')
             notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
-            isCa = $isCa
+            isCa = [bool]$isCa
             hasPrivateKey = [bool]$c.HasPrivateKey
             signatureAlgorithm = if ($c.SignatureAlgorithm) { [string]($c.SignatureAlgorithm.FriendlyName) } else { '' }
-            keyAlgorithm = $keyAlgo
-            keySizeBits = $keySize
-            sanList = @($sanArr | Select-Object -First 20)
-            enhancedKeyUsages = @($ekuList)
-            keyUsage = $keyUsageTxt
+            keyAlgorithm = [string]$keyAlgo
+            keySizeBits = [int]$keySize
+            sanList = $sanArr.ToArray()
+            enhancedKeyUsages = $ekuList.ToArray()
+            keyUsage = [string]$keyUsageTxt
           })
         } catch {}
       }
@@ -38205,7 +38205,7 @@ function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$Owne
       $st.Close()
     }
   } catch {}
-  return $list
+  return $list.ToArray()
 }
 `;
 }
@@ -38323,11 +38323,11 @@ try { $sessId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name }
 $activeUsr = Get-NetTopoCertActiveUser
 $activeLabel = if ($activeUsr -and $activeUsr.FullUser) { [string]$activeUsr.FullUser } else { '' }
 
-$allCerts = New-Object System.Collections.Generic.List[object]
+$allCerts = New-Object System.Collections.ArrayList
 $machineStores = @('My', 'Root', 'CA', 'AuthRoot', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')
 foreach ($ms in $machineStores) {
   foreach ($item in (Read-NetTopoCertStore 'LocalMachine' $ms 'SYSTEM / Machine')) {
-    $allCerts.Add($item)
+    if ($null -ne $item) { [void]$allCerts.Add($item) }
   }
 }
 
@@ -38353,13 +38353,13 @@ try {
 ${getWinCertReaderFuncPs()}
   $owner = ''
   try { $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
-  $uList = New-Object System.Collections.Generic.List[object]
+  $uList = New-Object System.Collections.ArrayList
   foreach ($us in @('My', 'Root', 'CA', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')) {
     foreach ($it in (Read-NetTopoCertStore 'CurrentUser' $us $owner)) {
-      $uList.Add($it)
+      if ($null -ne $it) { [void]$uList.Add($it) }
     }
   }
-  [System.IO.File]::WriteAllText($outFile, (ConvertTo-Json -InputObject @($uList) -Depth 5 -Compress), $utf8)
+  [System.IO.File]::WriteAllText($outFile, (ConvertTo-Json -InputObject $uList.ToArray() -Depth 5 -Compress), $utf8)
 } catch {
   try { [System.IO.File]::WriteAllText($outFile, '[]', $utf8) } catch {}
 } finally {
@@ -38367,33 +38367,36 @@ ${getWinCertReaderFuncPs()}
 }
 '@
   $taskRes = Run-NetTopoCertUserTask -ChildScriptBody $childCertPs -TimeoutMs 20000
-  if ($taskRes.Ok -and $taskRes.Data) {
+  if ($taskRes.Ok) {
     $userStoreSource = "interactive_desktop_user:$($taskRes.User)"
-    foreach ($uc in @($taskRes.Data)) {
-      if ($uc -and $uc.thumbprint) { $allCerts.Add($uc) }
+    if ($null -ne $taskRes.Data) {
+      foreach ($uc in $taskRes.Data) {
+        if ($null -ne $uc -and $uc.thumbprint) { [void]$allCerts.Add($uc) }
+      }
     }
   } else {
     foreach ($us in $userStores) {
       foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
-        $allCerts.Add($item)
+        if ($null -ne $item) { [void]$allCerts.Add($item) }
       }
     }
   }
 } else {
   foreach ($us in $userStores) {
     foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
-      $allCerts.Add($item)
+      if ($null -ne $item) { [void]$allCerts.Add($item) }
     }
   }
 }
 
-[PSCustomObject]@{
-  hostname = $hostName
-  activeDesktopUser = $activeLabel
-  sessionIdentity = $sessId
-  userStoreSource = $userStoreSource
-  certificates = @($allCerts)
-} | ConvertTo-Json -Depth 6 -Compress
+$certPayload = [PSCustomObject]@{
+  hostname = [string]$hostName
+  activeDesktopUser = [string]$activeLabel
+  sessionIdentity = [string]$sessId
+  userStoreSource = [string]$userStoreSource
+  certificates = $allCerts.ToArray()
+}
+ConvertTo-Json -InputObject $certPayload -Depth 6 -Compress
 `;
 
   const linuxSh = `python3 - <<'PY'
@@ -38607,14 +38610,14 @@ function Install-CertIntoStore([string]$TargetScope, [string]$TargetStore, [stri
   $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$TargetScope
   $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($TargetStore, $sl)
   $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-  $installed = New-Object System.Collections.Generic.List[object]
+  $installed = New-Object System.Collections.ArrayList
   try {
     foreach ($c in $col) {
       if ($fName) {
         try { $c.FriendlyName = $fName } catch {}
       }
       $st.Add($c)
-      $installed.Add([PSCustomObject]@{
+      [void]$installed.Add([PSCustomObject]@{
         subject = [string]$c.Subject
         thumbprint = ([string]$c.Thumbprint).ToUpperInvariant()
         notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
@@ -38624,7 +38627,7 @@ function Install-CertIntoStore([string]$TargetScope, [string]$TargetStore, [stri
   } finally {
     $st.Close()
   }
-  return @($installed)
+  return $installed.ToArray()
 }
 
 $sessId = ''
@@ -38663,17 +38666,18 @@ try {
   }
   $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('__STORE_NAME__', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
   $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-  $inst = New-Object System.Collections.Generic.List[object]
+  $inst = New-Object System.Collections.ArrayList
   try {
     foreach ($c in $col) {
       if ($fName) { try { $c.FriendlyName = $fName } catch {} }
       $st.Add($c)
-      $inst.Add([PSCustomObject]@{ subject = [string]$c.Subject; thumbprint = ([string]$c.Thumbprint).ToUpperInvariant(); notAfter = $c.NotAfter.ToUniversalTime().ToString('o'); hasPrivateKey = [bool]$c.HasPrivateKey })
+      [void]$inst.Add([PSCustomObject]@{ subject = [string]$c.Subject; thumbprint = ([string]$c.Thumbprint).ToUpperInvariant(); notAfter = $c.NotAfter.ToUniversalTime().ToString('o'); hasPrivateKey = [bool]$c.HasPrivateKey })
     }
   } finally { $st.Close() }
-  [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $true; items = @($inst); err = '' } | ConvertTo-Json -Depth 5 -Compress), $utf8)
+  $instOut = [PSCustomObject]@{ ok = $true; items = $inst.ToArray(); err = '' }
+  [System.IO.File]::WriteAllText($outFile, (ConvertTo-Json -InputObject $instOut -Depth 5 -Compress), $utf8)
 } catch {
-  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; items = @(); err = $_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
+  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; items = @(); err = [string]$_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
 } finally {
   try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
 }
@@ -38689,24 +38693,35 @@ try {
     $errMsg = if ($tRes.Data -and $tRes.Data.err) { [string]$tRes.Data.err } else { [string]$tRes.Error }
     throw "CurrentUser certificate install failed ($activeLabel): $errMsg"
   }
-  [PSCustomObject]@{
+  $instArr = New-Object System.Collections.ArrayList
+  if ($null -ne $tRes.Data.items) {
+    foreach ($ii in $tRes.Data.items) {
+      if ($null -ne $ii) { [void]$instArr.Add($ii) }
+    }
+  }
+  $instTaskRes = [PSCustomObject]@{
     ok = $true
-    scope = $scope
-    storeName = $storeName
+    scope = [string]$scope
+    storeName = [string]$storeName
     targetContext = "Interactive User ($activeLabel)"
-    installed = @($tRes.Data.items)
-  } | ConvertTo-Json -Depth 5 -Compress
+    installed = $instArr.ToArray()
+  }
+  ConvertTo-Json -InputObject $instTaskRes -Depth 5 -Compress
   return
 }
 
-$items = Install-CertIntoStore $scope $storeName $certB64 $pwdB64 $friendlyB64 $exportable
-[PSCustomObject]@{
+$itemsArr = New-Object System.Collections.ArrayList
+foreach ($ii in (Install-CertIntoStore $scope $storeName $certB64 $pwdB64 $friendlyB64 $exportable)) {
+  if ($null -ne $ii) { [void]$itemsArr.Add($ii) }
+}
+$instRes = [PSCustomObject]@{
   ok = $true
-  scope = $scope
-  storeName = $storeName
-  targetContext = $sessId
-  installed = @($items)
-} | ConvertTo-Json -Depth 5 -Compress
+  scope = [string]$scope
+  storeName = [string]$storeName
+  targetContext = [string]$sessId
+  installed = $itemsArr.ToArray()
+}
+ConvertTo-Json -InputObject $instRes -Depth 5 -Compress
 `;
 
   const linuxSh = `python3 - <<'PY'
@@ -38800,17 +38815,19 @@ function Remove-CertFromStore([string]$TargetScope, [string]$TargetStore, [strin
   $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$TargetScope
   $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($TargetStore, $sl)
   $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-  $removedSubjects = New-Object System.Collections.Generic.List[string]
+  $removedSubjects = New-Object System.Collections.ArrayList
   try {
     $matches = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $TargetThumb, $false)
-    foreach ($m in @($matches)) {
-      $removedSubjects.Add([string]$m.Subject)
-      $st.Remove($m)
+    if ($null -ne $matches) {
+      foreach ($m in $matches) {
+        [void]$removedSubjects.Add([string]$m.Subject)
+        $st.Remove($m)
+      }
     }
   } finally {
     $st.Close()
   }
-  return @($removedSubjects)
+  return $removedSubjects.ToArray()
 }
 
 $sessId = ''
@@ -38836,37 +38853,51 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 try {
   $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('__STORE_NAME__', [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
   $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-  $rem = New-Object System.Collections.Generic.List[string]
+  $rem = New-Object System.Collections.ArrayList
   try {
     $matches = $st.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, '__THUMB__', $false)
-    foreach ($m in @($matches)) {
-      $rem.Add([string]$m.Subject)
-      $st.Remove($m)
+    if ($null -ne $matches) {
+      foreach ($m in $matches) {
+        [void]$rem.Add([string]$m.Subject)
+        $st.Remove($m)
+      }
     }
   } finally { $st.Close() }
-  [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = ($rem.Count -gt 0); removed = @($rem); err = '' } | ConvertTo-Json -Compress), $utf8)
+  $delOut = [PSCustomObject]@{ ok = ($rem.Count -gt 0); removed = $rem.ToArray(); err = '' }
+  [System.IO.File]::WriteAllText($outFile, (ConvertTo-Json -InputObject $delOut -Compress), $utf8)
 } catch {
-  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; removed = @(); err = $_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
+  try { [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ ok = $false; removed = @(); err = [string]$_.Exception.Message } | ConvertTo-Json -Compress), $utf8) } catch {}
 } finally {
   try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
 }
 '@
   $tRes = Run-NetTopoCertUserTask -ChildScriptBody $childDelPs -Tokens @{ '__STORE_NAME__' = $storeName; '__THUMB__' = $thumb } -TimeoutMs 20000
   if ($tRes.Ok -and $tRes.Data -and $tRes.Data.ok) {
-    [PSCustomObject]@{ ok = $true; removedCount = @($tRes.Data.removed).Count; subjects = @($tRes.Data.removed) } | ConvertTo-Json -Compress
+    $remArr = New-Object System.Collections.ArrayList
+    if ($null -ne $tRes.Data.removed) {
+      foreach ($rSub in $tRes.Data.removed) {
+        if ($null -ne $rSub) { [void]$remArr.Add([string]$rSub) }
+      }
+    }
+    $delRes = [PSCustomObject]@{ ok = $true; removedCount = $remArr.Count; subjects = $remArr.ToArray() }
+    ConvertTo-Json -InputObject $delRes -Compress
     return
   }
 }
 
-$remList = Remove-CertFromStore $scope $storeName $thumb
+$remList = New-Object System.Collections.ArrayList
+foreach ($rSub in (Remove-CertFromStore $scope $storeName $thumb)) {
+  if ($null -ne $rSub) { [void]$remList.Add([string]$rSub) }
+}
 if ($remList.Count -eq 0) {
   throw "Certificate with thumbprint $thumb was not found in $scope\\$storeName."
 }
-[PSCustomObject]@{
+$finalDel = [PSCustomObject]@{
   ok = $true
   removedCount = $remList.Count
-  subjects = @($remList)
-} | ConvertTo-Json -Compress
+  subjects = $remList.ToArray()
+}
+ConvertTo-Json -InputObject $finalDel -Compress
 `;
 
   const linuxSh = `python3 - <<'PY'

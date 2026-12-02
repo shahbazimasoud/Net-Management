@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.541.1';
+export const APP_VERSION = '1.541.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.541.2',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع خطای PowerShell (Argument types do not match) هنگام اسکن و مدیریت مخزن گواهی‌نامه‌های ویندوز و PKI',
+    title_en: 'Fix PowerShell 5.1 System.ArgumentException (Argument types do not match) in Windows Certificates & PKI Store Management',
+    changes: [
+      'شناسایی و رفع خطای `System.ArgumentException: Argument types do not match` هنگام اسکن در تب **Windows Certificates & PKI Store Management**: در PowerShell 5.1 استفاده هم‌زمان از `New-Object System.Collections.Generic.List[object]` و عملگر آرایه `@($list)` روی `$allCerts`، `$uList` و `$ekuList` باعث شکست بایندر داخلی (`PSToObjectArrayBinder`) می‌شد.',
+      'بازنویسی کامل کالکشن‌های اسکریپت‌های PowerShell در ماژول گواهی‌نامه‌ها و PKI (`Read-NetTopoCertStore`، `collectEndpointCertificates`، `installEndpointCertificate` و `deleteEndpointCertificate`) با استفاده از `System.Collections.ArrayList` و متد ایمن `.ToArray()` به همراه ارسال مستقیم `-InputObject` به `ConvertTo-Json` برای سازگاری کامل با PowerShell 5.1 و PowerShell 7.'
+    ],
+    changes_en: [
+      'Fixed `System.ArgumentException: Argument types do not match` thrown during Windows certificate store scanning: in Windows PowerShell 5.1, wrapping a `New-Object System.Collections.Generic.List[object]` (`$allCerts`, `$uList`, `$ekuList`) with `@(...)` inside `[PSCustomObject]@{ ... }` triggers a runtime `PSToObjectArrayBinder` type-mismatch exception.',
+      'Replaced `Generic.List` + `@(...)` array subexpressions across `Read-NetTopoCertStore`, `collectEndpointCertificates`, `installEndpointCertificate`, and `deleteEndpointCertificate` with `System.Collections.ArrayList` + `.ToArray()` and direct `ConvertTo-Json -InputObject` serialization for full PowerShell 5.1 and PowerShell 7 compatibility.'
+    ]
+  },
   {
     version: '1.541.1',
     releaseDate: '2026-12-02',
