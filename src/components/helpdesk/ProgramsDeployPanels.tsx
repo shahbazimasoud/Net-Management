@@ -500,38 +500,66 @@ export const WingetUpdatesPanel: React.FC<WingetUpdatesPanelProps> = ({
 
         {wingetUpgradesData && !wingetUpgradesData.available && (
           <div
-            className={`rounded-xl border p-3.5 flex items-start gap-2.5 text-xs ${
+            className={`rounded-xl border p-3.5 space-y-2 text-xs ${
               isLightMode
                 ? 'border-amber-200 bg-amber-50 text-amber-800'
                 : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
             }`}
           >
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-semibold">
-                {isEn ? wingetUpgradesData.unavailableReason : wingetUpgradesData.unavailableReasonFa}
-              </div>
-              <div className="text-[11px] opacity-90 mt-0.5">
-                {isEn
-                  ? 'Tip: You can still deploy any software directly using the "Push MSI / EXE / URL / UNC" sub-tab.'
-                  : 'نکته: در این حالت همچنان می‌توانید از طریق تب «نصب از فایل، URL یا شبکه» فایل MSI یا EXE را مستقیماً نصب کنید.'}
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold break-words">
+                  {isEn ? wingetUpgradesData.unavailableReason : wingetUpgradesData.unavailableReasonFa}
+                </div>
+                <div className="text-[11px] opacity-90 mt-0.5">
+                  {isEn
+                    ? 'Tip: You can still deploy any software directly using the "Push MSI / EXE / URL / UNC" sub-tab.'
+                    : 'نکته: در این حالت همچنان می‌توانید از طریق تب «نصب از فایل، URL یا شبکه» فایل MSI یا EXE را مستقیماً نصب کنید.'}
+                </div>
               </div>
             </div>
+            {wingetUpgradesData.rawOutput && (
+              <pre
+                dir="ltr"
+                className={`p-2 rounded-lg border font-mono text-[10px] max-h-36 overflow-auto whitespace-pre-wrap break-all ${
+                  isLightMode
+                    ? 'bg-white border-amber-200 text-slate-700'
+                    : 'bg-slate-900/70 border-amber-500/20 text-slate-300'
+                }`}
+              >
+                {wingetUpgradesData.rawOutput}
+              </pre>
+            )}
           </div>
         )}
 
         {wingetUpgradesData?.available && upgrades.length === 0 && (
           <div
-            className={`rounded-xl border p-5 text-center text-xs ${
+            className={`rounded-xl border p-5 space-y-2.5 text-center text-xs ${
               isLightMode
                 ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700'
                 : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
             }`}
           >
-            <CheckCircle2 className="w-5 h-5 mx-auto mb-1.5" />
-            {isEn
-              ? `No pending package updates reported by ${wingetUpgradesData.packageManager} on ${wingetUpgradesData.hostname}.`
-              : `تمام بسته‌های تحت پوشش ${wingetUpgradesData.packageManager} روی ${wingetUpgradesData.hostname} به‌روز هستند.`}
+            <CheckCircle2 className="w-5 h-5 mx-auto" />
+            <div>
+              {isEn
+                ? `No pending package updates reported by ${wingetUpgradesData.packageManager} on ${wingetUpgradesData.hostname}.`
+                : `تمام بسته‌های تحت پوشش ${wingetUpgradesData.packageManager} روی ${wingetUpgradesData.hostname} به‌روز هستند.`}
+            </div>
+            {wingetUpgradesData.rawOutput && (
+              <pre
+                dir="ltr"
+                className={`text-start p-2.5 rounded-lg border font-mono text-[10px] max-h-40 overflow-auto whitespace-pre-wrap break-words ${
+                  isLightMode
+                    ? 'bg-white border-emerald-200 text-slate-700'
+                    : 'bg-slate-900/70 border-emerald-500/20 text-slate-300'
+                }`}
+              >
+                {wingetUpgradesData.rawOutput}
+              </pre>
+            )}
           </div>
         )}
 

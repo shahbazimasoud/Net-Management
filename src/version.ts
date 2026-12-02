@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.539.0';
+export const APP_VERSION = '1.539.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.539.1',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع ریشه‌ای خطای دسترسی/شناسایی winget.exe تحت نشست SYSTEM و WinRM با تزریق کتابخانه‌های VCLibs و Fallback نشست تعاملی کاربر',
+    title_en: 'HelpDesk: Fix Root-Cause Winget Discovery & Non-Interactive Execution Across SMB/SYSTEM and WinRM (VCLibs PATH Injection + Interactive User Session Fallback)',
+    changes: [
+      'رفع ریشه‌ای خطای `winget.exe was not found or is not accessible in the current security context` در اسکن آپدیت‌های `Winget`؛ شناسایی مسیر پکیج `Microsoft.DesktopAppInstaller` علاوه بر جستجوی پوشه `WindowsApps` از طریق `Get-AppxPackage -AllUsers` (قابل دسترس حتی در WinRM غیر-SYSTEM) و افزودن خودکار پوشه‌های کتابخانه پیش‌نیاز `Microsoft.VCLibs.140.00*` و `Microsoft.WindowsAppRuntime*` به `PATH` برای جلوگیری از خطای خاموش `0xC0000135`.',
+      'اصلاح اجرای `--version` و دستورات `upgrade`/`search`/`install` با بستن فوری ورودی استاندارد (`StandardInput.Close()`) جهت جلوگیری از توقف روی پرامپت‌های مخفی، تلاش مجدد خودکار با `--source winget` در صورت خطای منبع `msstore`، و لایه Fallback خودکار در نشست دسکتاپ کاربر فعال (`ScheduledTask` تعاملی) هنگام نصب پر-یوزر یا محدودیت Session 0.',
+      'بهبود پارسر جدول `winget` (`Parse-NetTopoWingetTable`) با پاک‌سازی کاراکترهای پیشرفت (`\r` و ANSI)، پشتیبانی از چند جدول پین‌شده و نمایش لاگ تشخیصی واقعی سیستم در رابط کاربری.'
+    ],
+    changes_en: [
+      'Fixed the root-cause `winget.exe (Microsoft.DesktopAppInstaller) was not found or is not accessible in the current security context` failure when scanning via SMB/RPC (`NT AUTHORITY\\SYSTEM`) or non-SYSTEM WinRM sessions.',
+      'Added `Get-AppxPackage -AllUsers` package resolution (working even when `Program Files\\WindowsApps` denies folder listing over WinRM), injected sibling `Microsoft.VCLibs.140.00*`, `Microsoft.UI.Xaml*`, and `Microsoft.WindowsAppRuntime*` dependency paths into `PATH` + `WorkingDirectory` to eliminate silent `0xC0000135` crashes, closed stdin immediately to prevent prompt hangs, added automatic `--source winget` retry when `msstore` fails, and added an interactive desktop user `ScheduledTask` fallback for per-user AppInstaller registrations.',
+      'Hardened `Parse-NetTopoWingetTable` against `\r` spinner frames and ANSI sequences, and surfaced real endpoint `rawOutput` diagnostics in the Winget UI panel.'
+    ]
+  },
   {
     version: '1.539.0',
     releaseDate: '2026-12-02',

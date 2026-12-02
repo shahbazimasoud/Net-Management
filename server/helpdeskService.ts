@@ -13822,77 +13822,125 @@ const ALLOWED_INSTALLER_EXTS = ['.msi', '.exe', '.msix', '.deb', '.rpm'];
 
 function getWinWingetFinderPs(): string {
   return `
-function Resolve-NetTopoWinget {
-  $candidates = New-Object System.Collections.Generic.List[string]
+function Clean-NetTopoWingetLine([string]$raw) {
+  if ($null -eq $raw) { return '' }
+  $noAnsi = [regex]::Replace($raw, ([char]27 + '\\[[0-9;?]*[ -/]*[@-~]'), '')
+  if ($noAnsi.Contains("\`r")) {
+    $segs = @($noAnsi -split "\`r")
+    $lastNonEmpty = ''
+    foreach ($s in $segs) {
+      if (-not [string]::IsNullOrWhiteSpace($s)) { $lastNonEmpty = $s }
+    }
+    return $lastNonEmpty
+  }
+  return $noAnsi
+}
+
+function Get-NetTopoWingetDepPaths {
+  $dirs = New-Object System.Collections.Generic.List[string]
+  $patterns = @(
+    'Microsoft.DesktopAppInstaller',
+    'Microsoft.VCLibs.140.00.UWPDesktop',
+    'Microsoft.VCLibs.140.00',
+    'Microsoft.WindowsAppRuntime',
+    'Microsoft.UI.Xaml'
+  )
+  foreach ($pat in $patterns) {
+    try {
+      $pkgs = @(Get-AppxPackage -AllUsers -Name "$pat*" -ErrorAction SilentlyContinue | Sort-Object Version -Descending)
+      foreach ($p in $pkgs) {
+        if ($p.InstallLocation -and (Test-Path -LiteralPath $p.InstallLocation)) {
+          $dirs.Add([string]$p.InstallLocation)
+        }
+      }
+    } catch {}
+    try {
+      $uPkgs = @(Get-AppxPackage -Name "$pat*" -ErrorAction SilentlyContinue | Sort-Object Version -Descending)
+      foreach ($p in $uPkgs) {
+        if ($p.InstallLocation -and (Test-Path -LiteralPath $p.InstallLocation)) {
+          $dirs.Add([string]$p.InstallLocation)
+        }
+      }
+    } catch {}
+  }
   try {
-    $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
-      $candidates.Add($cmd.Source)
+    if ($env:ProgramFiles -and (Test-Path -LiteralPath "$env:ProgramFiles\\WindowsApps")) {
+      $waDirs = @(Get-ChildItem -Path "$env:ProgramFiles\\WindowsApps" -Directory -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -like 'Microsoft.DesktopAppInstaller_*' -or
+        $_.Name -like 'Microsoft.VCLibs.140.00*' -or
+        $_.Name -like 'Microsoft.WindowsAppRuntime*' -or
+        $_.Name -like 'Microsoft.UI.Xaml*'
+      } | Sort-Object Name -Descending)
+      foreach ($d in $waDirs) { $dirs.Add($d.FullName) }
     }
   } catch {}
+  return @($dirs | Select-Object -Unique)
+}
+
+function Get-NetTopoWingetCandidates {
+  $candidates = New-Object System.Collections.Generic.List[string]
   try {
-    if ($env:ProgramFiles) {
-      $appDirs = Get-ChildItem -Path "$env:ProgramFiles\\WindowsApps" -Filter "Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
-      foreach ($d in $appDirs) {
-        $cand = Join-Path $d.FullName "winget.exe"
+    $allPkgs = @(Get-AppxPackage -AllUsers -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue | Sort-Object Version -Descending)
+    foreach ($p in $allPkgs) {
+      if ($p.InstallLocation) {
+        $cand = Join-Path $p.InstallLocation 'winget.exe'
         if (Test-Path -LiteralPath $cand) { $candidates.Add($cand) }
       }
     }
   } catch {}
   try {
+    $myPkgs = @(Get-AppxPackage -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue | Sort-Object Version -Descending)
+    foreach ($p in $myPkgs) {
+      if ($p.InstallLocation) {
+        $cand = Join-Path $p.InstallLocation 'winget.exe'
+        if (Test-Path -LiteralPath $cand) { $candidates.Add($cand) }
+      }
+    }
+  } catch {}
+  try {
+    if ($env:ProgramFiles) {
+      $appDirs = @(Get-ChildItem -Path "$env:ProgramFiles\\WindowsApps" -Filter "Microsoft.DesktopAppInstaller_*" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+      foreach ($d in $appDirs) {
+        $cand = Join-Path $d.FullName 'winget.exe'
+        if (Test-Path -LiteralPath $cand) { $candidates.Add($cand) }
+      }
+    }
+  } catch {}
+  try {
+    $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+      $candidates.Add([string]$cmd.Source)
+    }
+  } catch {}
+  try {
     if ($env:LOCALAPPDATA) {
-      $localWinget = Join-Path $env:LOCALAPPDATA "Microsoft\\WindowsApps\\winget.exe"
+      $localWinget = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\winget.exe'
       if (Test-Path -LiteralPath $localWinget) { $candidates.Add($localWinget) }
     }
   } catch {}
   try {
-    $userDirs = Get-ChildItem -Path "C:\\Users" -Directory -ErrorAction SilentlyContinue
+    $userDirs = @(Get-ChildItem -Path 'C:\\Users' -Directory -ErrorAction SilentlyContinue)
     foreach ($ud in $userDirs) {
-      $uw = Join-Path $ud.FullName "AppData\\Local\\Microsoft\\WindowsApps\\winget.exe"
+      $uw = Join-Path $ud.FullName 'AppData\\Local\\Microsoft\\WindowsApps\\winget.exe'
       if (Test-Path -LiteralPath $uw) { $candidates.Add($uw) }
     }
   } catch {}
-
-  $lastErr = ''
-  foreach ($exe in ($candidates | Select-Object -Unique)) {
-    try {
-      $psi = New-Object System.Diagnostics.ProcessStartInfo
-      $psi.FileName = $exe
-      $psi.Arguments = "--version"
-      $psi.UseShellExecute = $false
-      $psi.CreateNoWindow = $true
-      $psi.RedirectStandardOutput = $true
-      $psi.RedirectStandardError = $true
-      $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-      $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-      $p = [System.Diagnostics.Process]::Start($psi)
-      if ($p.WaitForExit(12000)) {
-        $vOut = ($p.StandardOutput.ReadToEnd()).Trim()
-        $vErr = ($p.StandardError.ReadToEnd()).Trim()
-        if ($p.ExitCode -eq 0 -and $vOut) {
-          return [PSCustomObject]@{ Found = $true; Path = $exe; Version = $vOut; Error = '' }
-        } elseif ($vErr) {
-          $lastErr = $vErr
-        }
-      } else {
-        try { $p.Kill() } catch {}
-      }
-    } catch {
-      $lastErr = $_.Exception.Message
-    }
-  }
-  return [PSCustomObject]@{
-    Found = $false
-    Path = ''
-    Version = ''
-    Error = if ($lastErr) { $lastErr } else { 'winget.exe (Microsoft.DesktopAppInstaller) was not found or is not accessible in the current security context.' }
-  }
+  return @($candidates | Select-Object -Unique)
 }
 
 function Invoke-NetTopoWinget {
-  param([string]$WingetExe, [string[]]$ArgList, [int]$TimeoutMs = 90000)
+  param(
+    [string]$WingetExe,
+    [string[]]$ArgList,
+    [int]$TimeoutMs = 90000,
+    [string[]]$DepPaths = @()
+  )
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $WingetExe
+  $exeDir = Split-Path -Path $WingetExe -Parent
+  if ($exeDir -and (Test-Path -LiteralPath $exeDir)) {
+    $psi.WorkingDirectory = $exeDir
+  }
   $escaped = $ArgList | ForEach-Object {
     if ($_ -match '[\\s"]') { '"' + ($_ -replace '"', '\\"') + '"' } else { $_ }
   }
@@ -13904,6 +13952,10 @@ function Invoke-NetTopoWinget {
   $psi.RedirectStandardError = $true
   $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
   $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+  if ($DepPaths -and $DepPaths.Count -gt 0) {
+    $curPath = [string]$env:PATH
+    $psi.EnvironmentVariables['PATH'] = (($DepPaths -join ';') + ';' + $curPath)
+  }
   $p = New-Object System.Diagnostics.Process
   $p.StartInfo = $psi
   [void]$p.Start()
@@ -13915,7 +13967,7 @@ function Invoke-NetTopoWinget {
   if (-not $p.WaitForExit($TimeoutMs)) {
     try { $p.Kill() } catch {}
     try { $errJob.Dispose() } catch {}
-    return [PSCustomObject]@{ ExitCode = -1; Stdout = $outTxt; Stderr = "Winget command timed out after $TimeoutMs ms." }
+    return [PSCustomObject]@{ ExitCode = -1; Stdout = [string]$outTxt; Stderr = "Winget command timed out after $TimeoutMs ms." }
   }
   $errColl = $errJob.EndInvoke($errAsync)
   try { $errJob.Dispose() } catch {}
@@ -13923,49 +13975,380 @@ function Invoke-NetTopoWinget {
   return [PSCustomObject]@{ ExitCode = [int]$p.ExitCode; Stdout = [string]$outTxt; Stderr = [string]$errTxt }
 }
 
+function Resolve-NetTopoWinget {
+  $depPaths = @(Get-NetTopoWingetDepPaths)
+  $candidates = @(Get-NetTopoWingetCandidates)
+  $diagList = New-Object System.Collections.Generic.List[string]
+
+  foreach ($exe in $candidates) {
+    try {
+      $r = Invoke-NetTopoWinget -WingetExe $exe -ArgList @('--version') -TimeoutMs 25000 -DepPaths $depPaths
+      $vOut = (Clean-NetTopoWingetLine $r.Stdout).Trim()
+      $vErr = (Clean-NetTopoWingetLine $r.Stderr).Trim()
+      if ($r.ExitCode -eq 0 -and $vOut) {
+        return [PSCustomObject]@{
+          Found = $true
+          Path = $exe
+          Version = $vOut
+          DepPaths = $depPaths
+          Diag = ($diagList -join " | ")
+          Error = ''
+        }
+      }
+      $hex = ('0x{0:X8}' -f ([uint32]([int64]$r.ExitCode -band 0xFFFFFFFF)))
+      $msg = ($vOut + ' ' + $vErr).Trim()
+      if ($msg.Length -gt 240) { $msg = $msg.Substring(0, 240) }
+      $diagList.Add("$exe -> Exit=$($r.ExitCode) ($hex) $msg")
+    } catch {
+      $diagList.Add("$exe -> $($_.Exception.Message)")
+    }
+  }
+
+  $summaryErr = if ($diagList.Count -gt 0) {
+    ($diagList -join ' | ')
+  } else {
+    'winget.exe (Microsoft.DesktopAppInstaller) was not found or is not accessible in the current security context.'
+  }
+  return [PSCustomObject]@{
+    Found = $false
+    Path = ''
+    Version = ''
+    DepPaths = $depPaths
+    Diag = ($diagList -join "\`n")
+    Error = $summaryErr
+  }
+}
+
+function Get-NetTopoActiveDesktopUser {
+  try {
+    $exps = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    foreach ($exp in $exps) {
+      if ([int]$exp.SessionId -le 0) { continue }
+      $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue
+      $sidObj = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+      if ($own -and $own.User) {
+        $full = if ($own.Domain) { "$($own.Domain)\\$($own.User)" } else { [string]$own.User }
+        return [PSCustomObject]@{ FullUser = $full; Sid = if ($sidObj -and $sidObj.Sid) { [string]$sidObj.Sid } else { '' } }
+      }
+    }
+  } catch {}
+  try {
+    $csUser = [string](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+    if ($csUser) {
+      $sidStr = ''
+      try { $sidStr = (New-Object System.Security.Principal.NTAccount($csUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
+      return [PSCustomObject]@{ FullUser = $csUser; Sid = $sidStr }
+    }
+  } catch {}
+  return $null
+}
+
+function Invoke-NetTopoWingetViaInteractiveUser {
+  param(
+    [string[]]$ArgList,
+    [int]$TimeoutMs = 100000,
+    [bool]$PreferHighest = $false
+  )
+  if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+    return [PSCustomObject]@{ Ok = $false; Found = $false; Error = 'ScheduledTasks cmdlets unavailable.' }
+  }
+  $activeUsr = Get-NetTopoActiveDesktopUser
+  if (-not $activeUsr -or (-not $activeUsr.FullUser -and -not $activeUsr.Sid)) {
+    return [PSCustomObject]@{ Ok = $false; Found = $false; Error = 'No active interactive desktop user logged on for per-user Winget fallback.' }
+  }
+
+  $runId = [guid]::NewGuid().ToString('N').Substring(0, 10)
+  $taskName = "NetTopo_Wg_$runId"
+  $psPath = Join-Path "$env:SystemRoot\\Temp" "nt_wg_$runId.ps1"
+  $outPath = Join-Path "$env:SystemRoot\\Temp" "nt_wg_$runId.json"
+  $donePath = Join-Path "$env:SystemRoot\\Temp" "nt_wg_$runId.done"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  $argsJsonB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject @($ArgList) -Compress)))
+
+  $childBody = @'
+$ErrorActionPreference = 'Continue'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$outFile = '__OUT_FILE__'
+$doneFile = '__DONE_FILE__'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+try {
+  $argList = @(ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ARGS_B64__'))))
+  $timeoutVal = [int]'__TIMEOUT_MS__'
+
+  function Get-ChildDepPaths {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($pat in @('Microsoft.DesktopAppInstaller', 'Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.VCLibs.140.00', 'Microsoft.WindowsAppRuntime', 'Microsoft.UI.Xaml')) {
+      try {
+        foreach ($p in @(Get-AppxPackage -Name "$pat*" -ErrorAction SilentlyContinue | Sort-Object Version -Descending)) {
+          if ($p.InstallLocation -and (Test-Path -LiteralPath $p.InstallLocation)) { $dirs.Add([string]$p.InstallLocation) }
+        }
+      } catch {}
+      try {
+        foreach ($p in @(Get-AppxPackage -AllUsers -Name "$pat*" -ErrorAction SilentlyContinue | Sort-Object Version -Descending)) {
+          if ($p.InstallLocation -and (Test-Path -LiteralPath $p.InstallLocation)) { $dirs.Add([string]$p.InstallLocation) }
+        }
+      } catch {}
+    }
+    return @($dirs | Select-Object -Unique)
+  }
+
+  function Run-ChildProc([string]$exe, [string[]]$a, [int]$tMs, [string[]]$dPaths) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $dir = Split-Path -Path $exe -Parent
+    if ($dir -and (Test-Path -LiteralPath $dir)) { $psi.WorkingDirectory = $dir }
+    $esc = $a | ForEach-Object { if ($_ -match '[\\s"]') { '"' + ($_ -replace '"', '\\"') + '"' } else { $_ } }
+    $psi.Arguments = ($esc -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($dPaths -and $dPaths.Count -gt 0) {
+      $psi.EnvironmentVariables['PATH'] = (($dPaths -join ';') + ';' + [string]$env:PATH)
+    }
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    try { $p.StandardInput.Close() } catch {}
+    $ej = [PowerShell]::Create()
+    [void]$ej.AddScript({ param($sr); try { return $sr.ReadToEnd() } catch { return '' } }).AddArgument($p.StandardError)
+    $ea = $ej.BeginInvoke()
+    $so = $p.StandardOutput.ReadToEnd()
+    if (-not $p.WaitForExit($tMs)) {
+      try { $p.Kill() } catch {}
+      try { $ej.Dispose() } catch {}
+      return [PSCustomObject]@{ ExitCode = -1; Stdout = [string]$so; Stderr = "Timed out after $tMs ms" }
+    }
+    $ec = $ej.EndInvoke($ea)
+    try { $ej.Dispose() } catch {}
+    $se = if ($ec -and $ec.Count -gt 0) { [string]$ec[0] } else { '' }
+    return [PSCustomObject]@{ ExitCode = [int]$p.ExitCode; Stdout = [string]$so; Stderr = [string]$se }
+  }
+
+  $depPaths = @(Get-ChildDepPaths)
+  $cands = New-Object System.Collections.Generic.List[string]
+  if ($env:LOCALAPPDATA) {
+    $lw = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\winget.exe'
+    if (Test-Path -LiteralPath $lw) { $cands.Add($lw) }
+  }
+  try {
+    $gc = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($gc -and $gc.Source -and (Test-Path -LiteralPath $gc.Source)) { $cands.Add([string]$gc.Source) }
+  } catch {}
+  try {
+    $ap = Get-AppxPackage -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
+    if ($ap -and $ap.InstallLocation) {
+      $aw = Join-Path $ap.InstallLocation 'winget.exe'
+      if (Test-Path -LiteralPath $aw) { $cands.Add($aw) }
+    }
+  } catch {}
+  try {
+    $apAll = Get-AppxPackage -AllUsers -Name 'Microsoft.DesktopAppInstaller' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
+    if ($apAll -and $apAll.InstallLocation) {
+      $aw2 = Join-Path $apAll.InstallLocation 'winget.exe'
+      if (Test-Path -LiteralPath $aw2) { $cands.Add($aw2) }
+    }
+  } catch {}
+
+  $foundExe = ''
+  $foundVer = ''
+  $diag = New-Object System.Collections.Generic.List[string]
+  foreach ($cx in ($cands | Select-Object -Unique)) {
+    try {
+      $vr = Run-ChildProc $cx @('--version') 20000 $depPaths
+      $vo = ([string]$vr.Stdout).Trim()
+      if ($vr.ExitCode -eq 0 -and $vo) {
+        $foundExe = $cx
+        $foundVer = $vo
+        break
+      }
+      $diag.Add("$cx -> Exit=$($vr.ExitCode): $vo $($vr.Stderr)")
+    } catch {
+      $diag.Add("$cx -> $($_.Exception.Message)")
+    }
+  }
+
+  if (-not $foundExe) {
+    $msg = if ($diag.Count -gt 0) { $diag -join ' | ' } else { 'winget.exe not registered in active user desktop session.' }
+    [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ found = $false; path = ''; version = ''; exitCode = -1; stdout = ''; stderr = ''; err = $msg } | ConvertTo-Json -Compress), $utf8)
+    return
+  }
+
+  $cmdRes = Run-ChildProc $foundExe $argList $timeoutVal $depPaths
+  if ($cmdRes.ExitCode -ne 0 -and ($argList.Count -gt 0) -and ($argList[0] -eq 'upgrade' -or $argList[0] -eq 'search')) {
+    if ($argList -notcontains '--source') {
+      $r2 = Run-ChildProc $foundExe (@($argList) + @('--source', 'winget')) $timeoutVal $depPaths
+      if ($r2.ExitCode -eq 0 -or ($r2.Stdout -and $r2.Stdout.Length -gt $cmdRes.Stdout.Length)) {
+        $cmdRes = $r2
+      }
+    }
+    if ($cmdRes.ExitCode -ne 0 -and (($cmdRes.Stdout + $cmdRes.Stderr) -match 'Unrecognized|argument|option|--disable-interactivity')) {
+      $cleanArgs = @($argList | Where-Object { $_ -ne '--disable-interactivity' })
+      if ($cleanArgs -notcontains '--source') { $cleanArgs += @('--source', 'winget') }
+      $r3 = Run-ChildProc $foundExe $cleanArgs $timeoutVal $depPaths
+      if ($r3.ExitCode -eq 0 -or ($r3.Stdout -and $r3.Stdout.Length -gt $cmdRes.Stdout.Length)) {
+        $cmdRes = $r3
+      }
+    }
+  }
+
+  $payloadObj = [PSCustomObject]@{
+    found = $true
+    path = $foundExe
+    version = $foundVer
+    exitCode = [int]$cmdRes.ExitCode
+    stdout = [string]$cmdRes.Stdout
+    stderr = [string]$cmdRes.Stderr
+    err = ''
+  }
+  [System.IO.File]::WriteAllText($outFile, ($payloadObj | ConvertTo-Json -Depth 4 -Compress), $utf8)
+} catch {
+  try {
+    [System.IO.File]::WriteAllText($outFile, ([PSCustomObject]@{ found = $false; path = ''; version = ''; exitCode = -1; stdout = ''; stderr = ''; err = "Child runner error: $($_.Exception.Message)" } | ConvertTo-Json -Compress), $utf8)
+  } catch {}
+} finally {
+  try { [System.IO.File]::WriteAllText($doneFile, '1', $utf8) } catch {}
+}
+'@
+  $childBody = $childBody.Replace('__OUT_FILE__', $outPath.Replace("'", "''")).Replace('__DONE_FILE__', $donePath.Replace("'", "''")).Replace('__ARGS_B64__', $argsJsonB64).Replace('__TIMEOUT_MS__', [string]$TimeoutMs)
+
+  try {
+    [System.IO.File]::WriteAllText($psPath, $childBody, $utf8NoBom)
+    [System.IO.File]::WriteAllText($outPath, '', $utf8NoBom)
+    $sidUsers = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    foreach ($fp in @($psPath, $outPath)) {
+      try {
+        $acl = Get-Acl -LiteralPath $fp
+        $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidUsers, 'Modify', 'Allow')))
+        if ($activeUsr.Sid) {
+          $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($activeUsr.Sid)), 'Modify', 'Allow')))
+        }
+        Set-Acl -LiteralPath $fp -AclObject $acl
+      } catch {}
+    }
+
+    $principalId = if ($activeUsr.Sid) { $activeUsr.Sid } else { $activeUsr.FullUser }
+    $psExe = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    $act = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $psPath + '"')
+    $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+
+    $registered = $false
+    if ($PreferHighest) {
+      try {
+        $priH = New-ScheduledTaskPrincipal -UserId $principalId -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName $taskName -Action $act -Principal $priH -Settings $st -Force -ErrorAction Stop | Out-Null
+        $registered = $true
+      } catch { $registered = $false }
+    }
+    if (-not $registered) {
+      $priL = New-ScheduledTaskPrincipal -UserId $principalId -LogonType Interactive -RunLevel Limited
+      Register-ScheduledTask -TaskName $taskName -Action $act -Principal $priL -Settings $st -Force | Out-Null
+    }
+    Start-ScheduledTask -TaskName $taskName
+
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(20000, $TimeoutMs + 8000))
+    $doneOk = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 250
+      if (Test-Path -LiteralPath $donePath) {
+        $doneOk = $true
+        break
+      }
+    }
+
+    if ($doneOk -and (Test-Path -LiteralPath $outPath)) {
+      $rawJson = [System.IO.File]::ReadAllText($outPath, [System.Text.Encoding]::UTF8)
+      if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+        $obj = $rawJson | ConvertFrom-Json
+        return [PSCustomObject]@{
+          Ok = [bool]$obj.found
+          Found = [bool]$obj.found
+          Path = [string]$obj.path
+          Version = [string]$obj.version
+          ExitCode = [int]$obj.exitCode
+          Stdout = [string]$obj.stdout
+          Stderr = [string]$obj.stderr
+          Error = [string]$obj.err
+          UserLabel = [string]$activeUsr.FullUser
+        }
+      }
+    }
+    return [PSCustomObject]@{ Ok = $false; Found = $false; Error = "Interactive user task for $($activeUsr.FullUser) timed out or produced no output." }
+  } catch {
+    return [PSCustomObject]@{ Ok = $false; Found = $false; Error = "Interactive user fallback failed: $($_.Exception.Message)" }
+  } finally {
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $psPath -Force -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $outPath -Force -ErrorAction SilentlyContinue | Out-Null
+    Remove-Item -LiteralPath $donePath -Force -ErrorAction SilentlyContinue | Out-Null
+  }
+}
+
 function Parse-NetTopoWingetTable {
   param([string]$RawText)
   $rows = New-Object System.Collections.Generic.List[object]
   if ([string]::IsNullOrWhiteSpace($RawText)) { return $rows }
-  $lines = @($RawText -split "\`r?\`n")
-  $sepIdx = -1
-  for ($i = 0; $i -lt $lines.Count; $i++) {
-    if ($lines[$i] -match '^-{10,}\\s*$') {
-      $sepIdx = $i
-      break
-    }
+  $rawLines = @($RawText -split "\`n")
+  $lines = New-Object System.Collections.Generic.List[string]
+  foreach ($rl in $rawLines) {
+    $lines.Add((Clean-NetTopoWingetLine $rl))
   }
-  if ($sepIdx -lt 1) { return $rows }
-  $hdrLine = $lines[$sepIdx - 1]
-  $colMatches = [regex]::Matches($hdrLine, '\\S+\\s*')
-  if ($colMatches.Count -lt 3) { return $rows }
 
-  for ($r = $sepIdx + 1; $r -lt $lines.Count; $r++) {
-    $line = $lines[$r]
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    if ($line -match '^\\d+\\s+upgrade') { break }
-    if ($line.Length -lt ($colMatches[1].Index + 1)) { continue }
-    $cols = @()
-    for ($c = 0; $c -lt $colMatches.Count; $c++) {
-      $start = $colMatches[$c].Index
-      if ($start -ge $line.Length) { $cols += ''; continue }
-      if ($c -eq $colMatches.Count - 1) {
-        $cols += $line.Substring($start).Trim()
-      } else {
-        $nextStart = $colMatches[$c + 1].Index
-        $len = [Math]::Max(0, [Math]::Min($nextStart, $line.Length) - $start)
-        $cols += $line.Substring($start, $len).Trim()
+  $i = 0
+  while ($i -lt $lines.Count) {
+    if ($lines[$i] -match '^-{10,}\\s*$' -and $i -ge 1) {
+      $hdrLine = $lines[$i - 1]
+      $colMatches = [regex]::Matches($hdrLine, '\\S+(?: \\S+)*\\s*')
+      if ($colMatches.Count -ge 3) {
+        $r = $i + 1
+        while ($r -lt $lines.Count) {
+          $line = $lines[$r]
+          if ([string]::IsNullOrWhiteSpace($line)) {
+            $r++
+            continue
+          }
+          if ($line -match '^-{10,}\\s*$') { break }
+          if ($line -match '^\\d+\\s+(upgrade|package)') {
+            $r++
+            continue
+          }
+          if ($line.Length -lt ($colMatches[1].Index + 1)) {
+            $r++
+            continue
+          }
+          $cols = @()
+          for ($c = 0; $c -lt $colMatches.Count; $c++) {
+            $start = $colMatches[$c].Index
+            if ($start -ge $line.Length) { $cols += ''; continue }
+            if ($c -eq $colMatches.Count - 1) {
+              $cols += $line.Substring($start).Trim()
+            } else {
+              $nextStart = $colMatches[$c + 1].Index
+              $len = [Math]::Max(0, [Math]::Min($nextStart, $line.Length) - $start)
+              $cols += $line.Substring($start, $len).Trim()
+            }
+          }
+          if ($cols.Count -ge 3 -and $cols[1] -and $cols[1] -notmatch '\\s') {
+            $rows.Add([PSCustomObject]@{
+              col0 = $cols[0]
+              col1 = $cols[1]
+              col2 = if ($cols.Count -gt 2) { $cols[2] } else { '' }
+              col3 = if ($cols.Count -gt 3) { $cols[3] } else { '' }
+              col4 = if ($cols.Count -gt 4) { $cols[4] } else { '' }
+            })
+          }
+          $r++
+        }
+        $i = $r
+        continue
       }
     }
-    if ($cols.Count -ge 3 -and $cols[1] -and $cols[1] -notmatch '\\s') {
-      $rows.Add([PSCustomObject]@{
-        col0 = $cols[0]
-        col1 = $cols[1]
-        col2 = if ($cols.Count -gt 2) { $cols[2] } else { '' }
-        col3 = if ($cols.Count -gt 3) { $cols[3] } else { '' }
-        col4 = if ($cols.Count -gt 4) { $cols[4] } else { '' }
-      })
-    }
+    $i++
   }
   return $rows
 }
@@ -14055,8 +14438,51 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 ${getWinWingetFinderPs()}
 $hostName = $env:COMPUTERNAME
+$wgArgs = @('upgrade', '--accept-source-agreements', '--disable-interactivity')
 $wg = Resolve-NetTopoWinget
+$mgrVer = $wg.Version
+$mgrPath = $wg.Path
+$res = $null
+$parsedRows = @()
+$diagNotes = @()
+if ($wg.Diag) { $diagNotes += [string]$wg.Diag }
+
+if ($wg.Found) {
+  $res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $wgArgs -TimeoutMs 100000 -DepPaths $wg.DepPaths
+  $parsedRows = @(Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr))
+  if ($parsedRows.Count -eq 0 -and $res.ExitCode -ne 0) {
+    $resSrc = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList ($wgArgs + @('--source', 'winget')) -TimeoutMs 90000 -DepPaths $wg.DepPaths
+    $rowsSrc = @(Parse-NetTopoWingetTable -RawText ($resSrc.Stdout + "\`n" + $resSrc.Stderr))
+    if ($rowsSrc.Count -gt 0 -or $resSrc.ExitCode -eq 0) {
+      $res = $resSrc
+      $parsedRows = $rowsSrc
+    } elseif (($res.Stdout + $res.Stderr) -match 'Unrecognized|argument|option|--disable-interactivity') {
+      $resLegacy = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('upgrade', '--accept-source-agreements', '--source', 'winget') -TimeoutMs 90000 -DepPaths $wg.DepPaths
+      $rowsLeg = @(Parse-NetTopoWingetTable -RawText ($resLegacy.Stdout + "\`n" + $resLegacy.Stderr))
+      if ($rowsLeg.Count -gt 0 -or $resLegacy.ExitCode -eq 0) {
+        $res = $resLegacy
+        $parsedRows = $rowsLeg
+      }
+    }
+  }
+}
+
+# Fallback cleanly to Active Interactive User Desktop Session if direct SYSTEM/WinRM Winget was blocked or returned an execution error
+if ((-not $wg.Found) -or ($parsedRows.Count -eq 0 -and $res -ne $null -and $res.ExitCode -ne 0)) {
+  $iRes = Invoke-NetTopoWingetViaInteractiveUser -ArgList $wgArgs -TimeoutMs 95000 -PreferHighest $false
+  if ($iRes.Found) {
+    $mgrVer = $iRes.Version
+    $mgrPath = "$($iRes.Path) [Interactive User: $($iRes.UserLabel)]"
+    $res = [PSCustomObject]@{ ExitCode = $iRes.ExitCode; Stdout = $iRes.Stdout; Stderr = $iRes.Stderr }
+    $parsedRows = @(Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr))
+    $wg = [PSCustomObject]@{ Found = $true; Version = $mgrVer; Path = $mgrPath; Error = '' }
+  } elseif ($iRes.Error) {
+    $diagNotes += "InteractiveUserFallback: $($iRes.Error)"
+  }
+}
+
 if (-not $wg.Found) {
+  $fullReason = if ($diagNotes.Count -gt 0) { ($diagNotes -join " | ") } else { $wg.Error }
   [PSCustomObject]@{
     hostname = $hostName
     packageManager = 'none'
@@ -14065,12 +14491,11 @@ if (-not $wg.Found) {
     managerPath = ''
     unavailableReason = $wg.Error
     upgrades = @()
-    rawOutput = ''
+    rawOutput = $fullReason
   } | ConvertTo-Json -Depth 4 -Compress
   return
 }
-$res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('upgrade', '--accept-source-agreements', '--disable-interactivity') -TimeoutMs 110000
-$parsedRows = Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr)
+
 $upgrades = New-Object System.Collections.Generic.List[object]
 foreach ($r in $parsedRows) {
   $upgrades.Add([PSCustomObject]@{
@@ -14082,13 +14507,16 @@ foreach ($r in $parsedRows) {
   })
 }
 $combinedOut = (($res.Stdout + "\`n" + $res.Stderr).Trim())
+if ($diagNotes.Count -gt 0 -and $res.ExitCode -ne 0) {
+  $combinedOut = (($combinedOut + "\`n" + ($diagNotes -join ' | ')).Trim())
+}
 if ($combinedOut.Length -gt 3500) { $combinedOut = $combinedOut.Substring(0, 3500) }
 [PSCustomObject]@{
   hostname = $hostName
   packageManager = 'winget'
   available = $true
-  managerVersion = $wg.Version
-  managerPath = $wg.Path
+  managerVersion = $mgrVer
+  managerPath = $mgrPath
   unavailableReason = ''
   upgrades = $upgrades
   rawOutput = $combinedOut
@@ -14226,19 +14654,56 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 ${getWinWingetFinderPs()}
 $hostName = $env:COMPUTERNAME
 $q = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${queryB64}'))
+$sArgs = @('search', '--query', $q, '--accept-source-agreements', '--disable-interactivity')
 $wg = Resolve-NetTopoWinget
+$res = $null
+$parsedRows = @()
+$diagNotes = @()
+if ($wg.Diag) { $diagNotes += [string]$wg.Diag }
+
+if ($wg.Found) {
+  $res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $sArgs -TimeoutMs 65000 -DepPaths $wg.DepPaths
+  $parsedRows = @(Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr))
+  if ($parsedRows.Count -eq 0 -and $res.ExitCode -ne 0) {
+    $resSrc = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList ($sArgs + @('--source', 'winget')) -TimeoutMs 60000 -DepPaths $wg.DepPaths
+    $rowsSrc = @(Parse-NetTopoWingetTable -RawText ($resSrc.Stdout + "\`n" + $resSrc.Stderr))
+    if ($rowsSrc.Count -gt 0 -or $resSrc.ExitCode -eq 0) {
+      $res = $resSrc
+      $parsedRows = $rowsSrc
+    } elseif (($res.Stdout + $res.Stderr) -match 'Unrecognized|argument|option|--disable-interactivity') {
+      $resLegacy = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('search', '--query', $q, '--accept-source-agreements', '--source', 'winget') -TimeoutMs 60000 -DepPaths $wg.DepPaths
+      $rowsLeg = @(Parse-NetTopoWingetTable -RawText ($resLegacy.Stdout + "\`n" + $resLegacy.Stderr))
+      if ($rowsLeg.Count -gt 0 -or $resLegacy.ExitCode -eq 0) {
+        $res = $resLegacy
+        $parsedRows = $rowsLeg
+      }
+    }
+  }
+}
+
+if ((-not $wg.Found) -or ($parsedRows.Count -eq 0 -and $res -ne $null -and $res.ExitCode -ne 0)) {
+  $iRes = Invoke-NetTopoWingetViaInteractiveUser -ArgList $sArgs -TimeoutMs 65000 -PreferHighest $false
+  if ($iRes.Found) {
+    $res = [PSCustomObject]@{ ExitCode = $iRes.ExitCode; Stdout = $iRes.Stdout; Stderr = $iRes.Stderr }
+    $parsedRows = @(Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr))
+    $wg = [PSCustomObject]@{ Found = $true; Error = '' }
+  } elseif ($iRes.Error) {
+    $diagNotes += "InteractiveUserFallback: $($iRes.Error)"
+  }
+}
+
 if (-not $wg.Found) {
+  $errMsg = if ($diagNotes.Count -gt 0) { ($diagNotes -join " | ") } else { $wg.Error }
   [PSCustomObject]@{
     hostname = $hostName
     packageManager = 'none'
     available = $false
-    unavailableReason = $wg.Error
+    unavailableReason = $errMsg
     results = @()
   } | ConvertTo-Json -Depth 4 -Compress
   return
 }
-$res = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList @('search', '--query', $q, '--accept-source-agreements', '--disable-interactivity') -TimeoutMs 65000
-$parsedRows = Parse-NetTopoWingetTable -RawText ($res.Stdout + "\`n" + $res.Stderr)
+
 $items = New-Object System.Collections.Generic.List[object]
 $count = 0
 foreach ($r in $parsedRows) {
@@ -14410,25 +14875,39 @@ $ids = @(ConvertFrom-Json ([System.Text.Encoding]::UTF8.GetString([Convert]::Fro
 $customArgs = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argsB64}'))
 
 $wg = Resolve-NetTopoWinget
-if (-not $wg.Found) {
-  [PSCustomObject]@{ ok = $false; exitCode = -1; rebootRequired = $false; targetLabel = ($ids -join ', '); output = $wg.Error } | ConvertTo-Json -Compress
-  return
-}
-
 $logLines = New-Object System.Collections.Generic.List[string]
 $overallOk = $true
 $rebootReq = $false
 $lastCode = 0
 
+function Run-WingetStep([string[]]$stepArgs, [int]$stepTimeout) {
+  if ($wg.Found) {
+    $sr = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $stepArgs -TimeoutMs $stepTimeout -DepPaths $wg.DepPaths
+    if ($sr.ExitCode -eq 0 -or $sr.ExitCode -eq 3010 -or $sr.ExitCode -eq 1641) { return $sr }
+    # Retry interactively inside logged-in user session if direct SYSTEM/WinRM execution failed context/ACL/COM
+    $ir = Invoke-NetTopoWingetViaInteractiveUser -ArgList $stepArgs -TimeoutMs $stepTimeout -PreferHighest $true
+    if ($ir.Found -and ($ir.ExitCode -eq 0 -or $ir.ExitCode -eq 3010 -or $ir.ExitCode -eq 1641 -or -not ($sr.Stdout + $sr.Stderr).Trim())) {
+      return [PSCustomObject]@{ ExitCode = $ir.ExitCode; Stdout = $ir.Stdout; Stderr = $ir.Stderr }
+    }
+    return $sr
+  }
+  $ir2 = Invoke-NetTopoWingetViaInteractiveUser -ArgList $stepArgs -TimeoutMs $stepTimeout -PreferHighest $true
+  if ($ir2.Found) {
+    return [PSCustomObject]@{ ExitCode = $ir2.ExitCode; Stdout = $ir2.Stdout; Stderr = $ir2.Stderr }
+  }
+  $errTxt = if ($ir2.Error) { "$($wg.Error) | $($ir2.Error)" } else { $wg.Error }
+  return [PSCustomObject]@{ ExitCode = -1; Stdout = ''; Stderr = $errTxt }
+}
+
 if ($upgradeAll) {
   $argArr = @('upgrade', '--all', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-  $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $argArr -TimeoutMs 240000
+  $r = Run-WingetStep -stepArgs $argArr -stepTimeout 230000
   $lastCode = $r.ExitCode
   $rebootReq = ($lastCode -eq 3010 -or $lastCode -eq 1641)
   $overallOk = ($lastCode -eq 0 -or $lastCode -eq 3010 -or $lastCode -eq 1641)
   $logLines.Add("winget upgrade --all -> ExitCode=$lastCode")
-  if ($r.Stdout) { $logLines.Add($r.Stdout.Trim()) }
-  if ($r.Stderr) { $logLines.Add($r.Stderr.Trim()) }
+  if ($r.Stdout) { $logLines.Add((Clean-NetTopoWingetLine $r.Stdout).Trim()) }
+  if ($r.Stderr) { $logLines.Add((Clean-NetTopoWingetLine $r.Stderr).Trim()) }
 } else {
   foreach ($pkgId in $ids) {
     $baseArgs = @($actionMode, '--id', [string]$pkgId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
@@ -14438,20 +14917,20 @@ if ($upgradeAll) {
     if ($customArgs) {
       $baseArgs += @('--override', $customArgs)
     }
-    $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $baseArgs -TimeoutMs 210000
+    $r = Run-WingetStep -stepArgs $baseArgs -stepTimeout 200000
     # Some manifests reject explicit --scope; retry once cleanly without --scope if exit code indicates unsupported scope
     if ($r.ExitCode -ne 0 -and ($baseArgs -contains '--scope') -and (($r.Stdout + $r.Stderr) -match 'scope|applicable installer')) {
       $retryArgs = @($actionMode, '--id', [string]$pkgId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
       if ($customArgs) { $retryArgs += @('--override', $customArgs) }
-      $r = Invoke-NetTopoWinget -WingetExe $wg.Path -ArgList $retryArgs -TimeoutMs 210000
+      $r = Run-WingetStep -stepArgs $retryArgs -stepTimeout 200000
     }
     $lastCode = $r.ExitCode
     if ($lastCode -eq 3010 -or $lastCode -eq 1641) { $rebootReq = $true }
     $stepOk = ($lastCode -eq 0 -or $lastCode -eq 3010 -or $lastCode -eq 1641)
     if (-not $stepOk) { $overallOk = $false }
     $logLines.Add("[$pkgId] winget $actionMode -> ExitCode=$lastCode")
-    if ($r.Stdout) { $logLines.Add($r.Stdout.Trim()) }
-    if ($r.Stderr) { $logLines.Add($r.Stderr.Trim()) }
+    if ($r.Stdout) { $logLines.Add((Clean-NetTopoWingetLine $r.Stdout).Trim()) }
+    if ($r.Stderr) { $logLines.Add((Clean-NetTopoWingetLine $r.Stderr).Trim()) }
   }
 }
 
