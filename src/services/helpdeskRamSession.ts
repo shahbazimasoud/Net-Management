@@ -744,7 +744,7 @@ export async function runHelpdeskSequentialConnect(options: {
           const res = await fetchHelpdeskEndpointLogons({
             ...payload,
             hoursBack: logonsHoursBack,
-            maxEvents: 350,
+            maxEvents: 2000,
           });
           if (!isCancelled()) {
             patchHelpdeskRamSnapshot({

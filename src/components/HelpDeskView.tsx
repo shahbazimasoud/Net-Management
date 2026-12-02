@@ -4257,7 +4257,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       const res = await fetchHelpdeskEndpointLogons({
         ...payload,
         hoursBack: hours,
-        maxEvents: 350,
+        maxEvents: 2000,
       });
       setLogonsData(res.data);
       if (res.rateLimit) setRateLimit(res.rateLimit);
@@ -4660,6 +4660,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         windowEnd: windowEndIso,
         windowStartFormatted,
         windowEndFormatted,
+        endpointCollectedAt: logonsData.endpointCollectedAt || null,
+        auditLockPolicyEnabled: userDurationAnalytics.auditLockPolicyEnabled,
+        securityLogOldestTime: logonsData.securityLogOldestTime || null,
         selectedUser: targetProfile?.userKey || null,
         userSummaries: userDurationAnalytics.profiles.map((p) => ({
           username: p.displayName,
@@ -4683,6 +4686,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           lockCount: p.lockCount,
           screenLockCount: p.screenLockCount,
           rdpDisconnectCount: p.rdpDisconnectCount,
+          unlockOnlyWithoutLockCount: p.unlockOnlyCount,
           logoffCount: p.logoffCount,
           failedAttempts: p.failedCount,
           intervals: p.intervals.map((iv) => ({
@@ -15221,16 +15225,85 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                           </span>
                         </div>
                         {(activeDurationProfile.hasMissingLogoffGap ||
-                          (!activeDurationProfile.hasAuditLockEvents && logonsData.osFamily === 'windows')) && (
-                          <span className="text-[11px] text-amber-500">
-                            {activeDurationProfile.hasMissingLogoffGap
-                              ? isEn
-                                ? 'Note: An unclosed session ended without a 4634 logoff event (e.g., log rotation/abrupt stop); offline fallback was applied to prevent inflated active time.'
-                                : 'توجه: یک نشست بدون رویداد خروج (مانند چرخش لاگ یا توقف ناگهانی) بسته شده و زمان باقیمانده جهت جلوگیری از خطا در محاسبه، آفلاین در نظر گرفته شده است.'
-                              : isEn
-                              ? 'Note: No historical lock/unlock (4800/4801) audit events appeared in this window (Windows Audit Other Logon/Logoff Events may not be enabled).'
-                              : 'توجه: در این بازه رویداد تاریخی قفل/بازگشایی (۴۸۰۰/۴۸۰۱) ثبت نشده است (ممکن است Audit قفل در ویندوز فعال نباشد).'}
-                          </span>
+                          (logonsData.osFamily === 'windows' &&
+                            (userDurationAnalytics.auditLockPolicyEnabled === false ||
+                              !activeDurationProfile.hasAuditLockEvents ||
+                              activeDurationProfile.unlockOnlyCount > 0)) ||
+                          (userDurationAnalytics.securityLogOldestMs !== null &&
+                            userDurationAnalytics.securityLogOldestMs > userDurationAnalytics.windowStartMs + 3600_000) ||
+                          Math.abs(userDurationAnalytics.clockSkewDetectedMs) > 120_000) && (
+                          <div
+                            className={`w-full mt-2 rounded-lg border p-2.5 space-y-1 text-[11px] ${
+                              isLightMode
+                                ? 'bg-amber-50/90 border-amber-200 text-amber-900'
+                                : 'bg-amber-950/25 border-amber-500/30 text-amber-200'
+                            }`}
+                          >
+                            {activeDurationProfile.hasMissingLogoffGap && (
+                              <div>
+                                {isEn
+                                  ? '• Unclosed session detected without a 4634/4647 logoff event (e.g., log rotation/abrupt stop); offline fallback was applied to prevent inflated active time.'
+                                  : '• یک نشست بدون رویداد خروج (مانند چرخش لاگ یا توقف ناگهانی) بسته شده و زمان باقیمانده جهت جلوگیری از خطا در محاسبه، آفلاین در نظر گرفته شده است.'}
+                              </div>
+                            )}
+                            {logonsData.osFamily === 'windows' &&
+                              (userDurationAnalytics.auditLockPolicyEnabled === false ||
+                                !activeDurationProfile.hasAuditLockEvents ||
+                                activeDurationProfile.unlockOnlyCount > 0) && (
+                                <div className="space-y-1">
+                                  <div>
+                                    {userDurationAnalytics.auditLockPolicyEnabled === false
+                                      ? isEn
+                                        ? `• Windows Audit Policy "Other Logon/Logoff Events" (4800/4801) is DISABLED on this endpoint${
+                                            activeDurationProfile.unlockOnlyCount > 0
+                                              ? ` — ${activeDurationProfile.unlockOnlyCount} screen unlock event(s) (4624 LogonType 7) occurred without a matching 4800 Lock start timestamp.`
+                                              : '. Historical Win+L screen-lock timestamps are not recorded by Windows unless enabled (live current lock uses LogonUI.exe OS start time).'
+                                          }`
+                                        : `• سیاست ممیزی ویندوز «Other Logon/Logoff Events» (رویدادهای ۴۸۰۰/۴۸۰۱) روی این سیستم غیرفعال است${
+                                            activeDurationProfile.unlockOnlyCount > 0
+                                              ? ` — تعداد ${activeDurationProfile.unlockOnlyCount} رویداد باز کردن قفل صفحه (4624 LogonType 7) ثبت شده اما ویندوز زمان شروع قفل (4800) را ثبت نکرده است.`
+                                              : '. ویندوز زمان‌های قفل گذشته را بدون این Audit ثبت نمی‌کند (زمان قفل فعلی از زمان شروع پردازش LogonUI.exe محاسبه می‌شود).'
+                                          }`
+                                      : activeDurationProfile.unlockOnlyCount > 0
+                                      ? isEn
+                                        ? `• Observed ${activeDurationProfile.unlockOnlyCount} screen unlock event(s) (4624 LogonType 7) without a preceding 4800 Lock event; ensure "Audit Other Logon/Logoff Events" is enabled via GPO for historical Win+L tracking.`
+                                        : `• تعداد ${activeDurationProfile.unlockOnlyCount} رویداد بازگشایی قفل (4624 LogonType 7) بدون رویداد شروع قفل ۴۸۰۰ مشاهده شد؛ برای ثبت دقیق قفل‌های تاریخی، سیاست Audit Other Logon/Logoff Events را فعال کنید.`
+                                      : isEn
+                                      ? '• No historical screen lock/unlock (4800/4801) audit events appeared in this window (live lock duration uses LogonUI.exe process time when currently locked).'
+                                      : '• در این بازه رویداد تاریخی قفل/بازگشایی (۴۸۰۰/۴۸۰۱) ثبت نشده است (در صورت قفل بودن هم‌اکنون، مدت فعلی از پردازش LogonUI.exe محاسبه می‌شود).'}
+                                  </div>
+                                  {userDurationAnalytics.auditLockPolicyEnabled === false && (
+                                    <div className="font-mono text-[10px] opacity-90 select-all" dir="ltr">
+                                      auditpol /set /subcategory:&#123;0CCE921C-69AE-11D9-BED3-505054503030&#125; /success:enable
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            {userDurationAnalytics.securityLogOldestMs !== null &&
+                              userDurationAnalytics.securityLogOldestMs >
+                                userDurationAnalytics.windowStartMs + 3600_000 && (
+                                <div>
+                                  {isEn
+                                    ? `• Windows Security Log retention on this endpoint starts at ${formatLogonTimestamp(
+                                        new Date(userDurationAnalytics.securityLogOldestMs).toISOString()
+                                      )} (earlier intervals rely on LSM/ProfileList/System logs).`
+                                    : `• تاریخچه لاگ Security این سیستم فقط تا زمان ${formatLogonTimestamp(
+                                        new Date(userDurationAnalytics.securityLogOldestMs).toISOString()
+                                      )} نگهداری شده است (بخش‌های قبل از آن بر اساس لاگ LSM/System/ProfileList محاسبه می‌شوند).`}
+                                </div>
+                              )}
+                            {Math.abs(userDurationAnalytics.clockSkewDetectedMs) > 120_000 && (
+                              <div>
+                                {isEn
+                                  ? `• Endpoint clock offset detected (${Math.round(
+                                      userDurationAnalytics.clockSkewDetectedMs / 60_000
+                                    )}m vs server); intervals were anchored to the endpoint UTC clock for accuracy.`
+                                  : `• اختلاف ساعت بین سیستم مقصد و سرور تشخیص داده شد (${Math.round(
+                                      userDurationAnalytics.clockSkewDetectedMs / 60_000
+                                    )} دقیقه)؛ بازه‌ها دقیقاً بر اساس ساعت UTC خود سیستم مقصد هم‌تراز شدند.`}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

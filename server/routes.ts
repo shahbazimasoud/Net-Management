@@ -14314,7 +14314,7 @@ apiRouter.post('/helpdesk/logons', async (req: Request, res: Response) => {
   }
   const target = extractHelpdeskTargetFromBody(req.body);
   const hoursBack = Number(req.body?.hoursBack) || 168;
-  const maxEvents = Number(req.body?.maxEvents) || 350;
+  const maxEvents = Number(req.body?.maxEvents) || 2000;
 
   try {
     const data = await collectEndpointUserLogons(target, { hoursBack, maxEvents });

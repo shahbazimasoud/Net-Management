@@ -40,6 +40,7 @@ export interface ComputedUserSessionBreakdown {
   failedCount: number;
   currentSessionDurationMs: number;
   hasAuditLockEvents: boolean;
+  unlockOnlyCount: number;
   hasMissingLogoffGap: boolean;
   intervals: SessionInterval[];
 }
@@ -49,6 +50,10 @@ export interface SessionDurationAnalyticsResult {
   windowEndMs: number;
   windowHours: number;
   primaryConsoleKey: string;
+  endpointCollectedAtUsed: boolean;
+  clockSkewDetectedMs: number;
+  auditLockPolicyEnabled: boolean | null;
+  securityLogOldestMs: number | null;
   profiles: ComputedUserSessionBreakdown[];
 }
 
@@ -117,16 +122,52 @@ const EVENT_PRIORITY: Record<string, number> = {
   rdp_reconnect: 10,
 };
 
+function isAuxiliaryInteractiveLogon(ev: any): boolean {
+  if (Number(ev?.eventId) !== 4624 || Number(ev?.logonTypeCode) !== 2) return false;
+  const logonProc = String(ev?.logonProcess || '').trim();
+  const procName = String(ev?.processName || '').trim();
+  if (/^advapi/i.test(logonProc)) return true;
+  if (
+    procName &&
+    procName !== '-' &&
+    !/winlogon\.exe$/i.test(procName) &&
+    !/^(User32|Negotiate|CredPro)/i.test(logonProc)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function computeSessionDurationAnalytics(
   logonsData: any,
   fallbackHoursBack = 168
 ): SessionDurationAnalyticsResult | null {
   if (!logonsData) return null;
 
-  const collectedParsed = logonsData.collectedAt ? new Date(logonsData.collectedAt).getTime() : NaN;
-  const windowEndMs = Number.isNaN(collectedParsed) ? Date.now() : collectedParsed;
+  const serverCollectedParsed = logonsData.collectedAt ? new Date(logonsData.collectedAt).getTime() : NaN;
+  const endpointCollectedParsed = logonsData.endpointCollectedAt
+    ? new Date(logonsData.endpointCollectedAt).getTime()
+    : NaN;
+  const endpointCollectedAtUsed = !Number.isNaN(endpointCollectedParsed);
+  const windowEndMs = endpointCollectedAtUsed
+    ? endpointCollectedParsed
+    : !Number.isNaN(serverCollectedParsed)
+    ? serverCollectedParsed
+    : Date.now();
+  const clockSkewDetectedMs =
+    endpointCollectedAtUsed && !Number.isNaN(serverCollectedParsed)
+      ? serverCollectedParsed - endpointCollectedParsed
+      : 0;
+
   const windowHours = Math.max(1, Number(logonsData.hoursBack || fallbackHoursBack || 168));
   const windowStartMs = windowEndMs - windowHours * 3600_000;
+
+  const auditLockPolicyEnabled: boolean | null =
+    typeof logonsData.auditLockPolicyEnabled === 'boolean' ? logonsData.auditLockPolicyEnabled : null;
+  const parsedOldestSec = logonsData.securityLogOldestTime
+    ? new Date(logonsData.securityLogOldestTime).getTime()
+    : NaN;
+  const securityLogOldestMs = Number.isNaN(parsedOldestSec) ? null : parsedOldestSec;
 
   const normKey = (raw: string) => {
     const s = String(raw || '').trim();
@@ -176,6 +217,15 @@ export function computeSessionDurationAnalytics(
     if (k && !summaryByUser.has(k)) summaryByUser.set(k, us);
   }
 
+  // First pass: collect auxiliary non-desktop LogonIds (Scheduled Tasks / Advapi / RunAs LT 2) across pre-window and window
+  const auxIgnoredLogonIds = new Set<string>();
+  for (const ev of [...preWindowEventsRaw, ...allEvents]) {
+    if (isAuxiliaryInteractiveLogon(ev)) {
+      const lid = String(ev?.logonId || '').trim().toLowerCase();
+      if (lid) auxIgnoredLogonIds.add(lid);
+    }
+  }
+
   const eventsByUser = new Map<string, any[]>();
   const failedCountByUser = new Map<string, number>();
   for (const ev of allEvents) {
@@ -185,11 +235,12 @@ export function computeSessionDurationAnalytics(
       failedCountByUser.set(k, (failedCountByUser.get(k) || 0) + 1);
       continue;
     }
-    // Defensive filter against non-interactive 4634 (LogonType 7 unlock verification, 3 SMB, 5 Service, 12 CachedUnlock)
+    if (isAuxiliaryInteractiveLogon(ev)) continue;
+    const lid = String(ev.logonId || '').trim().toLowerCase();
     if (
       ev.eventType === 'logoff' &&
       Number(ev.eventId) === 4634 &&
-      ![2, 10, 11].includes(Number(ev.logonTypeCode))
+      (![2, 10, 11].includes(Number(ev.logonTypeCode)) || (lid && auxIgnoredLogonIds.has(lid)))
     ) {
       continue;
     }
@@ -204,10 +255,12 @@ export function computeSessionDurationAnalytics(
   for (const pev of preWindowEventsRaw) {
     const k = normKey(pev.username);
     if (!k || pev.eventType === 'failed') continue;
+    if (isAuxiliaryInteractiveLogon(pev)) continue;
+    const lid = String(pev.logonId || '').trim().toLowerCase();
     if (
       pev.eventType === 'logoff' &&
       Number(pev.eventId) === 4634 &&
-      ![2, 10, 11].includes(Number(pev.logonTypeCode))
+      (![2, 10, 11].includes(Number(pev.logonTypeCode)) || (lid && auxIgnoredLogonIds.has(lid)))
     ) {
       continue;
     }
@@ -231,9 +284,7 @@ export function computeSessionDurationAnalytics(
       return (EVENT_PRIORITY[a.eventType] || 99) - (EVENT_PRIORITY[b.eventType] || 99);
     });
 
-  const preSysShutdownOrBoot = parsedSystemEvents.filter(
-    (s) => s.tsMs < windowStartMs && (s.eventType === 'shutdown' || s.eventType === 'boot')
-  );
+  const preSysEvents = parsedSystemEvents.filter((s) => s.tsMs < windowStartMs);
   const inWindowSysEvents = parsedSystemEvents.filter(
     (s) => s.tsMs >= windowStartMs - 1000 && s.tsMs <= windowEndMs + 120_000
   );
@@ -277,11 +328,44 @@ export function computeSessionDurationAnalytics(
     const activeSess = activeByUser.get(uKey);
     const uSummary = summaryByUser.get(uKey);
     const userWindowEvs = (eventsByUser.get(uKey) || [])
-      .filter((e) => e.tsMs >= windowStartMs - 1000 && e.tsMs <= windowEndMs + 120_000);
+      .filter((e) => e.tsMs >= windowStartMs - 1000 && e.tsMs <= windowEndMs + 120_000)
+      .sort((a, b) => a.tsMs - b.tsMs);
     const userPreEvs = [
       ...(preEventsByUser.get(uKey) || []),
       ...(eventsByUser.get(uKey) || []).filter((e) => e.tsMs < windowStartMs - 1000),
     ].sort((a, b) => a.tsMs - b.tsMs);
+
+    // Union-Find map for UAC split-token pairs (TargetLogonId <-> TargetLinkedLogonId)
+    const logonAliasParent = new Map<string, string>();
+    const findRoot = (id: string): string => {
+      if (!id) return '';
+      let cur = id;
+      let steps = 0;
+      while (logonAliasParent.has(cur) && logonAliasParent.get(cur) !== cur && steps < 10) {
+        cur = logonAliasParent.get(cur)!;
+        steps += 1;
+      }
+      return cur;
+    };
+    const registerLogonPair = (lid?: string, linked?: string) => {
+      const a = String(lid || '').trim().toLowerCase();
+      const b = String(linked || '').trim().toLowerCase();
+      if (!a) return '';
+      if (!logonAliasParent.has(a)) logonAliasParent.set(a, a);
+      if (b) {
+        if (!logonAliasParent.has(b)) logonAliasParent.set(b, b);
+        const ra = findRoot(a);
+        const rb = findRoot(b);
+        const canonical = ra <= rb ? ra : rb;
+        logonAliasParent.set(ra, canonical);
+        logonAliasParent.set(rb, canonical);
+      }
+      return findRoot(a);
+    };
+
+    for (const ev of [...userPreEvs, ...userWindowEvs]) {
+      registerLogonPair(ev.logonId, ev.linkedLogonId);
+    }
 
     const timelineEvents = [...userWindowEvs, ...inWindowSysEvents].sort((a, b) => {
       if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
@@ -296,11 +380,14 @@ export function computeSessionDurationAnalytics(
     let screenLockCount = 0;
     let rdpDisconnectCount = 0;
     let logoffCount = 0;
-    let hasAuditLockEvents = false;
+    let unlockOnlyCount = 0;
+    let hasScreenLockAuditEvents = false;
     let hasMissingLogoffGap = false;
-    const activeLogonIds = new Set<string>();
+    const activeSessionGroups = new Set<string>();
     let lastRdpDisconnectMs = -Infinity;
     let lastLockEventMs = -Infinity;
+    let lastLogonTransitionMs = -Infinity;
+    let lockedBySleep = false;
 
     const pushInterval = (
       state: SessionStateKind,
@@ -348,8 +435,10 @@ export function computeSessionDurationAnalytics(
 
     const hasEventDrivenTimeline = userWindowEvs.length > 0;
     const latestPreEv = userPreEvs.length > 0 ? userPreEvs[userPreEvs.length - 1] : null;
-    const latestPreSys =
-      preSysShutdownOrBoot.length > 0 ? preSysShutdownOrBoot[preSysShutdownOrBoot.length - 1] : null;
+    const latestPreSysShutdownOrBoot =
+      [...preSysEvents]
+        .filter((s) => s.eventType === 'shutdown' || s.eventType === 'boot')
+        .pop() || null;
 
     if (hasEventDrivenTimeline || latestPreEv || inWindowSysEvents.length > 0) {
       let curState: SessionStateKind = 'logged_off';
@@ -359,33 +448,70 @@ export function computeSessionDurationAnalytics(
       const liveLogonMs = activeSess?.logonTime ? new Date(activeSess.logonTime).getTime() : NaN;
       const liveStartedBeforeWindow = !Number.isNaN(liveLogonMs) && liveLogonMs < windowStartMs;
       const preSysAfterLiveLogon =
-        latestPreSys && liveStartedBeforeWindow && latestPreSys.tsMs > liveLogonMs;
+        latestPreSysShutdownOrBoot && liveStartedBeforeWindow && latestPreSysShutdownOrBoot.tsMs > liveLogonMs;
 
-      if (latestPreEv) {
-        const preSysAfterPreEv = latestPreSys && latestPreSys.tsMs > latestPreEv.tsMs;
-        if (preSysAfterPreEv) {
-          if (liveStartedBeforeWindow && !preSysAfterLiveLogon) {
+      if (userPreEvs.length > 0) {
+        // Replay ALL pre-window user + system events chronologically to reconstruct authentic state at windowStartMs
+        const preTimeline = [...userPreEvs, ...preSysEvents].sort((a, b) => {
+          if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+          return (EVENT_PRIORITY[a.eventType] || 50) - (EVENT_PRIORITY[b.eventType] || 50);
+        });
+        for (const pev of preTimeline) {
+          if (pev.kind === 'system') {
+            if (pev.eventType === 'shutdown' || pev.eventType === 'boot') {
+              curState = 'logged_off';
+              curSub = 'logged_off';
+              curReason = 'Window Start (Offline After Reboot/Shutdown)';
+              activeSessionGroups.clear();
+              lockedBySleep = false;
+            } else if (pev.eventType === 'sleep' && curState === 'logged_in') {
+              curState = 'locked';
+              curSub = 'locked';
+              curReason = `Window Start (${describeReason(pev)} Before Window)`;
+              lockedBySleep = true;
+            }
+            continue;
+          }
+          const grp = registerLogonPair(pev.logonId, pev.linkedLogonId);
+          if (pev.eventType === 'logon') {
+            if (grp) activeSessionGroups.add(grp);
             curState = 'logged_in';
             curSub = 'active';
-            curReason = 'Window Start (Active Session)';
-          } else {
+            curReason = `Window Start (${describeReason(pev)} Before Window)`;
+            lockedBySleep = false;
+          } else if (pev.eventType === 'unlock' || pev.eventType === 'rdp_reconnect') {
+            curState = 'logged_in';
+            curSub = 'active';
+            curReason = `Window Start (${describeReason(pev)} Before Window)`;
+            lockedBySleep = false;
+          } else if (pev.eventType === 'lock') {
+            curState = 'locked';
+            curSub = 'locked';
+            curReason = `Window Start (${describeReason(pev)} Before Window)`;
+            lockedBySleep = false;
+          } else if (pev.eventType === 'rdp_disconnect') {
+            curState = 'locked';
+            curSub = 'rdp_disconnected';
+            curReason = `Window Start (${describeReason(pev)} Before Window)`;
+            lockedBySleep = false;
+          } else if (pev.eventType === 'logoff') {
+            if (Number(pev.eventId) === 4634 && grp && activeSessionGroups.size > 0) {
+              activeSessionGroups.delete(grp);
+              if (activeSessionGroups.size > 0) continue;
+            } else {
+              activeSessionGroups.clear();
+            }
             curState = 'logged_off';
             curSub = 'logged_off';
-            curReason = 'Window Start (Offline After Reboot/Shutdown)';
+            curReason = 'Window Start (Offline)';
+            lockedBySleep = false;
           }
-        } else {
-          const mappedPre = mapEventToState(latestPreEv.eventType);
-          curState = mappedPre.state;
-          curSub = mappedPre.sub;
-          curReason =
-            curState === 'logged_in'
-              ? `Window Start (${describeReason(latestPreEv)} Before Window)`
-              : curState === 'locked'
-              ? `Window Start (${describeReason(latestPreEv)} Before Window)`
-              : 'Window Start (Offline)';
-          if (latestPreEv.logonId && mappedPre.state !== 'logged_off') {
-            activeLogonIds.add(String(latestPreEv.logonId).toLowerCase());
-          }
+        }
+        // Cross-check with live active session if liveLogonMs predates windowStart & came after pre-sys boot
+        if (curState === 'logged_off' && liveStartedBeforeWindow && !preSysAfterLiveLogon) {
+          curState = 'logged_in';
+          curSub = 'active';
+          curReason = 'Window Start (Active Session)';
         }
       } else if (liveStartedBeforeWindow && !preSysAfterLiveLogon) {
         curState = 'logged_in';
@@ -393,24 +519,30 @@ export function computeSessionDurationAnalytics(
         curReason = 'Window Start (Active Session)';
       } else if (userWindowEvs.length > 0) {
         const firstUserEv = userWindowEvs[0];
-        if (
-          firstUserEv.eventType === 'lock' ||
-          firstUserEv.eventType === 'logoff' ||
-          firstUserEv.eventType === 'rdp_disconnect'
-        ) {
-          curState = 'logged_in';
-          curSub = 'active';
-          curReason = 'Window Start (Active Session)';
-        } else if (firstUserEv.eventType === 'unlock' || firstUserEv.eventType === 'rdp_reconnect') {
-          curState = 'locked';
-          curSub = firstUserEv.eventType === 'rdp_reconnect' ? 'rdp_disconnected' : 'locked';
-          curReason = 'Window Start (Locked/Disconnected)';
+        const hasBootOrShutdownBeforeFirst = inWindowSysEvents.some(
+          (s) => (s.eventType === 'boot' || s.eventType === 'shutdown') && s.tsMs < firstUserEv.tsMs
+        );
+        if (!hasBootOrShutdownBeforeFirst) {
+          if (
+            firstUserEv.eventType === 'lock' ||
+            firstUserEv.eventType === 'logoff' ||
+            firstUserEv.eventType === 'rdp_disconnect'
+          ) {
+            curState = 'logged_in';
+            curSub = 'active';
+            curReason = 'Window Start (Active Session)';
+          } else if (firstUserEv.eventType === 'unlock' || firstUserEv.eventType === 'rdp_reconnect') {
+            curState = 'locked';
+            curSub = firstUserEv.eventType === 'rdp_reconnect' ? 'rdp_disconnected' : 'locked';
+            curReason = 'Window Start (Locked/Disconnected)';
+          }
         }
       }
 
       let curStart = windowStartMs;
 
-      for (const ev of timelineEvents) {
+      for (let evIdx = 0; evIdx < timelineEvents.length; evIdx += 1) {
+        const ev = timelineEvents[evIdx];
         const evTs = Math.max(windowStartMs, Math.min(windowEndMs, ev.tsMs));
         const evDesc = describeReason(ev);
 
@@ -423,7 +555,8 @@ export function computeSessionDurationAnalytics(
               curStart = evTs;
               curReason = evDesc;
             }
-            activeLogonIds.clear();
+            activeSessionGroups.clear();
+            lockedBySleep = false;
           } else if (ev.eventType === 'sleep') {
             if (curState === 'logged_in') {
               pushInterval(curState, curSub, curStart, evTs, curReason, evDesc, false);
@@ -432,23 +565,85 @@ export function computeSessionDurationAnalytics(
               curStart = evTs;
               curReason = evDesc;
               screenLockCount += 1;
+              lockedBySleep = true;
+            }
+          } else if (ev.eventType === 'wake') {
+            // If system woke from sleep without password/lock audit and active usage continued (not immediately sleeping/shutting down), recover logged_in
+            if (curState === 'locked' && lockedBySleep) {
+              let hasUnlockWithin5m = false;
+              let nextNonWake: any = null;
+              for (let j = evIdx + 1; j < timelineEvents.length; j += 1) {
+                const nxt = timelineEvents[j];
+                if (nxt.kind === 'system' && nxt.eventType === 'wake') continue;
+                if (!nextNonWake) nextNonWake = nxt;
+                if (
+                  nxt.kind === 'user' &&
+                  (nxt.eventType === 'unlock' ||
+                    nxt.eventType === 'rdp_reconnect' ||
+                    nxt.eventType === 'lock' ||
+                    nxt.eventType === 'logoff' ||
+                    nxt.eventType === 'rdp_disconnect') &&
+                  nxt.tsMs - ev.tsMs <= 5 * 60_000
+                ) {
+                  hasUnlockWithin5m = true;
+                  break;
+                }
+                if (nxt.tsMs - ev.tsMs > 5 * 60_000) break;
+              }
+              const nextIsImmediateSleepOrShutdown =
+                nextNonWake &&
+                nextNonWake.kind === 'system' &&
+                (nextNonWake.eventType === 'sleep' || nextNonWake.eventType === 'shutdown') &&
+                nextNonWake.tsMs - ev.tsMs <= 10 * 60_000;
+              const liveActiveAfterThis = !nextNonWake && activeSess && activeSess.state === 'active';
+              const laterActivityAfterWake =
+                nextNonWake &&
+                nextNonWake.kind === 'user' &&
+                (nextNonWake.eventType === 'lock' ||
+                  nextNonWake.eventType === 'logoff' ||
+                  nextNonWake.eventType === 'rdp_disconnect');
+
+              if (!hasUnlockWithin5m && !nextIsImmediateSleepOrShutdown && (liveActiveAfterThis || laterActivityAfterWake)) {
+                pushInterval(curState, curSub, curStart, evTs, curReason, evDesc, false);
+                curState = 'logged_in';
+                curSub = 'active';
+                curStart = evTs;
+                curReason = evDesc;
+                lockedBySleep = false;
+                lastLogonTransitionMs = evTs;
+              }
             }
           }
-          // 'wake' intentionally preserves 'locked' or 'logged_off' until user unlocks or logs on
           continue;
         }
 
-        if (ev.eventType === 'lock' || ev.eventType === 'rdp_disconnect' || ev.eventType === 'unlock') {
-          hasAuditLockEvents = true;
+        if (Number(ev.eventId) === 4800 || Number(ev.eventId) === 4801) {
+          hasScreenLockAuditEvents = true;
         }
 
-        const lid = ev.logonId ? String(ev.logonId).toLowerCase() : '';
+        const grp = registerLogonPair(ev.logonId, ev.linkedLogonId);
 
         if (ev.eventType === 'logon') {
-          loginCount += 1;
-          if (lid) activeLogonIds.add(lid);
+          const isDuplicateSplitOrLsm =
+            (grp && activeSessionGroups.has(grp)) ||
+            (curState === 'logged_in' && evTs - lastLogonTransitionMs <= 15_000);
+          if (!isDuplicateSplitOrLsm) {
+            loginCount += 1;
+            lastLogonTransitionMs = evTs;
+          }
+          if (grp) activeSessionGroups.add(grp);
+          lockedBySleep = false;
         } else if (ev.eventType === 'rdp_reconnect') {
-          loginCount += 1;
+          if (curState !== 'logged_in' || evTs - lastLogonTransitionMs > 15_000) {
+            loginCount += 1;
+            lastLogonTransitionMs = evTs;
+          }
+          lockedBySleep = false;
+        } else if (ev.eventType === 'unlock') {
+          if (curState !== 'locked') {
+            unlockOnlyCount += 1;
+          }
+          lockedBySleep = false;
         } else if (ev.eventType === 'lock') {
           // Windows commonly fires 4800 Lock 0-5s after 4779 RDP Disconnect; keep single rdp_disconnected interval
           if (
@@ -460,6 +655,7 @@ export function computeSessionDurationAnalytics(
           }
           lastLockEventMs = evTs;
           screenLockCount += 1;
+          lockedBySleep = false;
         } else if (ev.eventType === 'rdp_disconnect') {
           // Upgrade immediately prior 4800 Lock (<= 5s) into rdp_disconnected rather than double-counting
           if (curState === 'locked' && curSub === 'locked' && evTs - lastLockEventMs <= 5000) {
@@ -468,21 +664,29 @@ export function computeSessionDurationAnalytics(
             screenLockCount = Math.max(0, screenLockCount - 1);
             rdpDisconnectCount += 1;
             lastRdpDisconnectMs = evTs;
+            lockedBySleep = false;
             continue;
           }
           lastRdpDisconnectMs = evTs;
           rdpDisconnectCount += 1;
+          lockedBySleep = false;
         } else if (ev.eventType === 'logoff') {
-          // If 4634 includes a specific logonId and another interactive logonId remains active, ignore secondary UAC/RunAs logoff
-          if (Number(ev.eventId) === 4634 && lid && activeLogonIds.size > 0) {
-            activeLogonIds.delete(lid);
-            if (activeLogonIds.size > 0) {
+          if (
+            Number(ev.eventId) === 4647 ||
+            ev.channel === 'TerminalServices-LSM' ||
+            ev.channel === 'wtmp'
+          ) {
+            activeSessionGroups.clear();
+          } else if (Number(ev.eventId) === 4634 && grp && activeSessionGroups.size > 0) {
+            activeSessionGroups.delete(grp);
+            if (activeSessionGroups.size > 0) {
               continue;
             }
-          } else if (Number(ev.eventId) === 4647 || ev.channel === 'TerminalServices-LSM' || ev.channel === 'wtmp') {
-            activeLogonIds.clear();
           }
-          logoffCount += 1;
+          if (curState !== 'logged_off') {
+            logoffCount += 1;
+          }
+          lockedBySleep = false;
         }
 
         const mapped = mapEventToState(ev.eventType);
@@ -510,7 +714,15 @@ export function computeSessionDurationAnalytics(
           if (curState === 'locked' && curSub !== liveSub) {
             pushInterval(curState, curSub, curStart, windowEndMs, curReason, 'Current Live Session', true);
           } else {
-            pushInterval(liveState, curState === 'locked' ? curSub : liveSub, curStart, windowEndMs, curReason, 'Current Live Session', true);
+            pushInterval(
+              liveState,
+              curState === 'locked' ? curSub : liveSub,
+              curStart,
+              windowEndMs,
+              curReason,
+              'Current Live Session',
+              true
+            );
           }
         } else if (curState === 'logged_off') {
           if (!Number.isNaN(liveLogonMs) && liveLogonMs > curStart && liveLogonMs < windowEndMs) {
@@ -520,11 +732,24 @@ export function computeSessionDurationAnalytics(
             pushInterval(liveState, liveSub, curStart, windowEndMs, 'Active Live Session', 'Current Live Session', true);
           }
         } else if (curState === 'logged_in' && liveState === 'locked') {
-          // CRITICAL: Never retroactively convert historical logged_in hours to locked/disconnected!
-          // Estimate live transition point from quser idleTime when 4800/4779 audit event is absent.
+          // Prefer authentic LogonUI.exe CreationDate (lockStartTime) from OS process table before falling back to quser idleTime
+          const lockStartMs = activeSess.lockStartTime ? new Date(activeSess.lockStartTime).getTime() : NaN;
+          const hasValidLockStart =
+            liveSub === 'locked' &&
+            !Number.isNaN(lockStartMs) &&
+            lockStartMs >= curStart - 2000 &&
+            lockStartMs < windowEndMs;
           const idleMs = parseIdleDurationMs(activeSess.idleTime);
           const spanMs = windowEndMs - curStart;
-          if (idleMs !== null && idleMs > 0 && idleMs < spanMs) {
+
+          if (hasValidLockStart) {
+            const transitionMs = Math.max(curStart, Math.min(windowEndMs, lockStartMs));
+            if (transitionMs - curStart > 1000) {
+              pushInterval('logged_in', 'active', curStart, transitionMs, curReason, 'Live Screen Lock (LogonUI)', false);
+            }
+            pushInterval('locked', 'locked', transitionMs, windowEndMs, 'Live Screen Lock (LogonUI)', 'Current Live State', true);
+            screenLockCount += 1;
+          } else if (idleMs !== null && idleMs > 0 && idleMs < spanMs) {
             const transitionMs = Math.max(curStart, windowEndMs - idleMs);
             const estReason =
               liveSub === 'rdp_disconnected'
@@ -540,7 +765,7 @@ export function computeSessionDurationAnalytics(
             pushInterval('locked', liveSub, curStart, windowEndMs, curReason, 'Current Live State', true);
           }
         } else {
-          // curState === 'locked' && liveState === 'logged_in' (4801 unlock audit missing)
+          // curState === 'locked' && liveState === 'logged_in' (4801/LT7 unlock missing)
           const spanMs = windowEndMs - curStart;
           if (spanMs > 60_000) {
             const cutMs = windowEndMs - 60_000;
@@ -586,9 +811,10 @@ export function computeSessionDurationAnalytics(
             ? 'rdp_disconnected'
             : 'active';
         const rawStart = activeSess.logonTime ? new Date(activeSess.logonTime).getTime() : NaN;
-        const sessionStart = !Number.isNaN(rawStart) && rawStart > windowStartMs && rawStart < windowEndMs
-          ? rawStart
-          : windowStartMs;
+        const sessionStart =
+          !Number.isNaN(rawStart) && rawStart > windowStartMs && rawStart < windowEndMs
+            ? rawStart
+            : windowStartMs;
 
         if (sessionStart > windowStartMs) {
           pushInterval('logged_off', 'logged_off', windowStartMs, sessionStart, 'Window Start (Offline)', 'Live Session Logon', false);
@@ -596,9 +822,29 @@ export function computeSessionDurationAnalytics(
         }
 
         if (liveState === 'locked') {
+          const lockStartMs = activeSess.lockStartTime ? new Date(activeSess.lockStartTime).getTime() : NaN;
+          const hasValidLockStart =
+            liveSub === 'locked' &&
+            !Number.isNaN(lockStartMs) &&
+            lockStartMs >= sessionStart &&
+            lockStartMs < windowEndMs;
           const idleMs = parseIdleDurationMs(activeSess.idleTime);
           const spanMs = windowEndMs - sessionStart;
-          if (idleMs !== null && idleMs > 0 && idleMs < spanMs) {
+          if (hasValidLockStart) {
+            if (lockStartMs - sessionStart > 1000) {
+              pushInterval(
+                'logged_in',
+                'active',
+                sessionStart,
+                lockStartMs,
+                sessionStart > windowStartMs ? 'Live Session Logon' : 'Active Before Window',
+                'Live Screen Lock (LogonUI)',
+                false
+              );
+            }
+            pushInterval('locked', 'locked', lockStartMs, windowEndMs, 'Live Screen Lock (LogonUI)', 'Current Live Session', true);
+            screenLockCount = Math.max(screenLockCount, 1);
+          } else if (idleMs !== null && idleMs > 0 && idleMs < spanMs) {
             const transitionMs = Math.max(sessionStart, windowEndMs - idleMs);
             const estReason =
               liveSub === 'rdp_disconnected'
@@ -719,7 +965,8 @@ export function computeSessionDurationAnalytics(
       logoffCount,
       failedCount: failedCountByUser.get(uKey) || Number(uSummary?.failedCountInWindow || 0),
       currentSessionDurationMs,
-      hasAuditLockEvents,
+      hasAuditLockEvents: hasScreenLockAuditEvents || auditLockPolicyEnabled === true,
+      unlockOnlyCount,
       hasMissingLogoffGap,
       intervals: [...intervals].sort((a, b) => b.startMs - a.startMs),
     });
@@ -739,6 +986,10 @@ export function computeSessionDurationAnalytics(
     windowEndMs,
     windowHours,
     primaryConsoleKey,
+    endpointCollectedAtUsed,
+    clockSkewDetectedMs,
+    auditLockPolicyEnabled,
+    securityLogOldestMs,
     profiles,
   };
 }

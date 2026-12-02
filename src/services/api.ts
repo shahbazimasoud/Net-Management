@@ -2695,12 +2695,15 @@ export async function fetchHelpdeskEndpointLogons(
     osFamily: 'windows' | 'linux';
     hostname: string;
     collectedAt: string;
+    endpointCollectedAt?: string;
     hoursBack: number;
     isAnyoneLoggedIn: boolean;
     activeLoggedInUser: string;
     isScreenLocked: boolean;
     securityLogAccessible: boolean;
     securityLogNote?: string;
+    auditLockPolicyEnabled?: boolean | null;
+    securityLogOldestTime?: string;
     activeSessions: Array<{
       username: string;
       domain: string;
@@ -2711,6 +2714,7 @@ export async function fetchHelpdeskEndpointLogons(
       idleTime: string;
       logonTime: string;
       logonTimeDisplay: string;
+      lockStartTime?: string;
       sourceIp: string;
       isCurrentConsoleOwner: boolean;
     }>;
@@ -2751,6 +2755,9 @@ export async function fetchHelpdeskEndpointLogons(
       sourceHost: string;
       sessionName: string;
       logonId?: string;
+      linkedLogonId?: string;
+      logonProcess?: string;
+      processName?: string;
       sessionId?: string;
       failureReason?: string;
     }>;

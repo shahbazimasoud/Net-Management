@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.535.0';
+export const APP_VERSION = '1.536.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.536.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'رفع ریشه‌ای خطاهای محاسبه مدت‌زمان لاگین، قفل صفحه و لاگ‌اوت در Session Time Breakdown (دقت ساعت مقصد، LogonUI.exe و فیلتر UAC)',
+    title_en: 'HelpDesk: Second-Pass Precision Fix for Session Time Breakdown (Endpoint UTC Clock, LogonUI Lock Start, UAC/Advapi Filtering & Modern Standby)',
+    changes: [
+      'هم‌ترازی کامل بازه محاسبه روی ساعت واقعی سیستم مقصد (`endpointCollectedAt`) و رفع خطای اختلاف ساعت بین سرور پنل و سیستم ویندوز/لینوکس مقصد، همراه با اصلاح انتخاب‌گر تاریخچه از ۳۵۰ به ۲۰۰۰ رویداد و جداسازی اسپم ورود ناموفق `4625` برای جلوگیری از بریده شدن روزهای قبلی بازه ۷ تا ۳۰ روزه.',
+      'استخراج زمان واقعی شروع قفل صفحه فعلی از زمان ایجاد پردازش `LogonUI.exe` (`CreationDate`) در `Win32_Process` جهت محاسبه دقیق مدت قفل فعال سیستم حتی زمانی که `quser` بیکاری را `.` گزارش می‌دهد و سیاست Audit `4800/4801` ویندوز غیرفعال است.',
+      'رفع کامل تداخل توکن‌های دوتایی `UAC` (`TargetLinkedLogonId`) و رویدادهای فرعی پس‌زمینه (`Advapi` / `svchost` با `LogonType 2`) در رویدادهای `4624/4634`، به همراه ثبت رویدادهای `Modern Standby (Kernel-Power 506/507)` و خاموشی `Fast Startup (Kernel-General 12/13)` و بازپخش کامل وضعیت پیش از بازه (`preWindowEvents`).',
+      'بررسی خودکار وضعیت سیاست `Audit Other Logon/Logoff Events` (`auditpol.exe`) و افق نگهداری لاگ `Security` سمت سیستم مقصد همراه با شمارش سیگنال‌های واقعی بازگشایی قفل (`4624 LogonType 7`) و نمایش راهنمای دقیق دو‌زبانه در `Section 2B`.'
+    ],
+    changes_en: [
+      'Anchored analytics windows directly on the remote endpoint UTC clock (`endpointCollectedAt`) to eliminate server-vs-workstation clock skew drift, separated `4625` failed-attempt caps from session state events, and raised default/RAM-prefetch retention from `350` to `2000` events so 7–30 day histories are never truncated.',
+      'Captured authentic OS process creation timestamp (`CreationDate`) of `LogonUI.exe` per `SessionId` to measure live locked screen duration down to the second even when `quser` reports `idleTime = .` and `4800` audit logging is disabled.',
+      'Eliminated false active/locked/logged-off transitions caused by UAC split-token pairs (`TargetLinkedLogonId`) and background ScheduledTask/RunAs `Advapi` (`LogonType 2`) `4624/4634` noise, added `Kernel-Power 506/507` Modern Standby and `Kernel-General 12/13` Fast Startup boundaries, and replayed chronological `preWindowEvents` (up to 5 per user).',
+      'Added real `auditpol.exe` screen-lock policy detection (`{0CCE921C-69AE-11D9-BED3-505054503030}`), Security Log oldest retention timestamp reporting, and `4624 LogonType 7` unlock-without-4800 diagnostics in Section 2B with one-line remediation command.'
+    ]
+  },
   {
     version: '1.535.0',
     releaseDate: '2026-12-02',
