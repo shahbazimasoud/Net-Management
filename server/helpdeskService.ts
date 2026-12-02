@@ -19984,10 +19984,14 @@ PY`;
         recommendationEn:
           sc.totalEvents === 0
             ? 'No recurring crash exceptions or hardware failures recorded.'
+            : topGroups[0]?.advice
+            ? `Top issue (${topGroups[0].normalizedCode}): ${topGroups[0].advice.titleEn} — ${topGroups[0].advice.troubleshootingChecklistEn[0] || topGroups[0].advice.meaningEn}`
             : 'Click any extracted error code to review root causes and remediation steps, or inspect raw logs in Event Viewer.',
         recommendationFa:
           sc.totalEvents === 0
             ? 'هیچ کرش یا خطای سخت‌افزاری/سیستمی در بازه بررسی‌شده یافت نشد.'
+            : topGroups[0]?.advice
+            ? `اولویت اول (${topGroups[0].normalizedCode}): ${topGroups[0].advice.titleFa} — ${topGroups[0].advice.troubleshootingChecklistFa[0] || topGroups[0].advice.meaningFa}`
             : 'برای بررسی دقیق هر کد خطا به بخش جزئیات رویدادها (Event Viewer) مراجعه کنید.',
         metrics: [
           {
@@ -20017,7 +20021,7 @@ PY`;
         ],
         highlights: topGroups.map((g) => ({
           primary: `${g.normalizedCode} — ${g.culpritApp}${g.faultingModule ? ` (${g.faultingModule})` : ''}`,
-          secondary: `${g.sampleMessage.slice(0, 140)}`,
+          secondary: g.advice?.titleEn ? `${g.advice.titleEn} · ${g.sampleMessage.slice(0, 95)}` : g.sampleMessage.slice(0, 140),
           badge: `${g.count}x`,
           badgeTone: g.severity === 'critical' ? 'fail' : g.severity === 'error' ? 'warn' : 'info',
         })),

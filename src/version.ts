@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.528.0';
+export const APP_VERSION = '1.529.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.529.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'فاز ۲ پایش قابلیت اطمینان سیستم: موتور دانش عیب‌یابی دوزبانه و پیشنهادگر رفع خطاها (Error Code Advisor)',
+    title_en: 'Phase 2: Bilingual Root-Cause Knowledge Base & Context-Aware Error Code Advisor Engine for System Reliability Monitor',
+    changes: [
+      'ایجاد موتور تخصصی `server/helpdeskReliabilityAdvisor.ts` شامل پایگاه دانش جامع دوزبانه (فارسی/انگلیسی) برای کدهای استثنای ویندوز (`0xc0000005`، `0xc0000409`، `0xc0000374`، `0xc00000fd`، `0xc0000135`، `0xc000007b`، `0xc0000142`، `0xc000027b`، `0xc0000006`، `0xc000001d`، `0xe0434352`، `0xe06d7363`، `0x80000003`)، کدهای آپدیت و CBS (`0x80070005`، `0x80070002`، `0x80070070`، `0x800705b4`، `0x80070643`، `0x800f081f`، `0x800f0922`، `0x800f0988`، `0x8024402f` و خانواده HRESULT)، کدهای صفحه آبی و برق (`Kernel-Power 41`، `6008`، `0x0000009f`، `0x000000d1`، `0x0000000a`، `0x0000001a`، `0x00000050`، `0x0000003b`، `0x0000007e`، `0x000000ef`، `0x00000116`، `0x00000124`، `0x00000133`، `0x00000139`، `TDR 4101`)، خطاهای دیسک/سخت‌افزار/سرویس (`APP_HANG_1002`، `DISK_7`، `NTFS_55`، `WHEA_17/18`، `SCM_*`) و خطاهای لینوکس (`OOM_KILLER`، `SIGSEGV`، `SIGABRT`، `KERNEL_PANIC`، `LINUX_DISK_IO`، `LINUX_MCE_HW`، `SYSTEMD_FAILED`، `PKG_UPDATE_ERR`).',
+      'تحلیل هوشمند زمینه (Context-Aware Enrichment) بر اساس ماژول معیوب (`Faulting Module` مثل `ntdll.dll` یا درایورهای گرافیک و `.NET CLR`) و برنامه مبدأ (`OUTLOOK.EXE`، مرورگرها، `explorer.exe`) همراه با چک‌لیست عیب‌یابی، دستورات پیشنهادی و دکمه‌های پرش به تب‌های تعمیراتی HelpDesk (`suggestedActions`).',
+      'اتصال خودکار فیلد `advice` به هر آیتم در `groupedErrors` در `server/helpdeskReliabilityParser.ts`، ارتقای خلاصه و هایلایت‌های چک پانزدهم در `server/helpdeskService.ts` و افزودن تایپ‌های کامل `HelpdeskReliabilityAdvice` و `HelpdeskReliabilityJumpAction` در `src/services/api.ts`.'
+    ],
+    changes_en: [
+      'Created `server/helpdeskReliabilityAdvisor.ts`, a comprehensive deterministic bilingual (EN/FA) knowledge base covering Windows user-mode exceptions (`0xc0000005`, `0xc0000409`, `0xc0000374`, `0xc00000fd`, `0xc0000135`, `0xc000007b`, `0xc0000142`, `0xc000027b`, `0xc0000006`, `0xc000001d`, `0xe0434352`, `0xe06d7363`, `0x80000003`), Windows Update & CBS HRESULT errors (`0x8007xxxx`, `0x800fxxxx`, `0x8024xxxx`), Kernel BugChecks & Power faults (`Kernel-Power 41`, `6008`, `0x0000009f`, `0x000000d1`, `0x0000000a`, `0x0000001a`, `0x00000050`, `0x0000003b`, `0x0000007e`, `0x000000ef`, `0x00000116`, `0x00000124`, `0x00000133`, `0x00000139`, `TDR 4101`), Disk/WHEA/Service failures, and Linux `OOM_KILLER` / `SIGSEGV` / `SIGABRT` / `KERNEL_PANIC` / `LINUX_DISK_IO` / `SYSTEMD_FAILED`.',
+      'Added context-aware faulting module & culprit application analysis (GPU/DirectX DLLs, core Windows runtimes, .NET CLR, Microsoft Office, Chromium/Electron, Explorer shell extensions) generating actionable root causes, step-by-step checklists, remediation commands, and HelpDesk `suggestedActions` jump targets.',
+      'Integrated `advice` directly onto every `HelpdeskReliabilityGroupedError` in `server/helpdeskReliabilityParser.ts`, enriched `system_reliability` diagnostic recommendations in `server/helpdeskService.ts`, and exported typed `HelpdeskReliabilityAdvice` & `HelpdeskReliabilityJumpAction` interfaces in `src/services/api.ts`.'
+    ]
+  },
   {
     version: '1.528.0',
     releaseDate: '2026-12-02',

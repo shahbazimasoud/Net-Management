@@ -1,8 +1,17 @@
 // ============================================================================
-// HelpDesk System Reliability Monitor & Exception Code Extractor (Phase 1)
+// HelpDesk System Reliability Monitor & Exception Code Extractor (Phase 1 + Phase 2 Advisor)
 // Pure, deterministic telemetry parser & classifier for live Windows & Linux data.
 // Strictly follows Zero Fake/Simulated Data policy.
 // ============================================================================
+
+import {
+  HelpdeskReliabilityAdvice,
+  HelpdeskReliabilityJumpAction,
+  resolveReliabilityCodeAdvice,
+} from './helpdeskReliabilityAdvisor';
+
+export type { HelpdeskReliabilityAdvice, HelpdeskReliabilityJumpAction };
+export { resolveReliabilityCodeAdvice };
 
 export type HelpdeskReliabilityCategory =
   | 'app_crash'
@@ -173,6 +182,7 @@ export interface HelpdeskReliabilityGroupedError {
   latestTimestamp: string;
   sampleMessage: string;
   occurrences: HelpdeskReliabilityRawOccurrence[];
+  advice: HelpdeskReliabilityAdvice;
 }
 
 export interface HelpdeskReliabilityAnalysis {
@@ -753,7 +763,10 @@ function deduplicateOccurrences(items: HelpdeskReliabilityRawOccurrence[]): Help
   });
 }
 
-function buildGroupedErrors(occurrences: HelpdeskReliabilityRawOccurrence[]): HelpdeskReliabilityGroupedError[] {
+function buildGroupedErrors(
+  occurrences: HelpdeskReliabilityRawOccurrence[],
+  osFamily: 'windows' | 'linux'
+): HelpdeskReliabilityGroupedError[] {
   const groups = new Map<
     string,
     {
@@ -811,26 +824,42 @@ function buildGroupedErrors(occurrences: HelpdeskReliabilityRawOccurrence[]): He
   }
 
   return Array.from(groups.entries())
-    .map(([groupKey, g]) => ({
-      groupKey,
-      normalizedCode: g.normalizedCode,
-      codeKind: g.codeKind,
-      category: g.category,
-      severity: g.severity,
-      culpritApp: g.culpritApp,
-      faultingModule: g.faultingModule,
-      providers: Array.from(g.providers),
-      eventIds: Array.from(g.eventIds),
-      count: occurrences.filter(
-        (o) =>
-          `${o.normalizedCode}::${o.applicationName.toLowerCase()}::${o.faultingModule ? o.faultingModule.toLowerCase() : ''}` ===
-          groupKey
-      ).length,
-      firstSeen: g.firstSeen,
-      latestTimestamp: g.latestTimestamp,
-      sampleMessage: g.sampleMessage,
-      occurrences: g.occurrences,
-    }))
+    .map(([groupKey, g]) => {
+      const providers = Array.from(g.providers);
+      const eventIds = Array.from(g.eventIds);
+      return {
+        groupKey,
+        normalizedCode: g.normalizedCode,
+        codeKind: g.codeKind,
+        category: g.category,
+        severity: g.severity,
+        culpritApp: g.culpritApp,
+        faultingModule: g.faultingModule,
+        providers,
+        eventIds,
+        count: occurrences.filter(
+          (o) =>
+            `${o.normalizedCode}::${o.applicationName.toLowerCase()}::${o.faultingModule ? o.faultingModule.toLowerCase() : ''}` ===
+            groupKey
+        ).length,
+        firstSeen: g.firstSeen,
+        latestTimestamp: g.latestTimestamp,
+        sampleMessage: g.sampleMessage,
+        occurrences: g.occurrences,
+        advice: resolveReliabilityCodeAdvice({
+          normalizedCode: g.normalizedCode,
+          codeKind: g.codeKind,
+          category: g.category,
+          severity: g.severity,
+          culpritApp: g.culpritApp,
+          faultingModule: g.faultingModule,
+          providers,
+          eventIds,
+          sampleMessage: g.sampleMessage,
+          osFamily,
+        }),
+      };
+    })
     .sort((a, b) => {
       const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
       if (sevDiff !== 0) return sevDiff;
@@ -917,7 +946,7 @@ export function parseReliabilityTelemetry(payload: RawReliabilityPayload): Helpd
     });
 
     const deduped = deduplicateOccurrences(occurrences);
-    const groupedErrors = buildGroupedErrors(deduped);
+    const groupedErrors = buildGroupedErrors(deduped, 'linux');
     const dailyTrend = buildDailyTrend('linux', [], deduped, periodDays);
 
     const summaryCounts = {
@@ -1022,7 +1051,7 @@ export function parseReliabilityTelemetry(payload: RawReliabilityPayload): Helpd
   }
 
   const deduped = deduplicateOccurrences(occurrences);
-  const groupedErrors = buildGroupedErrors(deduped);
+  const groupedErrors = buildGroupedErrors(deduped, 'windows');
   const dailyTrend = buildDailyTrend('windows', rawMetrics, deduped, periodDays);
 
   const racNumericPoints = dailyTrend

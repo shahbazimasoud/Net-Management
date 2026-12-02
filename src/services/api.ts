@@ -3350,6 +3350,41 @@ export interface HelpdeskReliabilityRawOccurrence {
   message: string;
 }
 
+export interface HelpdeskReliabilityJumpAction {
+  tab:
+    | 'health'
+    | 'disks_shares'
+    | 'hardware'
+    | 'network'
+    | 'events'
+    | 'programs'
+    | 'services_startup'
+    | 'security_av'
+    | 'updates'
+    | 'maintenance'
+    | 'hardware_domain';
+  sectionId: string;
+  labelEn: string;
+  labelFa: string;
+  hintEn?: string;
+  hintFa?: string;
+}
+
+export interface HelpdeskReliabilityAdvice {
+  matchedRuleId: string;
+  isKnownCode: boolean;
+  titleEn: string;
+  titleFa: string;
+  meaningEn: string;
+  meaningFa: string;
+  likelyCausesEn: string[];
+  likelyCausesFa: string[];
+  troubleshootingChecklistEn: string[];
+  troubleshootingChecklistFa: string[];
+  remediationCommands: string[];
+  suggestedActions: HelpdeskReliabilityJumpAction[];
+}
+
 export interface HelpdeskReliabilityGroupedError {
   groupKey: string;
   normalizedCode: string;
@@ -3365,6 +3400,7 @@ export interface HelpdeskReliabilityGroupedError {
   latestTimestamp: string;
   sampleMessage: string;
   occurrences: HelpdeskReliabilityRawOccurrence[];
+  advice: HelpdeskReliabilityAdvice;
 }
 
 export interface HelpdeskReliabilityMonitorData {
