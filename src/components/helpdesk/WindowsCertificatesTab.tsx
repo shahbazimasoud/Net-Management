@@ -523,7 +523,11 @@ export const WindowsCertificatesTab: React.FC<WindowsCertificatesTabProps> = ({
               <Info className={`w-3.5 h-3.5 shrink-0 ${isLightMode ? 'text-teal-700' : 'text-teal-400'}`} />
               <span className={isLightMode ? 'text-slate-700' : 'text-slate-300'}>
                 {data.userStoreNote ||
-                  (data.userStoreAvailable
+                  (data.osFamily === 'linux'
+                    ? isEn
+                      ? 'Linux system CA trust anchor stores inspected.'
+                      : 'مخازن گواهی ریشه سیستم لینوکس (Linux CA Trust) بررسی شد.'
+                    : data.userStoreAvailable
                     ? isEn
                       ? `Machine & Active User (${data.interactiveUserName || 'CurrentUser'}) certificate stores scanned.`
                       : `مخزن سیستم (LocalMachine) و کاربر فعال (${data.interactiveUserName || 'CurrentUser'}) هر دو اسکن شدند.`
@@ -1195,7 +1199,7 @@ export const WindowsCertificatesTab: React.FC<WindowsCertificatesTabProps> = ({
                                   CA
                                 </span>
                               )}
-                              {cert.keySizeBits && (
+                              {Boolean(cert.keySizeBits) && (
                                 <span className={`text-[10px] font-mono ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
                                   {cert.publicKeyAlgorithm} {cert.keySizeBits}b
                                 </span>

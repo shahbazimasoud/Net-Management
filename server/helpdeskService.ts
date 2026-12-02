@@ -37619,7 +37619,7 @@ $who = try { ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) } 
 // MODULE: WINDOWS CERTIFICATE STORES & PKI LIFECYCLE MANAGEMENT
 // ============================================================================
 
-export type HelpdeskCertScope = 'LocalMachine' | 'CurrentUser';
+export type HelpdeskCertScope = 'LocalMachine' | 'CurrentUser' | 'System';
 export type HelpdeskCertStoreName =
   | 'My'
   | 'Root'
@@ -37627,16 +37627,19 @@ export type HelpdeskCertStoreName =
   | 'AuthRoot'
   | 'TrustedPeople'
   | 'TrustedPublisher'
-  | 'Disallowed';
+  | 'Disallowed'
+  | 'LinuxCA';
 
 export interface HelpdeskCertificateItem {
   id: string;
   scope: HelpdeskCertScope;
   storeName: string;
+  storePath: string;
   storeLabelEn: string;
   storeLabelFa: string;
   ownerUser?: string;
   subject: string;
+  subjectCn: string;
   commonName: string;
   issuer: string;
   issuerCn: string;
@@ -37645,6 +37648,8 @@ export interface HelpdeskCertificateItem {
   serialNumber: string;
   notBefore: string;
   notAfter: string;
+  notBeforeIso: string;
+  notAfterIso: string;
   daysRemaining: number;
   expiryStatus: 'expired' | 'critical' | 'warning' | 'healthy' | 'not_yet_valid';
   isSelfSigned: boolean;
@@ -37652,10 +37657,12 @@ export interface HelpdeskCertificateItem {
   hasPrivateKey: boolean;
   signatureAlgorithm: string;
   keyAlgorithm: string;
-  keySizeBits: number;
+  publicKeyAlgorithm: string;
+  keySizeBits: number | null;
   sanList: string[];
-  enhancedKeyUsages: Array<{ oid: string; name: string }>;
+  enhancedKeyUsages: string[];
   keyUsage: string;
+  version: number;
   purposeCategory: string;
   purposeTitleEn: string;
   purposeTitleFa: string;
@@ -37674,6 +37681,22 @@ export interface HelpdeskCertificatesListResult {
   activeDesktopUser: string;
   sessionIdentity: string;
   userStoreSource: string;
+  collectedAtIso: string;
+  interactiveUserAttempted: boolean;
+  interactiveUserName?: string;
+  userStoreAvailable: boolean;
+  userStoreNote?: string;
+  summary: {
+    total: number;
+    expired: number;
+    critical: number;
+    warning: number;
+    healthy: number;
+    withPrivateKey: number;
+    caRoots: number;
+    machineCount: number;
+    userCount: number;
+  };
   totalCount: number;
   expiredCount: number;
   expiringSoon30Count: number;
@@ -37687,8 +37710,19 @@ export interface HelpdeskCertificatesListResult {
   collectedAt: string;
 }
 
-const ALLOWED_CERT_SCOPES: ReadonlyArray<HelpdeskCertScope> = ['LocalMachine', 'CurrentUser'];
+const ALLOWED_CERT_SCOPES: ReadonlyArray<HelpdeskCertScope> = ['LocalMachine', 'CurrentUser', 'System'];
+const ALLOWED_WIN_INSTALL_SCOPES: ReadonlyArray<HelpdeskCertScope> = ['LocalMachine', 'CurrentUser'];
 const ALLOWED_CERT_STORES: ReadonlyArray<HelpdeskCertStoreName> = [
+  'My',
+  'Root',
+  'CA',
+  'AuthRoot',
+  'TrustedPeople',
+  'TrustedPublisher',
+  'Disallowed',
+  'LinuxCA',
+];
+const ALLOWED_WIN_CERT_STORES: ReadonlyArray<HelpdeskCertStoreName> = [
   'My',
   'Root',
   'CA',
@@ -37714,6 +37748,8 @@ function getCertStoreLabel(storeName: string): { en: string; fa: string } {
       return { en: 'Trusted Publishers', fa: 'ناشران نرم‌افزار مورد اعتماد (Trusted Publishers)' };
     case 'Disallowed':
       return { en: 'Untrusted / Disallowed', fa: 'گواهی‌های مسدودشده / نامعتبر (Disallowed)' };
+    case 'LinuxCA':
+      return { en: 'Linux System CA Anchors', fa: 'گواهی‌های ریشه سیستم لینوکس' };
     default:
       return { en: storeName, fa: storeName };
   }
@@ -37722,11 +37758,11 @@ function getCertStoreLabel(storeName: string): { en: string; fa: string } {
 function extractCnFromDn(dn: string): string {
   const s = String(dn || '').trim();
   if (!s) return '';
-  const mCn = s.match(/(?:^|,\s*)CN=("[^"]+"|[^,]+)/i);
+  const mCn = s.match(/(?:^|,\s*|\/)CN=("[^"]+"|[^,/]+)/i);
   if (mCn && mCn[1]) return mCn[1].replace(/^"|"$/g, '').trim();
-  const mO = s.match(/(?:^|,\s*)O=("[^"]+"|[^,]+)/i);
+  const mO = s.match(/(?:^|,\s*|\/)O=("[^"]+"|[^,/]+)/i);
   if (mO && mO[1]) return mO[1].replace(/^"|"$/g, '').trim();
-  const mOu = s.match(/(?:^|,\s*)OU=("[^"]+"|[^,]+)/i);
+  const mOu = s.match(/(?:^|,\s*|\/)OU=("[^"]+"|[^,/]+)/i);
   if (mOu && mOu[1]) return mOu[1].replace(/^"|"$/g, '').trim();
   return s.slice(0, 80);
 }
@@ -37772,7 +37808,7 @@ function classifyCertificatePurpose(raw: {
     };
   }
 
-  if (store === 'Root' || store === 'AuthRoot') {
+  if (store === 'Root' || store === 'AuthRoot' || store === 'LinuxCA') {
     const isFirewallOrCorp =
       /forti|palo|sophos|checkpoint|proxy|inspect|zscaler|kerio|mikrotik|internal|corp|adcs|ca\b/i.test(textHint);
     return {
@@ -37785,10 +37821,10 @@ function classifyCertificatePurpose(raw: {
         : 'مرجع صدور ریشه مورد اعتماد (Root CA)',
       purposeDescriptionEn: isFirewallOrCorp
         ? 'Trust anchor allowing Windows, browsers, and system services to trust internal Active Directory PKI, SSL inspection firewall/proxy traffic, or private company apps without TLS warnings.'
-        : 'Top-level Root Certification Authority used by Windows to verify the authenticity of website SSL/TLS certificates, signed code, and subordinate CAs.',
+        : 'Top-level Root Certification Authority used by OS and browsers to verify the authenticity of website SSL/TLS certificates, signed code, and subordinate CAs.',
       purposeDescriptionFa: isFirewallOrCorp
         ? 'مرجع اعتماد ریشه برای سرویس‌های داخلی سازمان، دامین کنترلر AD، یا فایروال SSL Inspection (مانند FortiGate/Proxy) که باعث باز شدن امن سایت‌ها و سامانه‌های داخلی بدون خطای سرتیفیکت می‌شود.'
-        : 'مرجع صدور ریشه سطح بالا برای تایید اصالت گواهی‌های SSL/TLS وب‌سایت‌ها، سرویس‌های امن و گواهی‌های میانی در ویندوز و مرورگرها.',
+        : 'مرجع صدور ریشه سطح بالا برای تایید اصالت گواهی‌های SSL/TLS وب‌سایت‌ها، سرویس‌های امن و گواهی‌های میانی در سیستم‌عامل و مرورگرها.',
       impactIfRemovedEn:
         'CRITICAL: Deleting a needed Root CA will immediately trigger SSL/TLS untrusted errors across HTTPS websites, VPNs, Outlook, or internal enterprise portals.',
       impactIfRemovedFa:
@@ -37844,7 +37880,6 @@ function classifyCertificatePurpose(raw: {
     };
   }
 
-  // Leaf / Personal Store ('My') and specific Extended Key Usages:
   if (ekuOids.has('1.3.6.1.4.1.311.54.1.2') || /remote desktop/i.test(textHint)) {
     return {
       purposeCategory: 'rdp_remote',
@@ -38033,11 +38068,48 @@ function Get-NetTopoCertActiveUser {
     }
   } catch {}
   try {
+    $exps2 = @(Get-WmiObject Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    foreach ($exp2 in $exps2) {
+      if ([int]$exp2.SessionId -le 0) { continue }
+      $own2 = $exp2.GetOwner()
+      $sid2 = $exp2.GetOwnerSid()
+      if ($own2 -and $own2.User) {
+        $full2 = if ($own2.Domain) { "$($own2.Domain)\\$($own2.User)" } else { [string]$own2.User }
+        return [PSCustomObject]@{ FullUser = $full2; Sid = if ($sid2 -and $sid2.Sid) { [string]$sid2.Sid } else { '' } }
+      }
+    }
+  } catch {}
+  try {
     $csUser = [string](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
     if ($csUser) {
       $sidStr = ''
       try { $sidStr = (New-Object System.Security.Principal.NTAccount($csUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch {}
       return [PSCustomObject]@{ FullUser = $csUser; Sid = $sidStr }
+    }
+  } catch {}
+  try {
+    $qLines = @(quser.exe 2>$null)
+    foreach ($ql in $qLines) {
+      $t = ([string]$ql).Trim()
+      if (-not $t -or $t -match '^USERNAME\\s') { continue }
+      if ($t -match '\\bActive\\b|\\bفعال\\b') {
+        $qUser = (($t -replace '^>', '').Trim() -split '\\s+')[0]
+        if ($qUser) {
+          $candList = New-Object System.Collections.ArrayList
+          if ($env:USERDOMAIN -and $env:USERDOMAIN -ne $env:COMPUTERNAME) {
+            [void]$candList.Add("$($env:USERDOMAIN)\\$qUser")
+          }
+          [void]$candList.Add("$($env:COMPUTERNAME)\\$qUser")
+          [void]$candList.Add($qUser)
+          foreach ($cand in $candList) {
+            try {
+              $tr = (New-Object System.Security.Principal.NTAccount($cand)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+              if ($tr) { return [PSCustomObject]@{ FullUser = [string]$cand; Sid = [string]$tr } }
+            } catch {}
+          }
+          return [PSCustomObject]@{ FullUser = [string]$qUser; Sid = '' }
+        }
+      }
     }
   } catch {}
   return $null
@@ -38124,87 +38196,106 @@ function Run-NetTopoCertUserTask {
 
 function getWinCertReaderFuncPs(): string {
   return `
+function Convert-NetTopoX509Cert($c, [string]$Scope, [string]$StoreName, [string]$OwnerLabel) {
+  $ekuList = New-Object System.Collections.ArrayList
+  $sanArr = New-Object System.Collections.ArrayList
+  $keyUsageTxt = ''
+  $isCa = $false
+  foreach ($ext in $c.Extensions) {
+    try {
+      if ($ext -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]) {
+        $isCa = [bool]$ext.CertificateAuthority
+      } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]) {
+        $keyUsageTxt = [string]$ext.KeyUsages
+      } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
+        foreach ($oid in $ext.EnhancedKeyUsages) {
+          [void]$ekuList.Add([PSCustomObject]@{ oid = [string]$oid.Value; name = [string]($oid.FriendlyName) })
+        }
+      } elseif ($ext.Oid -and $ext.Oid.Value -eq '2.5.29.17') {
+        $fmt = $ext.Format($true)
+        foreach ($ln in ($fmt -split "\`n")) {
+          $tl = $ln.Trim()
+          if ($tl -and $sanArr.Count -lt 20) { [void]$sanArr.Add($tl) }
+        }
+      }
+    } catch {}
+  }
+  $keySize = 0
+  $keyAlgo = ''
+  try {
+    if ($c.PublicKey -and $c.PublicKey.Oid) {
+      $keyAlgo = [string]$c.PublicKey.Oid.FriendlyName
+      if (-not $keyAlgo) { $keyAlgo = [string]$c.PublicKey.Oid.Value }
+    }
+    if ($c.PublicKey -and $c.PublicKey.Key) {
+      $keySize = [int]$c.PublicKey.Key.KeySize
+    }
+  } catch {}
+  if ($keySize -eq 0) {
+    try {
+      $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c)
+      if ($rsa) { $keySize = [int]$rsa.KeySize; if (-not $keyAlgo) { $keyAlgo = 'RSA' } }
+    } catch {}
+  }
+  if ($keySize -eq 0) {
+    try {
+      $ecd = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c)
+      if ($ecd) { $keySize = [int]$ecd.KeySize; if (-not $keyAlgo) { $keyAlgo = 'ECC/ECDSA' } }
+    } catch {}
+  }
+  $ver = 3
+  try { if ([int]$c.Version -gt 0) { $ver = [int]$c.Version } } catch {}
+  return [PSCustomObject]@{
+    scope = [string]$Scope
+    storeName = [string]$StoreName
+    ownerUser = [string]$OwnerLabel
+    subject = [string]$c.Subject
+    issuer = [string]$c.Issuer
+    friendlyName = [string]$c.FriendlyName
+    thumbprint = ([string]$c.Thumbprint).ToUpperInvariant()
+    serialNumber = [string]$c.SerialNumber
+    notBefore = $c.NotBefore.ToUniversalTime().ToString('o')
+    notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
+    isCa = [bool]$isCa
+    hasPrivateKey = [bool]$c.HasPrivateKey
+    signatureAlgorithm = if ($c.SignatureAlgorithm) { [string]($c.SignatureAlgorithm.FriendlyName) } else { '' }
+    keyAlgorithm = [string]$keyAlgo
+    keySizeBits = [int]$keySize
+    version = [int]$ver
+    sanList = $sanArr.ToArray()
+    enhancedKeyUsages = $ekuList.ToArray()
+    keyUsage = [string]$keyUsageTxt
+  }
+}
+
 function Read-NetTopoCertStore([string]$Scope, [string]$StoreName, [string]$OwnerLabel) {
   $list = New-Object System.Collections.ArrayList
+  $openedOk = $false
   try {
     $sl = [System.Security.Cryptography.X509Certificates.StoreLocation]::$Scope
     $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, $sl)
     $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+    $openedOk = $true
     try {
       foreach ($c in $st.Certificates) {
         try {
-          $ekuList = New-Object System.Collections.ArrayList
-          $sanArr = New-Object System.Collections.ArrayList
-          $keyUsageTxt = ''
-          $isCa = $false
-          foreach ($ext in $c.Extensions) {
-            try {
-              if ($ext -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]) {
-                $isCa = [bool]$ext.CertificateAuthority
-              } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]) {
-                $keyUsageTxt = [string]$ext.KeyUsages
-              } elseif ($ext -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
-                foreach ($oid in $ext.EnhancedKeyUsages) {
-                  [void]$ekuList.Add([PSCustomObject]@{ oid = [string]$oid.Value; name = [string]($oid.FriendlyName) })
-                }
-              } elseif ($ext.Oid -and $ext.Oid.Value -eq '2.5.29.17') {
-                $fmt = $ext.Format($true)
-                foreach ($ln in ($fmt -split "\`n")) {
-                  $tl = $ln.Trim()
-                  if ($tl -and $sanArr.Count -lt 20) { [void]$sanArr.Add($tl) }
-                }
-              }
-            } catch {}
-          }
-          $keySize = 0
-          $keyAlgo = ''
-          try {
-            if ($c.PublicKey -and $c.PublicKey.Oid) {
-              $keyAlgo = [string]$c.PublicKey.Oid.FriendlyName
-              if (-not $keyAlgo) { $keyAlgo = [string]$c.PublicKey.Oid.Value }
-            }
-            if ($c.PublicKey -and $c.PublicKey.Key) {
-              $keySize = [int]$c.PublicKey.Key.KeySize
-            }
-          } catch {}
-          if ($keySize -eq 0) {
-            try {
-              $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c)
-              if ($rsa) { $keySize = [int]$rsa.KeySize; if (-not $keyAlgo) { $keyAlgo = 'RSA' } }
-            } catch {}
-          }
-          if ($keySize -eq 0) {
-            try {
-              $ecd = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c)
-              if ($ecd) { $keySize = [int]$ecd.KeySize; if (-not $keyAlgo) { $keyAlgo = 'ECC/ECDSA' } }
-            } catch {}
-          }
-          [void]$list.Add([PSCustomObject]@{
-            scope = [string]$Scope
-            storeName = [string]$StoreName
-            ownerUser = [string]$OwnerLabel
-            subject = [string]$c.Subject
-            issuer = [string]$c.Issuer
-            friendlyName = [string]$c.FriendlyName
-            thumbprint = ([string]$c.Thumbprint).ToUpperInvariant()
-            serialNumber = [string]$c.SerialNumber
-            notBefore = $c.NotBefore.ToUniversalTime().ToString('o')
-            notAfter = $c.NotAfter.ToUniversalTime().ToString('o')
-            isCa = [bool]$isCa
-            hasPrivateKey = [bool]$c.HasPrivateKey
-            signatureAlgorithm = if ($c.SignatureAlgorithm) { [string]($c.SignatureAlgorithm.FriendlyName) } else { '' }
-            keyAlgorithm = [string]$keyAlgo
-            keySizeBits = [int]$keySize
-            sanList = $sanArr.ToArray()
-            enhancedKeyUsages = $ekuList.ToArray()
-            keyUsage = [string]$keyUsageTxt
-          })
+          [void]$list.Add((Convert-NetTopoX509Cert $c $Scope $StoreName $OwnerLabel))
         } catch {}
       }
     } finally {
       $st.Close()
     }
   } catch {}
+  if ((-not $openedOk -or $list.Count -eq 0) -and (Test-Path -LiteralPath "Cert:\\$Scope\\$StoreName" -ErrorAction SilentlyContinue)) {
+    try {
+      foreach ($c in @(Get-ChildItem -LiteralPath "Cert:\\$Scope\\$StoreName" -ErrorAction SilentlyContinue)) {
+        if ($null -eq $c) { continue }
+        try {
+          [void]$list.Add((Convert-NetTopoX509Cert $c $Scope $StoreName $OwnerLabel))
+        } catch {}
+      }
+    } catch {}
+  }
   return $list.ToArray()
 }
 `;
@@ -38215,7 +38306,12 @@ function mapRawCertificates(rawCerts: any[], nowMs: number): HelpdeskCertificate
   const out: HelpdeskCertificateItem[] = [];
   for (const rc of rawCerts) {
     if (!rc) continue;
-    const scope: HelpdeskCertScope = rc.scope === 'CurrentUser' ? 'CurrentUser' : 'LocalMachine';
+    const scope: HelpdeskCertScope =
+      rc.scope === 'CurrentUser'
+        ? 'CurrentUser'
+        : rc.scope === 'System'
+        ? 'System'
+        : 'LocalMachine';
     const storeName = String(rc.storeName || 'My').trim();
     const thumbprint = String(rc.thumbprint || '').trim().toUpperCase();
     if (!thumbprint) continue;
@@ -38245,12 +38341,24 @@ function mapRawCertificates(rawCerts: any[], nowMs: number): HelpdeskCertificate
       expiryStatus = 'warning';
     }
 
-    const ekuList: Array<{ oid: string; name: string }> = Array.isArray(rc.enhancedKeyUsages)
-      ? rc.enhancedKeyUsages.map((e: any) => ({
-          oid: String(e?.oid || '').trim(),
-          name: String(e?.name || e?.oid || '').trim(),
-        }))
+    const ekuRawList: Array<{ oid: string; name: string }> = Array.isArray(rc.enhancedKeyUsages)
+      ? rc.enhancedKeyUsages.map((e: any) => {
+          if (typeof e === 'string') {
+            return { oid: e.trim(), name: e.trim() };
+          }
+          return {
+            oid: String(e?.oid || '').trim(),
+            name: String(e?.name || e?.oid || '').trim(),
+          };
+        })
       : [];
+    const enhancedKeyUsages: string[] = ekuRawList
+      .map((e) => {
+        if (e.name && e.oid && e.name !== e.oid) return `${e.name} (${e.oid})`;
+        return e.name || e.oid;
+      })
+      .filter(Boolean);
+
     const sanList: string[] = Array.isArray(rc.sanList)
       ? rc.sanList.map((s: any) => String(s || '').trim()).filter(Boolean)
       : [];
@@ -38269,20 +38377,29 @@ function mapRawCertificates(rawCerts: any[], nowMs: number): HelpdeskCertificate
       isCa,
       isSelfSigned,
       hasPrivateKey,
-      enhancedKeyUsages: ekuList,
+      enhancedKeyUsages: ekuRawList,
       keyUsage,
       sanList,
     });
+
+    const subjectCn = extractCnFromDn(subject) || friendlyName || thumbprint.slice(0, 12);
+    const commonName = friendlyName || subjectCn;
+    const keyAlgorithm = String(rc.keyAlgorithm || rc.publicKeyAlgorithm || '').trim();
+    const rawBits = Number(rc.keySizeBits || 0);
+    const keySizeBits = Number.isFinite(rawBits) && rawBits > 0 ? rawBits : null;
+    const versionNum = Number(rc.version || 0);
 
     out.push({
       id: uniqKey,
       scope,
       storeName,
+      storePath: `${scope}\\${storeName}`,
       storeLabelEn: storeLabels.en,
       storeLabelFa: storeLabels.fa,
       ...(rc.ownerUser ? { ownerUser: String(rc.ownerUser) } : {}),
       subject,
-      commonName: friendlyName || extractCnFromDn(subject) || thumbprint.slice(0, 12),
+      subjectCn,
+      commonName,
       issuer,
       issuerCn: extractCnFromDn(issuer) || issuer.slice(0, 60),
       friendlyName,
@@ -38290,17 +38407,21 @@ function mapRawCertificates(rawCerts: any[], nowMs: number): HelpdeskCertificate
       serialNumber: String(rc.serialNumber || '').trim(),
       notBefore: notBeforeStr,
       notAfter: notAfterStr,
+      notBeforeIso: notBeforeStr,
+      notAfterIso: notAfterStr,
       daysRemaining,
       expiryStatus,
       isSelfSigned,
       isCa,
       hasPrivateKey,
       signatureAlgorithm: String(rc.signatureAlgorithm || '').trim(),
-      keyAlgorithm: String(rc.keyAlgorithm || '').trim(),
-      keySizeBits: Number(rc.keySizeBits || 0) || 0,
+      keyAlgorithm,
+      publicKeyAlgorithm: keyAlgorithm,
+      keySizeBits,
       sanList,
-      enhancedKeyUsages: ekuList,
+      enhancedKeyUsages,
       keyUsage,
+      version: Number.isFinite(versionNum) && versionNum > 0 ? versionNum : 3,
       ...purpose,
     });
   }
@@ -38322,6 +38443,7 @@ $sessId = ''
 try { $sessId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
 $activeUsr = Get-NetTopoCertActiveUser
 $activeLabel = if ($activeUsr -and $activeUsr.FullUser) { [string]$activeUsr.FullUser } else { '' }
+$isSystemSession = ([string]::IsNullOrWhiteSpace($sessId) -or $sessId -match '(^|\\\\)SYSTEM$' -or $sessId -match 'S-1-5-18')
 
 $allCerts = New-Object System.Collections.ArrayList
 $machineStores = @('My', 'Root', 'CA', 'AuthRoot', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')
@@ -38331,18 +38453,22 @@ foreach ($ms in $machineStores) {
   }
 }
 
-$userStoreSource = 'session_current_user'
+$userStoreSource = 'none'
+$userStoreAvailable = $false
+$interactiveUserAttempted = $false
+$interactiveUserName = $activeLabel
 $userStores = @('My', 'Root', 'CA', 'TrustedPeople', 'TrustedPublisher', 'Disallowed')
 $needInteractiveUserScan = $false
 if ($activeLabel) {
   $curLeaf = ($sessId -split '\\\\')[-1].ToLowerInvariant()
   $actLeaf = ($activeLabel -split '\\\\')[-1].ToLowerInvariant()
-  if (-not $sessId -or $sessId -match 'SYSTEM$' -or ($actLeaf -and $curLeaf -ne $actLeaf)) {
+  if ($isSystemSession -or ($actLeaf -and $curLeaf -ne $actLeaf)) {
     $needInteractiveUserScan = $true
   }
 }
 
 if ($needInteractiveUserScan) {
+  $interactiveUserAttempted = $true
   $childCertPs = @'
 $ErrorActionPreference = 'Continue'
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -38368,20 +38494,28 @@ ${getWinCertReaderFuncPs()}
 '@
   $taskRes = Run-NetTopoCertUserTask -ChildScriptBody $childCertPs -TimeoutMs 20000
   if ($taskRes.Ok) {
+    $userStoreAvailable = $true
     $userStoreSource = "interactive_desktop_user:$($taskRes.User)"
+    if ($taskRes.User) { $interactiveUserName = [string]$taskRes.User }
     if ($null -ne $taskRes.Data) {
       foreach ($uc in $taskRes.Data) {
         if ($null -ne $uc -and $uc.thumbprint) { [void]$allCerts.Add($uc) }
       }
     }
-  } else {
+  } elseif (-not $isSystemSession) {
+    $userStoreAvailable = $true
+    $userStoreSource = "session_current_user:$sessId"
+    if (-not $interactiveUserName) { $interactiveUserName = $sessId }
     foreach ($us in $userStores) {
       foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
         if ($null -ne $item) { [void]$allCerts.Add($item) }
       }
     }
   }
-} else {
+} elseif (-not $isSystemSession) {
+  $userStoreAvailable = $true
+  $userStoreSource = "session_current_user:$sessId"
+  if (-not $interactiveUserName) { $interactiveUserName = $sessId }
   foreach ($us in $userStores) {
     foreach ($item in (Read-NetTopoCertStore 'CurrentUser' $us $sessId)) {
       if ($null -ne $item) { [void]$allCerts.Add($item) }
@@ -38394,6 +38528,9 @@ $certPayload = [PSCustomObject]@{
   activeDesktopUser = [string]$activeLabel
   sessionIdentity = [string]$sessId
   userStoreSource = [string]$userStoreSource
+  userStoreAvailable = [bool]$userStoreAvailable
+  interactiveUserAttempted = [bool]$interactiveUserAttempted
+  interactiveUserName = [string]$interactiveUserName
   certificates = $allCerts.ToArray()
 }
 ConvertTo-Json -InputObject $certPayload -Depth 6 -Compress
@@ -38441,9 +38578,9 @@ for fp in search_files:
                 except Exception:
                     pass
             return ""
-        store = "Root" if ("ca-certificates" in fp or "anchors" in fp or "ssl/certs" in fp) else "My"
+        store = "LinuxCA" if ("ca-certificates" in fp or "anchors" in fp or "ssl/certs" in fp) else "My"
         certs.append({
-            "scope": "LocalMachine",
+            "scope": "System",
             "storeName": store,
             "ownerUser": "root / Linux CA",
             "subject": info.get("subject", ""),
@@ -38470,6 +38607,9 @@ print(json.dumps({
     "activeDesktopUser": "",
     "sessionIdentity": "linux",
     "userStoreSource": "linux_ca_trust",
+    "userStoreAvailable": False,
+    "interactiveUserAttempted": False,
+    "interactiveUserName": "",
     "certificates": certs,
 }))
 PY`;
@@ -38484,10 +38624,13 @@ PY`;
   const certs = mapRawCertificates(Array.isArray(parsed.certificates) ? parsed.certificates : [], nowMs);
 
   // Sort expired/expiring soonest first so technicians spot risk immediately, then alphabetically by CN
-  certs.sort((a, b) => a.daysRemaining - b.daysRemaining || a.commonName.localeCompare(b.commonName));
+  certs.sort((a, b) => a.daysRemaining - b.daysRemaining || a.subjectCn.localeCompare(b.subjectCn));
 
   const storeCounts: Record<string, number> = {};
   let expiredCount = 0;
+  let criticalCount = 0;
+  let warningCount = 0;
+  let healthyCount = 0;
   let expiringSoon30Count = 0;
   let expiringSoon60Count = 0;
   let localMachineCount = 0;
@@ -38497,14 +38640,26 @@ PY`;
 
   for (const c of certs) {
     storeCounts[c.storeName] = (storeCounts[c.storeName] || 0) + 1;
-    if (c.daysRemaining < 0) expiredCount++;
-    else if (c.daysRemaining <= 30) expiringSoon30Count++;
-    else if (c.daysRemaining <= 60) expiringSoon60Count++;
-    if (c.scope === 'LocalMachine') localMachineCount++;
+    if (c.expiryStatus === 'expired') expiredCount++;
+    else if (c.expiryStatus === 'critical') criticalCount++;
+    else if (c.expiryStatus === 'warning') warningCount++;
+    else if (c.expiryStatus === 'healthy') healthyCount++;
+
+    if (c.daysRemaining >= 0 && c.daysRemaining <= 30) expiringSoon30Count++;
+    else if (c.daysRemaining > 30 && c.daysRemaining <= 60) expiringSoon60Count++;
+
+    if (c.scope === 'LocalMachine' || c.scope === 'System') localMachineCount++;
     else currentUserCount++;
     if (c.hasPrivateKey) withPrivateKeyCount++;
-    if (c.storeName === 'Root' || c.storeName === 'AuthRoot') rootCaCount++;
+    if (c.storeName === 'Root' || c.storeName === 'AuthRoot' || c.storeName === 'LinuxCA') rootCaCount++;
   }
+
+  const collectedAtIso = new Date().toISOString();
+  const interactiveUserName = String(parsed.interactiveUserName || parsed.activeDesktopUser || '').trim() || undefined;
+  const userStoreAvailable =
+    typeof parsed.userStoreAvailable === 'boolean'
+      ? parsed.userStoreAvailable
+      : currentUserCount > 0 || String(parsed.userStoreSource || '').startsWith('interactive_desktop_user:') || String(parsed.userStoreSource || '').startsWith('session_current_user:');
 
   return {
     targetIp: execRes.host,
@@ -38515,6 +38670,21 @@ PY`;
     activeDesktopUser: String(parsed.activeDesktopUser || ''),
     sessionIdentity: String(parsed.sessionIdentity || ''),
     userStoreSource: String(parsed.userStoreSource || ''),
+    collectedAtIso,
+    interactiveUserAttempted: Boolean(parsed.interactiveUserAttempted),
+    ...(interactiveUserName ? { interactiveUserName } : {}),
+    userStoreAvailable,
+    summary: {
+      total: certs.length,
+      expired: expiredCount,
+      critical: criticalCount,
+      warning: warningCount,
+      healthy: healthyCount,
+      withPrivateKey: withPrivateKeyCount,
+      caRoots: rootCaCount,
+      machineCount: localMachineCount,
+      userCount: currentUserCount,
+    },
     totalCount: certs.length,
     expiredCount,
     expiringSoon30Count,
@@ -38525,7 +38695,7 @@ PY`;
     rootCaCount,
     certificates: certs,
     storeCounts,
-    collectedAt: new Date().toISOString(),
+    collectedAt: collectedAtIso,
   };
 }
 
@@ -38542,11 +38712,17 @@ export interface HelpdeskCertInstallOptions {
 export async function installEndpointCertificate(
   input: HelpdeskTargetInput,
   options: HelpdeskCertInstallOptions
-): Promise<HelpdeskActionResult> {
-  if (!ALLOWED_CERT_SCOPES.includes(options.scope)) {
+): Promise<HelpdeskActionResult & {
+  scope: string;
+  storeName: string;
+  installedCount: number;
+  installedThumbprints: string[];
+  installedSubjects: string[];
+}> {
+  if (!ALLOWED_WIN_INSTALL_SCOPES.includes(options.scope)) {
     throw new Error('Invalid certificate store scope. Allowed: LocalMachine or CurrentUser.');
   }
-  if (!ALLOWED_CERT_STORES.includes(options.storeName)) {
+  if (!ALLOWED_WIN_CERT_STORES.includes(options.storeName)) {
     throw new Error(`Invalid certificate store name "${options.storeName}".`);
   }
   const rawB64 = String(options.certContentBase64 || '').replace(/\s+/g, '');
@@ -38747,7 +38923,7 @@ dest = os.path.join(target_dir, fname)
 with open(dest, 'wb') as f:
     f.write(raw)
 subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=30)
-print(json.dumps({"ok": True, "scope": "LocalMachine", "storeName": "Root", "targetContext": dest, "installed": [{"subject": fname, "thumbprint": "LINUX-ANCHOR", "notAfter": "", "hasPrivateKey": False}]}))
+print(json.dumps({"ok": True, "scope": "System", "storeName": "LinuxCA", "targetContext": dest, "installed": [{"subject": fname, "thumbprint": "LINUX-ANCHOR", "notAfter": "", "hasPrivateKey": False}]}))
 PY`;
 
   const execRes = await executeHardcodedScripts(
@@ -38759,6 +38935,8 @@ PY`;
   const installedList: any[] = Array.isArray(parsed.installed) ? parsed.installed : [];
   const firstThumb = String(installedList[0]?.thumbprint || '');
   const firstSubject = String(installedList[0]?.subject || safeFileName);
+  const installedThumbprints = installedList.map((it: any) => String(it?.thumbprint || '').toUpperCase()).filter(Boolean);
+  const installedSubjects = installedList.map((it: any) => String(it?.subject || '')).filter(Boolean);
 
   return {
     targetIp: execRes.host,
@@ -38766,6 +38944,11 @@ PY`;
     osFamily: execRes.osFamily,
     action: 'cert_install',
     success: Boolean(parsed.ok),
+    scope: String(parsed.scope || options.scope),
+    storeName: String(parsed.storeName || options.storeName),
+    installedCount: installedList.length,
+    installedThumbprints,
+    installedSubjects,
     message: `Installed ${installedList.length} certificate(s) ("${firstSubject}") into ${options.scope}\\${options.storeName} on ${execRes.host}.`,
     messageFa: `تعداد ${installedList.length} گواهی («${firstSubject}») با موفقیت در مخزن ${options.scope}\\${options.storeName} روی سیستم ${execRes.host} نصب شد.`,
     details: {
@@ -38789,7 +38972,12 @@ PY`;
 export async function deleteEndpointCertificate(
   input: HelpdeskTargetInput,
   options: { scope: HelpdeskCertScope; storeName: HelpdeskCertStoreName; thumbprint: string }
-): Promise<HelpdeskActionResult> {
+): Promise<HelpdeskActionResult & {
+  scope: string;
+  storeName: string;
+  thumbprint: string;
+  removedCount: number;
+}> {
   if (!ALLOWED_CERT_SCOPES.includes(options.scope)) {
     throw new Error('Invalid certificate store scope.');
   }
@@ -38801,14 +38989,17 @@ export async function deleteEndpointCertificate(
     throw new Error('Valid certificate SHA-1/SHA-256 thumbprint is required.');
   }
 
+  const winScope = options.scope === 'System' ? 'LocalMachine' : options.scope;
+  const winStore = options.storeName === 'LinuxCA' ? 'Root' : options.storeName;
+
   const winPs = `
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.Encoding]::UTF8
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 ${getWinCertUserTaskHelperPs()}
 
-$scope = '${options.scope}'
-$storeName = '${options.storeName}'
+$scope = '${winScope}'
+$storeName = '${winStore}'
 $thumb = '${thumb}'
 
 function Remove-CertFromStore([string]$TargetScope, [string]$TargetStore, [string]$TargetThumb) {
@@ -38932,6 +39123,7 @@ PY`;
   );
   const parsed = parseJsonFromStdout<any>(execRes.stdout, 'delete certificate from endpoint');
   const subjects: string[] = Array.isArray(parsed.subjects) ? parsed.subjects.map(String) : [];
+  const removedCount = Number(parsed.removedCount || subjects.length || 1);
 
   return {
     targetIp: execRes.host,
@@ -38939,13 +39131,17 @@ PY`;
     osFamily: execRes.osFamily,
     action: 'cert_delete',
     success: Boolean(parsed.ok),
+    scope: options.scope,
+    storeName: options.storeName,
+    thumbprint: thumb,
+    removedCount,
     message: `Removed certificate "${subjects[0] || thumb}" (${thumb}) from ${options.scope}\\${options.storeName} on ${execRes.host}.`,
     messageFa: `گواهی «${subjects[0] || thumb}» با موفقیت از مخزن ${options.scope}\\${options.storeName} روی سیستم ${execRes.host} حذف شد.`,
     details: {
       scope: options.scope,
       storeName: options.storeName,
       thumbprint: thumb,
-      removedCount: Number(parsed.removedCount || subjects.length || 1),
+      removedCount,
       subjectsSummary: subjects.join('; ').slice(0, 600),
     },
     rawOutput: execRes.stdout.slice(0, 1000),
@@ -38958,6 +39154,7 @@ export async function exportEndpointCertificatePem(
   options: { scope: HelpdeskCertScope; storeName: HelpdeskCertStoreName; thumbprint: string }
 ): Promise<{
   targetIp: string;
+  fileName: string;
   thumbprint: string;
   subject: string;
   pemContent: string;
@@ -38973,12 +39170,15 @@ export async function exportEndpointCertificatePem(
     throw new Error('Valid certificate thumbprint is required.');
   }
 
+  const winScope = options.scope === 'System' ? 'LocalMachine' : options.scope;
+  const winStore = options.storeName === 'LinuxCA' ? 'Root' : options.storeName;
+
   const winPs = `
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.Encoding]::UTF8
 ${getWinCertUserTaskHelperPs()}
-$scope = '${options.scope}'
-$storeName = '${options.storeName}'
+$scope = '${winScope}'
+$storeName = '${winStore}'
 $thumb = '${thumb}'
 
 function Export-CertPemFromStore([string]$TargetScope, [string]$TargetStore, [string]$TargetThumb) {
@@ -39055,10 +39255,18 @@ PY`;
     linuxSh
   );
   const parsed = parseJsonFromStdout<any>(execRes.stdout, 'export public certificate');
+  const subject = String(parsed.subject || thumb);
+  const cnSafe = extractCnFromDn(subject)
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const fileName = `${cnSafe || thumb.slice(0, 16)}.cer`;
+
   return {
     targetIp: execRes.host,
+    fileName,
     thumbprint: thumb,
-    subject: String(parsed.subject || thumb),
+    subject,
     pemContent: String(parsed.pem || ''),
   };
 }

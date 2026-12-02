@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.541.2';
+export const APP_VERSION = '1.541.3';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.541.3',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع مشکل عدم نمایش لیست گواهی‌نامه‌ها و تشخیص نشست CurrentUser پس از اسکن در تب گواهی‌نامه‌های ویندوز و PKI',
+    title_en: 'Fix Empty Certificate List & CurrentUser Session Notice After Scan in Windows Certificates & PKI Store Management',
+    changes: [
+      'شناسایی و رفع عدم تطابق ساختار پاسخ API بین `collectEndpointCertificates` و رابط کاربری **`WindowsCertificatesTab`**: نبود آبجکت `summary` و فیلدهای `collectedAtIso`، `userStoreAvailable`، `interactiveUserName`، `subjectCn`، `notBeforeIso`، `notAfterIso`، `publicKeyAlgorithm` و `storePath` باعث می‌شد با وجود اسکن موفق، جدول گواهی‌نامه‌ها و کارت‌های KPI رندر نشوند و همواره پیام عدم شناسایی نشست `CurrentUser` نمایش داده شود.',
+      'تبدیل خروجی `enhancedKeyUsages` از آرایه آبجکت‌ها به `string[]` استاندارد مطابق `HelpdeskCertificateItem` تا هنگام باز کردن پنجره جزئیات فنی X.509 خطای رندر React رخ ندهد.',
+      'تقویت تشخیص کاربر فعال دسکتاپ در اسکریپت PowerShell (`Get-NetTopoCertActiveUser` با فالبک‌های WMI و `quser.exe`) و افزودن مسیر پشتیبان `Cert:\\` در `Read-NetTopoCertStore`، همراه با تفکیک دقیق وضعیت اسکن `CurrentUser` برای نشست‌های غیر-SYSTEM و سیستم‌های لینوکس.',
+      'رفع خطای نصب و خروجی گواهی‌نامه با پشتیبانی از فیلدهای `fileContentBase64` و `pemContent` در مسیر `/api/helpdesk/certificates/install` و تولید خودکار `fileName` در `/api/helpdesk/certificates/export`.'
+    ],
+    changes_en: [
+      'Fixed the backend-to-frontend DTO contract mismatch in `collectEndpointCertificates()` and `mapRawCertificates()`: missing `summary` object, `collectedAtIso`, `userStoreAvailable`, `interactiveUserName`, `subjectCn`, `notBeforeIso`, `notAfterIso`, `publicKeyAlgorithm`, and `storePath` prevented the KPI strip and certificate table from rendering after a completed scan and forced the "no active user desktop session detected for CurrentUser" fallback banner.',
+      'Formatted `enhancedKeyUsages` on `HelpdeskCertificateItem` as `string[]` (matching the UI modal renderer) so inspecting X.509 certificate details never passes raw objects into JSX.',
+      'Enhanced PowerShell active desktop session detection (`Get-NetTopoCertActiveUser` with WMI & `quser.exe` fallbacks) and added a `Cert:\\` PSDrive fallback in `Read-NetTopoCertStore`, while accurately reporting `CurrentUser` availability on non-SYSTEM sessions and Linux targets.',
+      'Fixed certificate installation (`POST /api/helpdesk/certificates/install`) to accept `fileContentBase64` and `pemContent` payloads alongside `certContentBase64`, and added `fileName` generation on PEM export (`POST /api/helpdesk/certificates/export`).'
+    ]
+  },
   {
     version: '1.541.2',
     releaseDate: '2026-12-02',

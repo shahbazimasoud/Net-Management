@@ -16063,7 +16063,15 @@ apiRouter.post('/helpdesk/certificates/install', async (req: Request, res: Respo
   const scope = String(req.body?.scope || '').trim() as HelpdeskCertScope;
   const storeName = String(req.body?.storeName || '').trim() as HelpdeskCertStoreName;
   const fileName = String(req.body?.fileName || '').trim() || undefined;
-  const certContentBase64 = typeof req.body?.certContentBase64 === 'string' ? req.body.certContentBase64 : '';
+  let certContentBase64 =
+    typeof req.body?.certContentBase64 === 'string' && req.body.certContentBase64.trim()
+      ? req.body.certContentBase64
+      : typeof req.body?.fileContentBase64 === 'string' && req.body.fileContentBase64.trim()
+      ? req.body.fileContentBase64
+      : '';
+  if (!certContentBase64 && typeof req.body?.pemContent === 'string' && req.body.pemContent.trim()) {
+    certContentBase64 = Buffer.from(req.body.pemContent.trim(), 'utf8').toString('base64');
+  }
   const pfxPassword = typeof req.body?.pfxPassword === 'string' ? req.body.pfxPassword : undefined;
   const exportable = Boolean(req.body?.exportable);
   const friendlyName = String(req.body?.friendlyName || '').trim() || undefined;
