@@ -7,6 +7,7 @@ import type {
   HelpdeskSwitchPortResult,
   HelpdeskUserProfilesResult,
   HelpdeskVirtualMemoryResult,
+  HelpdeskReliabilityMonitorData,
 } from '../services/api';
 import type { HelpdeskSubTab } from '../services/helpdeskRamSession';
 import { renderHtmlTelLinks } from './phoneLinks';
@@ -312,10 +313,10 @@ export const HELPDESK_REPORT_SECTIONS_CATALOG: HelpdeskReportSectionCatalogItem[
   {
     id: 'diagnostics',
     category: 'software_diagnostics',
-    labelEn: 'Diagnostics Troubleshooter Suite',
-    labelFa: 'دیاگنوستیک و عیب‌یابی جامع',
-    descEn: 'Results of all executed diagnostic checks (Pass / Warn / Fail), metrics & engineering recommendations.',
-    descFa: 'نتایج تست‌های عیب‌یابی اجراشده (سالم / هشدار / خطا)، متریک‌ها و پیشنهادهای رفع مشکل.',
+    labelEn: 'Diagnostics & System Reliability',
+    labelFa: 'دیاگنوستیک و پایداری سیستم',
+    descEn: 'Results of all 15 diagnostic checks, System Reliability stability history, crash dumps & grouped error codes.',
+    descFa: 'نتایج ۱۵ تست عیب‌یابی، تاریخچه پایداری سیستم (Reliability Monitor)، فایل‌های Minidump و کد خطاهای استخراج‌شده.',
     whatEn: 'Summarizes every executed diagnostic probe with pass/warn/fail badges, timings, and remediation advice.',
     whatFa: 'نتیجه تک‌تک تست‌های عیب‌یابی را همراه با وضعیت، متریک‌های اندازه‌گیری‌شده و راهنمای رفع خطا ثبت می‌کند.',
     whyEn: 'Provides a single structured pass/fail scorecard suitable for management or ticket closure.',
@@ -424,6 +425,8 @@ export interface HelpdeskSessionReportSnapshot {
   msconfigEnvError?: string | null;
   diagnosticsData: any | null;
   diagnosticsError?: string | null;
+  reliabilityData?: HelpdeskReliabilityMonitorData | null;
+  reliabilityError?: string | null;
   sysInfoData: any | null;
   sysInfoError?: string | null;
   updateStatusData: any | null;
@@ -767,19 +770,25 @@ export function getHelpdeskReportSectionStatus(
       };
     }
     case 'diagnostics': {
-      const hasData = Boolean(s.diagnosticsData);
-      const err = s.diagnosticsError || undefined;
+      const hasData = Boolean(s.diagnosticsData || s.reliabilityData);
+      const err = [s.diagnosticsError, s.reliabilityError].filter(Boolean).join(' | ') || undefined;
+      const chkCount = s.diagnosticsData?.summary?.totalChecked || s.diagnosticsData?.checks?.length || 0;
+      const errCount = s.reliabilityData?.summaryCounts?.uniqueErrorCodes ?? 0;
       return {
         hasData,
         hasError: Boolean(err),
         errorMessage: err,
         badgeEn: hasData
-          ? `${s.diagnosticsData?.summary?.totalChecked || s.diagnosticsData?.checks?.length || 0} checks`
+          ? [chkCount ? `${chkCount} checks` : '', s.reliabilityData ? `${errCount} err codes` : '']
+              .filter(Boolean)
+              .join(' · ')
           : err
           ? 'Error'
           : 'Not fetched',
         badgeFa: hasData
-          ? `${s.diagnosticsData?.summary?.totalChecked || s.diagnosticsData?.checks?.length || 0} تست`
+          ? [chkCount ? `${chkCount} تست` : '', s.reliabilityData ? `${errCount} کد خطا` : '']
+              .filter(Boolean)
+              .join(' · ')
           : err
           ? 'خطا'
           : 'دریافت‌نشده',
@@ -1719,35 +1728,92 @@ function renderSectionBody(
 
     case 'diagnostics': {
       const dg = s.diagnosticsData;
-      if (!dg) return emptyStateHtml(isEn, s.diagnosticsError, !s.diagnosticsError);
-      const kvs = kvGrid([
-        { label: isEn ? 'Overall Health Status' : 'وضعیت کلی عیب‌یابی', valueHtml: fmt(dg.summary?.overallStatus), ltr: true },
-        { label: isEn ? 'Checks Executed' : 'تعداد تست‌های اجراشده', valueHtml: fmt(dg.summary?.totalChecked ?? dg.checks?.length ?? 0) },
-        { label: isEn ? 'Passed / Warnings / Failures' : 'سالم / هشدار / خطا', valueHtml: `${fmt(dg.summary?.passed ?? 0)} / ${fmt(dg.summary?.warnings ?? 0)} / ${fmt(dg.summary?.failures ?? 0)}` },
-        { label: isEn ? 'Execution Duration' : 'مدت زمان اجرا', valueHtml: fmtNum(dg.totalDurationMs, 'ms', 0) },
-      ]);
-      const checksTable =
-        Array.isArray(dg.checks) && dg.checks.length > 0
-          ? renderTable(
-              [isEn ? 'Check' : 'نام تست', isEn ? 'Status' : 'وضعیت', isEn ? 'Summary' : 'نتیجه خلاصه', isEn ? 'Recommendation' : 'توصیه فنی'],
-              dg.checks.map((c: any) => [
-                fmt(isEn ? c.titleEn : c.titleFa || c.titleEn),
-                `<span class="badge ${
-                  c.status === 'pass'
-                    ? 'badge-ok'
-                    : c.status === 'warn'
-                    ? 'badge-warn'
-                    : c.status === 'fail'
-                    ? 'badge-err'
-                    : 'badge-muted'
-                }">${fmt(isEn ? c.statusLabelEn : c.statusLabelFa || c.status)}</span>`,
-                fmt(isEn ? c.summaryEn : c.summaryFa || c.summaryEn),
-                fmt(isEn ? c.recommendationEn : c.recommendationFa || c.recommendationEn),
-              ]),
-              []
-            )
-          : '';
-      return kvs + checksTable;
+      const rel = s.reliabilityData;
+      if (!dg && !rel) {
+        return emptyStateHtml(
+          isEn,
+          [s.diagnosticsError, s.reliabilityError].filter(Boolean).join(' | '),
+          !s.diagnosticsError && !s.reliabilityError
+        );
+      }
+      const blocks: string[] = [];
+      if (dg) {
+        const kvs = kvGrid([
+          { label: isEn ? 'Overall Health Status' : 'وضعیت کلی عیب‌یابی', valueHtml: fmt(dg.summary?.overallStatus), ltr: true },
+          { label: isEn ? 'Checks Executed' : 'تعداد تست‌های اجراشده', valueHtml: fmt(dg.summary?.totalChecked ?? dg.checks?.length ?? 0) },
+          { label: isEn ? 'Passed / Warnings / Failures' : 'سالم / هشدار / خطا', valueHtml: `${fmt(dg.summary?.passed ?? 0)} / ${fmt(dg.summary?.warnings ?? 0)} / ${fmt(dg.summary?.failures ?? 0)}` },
+          { label: isEn ? 'Execution Duration' : 'مدت زمان اجرا', valueHtml: fmtNum(dg.totalDurationMs, 'ms', 0) },
+        ]);
+        const checksTable =
+          Array.isArray(dg.checks) && dg.checks.length > 0
+            ? renderTable(
+                [isEn ? 'Check' : 'نام تست', isEn ? 'Status' : 'وضعیت', isEn ? 'Summary' : 'نتیجه خلاصه', isEn ? 'Recommendation' : 'توصیه فنی'],
+                dg.checks.map((c: any) => [
+                  fmt(isEn ? c.titleEn : c.titleFa || c.titleEn),
+                  `<span class="badge ${
+                    c.status === 'pass'
+                      ? 'badge-ok'
+                      : c.status === 'warn'
+                      ? 'badge-warn'
+                      : c.status === 'fail'
+                      ? 'badge-err'
+                      : 'badge-muted'
+                  }">${fmt(isEn ? c.statusLabelEn : c.statusLabelFa || c.status)}</span>`,
+                  fmt(isEn ? c.summaryEn : c.summaryFa || c.summaryEn),
+                  fmt(isEn ? c.recommendationEn : c.recommendationFa || c.recommendationEn),
+                ]),
+                []
+              )
+            : '';
+        blocks.push(kvs + checksTable);
+      }
+      if (rel) {
+        const idxText =
+          rel.racMetricsAvailable && rel.currentStabilityIndex !== null
+            ? `${rel.currentStabilityIndex.toFixed(1)} / 10`
+            : rel.osFamily === 'linux'
+            ? isEn
+              ? 'Linux Journal Mode'
+              : 'حالت ژورنال لینوکس'
+            : isEn
+            ? 'RAC Inactive (Event Logs)'
+            : 'RAC غیرفعال (لاگ واقعی)';
+        blocks.push(
+          `<h4 class="sub-h">${isEn ? `System Reliability Monitor (${rel.periodDays}d)` : `پایش قابلیت اطمینان سیستم (${rel.periodDays} روز)`}</h4>` +
+            kvGrid([
+              { label: isEn ? 'Stability Index' : 'شاخص پایداری', valueHtml: fmt(idxText), ltr: rel.racMetricsAvailable },
+              { label: isEn ? 'Total Events / Unique Codes' : 'کل رویدادها / کد مجزا', valueHtml: `${fmt(rel.summaryCounts.totalEvents)} / ${fmt(rel.summaryCounts.uniqueErrorCodes)}` },
+              { label: isEn ? 'App Crash / Hang' : 'کرش / هنگ برنامه', valueHtml: `${fmt(rel.summaryCounts.appCrashes)} / ${fmt(rel.summaryCounts.appHangs)}` },
+              { label: isEn ? 'BSOD / Disk / Minidumps' : 'BSOD / دیسک / Minidump', valueHtml: `${fmt(rel.summaryCounts.osBsodPower)} / ${fmt(rel.summaryCounts.hardwareDisk)} / ${fmt(rel.crashDumps.minidumpCount)}` },
+            ]) +
+            (rel.groupedErrors.length > 0
+              ? renderTable(
+                  [
+                    isEn ? 'Code' : 'کد خطا',
+                    isEn ? 'Severity' : 'شدت',
+                    isEn ? 'Count' : 'تکرار',
+                    isEn ? 'Culprit App / Module' : 'برنامه / ماژول مسبب',
+                    isEn ? 'Advisor Summary' : 'تحلیل فنی و راهنما',
+                  ],
+                  rel.groupedErrors.slice(0, detailMode === 'full' ? 40 : 15).map((g) => [
+                    fmt(g.normalizedCode),
+                    `<span class="badge ${
+                      g.severity === 'critical'
+                        ? 'badge-err'
+                        : g.severity === 'error'
+                        ? 'badge-warn'
+                        : 'badge-muted'
+                    }">${fmt(g.severity.toUpperCase())}</span>`,
+                    fmt(g.count),
+                    fmt([g.culpritApp, g.faultingModule].filter(Boolean).join(' · ') || '—'),
+                    fmt(isEn ? `${g.advice?.titleEn} — ${g.advice?.meaningEn}` : `${g.advice?.titleFa} — ${g.advice?.meaningFa}`),
+                  ]),
+                  [0, 3]
+                )
+              : '')
+        );
+      }
+      return blocks.join('');
     }
 
     case 'maintenance': {

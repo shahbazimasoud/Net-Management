@@ -22,6 +22,7 @@ import { DIAGNOSTIC_CHECK_CATALOG } from './DiagnosticsConfigModal';
 import {
   ALL_HELPDESK_DIAGNOSTIC_CHECKS,
   HelpdeskDiagnosticCheckId,
+  HelpdeskReliabilityGroupedError,
   HelpdeskReliabilityMonitorData,
 } from '../../services/api';
 import { HelpdeskSubTab } from '../../services/helpdeskRamSession';
@@ -44,6 +45,7 @@ interface DiagnosticsTabProps {
   reliabilityDays: number;
   onChangeReliabilityDays: (days: number) => void;
   onRunReliabilityOnly: (overrideDays?: number) => void;
+  onOpenReliabilityError?: (group: HelpdeskReliabilityGroupedError) => void;
   onOpenConfigModal: () => void;
   onRunQuickSelected: () => void;
   onJumpToSection: (tab: HelpdeskSubTab, sectionId: string) => void;
@@ -66,6 +68,7 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
   reliabilityDays,
   onChangeReliabilityDays,
   onRunReliabilityOnly,
+  onOpenReliabilityError,
   onOpenConfigModal,
   onRunQuickSelected,
   onJumpToSection,
@@ -680,6 +683,7 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
         days={reliabilityDays}
         onChangeDays={onChangeReliabilityDays}
         onRunScan={onRunReliabilityOnly}
+        onOpenErrorModal={onOpenReliabilityError}
         onJumpToSection={onJumpToSection}
         onGoToAntivirus={onGoToAntivirus}
       />

@@ -19,6 +19,8 @@ import {
   ArrowUpLeft,
   ServerCrash,
   Activity,
+  Download,
+  Maximize2,
 } from 'lucide-react';
 import {
   HelpdeskReliabilityCategory,
@@ -42,6 +44,7 @@ interface SystemReliabilityPanelProps {
   days: number;
   onChangeDays: (days: number) => void;
   onRunScan: (overrideDays?: number) => void;
+  onOpenErrorModal?: (group: HelpdeskReliabilityGroupedError) => void;
   onJumpToSection: (tab: HelpdeskSubTab, sectionId: string) => void;
   onGoToAntivirus?: () => void;
 }
@@ -121,6 +124,7 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
   days,
   onChangeDays,
   onRunScan,
+  onOpenErrorModal,
   onJumpToSection,
   onGoToAntivirus,
 }) => {
@@ -260,6 +264,49 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
       : 'border-sky-500/40 bg-sky-500/10 text-sky-400';
   };
 
+  const handleExportCsv = () => {
+    if (!data?.groupedErrors?.length) return;
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'Code',
+      'Severity',
+      'Category',
+      'Occurrences',
+      'Culprit App',
+      'Faulting Module',
+      'Providers',
+      'Event IDs',
+      'First Seen',
+      'Latest Seen',
+      'Advisor Title',
+      'Root Cause Meaning',
+      'Recommended Commands',
+    ];
+    const rows = data.groupedErrors.map((g) => [
+      g.normalizedCode,
+      g.severity,
+      g.category,
+      g.count,
+      g.culpritApp,
+      g.faultingModule,
+      g.providers.join(', '),
+      g.eventIds.join(', '),
+      g.firstSeen,
+      g.latestTimestamp,
+      isEn ? g.advice?.titleEn : g.advice?.titleFa,
+      isEn ? g.advice?.meaningEn : g.advice?.meaningFa,
+      (g.advice?.remediationCommands || []).join(' | '),
+    ]);
+    const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `helpdesk-reliability-${data.hostname || targetIp || 'endpoint'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <section
       id="hd-section-reliability-monitor"
@@ -382,6 +429,22 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
                 : 'اسکن پایداری سیستم'}
             </span>
           </button>
+
+          {data && data.groupedErrors.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                isLightMode
+                  ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+              }`}
+              title={isEn ? 'Export Reliability Error Codes CSV' : 'خروجی CSV کد خطاهای پایداری'}
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-500" />
+              <span>CSV</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1184,13 +1247,8 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
 
                   return (
                     <div key={grp.groupKey} className="min-w-0">
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        onClick={() =>
-                          setExpandedGroupKey((prev) => (prev === grp.groupKey ? null : grp.groupKey))
-                        }
-                        className={`w-full text-start px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition cursor-pointer ${
+                      <div
+                        className={`w-full px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition ${
                           isExpanded
                             ? isLightMode
                               ? 'bg-indigo-50/70'
@@ -1200,7 +1258,14 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
                             : 'hover:bg-slate-900/70'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onOpenErrorModal) onOpenErrorModal(grp);
+                            else setExpandedGroupKey((prev) => (prev === grp.groupKey ? null : grp.groupKey));
+                          }}
+                          className="min-w-0 flex-1 text-start space-y-1 cursor-pointer"
+                        >
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               dir="ltr"
@@ -1248,9 +1313,9 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
                               </>
                             )}
                           </div>
-                        </div>
+                        </button>
 
-                        <div className="flex items-center justify-between lg:justify-end gap-4 shrink-0">
+                        <div className="flex items-center justify-between lg:justify-end gap-3 shrink-0">
                           <div className={`text-[11px] font-mono tabular-nums text-end ${textMuted}`}>
                             <div className={`font-bold ${textPrimary}`}>
                               {grp.count}x {isEn ? 'occurrences' : 'بار'}
@@ -1260,15 +1325,40 @@ export const SystemReliabilityPanel: React.FC<SystemReliabilityPanelProps> = ({
                               <span>{formatCompactTimestamp(grp.latestTimestamp, isEn)}</span>
                             </div>
                           </div>
-                          <div className={`p-1 rounded-lg ${textMuted}`}>
+
+                          {onOpenErrorModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenErrorModal(grp)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold whitespace-nowrap cursor-pointer transition"
+                              title={isEn ? 'Open full Error Code Advisor modal' : 'باز کردن پنجره تخصصی تحلیل کد خطا'}
+                            >
+                              <Maximize2 className="w-3 h-3 shrink-0" />
+                              <span>{isEn ? 'Analyze' : 'تحلیل کامل'}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedGroupKey((prev) => (prev === grp.groupKey ? null : grp.groupKey))
+                            }
+                            className={`p-1.5 rounded-lg border cursor-pointer transition ${
+                              isLightMode
+                                ? 'bg-white border-slate-200 hover:bg-slate-100 text-slate-600'
+                                : 'bg-slate-900 border-slate-800 hover:bg-slate-800 text-slate-400'
+                            }`}
+                            title={isEn ? 'Toggle inline summary' : 'نمایش/بستن خلاصه سریع'}
+                          >
                             {isExpanded ? (
                               <ChevronUp className="w-4 h-4 text-indigo-500" />
                             ) : (
                               <ChevronDown className="w-4 h-4" />
                             )}
-                          </div>
+                          </button>
                         </div>
-                      </button>
+                      </div>
 
                       {/* Inline Expandable Root-Cause & Remediation Advisor Preview */}
                       {isExpanded && (

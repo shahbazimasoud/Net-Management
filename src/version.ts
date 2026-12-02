@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.530.0';
+export const APP_VERSION = '1.531.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.531.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'فاز ۴ پایش قابلیت اطمینان سیستم: مودال تخصصی تحلیل کد خطا (Error Code Advisor)، خروجی CSV و یکپارچه‌سازی با گزارش نشست HelpDesk',
+    title_en: 'Phase 4: Universal Reliability Error Code Root-Cause Modal, Interactive Checklist, CSV Export & Session Report Integration',
+    changes: [
+      'ایجاد مودال استاندارد `ReliabilityErrorDetailModal.tsx` مطابق قوانین یونیورسال مودال (رندر مستقیم در `document.body` با `createPortal`، حاشیه امن همیشگی فوتر `bottom-8`، دکمه‌های بستن، مینیمایز به نوار داک پایین `ToolsDock` و تمام‌صفحه/خروج از آن، پشتیبانی از تم تیره/روشن، زبان فارسی/انگلیسی و راهنمای سه‌گانه `FieldInfoTooltip`).',
+      'تجهیز مودال جزئیات کد خطا به ناوبری قبلی/بعدی بین کدهای استخراج‌شده، کپی یک‌کلیکی خلاصه آماده تیکت (`Ticket Brief`) و دستورات ترمیم، چک‌لیست تعاملی گام‌به‌گام عیب‌یابی با شمارنده پیشرفت، نمایش دامپ‌های کرش مرتبط، پرش مستقیم به تب‌های تعمیراتی HelpDesk همراه با مینیمایز خودکار به داک و بازرس کامل رخدادهای خام سیستم با فیلتر و خروجی JSON.',
+      'افزودن دکمه خروجی CSV در `SystemReliabilityPanel.tsx` و اتصال کامل داده‌های `reliabilityData` به گزارش قابل چاپ و خروجی HTML/PDF نشست (`helpdeskSessionReportExport.ts`) در بخش دیاگنوستیک.'
+    ],
+    changes_en: [
+      'Built `src/components/helpdesk/ReliabilityErrorDetailModal.tsx` compliant with Universal Modal Architectural Standards (portal-rendered at `bottom-8` footer clearance, Close / Minimize to `ToolsDock` / Fullscreen-Exit controls, Light & Dark themes, strict EN/FA i18n, and 3-part `FieldInfoTooltip`).',
+      'Equipped the Error Code Detail modal with Previous/Next error code stepping, one-click Ticket Brief & repair command copying, interactive troubleshooting checklist tracking, related Minidump context, ToolsDock-preserving HelpDesk remediation shortcuts, and a searchable raw event occurrences & fault-offset inspector with JSON export.',
+      'Added CSV export in `SystemReliabilityPanel.tsx`, wired modal dock lifecycle into `HelpDeskView.tsx`, and integrated System Reliability summary metrics & top error codes into the HelpDesk HTML/PDF Session Report (`helpdeskSessionReportExport.ts`).'
+    ]
+  },
   {
     version: '1.530.0',
     releaseDate: '2026-12-02',

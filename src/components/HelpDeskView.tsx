@@ -171,6 +171,7 @@ import {
   HelpdeskVirtualMemoryAction,
   ALL_HELPDESK_DIAGNOSTIC_CHECKS,
   HelpdeskDiagnosticCheckId,
+  HelpdeskReliabilityGroupedError,
   HelpdeskConnectionPayload,
   HelpdeskConnectionHistoryItem,
   HelpdeskConnectionHistoryResponse,
@@ -213,6 +214,7 @@ import { RegionFontsTab } from './helpdesk/RegionFontsTab';
 import { FirewallAntivirusTab } from './helpdesk/FirewallAntivirusTab';
 import { DiagnosticsTab } from './helpdesk/DiagnosticsTab';
 import { DiagnosticsConfigModal } from './helpdesk/DiagnosticsConfigModal';
+import { ReliabilityErrorDetailModal } from './helpdesk/ReliabilityErrorDetailModal';
 import { TimeoutAntivirusHint } from './helpdesk/TimeoutAntivirusHint';
 import { UserProfilesTab } from './helpdesk/UserProfilesTab';
 import { VirtualMemorySection } from './helpdesk/VirtualMemorySection';
@@ -892,6 +894,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const reliabilityDays = ram.reliabilityDays;
   const setReliabilityDays = setRamField('reliabilityDays');
   const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
+  const [selectedReliabilityErrorGroup, setSelectedReliabilityErrorGroup] =
+    useState<HelpdeskReliabilityGroupedError | null>(null);
+  const [isReliabilityErrorModalOpen, setIsReliabilityErrorModalOpen] = useState(false);
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
   const pendingScrollSectionRef = useRef<{ tab: HelpdeskSubTab; sectionId: string; startedAt: number } | null>(null);
 
@@ -1134,6 +1139,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
 
   const handleClearSession = () => {
     wipeHelpdeskRamSession();
+    undockModal('modal-helpdesk-reliability-error');
+    setIsReliabilityErrorModalOpen(false);
+    setSelectedReliabilityErrorGroup(null);
     setShowPassword(false);
     setReconnectBanner(null);
     setPrinterRowActionBusy(null);
@@ -3907,6 +3915,38 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     setIsDiagnosticsModalOpen(false);
   };
 
+  const handleOpenReliabilityErrorModal = (group: HelpdeskReliabilityGroupedError) => {
+    undockModal('modal-helpdesk-reliability-error');
+    setSelectedReliabilityErrorGroup(group);
+    setIsReliabilityErrorModalOpen(true);
+  };
+
+  const handleMinimizeReliabilityErrorModal = () => {
+    const grp = selectedReliabilityErrorGroup;
+    if (!grp) {
+      setIsReliabilityErrorModalOpen(false);
+      return;
+    }
+    const code = grp.normalizedCode || 'Error';
+    dockModal({
+      id: 'modal-helpdesk-reliability-error',
+      labelEn: `Error ${code}`,
+      labelFa: `خطای ${code}`,
+      badge: `${grp.count}x`,
+      category: 'tools',
+      onRestore: () => {
+        undockModal('modal-helpdesk-reliability-error');
+        setIsReliabilityErrorModalOpen(true);
+      },
+      onClose: () => {
+        undockModal('modal-helpdesk-reliability-error');
+        setIsReliabilityErrorModalOpen(false);
+        setSelectedReliabilityErrorGroup(null);
+      },
+    });
+    setIsReliabilityErrorModalOpen(false);
+  };
+
   const latestHistoryRef = useRef({
     historyItems,
     historyTotal,
@@ -3980,6 +4020,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         msconfigEnvError: source.msconfigEnvError,
         diagnosticsData: source.diagnosticsData,
         diagnosticsError: source.diagnosticsError,
+        reliabilityData: source.reliabilityData,
+        reliabilityError: source.reliabilityError,
         sysInfoData: source.sysInfoData,
         sysInfoError: source.sysInfoError,
         updateStatusData: source.updateStatusData,
@@ -9101,6 +9143,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           reliabilityDays={reliabilityDays}
           onChangeReliabilityDays={setReliabilityDays}
           onRunReliabilityOnly={handleRunReliabilityMonitor}
+          onOpenReliabilityError={handleOpenReliabilityErrorModal}
           onOpenConfigModal={() => setIsDiagnosticsModalOpen(true)}
           onRunQuickSelected={() => handleRunDiagnosticsSuite()}
           onJumpToSection={handleJumpToHelpdeskSection}
@@ -18083,6 +18126,24 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         onChangeSelectedChecks={setDiagnosticsSelectedChecks}
         onStartRun={(checks) => handleRunDiagnosticsSuite(checks)}
         running={loadingDiagnostics}
+      />
+
+      {/* Full-Feature Universal Reliability Error Code Root-Cause Modal */}
+      <ReliabilityErrorDetailModal
+        isOpen={isReliabilityErrorModalOpen}
+        onClose={() => {
+          undockModal('modal-helpdesk-reliability-error');
+          setIsReliabilityErrorModalOpen(false);
+          setSelectedReliabilityErrorGroup(null);
+        }}
+        onMinimize={handleMinimizeReliabilityErrorModal}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        errorGroup={selectedReliabilityErrorGroup}
+        allErrorGroups={reliabilityData?.groupedErrors || []}
+        onSelectErrorGroup={(grp) => setSelectedReliabilityErrorGroup(grp)}
+        reliabilityContext={reliabilityData}
+        onJumpToSection={handleJumpToHelpdeskSection}
       />
 
       {/* Selectable Multi-Tab Endpoint Session Report Builder Modal */}
