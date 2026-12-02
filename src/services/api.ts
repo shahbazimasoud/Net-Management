@@ -313,7 +313,11 @@ export async function fetchHealth(): Promise<any> {
 
 export async function fetchDevices(): Promise<{ devices: Device[]; total: number; online_count: number; offline_count: number }> {
   const res = await fetchWithRetry(`${API_BASE}/devices`, { cache: 'no-store' });
-  if (!res.ok) throw new Error('Failed to fetch devices');
+  if (!res.ok) {
+    const err: any = new Error(`Failed to fetch devices (HTTP ${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -894,7 +898,11 @@ export async function writeMemory(
 
 export async function fetchTopology(): Promise<TopologyData> {
   const res = await fetchWithRetry(`${API_BASE}/topology`);
-  if (!res.ok) throw new Error('Failed to fetch topology');
+  if (!res.ok) {
+    const err: any = new Error(`Failed to fetch topology (HTTP ${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 

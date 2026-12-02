@@ -859,6 +859,14 @@ server {
     client_max_body_size 50M;
 
     error_page 497 301 =301 https://\$host:$PANEL_SSL_PORT\$request_uri;
+    error_page 502 /_errors/502.html;
+    error_page 503 /_errors/503.html;
+    error_page 504 /_errors/504.html;
+
+    location ^~ /_errors/ {
+        alias $APP_DIR/public/errors/;
+        add_header Cache-Control "no-store, must-revalidate";
+    }
 
     location / {
         proxy_pass http://127.0.0.1:$INTERNAL_NODE_PORT;

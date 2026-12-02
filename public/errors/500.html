@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTP 500 · INTERNAL SERVER ERROR</title>
+  <script>
+    (function () {
+      try {
+        var lang = localStorage.getItem('panel_language') || localStorage.getItem('nettopology_language') || 'en';
+        if (lang !== 'fa' && lang !== 'en') lang = 'en';
+        document.documentElement.lang = lang;
+        document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+        var theme = localStorage.getItem('panel_theme') || localStorage.getItem('theme_mode') || 'dark';
+        if (theme === 'light') {
+          document.documentElement.classList.add('light');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #060911;
+      --card: rgba(10, 15, 28, 0.88);
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --subtle: #334155;
+      --grid: rgba(148, 163, 184, 0.055);
+      --node-bg: #0b1220;
+      --node-stroke: #334155;
+      --btn-sec-bg: #0f172a;
+      --btn-sec-hover: #1e293b;
+      --trace-bg: rgba(0, 0, 0, 0.45);
+      --accent: #f43f5e;
+      --secondary: #fb7185;
+      --glow: rgba(244, 63, 94, 0.18);
+    }
+    html.light {
+      --bg: #f8fafc;
+      --card: rgba(255, 255, 255, 0.96);
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --subtle: #cbd5e1;
+      --grid: rgba(148, 163, 184, 0.13);
+      --node-bg: #ffffff;
+      --node-stroke: #94a3b8;
+      --btn-sec-bg: #ffffff;
+      --btn-sec-hover: #f1f5f9;
+      --trace-bg: #f8fafc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px;
+      font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+      color: var(--text);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(720px circle at 50% 16%, var(--glow), transparent 72%),
+        linear-gradient(to right, var(--grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+      background-size: 100% 100%, 40px 40px, 40px 40px;
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 680px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      backdrop-filter: blur(18px);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      animation: cardEnter 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    html.light .card { box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08); }
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .meta-left { display: flex; align-items: center; gap: 8px; }
+    .meta-code { color: var(--accent); font-weight: 700; letter-spacing: 0.04em; }
+    .meta-sep { color: var(--subtle); }
+    .meta-muted { color: var(--muted); font-size: 11px; }
+    .meta-tools { display: flex; align-items: center; gap: 8px; }
+    .chip-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-family: ui-monospace, monospace;
+      cursor: pointer;
+    }
+    .chip-btn:hover { background: var(--btn-sec-hover); color: var(--text); }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 24px;
+      padding: 26px 0;
+      align-items: center;
+    }
+    @media (min-width: 640px) {
+      .grid { grid-template-columns: 5fr 7fr; }
+    }
+    .art-svg { width: 100%; max-width: 310px; height: auto; display: block; margin: 0 auto; overflow: visible; }
+    .node-box { fill: var(--node-bg); stroke: var(--node-stroke); }
+    .node-box-accent { fill: var(--node-bg); }
+    .ring-muted { stroke: var(--subtle); }
+    .bar-muted { fill: var(--subtle); }
+    .svg-title { fill: var(--text); }
+    .svg-sub { fill: var(--muted); }
+    .code-num {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 56px;
+      line-height: 1;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 { font-size: 20px; font-weight: 700; margin-bottom: 8px; color: var(--text); }
+    .subtitle { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+    .hints { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+    .hints li { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--muted); }
+    .hint-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--accent); margin-top: 7px; flex-shrink: 0; }
+    .probe-bar {
+      display: none;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .probe-bar.visible { display: flex; }
+    .probe-bar.ok { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.12); color: #34d399; }
+    html.light .probe-bar.ok { color: #047857; }
+    .probe-bar.err { border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); color: #fbbf24; }
+    html.light .probe-bar.err { color: #b45309; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 16px;
+      border-radius: 11px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid transparent;
+      text-decoration: none;
+      transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--accent); color: #ffffff !important; box-shadow: 0 8px 20px var(--glow); }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-secondary { background: var(--btn-sec-bg); border-color: var(--border); color: var(--text); font-weight: 600; }
+    .btn-secondary:hover { background: var(--btn-sec-hover); }
+    .btn-ghost { background: transparent; color: var(--muted); font-weight: 500; padding: 8px 10px; }
+    .btn-ghost:hover { color: var(--text); background: var(--btn-sec-hover); }
+    .trace {
+      display: none;
+      margin-top: 14px;
+      padding: 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--trace-bg);
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .trace.open { display: block; }
+    .trace-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .trace-pre { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; word-break: break-all; font-size: 10.5px; }
+
+    @keyframes cardEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes hopX { 0%, 100% { transform: translateX(0); opacity: 0.4; } 50% { transform: translateX(46px); opacity: 1; } }
+    @keyframes pulseCenter { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+    @keyframes rippleOut { 0% { transform: scale(0.85); opacity: 0.72; } 100% { transform: scale(1.48); opacity: 0; } }
+    @keyframes floatY { 0%, 100% { transform: translateY(-2px); } 50% { transform: translateY(3px); } }
+    @keyframes spinOrbit { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes blinkWave { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+    @keyframes deflectX { 0% { transform: translateX(0); opacity: 0.4; } 55% { transform: translateX(74px); opacity: 1; } 100% { transform: translateX(26px); opacity: 0; } }
+
+    .anim-hop-x { animation: hopX 2.2s ease-in-out infinite; }
+    .anim-pulse-center { transform-origin: 180px 95px; animation: pulseCenter 2.4s ease-in-out infinite; }
+    .anim-ripple { transform-origin: 180px 95px; animation: rippleOut 2s ease-out infinite; }
+    .anim-float-y { animation: floatY 2.8s ease-in-out infinite; }
+    .anim-spin { transform-origin: 180px 95px; animation: spinOrbit 14s linear infinite; }
+    .anim-spin-hand { transform-origin: 180px 95px; animation: spinOrbit 6s linear infinite; }
+    .anim-blink-1 { animation: blinkWave 1.5s ease-in-out 0s infinite; }
+    .anim-blink-2 { animation: blinkWave 1.5s ease-in-out 0.25s infinite; }
+    .anim-blink-3 { animation: blinkWave 1.5s ease-in-out 0.5s infinite; }
+    .anim-deflect { animation: deflectX 2s ease-out infinite; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card, .anim-hop-x, .anim-pulse-center, .anim-ripple, .anim-float-y, .anim-spin, .anim-spin-hand, .anim-blink-1, .anim-blink-2, .anim-blink-3, .anim-deflect {
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="meta-bar">
+      <div class="meta-left">
+        <span class="meta-code">HTTP 500</span>
+        <span class="meta-sep">·</span>
+        <span class="meta-muted">INTERNAL SERVER ERROR</span>
+      </div>
+      <div class="meta-tools">
+        <span id="metaTag" class="meta-muted">RUNTIME_GUARD · FAULT_ISOLATED</span>
+        <button id="themeToggle" type="button" class="chip-btn" aria-label="Toggle theme">◐</button>
+        <button id="langToggle" type="button" class="chip-btn">FA</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div>
+    <svg viewBox="0 0 360 190" class="art-svg" role="img" aria-label="HTTP 500 Internal Server Error">
+      <defs>
+        <radialGradient id="g500" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#f43f5e" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <circle cx="180" cy="95" r="82" fill="url(#g500)"/>
+      <path d="M58 65 H118 L138 85 H156" fill="none" class="ring-muted" stroke-width="1.6"/>
+      <path d="M58 125 H118 L138 105 H156" fill="none" class="ring-muted" stroke-width="1.6"/>
+      <path d="M302 65 H242 L222 85 H204" fill="none" class="ring-muted" stroke-width="1.6"/>
+      <path d="M302 125 H242 L222 105 H204" fill="none" class="ring-muted" stroke-width="1.6"/>
+      <circle cx="180" cy="95" r="34" fill="none" stroke="#f43f5e" stroke-width="1.5" class="anim-ripple"/>
+      <polygon points="180,61 210,78 210,112 180,129 150,112 150,78" class="node-box-accent" stroke="#f43f5e" stroke-width="2"/>
+      <line x1="180" y1="79" x2="180" y2="99" stroke="#f43f5e" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="180" cy="109" r="2.2" fill="#f43f5e"/>
+    </svg></div>
+      <div>
+        <div class="code-num">500</div>
+        <h1 id="errTitle">Internal Processing Exception</h1>
+        <p id="errSubtitle" class="subtitle">An unexpected server condition interrupted request processing cleanly without exposing internal state.</p>
+        <ul id="errHints" class="hints">
+          <li><span class="hint-dot"></span><span>Retry the request or navigate back to the clean dashboard.</span></li><li><span class="hint-dot"></span><span>Copy the technical trace below when reporting to system operations.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div id="probeBar" class="probe-bar">
+      <span id="probeMsg"></span>
+      <span id="probeCountdown" class="meta-muted"></span>
+    </div>
+
+    <div class="actions">
+      <div class="btn-row">
+        <a id="homeBtn" href="/" class="btn btn-primary">Return to Dashboard</a>
+               <button id="backBtn" type="button" class="btn btn-secondary">Go Back</button>
+               <button id="retryBtn" type="button" class="btn btn-secondary">Health Check</button>
+      </div>
+      <button id="traceBtn" type="button" class="btn btn-ghost">Technical Trace</button>
+    </div>
+
+    <div id="traceBox" class="trace">
+      <div class="trace-head">
+        <span>PATH: / · UTC: 2026-12-02T21:50:59.092Z</span>
+        <button id="copyBtn" type="button" class="chip-btn">Copy</button>
+      </div>
+      
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var DATA = {"code":500,"reason":"INTERNAL SERVER ERROR","autoProbe":false,"requestedPath":"/","timestamp":"2026-12-02T21:50:59.092Z","defaultLang":"en","en":{"title":"Internal Processing Exception","subtitle":"An unexpected server condition interrupted request processing cleanly without exposing internal state.","hints":["Retry the request or navigate back to the clean dashboard.","Copy the technical trace below when reporting to system operations."],"tag":"RUNTIME_GUARD · FAULT_ISOLATED","retry":"Health Check","probing":"Checking Gateway...","home":"Return to Dashboard","back":"Go Back","trace":"Technical Trace","copy":"Copy","copied":"Copied","healthyReload":"Gateway healthy — reloading workspace...","unhealthyPrefix":"Gateway unreachable or still warming up","autoProbeLabel":"Auto-probe in","langBtn":"FA"},"fa":{"title":"خطای غیرمنتظره در پردازش داخلی سرور","subtitle":"یک خطای غیرمنتظره پردازش درخواست فعلی را متوقف کرد و وضعیت داخلی ایمن باقی ماند.","hints":["درخواست را مجدداً امتحان کنید یا به داشبورد اصلی بازگردید.","در صورت تکرار، ردیابی فنی زیر را برای تیم عملیات کپی نمایید."],"tag":"حفاظ اجرا · ایزوله‌سازی خطا","retry":"تست سلامت","probing":"در حال بررسی دروازه...","home":"بازگشت به داشبورد","back":"صفحه قبلی","trace":"ردیابی فنی","copy":"کپی","copied":"کپی شد","healthyReload":"سرویس بازیابی شد — در حال بارگذاری مجدد...","unhealthyPrefix":"دروازه هنوز در دسترس نیست یا در حال راه‌اندازی است","autoProbeLabel":"بررسی خودکار تا","langBtn":"EN"}};
+      var lang = document.documentElement.lang === 'fa' ? 'fa' : 'en';
+      var titleEl = document.getElementById('errTitle');
+      var subEl = document.getElementById('errSubtitle');
+      var hintsEl = document.getElementById('errHints');
+      var tagEl = document.getElementById('metaTag');
+      var retryBtn = document.getElementById('retryBtn');
+      var homeBtn = document.getElementById('homeBtn');
+      var backBtn = document.getElementById('backBtn');
+      var traceBtn = document.getElementById('traceBtn');
+      var traceBox = document.getElementById('traceBox');
+      var copyBtn = document.getElementById('copyBtn');
+      var probeBar = document.getElementById('probeBar');
+      var probeMsg = document.getElementById('probeMsg');
+      var probeCountdown = document.getElementById('probeCountdown');
+      var langToggle = document.getElementById('langToggle');
+      var themeToggle = document.getElementById('themeToggle');
+
+      function applyLang(nextLang) {
+        lang = nextLang === 'fa' ? 'fa' : 'en';
+        var copy = DATA[lang];
+        document.documentElement.lang = lang;
+        document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+        titleEl.textContent = copy.title;
+        subEl.textContent = copy.subtitle;
+        tagEl.textContent = copy.tag;
+        hintsEl.innerHTML = copy.hints.map(function (h) {
+          return '<li><span class="hint-dot"></span><span>' + h + '</span></li>';
+        }).join('');
+        if (retryBtn) retryBtn.textContent = copy.retry;
+        if (homeBtn) homeBtn.textContent = copy.home;
+        if (backBtn) backBtn.textContent = copy.back;
+        if (traceBtn) traceBtn.textContent = copy.trace;
+        if (copyBtn) copyBtn.textContent = copy.copy;
+        if (langToggle) langToggle.textContent = copy.langBtn;
+      }
+
+      applyLang(lang);
+
+      if (langToggle) {
+        langToggle.addEventListener('click', function () {
+          applyLang(lang === 'fa' ? 'en' : 'fa');
+        });
+      }
+      if (themeToggle) {
+        themeToggle.addEventListener('click', function () {
+          document.documentElement.classList.toggle('light');
+        });
+      }
+      if (backBtn) {
+        backBtn.addEventListener('click', function () {
+          if (window.history.length > 1) window.history.back();
+          else window.location.assign('/');
+        });
+      }
+      if (traceBtn && traceBox) {
+        traceBtn.addEventListener('click', function () {
+          traceBox.classList.toggle('open');
+        });
+      }
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function () {
+          var payload = JSON.stringify({
+            httpStatus: DATA.code,
+            reason: DATA.reason,
+            path: window.location.pathname || DATA.requestedPath,
+            timestamp: DATA.timestamp
+          }, null, 2);
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(payload).then(function () {
+              copyBtn.textContent = DATA[lang].copied;
+              setTimeout(function () { copyBtn.textContent = DATA[lang].copy; }, 1600);
+            });
+          }
+        });
+      }
+
+      function runProbe(autoReloadOnOk) {
+        var copy = DATA[lang];
+        if (retryBtn) retryBtn.textContent = copy.probing;
+        var started = performance.now();
+        fetch('/api/health', { cache: 'no-store' })
+          .then(function (res) {
+            var ms = Math.max(1, Math.round(performance.now() - started));
+            if (res.ok) {
+              probeBar.className = 'probe-bar visible ok';
+              probeMsg.textContent = copy.healthyReload + ' (' + ms + ' ms)';
+              probeCountdown.textContent = '200 OK';
+              if (autoReloadOnOk) {
+                setTimeout(function () {
+                  window.location.replace(window.location.pathname.indexOf('/error/') === 0 ? '/' : window.location.href);
+                }, 900);
+              }
+            } else {
+              probeBar.className = 'probe-bar visible err';
+              probeMsg.textContent = copy.unhealthyPrefix + ' (HTTP ' + res.status + ' · ' + ms + ' ms)';
+            }
+          })
+          .catch(function () {
+            probeBar.className = 'probe-bar visible err';
+            probeMsg.textContent = copy.unhealthyPrefix;
+          })
+          .finally(function () {
+            if (retryBtn) retryBtn.textContent = DATA[lang].retry;
+          });
+      }
+
+      if (retryBtn) {
+        retryBtn.addEventListener('click', function () { runProbe(true); });
+      }
+
+      if (DATA.autoProbe && window.location.pathname.indexOf('/error/') !== 0) {
+        var sec = 5;
+        probeBar.className = 'probe-bar visible err';
+        probeMsg.textContent = DATA[lang].unhealthyPrefix;
+        probeCountdown.textContent = DATA[lang].autoProbeLabel + ' ' + sec + 's';
+        setInterval(function () {
+          sec -= 1;
+          if (sec <= 0) {
+            sec = 5;
+            runProbe(true);
+          }
+          probeCountdown.textContent = DATA[lang].autoProbeLabel + ' ' + sec + 's';
+        }, 1000);
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -69,6 +69,8 @@ import {
   scaleImageToPanelLogo,
   getPresetFaviconDataUrl,
 } from '../../utils/favicon';
+import { ErrorPagesPreviewModal } from '../common/ErrorPagesPreviewModal';
+import { HttpErrorCode, ORDERED_ERROR_CODES } from '../common/HttpErrorPage';
 
 interface GeneralSettingsViewProps {
   isLightMode?: boolean;
@@ -262,6 +264,8 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   const [isProcessingLogo, setIsProcessingLogo] = useState(false);
   const [isProcessingFavicon, setIsProcessingFavicon] = useState(false);
   const [isProcessingLoginImage, setIsProcessingLoginImage] = useState(false);
+  const [showErrorPagesPreview, setShowErrorPagesPreview] = useState(false);
+  const [previewErrorCode, setPreviewErrorCode] = useState<HttpErrorCode>(404);
 
   // Server Time & Clock State
   const [serverTimeInfo, setServerTimeInfo] = useState<ServerTimeInfo | null>(null);
@@ -1962,6 +1966,102 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                   />
                   <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] rtl:after:left-auto rtl:after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
                 </label>
+              </div>
+            </div>
+            )}
+
+            {/* Card 4B: Custom HTTP & Gateway Error Pages Gallery */}
+            {(activeTab === 'appearance' || activeTab === 'all') && (
+            <div
+              className={`p-6 rounded-2xl border backdrop-blur-xl shadow-lg space-y-4 ${
+                isLightMode
+                  ? 'bg-white/90 border-slate-200 shadow-slate-200/50'
+                  : 'bg-slate-950/60 border-white/10'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                    <AlertCircle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className={`text-base font-bold flex items-center gap-1.5 ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                      <span>{isEn ? 'HTTP & Gateway Error Pages Suite' : 'مجموعه صفحات خطای HTTP و دروازه سرور'}</span>
+                      <FieldInfoTooltip
+                        isEn={isEn}
+                        isLightMode={isLightMode}
+                        title={isEn ? 'Animated HTTP Error Pages' : 'صفحات خطای انیمیشنی و دروازه'}
+                        infoWhatEn="Branded animated screens for HTTP 404, 502 Bad Gateway, 503 Unavailable, 500 Internal Error, 403 Forbidden, and 504 Timeout."
+                        infoWhatFa="صفحات طراحی‌شده و انیمیشنی برای خطاهای ۴۰۴، ۵۰۲، ۵۰۳، ۵۰۰، ۴۰۳ و ۵۰۴."
+                        infoWhyEn="Ensures users see helpful recovery probes and clean bilingual diagnostics across React routes, Express, and NGINX reverse proxy failures."
+                        infoWhyFa="حتی در زمان قطع یا ری‌استارت سرویس پشتیبان در NGINX یا مسیر نامعتبر، صفحه شیک با قابلیت تست زنده سلامت نمایش داده می‌شود."
+                        infoExampleEn="/error/404 · /error/502 · /_errors/502.html"
+                        infoExampleFa="/error/404 یا /error/502 یا /_errors/502.html"
+                      />
+                    </h3>
+                    <p className={`text-xs ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                      {isEn
+                        ? 'Preview and test custom animated 404, 502 Bad Gateway, 503, 500, 403, and 504 recovery pages.'
+                        : 'پیش‌نمایش و تست زنده صفحات خطای ۴۰۴، ۵۰۲ Bad Gateway، ۵۰۳، ۵۰۰، ۴۰۳ و ۵۰۴ در دو تم و دو زبان.'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewErrorCode(404);
+                    setShowErrorPagesPreview(true);
+                  }}
+                  className="http-error-cta px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white shadow-md shadow-cyan-600/20 transition cursor-pointer"
+                >
+                  {isEn ? 'Open Interactive Gallery' : 'باز کردن گالری پیش‌نمایش'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {ORDERED_ERROR_CODES.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      setPreviewErrorCode(code);
+                      setShowErrorPagesPreview(true);
+                    }}
+                    className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-mono transition cursor-pointer ${
+                      isLightMode
+                        ? 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100 hover:border-cyan-400'
+                        : 'bg-slate-900/70 border-white/10 text-slate-200 hover:bg-slate-800 hover:border-cyan-500/40'
+                    }`}
+                  >
+                    <span className="font-bold">HTTP {code}</span>
+                    <span className={`font-sans text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                      {code === 404
+                        ? isEn
+                          ? 'Not Found'
+                          : 'یافت نشد'
+                        : code === 502
+                        ? isEn
+                          ? 'Bad Gateway'
+                          : 'خطای دروازه'
+                        : code === 503
+                        ? isEn
+                          ? 'Unavailable'
+                          : 'در حال آماده‌سازی'
+                        : code === 500
+                        ? isEn
+                          ? 'Internal'
+                          : 'خطای داخلی'
+                        : code === 403
+                        ? isEn
+                          ? 'Forbidden'
+                          : 'عدم دسترسی'
+                        : isEn
+                        ? 'Timeout'
+                        : 'اتمام زمان'}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
             )}
@@ -3876,6 +3976,14 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
         </div>,
         document.body
       )}
+
+      <ErrorPagesPreviewModal
+        isOpen={showErrorPagesPreview}
+        onClose={() => setShowErrorPagesPreview(false)}
+        initialCode={previewErrorCode}
+        isLightMode={isLightMode}
+        isEn={isEn}
+      />
     </div>
   );
 };

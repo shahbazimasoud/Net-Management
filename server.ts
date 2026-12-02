@@ -60,6 +60,12 @@ import { externalApiRouter } from './server/externalApiRoutes';
 import { setSessionRecordingProjectRoot, startSessionRecordingRetentionDaemon } from './server/sessionRecordingService';
 import { initServerTime } from './server/serverTimeManager';
 import {
+  renderStandaloneErrorHtml,
+  ensureStaticErrorPages,
+  SUPPORTED_ERROR_CODES,
+  SupportedErrorCode,
+} from './server/errorPagesHtml';
+import {
   searchMacOrIp,
   getMacIpTrackerHistory,
   detectQueryType,
@@ -1613,6 +1619,36 @@ app.use('/api', (req: Request, res: Response) => {
   makeProxyRequest(false);
 });
 
+// Standalone Animated HTML Error Routes (useful for NGINX 502/503/504 upstreams & direct preview)
+const parseSupportedErrorCode = (raw: string): SupportedErrorCode | null => {
+  const num = Number(String(raw || '').replace(/\.html$/i, '').trim());
+  return (SUPPORTED_ERROR_CODES as number[]).includes(num) ? (num as SupportedErrorCode) : null;
+};
+
+app.get('/_errors/:file', (req: Request, res: Response) => {
+  const code = parseSupportedErrorCode(req.params.file) ?? 404;
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.status(200).type('html').send(
+    renderStandaloneErrorHtml({
+      statusCode: code,
+      requestedPath: req.originalUrl,
+    })
+  );
+});
+
+app.get('/error/:code', (req: Request, res: Response) => {
+  const parsed = parseSupportedErrorCode(req.params.code);
+  const code: SupportedErrorCode = parsed ?? 404;
+  const httpStatus = req.query.preview === '1' || !parsed ? (parsed ? 200 : 404) : code;
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.status(httpStatus).type('html').send(
+    renderStandaloneErrorHtml({
+      statusCode: code,
+      requestedPath: req.originalUrl,
+    })
+  );
+});
+
 // Global Error Handler for API and Express
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   console.error('[Unhandled Server Error]', err);
@@ -1627,10 +1663,18 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
       details: err?.message || String(err),
     });
   }
-  next(err);
+  return res.status(500).type('html').send(
+    renderStandaloneErrorHtml({
+      statusCode: 500,
+      requestedPath: req.originalUrl,
+      errorMessage: err?.message || 'Unexpected Express request failure',
+    })
+  );
 });
 
 async function startServer() {
+  // Materialize static HTML error pages for reverse proxy (NGINX) 502/503/504/404 handling
+  ensureStaticErrorPages(projectRoot);
   // Initialize Database (PostgreSQL or fallback store)
   await initDatabase();
   await initServerTime();

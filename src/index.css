@@ -3515,3 +3515,11 @@ body.is-canvas-dragging .schematic-canvas * {
   }
 }
 
+.http-error-cta,
+.http-error-cta *,
+.theme-light .http-error-cta,
+.theme-light .http-error-cta * {
+  color: #ffffff !important;
+}
+
+

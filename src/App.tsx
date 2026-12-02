@@ -135,6 +135,7 @@ import { FooterTeamChatDock } from './components/comms/FooterTeamChatDock';
 import { ShareToChatModal } from './components/comms/ShareToChatModal';
 import { ChannelHandoverModal } from './components/comms/ChannelHandoverModal';
 import { ManageChannelMembersModal } from './components/comms/ManageChannelMembersModal';
+import { HttpErrorPage } from './components/common/HttpErrorPage';
 
 export default function App() {
   const { t, isRtl, isEn, language, setLanguage } = useLanguage();
@@ -183,6 +184,21 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [topology, setTopology] = useState<TopologyData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [currentPathname, setCurrentPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const [gatewayBootError, setGatewayBootError] = useState<{
+    code: 502 | 503 | 504;
+    message?: string;
+    details?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncPath = () => setCurrentPathname(window.location.pathname);
+    window.addEventListener('popstate', syncPath);
+    return () => window.removeEventListener('popstate', syncPath);
+  }, []);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -1454,6 +1470,7 @@ export default function App() {
       ]);
       setDevices(devRes.devices);
       setTopology(topoRes);
+      setGatewayBootError(null);
       // Synchronize all open port inspector panes with fresh telemetry without collapsing split panes
       if (devRes?.devices && Array.isArray(devRes.devices)) {
         setActivePortDevices((prevList) => {
@@ -1484,6 +1501,7 @@ export default function App() {
         ]);
         setDevices(devRes.devices);
         setTopology(topoRes);
+        setGatewayBootError(null);
         if (devRes?.devices && Array.isArray(devRes.devices)) {
           setActivePortDevices((prevList) => {
             if (!prevList || prevList.length === 0) return prevList;
@@ -1502,8 +1520,18 @@ export default function App() {
             });
           });
         }
-      } catch (retryErr) {
+      } catch (retryErr: any) {
         console.warn('Initial data load retry deferred to background polling:', retryErr);
+        const st = Number(retryErr?.status);
+        if (st === 502 || st === 503 || st === 504) {
+          setGatewayBootError((prev) =>
+            prev || {
+              code: st,
+              message: retryErr?.message,
+              details: retryErr?.stack || String(retryErr),
+            }
+          );
+        }
       }
     } finally {
       setLoading(false);
@@ -1871,6 +1899,9 @@ export default function App() {
   const onlineCount = authorizedDevices.filter((d) => d.is_online).length;
   const offlineCount = authorizedDevices.filter((d) => !d.is_online).length;
 
+  const normalizedPath = (currentPathname || '/').replace(/\/+$/, '') || '/';
+  const isKnownSpaPath = normalizedPath === '/' || normalizedPath === '/index.html';
+
   if (isAuthLoading || !isInitialSettingsResolved) {
     return (
       <div className="h-screen w-screen bg-[#060911] flex flex-col items-center justify-center text-slate-300 font-sans select-none overflow-hidden">
@@ -1883,12 +1914,47 @@ export default function App() {
     );
   }
 
+  if (!isKnownSpaPath) {
+    return (
+      <HttpErrorPage
+        statusCode={404}
+        requestedPath={currentPathname}
+        isLightMode={panelTheme === 'light'}
+        onGoHome={() => {
+          if (typeof window !== 'undefined') {
+            window.history.pushState({}, '', '/');
+          }
+          setCurrentPathname('/');
+        }}
+      />
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <LoginPage
         currentTheme={panelTheme}
         onThemeChange={changeTheme}
         initialSettings={generalSettings}
+      />
+    );
+  }
+
+  if (gatewayBootError && devices.length === 0 && !topology) {
+    return (
+      <HttpErrorPage
+        statusCode={gatewayBootError.code}
+        requestedPath={currentPathname}
+        errorMessage={gatewayBootError.message}
+        errorDetails={gatewayBootError.details}
+        isLightMode={panelTheme === 'light'}
+        onRetry={async () => {
+          setLoading(true);
+          await loadData();
+        }}
+        onGoHome={() => {
+          setGatewayBootError(null);
+        }}
       />
     );
   }
@@ -2295,19 +2361,19 @@ export default function App() {
           {!isSuperAdmin &&
             !(activeTab === 'settings-session-recording' && canUserManageSessionRecordingSettings(user, effectivePolicy)) &&
             (activeTab.startsWith('settings') || activeTab === 'general-settings' || activeTab === 'settings') && (
-              <div className="p-8 text-center text-slate-400">
-                <p className="text-rose-400 font-bold mb-3">
-                  {isEn
-                    ? 'Access Denied: Only Super Administrator can access Settings and system configuration.'
-                    : 'عدم دسترسی: منوی تنظیمات و مدیریت سیستم منحصراً برای مدیر ارشد (Super Admin) قابل دسترسی است.'}
-                </p>
-                <button
-                  onClick={() => setActiveTab('dashboard')}
-                  className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs hover:bg-indigo-500 cursor-pointer"
-                >
-                  {isEn ? 'Return to Dashboard' : 'بازگشت به داشبورد'}
-                </button>
-              </div>
+              <HttpErrorPage
+                statusCode={403}
+                compactMode={true}
+                isLightMode={isLightMode}
+                requestedPath={`/panel/${activeTab}`}
+                errorMessage={
+                  isEn
+                    ? 'Only a Super Administrator can access System Settings and global configuration.'
+                    : 'منوی تنظیمات و پیکربندی سراسری سیستم منحصراً برای مدیر ارشد (Super Admin) قابل دسترسی است.'
+                }
+                onGoHome={() => setActiveTab('dashboard')}
+                onGoBack={() => setActiveTab('dashboard')}
+              />
             )}
 
           {(activeTab === 'general-settings' || activeTab === 'settings') && isSuperAdmin && (

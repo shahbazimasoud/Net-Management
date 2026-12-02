@@ -1161,6 +1161,15 @@ server {
 
     # Automatic HTTP -> HTTPS upgrade if client attempts plain HTTP on this SSL port
     error_page 497 301 =301 https://\$host:$PANEL_SSL_PORT\$request_uri;
+    error_page 502 /_errors/502.html;
+    error_page 503 /_errors/503.html;
+    error_page 504 /_errors/504.html;
+
+    # Standalone Static Animated Error Pages (active even if Node.js upstream is restarting)
+    location ^~ /_errors/ {
+        alias $INSTALL_DIR/public/errors/;
+        add_header Cache-Control "no-store, must-revalidate";
+    }
 
     # Frontend Web UI & Management Dashboard
     location / {

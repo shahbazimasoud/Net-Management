@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.540.0';
+export const APP_VERSION = '1.541.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.541.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'طراحی و پیاده‌سازی مجموعه صفحات خطای انیمیشنی ۴۰۴، ۵۰۲ Bad Gateway، ۵۰۳، ۵۰۰، ۴۰۳ و ۵۰۴ در لایه React، سرور Express و NGINX',
+    title_en: 'HTTP & Gateway Error Pages Suite: Animated 404, 502 Bad Gateway, 503, 500, 403 & 504 Recovery Pages Across React, ErrorBoundary, Express & NGINX',
+    changes: [
+      'ساخت کامپوننت تعاملی **`HttpErrorPage`** (`/src/components/common/HttpErrorPage.tsx`) با تصاویر وکتور توپولوژی اختصاصی و انیمیشن‌های نرم برای کدهای **۴۰۴ (مسیر یافت نشد)**، **۵۰۲ Bad Gateway (قطع ارتباط دروازه)**، **۵۰۳ (در حال آماده‌سازی)**، **۵۰۰ (خطای داخلی)**، **۴۰۳ (عدم دسترسی RBAC)** و **۵۰۴ (اتمام مهلت دروازه)** همراه با احترام به `prefers-reduced-motion` و سازگاری کامل با دو زبان و تم روشن/تیره.',
+      'افزودن قابلیت **پایش زنده سلامت (`/api/health`)** و اندازه‌گیری تأخیر واقعی بر حسب میلی‌ثانیه به همراه کشوی ردیابی فنی (`Technical Trace`) و کپی گزارش خطا.',
+      'یکپارچه‌سازی صفحه ۴۰۴ برای مسیرهای نامعتبر مرورگر، صفحه ۵۰۲/۵۰۳/۵۰۴ هنگام اختلال دروازه در بارگذاری اولیه (`App.tsx`)، صفحه ۴۰۳ برای عدم دسترسی بخش‌های مدیریتی و ارتقای کامل `ErrorBoundary.tsx` با نمای خطای ۵۰۰.',
+      'پیاده‌سازی موتور تولید صفحات HTML مستقل و سبک (`/server/errorPagesHtml.ts`) در مسیرهای `/error/:code` و `/_errors/:code.html` به همراه تولید خودکار فایل‌های `public/errors/*.html` و تنظیم `error_page 502 503 504` در قالب NGINX اسکریپت‌های `install.sh` و `setup-panel.sh` برای نمایش صفحه شیک حتی هنگام ری‌استارت سرویس Node.js.',
+      'افزودن مدال استاندارد **`گالری صفحات خطا (ErrorPagesPreviewModal)`** در تب تنظیمات ظاهر (`GeneralSettingsView`) با کنترل‌های کامل سه‌گانه هدر، مینیمایز به داک، تغییر تم/زبان پیش‌نمایش و تولتیپ راهنما.'
+    ],
+    changes_en: [
+      'Created an animated network-topology HTTP error UI component (`/src/components/common/HttpErrorPage.tsx`) supporting **404 Not Found**, **502 Bad Gateway**, **503 Service Unavailable**, **500 Internal Server Error**, **403 Forbidden**, and **504 Gateway Timeout** with custom motion-reduced-safe SVG topology illustrations, dual Light/Dark contrast, and full EN/FA localization.',
+      'Added real-time **`/api/health` gateway probing** with millisecond latency readout, automatic retry feedback, one-click Dashboard/Back navigation, and collapsible copyable Technical Trace diagnostics.',
+      'Wired unknown SPA URL fallback (`404`), initial gateway outage handling (`502`/`503`/`504`), RBAC settings denial screen (`403`), and root `ErrorBoundary` recovery (`500`) across `App.tsx` and `ErrorBoundary.tsx`.',
+      'Built a zero-dependency standalone HTML/CSS/SVG generator (`/server/errorPagesHtml.ts`) serving `/error/:code` and `/_errors/:code.html`, materializing `public/errors/{403,404,500,502,503,504}.html`, and configuring NGINX `error_page 502/503/504` handlers in `install.sh` and `setup-panel.sh` so 502 screens render cleanly even while Node.js restarts.',
+      'Added a Rule-7-compliant **HTTP & Gateway Error Pages Gallery (`ErrorPagesPreviewModal.tsx`)** inside `Settings -> General Settings -> Appearance & Themes` with live Light/Dark & EN/FA preview switching.'
+    ]
+  },
   {
     version: '1.540.0',
     releaseDate: '2026-12-02',
