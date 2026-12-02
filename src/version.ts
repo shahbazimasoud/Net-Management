@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.541.0';
+export const APP_VERSION = '1.541.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.541.1',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع خطای چرخش ماژول در بیلد تولیدی Vite (vendor-motion/vendor-react) و بازیابی کامل لود پنل پس از آپدیت',
+    title_en: 'Fix Production Vite Chunk Circular Dependency (vendor-motion/vendor-react) Blocking Panel Boot After Update',
+    changes: [
+      'شناسایی و رفع علت ریشه‌ای بالا نیامدن پنل در بیلد تولیدی: به دلیل تطابق کلی `id.includes(\'react\')` پیش از `motion` در `vite.config.ts`، فایل `motion/dist/es/react.mjs` وارد چانک `vendor-react` می‌شد و چرخه وابستگی مهلک `vendor-motion <-> vendor-react` ایجاد می‌کرد که در زمان اجرا خطای `TypeError: Cannot read properties of undefined (reading \'createContext\')` را پیش از مانت شدن React رقم می‌زد.',
+      'اصلاح کامل منطق `manualChunks` در `vite.config.ts` با تطبیق دقیق مرز پکیج‌ها (`/node_modules/.../`) و اولویت‌دهی صحیح به `motion`/`framer-motion`/`motion-dom`/`motion-utils` برای حذف کامل چرخه بین چانک‌ها و اجرای بی‌خطای باندل تولیدی.'
+    ],
+    changes_en: [
+      'Fixed root cause preventing the panel from booting in production builds: loose `id.includes(\'react\')` matching in `vite.config.ts` placed `motion/dist/es/react.mjs` inside `vendor-react`, creating a circular ESM evaluation dependency (`vendor-motion <-> vendor-react`) that crashed on load with `TypeError: Cannot read properties of undefined (reading \'createContext\')`.',
+      'Updated `manualChunks` in `vite.config.ts` to use strict `node_modules` package-boundary regexes and match `motion`/`framer-motion`/`motion-dom`/`motion-utils` cleanly before `react`/`react-dom`/`scheduler`, eliminating the circular chunk and restoring clean panel boot.'
+    ]
+  },
   {
     version: '1.541.0',
     releaseDate: '2026-12-02',

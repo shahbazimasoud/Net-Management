@@ -19,10 +19,11 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              if (id.includes('lucide-react')) return 'vendor-lucide';
-              if (id.includes('recharts') || id.includes('d3')) return 'vendor-charts';
-              if (id.includes('react') || id.includes('react-dom') || id.includes('scheduler')) return 'vendor-react';
-              if (id.includes('motion')) return 'vendor-motion';
+              const normalizedId = id.replace(/\\/g, '/');
+              if (/\/node_modules\/lucide-react\//.test(normalizedId)) return 'vendor-lucide';
+              if (/\/node_modules\/(recharts|recharts-scale|d3-[^/]+|victory-vendor)\//.test(normalizedId)) return 'vendor-charts';
+              if (/\/node_modules\/(motion|framer-motion|motion-dom|motion-utils)\//.test(normalizedId)) return 'vendor-motion';
+              if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalizedId)) return 'vendor-react';
               return 'vendor-core';
             }
             if (id.includes('src/version.ts')) return 'app-version';
