@@ -1089,6 +1089,26 @@ export interface AccessPolicy {
   canManageHelpdeskCredentials?: boolean;
   canExecuteHelpdeskCommands?: boolean;
 
+  // 8b-tabs. Granular Per-Tab Permissions for Agentless Endpoint HelpDesk
+  canViewHelpdeskHealthTab?: boolean;
+  canViewHelpdeskLoginsTab?: boolean;
+  canViewHelpdeskDisksSharesTab?: boolean;
+  canViewHelpdeskUserProfilesTab?: boolean;
+  canViewHelpdeskHardwareTab?: boolean;
+  canViewHelpdeskNetworkTab?: boolean;
+  canViewHelpdeskSwitchPortTab?: boolean;
+  canViewHelpdeskPrintersTab?: boolean;
+  canViewHelpdeskProgramsTab?: boolean;
+  canViewHelpdeskRegionFontsTab?: boolean;
+  canViewHelpdeskSecurityAvTab?: boolean;
+  canViewHelpdeskBrowserManageTab?: boolean;
+  canViewHelpdeskMaintenanceTab?: boolean;
+  canViewHelpdeskBatteryTab?: boolean;
+  canViewHelpdeskServicesStartupTab?: boolean;
+  canViewHelpdeskDiagnosticsTab?: boolean;
+  canViewHelpdeskUpdatesTab?: boolean;
+  canViewHelpdeskHistoryTab?: boolean;
+
   // 8c. HelpDesk Target Scope & Allow/Block Rules (All 3 HelpDesk Pages; empty / 'all' = permitted)
   targetHelpdeskIpScope?: 'all' | 'selected';
   allowedHelpdeskIps?: string[];

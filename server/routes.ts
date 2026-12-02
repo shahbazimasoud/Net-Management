@@ -7976,6 +7976,38 @@ async function resolveHelpdeskAuth(
     | 'view'
     | 'diagnostics'
     | 'actions'
+    | 'health_view'
+    | 'health_action'
+    | 'logins_tab'
+    | 'logins_action'
+    | 'disks_shares_tab'
+    | 'disks_shares_action'
+    | 'disks_or_maintenance_tab'
+    | 'user_profiles_tab'
+    | 'user_profiles_action'
+    | 'hardware_tab'
+    | 'network_tab'
+    | 'network_action'
+    | 'switch_port_tab'
+    | 'printers_tab'
+    | 'printers_action'
+    | 'programs_tab'
+    | 'programs_action'
+    | 'region_fonts_tab'
+    | 'region_fonts_action'
+    | 'security_av_tab'
+    | 'security_av_action'
+    | 'browser_manage_tab'
+    | 'browser_manage_action'
+    | 'maintenance_tab'
+    | 'battery_tab'
+    | 'services_startup_tab'
+    | 'services_startup_action'
+    | 'diagnostics_tab'
+    | 'updates_tab'
+    | 'updates_action'
+    | 'history_tab'
+    | 'history_action'
     | 'event_viewer'
     | 'terminate_process'
     | 'clean_temp'
@@ -8027,13 +8059,60 @@ async function resolveHelpdeskAuth(
 
   const canView = hasFullHelpdeskAccess || effectivePolicy?.canViewHelpdesk === true;
   const canDiagnostics = hasFullHelpdeskAccess || (canView && effectivePolicy?.canRunHelpdeskDiagnostics === true);
+  const canRawActions = hasFullHelpdeskAccess || (canView && effectivePolicy?.canExecuteHelpdeskActions === true);
   const canActions = hasFullHelpdeskAccess || (canDiagnostics && effectivePolicy?.canExecuteHelpdeskActions === true);
-  const canEventViewer = hasFullHelpdeskAccess || (canDiagnostics && effectivePolicy?.canViewHelpdeskEventViewer === true);
-  const canTerminateProc = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canTerminateHelpdeskProcesses === true);
-  const canCleanTemp = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canCleanHelpdeskTemp === true);
-  const canGpupdate = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canRunHelpdeskGpupdate === true);
-  const canSystemRepair = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canRunHelpdeskSystemRepair === true);
-  const canDomainUsers = hasFullHelpdeskAccess || (canDiagnostics && effectivePolicy?.canInspectHelpdeskDomainUsers === true);
+  const canEventViewer = hasFullHelpdeskAccess || (canView && effectivePolicy?.canViewHelpdeskEventViewer === true);
+  const canSystemRepair =
+    hasFullHelpdeskAccess ||
+    (canRawActions &&
+      effectivePolicy?.canRunHelpdeskSystemRepair === true &&
+      (effectivePolicy?.canViewHelpdeskMaintenanceTab === undefined || effectivePolicy?.canViewHelpdeskMaintenanceTab === true));
+  const canGpupdate =
+    hasFullHelpdeskAccess ||
+    (canRawActions &&
+      effectivePolicy?.canRunHelpdeskGpupdate === true &&
+      (effectivePolicy?.canViewHelpdeskMaintenanceTab === undefined || effectivePolicy?.canViewHelpdeskMaintenanceTab === true));
+  const canDomainUsers = hasFullHelpdeskAccess || (canView && effectivePolicy?.canInspectHelpdeskDomainUsers === true);
+
+  const tabPerm = (key: string, legacyFallback: boolean) =>
+    hasFullHelpdeskAccess ||
+    (canView && ((effectivePolicy as any)?.[key] !== undefined ? Boolean((effectivePolicy as any)?.[key]) : legacyFallback));
+
+  const canHealthTab = tabPerm('canViewHelpdeskHealthTab', canDiagnostics);
+  const canLoginsTab = tabPerm('canViewHelpdeskLoginsTab', canDiagnostics);
+  const canDisksSharesTab = tabPerm('canViewHelpdeskDisksSharesTab', canDiagnostics);
+  const canUserProfilesTab = tabPerm('canViewHelpdeskUserProfilesTab', canDiagnostics);
+  const canHardwareTab = tabPerm('canViewHelpdeskHardwareTab', canDiagnostics);
+  const canNetworkTab = tabPerm('canViewHelpdeskNetworkTab', canDiagnostics);
+  const canSwitchPortTab = tabPerm('canViewHelpdeskSwitchPortTab', canDiagnostics);
+  const canPrintersTab = tabPerm('canViewHelpdeskPrintersTab', canDiagnostics);
+  const canProgramsTab = tabPerm('canViewHelpdeskProgramsTab', canDiagnostics);
+  const canRegionFontsTab = tabPerm('canViewHelpdeskRegionFontsTab', canDiagnostics);
+  const canSecurityAvTab = tabPerm('canViewHelpdeskSecurityAvTab', canDiagnostics);
+  const canBrowserManageTab = tabPerm('canViewHelpdeskBrowserManageTab', canDiagnostics);
+  const canMaintenanceTab = tabPerm(
+    'canViewHelpdeskMaintenanceTab',
+    canDiagnostics ||
+      Boolean(effectivePolicy?.canRunHelpdeskSystemRepair) ||
+      Boolean(effectivePolicy?.canRunHelpdeskGpupdate) ||
+      Boolean(effectivePolicy?.canInspectHelpdeskDomainUsers)
+  );
+  const canBatteryTab = tabPerm('canViewHelpdeskBatteryTab', canDiagnostics);
+  const canServicesStartupTab = tabPerm('canViewHelpdeskServicesStartupTab', canDiagnostics);
+  const canDiagnosticsTab = tabPerm('canViewHelpdeskDiagnosticsTab', canDiagnostics);
+  const canUpdatesTab = tabPerm('canViewHelpdeskUpdatesTab', canDiagnostics);
+  const canHistoryTab = tabPerm('canViewHelpdeskHistoryTab', canView);
+
+  const canTerminateProc =
+    hasFullHelpdeskAccess ||
+    (canRawActions && canHealthTab && effectivePolicy?.canTerminateHelpdeskProcesses === true);
+  const canCleanTemp =
+    hasFullHelpdeskAccess ||
+    (canRawActions && canDisksSharesTab && effectivePolicy?.canCleanHelpdeskTemp === true);
+  const canPowerControl =
+    hasFullHelpdeskAccess ||
+    (canRawActions && canLoginsTab && effectivePolicy?.canPowerControlHelpdeskEndpoints === true);
+
   const canAdUsers =
     hasFullHelpdeskAccess ||
     (effectivePolicy?.canViewHelpdeskUsers !== undefined
@@ -8079,11 +8158,10 @@ async function resolveHelpdeskAuth(
     (canFortigateMonitor && effectivePolicy?.canExportHelpdeskFortigateReports === true);
   const canStatus =
     hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate || canFortigateMonitor;
-  const canPowerControl = hasFullHelpdeskAccess || (canActions && effectivePolicy?.canPowerControlHelpdeskEndpoints === true);
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
     hasFullHelpdeskAccess ||
-    ((canDiagnostics || canDomainUsers || canAdUsers || canAdGroups || canSwitchLocator || canFortigate) &&
+    ((canDiagnostics || canHistoryTab || canDomainUsers || canAdUsers || canAdGroups || canSwitchLocator || canFortigate) &&
       effectivePolicy?.canViewAllHelpdeskHistory === true);
   // Strict: Connection History across all operators is restricted exclusively to Super Admin
   const canViewAllConnectionHistory = Boolean(isSuperAdmin);
@@ -8107,7 +8185,7 @@ async function resolveHelpdeskAuth(
   // HelpDesk Remote Command Prompt & PowerShell (strict RBAC: Super Admin, Domain Admin, or explicit canExecuteHelpdeskCommands)
   const canExecuteCommands =
     hasFullHelpdeskAccess ||
-    (canActions && effectivePolicy?.canExecuteHelpdeskCommands === true);
+    (canView && effectivePolicy?.canExecuteHelpdeskCommands === true);
 
   const allowed =
     requiredPerm === 'status'
@@ -8118,6 +8196,70 @@ async function resolveHelpdeskAuth(
       ? canDiagnostics
       : requiredPerm === 'actions'
       ? canActions
+      : requiredPerm === 'health_view'
+      ? canHealthTab || canDisksSharesTab || canSwitchPortTab
+      : requiredPerm === 'health_action'
+      ? canHealthTab && canRawActions
+      : requiredPerm === 'logins_tab'
+      ? canLoginsTab
+      : requiredPerm === 'logins_action'
+      ? canLoginsTab && canRawActions
+      : requiredPerm === 'disks_shares_tab'
+      ? canDisksSharesTab
+      : requiredPerm === 'disks_shares_action'
+      ? canDisksSharesTab && canRawActions
+      : requiredPerm === 'disks_or_maintenance_tab'
+      ? canDisksSharesTab || canMaintenanceTab
+      : requiredPerm === 'user_profiles_tab'
+      ? canUserProfilesTab
+      : requiredPerm === 'user_profiles_action'
+      ? canUserProfilesTab && canRawActions
+      : requiredPerm === 'hardware_tab'
+      ? canHardwareTab
+      : requiredPerm === 'network_tab'
+      ? canNetworkTab
+      : requiredPerm === 'network_action'
+      ? canNetworkTab && canRawActions
+      : requiredPerm === 'switch_port_tab'
+      ? canSwitchPortTab
+      : requiredPerm === 'printers_tab'
+      ? canPrintersTab
+      : requiredPerm === 'printers_action'
+      ? canPrintersTab && canRawActions
+      : requiredPerm === 'programs_tab'
+      ? canProgramsTab
+      : requiredPerm === 'programs_action'
+      ? canProgramsTab && canRawActions
+      : requiredPerm === 'region_fonts_tab'
+      ? canRegionFontsTab
+      : requiredPerm === 'region_fonts_action'
+      ? canRegionFontsTab && canRawActions
+      : requiredPerm === 'security_av_tab'
+      ? canSecurityAvTab
+      : requiredPerm === 'security_av_action'
+      ? canSecurityAvTab && canRawActions
+      : requiredPerm === 'browser_manage_tab'
+      ? canBrowserManageTab
+      : requiredPerm === 'browser_manage_action'
+      ? canBrowserManageTab && canRawActions
+      : requiredPerm === 'maintenance_tab'
+      ? canMaintenanceTab
+      : requiredPerm === 'battery_tab'
+      ? canBatteryTab
+      : requiredPerm === 'services_startup_tab'
+      ? canServicesStartupTab
+      : requiredPerm === 'services_startup_action'
+      ? canServicesStartupTab && canRawActions
+      : requiredPerm === 'diagnostics_tab'
+      ? canDiagnosticsTab
+      : requiredPerm === 'updates_tab'
+      ? canUpdatesTab
+      : requiredPerm === 'updates_action'
+      ? canUpdatesTab && canRawActions
+      : requiredPerm === 'history_tab'
+      ? canHistoryTab
+      : requiredPerm === 'history_action'
+      ? canHistoryTab && canRawActions
       : requiredPerm === 'event_viewer'
       ? canEventViewer
       : requiredPerm === 'terminate_process'
@@ -8201,6 +8343,134 @@ async function resolveHelpdeskAuth(
       actions: {
         en: 'Access denied: Your policy does not permit executing HelpDesk remediation actions (canExecuteHelpdeskActions).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز اجرای اقدامات تعمیری هلپ‌دسک (canExecuteHelpdeskActions) است.',
+      },
+      health_view: {
+        en: 'Access denied: Your policy does not permit accessing the Health & Safe Process Control HelpDesk tab (canViewHelpdeskHealthTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب سلامت سیستم و کنترل پروسس‌ها (canViewHelpdeskHealthTab) است.',
+      },
+      health_action: {
+        en: 'Access denied: Your policy lacks permission for Health tab computer actions (canViewHelpdeskHealthTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز اجرای عملیات در تب سلامت سیستم (canViewHelpdeskHealthTab + canExecuteHelpdeskActions) است.',
+      },
+      logins_tab: {
+        en: 'Access denied: Your policy does not permit accessing User Logins, Sessions & Power tab (canViewHelpdeskLoginsTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب ورود کاربران، نشست‌ها و پاور (canViewHelpdeskLoginsTab) است.',
+      },
+      logins_action: {
+        en: 'Access denied: Your policy lacks permission for user session lock/logoff actions (canViewHelpdeskLoginsTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز قفل صفحه یا خروج نشست کاربر در تب نشست‌ها است.',
+      },
+      disks_shares_tab: {
+        en: 'Access denied: Your policy does not permit accessing Disks, Drives, Shares & Recycle Bin tab (canViewHelpdeskDisksSharesTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب دیسک، درایوها و پوشه‌های اشتراکی (canViewHelpdeskDisksSharesTab) است.',
+      },
+      disks_shares_action: {
+        en: 'Access denied: Your policy lacks permission for Disks/Shares write actions (canViewHelpdeskDisksSharesTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر درایوها، پوشه‌های اشتراکی یا حافظه مجازی است.',
+      },
+      disks_or_maintenance_tab: {
+        en: 'Access denied: Your policy does not permit inspecting endpoint disk health (requires Disks/Shares or System Repair tab access).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز بررسی سلامت دیسک سیستم کاربر است.',
+      },
+      user_profiles_tab: {
+        en: 'Access denied: Your policy does not permit accessing User Profiles & Disk Footprint tab (canViewHelpdeskUserProfilesTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب پروفایل‌های کاربران (canViewHelpdeskUserProfilesTab) است.',
+      },
+      user_profiles_action: {
+        en: 'Access denied: Your policy lacks permission for User Profile management actions (canViewHelpdeskUserProfilesTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز مدیریت یا حذف پروفایل‌های کاربری است.',
+      },
+      hardware_tab: {
+        en: 'Access denied: Your policy does not permit accessing Hardware & Peripherals tab (canViewHelpdeskHardwareTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب سخت‌افزار و تجهیزات متصل (canViewHelpdeskHardwareTab) است.',
+      },
+      network_tab: {
+        en: 'Access denied: Your policy does not permit accessing Network, VPN, Hosts & Routing tab (canViewHelpdeskNetworkTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب شبکه، VPN، Hosts و روتینگ (canViewHelpdeskNetworkTab) است.',
+      },
+      network_action: {
+        en: 'Access denied: Your policy lacks permission for endpoint network configuration actions (canViewHelpdeskNetworkTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر تنظیمات شبکه، روت، پروکسی یا VPN سیستم کاربر است.',
+      },
+      switch_port_tab: {
+        en: 'Access denied: Your policy does not permit accessing the Switch Port Location tab (canViewHelpdeskSwitchPortTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب ردیابی پورت سوئیچ در هلپ‌دسک (canViewHelpdeskSwitchPortTab) است.',
+      },
+      printers_tab: {
+        en: 'Access denied: Your policy does not permit accessing Printers & Print Spooler tab (canViewHelpdeskPrintersTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب پرینترها و Spooler (canViewHelpdeskPrintersTab) است.',
+      },
+      printers_action: {
+        en: 'Access denied: Your policy lacks permission for printer & spooler management actions (canViewHelpdeskPrintersTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز نصب، حذف یا تعمیر پرینترها و سرویس Spooler است.',
+      },
+      programs_tab: {
+        en: 'Access denied: Your policy does not permit accessing Installed Programs tab (canViewHelpdeskProgramsTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب برنامه‌های نصب‌شده (canViewHelpdeskProgramsTab) است.',
+      },
+      programs_action: {
+        en: 'Access denied: Your policy lacks permission to uninstall endpoint programs (canViewHelpdeskProgramsTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز حذف برنامه‌های نصب‌شده سیستم کاربر است.',
+      },
+      region_fonts_tab: {
+        en: 'Access denied: Your policy does not permit accessing Region, Languages & Fonts tab (canViewHelpdeskRegionFontsTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب زمان، زبان و فونت‌ها (canViewHelpdeskRegionFontsTab) است.',
+      },
+      region_fonts_action: {
+        en: 'Access denied: Your policy lacks permission to modify endpoint Region, Languages, Time, or Fonts (canViewHelpdeskRegionFontsTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر ساعت، تایم‌زون، زبان یا فونت‌های سیستم کاربر است.',
+      },
+      security_av_tab: {
+        en: 'Access denied: Your policy does not permit accessing Firewall & Antivirus tab (canViewHelpdeskSecurityAvTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب فایروال و آنتی‌ویروس (canViewHelpdeskSecurityAvTab) است.',
+      },
+      security_av_action: {
+        en: 'Access denied: Your policy lacks permission to modify Firewall or Antivirus settings (canViewHelpdeskSecurityAvTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر تنظیمات فایروال یا آنتی‌ویروس سیستم کاربر است.',
+      },
+      browser_manage_tab: {
+        en: 'Access denied: Your policy does not permit accessing Browser Management tab (canViewHelpdeskBrowserManageTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب مدیریت مرورگرها (canViewHelpdeskBrowserManageTab) است.',
+      },
+      browser_manage_action: {
+        en: 'Access denied: Your policy lacks permission to execute Browser Management actions (canViewHelpdeskBrowserManageTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز اجرای عملیات مدیریت مرورگر روی سیستم کاربر است.',
+      },
+      maintenance_tab: {
+        en: 'Access denied: Your policy does not permit accessing System Repair, GPO & AD Members tab (canViewHelpdeskMaintenanceTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب تعمیر سیستم، GPO و اعضای AD (canViewHelpdeskMaintenanceTab) است.',
+      },
+      battery_tab: {
+        en: 'Access denied: Your policy does not permit accessing Battery Health Report tab (canViewHelpdeskBatteryTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب گزارش سلامت باتری (canViewHelpdeskBatteryTab) است.',
+      },
+      services_startup_tab: {
+        en: 'Access denied: Your policy does not permit accessing Services, Startup, MSConfig & Env Vars tab (canViewHelpdeskServicesStartupTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب سرویس‌ها، استارت‌آپ و MSConfig (canViewHelpdeskServicesStartupTab) است.',
+      },
+      services_startup_action: {
+        en: 'Access denied: Your policy lacks permission to modify Services, Startup, MSConfig, or Env Vars (canViewHelpdeskServicesStartupTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز تغییر سرویس‌ها، استارت‌آپ، MSConfig یا متغیرهای محیطی است.',
+      },
+      diagnostics_tab: {
+        en: 'Access denied: Your policy does not permit accessing Diagnostics & Reliability Monitor tab (canViewHelpdeskDiagnosticsTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب دیاگنوستیک و قابلیت اطمینان (canViewHelpdeskDiagnosticsTab) است.',
+      },
+      updates_tab: {
+        en: 'Access denied: Your policy does not permit accessing Windows Update, WSUS & System Info tab (canViewHelpdeskUpdatesTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب آپدیت ویندوز و WSUS (canViewHelpdeskUpdatesTab) است.',
+      },
+      updates_action: {
+        en: 'Access denied: Your policy lacks permission to install or uninstall Windows updates (canViewHelpdeskUpdatesTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز نصب یا حذف آپدیت‌های ویندوز سیستم کاربر است.',
+      },
+      history_tab: {
+        en: 'Access denied: Your policy does not permit viewing HelpDesk Connection History tab (canViewHelpdeskHistoryTab).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده تب تاریخچه اتصالات هلپ‌دسک (canViewHelpdeskHistoryTab) است.',
+      },
+      history_action: {
+        en: 'Access denied: Your policy lacks permission to delete HelpDesk Connection History records (canViewHelpdeskHistoryTab + canExecuteHelpdeskActions).',
+        fa: 'عدم دسترسی: پالیسی شما فاقد مجوز حذف سوابق تاریخچه اتصالات هلپ‌دسک است.',
       },
       event_viewer: {
         en: 'Access denied: Your policy does not permit viewing endpoint Event Viewer logs (canViewHelpdeskEventViewer).',
@@ -8464,6 +8734,24 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskCredentials: canViewCredentials,
       canManageHelpdeskCredentials: canManageCredentials,
       canExecuteHelpdeskCommands: canExecuteCommands,
+      canViewHelpdeskHealthTab: canHealthTab,
+      canViewHelpdeskLoginsTab: canLoginsTab,
+      canViewHelpdeskDisksSharesTab: canDisksSharesTab,
+      canViewHelpdeskUserProfilesTab: canUserProfilesTab,
+      canViewHelpdeskHardwareTab: canHardwareTab,
+      canViewHelpdeskNetworkTab: canNetworkTab,
+      canViewHelpdeskSwitchPortTab: canSwitchPortTab,
+      canViewHelpdeskPrintersTab: canPrintersTab,
+      canViewHelpdeskProgramsTab: canProgramsTab,
+      canViewHelpdeskRegionFontsTab: canRegionFontsTab,
+      canViewHelpdeskSecurityAvTab: canSecurityAvTab,
+      canViewHelpdeskBrowserManageTab: canBrowserManageTab,
+      canViewHelpdeskMaintenanceTab: canMaintenanceTab,
+      canViewHelpdeskBatteryTab: canBatteryTab,
+      canViewHelpdeskServicesStartupTab: canServicesStartupTab,
+      canViewHelpdeskDiagnosticsTab: canDiagnosticsTab,
+      canViewHelpdeskUpdatesTab: canUpdatesTab,
+      canViewHelpdeskHistoryTab: canHistoryTab,
     },
   };
 }
@@ -8979,7 +9267,7 @@ apiRouter.post('/helpdesk/exceptions/inspect-endpoint', async (req: Request, res
 // GET /helpdesk/history - Paginated HelpDesk connection history (scoped per operator unless full access)
 apiRouter.get('/helpdesk/history', async (req: Request, res: Response) => {
   try {
-    const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+    const auth = await resolveHelpdeskAuth(req, 'history_tab');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
@@ -9017,7 +9305,7 @@ apiRouter.get('/helpdesk/history', async (req: Request, res: Response) => {
 // DELETE /helpdesk/history/:id - Remove single connection history item (owner or full access)
 apiRouter.delete('/helpdesk/history/:id', async (req: Request, res: Response) => {
   try {
-    const auth = await resolveHelpdeskAuth(req, 'actions');
+    const auth = await resolveHelpdeskAuth(req, 'history_action');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
@@ -9072,7 +9360,7 @@ apiRouter.delete('/helpdesk/history/:id', async (req: Request, res: Response) =>
 // DELETE /helpdesk/history - Clear connection history records (own records unless full access)
 apiRouter.delete('/helpdesk/history', async (req: Request, res: Response) => {
   try {
-    const auth = await resolveHelpdeskAuth(req, 'actions');
+    const auth = await resolveHelpdeskAuth(req, 'history_action');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
@@ -9117,7 +9405,7 @@ apiRouter.delete('/helpdesk/history', async (req: Request, res: Response) => {
 
 // POST /helpdesk/health - Module 1: Read-Only Endpoint System Health & Live Processes
 apiRouter.post('/helpdesk/health', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'health_view');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -9210,7 +9498,7 @@ apiRouter.post('/helpdesk/health', async (req: Request, res: Response) => {
 
 // POST /helpdesk/computer/rename - Rename Endpoint Hostname (Windows Rename-Computer / Linux hostnamectl)
 apiRouter.post('/helpdesk/computer/rename', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'health_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -9285,7 +9573,7 @@ apiRouter.post('/helpdesk/computer/rename', async (req: Request, res: Response) 
 
 // POST /helpdesk/network/snapshot - Module 2: Read-Only Endpoint Network Adapters & Proxy Snapshot
 apiRouter.post('/helpdesk/network/snapshot', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'network_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -9330,7 +9618,7 @@ apiRouter.post('/helpdesk/network/snapshot', async (req: Request, res: Response)
 
 // POST /helpdesk/switch-port - Locate physical switch port & uplink path for endpoint IP/MAC via SSH-managed switches in Devices
 apiRouter.post('/helpdesk/switch-port', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'switch_port_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -10748,7 +11036,7 @@ apiRouter.post('/helpdesk/fortigate-monitor/export', async (req: Request, res: R
 
 // POST /helpdesk/network/probe - Module 2: Endpoint-Side Ping / TCP Port / DNS / NSLookup / Tracert / HTTP / ARP Probe
 apiRouter.post('/helpdesk/network/probe', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'network_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -10826,7 +11114,7 @@ apiRouter.post('/helpdesk/network/probe', async (req: Request, res: Response) =>
 
 // POST /helpdesk/network/action - Module 2: Safe Allowlisted Network Reset (Flush DNS / Renew IP)
 apiRouter.post('/helpdesk/network/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -10906,7 +11194,7 @@ apiRouter.post('/helpdesk/network/action', async (req: Request, res: Response) =
 
 // POST /helpdesk/network/adapter - Update Endpoint NIC IPv4 (DHCP/Static) & DNS Servers
 apiRouter.post('/helpdesk/network/adapter', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -10968,7 +11256,7 @@ apiRouter.post('/helpdesk/network/adapter', async (req: Request, res: Response) 
 
 // POST /helpdesk/network/hosts - Manage Local DNS hosts File (Add / Toggle / Delete)
 apiRouter.post('/helpdesk/network/hosts', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11025,7 +11313,7 @@ apiRouter.post('/helpdesk/network/hosts', async (req: Request, res: Response) =>
 
 // POST /helpdesk/network/proxy - Configure or Clear Endpoint OS Proxy (WinINet & WinHTTP)
 apiRouter.post('/helpdesk/network/proxy', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11083,7 +11371,7 @@ apiRouter.post('/helpdesk/network/proxy', async (req: Request, res: Response) =>
 
 // POST /helpdesk/network/route - Add or Delete Static IPv4 Route on Workstation
 apiRouter.post('/helpdesk/network/route', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11145,7 +11433,7 @@ apiRouter.post('/helpdesk/network/route', async (req: Request, res: Response) =>
 
 // POST /helpdesk/network/vpn - Create, Connect, Disconnect or Delete Endpoint VPN Connection
 apiRouter.post('/helpdesk/network/vpn', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'network_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11239,7 +11527,7 @@ apiRouter.post('/helpdesk/network/vpn', async (req: Request, res: Response) => {
 
 // POST /helpdesk/printers/status - Module 3: Read-Only Print Spooler, Printers & Queue Inspection
 apiRouter.post('/helpdesk/printers/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'printers_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11284,7 +11572,7 @@ apiRouter.post('/helpdesk/printers/status', async (req: Request, res: Response) 
 
 // POST /helpdesk/printers/action - Module 3: Strictly Scoped Print Spooler Repair (Restart / Clear Stuck Queue)
 apiRouter.post('/helpdesk/printers/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'printers_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11364,7 +11652,7 @@ apiRouter.post('/helpdesk/printers/action', async (req: Request, res: Response) 
 
 // POST /helpdesk/printers/set-default - Set Default Printer on Endpoint (Active User Profile + Session)
 apiRouter.post('/helpdesk/printers/set-default', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'printers_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11431,7 +11719,7 @@ apiRouter.post('/helpdesk/printers/set-default', async (req: Request, res: Respo
 
 // POST /helpdesk/printers/test-print - Send Test Page to Installed Printer
 apiRouter.post('/helpdesk/printers/test-print', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'printers_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11498,7 +11786,7 @@ apiRouter.post('/helpdesk/printers/test-print', async (req: Request, res: Respon
 
 // POST /helpdesk/profiles/list - Inspect All Endpoint User Profiles, Disk Footprint & Status
 apiRouter.post('/helpdesk/profiles/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'user_profiles_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11547,7 +11835,7 @@ apiRouter.post('/helpdesk/profiles/list', async (req: Request, res: Response) =>
 
 // POST /helpdesk/profiles/action - Manage User Profile (Clean Temp, Repair .bak, Unload Hive, or Safe Delete)
 apiRouter.post('/helpdesk/profiles/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'user_profiles_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11650,7 +11938,7 @@ apiRouter.post('/helpdesk/profiles/action', async (req: Request, res: Response) 
 
 // POST /helpdesk/printers/delete - Uninstall/Remove Printer from Endpoint (Machine & Active User Profile)
 apiRouter.post('/helpdesk/printers/delete', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'printers_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11720,7 +12008,7 @@ apiRouter.post('/helpdesk/printers/delete', async (req: Request, res: Response) 
 
 // POST /helpdesk/printers/server/list - List Shared Printers on a Print Server from Workstation Context
 apiRouter.post('/helpdesk/printers/server/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'printers_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11782,7 +12070,7 @@ apiRouter.post('/helpdesk/printers/server/list', async (req: Request, res: Respo
 
 // POST /helpdesk/printers/install - Connect & Install Print Server Printer on User Workstation
 apiRouter.post('/helpdesk/printers/install', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'printers_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11872,7 +12160,7 @@ apiRouter.post('/helpdesk/printers/install', async (req: Request, res: Response)
 
 // POST /helpdesk/shares/status - Read Mapped Network Drives & User Profiles on Workstation
 apiRouter.post('/helpdesk/shares/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11917,7 +12205,7 @@ apiRouter.post('/helpdesk/shares/status', async (req: Request, res: Response) =>
 
 // POST /helpdesk/shares/server/list - Browse Shared Folders on a File Server from Workstation Context
 apiRouter.post('/helpdesk/shares/server/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -11979,7 +12267,7 @@ apiRouter.post('/helpdesk/shares/server/list', async (req: Request, res: Respons
 
 // POST /helpdesk/shares/map - Map Shared Folder for Active User, Specific User(s), or All Users on Workstation
 apiRouter.post('/helpdesk/shares/map', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12075,7 +12363,7 @@ apiRouter.post('/helpdesk/shares/map', async (req: Request, res: Response) => {
 
 // POST /helpdesk/shares/disconnect - Disconnect / Remove Mapped Share from User Profile or Workstation
 apiRouter.post('/helpdesk/shares/disconnect', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12163,7 +12451,7 @@ apiRouter.post('/helpdesk/shares/disconnect', async (req: Request, res: Response
 
 // POST /helpdesk/shares/registry/backup - Read-only ordered backup strictly from HKEY_USERS\<SID>\Network
 apiRouter.post('/helpdesk/shares/registry/backup', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12244,7 +12532,7 @@ apiRouter.post('/helpdesk/shares/registry/backup', async (req: Request, res: Res
 
 // GET /helpdesk/shares/registry/backups - List stored registry backups (optionally filtered by targetIp)
 apiRouter.get('/helpdesk/shares/registry/backups', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12276,7 +12564,7 @@ apiRouter.get('/helpdesk/shares/registry/backups', async (req: Request, res: Res
 
 // POST /helpdesk/shares/registry/parse - Parse & strictly validate uploaded .reg / .json backup (Network keys ONLY)
 apiRouter.post('/helpdesk/shares/registry/parse', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12308,7 +12596,7 @@ apiRouter.post('/helpdesk/shares/registry/parse', async (req: Request, res: Resp
 
 // POST /helpdesk/shares/registry/restore - Ordered restore strictly to HKEY_USERS\<SID>\Network\<Letter>
 apiRouter.post('/helpdesk/shares/registry/restore', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12401,7 +12689,7 @@ apiRouter.post('/helpdesk/shares/registry/restore', async (req: Request, res: Re
 
 // DELETE /helpdesk/shares/registry/backups/:id - Delete a saved network drive registry backup
 apiRouter.delete('/helpdesk/shares/registry/backups/:id', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12610,7 +12898,7 @@ apiRouter.post('/helpdesk/process/terminate', async (req: Request, res: Response
 
 // POST /helpdesk/temp/scan - Module 6: Read-Only Confined Temp Folder Scan
 apiRouter.post('/helpdesk/temp/scan', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12740,7 +13028,7 @@ apiRouter.post('/helpdesk/temp/clean', async (req: Request, res: Response) => {
 
 // POST /helpdesk/gpo/status - Module 7: Read-Only Group Policy & Domain Inspection
 apiRouter.post('/helpdesk/gpo/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'maintenance_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12848,7 +13136,7 @@ apiRouter.post('/helpdesk/gpo/refresh', async (req: Request, res: Response) => {
 
 // POST /helpdesk/sysinfo - Detailed Windows/Linux System Info, Boot Time, RAM, Domain & Installed Updates (HotFixes)
 apiRouter.post('/helpdesk/sysinfo', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'updates_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12898,7 +13186,7 @@ apiRouter.post('/helpdesk/sysinfo', async (req: Request, res: Response) => {
 
 // POST /helpdesk/disks/status - Disk Media Detection (HDD vs SSD/NVMe) & Volume Health
 apiRouter.post('/helpdesk/disks/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_or_maintenance_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12946,7 +13234,7 @@ apiRouter.post('/helpdesk/disks/status', async (req: Request, res: Response) => 
 
 // POST /helpdesk/virtual-memory/status - Inspect Pagefile (Windows) / Swap (Linux) & Eligible Drives
 apiRouter.post('/helpdesk/virtual-memory/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -12995,7 +13283,7 @@ apiRouter.post('/helpdesk/virtual-memory/status', async (req: Request, res: Resp
 
 // POST /helpdesk/virtual-memory/manage - Configure Windows Pagefile or Linux Swap Space
 apiRouter.post('/helpdesk/virtual-memory/manage', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'disks_shares_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14253,7 +14541,7 @@ apiRouter.post('/helpdesk/power', async (req: Request, res: Response) => {
 
 // POST /helpdesk/battery - Laptop Battery Health, Cycle Count & Capacity History Report
 apiRouter.post('/helpdesk/battery', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'battery_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14308,7 +14596,7 @@ apiRouter.post('/helpdesk/battery', async (req: Request, res: Response) => {
 
 // POST /helpdesk/logons - Workstation User Logon History, Last Login & Live Active Session Inspection
 apiRouter.post('/helpdesk/logons', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'logins_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14375,7 +14663,7 @@ apiRouter.post('/helpdesk/logons', async (req: Request, res: Response) => {
 
 // POST /helpdesk/logons/session-action - Lock Workstation Screen or Sign Out (Logoff) Interactive User Session
 apiRouter.post('/helpdesk/logons/session-action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'logins_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14632,7 +14920,7 @@ apiRouter.post('/helpdesk/browser-history', async (req: Request, res: Response) 
 
 // POST /helpdesk/browser-manage/inspect - Inspect installed browsers, versions, profiles, proxy, homepage, cache/cookies & extensions (NO browsing history)
 apiRouter.post('/helpdesk/browser-manage/inspect', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'browser_manage_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14663,7 +14951,7 @@ apiRouter.post('/helpdesk/browser-manage/inspect', async (req: Request, res: Res
 
 // POST /helpdesk/browser-manage/bookmarks-backup - Backup live bookmarks (Netscape HTML + JSON) from endpoint browser profiles (NO browsing history)
 apiRouter.post('/helpdesk/browser-manage/bookmarks-backup', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'browser_manage_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -14722,7 +15010,7 @@ apiRouter.post('/helpdesk/browser-manage/bookmarks-backup', async (req: Request,
 
 // POST /helpdesk/browser-manage/action - Execute remote browser management action (Proxy, Homepage, Cookies, Cache, Close Process, Repair Locks, Clear HSTS/Policies)
 apiRouter.post('/helpdesk/browser-manage/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'browser_manage_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15160,7 +15448,7 @@ apiRouter.post('/helpdesk/command/complete', async (req: Request, res: Response)
 
 // POST /helpdesk/updates/status - Inspect WSUS Policy, Pending Reboot & Scan Available Updates (WSUS vs Internet)
 apiRouter.post('/helpdesk/updates/status', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'updates_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15219,7 +15507,7 @@ apiRouter.post('/helpdesk/updates/status', async (req: Request, res: Response) =
 
 // POST /helpdesk/updates/install - Download & Install Windows Updates (Follows WSUS Policy or Internet)
 apiRouter.post('/helpdesk/updates/install', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'updates_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15275,7 +15563,7 @@ apiRouter.post('/helpdesk/updates/install', async (req: Request, res: Response) 
 
 // POST /helpdesk/updates/uninstall - Safely Uninstall Installed KB Update (wusa / DISM)
 apiRouter.post('/helpdesk/updates/uninstall', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'updates_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15328,7 +15616,7 @@ apiRouter.post('/helpdesk/updates/uninstall', async (req: Request, res: Response
 
 // POST /helpdesk/programs/list - Inspect Installed Applications (Machine + Active User Profiles / Linux Packages)
 apiRouter.post('/helpdesk/programs/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'programs_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15378,7 +15666,7 @@ apiRouter.post('/helpdesk/programs/list', async (req: Request, res: Response) =>
 
 // POST /helpdesk/programs/uninstall - Safely Uninstall Installed Program Remotely (MSI / Silent EXE / APT / RPM)
 apiRouter.post('/helpdesk/programs/uninstall', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'programs_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15447,7 +15735,7 @@ apiRouter.post('/helpdesk/programs/uninstall', async (req: Request, res: Respons
 
 // POST /helpdesk/hardware/inventory - Inspect Full Hardware Inventory (CPU, RAM Slots/Speed, Motherboard, GPUs, Disks, NICs & Connected Peripherals)
 apiRouter.post('/helpdesk/hardware/inventory', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'hardware_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15502,7 +15790,7 @@ apiRouter.post('/helpdesk/hardware/inventory', async (req: Request, res: Respons
 
 // POST /helpdesk/services-startup/list - Inspect Windows Services & Startup Programs
 apiRouter.post('/helpdesk/services-startup/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15552,7 +15840,7 @@ apiRouter.post('/helpdesk/services-startup/list', async (req: Request, res: Resp
 
 // POST /helpdesk/services/action - Start, Stop, Restart, Pause, Resume or Change StartupType of a Service
 apiRouter.post('/helpdesk/services/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15632,7 +15920,7 @@ apiRouter.post('/helpdesk/services/action', async (req: Request, res: Response) 
 
 // POST /helpdesk/startup/action - Enable, Disable, Delete, or Add Startup Program
 apiRouter.post('/helpdesk/startup/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15718,7 +16006,7 @@ apiRouter.post('/helpdesk/startup/action', async (req: Request, res: Response) =
 
 // POST /helpdesk/msconfig-env/list - Inspect MSConfig Boot Options (bcdedit) & Environment Variables
 apiRouter.post('/helpdesk/msconfig-env/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15763,7 +16051,7 @@ apiRouter.post('/helpdesk/msconfig-env/list', async (req: Request, res: Response
 
 // POST /helpdesk/msconfig/action - Update MSConfig Boot Configuration or Launch msconfig.exe
 apiRouter.post('/helpdesk/msconfig/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15822,7 +16110,7 @@ apiRouter.post('/helpdesk/msconfig/action', async (req: Request, res: Response) 
 
 // POST /helpdesk/env-vars/action - Create, Update or Delete System/User Environment Variable
 apiRouter.post('/helpdesk/env-vars/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'services_startup_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15883,7 +16171,7 @@ apiRouter.post('/helpdesk/env-vars/action', async (req: Request, res: Response) 
 
 // POST /helpdesk/region-fonts/list - Inspect Time, TimeZone, Languages, Region & Installed Fonts
 apiRouter.post('/helpdesk/region-fonts/list', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -15933,7 +16221,7 @@ apiRouter.post('/helpdesk/region-fonts/list', async (req: Request, res: Response
 
 // POST /helpdesk/region/datetime - Configure Endpoint TimeZone, Date/Time, and NTP Sync
 apiRouter.post('/helpdesk/region/datetime', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16012,7 +16300,7 @@ apiRouter.post('/helpdesk/region/datetime', async (req: Request, res: Response) 
 
 // POST /helpdesk/region/languages - Configure 1st/2nd/3rd Input Languages & Regional System Locale
 apiRouter.post('/helpdesk/region/languages', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16081,7 +16369,7 @@ apiRouter.post('/helpdesk/region/languages', async (req: Request, res: Response)
 
 // POST /helpdesk/fonts/install - Upload and Install Font File (.ttf/.otf/.ttc/.fon) on Endpoint
 apiRouter.post('/helpdesk/fonts/install', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16146,7 +16434,7 @@ apiRouter.post('/helpdesk/fonts/install', async (req: Request, res: Response) =>
 
 // POST /helpdesk/fonts/delete - Remove Non-Protected Font from Endpoint
 apiRouter.post('/helpdesk/fonts/delete', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16212,7 +16500,7 @@ apiRouter.post('/helpdesk/fonts/delete', async (req: Request, res: Response) => 
 
 // POST /helpdesk/fonts/export - Export Single Font Binary (.ttf/.otf/.ttc/.fon) from Endpoint
 apiRouter.post('/helpdesk/fonts/export', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16263,7 +16551,7 @@ apiRouter.post('/helpdesk/fonts/export', async (req: Request, res: Response) => 
 
 // POST /helpdesk/fonts/export-archive - Export Filtered or Selected Fonts as .zip Archive
 apiRouter.post('/helpdesk/fonts/export-archive', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'region_fonts_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16319,7 +16607,7 @@ apiRouter.post('/helpdesk/fonts/export-archive', async (req: Request, res: Respo
 
 // POST /helpdesk/diagnostics/run - Execute Selected Live Endpoint Troubleshooting Diagnostics
 apiRouter.post('/helpdesk/diagnostics/run', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16376,7 +16664,7 @@ apiRouter.post('/helpdesk/diagnostics/run', async (req: Request, res: Response) 
 
 // POST /helpdesk/diagnostics/reliability - Collect Live System Reliability Monitor & Exception Codes
 apiRouter.post('/helpdesk/diagnostics/reliability', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16442,7 +16730,7 @@ apiRouter.post('/helpdesk/diagnostics/reliability', async (req: Request, res: Re
 
 // POST /helpdesk/security-av/inspect - Collect Windows Firewall Profiles/Rules + Defender + Installed 3rd-Party AVs
 apiRouter.post('/helpdesk/security-av/inspect', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  const auth = await resolveHelpdeskAuth(req, 'security_av_tab');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16497,7 +16785,7 @@ apiRouter.post('/helpdesk/security-av/inspect', async (req: Request, res: Respon
 
 // POST /helpdesk/security-av/antivirus/control - Start/Stop/Restart/Enable/Disable Installed Antivirus (with optional unlock password)
 apiRouter.post('/helpdesk/security-av/antivirus/control', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'security_av_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16584,7 +16872,7 @@ apiRouter.post('/helpdesk/security-av/antivirus/control', async (req: Request, r
 
 // POST /helpdesk/security-av/firewall/profile - Enable/Disable Firewall Profile (Domain, Private, Public, All, UFW, Firewalld)
 apiRouter.post('/helpdesk/security-av/firewall/profile', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'security_av_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16651,7 +16939,7 @@ apiRouter.post('/helpdesk/security-av/firewall/profile', async (req: Request, re
 
 // POST /helpdesk/security-av/firewall/rules/create - Create New Windows/UFW Firewall Rule
 apiRouter.post('/helpdesk/security-av/firewall/rules/create', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'security_av_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }
@@ -16736,7 +17024,7 @@ apiRouter.post('/helpdesk/security-av/firewall/rules/create', async (req: Reques
 
 // POST /helpdesk/security-av/firewall/rules/action - Enable, Disable, Allow, Block, or Delete Firewall Rule
 apiRouter.post('/helpdesk/security-av/firewall/rules/action', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'actions');
+  const auth = await resolveHelpdeskAuth(req, 'security_av_action');
   if (!auth.ok) {
     return sendHelpdeskAuthFailure(res, auth);
   }

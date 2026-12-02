@@ -113,6 +113,7 @@ export type PolicyModalTab =
   | 'identity'
   | 'navigation'
   | 'contracts_licenses'
+  | 'helpdesk_tabs'
   | 'helpdesk'
   | 'servers'
   | 'global'
@@ -189,6 +190,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
   const [hdBlockedUserInput, setHdBlockedUserInput] = useState('');
   const [hdBlockedLocalUserInput, setHdBlockedLocalUserInput] = useState('');
   const [hdCatalogSearch, setHdCatalogSearch] = useState('');
+  const [hdTabPermSearch, setHdTabPermSearch] = useState('');
 
   const [draftPolicy, setDraftPolicy] = useState<AccessPolicy | null>(() => {
     if (!initialPolicy) return null;
@@ -335,6 +337,41 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canExecuteHelpdeskCommands:
         initialPolicy.canExecuteHelpdeskCommands ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      ...((): Partial<AccessPolicy> => {
+        const isElev =
+          initialPolicy.id === 'policy-super-admin' ||
+          (initialPolicy.priority || 0) >= 100 ||
+          initialPolicy.id === 'policy-helpdesk';
+        const diagFallback = Boolean(isElev || (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics));
+        const maintFallback = Boolean(
+          diagFallback ||
+            (initialPolicy.canViewHelpdesk &&
+              (initialPolicy.canRunHelpdeskSystemRepair ||
+                initialPolicy.canRunHelpdeskGpupdate ||
+                initialPolicy.canInspectHelpdeskDomainUsers))
+        );
+        const histFallback = Boolean(isElev || initialPolicy.canViewHelpdesk);
+        return {
+          canViewHelpdeskHealthTab: initialPolicy.canViewHelpdeskHealthTab ?? diagFallback,
+          canViewHelpdeskLoginsTab: initialPolicy.canViewHelpdeskLoginsTab ?? diagFallback,
+          canViewHelpdeskDisksSharesTab: initialPolicy.canViewHelpdeskDisksSharesTab ?? diagFallback,
+          canViewHelpdeskUserProfilesTab: initialPolicy.canViewHelpdeskUserProfilesTab ?? diagFallback,
+          canViewHelpdeskHardwareTab: initialPolicy.canViewHelpdeskHardwareTab ?? diagFallback,
+          canViewHelpdeskNetworkTab: initialPolicy.canViewHelpdeskNetworkTab ?? diagFallback,
+          canViewHelpdeskSwitchPortTab: initialPolicy.canViewHelpdeskSwitchPortTab ?? diagFallback,
+          canViewHelpdeskPrintersTab: initialPolicy.canViewHelpdeskPrintersTab ?? diagFallback,
+          canViewHelpdeskProgramsTab: initialPolicy.canViewHelpdeskProgramsTab ?? diagFallback,
+          canViewHelpdeskRegionFontsTab: initialPolicy.canViewHelpdeskRegionFontsTab ?? diagFallback,
+          canViewHelpdeskSecurityAvTab: initialPolicy.canViewHelpdeskSecurityAvTab ?? diagFallback,
+          canViewHelpdeskBrowserManageTab: initialPolicy.canViewHelpdeskBrowserManageTab ?? diagFallback,
+          canViewHelpdeskMaintenanceTab: initialPolicy.canViewHelpdeskMaintenanceTab ?? maintFallback,
+          canViewHelpdeskBatteryTab: initialPolicy.canViewHelpdeskBatteryTab ?? diagFallback,
+          canViewHelpdeskServicesStartupTab: initialPolicy.canViewHelpdeskServicesStartupTab ?? diagFallback,
+          canViewHelpdeskDiagnosticsTab: initialPolicy.canViewHelpdeskDiagnosticsTab ?? diagFallback,
+          canViewHelpdeskUpdatesTab: initialPolicy.canViewHelpdeskUpdatesTab ?? diagFallback,
+          canViewHelpdeskHistoryTab: initialPolicy.canViewHelpdeskHistoryTab ?? histFallback,
+        };
+      })(),
       targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
       allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
       blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -856,6 +893,41 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canExecuteHelpdeskCommands:
           initialPolicy.canExecuteHelpdeskCommands ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        ...((): Partial<AccessPolicy> => {
+          const isElev =
+            initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.id === 'policy-helpdesk';
+          const diagFallback = Boolean(isElev || (initialPolicy.canViewHelpdesk && initialPolicy.canRunHelpdeskDiagnostics));
+          const maintFallback = Boolean(
+            diagFallback ||
+              (initialPolicy.canViewHelpdesk &&
+                (initialPolicy.canRunHelpdeskSystemRepair ||
+                  initialPolicy.canRunHelpdeskGpupdate ||
+                  initialPolicy.canInspectHelpdeskDomainUsers))
+          );
+          const histFallback = Boolean(isElev || initialPolicy.canViewHelpdesk);
+          return {
+            canViewHelpdeskHealthTab: initialPolicy.canViewHelpdeskHealthTab ?? diagFallback,
+            canViewHelpdeskLoginsTab: initialPolicy.canViewHelpdeskLoginsTab ?? diagFallback,
+            canViewHelpdeskDisksSharesTab: initialPolicy.canViewHelpdeskDisksSharesTab ?? diagFallback,
+            canViewHelpdeskUserProfilesTab: initialPolicy.canViewHelpdeskUserProfilesTab ?? diagFallback,
+            canViewHelpdeskHardwareTab: initialPolicy.canViewHelpdeskHardwareTab ?? diagFallback,
+            canViewHelpdeskNetworkTab: initialPolicy.canViewHelpdeskNetworkTab ?? diagFallback,
+            canViewHelpdeskSwitchPortTab: initialPolicy.canViewHelpdeskSwitchPortTab ?? diagFallback,
+            canViewHelpdeskPrintersTab: initialPolicy.canViewHelpdeskPrintersTab ?? diagFallback,
+            canViewHelpdeskProgramsTab: initialPolicy.canViewHelpdeskProgramsTab ?? diagFallback,
+            canViewHelpdeskRegionFontsTab: initialPolicy.canViewHelpdeskRegionFontsTab ?? diagFallback,
+            canViewHelpdeskSecurityAvTab: initialPolicy.canViewHelpdeskSecurityAvTab ?? diagFallback,
+            canViewHelpdeskBrowserManageTab: initialPolicy.canViewHelpdeskBrowserManageTab ?? diagFallback,
+            canViewHelpdeskMaintenanceTab: initialPolicy.canViewHelpdeskMaintenanceTab ?? maintFallback,
+            canViewHelpdeskBatteryTab: initialPolicy.canViewHelpdeskBatteryTab ?? diagFallback,
+            canViewHelpdeskServicesStartupTab: initialPolicy.canViewHelpdeskServicesStartupTab ?? diagFallback,
+            canViewHelpdeskDiagnosticsTab: initialPolicy.canViewHelpdeskDiagnosticsTab ?? diagFallback,
+            canViewHelpdeskUpdatesTab: initialPolicy.canViewHelpdeskUpdatesTab ?? diagFallback,
+            canViewHelpdeskHistoryTab: initialPolicy.canViewHelpdeskHistoryTab ?? histFallback,
+          };
+        })(),
         targetHelpdeskIpScope: initialPolicy.targetHelpdeskIpScope === 'selected' ? 'selected' : 'all',
         allowedHelpdeskIps: Array.isArray(initialPolicy.allowedHelpdeskIps) ? initialPolicy.allowedHelpdeskIps : [],
         blockedHelpdeskIps: Array.isArray(initialPolicy.blockedHelpdeskIps) ? initialPolicy.blockedHelpdeskIps : [],
@@ -1926,15 +1998,55 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canExportServers: enabled,
         canImportServers: enabled,
         canExportSchematic: enabled,
-        canViewHelpdeskUsers: enabled,
-        canViewHelpdeskGroups: enabled,
-        canViewHelpdeskSwitchLocator: enabled,
-        canViewHelpdeskFortigate: enabled,
-        canViewHelpdeskFortigateMonitor: enabled,
-        canExportHelpdeskFortigateReports: enabled,
+        canBatchOperate: enabled,
+        canViewSessionRecordings: enabled,
+        canPlaybackSessionRecordings: enabled,
+        canDownloadSessionRecordings: enabled,
+        canDeleteSessionRecordings: enabled,
+        canManageSessionRecordingLegalHold: enabled,
+        canManageSessionRecordingSettings: enabled,
+      };
+    });
+  };
+
+  const setAllHelpdeskEndpointTabs = (enabled: boolean) => {
+    setDraftPolicy((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        canViewHelpdeskHealthTab: enabled,
+        canViewHelpdeskLoginsTab: enabled,
+        canViewHelpdeskDisksSharesTab: enabled,
+        canViewHelpdeskUserProfilesTab: enabled,
+        canViewHelpdeskHardwareTab: enabled,
+        canViewHelpdeskNetworkTab: enabled,
+        canViewHelpdeskSwitchPortTab: enabled,
+        canViewHelpdeskPrintersTab: enabled,
+        canViewHelpdeskEventViewer: enabled,
+        canViewHelpdeskProgramsTab: enabled,
+        canViewHelpdeskRegionFontsTab: enabled,
+        canViewHelpdeskSecurityAvTab: enabled,
+        canViewHelpdeskCredentials: enabled,
+        canViewHelpdeskBrowserManageTab: enabled,
+        canViewHelpdeskBrowserHistory: enabled,
+        canViewHelpdeskMaintenanceTab: enabled,
+        canViewHelpdeskBatteryTab: enabled,
+        canViewHelpdeskServicesStartupTab: enabled,
+        canViewHelpdeskDiagnosticsTab: enabled,
+        canViewHelpdeskUpdatesTab: enabled,
+        canExecuteHelpdeskCommands: enabled,
+        canViewHelpdeskHistoryTab: enabled,
+      };
+    });
+  };
+
+  const setAllHelpdeskOperations = (enabled: boolean) => {
+    setDraftPolicy((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
         canRunHelpdeskDiagnostics: enabled,
         canExecuteHelpdeskActions: enabled,
-        canViewHelpdeskEventViewer: enabled,
         canTerminateHelpdeskProcesses: enabled,
         canCleanHelpdeskTemp: enabled,
         canRunHelpdeskGpupdate: enabled,
@@ -1945,17 +2057,23 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canManageHelpdeskExceptions: enabled,
         canSendHelpdeskMessage: enabled,
         canViewAllHelpdeskHistory: enabled,
-        canViewHelpdeskBrowserHistory: enabled,
-        canViewHelpdeskCredentials: enabled,
         canManageHelpdeskCredentials: enabled,
-        canExecuteHelpdeskCommands: enabled,
-        canBatchOperate: enabled,
-        canViewSessionRecordings: enabled,
-        canPlaybackSessionRecordings: enabled,
-        canDownloadSessionRecordings: enabled,
-        canDeleteSessionRecordings: enabled,
-        canManageSessionRecordingLegalHold: enabled,
-        canManageSessionRecordingSettings: enabled,
+        canExportHelpdeskFortigateReports: enabled,
+      };
+    });
+  };
+
+  const setAllHelpdeskWorkspacePages = (enabled: boolean) => {
+    setDraftPolicy((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        canViewHelpdesk: enabled,
+        canViewHelpdeskUsers: enabled,
+        canViewHelpdeskGroups: enabled,
+        canViewHelpdeskSwitchLocator: enabled,
+        canViewHelpdeskFortigate: enabled,
+        canViewHelpdeskFortigateMonitor: enabled,
       };
     });
   };
@@ -1987,6 +2105,13 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       labelFa: 'قراردادها، لایسنس و SSL',
       icon: FileCheck,
       color: 'text-emerald-400',
+    },
+    {
+      id: 'helpdesk_tabs',
+      labelEn: 'HelpDesk Tabs & Access',
+      labelFa: 'تب‌ها و دسترسی‌های هلپ‌دسک',
+      icon: Monitor,
+      color: 'text-sky-400',
     },
     {
       id: 'helpdesk',
@@ -2633,6 +2758,35 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
     );
   }, [draftPolicy]);
 
+  const helpdeskEnabledTabCount = useMemo(() => {
+    if (!draftPolicy) return 0;
+    const keys: Array<keyof AccessPolicy> = [
+      'canViewHelpdeskHealthTab',
+      'canViewHelpdeskLoginsTab',
+      'canViewHelpdeskDisksSharesTab',
+      'canViewHelpdeskUserProfilesTab',
+      'canViewHelpdeskHardwareTab',
+      'canViewHelpdeskNetworkTab',
+      'canViewHelpdeskSwitchPortTab',
+      'canViewHelpdeskPrintersTab',
+      'canViewHelpdeskEventViewer',
+      'canViewHelpdeskProgramsTab',
+      'canViewHelpdeskRegionFontsTab',
+      'canViewHelpdeskSecurityAvTab',
+      'canViewHelpdeskCredentials',
+      'canViewHelpdeskBrowserManageTab',
+      'canViewHelpdeskBrowserHistory',
+      'canViewHelpdeskMaintenanceTab',
+      'canViewHelpdeskBatteryTab',
+      'canViewHelpdeskServicesStartupTab',
+      'canViewHelpdeskDiagnosticsTab',
+      'canViewHelpdeskUpdatesTab',
+      'canExecuteHelpdeskCommands',
+      'canViewHelpdeskHistoryTab',
+    ];
+    return keys.filter((k) => Boolean((draftPolicy as any)[k])).length;
+  }, [draftPolicy]);
+
   if (!isOpen || !draftPolicy || isMinimized) return null;
 
   return createPortal(
@@ -2812,6 +2966,21 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                   }`}
                 />
                 <span>{isEn ? tab.labelEn : tab.labelFa}</span>
+                {tab.id === 'helpdesk_tabs' && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums font-bold ${
+                      helpdeskEnabledTabCount > 0
+                        ? isLightMode
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-sky-500/20 text-sky-300'
+                        : isLightMode
+                        ? 'bg-slate-200 text-slate-600'
+                        : 'bg-white/10 text-slate-400'
+                    }`}
+                  >
+                    {helpdeskEnabledTabCount}/22
+                  </span>
+                )}
                 {tab.id === 'helpdesk' && helpdeskRulesBadgeCount > 0 && (
                   <span
                     className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums font-bold ${
@@ -7168,259 +7337,6 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'از خروج غیرمجاز نقشه معماری شبکه، ساختار تفکیک VLANها و چیدمان فیزیکی رک‌ها توسط کاربران فاقد مجوز جلوگیری می‌کند.',
                       },
                       {
-                        key: 'canViewHelpdeskFortigate',
-                        labelEn: 'HelpDesk: FortiGate User, Bandwidth, Policy & VPN Inspector',
-                        labelFa: 'هلپ‌دسک: پایش کاربر، پهنای‌باند، پالیسی و VPN فورتی‌گیت',
-                        descEn: 'Access to FortiGate User, Bandwidth, Firewall Policy & FortiClient VPN Inspector via configured FortiGate API (inspection history isolated per operator except Super Admin)',
-                        descFa: 'دسترسی به صفحه استعلام کاربر و IP از فورتی‌گیت (احراز هویت اینترنت، مصرف پهنای‌باند، پالیسی‌ها و مسیرهای داخلی فورتی‌کلاینت؛ تاریخچه هر اپراتور مجزا و فقط سوپرادمین همه را می‌بیند)',
-                        what: 'Controls visibility and backend authorization for the FortiGate User, Traffic, Policy & VPN Inspector sub-page under HelpDesk.',
-                        whatFa: 'مجوز مشاهده و استفاده از صفحه پایش فورتی‌گیت در زیرمنوی هلپ‌دسک برای بررسی وضعیت اینترنت، مصرف لحظه‌ای ترافیک، پالیسی‌های مچ‌شده و مسیرهای داخلی فورتی‌کلاینت.',
-                        why: 'Lets HelpDesk engineers diagnose user internet auth, bandwidth usage, matched policies, and FortiClient VPN internal paths without direct FortiGate admin credentials.',
-                        whyFa: 'به کارشناسان هلپ‌دسک امکان می‌دهد بدون دسترسی مستقیم ادمین به فورتی‌گیت، وضعیت اینترنت کاربر، پهنای‌باند، پالیسی و مسیرهای VPN را عیب‌یابی کنند.',
-                      },
-                      {
-                        key: 'canViewHelpdeskFortigateMonitor',
-                        labelEn: 'HelpDesk: FortiGate Live Monitor Dashboard (WAN, Users, VPN & Sites)',
-                        labelFa: 'هلپ‌دسک: داشبورد مانیتور زنده فورتی‌گیت (اینترنت، کاربران، VPN و سایت‌ها)',
-                        descEn: 'Access to global & per-user FortiGate Live Monitor dashboard including WAN bandwidth charts, active Auth/VPN rosters, top visited sites, and FortiGate-native windows',
-                        descFa: 'دسترسی به داشبورد کلی و تک‌کاربره مانیتور زنده فورتی‌گیت شامل نمودار وضعیت اینترنت‌ها، لیست کاربران احرازهویت‌شده و VPN و سایت‌های پربازدید',
-                        what: 'Controls visibility and backend authorization for the FortiGate Live Monitor dashboard under HelpDesk.',
-                        whatFa: 'مجوز مشاهده و استفاده از صفحه مانیتور زنده فورتی‌گیت در زیرمنوی هلپ‌دسک برای پایش تجمیعی و تک‌کاربره وضعیت اینترنت، کاربران آنلاین و VPN.',
-                        why: 'Ensures only authorized HelpDesk, NOC, or security personnel can inspect organization-wide internet usage, connected VPN users, and visited domain analytics.',
-                        whyFa: 'از مشاهده غیرمجاز آمار ترافیک کاربران، لیست اتصالات VPN و سایت‌های پربازدید سازمان جلوگیری می‌کند.',
-                      },
-                      {
-                        key: 'canExportHelpdeskFortigateReports',
-                        labelEn: 'HelpDesk: Export FortiGate Monitor HTML & PDF Reports (Strict RBAC)',
-                        labelFa: 'هلپ‌دسک: دریافت خروجی گزارش HTML و PDF از فورتی‌گیت مانیتور',
-                        descEn: 'Download standalone interactive HTML reports and print formatted PDF dossiers (global overview & single-user focus) with PostgreSQL audit logging',
-                        descFa: 'مجوز دریافت خروجی گزارش شکیل HTML و چاپ/ذخیره PDF از نمای کلی یا گزارش تک‌کاربره فورتی‌گیت مانیتور همراه با ثبت در لاگ ممیزی',
-                        what: 'Authorizes generating and downloading formatted HTML & PDF FortiGate Monitor traffic, user, VPN, and website reports via POST /api/helpdesk/fortigate-monitor/export.',
-                        whatFa: 'مجوز تولید و دانلود گزارش‌های مدیریتی HTML و PDF از داشبورد فورتی‌گیت مانیتور (شامل نمودارها، مصرف پهنای‌باند، کاربران VPN/Auth و سایت‌های پربازدید) برای کل سازمان یا یک کاربر خاص.',
-                        why: 'Separates report exfiltration rights from dashboard viewing so routine operators can monitor live status without exporting sensitive browsing/VPN telemetry outside the portal.',
-                        whyFa: 'امکان مشاهده داشبورد را از مجوز خروج اطلاعات گزارش (Export) جدا می‌کند تا فقط افراد مجاز بتوانند گزارش‌های حساس کاربران، VPN و وب‌گردی را به شکل فایل خروجی بگیرند.',
-                      },
-                      {
-                        key: 'canViewHelpdeskSwitchLocator',
-                        labelEn: 'HelpDesk: Switch Port & Path Locator',
-                        labelFa: 'هلپ‌دسک: ردیاب پورت سوئیچ و مسیر شبکه (Switch Locator)',
-                        descEn: 'Access to standalone HelpDesk Switch Port & Physical Network Path Locator (lookup history isolated per operator except Super Admin)',
-                        descFa: 'دسترسی به صفحه ردیاب پورت سوئیچ و مسیر فیزیکی شبکه بر اساس IP یا MAC (تاریخچه هر اپراتور مجزا و فقط سوپرادمین همه را می‌بیند)',
-                        what: 'Controls visibility and backend authorization for the standalone HelpDesk Physical Switch Port & Network Path Locator sub-page.',
-                        whatFa: 'مجوز مشاهده در منوی سایدبار و استفاده از صفحه مستقل ردیاب پورت سوئیچ و مسیر شبکه در زیرمجموعه هلپ‌دسک.',
-                        why: 'Allows HelpDesk and NOC technicians to trace workstation switch ports safely without full switch administration rights.',
-                        whyFa: 'امکان ردیابی پورت متصل و مسیر فیزیکی سیستم‌های کاربران را برای پشتیبانی و NOC بدون دسترسی تغییر تنظیمات سوئیچ فراهم می‌کند.',
-                      },
-                      {
-                        key: 'canViewHelpdeskUsers',
-                        labelEn: 'HelpDesk: AD & User Support Inspector',
-                        labelFa: 'هلپ‌دسک: پشتیبانی کاربران اکتیو دایرکتوری (User Support)',
-                        descEn: 'Access to Active Directory & User Support HelpDesk page (AD profile, Exchange quota, and operator-scoped check history)',
-                        descFa: 'دسترسی به صفحه پشتیبانی کاربران و اکانت‌های دامین (پروفایل AD، میل‌باکس و تاریخچه مجزای اپراتور)',
-                        what: 'Controls visibility and backend authorization for the Active Directory & User Support HelpDesk page independently of workstation remote diagnostics.',
-                        whatFa: 'مجوز مشاهده و استفاده از صفحه پشتیبانی کاربران اکتیو دایرکتوری و استعلام میل‌باکس مستقل از دسترسی ریموت به سیستم کاربران.',
-                        why: 'Allows assigning AD user lookup rights to service-desk agents without granting remote workstation control.',
-                        whyFa: 'امکان تفکیک دسترسی استعلام اکانت‌های AD و ایمیل را برای کارشناسان میز خدمت بدون نیاز به دسترسی ریموت سیستم فراهم می‌کند.',
-                      },
-                      {
-                        key: 'canViewHelpdeskGroups',
-                        labelEn: 'HelpDesk: AD & Group Support Inspector',
-                        labelFa: 'هلپ‌دسک: پشتیبانی گروه‌های اکتیو دایرکتوری (Group Support)',
-                        descEn: 'Access to Active Directory & Group Support HelpDesk page (creator, OU, members, plain ACLs, and operator-scoped check history)',
-                        descFa: 'دسترسی به صفحه پشتیبانی گروه‌های اکتیو دایرکتوری (سازنده، مسیر OU، اعضا، پرمیژن‌ها و تاریخچه مجزای اپراتور)',
-                        what: 'Controls visibility and backend authorization for the Active Directory & Group Support HelpDesk workspace.',
-                        whatFa: 'مجوز مشاهده و استعلام اطلاعات کامل گروه‌های اکتیو دایرکتوری (تاریخ ساخت، سازنده، اعضا و سطح دسترسی).',
-                        why: 'Separates AD group auditing from user/workstation support under least-privilege access governance.',
-                        whyFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به صورت مستقل از پشتیبانی ایستگاه‌های کاری کنترل می‌کند.',
-                      },
-                      {
-                        key: 'canRunHelpdeskDiagnostics',
-                        labelEn: 'HelpDesk: Read-Only Health, Process & Network Diagnostics',
-                        labelFa: 'هلپ‌دسک: مشاهده سلامت سیستم، پروسس‌ها، عیب‌یابی شبکه و صف پرینت (فقط‌خواندنی)',
-                        descEn: 'Run read-only CPU/RAM/Disk/Process telemetry, endpoint Ping/Port/DNS tests, and printer queue inspection',
-                        descFa: 'اجرای پایش فقط‌خواندنی سلامت و پروسس‌ها، تست پینگ/پورت/DNS از داخل سیستم کاربر و مشاهده صف پرینت',
-                        what: 'Permits read-only single-host diagnostics inside the HelpDesk workspace without modifying workstation state',
-                        whatFa: 'مجوز اجرای بررسی‌های فقط‌خواندنی روی یک سیستم مشخص در صفحه HelpDesk بدون ایجاد هیچ تغییری روی سیستم کاربر.',
-                        why: 'Allows Tier-1 support and observers to diagnose performance, network, and printing issues safely with zero mutation risk',
-                        whyFa: 'به کارشناسان سطح ۱ اجازه می‌دهد مشکلات کندی، شبکه و پرینتر را بدون ریسک تغییر در سیستم کاربر عیب‌یابی کنند.',
-                      },
-                      {
-                        key: 'canExecuteHelpdeskActions',
-                        labelEn: 'HelpDesk: Safe Remediation Actions (Flush DNS, Renew IP, Spooler Repair)',
-                        labelFa: 'هلپ‌دسک: اجرای اقدامات تعمیری امن (Flush DNS، Renew IP و تعمیر Print Spooler)',
-                        descEn: 'Execute allowlisted safe resets protected by single-host anti-ransomware rate limits',
-                        descFa: 'اجرای دکمه‌های تعمیری ثابت و مجاز (پاک‌سازی DNS، تمدید IP، ری‌استارت و پاک‌سازی صف Spooler) با مدارقطع‌کن ضدباج‌افزار',
-                        what: 'Authorizes fixed, hardcoded single-host repair actions (Flush DNS, Renew DHCP IP, Restart Print Spooler, Clear Stuck Print Queue)',
-                        whatFa: 'مجوز اجرای عملیات تعمیری ثابت و غیرآزاد روی یک سیستم مشخص شامل Flush DNS، Renew IP، ری‌استارت سرویس Spooler و پاک‌سازی صف گیرکرده پرینت.',
-                        why: 'Separates state-changing remediation from read-only telemetry and enforces anti-ransomware rate-limit caps and audit trails',
-                        whyFa: 'عملیات تغییردهنده را از مشاهده جدا می‌کند و تحت محدودیت نرخ ضدباج‌افزار و لاگ ممیزی قرار می‌دهد.',
-                      },
-                      {
-                        key: 'canViewHelpdeskEventViewer',
-                        labelEn: 'HelpDesk: Event Viewer & Human Error Diagnostics (Read-Only)',
-                        labelFa: 'هلپ‌دسک: مشاهده Event Viewer و تحلیل انسانی کد خطاها (فقط‌خواندنی)',
-                        descEn: 'Inspect recent System/Application Critical, Error, and Warning events with plain-language root-cause analysis',
-                        descFa: 'خواندن خطاهای اخیر System/Application سیستم کاربر همراه با توضیح دقیق و انسانی علت هر کد خطا',
-                        what: 'Permits read-only retrieval of Windows Event Viewer / Linux journalctl logs paired with human-readable cause & remediation guidance',
-                        whatFa: 'مجوز خواندن فقط‌خواندنی لاگ‌های Event Viewer ویندوز (یا journalctl لینوکس) همراه با ترجمه انسانی کد خطاها و راهکار پیشنهادی.',
-                        why: 'Enables fast troubleshooting of crashes, disk errors, GPO failures, and DNS outages without logging into the user desktop',
-                        whyFa: 'امکان تشخیص سریع علت کرش برنامه‌ها، خطای هارد، قطعی DNS و خطاهای GPO را بدون مزاحمت برای کاربر فراهم می‌کند.',
-                      },
-                      {
-                        key: 'canTerminateHelpdeskProcesses',
-                        labelEn: 'HelpDesk: Terminate Allowed User Applications (Protected OS/AV Locked)',
-                        labelFa: 'هلپ‌دسک: بستن برنامه‌های کاربری هنگ‌کرده (پروسس‌های سیستمی و آنتی‌ویروس قفل)',
-                        descEn: 'Safely end frozen user apps (Chrome, Excel, Outlook, etc.) while hard-blocking OS & Antivirus/EDR processes',
-                        descFa: 'بستن ایمن برنامه‌های کاربری هنگ‌کرده (کروم، اکسل، اوت‌لوک و...) با محافظت سخت‌گیرانه از پروسس‌های سیستم‌عامل و آنتی‌ویروس',
-                        what: 'Allows ending non-protected user-session processes verified by both PID and exact Process Name under anti-ransomware rate limits',
-                        whatFa: 'مجوز پایان دادن به پروسس‌های کاربری غیرحساس با تطبیق همزمان PID و نام پروسس؛ پروسس‌های هسته ویندوز و آنتی‌ویروس‌ها به صورت سخت مسدود هستند.',
-                        why: 'Resolves frozen user apps quickly while preventing accidental system crashes or ransomware-style antivirus tampering',
-                        whyFa: 'مشکل هنگ کردن نرم‌افزارهای کاربر را سریع حل می‌کند بدون آنکه امکان توقف سرویس‌های امنیتی یا سیستم‌عامل وجود داشته باشد.',
-                      },
-                      {
-                        key: 'canCleanHelpdeskTemp',
-                        labelEn: 'HelpDesk: Safe Confined Temp & Recycle Bin Cleanup',
-                        labelFa: 'هلپ‌دسک: پاک‌سازی امن پوشه‌های Temp و تخلیه سطل زباله',
-                        descEn: 'Scan and remove unlocked temporary files inside Windows\\Temp, AppData\\Local\\Temp, and empty system Recycle Bin',
-                        descFa: 'اسکن و پاک‌سازی فایل‌های موقت درون Windows\\Temp و AppData\\Local\\Temp و خالی کردن سطل زباله (Recycle Bin) بدون امکان دسترسی به سایر مسیرها',
-                        what: 'Authorizes scanning and cleaning strictly hardcoded temporary directories to reclaim disk space safely',
-                        whatFa: 'مجوز اسکن و پاک‌سازی مسیرهای ثابت و محدودشده پوشه Temp جهت آزادسازی فضای دیسک C سیستم کاربر.',
-                        why: 'Prevents arbitrary file deletion by confining cleanup strictly to OS-standard Temp folders with full audit logging',
-                        whyFa: 'با محدود کردن پاک‌سازی به مسیرهای استاندارد Temp و ثبت در Audit Log، جلوی هرگونه حذف غیرمجاز فایل‌های کاربر را می‌گیرد.',
-                      },
-                      {
-                        key: 'canRunHelpdeskGpupdate',
-                        labelEn: 'HelpDesk: Group Policy Inspection & GPUpdate /Force',
-                        labelFa: 'هلپ‌دسک: مشاهده وضعیت Group Policy و اجرای gpupdate /force',
-                        descEn: 'View applied Domain GPOs and trigger non-disruptive Group Policy refresh on the workstation',
-                        descFa: 'مشاهده پالیسی‌های اعمال‌شده دامین (GPO) و اجرای فوری و بدون ری‌استارت دستور gpupdate /force روی سیستم کاربر',
-                        what: 'Permits reading applied GPO metadata and executing a fixed non-interactive gpupdate /force refresh',
-                        whatFa: 'مجوز بررسی وضعیت اعمال Group Policy و اجرای دکمه ثابت gpupdate /force بدون ری‌استارت ناخواسته سیستم کاربر.',
-                        why: 'Applies new AD permissions, mapped drives, and security policies immediately during a support call',
-                        whyFa: 'باعث اعمال فوری تغییرات Active Directory، دسترسی‌ها و پالیسی‌های جدید در همان لحظه تماس پشتیبانی می‌شود.',
-                      },
-                      {
-                        key: 'canRunHelpdeskSystemRepair',
-                        labelEn: 'HelpDesk: System Integrity & Disk Repair (SFC / DISM / HDD CHKDSK)',
-                        labelFa: 'هلپ‌دسک: تعمیر فایل‌های سیستمی، ایمیج ویندوز و بررسی دیسک (SFC / DISM / CHKDSK)',
-                        descEn: 'Run SFC verify/repair, DISM CheckHealth/ScanHealth/RestoreHealth, and safe CHKDSK (bad-sector scan strictly blocked on SSD/NVMe)',
-                        descFa: 'اجرای بررسی و تعمیر فایل‌های سیستمی (SFC)، تعمیر ایمیج ویندوز (DISM) و اسکن فایل‌سیستم/بدسکتور منحصراً روی هاردهای مکانیکی HDD',
-                        what: 'Authorizes hardcoded Windows integrity and image repair workflows (sfc, DISM, chkdsk) with automatic SSD/NVMe protection against chkdsk /r',
-                        whatFa: 'مجوز اجرای دستورات استاندارد بررسی و تعمیر سیستم‌عامل (sfc، DISM و chkdsk) با محافظت خودکار جهت منع اجرای bad-sector scan روی درایوهای SSD و NVMe.',
-                        why: 'Repairs corrupted OS binaries and schedules non-SSD disk checks remotely without granting arbitrary command shell access',
-                        whyFa: 'امکان رفع خرابی فایل‌های ویندوز و بررسی سلامت هاردهای مکانیکی را از راه دور بدون باز کردن شل آزاد فراهم می‌کند.',
-                      },
-                      {
-                        key: 'canInspectHelpdeskDomainUsers',
-                        labelEn: 'HelpDesk: Active Directory Domain Account Inspection (net user /domain)',
-                        labelFa: 'هلپ‌دسک: بررسی وضعیت اکانت کاربری دامین (net user /domain)',
-                        descEn: 'Check AD password last set, expiration, account active/lockout status, and local/global group memberships',
-                        descFa: 'استعلام وضعیت اکانت دامین شامل تاریخ آخرین تغییر رمز، انقضا، قفل بودن حساب و فهرست گروه‌های Local و Global',
-                        what: 'Permits read-only domain user inspection via sanitized net user <username> /domain queries',
-                        whatFa: 'مجوز استعلام فقط‌خواندنی مشخصات اکانت‌های دامین از طریق دستور کنترل‌شده net user /domain.',
-                        why: 'Allows HelpDesk technicians to diagnose locked or expired domain accounts immediately without full Domain Admin rights',
-                        whyFa: 'کارشناسان هلپ‌دسک می‌توانند علت عدم ورود کاربر (قفل شدن یا انقضای رمز) و عضویت گروه‌ها را سریعاً تشخیص دهند.',
-                      },
-                      {
-                        key: 'canUnlockHelpdeskDomainUsers',
-                        labelEn: 'HelpDesk: Unlock Locked AD Accounts & Manage AD Check History',
-                        labelFa: 'هلپ‌دسک: رفع قفل اکانت دامین و مدیریت تاریخچه بررسی‌های AD',
-                        descEn: 'Allow unlocking locked Active Directory user accounts (lockoutTime=0) and deleting AD user/group check history entries',
-                        descFa: 'مجوز باز کردن قفل اکانت‌های قفل‌شده اکتیو دایرکتوری (Unlock Account) و حذف سوابق تاریخچه بررسی کاربر/گروه دامین',
-                        what: 'Authorizes write-level AD lockout release (POST /helpdesk/user/unlock) and deletion of AD user/group check history records within active RBAC scope.',
-                        whatFa: 'اجازه اجرای عملیات نوشتاری رفع قفل حساب کاربری در اکتیو دایرکتوری و مدیریت حذف سوابق تاریخچه بررسی کاربر و گروه دامین.',
-                        why: 'Keeps Active Directory & User/Group Support strictly read-only for Tier-1 viewers while allowing Tier-2 operators to release lockouts safely.',
-                        whyFa: 'به مدیران اجازه می‌دهد نمایش اطلاعات کاربر/گروه دامین را به صورت فقط‌خواندنی (Read-Only) بدهند و دسترسی رفع قفل را فقط به کارشناسان مجاز واگذار کنند.',
-                      },
-                      {
-                        key: 'canPowerControlHelpdeskEndpoints',
-                        labelEn: 'HelpDesk: Remote Power Control (Force/Scheduled Shutdown & Restart)',
-                        labelFa: 'هلپ‌دسک: کنترل پاور از راه دور (خاموش کردن و ری‌استارت فوری/زمان‌بندی‌شده)',
-                        descEn: 'High-impact permission to remotely restart, shut down (immediate or scheduled), or abort pending shutdown on an endpoint',
-                        descFa: 'دسترسی حساس برای ری‌استارت فوری، خاموش کردن اجباری یا زمان‌بندی‌شده سیستم کاربر و لغو زمان‌بندی خاموشی (shutdown /a)',
-                        what: 'Grants explicit authority to execute remote shutdown /r, shutdown /s, and shutdown /a actions with full audit logging',
-                        whatFa: 'مجوز صریح اجرای خاموشی یا ری‌استارت فوری/زمان‌بندی‌شده و لغو آن روی ایستگاه کاری با ثبت کامل در لاگ ممیزی.',
-                        why: 'Separated as an opt-in high-impact permission so routine HelpDesk staff cannot accidentally power off active workstations',
-                        whyFa: 'به دلیل ریسک قطع ناگهانی کار کاربر به صورت مجزا و غیرفعال پیش‌فرض برای غیرمدیران طراحی شده تا فقط در صورت نیاز واگذار شود.',
-                      },
-                      {
-                        key: 'canManageHelpdeskExceptions',
-                        labelEn: 'HelpDesk: Manage Blocked IP, Local User & AD Exceptions',
-                        labelFa: 'هلپ‌دسک: مدیریت استثنائات و مسدودسازی اتصال (IP / کاربر لوکال / یوزر و گروه AD)',
-                        descEn: 'Create, enable/disable, edit, and delete HelpDesk exclusion rules that block HelpDesk connections to VIP workstations, IPs, local accounts, AD users, or AD groups',
-                        descFa: 'ایجاد، فعال/غیرفعال‌سازی، ویرایش و حذف قوانین استثنائات هلپ‌دسک برای جلوگیری از اتصال به آی‌پی‌ها، کاربران محلی، کاربران دامین و گروه‌های اکتیو دایرکتوری مشخص',
-                        what: 'Authorizes modifying PostgreSQL-enforced HelpDesk target blocklist rules across IPs, CIDRs, hostnames, local accounts, AD users, and AD security groups.',
-                        whatFa: 'مجوز مدیریت قوانین مسدودسازی و استثنائات اتصال در ماژول هلپ‌دسک (ذخیره و اعمال قطعی در سمت سرور و دیتابیس PostgreSQL).',
-                        why: 'Ensures only trusted security/infrastructure administrators can add or lift exclusions protecting sensitive executives, servers, or privileged AD groups.',
-                        whyFa: 'از حذف یا دور زدن محدودیت‌های امنیتی سیستم‌های حساس (مدیران ارشد یا گروه‌های ویژه AD) توسط اپراتورهای عادی جلوگیری می‌کند.',
-                      },
-                      {
-                        key: 'canSendHelpdeskMessage',
-                        labelEn: 'HelpDesk & Servers: Send Interactive Message to Endpoint Screen / Terminal',
-                        labelFa: 'هلپ‌دسک و سرورها: ارسال پیام تعاملی روی صفحه سیستم کاربر / ترمینال',
-                        descEn: 'Authorize sending live screen popup notices (Windows msg.exe / desktop dialog) and Linux terminal broadcast messages (wall/write/notify)',
-                        descFa: 'مجوز ارسال پیام زنده روی مانیتور سیستم ویندوزی کاربر (پنجره اعلان روی صفحه) و پیام ترمینال لینوکس (wall / write)',
-                        what: 'Grants explicit permission to display immediate alert popups on remote workstation screens or broadcast messages to active Linux sessions.',
-                        whatFa: 'مجوز صریح برای ارسال و نمایش پیام فوری روی صفحه نمایش ایستگاه‌های کاری کاربران در ماژول هلپ‌دسک و ترمینال سرورهای لینوکس.',
-                        why: 'Separated strictly from standard HelpDesk actions so unauthorized operators cannot display disruptive or social-engineering popups on user screens unless Super Admin or explicitly permitted.',
-                        whyFa: 'به صورت سخت‌گیرانه از سایر دسترسی‌ها جدا شده است تا فقط سوپرادمین یا اپراتورهای دارای مجوز صریح بتوانند روی مانیتور کاربران پیام ارسال کنند.',
-                      },
-                      {
-                        key: 'canViewAllHelpdeskHistory',
-                        labelEn: 'HelpDesk: View & Manage All Operators Connection History',
-                        labelFa: 'هلپ‌دسک: مشاهده و مدیریت تاریخچه اتصالات تمامی اپراتورها',
-                        descEn: 'View, audit, and manage HelpDesk connection history across all technicians; when disabled, operators see only their own connections',
-                        descFa: 'مشاهده و مدیریت سوابق اتصال تمام کارشناسان در تاریخچه هلپ‌دسک؛ در صورت غیرفعال بودن، هر کارشناس فقط اتصالات خودش را می‌بیند',
-                        what: 'Expands the Connection History tab scope from operator-private records to organization-wide HelpDesk audit records.',
-                        whatFa: 'دامنه نمایش و مدیریت تب Connection History را از سوابق شخصی اپراتور به تاریخچه جامع همه کارشناسان گسترش می‌دهد.',
-                        why: 'Preserves operator privacy and least-privilege separation while letting managers and Super Admins audit all remote support sessions.',
-                        whyFa: 'حریم شخصی و اصل حداقل دسترسی میان اپراتورهای هلپ‌دسک را حفظ می‌کند و هم‌زمان امکان نظارت جامع را برای مدیران فراهم می‌سازد.',
-                      },
-                      {
-                        key: 'canViewHelpdeskBrowserHistory',
-                        labelEn: 'HelpDesk: Web Browser History & Report Export (Super Admin Default Only)',
-                        labelFa: 'هلپ‌دسک: تب مرورگر وب، تاریخچه بازدیدها و خروجی گزارش (HTML / Excel)',
-                        descEn: 'Inspect browser history across workstation user profiles (Chrome, Edge, Firefox, Brave, Opera) and export styled HTML & Excel reports. Disabled by default except for Super Admin.',
-                        descFa: 'مشاهده و تحلیل مهندسی تاریخچه مرورگرهای وب (Chrome، Edge، Firefox، Brave، Opera و ...) روی سیستم کاربر همراه با خروجی شکیل HTML و Excel (به‌صورت پیش‌فرض فقط برای سوپرادمین فعال است)',
-                        what: 'Authorizes the HelpDesk Web Browser sub-tab (POST /api/helpdesk/browser-history) to read browser history SQLite databases safely in temp copies.',
-                        whatFa: 'مجوز ورود به تب «مرورگر وب» در HelpDesk و خواندن ایمن پایگاه‌داده تاریخچه مرورگرهای کاربران سیستم هدف.',
-                        why: 'Web browsing history contains privacy-sensitive user activity and is locked by default for all non-Super-Admin roles unless explicitly granted.',
-                        whyFa: 'تاریخچه وبگردی جزو اطلاعات حساس کاربران است؛ بنابراین طبق اصل حداقل دسترسی به صورت پیش‌فرض برای همه نقش‌ها به‌جز سوپرادمین مسدود می‌باشد.',
-                      },
-                      {
-                        key: 'canViewHelpdeskCredentials',
-                        labelEn: 'HelpDesk: Credential Manager Metadata View (Zero-Password Mode)',
-                        labelFa: 'هلپ‌دسک: مشاهده فهرست کرندشیال‌های ویندوز کاربر (بدون افشای رمز عبور)',
-                        descEn: 'Inspect cached Windows Credential Manager targets, usernames, timestamps, and stale-vs-pwdLastSet indicators without ever reading or displaying passwords.',
-                        descFa: 'مشاهده فهرست متادیتای کرندشیال‌های کش‌شده ویندوز (نام هدف، یوزرنیم، تاریخ تغییر و تشخیص کرندشیال‌های قدیمی پس از تغییر رمز) بدون خواندن یا نمایش پسوردها',
-                        what: 'Permits read-only enumeration of credential metadata (TargetName, UserName, LastWritten, Persistence) in the active user vault while strictly zeroing out secret blobs.',
-                        whatFa: 'مجوز مشاهده فهرست اهداف ذخیره‌شده در Credential Manager نشست کاربر فعال به‌صورت کاملاً بدون رمز عبور (Zero-Password).',
-                        why: 'Allows HelpDesk technicians to diagnose why users keep getting locked out or prompted for old passwords after a password change without any credential exposure.',
-                        whyFa: 'به کارشناسان هلپ‌دسک کمک می‌کند علت خطاهای رمز عبور قدیمی و قفل شدن اکانت پس از تغییر پسورد را بدون هیچ‌گونه ریسک افشای رمز شناسایی کنند.',
-                      },
-                      {
-                        key: 'canManageHelpdeskCredentials',
-                        labelEn: 'HelpDesk: Delete Stale Credentials & Purge Auth Cache (klist purge)',
-                        labelFa: 'هلپ‌دسک: حذف کرندشیال‌های قدیمی و پاک‌سازی کش احراز هویت (klist purge)',
-                        descEn: 'Delete targeted cached Windows credentials, clear stale entries older than last password change, purge SMB/Office auth caches, and flush Kerberos tickets.',
-                        descFa: 'مجوز حذف هدفمند کرندشیال‌های قدیمی ویندوز، پاک‌سازی کش نشست‌های شبکه/آفیس و بازنشانی تیکت‌های Kerberos (klist purge) با تایید صریح و ثبت در Audit Log',
-                        what: 'Authorizes deleting verified credential targets in the active user session and flushing Kerberos ticket cache with mandatory confirmation and rate-limiting.',
-                        whatFa: 'اجازه حذف کرندشیال‌های تاریخ‌گذشته یا مشکل‌ساز در Credential Manager کاربر و پاک‌سازی کش Kerberos تحت محدودیت نرخ و ممیزی کامل.',
-                        why: 'Separates read-only inspection from destructive credential cleanup so Tier-1 observers can view while only authorized HelpDesk operators can clear caches.',
-                        whyFa: 'امکان تفکیک دسترسی مشاهده فقط‌خواندنی از عملیات حذف را فراهم می‌کند تا فقط کارشناسان مجاز بتوانند کرندشیال‌ها را پاک‌سازی کنند.',
-                      },
-                      {
-                        key: 'canExecuteHelpdeskCommands',
-                        labelEn: 'HelpDesk: Remote Command Prompt (CMD) & PowerShell Execution',
-                        labelFa: 'هلپ‌دسک: اجرای مستقیم دستورات Command Prompt و PowerShell روی سیستم کاربر',
-                        descEn: 'Execute ad-hoc CMD / PowerShell commands on target workstations under Domain Admin / session credentials or inside the currently logged-in user desktop session (Super Admin / Domain Admin enabled by default)',
-                        descFa: 'امکان اجرای مستقیم دستورات Command Prompt و PowerShell روی سیستم مقصد با دسترسی دامین ادمین (نشست) یا در نشست کاربر جاری لاگین‌شده (به‌صورت پیش‌فرض فقط برای سوپرادمین و دامین ادمین فعال است)',
-                        what: 'Authorizes the Command Prompt & PowerShell tab in Agentless Endpoint HelpDesk (POST /api/helpdesk/command/execute) with selectable execution context (Domain Admin vs Current User).',
-                        whatFa: 'مجوز دسترسی به تب Command Prompt و PowerShell در صفحه هلپ‌دسک و اجرای دستورات متنی با انتخاب سطح دسترسی دامین ادمین یا کاربر جاری سیستم.',
-                        why: 'Arbitrary remote shell execution has broad administrative impact and is restricted by default to Super Admin and Domain Admins unless explicitly granted to senior technicians.',
-                        whyFa: 'اجرای دلخواه دستورات شل روی ایستگاه‌های کاری قدرت بالایی دارد و طبق اصل حداقل دسترسی فقط برای سوپرادمین، دامین ادمین یا کارشناسان مجازشده فعال می‌شود.',
-                      },
-                      {
                         key: 'canBatchOperate',
                         labelEn: 'Multi-Device Bulk Operations',
                         labelFa: 'عملیات گروهی و همزمان چند تجهیز',
@@ -9254,6 +9170,990 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                   </div>
                 </div>
               )}
+
+            {/* ========================================================================= */}
+            {/* TAB: HelpDesk Tabs, Sub-Pages & Granular Permissions                      */}
+            {/* ========================================================================= */}
+            {activeTab === 'helpdesk_tabs' && (
+              <div className="space-y-5 animate-fadeIn">
+                {/* Summary Banner */}
+                <div
+                  className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                    isLightMode
+                      ? 'bg-sky-50 border-sky-200 text-sky-950'
+                      : 'bg-sky-950/30 border-sky-500/30 text-sky-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 flex-1 min-w-[240px]">
+                    <Monitor className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
+                    <div className="text-xs leading-relaxed space-y-0.5">
+                      <p className="font-bold">
+                        {isEn
+                          ? 'HelpDesk Workspace Pages, All 22 Endpoint Sub-Tabs & Operational Permissions'
+                          : 'کنترل متمرکز صفحات هلپ‌دسک، تمامی ۲۲ تب پشتیبانی سیستم کاربران و مجوزهای عملیاتی'}
+                      </p>
+                      <p className={`text-[11px] ${isLightMode ? 'text-sky-900/90' : 'text-sky-200/80'}`}>
+                        {isEn
+                          ? 'Configure per-tab visibility inside Agentless Endpoint HelpDesk alongside all granular HelpDesk diagnostic, repair, AD, power, message, and FortiGate permissions in one unified PostgreSQL RBAC tab.'
+                          : 'نمایش و دسترسی به تک‌تک تب‌های صفحه هلپ‌دسک (Agentless Endpoint HelpDesk) به همراه تمامی اختیارات عملیاتی و صفحات زیرمجموعه هلپ‌دسک را به‌صورت یکپارچه در این تب تنظیم کنید.'}
+                      </p>
+                    </div>
+                  </div>
+                  {!draftPolicy.canViewHelpdesk && (
+                    <div
+                      className={`px-3 py-1.5 rounded-lg border flex items-center gap-2 text-[11px] font-semibold ${
+                        isLightMode
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                      <span>
+                        {isEn
+                          ? 'Endpoint HelpDesk page is currently disabled'
+                          : 'صفحه اصلی هلپ‌دسک سیستم کاربران فعلاً غیرفعال است'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftPolicy((prev) => (prev ? { ...prev, canViewHelpdesk: true } : prev))
+                        }
+                        className="px-2 py-0.5 rounded bg-amber-500 text-white hover:bg-amber-600 transition cursor-pointer font-bold"
+                      >
+                        {isEn ? 'Enable' : 'فعال‌سازی'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 1: All 22 Agentless Endpoint HelpDesk Sub-Tabs */}
+                <div
+                  className={`p-4 rounded-xl border space-y-3.5 ${
+                    isLightMode
+                      ? 'bg-white border-slate-200 shadow-xs'
+                      : 'bg-slate-950/60 border-white/10'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Monitor className="w-4 h-4 text-sky-400" />
+                      <h4 className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                        {isEn
+                          ? `1. Agentless Endpoint HelpDesk — Individual Tab Access (${helpdeskEnabledTabCount}/22 Enabled)`
+                          : `۱. دسترسی مجزای تمامی ۲۲ تب صفحه هلپ‌دسک سیستم کاربران (${helpdeskEnabledTabCount}/۲۲ فعال)`}
+                      </h4>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={hdTabPermSearch}
+                          onChange={(e) => setHdTabPermSearch(e.target.value)}
+                          placeholder={isEn ? 'Filter tabs...' : 'جستجوی تب...'}
+                          className={`pl-8 pr-2.5 py-1 rounded-lg border text-xs outline-none w-44 ${
+                            isLightMode
+                              ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-sky-500'
+                              : 'bg-slate-900 border-white/10 text-white placeholder-slate-500 focus:border-sky-500'
+                          }`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskEndpointTabs(true)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-sky-50 text-sky-700 border-sky-300 hover:bg-sky-100'
+                            : 'bg-sky-500/20 text-sky-300 border-sky-500/30 hover:bg-sky-500/30'
+                        }`}
+                      >
+                        {isEn ? 'Select All Tabs' : 'انتخاب همه تب‌ها'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskEndpointTabs(false)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+                            : 'bg-white/5 text-slate-400 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        {isEn ? 'Deselect All Tabs' : 'لغو همه تب‌ها'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className={`text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                    {isEn
+                      ? 'Only enabled tabs are rendered in the HelpDesk tab bar, prefetched during Connect & Inspect, and permitted on the backend API.'
+                      : 'فقط تب‌های فعال در نوار تب‌های هلپ‌دسک نمایش داده می‌شوند، هنگام اتصال پیش‌بارگذاری می‌گردند و در سمت سرور اجازه فراخوانی خواهند داشت.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {[
+                      {
+                        key: 'canViewHelpdeskHealthTab',
+                        tabNum: 1,
+                        labelEn: 'Health & Safe Process Control',
+                        labelFa: 'سلامت سیستم و کنترل پروسس‌ها',
+                        descEn: 'Live CPU, RAM, OS summary, host rename & user process list',
+                        descFa: 'مشاهده مصرف CPU/RAM، اطلاعات سیستم، تغییر نام سیستم و لیست پروسس‌ها',
+                        whatEn: 'Grants visibility and backend API access to Tab 1 (Health & Safe Process Control) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده و فراخوانی API برای تب ۱ (سلامت سیستم و کنترل پروسس‌ها) در هلپ‌دسک.',
+                        whyEn: 'Separates live performance monitoring from other troubleshooting tabs like browser history or command shell.',
+                        whyFa: 'امکان مشاهده وضعیت سلامت و منابع سیستم را مستقل از سایر تب‌های حساس مانند مرورگر یا شل فراهم می‌کند.',
+                        exampleEn: 'Enabled for Tier-1 Support, HelpDesk Technicians & NOC Observers',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۱، کارشناسان هلپ‌دسک و اپراتورهای NOC',
+                      },
+                      {
+                        key: 'canViewHelpdeskLoginsTab',
+                        tabNum: 2,
+                        labelEn: 'User Logins, Sessions & Power',
+                        labelFa: 'ورود کاربران، نشست و پاور',
+                        descEn: 'Active interactive sessions, logon history, screen lock/logoff & power controls',
+                        descFa: 'نشست‌های فعال، تاریخچه ورود کاربران، قفل/خروج نشست و کنترل پاور',
+                        whatEn: 'Grants visibility and read access to Tab 2 (User Logins, Sessions & Power) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۲ (ورود کاربران، نشست‌های فعال و کنترل پاور) در صفحه هلپ‌دسک.',
+                        whyEn: 'Controls who can inspect which employee logged onto a workstation and access session/power sections.',
+                        whyFa: 'کنترل می‌کند چه اپراتورهایی بتوانند زمان ورود کاربران، نشست‌های فعال و ابزارهای پاور سیستم را مشاهده کنند.',
+                        exampleEn: 'Enabled for HelpDesk Staff; Power & Message sub-actions require separate grants below',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک؛ خاموش‌سازی یا ارسال پیام نیازمند مجوز مجزای زیر است',
+                      },
+                      {
+                        key: 'canViewHelpdeskDisksSharesTab',
+                        tabNum: 3,
+                        labelEn: 'Disks, Drives, Shares & Recycle Bin',
+                        labelFa: 'دیسک، درایوها، پوشه‌های اشتراکی و سطل زباله',
+                        descEn: 'Volumes, HDD/SSD health, mapped drives backup/restore, Temp & Pagefile',
+                        descFa: 'وضعیت درایوها، درایوهای اشتراکی و بکاپ رجیستری، Temp و حافظه مجازی',
+                        whatEn: 'Grants visibility and backend access to Tab 3 (Disks, Drives, Shares, Registry Backup, Temp & Virtual Memory).',
+                        whatFa: 'مجوز دسترسی به تب ۳ برای بررسی درایوها، مپ شبکه، بکاپ رجیستری درایوها، Temp و حافظه مجازی.',
+                        whyEn: 'Allows assigning drive mapping and disk cleanup duties independently of security or registry/AD modules.',
+                        whyFa: 'امکان واگذاری مدیریت درایوهای اشتراکی و آزادسازی فضا را مستقل از سایر بخش‌های هلپ‌دسک فراهم می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Technicians resolving disk full or mapped drive tickets',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک جهت رفع مشکل پر شدن درایو یا مپ درایو شبکه',
+                      },
+                      {
+                        key: 'canViewHelpdeskUserProfilesTab',
+                        tabNum: 4,
+                        labelEn: 'User Profiles & Disk Footprint',
+                        labelFa: 'پروفایل‌های کاربران و حجم دیسک',
+                        descEn: 'Inspect C:\\Users profiles, SIDs, size breakdown, .bak repair & profile delete',
+                        descFa: 'اسکن حجم پروفایل‌های کاربران، رفع مشکل Temp Profile (.bak) و مدیریت پروفایل‌ها',
+                        whatEn: 'Grants access to Tab 4 (User Profiles & Disk Footprint) including size inspection and profile listing.',
+                        whatFa: 'مجوز مشاهده تب ۴ (پروفایل‌های کاربران و حجم دیسک اشغال‌شده توسط هر اکانت).',
+                        whyEn: 'Restricts listing workstation profile paths and deleting stale local user profiles to authorized technicians.',
+                        whyFa: 'مشاهده و مدیریت پروفایل‌های کاربری روی هارد ایستگاه کاری را به کارشناسان مجاز محدود می‌کند.',
+                        exampleEn: 'Enabled for Tier-1/Tier-2 Support handling disk space or corrupted Windows profiles',
+                        exampleFa: 'فعال برای کارشناسان پشتیبانی جهت رفع خطای Temporary Profile و آزادسازی حجم پروفایل‌ها',
+                      },
+                      {
+                        key: 'canViewHelpdeskHardwareTab',
+                        tabNum: 5,
+                        labelEn: 'Hardware & Connected Peripherals',
+                        labelFa: 'سخت‌افزار و تجهیزات متصل',
+                        descEn: 'CPU, RAM DIMM slots, motherboard, GPU, NVMe/HDD serials & USB devices',
+                        descFa: 'مشخصات CPU، اسلات‌های رم، مادربرد، کارت گرافیک، دیسک و دستگاه‌های USB متصل',
+                        whatEn: 'Grants read access to Tab 5 (Hardware & Peripherals Inventory) via PowerShell/WMI/CIM.',
+                        whatFa: 'مجوز مشاهده تب ۵ (مشخصات کامل سخت‌افزار و تجهیزات جانبی متصل به سیستم کاربر).',
+                        whyEn: 'Provides hardware asset verification for IT inventory and troubleshooting without exposing security/software controls.',
+                        whyFa: 'امکان استعلام سخت‌افزار و شناسایی تجهیزات متصل را برای تیم پشتیبانی و دارایی فراهم می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Technicians & IT Asset Auditors',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و ممیزان تجهیزات سخت‌افزاری',
+                      },
+                      {
+                        key: 'canViewHelpdeskNetworkTab',
+                        tabNum: 6,
+                        labelEn: 'Network, VPN, Hosts & Routing',
+                        labelFa: 'شبکه، VPN، Hosts و روتینگ',
+                        descEn: 'Adapters, DNS/IP settings, proxy, hosts file, static routes, VPN & Ping/Traceroute probes',
+                        descFa: 'کارت شبکه، تنظیمات IP/DNS، پروکسی، فایل Hosts، روتینگ، VPN و تست شبکه',
+                        whatEn: 'Grants access to Tab 6 (Network, VPN, Hosts, Proxy, Routing & Endpoint Network Probes).',
+                        whatFa: 'مجوز مشاهده تب ۶ (وضعیت شبکه سیستم کاربر، تنظیمات VPN، فایل hosts و تست‌های پینگ/پورت).',
+                        whyEn: 'Essential for isolating connectivity, DNS, and VPN tickets; write actions still require canExecuteHelpdeskActions.',
+                        whyFa: 'برای عیب‌یابی مشکلات شبکه و VPN کاربر ضروری است؛ تغییرات نیازمند فعال بودن مجوز اقدامات تعمیری نیز هستند.',
+                        exampleEn: 'Enabled for HelpDesk Engineers & Network Support Operators',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و تیم پشتیبانی شبکه',
+                      },
+                      {
+                        key: 'canViewHelpdeskSwitchPortTab',
+                        tabNum: 7,
+                        labelEn: 'Switch Port Location (In-Tab Tracer)',
+                        labelFa: 'موقعیت پورت سوئیچ (داخل هلپ‌دسک)',
+                        descEn: 'Locate physical switch & access port for the currently inspected endpoint IP/MAC',
+                        descFa: 'پیدا کردن سوئیچ و پورت فیزیکی متصل به سیستم کاربر در حال بررسی',
+                        whatEn: 'Grants visibility and backend access to Tab 7 (Switch Port Location) inside Agentless Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۷ (موقعیت پورت سوئیچ سیستم) و استعلام جدول MAC سوئیچ‌ها برای سیستم متصل‌شده.',
+                        whyEn: 'Controls physical switch topology tracing directly inside endpoint troubleshooting independently of standalone tools.',
+                        whyFa: 'دسترسی ردیابی پورت فیزیکی سوئیچ را از داخل صفحه هلپ‌دسک به‌صورت مجزا کنترل می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Technicians & NOC Engineers',
+                        exampleFa: 'فعال برای تکنسین‌های هلپ‌دسک و اپراتورهای NOC',
+                      },
+                      {
+                        key: 'canViewHelpdeskPrintersTab',
+                        tabNum: 8,
+                        labelEn: 'Printers & Print Spooler',
+                        labelFa: 'پرینترها و سرویس Spooler',
+                        descEn: 'Inspect printers & queues, set default, test print, install/remove & restart Spooler',
+                        descFa: 'مشاهده پرینترها و صف پرینت، چاپ تست، نصب/حذف پرینتر و ری‌استارت Spooler',
+                        whatEn: 'Grants visibility and backend API access to Tab 8 (Printers & Print Spooler).',
+                        whatFa: 'مجوز دسترسی به تب ۸ (مدیریت پرینترها، پرینت سرور و سرویس Print Spooler سیستم کاربر).',
+                        whyEn: 'Allows assigning routine printer queue and print server onboarding exclusively to deskside support policies.',
+                        whyFa: 'امکان محدودسازی دسترسی فقط به کارهای پشتیبانی پرینتر را برای نقش‌های تخصصی فراهم می‌کند.',
+                        exampleEn: 'Enabled for Deskside & HelpDesk Support Technicians',
+                        exampleFa: 'فعال برای کارشناسان پشتیبانی میز خدمت و پرینتر',
+                      },
+                      {
+                        key: 'canViewHelpdeskEventViewer',
+                        tabNum: 9,
+                        labelEn: 'Event Viewer Diagnostics',
+                        labelFa: 'تحلیل خطاهای Event Viewer',
+                        descEn: 'Inspect Windows System/Application logs (or Linux journalctl) with human diagnostics',
+                        descFa: 'خواندن لاگ‌های System/Application ویندوز (یا journalctl) همراه با تحلیل انسانی خطا',
+                        whatEn: 'Permits viewing Tab 9 (Event Viewer Diagnostics) and querying critical/error event records.',
+                        whatFa: 'مجوز مشاهده تب ۹ (تحلیل خطاهای Event Viewer) و خواندن فقط‌خواندنی رویدادهای بحرانی و خطا.',
+                        whyEn: 'Enables diagnosing BSODs, service crashes, and GPO failures without direct desktop takeover.',
+                        whyFa: 'تشخیص سریع علت کرش برنامه‌ها، BSOD و خطاهای ویندوز را بدون ایجاد مزاحمت برای کاربر میسر می‌سازد.',
+                        exampleEn: 'Enabled for HelpDesk Technicians, NOC & Troubleshooting Engineers',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک، NOC و مهندسان عیب‌یاب',
+                      },
+                      {
+                        key: 'canViewHelpdeskProgramsTab',
+                        tabNum: 10,
+                        labelEn: 'Installed Programs (Add / Remove)',
+                        labelFa: 'برنامه‌های نصب‌شده (Add / Remove)',
+                        descEn: 'Enumerate installed MSI/EXE/Linux packages with optional remote uninstall action',
+                        descFa: 'مشاهده فهرست نرم‌افزارهای نصب‌شده سیستم/کاربر و امکان حذف کنترل‌شده برنامه‌ها',
+                        whatEn: 'Grants access to Tab 10 (Installed Programs Inventory & Uninstall) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۱۰ (لیست نرم‌افزارهای نصب‌شده و امکان حذف از راه دور در صورت داشتن مجوز عملیات).',
+                        whyEn: 'Prevents unauthorized software inventory scraping or unintended uninstallation of business applications.',
+                        whyFa: 'از مشاهده یا حذف غیرمجاز نرم‌افزارهای سازمانی روی سیستم کاربران جلوگیری می‌کند.',
+                        exampleEn: 'Enabled for Desktop Engineering & HelpDesk Tier-2 Technicians',
+                        exampleFa: 'فعال برای تیم دسکتاپ و کارشناسان سطح ۲ هلپ‌دسک',
+                      },
+                      {
+                        key: 'canViewHelpdeskRegionFontsTab',
+                        tabNum: 11,
+                        labelEn: 'Region, Time, Languages & Fonts',
+                        labelFa: 'زمان، زبان، ریجن و فونت‌ها',
+                        descEn: 'Timezone/NTP sync, keyboard input languages, regional locale & font install/export',
+                        descFa: 'ساعت و تایم‌زون/NTP، ترتیب زبان کیبورد، تنظیمات ریجن و نصب/خروجی فونت',
+                        whatEn: 'Grants access to Tab 11 (Region, Date/Time, Languages, System Locale & Fonts Management).',
+                        whatFa: 'مجوز مشاهده تب ۱۱ (مدیریت ساعت، منطقه زمانی، زبان‌های ورودی و نصب یا خروجی فونت‌ها).',
+                        whyEn: 'Great for fixing Persian/regional font & date formatting tickets without exposing sensitive tabs.',
+                        whyFa: 'مناسب برای حل مشکلات فونت و تقویم/زبان فارسی کاربران بدون اعطای دسترسی به تب‌های حساس‌تر.',
+                        exampleEn: 'Enabled for HelpDesk Technicians resolving Office/ERP font or clock issues',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک جهت رفع مشکلات فونت، تاریخ و زبان سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskSecurityAvTab',
+                        tabNum: 12,
+                        labelEn: 'Firewall & Antivirus Status',
+                        labelFa: 'فایروال و آنتی‌ویروس',
+                        descEn: 'Inspect Windows Firewall rules/profiles and Defender/3rd-Party AV protection status',
+                        descFa: 'بررسی وضعیت پروفایل‌ها و قوانین فایروال ویندوز و وضعیت حفاظت آنتی‌ویروس‌ها',
+                        whatEn: 'Grants access to Tab 12 (Firewall & Antivirus Inspection and Controls) in Endpoint HelpDesk.',
+                        whatFa: 'مجوز دسترسی به تب ۱۲ (وضعیت فایروال ویندوز/لینوکس و آنتی‌ویروس‌های نصب‌شده روی سیستم کاربر).',
+                        whyEn: 'Modifying firewall rules or AV protection has security impact and should only be granted to trusted operators.',
+                        whyFa: 'تغییر قوانین فایروال یا وضعیت آنتی‌ویروس حساسیت امنیتی بالایی دارد و باید تحت کنترل دقیق RBAC باشد.',
+                        exampleEn: 'Enabled for Security Operations, Infrastructure Admins & Senior HelpDesk',
+                        exampleFa: 'فعال برای تیم امنیت، مدیران زیرساخت و کارشناسان ارشد هلپ‌دسک',
+                      },
+                      {
+                        key: 'canViewHelpdeskCredentials',
+                        tabNum: 13,
+                        labelEn: 'Credential Manager (Zero-Password)',
+                        labelFa: 'مدیریت کرندشیال‌ها (بدون افشای رمز)',
+                        descEn: 'Inspect cached Windows Credential Manager targets & timestamps without passwords',
+                        descFa: 'مشاهده متادیتای کرندشیال‌های کش‌شده ویندوز و تشخیص موارد منقضی‌شده بدون نمایش رمز',
+                        whatEn: 'Permits viewing Tab 13 (Credential Manager Metadata View) with zero password exposure.',
+                        whatFa: 'مجوز مشاهده تب ۱۳ (متادیتای کرندشیال‌های ذخیره ویندوز در نشست کاربر بدون خواندن پسورد).',
+                        whyEn: 'Helps resolve AD account lockouts caused by stale cached SMB/Outlook credentials safely.',
+                        whyFa: 'علت قفل شدن مکرر اکانت بعد از تغییر پسورد را بدون هیچ‌گونه افشای رمز عبور مشخص می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Engineers; cleanup requires canManageHelpdeskCredentials',
+                        exampleFa: 'فعال برای مهندسان هلپ‌دسک؛ حذف نیازمند مجوز جداگانه پاک‌سازی کرندشیال است',
+                      },
+                      {
+                        key: 'canViewHelpdeskBrowserManageTab',
+                        tabNum: 14,
+                        labelEn: 'Browser Settings, Proxy & Bookmarks',
+                        labelFa: 'مدیریت مرورگر، پروکسی و بوکمارک',
+                        descEn: 'Manage Chrome/Edge/Firefox proxy, homepage, extensions, cache & bookmarks backup (NO history)',
+                        descFa: 'تنظیم پروکسی/هوم‌پیج مرورگر، افزونه‌ها، پاک‌سازی کش و بکاپ بوکمارک (بدون تاریخچه بازدید)',
+                        whatEn: 'Grants access to Tab 14 (Browser Configuration, Cache/Cookies Repair & Bookmark Backup) without browsing history.',
+                        whatFa: 'مجوز دسترسی به تب ۱۴ (مدیریت تنظیمات، کش، افزونه‌ها و بکاپ بوکمارک مرورگر بدون مشاهده تاریخچه وب‌گردی).',
+                        whyEn: 'Allows fixing broken browser proxies or extensions while keeping user browsing history strictly isolated.',
+                        whyFa: 'به کارشناسان اجازه می‌دهد مشکلات پروکسی یا افزونه مرورگر را حل کنند بدون آنکه به تاریخچه بازدید کاربر دسترسی داشته باشند.',
+                        exampleEn: 'Enabled for HelpDesk Technicians handling web-app / portal / proxy tickets',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک جهت رفع خطای پروکسی و کش مرورگر کاربران',
+                      },
+                      {
+                        key: 'canViewHelpdeskBrowserHistory',
+                        tabNum: 15,
+                        labelEn: 'Web Browser History (Sensitive)',
+                        labelFa: 'تاریخچه مرورگر وب (حساس)',
+                        descEn: 'Inspect Chrome/Edge/Firefox/Brave/Opera browsing history & export HTML/Excel reports',
+                        descFa: 'مشاهده تاریخچه بازدید وب‌سایت‌ها در مرورگرهای کاربر و خروجی گزارش HTML/Excel',
+                        whatEn: 'Grants access to Tab 15 (Web Browser History Inspection). Disabled by default except Super Admin.',
+                        whatFa: 'مجوز مشاهده تب ۱۵ (تاریخچه بازدید سایت‌ها در مرورگرهای کاربر). به‌صورت پیش‌فرض فقط برای سوپرادمین فعال است.',
+                        whyEn: 'Browsing history contains privacy-sensitive employee activity and must remain restricted under least privilege.',
+                        whyFa: 'به‌دلیل محرمانگی و حریم شخصی کاربران، دسترسی مشاهده وب‌گردی به صورت پیش‌فرض برای سایر نقش‌ها قفل است.',
+                        exampleEn: 'Super Admin or Compliance / Incident Response Auditor policies only',
+                        exampleFa: 'منحصراً برای سوپرادمین یا پالیسی‌های ممیزی امنیتی و رسیدگی به حوادث',
+                      },
+                      {
+                        key: 'canViewHelpdeskMaintenanceTab',
+                        tabNum: 16,
+                        labelEn: 'System Repair (SFC/DISM), GPO & AD',
+                        labelFa: 'تعمیر سیستم، GPO و اعضای AD',
+                        descEn: 'GPO inspection, gpupdate, SFC/DISM/CHKDSK integrity repair & AD user lookup tool',
+                        descFa: 'مشاهده GPO، اجرای gpupdate، تعمیر سیستم (SFC/DISM) و استعلام وضعیت اکانت AD',
+                        whatEn: 'Grants access to Tab 16 (System Repair, Group Policy Status & Embedded AD Lookup).',
+                        whatFa: 'مجوز مشاهده تب ۱۶ (وضعیت GPO، ابزارهای تعمیر فایل‌های سیستمی و استعلام اکانت دامین).',
+                        whyEn: 'Groups OS integrity repair and GPO diagnostics cleanly; individual repair/gpupdate/AD actions have separate toggles below.',
+                        whyFa: 'ابزارهای تعمیر ویندوز و بررسی GPO را دسته‌بندی می‌کند؛ اجرای هریک از اقدامات زیر نیز کنترل مجزا دارد.',
+                        exampleEn: 'Enabled for Tier-2 Support & Windows System Administrators',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲ و مدیران سیستم‌های ویندوزی',
+                      },
+                      {
+                        key: 'canViewHelpdeskBatteryTab',
+                        tabNum: 17,
+                        labelEn: 'Laptop Battery Health Report',
+                        labelFa: 'گزارش سلامت باتری لپ‌تاپ',
+                        descEn: 'Design vs full-charge capacity, wear percentage, cycle count & battery diagnostic report',
+                        descFa: 'بررسی ظرفیت اسمی و فعلی، درصد سلامت، تعداد سایکل شارژ و گزارش باتری لپ‌تاپ',
+                        whatEn: 'Grants access to Tab 17 (Laptop Battery Health & Capacity Report) inside Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۱۷ (گزارش سلامت، فرسودگی و تعداد دفعات شارژ باتری لپ‌تاپ کاربر).',
+                        whyEn: 'Enables quick hardware warranty and battery replacement verification without full system permissions.',
+                        whyFa: 'امکان بررسی سریع سلامت باتری لپ‌تاپ برای گارانتی یا تعویض قطعه را فراهم می‌کند.',
+                        exampleEn: 'Enabled for Hardware Support, Asset Team & HelpDesk Technicians',
+                        exampleFa: 'فعال برای پشتیبانی سخت‌افزار، تیم دارایی و کارشناسان هلپ‌دسک',
+                      },
+                      {
+                        key: 'canViewHelpdeskServicesStartupTab',
+                        tabNum: 18,
+                        labelEn: 'Services, Startup, MSConfig & Env Vars',
+                        labelFa: 'سرویس‌ها، استارت‌آپ، MSConfig و متغیرها',
+                        descEn: 'Manage Windows services, startup apps, bcdedit boot options & system/user env variables',
+                        descFa: 'مدیریت سرویس‌های ویندوز، برنامه‌های استارت‌آپ، گزینه‌های بوت MSConfig و متغیرهای محیطی',
+                        whatEn: 'Grants access to Tab 18 (Services, Startup Programs, MSConfig Boot Options & Environment Variables).',
+                        whatFa: 'مجوز مشاهده تب ۱۸ (فهرست سرویس‌ها، استارت‌آپ، تنظیمات بوت MSConfig و متغیرهای محیطی سیستم).',
+                        whyEn: 'Controls access to boot configuration and Windows service administration independently of basic diagnostics.',
+                        whyFa: 'دسترسی به تنظیمات سرویس‌ها و بوت سیستم‌عامل را از بررسی‌های عادی تفکیک می‌کند.',
+                        exampleEn: 'Enabled for Tier-2 HelpDesk & Windows Workstation Engineers',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲ و مهندسان ایستگاه‌های کاری',
+                      },
+                      {
+                        key: 'canViewHelpdeskDiagnosticsTab',
+                        tabNum: 19,
+                        labelEn: 'Diagnostics & Reliability Monitor',
+                        labelFa: 'عیب‌یابی جامع و پایش پایداری سیستم',
+                        descEn: 'Run endpoint health test suite, Reliability Index timeline, crash dumps & WHEA errors',
+                        descFa: 'اجرای بسته تست عیب‌یابی سیستم، نمودار شاخص پایداری، فایل‌های Minidump و خطاهای کرش',
+                        whatEn: 'Grants access to Tab 19 (Comprehensive Troubleshooting Suite & Reliability Monitor) in Endpoint HelpDesk.',
+                        whatFa: 'مجوز مشاهده تب ۱۹ (سوئیت عیب‌یابی جامع، شاخص پایداری و رصد خطاهای BSOD/کرش سیستم).',
+                        whyEn: 'Provides structured root-cause stability telemetry without requiring Event Viewer or shell access.',
+                        whyFa: 'تحلیل پایداری و ریشه‌یابی کرش‌های سیستم را بدون نیاز به شل آزاد فراهم می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Troubleshooting Staff & Systems Engineers',
+                        exampleFa: 'فعال برای کارشناسان عیب‌یاب هلپ‌دسک و مهندسان سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskUpdatesTab',
+                        tabNum: 20,
+                        labelEn: 'Windows Updates, WSUS & System Info',
+                        labelFa: 'آپدیت ویندوز، WSUS و مشخصات سیستم',
+                        descEn: 'Check installed KBs, WSUS policy, pending reboot status & install/uninstall updates',
+                        descFa: 'مشاهده آپدیت‌های نصب‌شده، وضعیت سرور WSUS، نیاز به ری‌استارت و نصب/حذف آپدیت‌ها',
+                        whatEn: 'Grants access to Tab 20 (Windows Updates, WSUS Compliance & Detailed OS/Build Telemetry).',
+                        whatFa: 'مجوز مشاهده تب ۲۰ (بررسی وضعیت آپدیت ویندوز، پالیسی WSUS، آپدیت‌های در انتظار و مشخصات کامل سیستم).',
+                        whyEn: 'Controls Windows patching inspection and KB remediation separately from general workstation troubleshooting.',
+                        whyFa: 'نظارت بر آپدیت‌ها و نصب/حذف پچ‌های ویندوز را به کارشناسان مجاز پچ‌منیجمنت یا پشتیبانی واگذار می‌کند.',
+                        exampleEn: 'Enabled for Patch Management Operators, Security Team & Tier-2 HelpDesk',
+                        exampleFa: 'فعال برای اپراتورهای مدیریت آپدیت، تیم امنیت و پشتیبانی سطح ۲',
+                      },
+                      {
+                        key: 'canExecuteHelpdeskCommands',
+                        tabNum: 21,
+                        labelEn: 'Remote Command Prompt (CMD) & PowerShell',
+                        labelFa: 'خط فرمان Command Prompt و PowerShell',
+                        descEn: 'Execute ad-hoc CMD / PowerShell commands in Domain Admin or current desktop user session',
+                        descFa: 'اجرای دستورات مستقیم Command Prompt و PowerShell با دسترسی دامین ادمین یا کاربر جاری',
+                        whatEn: 'Authorizes Tab 21 (Command Prompt & PowerShell Shell Execution) with interactive WebSocket/HTTP support.',
+                        whatFa: 'مجوز دسترسی به تب ۲۱ (ترمینال زنده Command Prompt و PowerShell روی سیستم کاربر).',
+                        whyEn: 'Arbitrary remote shell has broad impact and is restricted by default to Super Admin and Domain Admins.',
+                        whyFa: 'به‌دلیل قدرت اجرایی بالا، به‌صورت پیش‌فرض فقط برای سوپرادمین و دامین ادمین باز است.',
+                        exampleEn: 'Super Admin, Domain Admin, or Senior Infrastructure Engineers only',
+                        exampleFa: 'منحصراً سوپرادمین، دامین ادمین یا کارشناسان ارشد زیرساخت',
+                      },
+                      {
+                        key: 'canViewHelpdeskHistoryTab',
+                        tabNum: 22,
+                        labelEn: 'HelpDesk Connection History Tab',
+                        labelFa: 'تاریخچه اتصالات هلپ‌دسک',
+                        descEn: 'View operator HelpDesk connection history log inside the endpoint workspace & reconnect',
+                        descFa: 'مشاهده لیست اتصالات قبلی هلپ‌دسک، وضعیت موفقیت/خطا و اتصال مجدد سریع',
+                        whatEn: 'Grants visibility and backend read access to Tab 22 (HelpDesk Connection History).',
+                        whatFa: 'مجوز مشاهده تب ۲۲ (تاریخچه اتصالات ثبت‌شده هلپ‌دسک و قابلیت اتصال مجدد).',
+                        whyEn: 'Separates viewing past session logs (and deleting them when actions are allowed) from live inspection tabs.',
+                        whyFa: 'دسترسی به تاریخچه جلسات اتصال قبلی (و پاک‌سازی آن‌ها در صورت داشتن مجوز) را کنترل می‌کند.',
+                        exampleEn: 'Enabled for HelpDesk Technicians & Auditors; cross-operator visibility requires grant below',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و ممیزان؛ مشاهده تاریخچه همه اپراتورها مجوز جداگانه دارد',
+                      },
+                    ]
+                      .filter((item) => {
+                        const q = hdTabPermSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          item.labelEn.toLowerCase().includes(q) ||
+                          item.labelFa.toLowerCase().includes(q) ||
+                          item.descEn.toLowerCase().includes(q) ||
+                          item.descFa.toLowerCase().includes(q) ||
+                          String(item.tabNum) === q
+                        );
+                      })
+                      .map((item) => {
+                        const isChecked = Boolean((draftPolicy as any)[item.key]);
+                        return (
+                          <label
+                            key={item.key}
+                            className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition select-none ${
+                              isChecked
+                                ? isLightMode
+                                  ? 'bg-sky-50 border-sky-300 text-sky-950 shadow-xs'
+                                  : 'bg-sky-500/15 border-sky-500/40 text-sky-100'
+                                : isLightMode
+                                ? 'bg-slate-50 border-slate-200 text-slate-500 hover:border-slate-300'
+                                : 'bg-slate-900/60 border-white/10 text-slate-400 hover:border-white/20'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) =>
+                                setDraftPolicy({
+                                  ...draftPolicy,
+                                  [item.key]: e.target.checked,
+                                })
+                              }
+                              className="w-4 h-4 mt-0.5 accent-sky-500 rounded shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span
+                                  className={`font-bold text-xs leading-snug ${
+                                    isChecked
+                                      ? isLightMode
+                                        ? 'text-slate-900'
+                                        : 'text-white'
+                                      : isLightMode
+                                      ? 'text-slate-700'
+                                      : 'text-slate-300'
+                                  }`}
+                                >
+                                  <span className="font-mono text-[10px] opacity-70 mr-1 ml-1">
+                                    #{item.tabNum}
+                                  </span>
+                                  {isEn ? item.labelEn : item.labelFa}
+                                </span>
+                                <FieldInfoTooltip
+                                  title={isEn ? item.labelEn : item.labelFa}
+                                  whatIsIt={isEn ? item.whatEn : item.whatFa}
+                                  whyNeeded={isEn ? item.whyEn : item.whyFa}
+                                  practicalExample={isEn ? item.exampleEn : item.exampleFa}
+                                  isLightMode={isLightMode}
+                                />
+                              </div>
+                              <p
+                                className={`text-[10.5px] mt-1 leading-snug ${
+                                  isLightMode ? 'text-slate-600' : 'text-slate-400'
+                                }`}
+                              >
+                                {isEn ? item.descEn : item.descFa}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {/* Section 2: Granular HelpDesk Operational & Action Permissions (Moved from Global & Templates) */}
+                <div
+                  className={`p-4 rounded-xl border space-y-3.5 ${
+                    isLightMode
+                      ? 'bg-white border-slate-200 shadow-xs'
+                      : 'bg-slate-950/60 border-white/10'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Wrench className="w-4 h-4 text-purple-400" />
+                      <h4 className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                        {isEn
+                          ? '2. HelpDesk Operational Capabilities & Action Authorizations'
+                          : '۲. مجوزهای عملیاتی، تعمیری و کنترلی هلپ‌دسک'}
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskOperations(true)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-purple-50 text-purple-700 border-purple-300 hover:bg-purple-100'
+                            : 'bg-purple-500/20 text-purple-300 border-purple-500/30 hover:bg-purple-500/30'
+                        }`}
+                      >
+                        {isEn ? 'Select All' : 'انتخاب همه'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskOperations(false)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+                            : 'bg-white/5 text-slate-400 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        {isEn ? 'Deselect All' : 'لغو همه'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className={`text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                    {isEn
+                      ? 'Granular write actions, remediation controls, Active Directory actions, power controls, screen messages, and audit scopes across all HelpDesk modules.'
+                      : 'تمامی دسترسی‌های اجرایی و تغییردهنده درون تب‌ها شامل اقدامات تعمیری، بستن برنامه، پاک‌سازی Temp، کنترل پاور، پیام روی صفحه، کرندشیال و تاریخچه همه اپراتورها در این بخش متمرکز شده‌اند.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {[
+                      {
+                        key: 'canRunHelpdeskDiagnostics',
+                        labelEn: 'HelpDesk: Endpoint Diagnostics Capability Flag',
+                        labelFa: 'هلپ‌دسک: مجوز پایه اسکن و عیب‌یابی سیستم کاربران',
+                        descEn: 'Authorizes running Connect & Inspect preflight and read-only health diagnostics',
+                        descFa: 'اجازه اجرای اتصال و عیب‌یابی فقط‌خواندنی در فرآیند Connect & Inspect',
+                        what: 'Base diagnostic capability flag paired with individual endpoint sub-tab permissions.',
+                        whatFa: 'مجوز پایه عیب‌یابی برای بررسی سلامت و خواندن اطلاعات ایستگاه‌های کاری در هلپ‌دسک.',
+                        why: 'Allows read-only support technicians to connect and inspect telemetry safely without write actions.',
+                        whyFa: 'به کارشناسان پشتیبان اجازه می‌دهد وضعیت سیستم را بدون دسترسی تغییر تنظیمات بررسی کنند.',
+                        example: 'Enabled for HelpDesk Technicians & Read-Only Support Observers',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و ناظران پشتیبانی',
+                      },
+                      {
+                        key: 'canExecuteHelpdeskActions',
+                        labelEn: 'HelpDesk: Remediation & Write Actions Master Switch',
+                        labelFa: 'هلپ‌دسک: مجوز اجرای اقدامات تعمیری و تغییرات داخل تب‌ها',
+                        descEn: 'Allowlisted write operations inside permitted tabs (DNS/IP reset, spooler, printers, shares, programs, AV, startup, updates)',
+                        descFa: 'اجرای عملیات تغییردهنده درون تب‌های مجاز (تمدید IP، ری‌استارت Spooler، درایو اشتراکی، نصب/حذف نرم‌افزار و آپدیت)',
+                        what: 'Authorizes write operations within whichever endpoint sub-tabs are enabled for this policy.',
+                        whatFa: 'مجوز اجرای تغییرات و اقدامات تعمیری در تمام تب‌های دارای دسترسی، تحت محدودیت ضدباج‌افزار و لاگ ممیزی.',
+                        why: 'Separates read-only tab viewing from state-changing actions under strict least-privilege enforcement.',
+                        whyFa: 'امکان تفکیک کامل مشاهده فقط‌خواندنی تب‌ها از عملیات تغییردهنده را فراهم می‌سازد.',
+                        example: 'Enabled for HelpDesk Engineers; disabled for Read-Only Observers',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک؛ غیرفعال برای کاربران صرفاً مشاهده‌گر',
+                      },
+                      {
+                        key: 'canTerminateHelpdeskProcesses',
+                        labelEn: 'HelpDesk: Terminate User Applications (Tab 1)',
+                        labelFa: 'هلپ‌دسک: بستن برنامه‌های کاربری هنگ‌کرده (تب ۱)',
+                        descEn: 'Safely end frozen user apps while hard-blocking OS & Antivirus/EDR processes',
+                        descFa: 'بستن ایمن برنامه‌های کاربری هنگ‌کرده با محافظت سخت‌گیرانه از پروسس‌های سیستم‌عامل و آنتی‌ویروس',
+                        what: 'Allows ending non-protected user-session processes verified by PID & exact Process Name inside Health tab.',
+                        whatFa: 'مجوز پایان دادن به پروسس‌های کاربری هنگ‌کرده با تطبیق همزمان PID و نام؛ هسته ویندوز و آنتی‌ویروس مسدود هستند.',
+                        why: 'Resolves frozen desktop apps without risking OS kernel instability or EDR tampering.',
+                        whyFa: 'مشکل هنگ نرم‌افزارهای کاربر را رفع می‌کند بدون آنکه امکان توقف سرویس‌های امنیتی وجود داشته باشد.',
+                        example: 'Enabled for Tier-1 / Tier-2 HelpDesk Technicians',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک سطح ۱ و ۲',
+                      },
+                      {
+                        key: 'canCleanHelpdeskTemp',
+                        labelEn: 'HelpDesk: Clean Confined Temp & Recycle Bin (Tab 3)',
+                        labelFa: 'هلپ‌دسک: پاک‌سازی ایمن پوشه‌های Temp و سطل زباله (تب ۳)',
+                        descEn: 'Clean unlocked files inside Windows\\Temp, AppData\\Local\\Temp & empty Recycle Bin',
+                        descFa: 'پاک‌سازی فایل‌های موقت درون Windows\\Temp و AppData\\Local\\Temp و خالی کردن Recycle Bin',
+                        what: 'Authorizes confined temporary directory cleanup inside the Disks & Shares tab.',
+                        whatFa: 'مجوز پاک‌سازی مسیرهای ثابت Temp و سطل زباله جهت آزادسازی فضای دیسک سیستم کاربر.',
+                        why: 'Reclaims disk space safely while prohibiting arbitrary filesystem deletion.',
+                        whyFa: 'با محدود کردن پاک‌سازی به مسیرهای استاندارد Temp، جلوی هرگونه حذف فایل‌های شخصی را می‌گیرد.',
+                        example: 'Enabled for HelpDesk Technicians & Automated Maintenance Operators',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک جهت رفع هشدار کمبود فضای درایو C',
+                      },
+                      {
+                        key: 'canRunHelpdeskGpupdate',
+                        labelEn: 'HelpDesk: Group Policy Refresh gpupdate /force (Tab 16)',
+                        labelFa: 'هلپ‌دسک: اجرای gpupdate /force (تب ۱۶)',
+                        descEn: 'Trigger non-disruptive Group Policy refresh on the target workstation',
+                        descFa: 'اجرای فوری و بدون ری‌استارت دستور gpupdate /force روی سیستم کاربر',
+                        what: 'Permits executing fixed non-interactive gpupdate /force inside Tab 16 (Maintenance & GPO).',
+                        whatFa: 'مجوز اجرای دکمه gpupdate /force بدون ری‌استارت ناخواسته سیستم کاربر.',
+                        why: 'Applies updated AD permissions, mapped drives, and policies immediately during a support call.',
+                        whyFa: 'باعث اعمال فوری تغییرات Active Directory و دسترسی‌های جدید کاربر در همان لحظه تماس می‌شود.',
+                        example: 'Enabled for HelpDesk Engineers & AD Support Staff',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک و پشتیبان‌های دامین',
+                      },
+                      {
+                        key: 'canRunHelpdeskSystemRepair',
+                        labelEn: 'HelpDesk: SFC / DISM / HDD CHKDSK System Repair (Tab 16)',
+                        labelFa: 'هلپ‌دسک: تعمیر فایل‌های سیستمی و دیسک SFC / DISM / CHKDSK (تب ۱۶)',
+                        descEn: 'Run SFC, DISM health restore & safe CHKDSK (SSD/NVMe bad-sector scan strictly blocked)',
+                        descFa: 'اجرای SFC، DISM و CHKDSK ایمن (اسکن بدسکتور به‌صورت خودکار روی SSD/NVMe مسدود است)',
+                        what: 'Authorizes hardcoded Windows system file & image integrity repair workflows inside Tab 16.',
+                        whatFa: 'مجوز اجرای دستورات استاندارد بررسی و تعمیر سیستم‌عامل (sfc، DISM و chkdsk) با محافظت خودکار SSD.',
+                        why: 'Repairs corrupted OS binaries remotely without opening an unrestricted command shell.',
+                        whyFa: 'امکان رفع خرابی فایل‌های ویندوز را از راه دور بدون باز کردن شل آزاد فراهم می‌کند.',
+                        example: 'Enabled for Tier-2 HelpDesk & Windows Workstation Engineers',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲ و مهندسان سیستم ویندوز',
+                      },
+                      {
+                        key: 'canInspectHelpdeskDomainUsers',
+                        labelEn: 'HelpDesk: Inspect Domain User Accounts (net user /domain)',
+                        labelFa: 'هلپ‌دسک: بررسی وضعیت اکانت کاربری دامین (net user /domain)',
+                        descEn: 'Query AD password expiration, lockout state and group memberships',
+                        descFa: 'استعلام تاریخ تغییر/انقضای رمز، قفل بودن حساب و عضویت گروه‌های دامین',
+                        what: 'Permits read-only domain user inspection via sanitized net user <username> /domain queries.',
+                        whatFa: 'مجوز استعلام فقط‌خواندنی مشخصات اکانت‌های دامین از طریق دستور کنترل‌شده net user /domain.',
+                        why: 'Helps diagnose locked or expired domain accounts without requiring Domain Admin rights.',
+                        whyFa: 'کارشناسان هلپ‌دسک می‌توانند علت قفل یا منقضی شدن اکانت کاربر را سریعاً تشخیص دهند.',
+                        example: 'Enabled for Service Desk & HelpDesk Engineers',
+                        exampleFa: 'فعال برای کارشناسان میز خدمت و هلپ‌دسک',
+                      },
+                      {
+                        key: 'canUnlockHelpdeskDomainUsers',
+                        labelEn: 'HelpDesk: Unlock Locked AD Accounts & Manage AD Check History',
+                        labelFa: 'هلپ‌دسک: رفع قفل اکانت دامین و مدیریت تاریخچه بررسی‌های AD',
+                        descEn: 'Unlock locked AD accounts (lockoutTime=0) & manage AD user/group check history',
+                        descFa: 'باز کردن قفل اکانت‌های اکتیو دایرکتوری و مدیریت سوابق تاریخچه بررسی کاربر/گروه دامین',
+                        what: 'Authorizes write-level AD lockout release (POST /helpdesk/user/unlock) and AD check history deletion.',
+                        whatFa: 'اجازه عملیات رفع قفل حساب کاربری در اکتیو دایرکتوری و حذف سوابق تاریخچه بررسی کاربر و گروه.',
+                        why: 'Keeps AD inspection read-only for Tier-1 viewers while allowing Tier-2 operators to unlock accounts.',
+                        whyFa: 'استعلام AD را برای رده ۱ فقط‌خواندنی نگه می‌دارد و رفع قفل را به کارشناسان مجاز واگذار می‌کند.',
+                        example: 'Enabled for Tier-2 Service Desk & AD Administrators',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲ و مدیران اکتیو دایرکتوری',
+                      },
+                      {
+                        key: 'canPowerControlHelpdeskEndpoints',
+                        labelEn: 'HelpDesk: Remote Power Control (Shutdown / Restart / Abort)',
+                        labelFa: 'هلپ‌دسک: کنترل پاور از راه دور (خاموش کردن و ری‌استارت سیستم)',
+                        descEn: 'High-impact remote shutdown, force restart, scheduled shutdown, or shutdown /a (Tab 2)',
+                        descFa: 'دسترسی حساس ری‌استارت فوری، خاموشی اجباری یا زمان‌بندی‌شده و لغو آن (در تب ۲)',
+                        what: 'Grants explicit authority to execute remote shutdown /r, /s, and /a with mandatory audit logging.',
+                        whatFa: 'مجوز صریح خاموشی یا ری‌استارت فوری/زمان‌بندی‌شده ایستگاه کاری با ثبت کامل در Audit Log.',
+                        why: 'Isolated as an opt-in high-impact permission so routine staff cannot accidentally shut down active PCs.',
+                        whyFa: 'به‌دلیل ریسک قطع ناگهانی کار کاربر به صورت مجزا طراحی شده تا فقط در صورت نیاز واگذار شود.',
+                        example: 'Disabled for Read-Only observers; enabled for Authorized Support Engineers',
+                        exampleFa: 'غیرفعال برای مشاهده‌گران؛ فعال برای کارشناسان مجاز پشتیبانی',
+                      },
+                      {
+                        key: 'canManageHelpdeskExceptions',
+                        labelEn: 'HelpDesk: Manage Blocked IP, Local User & AD Exceptions',
+                        labelFa: 'هلپ‌دسک: مدیریت استثنائات و قوانین مسدودسازی هلپ‌دسک',
+                        descEn: 'Create, toggle, edit, and delete HelpDesk blocklist rules protecting VIP hosts & accounts',
+                        descFa: 'ایجاد، ویرایش و حذف قوانین استثنائات برای مسدودسازی اتصال به سیستم‌ها یا کاربران حساس',
+                        what: 'Authorizes modifying PostgreSQL-enforced HelpDesk target blocklist rules across IPs, users & groups.',
+                        whatFa: 'مجوز مدیریت قوانین مسدودسازی و استثنائات اتصال هلپ‌دسک در پایگاه داده PostgreSQL.',
+                        why: 'Prevents unauthorized operators from lifting protections on executive workstations or VIP AD groups.',
+                        whyFa: 'از حذف یا دور زدن محدودیت‌های امنیتی سیستم‌های مدیران و گروه‌های ویژه جلوگیری می‌کند.',
+                        example: 'Restricted to Security & Infrastructure Administrators',
+                        exampleFa: 'محدود به مدیران امنیت و مدیران زیرساخت',
+                      },
+                      {
+                        key: 'canSendHelpdeskMessage',
+                        labelEn: 'HelpDesk & Servers: Send Interactive Screen / Terminal Message',
+                        labelFa: 'هلپ‌دسک و سرورها: ارسال پیام تعاملی روی صفحه کاربر / ترمینال',
+                        descEn: 'Display live screen notices on Windows desktops (Tab 2) and Linux wall/write broadcasts',
+                        descFa: 'ارسال پیام فوری روی مانیتور سیستم ویندوزی (تب ۲) یا ترمینال سرور لینوکس',
+                        what: 'Grants explicit permission to display immediate alert dialogs on remote workstation screens.',
+                        whatFa: 'مجوز صریح برای نمایش پنجره پیام فوری روی صفحه نمایش ایستگاه‌های کاری و ترمینال‌ها.',
+                        why: 'Separated strictly from standard actions so operators cannot send disruptive popups unless permitted.',
+                        whyFa: 'به‌طور مجزا کنترل می‌شود تا فقط اپراتورهای مجاز بتوانند روی صفحه کاربران پیام ارسال کنند.',
+                        example: 'Enabled for HelpDesk Shift Leads & Administrators',
+                        exampleFa: 'فعال برای سرپرستان هلپ‌دسک و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewAllHelpdeskHistory',
+                        labelEn: 'HelpDesk: View & Manage All Operators AD/Tool History',
+                        labelFa: 'هلپ‌دسک: مشاهده تاریخچه بررسی‌های تمامی اپراتورها',
+                        descEn: 'Inspect AD User/Group/Locator/FortiGate check history across all operators (when off, own only)',
+                        descFa: 'مشاهده سوابق بررسی‌های AD، سوئیچ و فورتی‌گیت همه کارشناسان (در صورت خاموش بودن فقط سوابق شخصی)',
+                        what: 'Expands audit/check history visibility in HelpDesk modules from operator-private to organization-wide.',
+                        whatFa: 'دامنه نمایش سوابق بررسی‌های هلپ‌دسک را از سوابق شخصی اپراتور به تاریخچه همه کارشناسان گسترش می‌دهد.',
+                        why: 'Preserves operator privacy while allowing supervisors to review team troubleshooting records.',
+                        whyFa: 'حریم دسترسی بین اپراتورها را حفظ کرده و نظارت جامع را در اختیار سرپرستان قرار می‌دهد.',
+                        example: 'Enabled for HelpDesk Team Leads, Supervisors & Auditors',
+                        exampleFa: 'فعال برای سرپرستان تیم هلپ‌دسک، مدیران و ممیزان',
+                      },
+                      {
+                        key: 'canManageHelpdeskCredentials',
+                        labelEn: 'HelpDesk: Delete Stale Credentials & Purge Auth Cache (Tab 13)',
+                        labelFa: 'هلپ‌دسک: حذف کرندشیال‌های قدیمی و پاک‌سازی کش Kerberos (تب ۱۳)',
+                        descEn: 'Delete cached Windows credentials, purge SMB/Office auth caches & run klist purge',
+                        descFa: 'حذف هدفمند کرندشیال‌های منقضی‌شده ویندوز و پاک‌سازی کش احراز هویت (klist purge)',
+                        what: 'Authorizes deleting verified credential targets and flushing Kerberos tickets inside Tab 13.',
+                        whatFa: 'اجازه حذف کرندشیال‌های قدیمی در Credential Manager کاربر و پاک‌سازی کش Kerberos با ممیزی کامل.',
+                        why: 'Separates read-only credential metadata inspection from destructive cache clearing.',
+                        whyFa: 'مشاهده فقط‌خواندنی متادیتا را از عملیات حذف و پاک‌سازی کش احراز هویت جدا می‌سازد.',
+                        example: 'Enabled for Tier-2 HelpDesk Technicians handling AD lockout / Office token loops',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲ جهت رفع مشکل کش رمز قدیمی در ویندوز و آفیس',
+                      },
+                      {
+                        key: 'canExportHelpdeskFortigateReports',
+                        labelEn: 'HelpDesk: Export FortiGate Monitor HTML & PDF Reports',
+                        labelFa: 'هلپ‌دسک: خروجی گزارش HTML و PDF از فورتی‌گیت مانیتور',
+                        descEn: 'Download standalone HTML & printable PDF traffic/VPN/sites dossiers with audit logs',
+                        descFa: 'دانلود گزارش‌های مدیریتی HTML و PDF از وضعیت اینترنت، VPN و سایت‌های کاربران',
+                        what: 'Authorizes generating and downloading formatted HTML/PDF reports from FortiGate Live Monitor.',
+                        whatFa: 'مجوز تولید و دانلود گزارش‌های HTML و PDF از داشبورد فورتی‌گیت مانیتور (کلی یا تک‌کاربره).',
+                        why: 'Separates report exfiltration rights from live dashboard monitoring.',
+                        whyFa: 'مجوز خروجی گرفتن گزارش‌های حساس ترافیکی و وب‌گردی را از مشاهده داشبورد تفکیک می‌کند.',
+                        example: 'Enabled for Security Managers, NOC Leads & Administrators',
+                        exampleFa: 'فعال برای مدیران امنیت، سرپرستان NOC و ادمین‌ها',
+                      },
+                    ].map((item) => {
+                      const isChecked = Boolean((draftPolicy as any)[item.key]);
+                      return (
+                        <label
+                          key={item.key}
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition select-none ${
+                            isChecked
+                              ? isLightMode
+                                ? 'bg-purple-50 border-purple-300 text-purple-900 shadow-xs'
+                                : 'bg-purple-500/15 border-purple-500/40 text-purple-200'
+                              : isLightMode
+                              ? 'bg-slate-50 border-slate-200 text-slate-500 hover:border-slate-300'
+                              : 'bg-slate-900/60 border-white/10 text-slate-400 hover:border-white/20'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setDraftPolicy({
+                                ...draftPolicy,
+                                [item.key]: e.target.checked,
+                              })
+                            }
+                            className="w-4 h-4 mt-0.5 accent-purple-500 rounded shrink-0"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <span
+                                className={`font-bold text-xs leading-snug ${
+                                  isLightMode ? 'text-slate-900' : 'text-white'
+                                }`}
+                              >
+                                {isEn ? item.labelEn : item.labelFa}
+                              </span>
+                              <FieldInfoTooltip
+                                title={isEn ? item.labelEn : item.labelFa}
+                                whatIsIt={isEn ? item.what : item.whatFa}
+                                whyNeeded={isEn ? item.why : item.whyFa}
+                                practicalExample={isEn ? item.example : item.exampleFa}
+                                isLightMode={isLightMode}
+                              />
+                            </div>
+                            <p
+                              className={`text-[10.5px] mt-1 leading-snug ${
+                                isLightMode ? 'text-slate-600' : 'text-slate-400'
+                              }`}
+                            >
+                              {isEn ? item.descEn : item.descFa}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Section 3: HelpDesk Workspace Pages (Synced with Navigation & Views) */}
+                <div
+                  className={`p-4 rounded-xl border space-y-3.5 ${
+                    isLightMode
+                      ? 'bg-white border-slate-200 shadow-xs'
+                      : 'bg-slate-950/60 border-white/10'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-teal-400" />
+                      <h4 className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                        {isEn
+                          ? '3. HelpDesk Workspace Pages & Standalone Modules'
+                          : '۳. صفحات اصلی و زیرمجموعه‌های هلپ‌دسک در منوی پنل'}
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskWorkspacePages(true)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-teal-50 text-teal-700 border-teal-300 hover:bg-teal-100'
+                            : 'bg-teal-500/20 text-teal-300 border-teal-500/30 hover:bg-teal-500/30'
+                        }`}
+                      >
+                        {isEn ? 'Select All Pages' : 'انتخاب همه صفحات'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllHelpdeskWorkspacePages(false)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+                            : 'bg-white/5 text-slate-400 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        {isEn ? 'Deselect All Pages' : 'لغو همه صفحات'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className={`text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                    {isEn
+                      ? 'Synced automatically with the Navigation & Views tab: enables or restricts top-level HelpDesk sidebar entries.'
+                      : 'به‌صورت خودکار با تب «صفحات و ابزارها» همگام است و نمایش هریک از صفحات زیرمجموعه هلپ‌دسک در منوی سایدبار را تعیین می‌کند.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {[
+                      {
+                        key: 'canViewHelpdesk',
+                        labelEn: 'Agentless Endpoint HelpDesk Page',
+                        labelFa: 'صفحه اصلی هلپ‌دسک (پشتیبانی سیستم کاربران)',
+                        descEn: 'Primary single-host HelpDesk workspace containing all 22 endpoint tabs',
+                        descFa: 'صفحه اصلی پشتیبانی لحظه‌ای سیستم کاربران شامل ۲۲ تب عیب‌یابی و کنترل',
+                        what: 'Authorizes entering the main Agentless Endpoint HelpDesk workspace from the sidebar.',
+                        whatFa: 'مجوز ورود به صفحه اصلی HelpDesk برای اتصال به ایستگاه‌های کاری کاربران.',
+                        why: 'Required alongside individual endpoint tab toggles for users to open Endpoint HelpDesk.',
+                        whyFa: 'برای مشاهده منو و ورود به صفحه ۲۲ تبه پشتیبانی سیستم کاربران الزامی است.',
+                        example: 'Enabled for HelpDesk Technicians, IT Support & Administrators',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک، تیم پشتیبانی IT و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskUsers',
+                        labelEn: 'HelpDesk: AD & User Support Inspector',
+                        labelFa: 'هلپ‌دسک: پشتیبانی کاربران اکتیو دایرکتوری (User Support)',
+                        descEn: 'AD user profile, lockout/expiry check, Exchange mailbox quota & operator history',
+                        descFa: 'بررسی پروفایل کاربر در AD، وضعیت قفل/انقضا، سهمیه میل‌باکس Exchange و تاریخچه',
+                        what: 'Controls visibility and backend authorization for the standalone AD & User Support HelpDesk page.',
+                        whatFa: 'مجوز مشاهده و استفاده از صفحه مستقل پشتیبانی کاربران اکتیو دایرکتوری و میل‌باکس.',
+                        why: 'Allows AD account lookup independently of remote workstation control.',
+                        whyFa: 'امکان تفکیک استعلام اکانت AD و ایمیل را بدون نیاز به ریموت روی سیستم کاربر می‌دهد.',
+                        example: 'Enabled for Service Desk Operators, AD Support & Administrators',
+                        exampleFa: 'فعال برای اپراتورهای میز خدمت و پشتیبانی اکتیو دایرکتوری',
+                      },
+                      {
+                        key: 'canViewHelpdeskGroups',
+                        labelEn: 'HelpDesk: AD & Group Support Inspector',
+                        labelFa: 'هلپ‌دسک: پشتیبانی گروه‌های اکتیو دایرکتوری (Group Support)',
+                        descEn: 'Group creator, OU location, members, plain-language ACL explanations & history',
+                        descFa: 'مشاهده سازنده گروه، مسیر OU، اعضا و توضیحات سطح دسترسی گروه‌های AD',
+                        what: 'Controls visibility and backend authorization for the AD & Group Support HelpDesk workspace.',
+                        whatFa: 'مجوز مشاهده و استعلام اطلاعات کامل گروه‌های اکتیو دایرکتوری.',
+                        why: 'Separates AD group auditing from user/workstation troubleshooting.',
+                        whyFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به‌صورت مجزا کنترل می‌کند.',
+                        example: 'Enabled for AD Engineers, Security Auditors & Administrators',
+                        exampleFa: 'فعال برای مهندسان AD، ممیزان امنیت و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskSwitchLocator',
+                        labelEn: 'HelpDesk: Switch Port & Path Locator Page',
+                        labelFa: 'هلپ‌دسک: ردیاب پورت سوئیچ و مسیر شبکه (Switch Locator)',
+                        descEn: 'Standalone page to trace any IP/MAC across managed switches & uplink topology',
+                        descFa: 'صفحه مستقل ردیابی پورت سوئیچ و مسیر فیزیکی شبکه بر اساس IP یا MAC دستی',
+                        what: 'Controls visibility and backend authorization for the standalone HelpDesk Switch Port Locator page.',
+                        whatFa: 'مجوز استفاده از صفحه مستقل ردیاب پورت سوئیچ و مسیر فیزیکی در زیرمنوی هلپ‌دسک.',
+                        why: 'Allows field technicians to trace workstation switch ports without full switch configuration rights.',
+                        whyFa: 'امکان پیدا کردن پورت فیزیکی بدون اعطای دسترسی کامل تنظیم سوئیچ‌ها را می‌دهد.',
+                        example: 'Enabled for HelpDesk Technicians, NOC Operators & Network Support',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک، NOC و پشتیبانی شبکه',
+                      },
+                      {
+                        key: 'canViewHelpdeskFortigate',
+                        labelEn: 'HelpDesk: FortiGate User & Traffic Inspector',
+                        labelFa: 'هلپ‌دسک: پایش کاربر، پهنای‌باند، پالیسی و VPN فورتی‌گیت',
+                        descEn: 'Inspect FortiGate user auth, bandwidth, matched policies & FortiClient VPN routes',
+                        descFa: 'استعلام وضعیت اینترنت کاربر، مصرف پهنای‌باند، پالیسی‌ها و مسیرهای VPN در فورتی‌گیت',
+                        what: 'Controls visibility and backend API access for FortiGate User, Traffic, Policy & VPN Inspector.',
+                        whatFa: 'مجوز مشاهده و استفاده از صفحه استعلام کاربر و ترافیک فورتی‌گیت در هلپ‌دسک.',
+                        why: 'Enables HelpDesk teams to diagnose user internet & VPN issues without FortiGate admin logins.',
+                        whyFa: 'به کارشناسان اجازه می‌دهد بدون اکانت ادمین فورتی‌گیت مشکلات اینترنت و VPN کاربر را بررسی کنند.',
+                        example: 'Enabled for HelpDesk Tier-2, NOC Operators & Administrators',
+                        exampleFa: 'فعال برای پشتیبانی سطح ۲، اپراتورهای NOC و مدیران شبکه',
+                      },
+                      {
+                        key: 'canViewHelpdeskFortigateMonitor',
+                        labelEn: 'HelpDesk: FortiGate Live Monitor Dashboard',
+                        labelFa: 'هلپ‌دسک: داشبورد مانیتور زنده فورتی‌گیت',
+                        descEn: 'Organization-wide & per-user WAN charts, active Auth/VPN rosters & visited sites',
+                        descFa: 'داشبورد لحظه‌ای وضعیت اینترنت‌ها، کاربران آنلاین، VPN و سایت‌های پربازدید',
+                        what: 'Controls visibility and backend authorization for the FortiGate Live Monitor dashboard.',
+                        whatFa: 'مجوز مشاهده و استفاده از داشبورد مانیتور زنده فورتی‌گیت در زیرمنوی هلپ‌دسک.',
+                        why: 'Restricts organization-wide browsing & VPN analytics strictly to authorized staff.',
+                        whyFa: 'آمار کل ترافیک اینترنت، کاربران VPN و سایت‌های پربازدید را محدود به افراد مجاز نگه می‌دارد.',
+                        example: 'Enabled for HelpDesk Leads, NOC & Security Analysts',
+                        exampleFa: 'فعال برای سرپرستان هلپ‌دسک، تیم NOC و تحلیلگران امنیت',
+                      },
+                    ].map((item) => {
+                      const isChecked = Boolean((draftPolicy as any)[item.key]);
+                      return (
+                        <label
+                          key={item.key}
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition select-none ${
+                            isChecked
+                              ? isLightMode
+                                ? 'bg-teal-50 border-teal-300 text-teal-950 shadow-xs'
+                                : 'bg-teal-500/15 border-teal-500/40 text-teal-100'
+                              : isLightMode
+                              ? 'bg-slate-50 border-slate-200 text-slate-500 hover:border-slate-300'
+                              : 'bg-slate-900/60 border-white/10 text-slate-400 hover:border-white/20'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setDraftPolicy({
+                                ...draftPolicy,
+                                [item.key]: e.target.checked,
+                              })
+                            }
+                            className="w-4 h-4 mt-0.5 accent-teal-500 rounded shrink-0"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <span
+                                className={`font-bold text-xs leading-snug ${
+                                  isLightMode ? 'text-slate-900' : 'text-white'
+                                }`}
+                              >
+                                {isEn ? item.labelEn : item.labelFa}
+                              </span>
+                              <FieldInfoTooltip
+                                title={isEn ? item.labelEn : item.labelFa}
+                                whatIsIt={isEn ? item.what : item.whatFa}
+                                whyNeeded={isEn ? item.why : item.whyFa}
+                                practicalExample={isEn ? item.example : item.exampleFa}
+                                isLightMode={isLightMode}
+                              />
+                            </div>
+                            <p
+                              className={`text-[10.5px] mt-1 leading-snug ${
+                                isLightMode ? 'text-slate-600' : 'text-slate-400'
+                              }`}
+                            >
+                              {isEn ? item.descEn : item.descFa}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* ========================================================================= */}
             {/* TAB: HelpDesk Target Scope & Exception Rules                              */}

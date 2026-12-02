@@ -818,6 +818,24 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: false,
+    canViewHelpdeskHealthTab: true,
+    canViewHelpdeskLoginsTab: true,
+    canViewHelpdeskDisksSharesTab: true,
+    canViewHelpdeskUserProfilesTab: true,
+    canViewHelpdeskHardwareTab: true,
+    canViewHelpdeskNetworkTab: true,
+    canViewHelpdeskSwitchPortTab: true,
+    canViewHelpdeskPrintersTab: true,
+    canViewHelpdeskProgramsTab: true,
+    canViewHelpdeskRegionFontsTab: true,
+    canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskBrowserManageTab: true,
+    canViewHelpdeskMaintenanceTab: true,
+    canViewHelpdeskBatteryTab: true,
+    canViewHelpdeskServicesStartupTab: true,
+    canViewHelpdeskDiagnosticsTab: true,
+    canViewHelpdeskUpdatesTab: true,
+    canViewHelpdeskHistoryTab: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -940,6 +958,24 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
+    canViewHelpdeskHealthTab: true,
+    canViewHelpdeskLoginsTab: true,
+    canViewHelpdeskDisksSharesTab: true,
+    canViewHelpdeskUserProfilesTab: true,
+    canViewHelpdeskHardwareTab: true,
+    canViewHelpdeskNetworkTab: true,
+    canViewHelpdeskSwitchPortTab: true,
+    canViewHelpdeskPrintersTab: true,
+    canViewHelpdeskProgramsTab: true,
+    canViewHelpdeskRegionFontsTab: true,
+    canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskBrowserManageTab: true,
+    canViewHelpdeskMaintenanceTab: true,
+    canViewHelpdeskBatteryTab: true,
+    canViewHelpdeskServicesStartupTab: true,
+    canViewHelpdeskDiagnosticsTab: true,
+    canViewHelpdeskUpdatesTab: true,
+    canViewHelpdeskHistoryTab: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -1062,6 +1098,24 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskCredentials: true,
     canManageHelpdeskCredentials: true,
     canExecuteHelpdeskCommands: true,
+    canViewHelpdeskHealthTab: true,
+    canViewHelpdeskLoginsTab: true,
+    canViewHelpdeskDisksSharesTab: true,
+    canViewHelpdeskUserProfilesTab: true,
+    canViewHelpdeskHardwareTab: true,
+    canViewHelpdeskNetworkTab: true,
+    canViewHelpdeskSwitchPortTab: true,
+    canViewHelpdeskPrintersTab: true,
+    canViewHelpdeskProgramsTab: true,
+    canViewHelpdeskRegionFontsTab: true,
+    canViewHelpdeskSecurityAvTab: true,
+    canViewHelpdeskBrowserManageTab: true,
+    canViewHelpdeskMaintenanceTab: true,
+    canViewHelpdeskBatteryTab: true,
+    canViewHelpdeskServicesStartupTab: true,
+    canViewHelpdeskDiagnosticsTab: true,
+    canViewHelpdeskUpdatesTab: true,
+    canViewHelpdeskHistoryTab: true,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],
@@ -2281,6 +2335,36 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
           isSuper ||
           isHelpdesk ||
           (Boolean(pData.canViewHelpdeskUsers) && Boolean(pData.canExecuteHelpdeskActions));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskHealthTab === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        const diagAllowed =
+          isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canRunHelpdeskDiagnostics));
+        pData.canViewHelpdeskHealthTab = diagAllowed;
+        pData.canViewHelpdeskLoginsTab = diagAllowed;
+        pData.canViewHelpdeskDisksSharesTab = diagAllowed;
+        pData.canViewHelpdeskUserProfilesTab = diagAllowed;
+        pData.canViewHelpdeskHardwareTab = diagAllowed;
+        pData.canViewHelpdeskNetworkTab = diagAllowed;
+        pData.canViewHelpdeskSwitchPortTab = diagAllowed;
+        pData.canViewHelpdeskPrintersTab = diagAllowed;
+        pData.canViewHelpdeskProgramsTab = diagAllowed;
+        pData.canViewHelpdeskRegionFontsTab = diagAllowed;
+        pData.canViewHelpdeskSecurityAvTab = diagAllowed;
+        pData.canViewHelpdeskBrowserManageTab = diagAllowed;
+        pData.canViewHelpdeskMaintenanceTab =
+          diagAllowed ||
+          (Boolean(pData.canViewHelpdesk) &&
+            Boolean(
+              pData.canRunHelpdeskSystemRepair || pData.canRunHelpdeskGpupdate || pData.canInspectHelpdeskDomainUsers
+            ));
+        pData.canViewHelpdeskBatteryTab = diagAllowed;
+        pData.canViewHelpdeskServicesStartupTab = diagAllowed;
+        pData.canViewHelpdeskDiagnosticsTab = diagAllowed;
+        pData.canViewHelpdeskUpdatesTab = diagAllowed;
+        pData.canViewHelpdeskHistoryTab = isSuper || isHelpdesk || Boolean(pData.canViewHelpdesk);
         changed = true;
       }
       if (pData.targetHelpdeskIpScope === undefined) {
@@ -5589,6 +5673,24 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskCredentials: false,
       canManageHelpdeskCredentials: false,
       canExecuteHelpdeskCommands: false,
+      canViewHelpdeskHealthTab: false,
+      canViewHelpdeskLoginsTab: false,
+      canViewHelpdeskDisksSharesTab: false,
+      canViewHelpdeskUserProfilesTab: false,
+      canViewHelpdeskHardwareTab: false,
+      canViewHelpdeskNetworkTab: false,
+      canViewHelpdeskSwitchPortTab: false,
+      canViewHelpdeskPrintersTab: false,
+      canViewHelpdeskProgramsTab: false,
+      canViewHelpdeskRegionFontsTab: false,
+      canViewHelpdeskSecurityAvTab: false,
+      canViewHelpdeskBrowserManageTab: false,
+      canViewHelpdeskMaintenanceTab: false,
+      canViewHelpdeskBatteryTab: false,
+      canViewHelpdeskServicesStartupTab: false,
+      canViewHelpdeskDiagnosticsTab: false,
+      canViewHelpdeskUpdatesTab: false,
+      canViewHelpdeskHistoryTab: false,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -5982,6 +6084,24 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskCredentials: true,
       canManageHelpdeskCredentials: true,
       canExecuteHelpdeskCommands: true,
+      canViewHelpdeskHealthTab: true,
+      canViewHelpdeskLoginsTab: true,
+      canViewHelpdeskDisksSharesTab: true,
+      canViewHelpdeskUserProfilesTab: true,
+      canViewHelpdeskHardwareTab: true,
+      canViewHelpdeskNetworkTab: true,
+      canViewHelpdeskSwitchPortTab: true,
+      canViewHelpdeskPrintersTab: true,
+      canViewHelpdeskProgramsTab: true,
+      canViewHelpdeskRegionFontsTab: true,
+      canViewHelpdeskSecurityAvTab: true,
+      canViewHelpdeskBrowserManageTab: true,
+      canViewHelpdeskMaintenanceTab: true,
+      canViewHelpdeskBatteryTab: true,
+      canViewHelpdeskServicesStartupTab: true,
+      canViewHelpdeskDiagnosticsTab: true,
+      canViewHelpdeskUpdatesTab: true,
+      canViewHelpdeskHistoryTab: true,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -6136,6 +6256,24 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskCredentials: false,
     canManageHelpdeskCredentials: false,
     canExecuteHelpdeskCommands: false,
+    canViewHelpdeskHealthTab: false,
+    canViewHelpdeskLoginsTab: false,
+    canViewHelpdeskDisksSharesTab: false,
+    canViewHelpdeskUserProfilesTab: false,
+    canViewHelpdeskHardwareTab: false,
+    canViewHelpdeskNetworkTab: false,
+    canViewHelpdeskSwitchPortTab: false,
+    canViewHelpdeskPrintersTab: false,
+    canViewHelpdeskProgramsTab: false,
+    canViewHelpdeskRegionFontsTab: false,
+    canViewHelpdeskSecurityAvTab: false,
+    canViewHelpdeskBrowserManageTab: false,
+    canViewHelpdeskMaintenanceTab: false,
+    canViewHelpdeskBatteryTab: false,
+    canViewHelpdeskServicesStartupTab: false,
+    canViewHelpdeskDiagnosticsTab: false,
+    canViewHelpdeskUpdatesTab: false,
+    canViewHelpdeskHistoryTab: false,
     targetHelpdeskIpScope: 'all',
     allowedHelpdeskIps: [],
     blockedHelpdeskIps: [],

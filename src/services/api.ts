@@ -1074,6 +1074,24 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskCredentials?: boolean;
     canManageHelpdeskCredentials?: boolean;
     canExecuteHelpdeskCommands?: boolean;
+    canViewHelpdeskHealthTab?: boolean;
+    canViewHelpdeskLoginsTab?: boolean;
+    canViewHelpdeskDisksSharesTab?: boolean;
+    canViewHelpdeskUserProfilesTab?: boolean;
+    canViewHelpdeskHardwareTab?: boolean;
+    canViewHelpdeskNetworkTab?: boolean;
+    canViewHelpdeskSwitchPortTab?: boolean;
+    canViewHelpdeskPrintersTab?: boolean;
+    canViewHelpdeskProgramsTab?: boolean;
+    canViewHelpdeskRegionFontsTab?: boolean;
+    canViewHelpdeskSecurityAvTab?: boolean;
+    canViewHelpdeskBrowserManageTab?: boolean;
+    canViewHelpdeskMaintenanceTab?: boolean;
+    canViewHelpdeskBatteryTab?: boolean;
+    canViewHelpdeskServicesStartupTab?: boolean;
+    canViewHelpdeskDiagnosticsTab?: boolean;
+    canViewHelpdeskUpdatesTab?: boolean;
+    canViewHelpdeskHistoryTab?: boolean;
   };
   rateLimit: {
     windowMinutes: number;

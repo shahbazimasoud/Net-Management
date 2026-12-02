@@ -577,14 +577,24 @@ export async function runHelpdeskSequentialConnect(options: {
   payload: HelpdeskConnectionPayload;
   isEn: boolean;
   canViewEventViewer: boolean;
+  allowedSubTabs?: Partial<Record<HelpdeskSubTab, boolean>>;
   eventChannel: 'All' | 'System' | 'Application';
   eventHoursBack: number;
   eventSeverityMode: 'all' | 'critical_error';
   logonsHoursBack: number;
   onNetworkLoaded?: (data: any) => void;
 }): Promise<boolean> {
-  const { payload, isEn, canViewEventViewer, eventChannel, eventHoursBack, eventSeverityMode, logonsHoursBack, onNetworkLoaded } =
-    options;
+  const {
+    payload,
+    isEn,
+    canViewEventViewer,
+    allowedSubTabs,
+    eventChannel,
+    eventHoursBack,
+    eventSeverityMode,
+    logonsHoursBack,
+    onNetworkLoaded,
+  } = options;
   const runId = ++activeRunId;
   const isCancelled = () => activeRunId !== runId;
 
@@ -1358,6 +1368,15 @@ export async function runHelpdeskSequentialConnect(options: {
     },
   ];
 
+  const activeSteps = allowedSubTabs
+    ? steps.filter((st) => allowedSubTabs[st.id] !== false)
+    : steps;
+
+  if (activeSteps.length === 0) {
+    patchHelpdeskRamSnapshot({ prefetchProgress: null });
+    return true;
+  }
+
   const backgroundTasks: Array<{
     id: HelpdeskSubTab;
     labelEn: string;
@@ -1366,14 +1385,14 @@ export async function runHelpdeskSequentialConnect(options: {
     promise: Promise<boolean>;
   }> = [];
 
-  for (let i = 0; i < steps.length; i++) {
+  for (let i = 0; i < activeSteps.length; i++) {
     if (isCancelled()) return false;
-    const st = steps[i];
+    const st = activeSteps[i];
     patchHelpdeskRamSnapshot({
       prefetchProgress: {
         active: true,
         step: i + 1,
-        total: steps.length,
+        total: activeSteps.length,
         currentTab: st.id,
         labelEn: st.labelEn,
         labelFa: st.labelFa,
@@ -1413,8 +1432,8 @@ export async function runHelpdeskSequentialConnect(options: {
     patchHelpdeskRamSnapshot({
       prefetchProgress: {
         active: true,
-        step: steps.length,
-        total: steps.length,
+        step: activeSteps.length,
+        total: activeSteps.length,
         currentTab: pendingBg[0].id,
         labelEn: pendingBg[0].labelEn,
         labelFa: pendingBg[0].labelFa,

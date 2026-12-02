@@ -440,6 +440,24 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewAllHelpdeskHistory: false,
       canViewHelpdeskBrowserHistory: false,
       canExecuteHelpdeskCommands: false,
+      canViewHelpdeskHealthTab: false,
+      canViewHelpdeskLoginsTab: false,
+      canViewHelpdeskDisksSharesTab: false,
+      canViewHelpdeskUserProfilesTab: false,
+      canViewHelpdeskHardwareTab: false,
+      canViewHelpdeskNetworkTab: false,
+      canViewHelpdeskSwitchPortTab: false,
+      canViewHelpdeskPrintersTab: false,
+      canViewHelpdeskProgramsTab: false,
+      canViewHelpdeskRegionFontsTab: false,
+      canViewHelpdeskSecurityAvTab: false,
+      canViewHelpdeskBrowserManageTab: false,
+      canViewHelpdeskMaintenanceTab: false,
+      canViewHelpdeskBatteryTab: false,
+      canViewHelpdeskServicesStartupTab: false,
+      canViewHelpdeskDiagnosticsTab: false,
+      canViewHelpdeskUpdatesTab: false,
+      canViewHelpdeskHistoryTab: false,
       targetHelpdeskIpScope: 'all',
       allowedHelpdeskIps: [],
       blockedHelpdeskIps: [],
@@ -1139,6 +1157,40 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       ? (policy.allowedHelpdeskAdGroups || []).length + (policy.allowedHelpdeskAdUsers || []).length
       : null;
 
+    const epTabKeys: Array<keyof AccessPolicy> = [
+      'canViewHelpdeskHealthTab',
+      'canViewHelpdeskLoginsTab',
+      'canViewHelpdeskDisksSharesTab',
+      'canViewHelpdeskUserProfilesTab',
+      'canViewHelpdeskHardwareTab',
+      'canViewHelpdeskNetworkTab',
+      'canViewHelpdeskSwitchPortTab',
+      'canViewHelpdeskPrintersTab',
+      'canViewHelpdeskEventViewer',
+      'canViewHelpdeskProgramsTab',
+      'canViewHelpdeskRegionFontsTab',
+      'canViewHelpdeskSecurityAvTab',
+      'canViewHelpdeskCredentials',
+      'canViewHelpdeskBrowserManageTab',
+      'canViewHelpdeskBrowserHistory',
+      'canViewHelpdeskMaintenanceTab',
+      'canViewHelpdeskBatteryTab',
+      'canViewHelpdeskServicesStartupTab',
+      'canViewHelpdeskDiagnosticsTab',
+      'canViewHelpdeskUpdatesTab',
+      'canExecuteHelpdeskCommands',
+      'canViewHelpdeskHistoryTab',
+    ];
+    const epTabsEnabledCount = isSuper
+      ? 22
+      : epTabKeys.filter((k) => {
+          const val = (policy as any)[k];
+          if (val !== undefined) return Boolean(val);
+          if (k === 'canViewHelpdeskEventViewer' || k === 'canViewHelpdeskBrowserHistory' || k === 'canExecuteHelpdeskCommands') return false;
+          if (k === 'canViewHelpdeskHistoryTab') return hasEndpoint;
+          return hasEndpoint && Boolean(policy.canRunHelpdeskDiagnostics);
+        }).length;
+
     return (
       <div className="flex flex-col gap-1 items-start">
         <div className="flex flex-wrap gap-1 items-center">
@@ -1146,7 +1198,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
               isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
             }`}>
-              EP
+              EP ({epTabsEnabledCount}/22)
             </span>
           )}
           {hasAdUser && (
@@ -2098,7 +2150,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
 
                       {visibleColumns.helpdesk && (
                         <td
-                          onClick={() => handleStartEdit(policy, 'helpdesk')}
+                          onClick={() => handleStartEdit(policy, 'helpdesk_tabs')}
                           className={`p-3 cursor-pointer ${isEn ? 'border-r' : 'border-l'} ${isLight ? 'border-slate-200' : 'border-white/10'}`}
                         >
                           {renderHelpdeskBadge(policy)}
@@ -2338,7 +2390,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
                       <div className="flex-1 min-w-0">{renderContractsSslBadge(policy)}</div>
                     </div>
                     <div
-                      onClick={() => handleStartEdit(policy, 'helpdesk')}
+                      onClick={() => handleStartEdit(policy, 'helpdesk_tabs')}
                       className="flex items-start gap-2 cursor-pointer group"
                     >
                       <span className="text-[9.5px] font-mono text-slate-400 w-16 shrink-0 pt-0.5 group-hover:text-teal-400 transition">

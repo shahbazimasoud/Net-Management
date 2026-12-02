@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.537.2';
+export const APP_VERSION = '1.538.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.538.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'افزودن کنترل دسترسی مجزا برای تمام ۲۲ تب Agentless Endpoint HelpDesk و ایجاد تب اختصاصی دسترسی‌های هلپ‌دسک در Access Policy',
+    title_en: 'RBAC: Granular Per-Tab Access Control for All 22 Agentless Endpoint HelpDesk Tabs & Dedicated Access Policy Tab',
+    changes: [
+      'تعریف ۱۸ کلید مجوز جدید در ساختار `AccessPolicy` (در کنار ۴ کلید پیشین `Event Viewer`، `Credentials`، `Browser History` و `Command Shell`) برای کنترل مستقل هر ۲۲ تب موجود در صفحه `Agentless Endpoint HelpDesk` همراه با سازگاری کامل با پالیسی‌های قدیمی.',
+      'ایجاد تب اختصاصی **`تب‌ها و دسترسی‌های هلپ‌دسک` (`HelpDesk Tabs & Access`)** درون مودال `AccessPolicyModal` شامل: کنترل تمام ۲۲ تب سیستم کاربر با جستجو و انتخاب یکجا، انتقال کامل تمامی مجوزهای عملیاتی هلپ‌دسک از تب Global به این تب جدید، و بخش همگام‌سازی دسترسی ۶ صفحه فضای کاری هلپ‌دسک با راهنمای سه‌بخشی کامل برای هر آیتم.',
+      'اعمال اقتدارگرایانه دسترسی تک‌تک تب‌ها در سمت سرور (`server/routes.ts` و مایگریشن PostgreSQL در `server/db.ts`) و کلاینت (`HelpDeskView.tsx` و فیلتر `helpdeskRamSession.ts`) همراه با نمایش نشانگر تعداد تب‌های مجاز (`EP X/22`) در جدول مدیریت پالیسی‌ها.'
+    ],
+    changes_en: [
+      'Added 18 granular per-tab permission flags to `AccessPolicy` (joining the existing 4 flags for Event Viewer, Credentials, Web Browser History, and Command Shell) to individually control all 22 tabs inside `Agentless Endpoint HelpDesk` while maintaining full backward compatibility with legacy policies.',
+      'Created a dedicated **`HelpDesk Tabs & Access`** tab in `AccessPolicyModal` housing all 22 endpoint tab toggles (with instant search and Select/Deselect All), all granular HelpDesk operational permissions relocated out of `Global & Templates`, and synchronized HelpDesk workspace view toggles—each with 3-part bilingual `FieldInfoTooltip` guidance.',
+      'Enforced per-tab RBAC authoritatively across backend `/api/helpdesk/*` routes (`server/routes.ts` & PostgreSQL backfill in `server/db.ts`), frontend tab bar/panels (`HelpDeskView.tsx`), and sequential prefetch (`helpdeskRamSession.ts`), plus an `EP (X/22)` summary badge in `AccessControlTab`.'
+    ]
+  },
   {
     version: '1.537.2',
     releaseDate: '2026-12-02',

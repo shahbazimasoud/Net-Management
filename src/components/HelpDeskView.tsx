@@ -351,32 +351,77 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const canViewDevicesModule = Boolean(isSuper || !effectivePolicy || effectivePolicy?.canViewDevices !== false);
 
   // RBAC permissions (also double-checked by backend on every request)
+  const canViewHelpdeskModule = Boolean(hasElevatedHelpdesk || effectivePolicy?.canViewHelpdesk !== false);
   const canRunDiagnostics = Boolean(
-    hasElevatedHelpdesk || (effectivePolicy?.canViewHelpdesk !== false && effectivePolicy?.canRunHelpdeskDiagnostics === true)
+    hasElevatedHelpdesk || (canViewHelpdeskModule && effectivePolicy?.canRunHelpdeskDiagnostics === true)
   );
   const canExecuteActions = Boolean(
-    hasElevatedHelpdesk || (canRunDiagnostics && effectivePolicy?.canExecuteHelpdeskActions === true)
+    hasElevatedHelpdesk || (canViewHelpdeskModule && effectivePolicy?.canExecuteHelpdeskActions === true)
   );
-  const canViewEventViewer = Boolean(
-    hasElevatedHelpdesk || (canRunDiagnostics && effectivePolicy?.canViewHelpdeskEventViewer === true)
+  const [serverTabPerms, setServerTabPerms] = useState<Partial<Record<string, boolean>>>({});
+  const resolveEndpointTabPerm = (key: keyof AccessPolicy, legacyFallback: boolean): boolean => {
+    const srv = serverTabPerms[key as string];
+    if (typeof srv === 'boolean') return srv;
+    if (hasElevatedHelpdesk) return true;
+    if (!canViewHelpdeskModule) return false;
+    const raw = effectivePolicy?.[key];
+    return raw !== undefined ? raw === true : legacyFallback;
+  };
+  const canViewEventViewer = resolveEndpointTabPerm(
+    'canViewHelpdeskEventViewer',
+    Boolean(effectivePolicy?.canViewHelpdeskEventViewer === true)
   );
+  const canViewHealthTab = resolveEndpointTabPerm('canViewHelpdeskHealthTab', canRunDiagnostics);
+  const canViewLoginsTab = resolveEndpointTabPerm('canViewHelpdeskLoginsTab', canRunDiagnostics);
+  const canViewDisksSharesTab = resolveEndpointTabPerm('canViewHelpdeskDisksSharesTab', canRunDiagnostics);
+  const canViewUserProfilesTab = resolveEndpointTabPerm('canViewHelpdeskUserProfilesTab', canRunDiagnostics);
+  const canViewHardwareTab = resolveEndpointTabPerm('canViewHelpdeskHardwareTab', canRunDiagnostics);
+  const canViewNetworkTab = resolveEndpointTabPerm('canViewHelpdeskNetworkTab', canRunDiagnostics);
+  const canViewSwitchPortTab = resolveEndpointTabPerm('canViewHelpdeskSwitchPortTab', canRunDiagnostics);
+  const canViewPrintersTab = resolveEndpointTabPerm('canViewHelpdeskPrintersTab', canRunDiagnostics);
+  const canViewProgramsTab = resolveEndpointTabPerm('canViewHelpdeskProgramsTab', canRunDiagnostics);
+  const canViewRegionFontsTab = resolveEndpointTabPerm('canViewHelpdeskRegionFontsTab', canRunDiagnostics);
+  const canViewSecurityAvTab = resolveEndpointTabPerm('canViewHelpdeskSecurityAvTab', canRunDiagnostics);
+  const canViewBrowserManageTab = resolveEndpointTabPerm('canViewHelpdeskBrowserManageTab', canRunDiagnostics);
+  const canViewBatteryTab = resolveEndpointTabPerm('canViewHelpdeskBatteryTab', canRunDiagnostics);
+  const canViewServicesStartupTab = resolveEndpointTabPerm('canViewHelpdeskServicesStartupTab', canRunDiagnostics);
+  const canViewDiagnosticsTab = resolveEndpointTabPerm('canViewHelpdeskDiagnosticsTab', canRunDiagnostics);
+  const canViewUpdatesTab = resolveEndpointTabPerm('canViewHelpdeskUpdatesTab', canRunDiagnostics);
+  const canViewHistoryTab = resolveEndpointTabPerm('canViewHelpdeskHistoryTab', canViewHelpdeskModule);
   const canTerminateProcesses = Boolean(
-    hasElevatedHelpdesk || (canExecuteActions && effectivePolicy?.canTerminateHelpdeskProcesses === true)
+    hasElevatedHelpdesk || (canExecuteActions && canViewHealthTab && effectivePolicy?.canTerminateHelpdeskProcesses === true)
   );
   const canCleanTemp = Boolean(
-    hasElevatedHelpdesk || (canExecuteActions && effectivePolicy?.canCleanHelpdeskTemp === true)
+    hasElevatedHelpdesk || (canExecuteActions && canViewDisksSharesTab && effectivePolicy?.canCleanHelpdeskTemp === true)
   );
   const canRunGpupdate = Boolean(
-    hasElevatedHelpdesk || (canExecuteActions && effectivePolicy?.canRunHelpdeskGpupdate === true)
+    hasElevatedHelpdesk ||
+      (canExecuteActions &&
+        effectivePolicy?.canRunHelpdeskGpupdate === true &&
+        (effectivePolicy?.canViewHelpdeskMaintenanceTab === undefined ||
+          effectivePolicy?.canViewHelpdeskMaintenanceTab === true))
   );
   const canRunSystemRepair = Boolean(
-    hasElevatedHelpdesk || (canExecuteActions && effectivePolicy?.canRunHelpdeskSystemRepair === true)
+    hasElevatedHelpdesk ||
+      (canExecuteActions &&
+        effectivePolicy?.canRunHelpdeskSystemRepair === true &&
+        (effectivePolicy?.canViewHelpdeskMaintenanceTab === undefined ||
+          effectivePolicy?.canViewHelpdeskMaintenanceTab === true))
   );
   const canInspectDomainUsers = Boolean(
-    hasElevatedHelpdesk || (canRunDiagnostics && effectivePolicy?.canInspectHelpdeskDomainUsers === true)
+    hasElevatedHelpdesk || (canViewHelpdeskModule && effectivePolicy?.canInspectHelpdeskDomainUsers === true)
+  );
+  const canViewMaintenanceTab = resolveEndpointTabPerm(
+    'canViewHelpdeskMaintenanceTab',
+    Boolean(
+      canRunDiagnostics ||
+        effectivePolicy?.canRunHelpdeskSystemRepair === true ||
+        effectivePolicy?.canRunHelpdeskGpupdate === true ||
+        effectivePolicy?.canInspectHelpdeskDomainUsers === true
+    )
   );
   const canPowerControl = Boolean(
-    hasElevatedHelpdesk || (canExecuteActions && effectivePolicy?.canPowerControlHelpdeskEndpoints === true)
+    hasElevatedHelpdesk || (canExecuteActions && canViewLoginsTab && effectivePolicy?.canPowerControlHelpdeskEndpoints === true)
   );
   const [serverCanSendEndpointMessage, setServerCanSendEndpointMessage] = useState<boolean | null>(null);
   const canSendEndpointMessage =
@@ -423,8 +468,92 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       ? serverCanExecuteCommands
       : Boolean(
           hasElevatedHelpdesk ||
-            (canExecuteActions && effectivePolicy?.canExecuteHelpdeskCommands === true)
+            (canViewHelpdeskModule && effectivePolicy?.canExecuteHelpdeskCommands === true)
         );
+  const allowedSubTabMap = useMemo<Record<HelpdeskSubTab, boolean>>(
+    () => ({
+      health: canViewHealthTab,
+      logins: canViewLoginsTab,
+      disks_shares: canViewDisksSharesTab,
+      user_profiles: canViewUserProfilesTab,
+      hardware: canViewHardwareTab,
+      network: canViewNetworkTab,
+      switch_port: canViewSwitchPortTab,
+      printers: canViewPrintersTab,
+      events: canViewEventViewer,
+      programs: canViewProgramsTab,
+      region_fonts: canViewRegionFontsTab,
+      security_av: canViewSecurityAvTab,
+      credentials: canViewCredentials,
+      browser_manage: canViewBrowserManageTab,
+      browser_history: canViewBrowserHistory,
+      maintenance: canViewMaintenanceTab,
+      hardware_domain: canViewBatteryTab,
+      services_startup: canViewServicesStartupTab,
+      diagnostics: canViewDiagnosticsTab,
+      updates: canViewUpdatesTab,
+      command_shell: canExecuteCommands,
+      history: canViewHistoryTab,
+    }),
+    [
+      canViewHealthTab,
+      canViewLoginsTab,
+      canViewDisksSharesTab,
+      canViewUserProfilesTab,
+      canViewHardwareTab,
+      canViewNetworkTab,
+      canViewSwitchPortTab,
+      canViewPrintersTab,
+      canViewEventViewer,
+      canViewProgramsTab,
+      canViewRegionFontsTab,
+      canViewSecurityAvTab,
+      canViewCredentials,
+      canViewBrowserManageTab,
+      canViewBrowserHistory,
+      canViewMaintenanceTab,
+      canViewBatteryTab,
+      canViewServicesStartupTab,
+      canViewDiagnosticsTab,
+      canViewUpdatesTab,
+      canExecuteCommands,
+      canViewHistoryTab,
+    ]
+  );
+  const permittedSubTabs = useMemo<HelpdeskSubTab[]>(
+    () =>
+      (
+        [
+          'health',
+          'logins',
+          'disks_shares',
+          'user_profiles',
+          'hardware',
+          'network',
+          'switch_port',
+          'printers',
+          'events',
+          'programs',
+          'region_fonts',
+          'security_av',
+          'credentials',
+          'browser_manage',
+          'browser_history',
+          'maintenance',
+          'hardware_domain',
+          'services_startup',
+          'diagnostics',
+          'updates',
+          'command_shell',
+          'history',
+        ] as HelpdeskSubTab[]
+      ).filter((t) => allowedSubTabMap[t]),
+    [allowedSubTabMap]
+  );
+  const canConnectAnyEndpointTab = useMemo(
+    () => permittedSubTabs.some((t) => t !== 'history'),
+    [permittedSubTabs]
+  );
 
   // Volatile JS RAM-Only Session State (preserved across sidebar page navigation, NEVER stored in localStorage or DB!)
   const ram = useSyncExternalStore(subscribeHelpdeskRam, getHelpdeskRamSnapshot);
@@ -1049,6 +1178,38 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         if (typeof res.permissions?.canViewAllConnectionHistory === 'boolean') {
           setHistoryScope(res.permissions.canViewAllConnectionHistory ? 'all' : 'own');
         }
+        if (res.permissions) {
+          const tabKeys = [
+            'canViewHelpdeskHealthTab',
+            'canViewHelpdeskLoginsTab',
+            'canViewHelpdeskDisksSharesTab',
+            'canViewHelpdeskUserProfilesTab',
+            'canViewHelpdeskHardwareTab',
+            'canViewHelpdeskNetworkTab',
+            'canViewHelpdeskSwitchPortTab',
+            'canViewHelpdeskPrintersTab',
+            'canViewHelpdeskEventViewer',
+            'canViewHelpdeskProgramsTab',
+            'canViewHelpdeskRegionFontsTab',
+            'canViewHelpdeskSecurityAvTab',
+            'canViewHelpdeskBrowserManageTab',
+            'canViewHelpdeskMaintenanceTab',
+            'canViewHelpdeskBatteryTab',
+            'canViewHelpdeskServicesStartupTab',
+            'canViewHelpdeskDiagnosticsTab',
+            'canViewHelpdeskUpdatesTab',
+            'canViewHelpdeskHistoryTab',
+          ] as const;
+          const nextTabPerms: Partial<Record<string, boolean>> = {};
+          for (const k of tabKeys) {
+            if (typeof (res.permissions as any)[k] === 'boolean') {
+              nextTabPerms[k] = (res.permissions as any)[k];
+            }
+          }
+          if (Object.keys(nextTabPerms).length > 0) {
+            setServerTabPerms(nextTabPerms);
+          }
+        }
       })
       .catch(() => {});
     return () => {
@@ -1057,16 +1218,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!canViewBrowserHistory && activeSubTab === 'browser_history') {
-      setActiveSubTab('health');
+    if (permittedSubTabs.length > 0 && !permittedSubTabs.includes(activeSubTab)) {
+      setActiveSubTab(permittedSubTabs[0]);
     }
-    if (!canViewCredentials && activeSubTab === 'credentials') {
-      setActiveSubTab('health');
-    }
-    if (!canExecuteCommands && activeSubTab === 'command_shell') {
-      setActiveSubTab('health');
-    }
-  }, [canViewBrowserHistory, canViewCredentials, canExecuteCommands, activeSubTab]);
+  }, [permittedSubTabs, activeSubTab]);
 
   // Hydrate proxy/gateway form inputs when remounting with an active network snapshot in RAM
   const syncNetworkFormDefaults = useCallback((netData: any) => {
@@ -4197,6 +4352,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   };
 
   const handleJumpToHelpdeskSection = (tab: HelpdeskSubTab, sectionId: string) => {
+    if (!allowedSubTabMap[tab]) return;
     pendingScrollSectionRef.current = { tab, sectionId, startedAt: Date.now() };
     setActiveSubTab(tab);
 
@@ -4292,7 +4448,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   };
 
   const handleGoToSecurityAv = () => {
-    if (!canRunDiagnostics) return;
+    if (!canViewSecurityAvTab) return;
     setActiveSubTab('security_av');
     if (!securityAvData && !loadingSecurityAv && targetIp.trim() && username.trim() && password) {
       handleInspectSecurityAv();
@@ -4301,23 +4457,28 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
 
   const handleConnectCurrentTab = async (e?: React.FormEvent, overridePayload?: HelpdeskConnectionPayload) => {
     if (e) e.preventDefault();
+    if (!canConnectAnyEndpointTab) return;
     const payload = overridePayload || buildPayload();
     if (!payload) return;
     setReconnectBanner(null);
     if (activeSubTab === 'history') {
-      setActiveSubTab('health');
+      const firstEndpointTab = permittedSubTabs.find((t) => t !== 'history');
+      if (firstEndpointTab) {
+        setActiveSubTab(firstEndpointTab);
+      }
     }
     await runHelpdeskSequentialConnect({
       payload,
       isEn,
       canViewEventViewer,
+      allowedSubTabs: allowedSubTabMap,
       eventChannel,
       eventHoursBack,
       eventSeverityMode,
       logonsHoursBack,
       onNetworkLoaded: syncNetworkFormDefaults,
     });
-    if (activeSubTab === 'history') {
+    if (activeSubTab === 'history' && canViewHistoryTab) {
       loadConnectionHistory({ page: 1 });
     }
   };
@@ -4344,6 +4505,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         : 0;
     const customPortStr =
       item.portUsed && standardPort && item.portUsed !== standardPort ? String(item.portUsed) : '';
+    const firstEndpointTab = permittedSubTabs.find((t) => t !== 'history') || 'health';
 
     patchHelpdeskRamSnapshot({
       targetIp: item.targetIp,
@@ -4351,7 +4513,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       customPort: customPortStr,
       username: nextUser,
       jeaConfigName: item.jeaConfigName || '',
-      activeSubTab: 'health',
+      activeSubTab: firstEndpointTab,
       healthError: null,
     });
 
@@ -5452,7 +5614,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           <div className="md:col-span-2 lg:col-span-3 min-w-0 flex items-center gap-2">
             <button
               type="submit"
-              disabled={!canRunDiagnostics || loadingHealth}
+              disabled={!canConnectAnyEndpointTab || loadingHealth}
               className="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition whitespace-nowrap cursor-pointer"
             >
               {loadingHealth ? (
@@ -5631,15 +5793,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 )}
               </div>
 
-              {securityAvDisabledInSession.length > 0 && canRunDiagnostics && (
+              {securityAvDisabledInSession.length > 0 && canViewSecurityAvTab && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveSubTab('security_av');
-                    if (!securityAvData && !loadingSecurityAv && targetIp.trim() && username.trim() && password) {
-                      handleInspectSecurityAv();
-                    }
-                  }}
+                  onClick={handleGoToSecurityAv}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer shrink-0 ${
                     isLightMode
                       ? 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100'
@@ -6025,7 +6182,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'Connection History',
             labelFa: 'تاریخچه اتصالات',
           },
-        ].map((tab) => {
+        ]
+          .filter((tab) => allowedSubTabMap[tab.id] === true)
+          .map((tab) => {
           const Icon = tab.icon;
           const active = activeSubTab === tab.id;
           const isFetchingThisTab =
@@ -6198,7 +6357,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 1: SYSTEM HEALTH & LIVE VISUAL PROCESS TELEMETRY                */}
       {/* =================================================================== */}
-      {activeSubTab === 'health' && (
+      {activeSubTab === 'health' && canViewHealthTab && (
         <div className="space-y-6">
           {healthError && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start justify-between gap-3 text-xs text-rose-500">
@@ -6226,7 +6385,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                       errorText={healthError}
                       isEn={isEn}
                       isLightMode={isLightMode}
-                      canViewSecurityAv={canRunDiagnostics}
+                      canViewSecurityAv={canViewSecurityAvTab}
                       canControlAntivirus={canExecuteActions}
                       onGoToAntivirus={handleGoToSecurityAv}
                     />
@@ -6402,7 +6561,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                               errorText={renameError}
                               isEn={isEn}
                               isLightMode={isLightMode}
-                              canViewSecurityAv={canRunDiagnostics}
+                              canViewSecurityAv={canViewSecurityAvTab}
                               canControlAntivirus={canExecuteActions}
                               onGoToAntivirus={handleGoToSecurityAv}
                               compact
@@ -6796,7 +6955,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                           </div>
                           <button
                             type="button"
-                            disabled={!canRunDiagnostics}
+                            disabled={!canViewSecurityAvTab}
                             onClick={handleGoToSecurityAv}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-45 ${
                               isLightMode
@@ -7797,7 +7956,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 1B: DISK, DRIVES, SHARED FOLDERS, TEMP & RECYCLE BIN            */}
       {/* =================================================================== */}
-      {activeSubTab === 'disks_shares' && (
+      {activeSubTab === 'disks_shares' && canViewDisksSharesTab && (
         <div className="space-y-6">
           {/* SECTION 1: STORAGE VOLUMES HEALTH */}
           <div
@@ -7846,7 +8005,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleInspectHealth(undefined, undefined, true)}
-                disabled={!canRunDiagnostics || loadingHealth}
+                disabled={!canViewDisksSharesTab || loadingHealth}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 {loadingHealth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -7863,7 +8022,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={healthError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -7957,7 +8116,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           <VirtualMemorySection
             isLightMode={isLightMode}
             isEn={isEn}
-            canRunDiagnostics={canRunDiagnostics}
+            canRunDiagnostics={canViewDisksSharesTab}
             canExecuteActions={canExecuteActions}
             data={virtualMemoryData}
             loading={loadingVirtualMemory}
@@ -8025,7 +8184,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleInspectShares()}
-                  disabled={!canRunDiagnostics || loadingShares}
+                  disabled={!canViewDisksSharesTab || loadingShares}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   {loadingShares ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -8049,7 +8208,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleBackupSharesRegistry()}
-                  disabled={!canRunDiagnostics || backingUpShareRegistry}
+                  disabled={!canViewDisksSharesTab || backingUpShareRegistry}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                   title={
                     isEn
@@ -8072,7 +8231,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     setSelectedShareBackupForRestore(null);
                     setIsShareRegistryRestoreModalOpen(true);
                   }}
-                  disabled={!canRunDiagnostics}
+                  disabled={!canViewDisksSharesTab}
                   className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border disabled:opacity-50 text-xs font-semibold transition cursor-pointer ${
                     isLightMode
                       ? 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
@@ -8105,7 +8264,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={sharesError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -8428,7 +8587,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={handleScanTemp}
-                  disabled={!canRunDiagnostics || loadingTempScan}
+                  disabled={!canViewDisksSharesTab || loadingTempScan}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   {loadingTempScan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
@@ -8501,7 +8660,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={tempError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -8518,7 +8677,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={recycleBinError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -8809,12 +8968,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 2B: WORKSTATION USER PROFILES INVENTORY & STORAGE MANAGEMENT    */}
       {/* =================================================================== */}
-      {activeSubTab === 'user_profiles' && (
+      {activeSubTab === 'user_profiles' && canViewUserProfilesTab && (
         <UserProfilesTab
           isLightMode={isLightMode}
           isEn={isEn}
           targetIp={targetIp}
-          canRunDiagnostics={canRunDiagnostics}
+          canRunDiagnostics={canViewUserProfilesTab}
           canExecuteActions={canExecuteActions}
           data={userProfilesData}
           loading={loadingUserProfiles}
@@ -8835,12 +8994,12 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 1A: INTERACTIVE DIAGNOSTICS & TROUBLESHOOTING SUITE             */}
       {/* =================================================================== */}
-      {activeSubTab === 'diagnostics' && (
+      {activeSubTab === 'diagnostics' && canViewDiagnosticsTab && (
         <DiagnosticsTab
           isLightMode={isLightMode}
           isEn={isEn}
           targetIp={targetIp}
-          canRunDiagnostics={canRunDiagnostics}
+          canRunDiagnostics={canViewDiagnosticsTab}
           canControlAntivirus={canExecuteActions}
           data={diagnosticsData}
           loading={loadingDiagnostics}
@@ -8863,7 +9022,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 1B: VISUAL HARDWARE INVENTORY & CONNECTED PERIPHERALS           */}
       {/* =================================================================== */}
-      {activeSubTab === 'hardware' && (
+      {activeSubTab === 'hardware' && canViewHardwareTab && (
         <div className="space-y-6">
           {/* Header & System OEM Hero Banner */}
           <div className={`rounded-2xl border p-5 space-y-4 ${surfaceBg}`}>
@@ -8947,7 +9106,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={hardwareError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -9819,7 +9978,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 2: ENDPOINT-SIDE NETWORK DIAGNOSTICS & SAFE RESET               */}
       {/* =================================================================== */}
-      {activeSubTab === 'network' && (
+      {activeSubTab === 'network' && canViewNetworkTab && (
         <div className="space-y-6">
           {networkError && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start gap-3 text-xs text-rose-500">
@@ -9830,7 +9989,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={networkError}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                 />
@@ -9871,7 +10030,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <button
                 type="button"
                 onClick={handleInspectNetwork}
-                disabled={!canRunDiagnostics || loadingNetwork}
+                disabled={!canViewNetworkTab || loadingNetwork}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 {loadingNetwork ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -10125,7 +10284,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <div className="sm:col-span-2">
                 <button
                   type="submit"
-                  disabled={!canRunDiagnostics || loadingProbe}
+                  disabled={!canViewNetworkTab || loadingProbe}
                   className="w-full flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   {loadingProbe ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
@@ -10141,7 +10300,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={probeError}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                   compact
@@ -11586,13 +11745,13 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 2C: SWITCH PORT & PHYSICAL NETWORK PATH (ON-DEMAND ONLY)         */}
       {/* =================================================================== */}
-      {activeSubTab === 'switch_port' && (
+      {activeSubTab === 'switch_port' && canViewSwitchPortTab && (
         <SwitchPortTab
           isLightMode={isLightMode}
           isEn={isEn}
           targetIp={targetIp}
           hasCredentials={Boolean(username.trim() && password)}
-          canRunDiagnostics={canRunDiagnostics}
+          canRunDiagnostics={canViewSwitchPortTab}
           canViewDevicesModule={canViewDevicesModule}
           networkData={networkData}
           healthData={healthData}
@@ -11609,7 +11768,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 3: PRINTERS & PRINT SPOOLER REPAIR (Strictly Scoped to Spooler) */}
       {/* =================================================================== */}
-      {activeSubTab === 'printers' && (
+      {activeSubTab === 'printers' && canViewPrintersTab && (
         <div className="space-y-6">
           {printerError && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start gap-3 text-xs text-rose-500">
@@ -11620,7 +11779,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={printerError}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                 />
@@ -11657,7 +11816,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <button
                 type="button"
                 onClick={handleInspectPrinters}
-                disabled={!canRunDiagnostics || loadingPrinters}
+                disabled={!canViewPrintersTab || loadingPrinters}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 {loadingPrinters ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -11670,7 +11829,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   undockModal('modal-helpdesk-print-server');
                   setIsPrintServerModalOpen(true);
                 }}
-                disabled={!canRunDiagnostics}
+                disabled={!canViewPrintersTab}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 <PlugZap className="w-3.5 h-3.5" />
@@ -11948,7 +12107,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 4: HUMAN-READABLE EVENT VIEWER (MODULE 4 — READ-ONLY)           */}
       {/* =================================================================== */}
-      {activeSubTab === 'events' && (
+      {activeSubTab === 'events' && canViewEventViewer && (
         <div className="space-y-6">
           {eventError && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start gap-3 text-xs text-rose-500">
@@ -11959,7 +12118,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={eventError}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                 />
@@ -12632,7 +12791,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 5: SYSTEM REPAIR (SFC/DISM), GPUPDATE /FORCE & AD MEMBERS       */}
       {/* =================================================================== */}
-      {activeSubTab === 'maintenance' && (
+      {activeSubTab === 'maintenance' && canViewMaintenanceTab && (
         <div className="space-y-6">
           {/* MODULE 7: GROUP POLICY INSPECTION & SAFE GPUPDATE /FORCE */}
           <div
@@ -12680,7 +12839,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={handleInspectGpo}
-                  disabled={!canRunDiagnostics || loadingGpo}
+                  disabled={!canViewMaintenanceTab || loadingGpo}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   {loadingGpo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -12721,7 +12880,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={gpoError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -12928,7 +13087,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={domainUserError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -13331,7 +13490,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={repairError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -13431,7 +13590,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <button
                 type="button"
                 onClick={handleInspectDisks}
-                disabled={!canRunDiagnostics || loadingDiskHealth}
+                disabled={!canViewMaintenanceTab || loadingDiskHealth}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 {loadingDiskHealth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -13448,7 +13607,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={diskHealthError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -13590,7 +13749,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6: LAPTOP BATTERY HEALTH/CYCLES & DOMAIN ACCOUNT LOOKUP         */}
       {/* =================================================================== */}
-      {activeSubTab === 'hardware_domain' && (
+      {activeSubTab === 'hardware_domain' && canViewBatteryTab && (
         <div className="space-y-6">
           {/* LAPTOP BATTERY HEALTH & EXACT CYCLE COUNT REPORT */}
           <div className={`rounded-xl border p-4 sm:p-5 space-y-5 ${surfaceBg}`}>
@@ -13633,7 +13792,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               <button
                 type="button"
                 onClick={handleInspectBattery}
-                disabled={!canRunDiagnostics || loadingBattery}
+                disabled={!canViewBatteryTab || loadingBattery}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
                 {loadingBattery ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Battery className="w-3.5 h-3.5" />}
@@ -13650,7 +13809,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={batteryError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -13901,7 +14060,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6B: WORKSTATION USER LOGINS, LAST LOGIN & ACTIVE SESSIONS       */}
       {/* =================================================================== */}
-      {activeSubTab === 'logins' && (
+      {activeSubTab === 'logins' && canViewLoginsTab && (
         <div className="space-y-6">
           {/* Controls Header */}
           <div className={`rounded-xl border p-5 space-y-4 ${surfaceBg}`}>
@@ -13944,7 +14103,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
 
               <button
                 type="button"
-                disabled={loadingLogons || !canRunDiagnostics}
+                disabled={loadingLogons || !canViewLoginsTab}
                 onClick={() => handleInspectLogons()}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
               >
@@ -14026,7 +14185,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={logonsError}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                 />
@@ -14250,7 +14409,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                         errorText={sessionActionError}
                         isEn={isEn}
                         isLightMode={isLightMode}
-                        canViewSecurityAv={canRunDiagnostics}
+                        canViewSecurityAv={canViewSecurityAvTab}
                         canControlAntivirus={canExecuteActions}
                         onGoToAntivirus={handleGoToSecurityAv}
                         compact
@@ -14403,7 +14562,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                         errorText={powerError}
                         isEn={isEn}
                         isLightMode={isLightMode}
-                        canViewSecurityAv={canRunDiagnostics}
+                        canViewSecurityAv={canViewSecurityAvTab}
                         canControlAntivirus={canExecuteActions}
                         onGoToAntivirus={handleGoToSecurityAv}
                         compact
@@ -14610,7 +14769,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                         errorText={endpointMsgError}
                         isEn={isEn}
                         isLightMode={isLightMode}
-                        canViewSecurityAv={canRunDiagnostics}
+                        canViewSecurityAv={canViewSecurityAvTab}
                         canControlAntivirus={canExecuteActions}
                         onGoToAntivirus={handleGoToSecurityAv}
                         compact
@@ -15716,7 +15875,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* DEDICATED TAB: WINDOWS UPDATES, WSUS POLICY & SYSTEM INFO           */}
       {/* =================================================================== */}
-      {activeSubTab === 'updates' && (
+      {activeSubTab === 'updates' && canViewUpdatesTab && (
         <div className="space-y-6">
           {(updateStatusError || sysInfoError || updateActionError) && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-start gap-3 text-xs text-rose-500">
@@ -15729,7 +15888,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                   errorText={[updateStatusError, sysInfoError, updateActionError].filter(Boolean).join(' | ')}
                   isEn={isEn}
                   isLightMode={isLightMode}
-                  canViewSecurityAv={canRunDiagnostics}
+                  canViewSecurityAv={canViewSecurityAvTab}
                   canControlAntivirus={canExecuteActions}
                   onGoToAntivirus={handleGoToSecurityAv}
                 />
@@ -15806,7 +15965,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleInspectUpdateStatus(updateSourceMode, true)}
-                  disabled={!canRunDiagnostics || loadingUpdateStatus}
+                  disabled={!canViewUpdatesTab || loadingUpdateStatus}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   {loadingUpdateStatus ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -15816,7 +15975,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                 <button
                   type="button"
                   onClick={handleInspectSysInfo}
-                  disabled={!canRunDiagnostics || loadingSysInfo}
+                  disabled={!canViewUpdatesTab || loadingSysInfo}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition disabled:opacity-50 cursor-pointer ${
                     isLightMode
                       ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
@@ -16248,7 +16407,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6B: ADD / REMOVE PROGRAMS (INSTALLED APPS & REMOTE UNINSTALL)   */}
       {/* =================================================================== */}
-      {activeSubTab === 'programs' && (
+      {activeSubTab === 'programs' && canViewProgramsTab && (
         <div className="space-y-6">
           <div className={`rounded-2xl border p-5 space-y-5 ${surfaceBg}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -16303,7 +16462,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={programsError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -16320,7 +16479,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                     errorText={programActionError}
                     isEn={isEn}
                     isLightMode={isLightMode}
-                    canViewSecurityAv={canRunDiagnostics}
+                    canViewSecurityAv={canViewSecurityAvTab}
                     canControlAntivirus={canExecuteActions}
                     onGoToAntivirus={handleGoToSecurityAv}
                   />
@@ -16854,13 +17013,13 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6C: SERVICES, STARTUP, MSCONFIG & ENVIRONMENT VARIABLES         */}
       {/* =================================================================== */}
-      {activeSubTab === 'services_startup' && (
+      {activeSubTab === 'services_startup' && canViewServicesStartupTab && (
         <ServicesStartupTab
           isLightMode={isLightMode}
           isEn={isEn}
           targetIp={targetIp}
           canExecuteActions={canExecuteActions}
-          canViewSecurityAv={canRunDiagnostics}
+          canViewSecurityAv={canViewSecurityAvTab}
           onGoToAntivirus={handleGoToSecurityAv}
           data={servicesStartupData}
           loading={loadingServicesStartup}
@@ -16887,13 +17046,13 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6D: REGION, TIME/TIMEZONE, LANGUAGES & FONTS                    */}
       {/* =================================================================== */}
-      {activeSubTab === 'region_fonts' && (
+      {activeSubTab === 'region_fonts' && canViewRegionFontsTab && (
         <RegionFontsTab
           isLightMode={isLightMode}
           isEn={isEn}
           targetIp={targetIp}
           canExecuteActions={canExecuteActions}
-          canViewSecurityAv={canRunDiagnostics}
+          canViewSecurityAv={canViewSecurityAvTab}
           onGoToAntivirus={handleGoToSecurityAv}
           data={regionFontsData}
           loading={loadingRegionFonts}
@@ -16918,7 +17077,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6E: WINDOWS FIREWALL, DEFENDER & INSTALLED ANTIVIRUS SUITE      */}
       {/* =================================================================== */}
-      {activeSubTab === 'security_av' && (
+      {activeSubTab === 'security_av' && canViewSecurityAvTab && (
         <FirewallAntivirusTab
           isLightMode={isLightMode}
           isEn={isEn}
@@ -16967,7 +17126,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6G: REMOTE BROWSER MANAGEMENT (NO HISTORY)                      */}
       {/* =================================================================== */}
-      {activeSubTab === 'browser_manage' && (
+      {activeSubTab === 'browser_manage' && canViewBrowserManageTab && (
         <BrowserManageTab
           isLightMode={isLightMode}
           isEn={isEn}
@@ -16989,7 +17148,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       {/* =================================================================== */}
       {/* TAB 6F: WEB BROWSER HISTORY & FORENSIC REPORT (RBAC PROTECTED)      */}
       {/* =================================================================== */}
-      {activeSubTab === 'browser_history' && (
+      {activeSubTab === 'browser_history' && canViewBrowserHistory && (
         <BrowserHistoryTab
           isLightMode={isLightMode}
           isEn={isEn}
@@ -17027,7 +17186,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           }
           hasCredentials={Boolean(targetIp.trim() && username.trim() && password)}
           canExecuteCommands={canExecuteCommands}
-          canViewSecurityAv={canRunDiagnostics}
+          canViewSecurityAv={canViewSecurityAvTab}
           canControlAntivirus={canExecuteActions}
           selectedShell={commandShellSelectedShell}
           selectedContext={commandShellSelectedContext}
@@ -17036,14 +17195,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           onChangeContext={setCommandShellSelectedContext}
           onChangeWorkingDirectory={setCommandShellWorkingDir}
           onConnectionStateChange={setRunningCommandShell}
-          onNavigateToSecurityAv={() => setActiveSubTab('security_av')}
+          onNavigateToSecurityAv={handleGoToSecurityAv}
         />
       )}
 
       {/* =================================================================== */}
       {/* TAB 9: CONNECTION HISTORY (SEARCH, FILTER, PAGINATION & RECONNECT)  */}
       {/* =================================================================== */}
-      {activeSubTab === 'history' && (
+      {activeSubTab === 'history' && canViewHistoryTab && (
         <div className="space-y-6">
           {/* Summary KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -17429,7 +17588,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
-                                disabled={!canRunDiagnostics}
+                                disabled={!canConnectAnyEndpointTab}
                                 onClick={() => handleReconnectFromHistory(item)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-semibold transition cursor-pointer"
                               >
@@ -17546,6 +17705,24 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               );
             })()}
           </div>
+        </div>
+      )}
+
+      {permittedSubTabs.length === 0 && (
+        <div
+          className={`rounded-2xl border p-8 text-center space-y-2 ${surfaceBg}`}
+        >
+          <ShieldBan className="w-8 h-8 mx-auto text-amber-500" />
+          <div className={`text-sm font-bold ${textPrimary}`}>
+            {isEn
+              ? 'No HelpDesk Workspace Tabs Enabled'
+              : 'هیچ تبی در فضای کاری هلپ‌دسک برای شما فعال نیست'}
+          </div>
+          <p className={`text-xs max-w-md mx-auto ${textMuted}`}>
+            {isEn
+              ? 'Your current RBAC Access Policy grants entry to HelpDesk, but no Agentless Endpoint HelpDesk tabs are currently enabled. Ask an administrator to enable one or more tabs under HelpDesk Tabs & Access.'
+              : 'پالیسی دسترسی فعلی شما ورود به بخش هلپ‌دسک را مجاز می‌داند اما هیچ‌یک از تب‌های Agentless Endpoint HelpDesk فعال نیستند. از مدیر سیستم بخواهید در تب دسترسی‌های هلپ‌دسک، تب‌های مورد نیاز را فعال کند.'}
+          </p>
         </div>
       )}
 
@@ -17921,7 +18098,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         onMinimize={handleMinimizeShareRegistryRestoreModal}
         isLightMode={isLightMode}
         isEn={isEn}
-        canRunDiagnostics={canRunDiagnostics}
+        canRunDiagnostics={canViewDisksSharesTab}
         canExecuteActions={canExecuteActions}
         buildPayload={buildPayload}
         workstationIp={sharesData?.targetIp || healthData?.targetIp || targetIp.trim()}
@@ -17999,7 +18176,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         isLightMode={isLightMode}
         isEn={isEn}
         snapshot={reportSnapshot}
-        canFetchRemote={Boolean(targetIp.trim() && username.trim() && password && canRunDiagnostics)}
+        canFetchRemote={Boolean(targetIp.trim() && username.trim() && password && canConnectAnyEndpointTab)}
         canViewEventViewer={canViewEventViewer}
         canViewCredentials={canViewCredentials}
         canViewBrowserHistory={canViewBrowserHistory}
