@@ -3310,6 +3310,128 @@ export async function runHelpdeskDiagnosticsSuite(
   return res.json();
 }
 
+export type HelpdeskReliabilityCategory =
+  | 'app_crash'
+  | 'app_hang'
+  | 'os_bsod_power'
+  | 'hardware_disk'
+  | 'update_install'
+  | 'service_failure';
+
+export interface HelpdeskReliabilityDailyPoint {
+  date: string;
+  stabilityIndex: number | null;
+  eventCount: number;
+  criticalCount: number;
+  crashCount: number;
+  hangCount: number;
+  updateFailCount: number;
+  warningCount: number;
+  source: 'rac_wmi' | 'event_derived' | 'linux_journal';
+}
+
+export interface HelpdeskReliabilityRawOccurrence {
+  id: string;
+  timestamp: string;
+  sourceType: string;
+  channel: string;
+  provider: string;
+  eventId: number | null;
+  recordId: number | null;
+  severity: 'critical' | 'error' | 'warning' | 'info';
+  category: HelpdeskReliabilityCategory;
+  normalizedCode: string;
+  codeKind: string;
+  applicationName: string;
+  faultingModule: string;
+  faultOffset: string;
+  moduleVersion: string;
+  applicationVersion: string;
+  message: string;
+}
+
+export interface HelpdeskReliabilityGroupedError {
+  groupKey: string;
+  normalizedCode: string;
+  codeKind: string;
+  category: HelpdeskReliabilityCategory;
+  severity: 'critical' | 'error' | 'warning' | 'info';
+  culpritApp: string;
+  faultingModule: string;
+  providers: string[];
+  eventIds: number[];
+  count: number;
+  firstSeen: string;
+  latestTimestamp: string;
+  sampleMessage: string;
+  occurrences: HelpdeskReliabilityRawOccurrence[];
+}
+
+export interface HelpdeskReliabilityMonitorData {
+  targetIp: string;
+  protocolUsed: string;
+  portUsed: number;
+  osFamily: 'windows' | 'linux';
+  hostname: string;
+  osName: string;
+  loggedInUser: string;
+  durationMs: number;
+  racStatus: 'active' | 'empty_or_disabled' | 'unsupported_os' | 'linux_journal';
+  racScheduledTaskEnabled: boolean | null;
+  racMetricsAvailable: boolean;
+  currentStabilityIndex: number | null;
+  previousStabilityIndex: number | null;
+  stabilityDelta: number | null;
+  lowestStabilityIndex: number | null;
+  periodDays: number;
+  collectedAt: string;
+  summaryCounts: {
+    totalEvents: number;
+    uniqueErrorCodes: number;
+    appCrashes: number;
+    appHangs: number;
+    osBsodPower: number;
+    hardwareDisk: number;
+    updateInstall: number;
+    serviceFailures: number;
+    criticalCount: number;
+    errorCount: number;
+    warningCount: number;
+  };
+  crashDumps: {
+    minidumpCount: number;
+    latestDumpAt: string | null;
+    memoryDumpExists: boolean;
+    memoryDumpSizeMb: number | null;
+    memoryDumpAt: string | null;
+    crashDumpSetting: number | null;
+    files: Array<{ fileName: string; fullPath: string; sizeKb: number; modifiedAt: string }>;
+  };
+  failedSystemdUnits: Array<{ unit: string; load?: string; active?: string; sub?: string; description?: string }>;
+  dailyTrend: HelpdeskReliabilityDailyPoint[];
+  groupedErrors: HelpdeskReliabilityGroupedError[];
+  recentEvents: HelpdeskReliabilityRawOccurrence[];
+  noteEn: string;
+  noteFa: string;
+}
+
+export async function fetchHelpdeskReliabilityMonitor(
+  payload: HelpdeskConnectionPayload & { days?: number }
+): Promise<{
+  success: boolean;
+  data: HelpdeskReliabilityMonitorData;
+  rateLimit?: any;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/diagnostics/reliability`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to collect endpoint reliability monitor telemetry');
+  return res.json();
+}
+
 export async function fetchHelpdeskSecurityAndAv(
   payload: HelpdeskConnectionPayload
 ): Promise<{

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.527.0';
+export const APP_VERSION = '1.528.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.528.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'فاز ۱ پایش قابلیت اطمینان سیستم و استخراج‌گر کد خطاهای واقعی (System Reliability Monitor Backend) در HelpDesk',
+    title_en: 'Phase 1: Backend System Reliability Monitor Telemetry Collector & Exception Code Extractor for Endpoint HelpDesk',
+    changes: [
+      'ایجاد ماژول پارسر تخصصی `server/helpdeskReliabilityParser.ts` برای استخراج دقیق کد خطاهای هگزادسیمال (`0xc0000005`، `0xe0434352`، `0x8007xxxx` و کدهای BugCheck)، ماژول معیوب (`Faulting Module`)، برنامه مبدأ، Offset، سطح اهمیت و گروه‌بندی رخدادهای تکراری در ۶ دسته (`app_crash`، `app_hang`، `os_bsod_power`، `hardware_disk`، `update_install` و `service_failure`) بدون هیچ‌گونه داده ساختگی یا شبیه‌سازی‌شده.',
+      'افزودن گردآورنده زنده `collectEndpointReliabilityMonitor` و پشتیبانی از چک پانزدهم `system_reliability` درون `runEndpointDiagnostics` در `server/helpdeskService.ts` برای دریافت هم‌زمان شاخص روزانه `Win32_ReliabilityStabilityMetrics`، رکوردهای `Win32_ReliabilityRecords`، لاگ‌های کلیدی Event Viewer (`Application`/`System`/`WindowsUpdateClient`)، فایل‌های Crash Dump (`Minidump/*.dmp` و `MEMORY.DMP`) روی ویندوز (با تشخیص دقیق غیرفعال بودن سرویس RAC) و همچنین استخراج سرویس‌های ناموفق `systemd`، `journalctl -p 0..3`، `OOM-Killer` و `Segfault` روی لینوکس.',
+      'افزودن مسیر مستقل `POST /api/helpdesk/diagnostics/reliability` در `server/routes.ts` دارای کنترل دسترسی کامل RBAC، اعمال قوانین مسدودسازی/استثنائات هلپ‌دسک و ثبت Audit Log دوزبانه به همراه کلاینت `fetchHelpdeskReliabilityMonitor` در `src/services/api.ts`.'
+    ],
+    changes_en: [
+      'Created `server/helpdeskReliabilityParser.ts` for deterministic normalization of hex exception codes (`0xc0000005`, `0xe0434352`, `0x8007xxxx`, BugCheck stop codes), faulting module, application name, fault offset, occurrence grouping, deduplication across WMI RAC and Event Viewer channels, and zero-fake-data stability trend modeling.',
+      'Implemented live Windows/Linux collector `collectEndpointReliabilityMonitor` and integrated the `system_reliability` diagnostic check inside `runEndpointDiagnostics` (`server/helpdeskService.ts`) — reading `Win32_ReliabilityStabilityMetrics`, `Win32_ReliabilityRecords`, Event IDs across `Application`/`System`/`WindowsUpdateClient`, `Minidump/*.dmp` + `MEMORY.DMP` metadata (with explicit `racStatus` reporting when RAC history is empty/disabled), and Linux `systemd --failed` / `journalctl -p 0..3` / `OOM` / `Segfault` telemetry.',
+      'Exposed RBAC-protected `POST /api/helpdesk/diagnostics/reliability` in `server/routes.ts` with target exception enforcement and bilingual Portal Audit Logging, plus `fetchHelpdeskReliabilityMonitor` types and API wrapper in `src/services/api.ts`.'
+    ]
+  },
   {
     version: '1.527.0',
     releaseDate: '2026-12-01',

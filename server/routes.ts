@@ -106,6 +106,7 @@ import {
   exportEndpointFont,
   exportEndpointFontsArchive,
   runEndpointDiagnostics,
+  collectEndpointReliabilityMonitor,
   HelpdeskDiagnosticCheckId,
   HelpdeskProgramRegistryHive,
   HelpdeskServiceActionType,
@@ -8306,7 +8307,10 @@ async function resolveHelpdeskAuth(
     const target = extractHelpdeskTargetFromBody(req.body);
     try {
       const excCheck = await verifyHelpdeskTargetNotBlocked(target, {
-        forceRefreshIdentity: reqPath === '/helpdesk/health' || reqPath === '/helpdesk/diagnostics/run',
+        forceRefreshIdentity:
+          reqPath === '/helpdesk/health' ||
+          reqPath === '/helpdesk/diagnostics/run' ||
+          reqPath === '/helpdesk/diagnostics/reliability',
         policy: effectivePolicy || null,
         hasFullAccess: hasFullHelpdeskAccess,
       });
@@ -16037,6 +16041,72 @@ apiRouter.post('/helpdesk/diagnostics/run', async (req: Request, res: Response) 
       errorMsg: msg,
     });
     return res.status(/invalid|required|selected/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+      rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// POST /helpdesk/diagnostics/reliability - Collect Live System Reliability Monitor & Exception Codes
+apiRouter.post('/helpdesk/diagnostics/reliability', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'diagnostics');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rawDays = Number(req.body?.days);
+  const periodDays = Number.isFinite(rawDays) ? Math.max(7, Math.min(30, Math.round(rawDays))) : 30;
+
+  try {
+    const data = await collectEndpointReliabilityMonitor(target, periodDays);
+    const sc = data.summaryCounts;
+    const stabilityTextEn =
+      data.currentStabilityIndex !== null ? `Stability Index ${data.currentStabilityIndex}/10` : `RAC ${data.racStatus}`;
+    const stabilityTextFa =
+      data.currentStabilityIndex !== null ? `شاخص پایداری ${data.currentStabilityIndex} از ۱۰` : `وضعیت RAC: ${data.racStatus}`;
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_reliability_monitor_inspect',
+      title: `پایش قابلیت اطمینان سیستم ${data.targetIp} (${stabilityTextFa} | ${sc.uniqueErrorCodes} کد خطای مجزا)`,
+      title_en: `HelpDesk Reliability Monitor on ${data.targetIp} (${stabilityTextEn}, ${sc.uniqueErrorCodes} unique error codes)`,
+      details: `سیستم: ${data.hostname} | کل رویدادها: ${sc.totalEvents} | کرش برنامه: ${sc.appCrashes} | BSOD/برق: ${sc.osBsodPower} | دیسک/سخت‌افزار: ${sc.hardwareDisk} | فایل Minidump: ${data.crashDumps.minidumpCount}`,
+      details_en: `Host: ${data.hostname} | Events: ${sc.totalEvents} | AppCrash: ${sc.appCrashes} | BSOD/Power: ${sc.osBsodPower} | Disk/WHEA: ${sc.hardwareDisk} | Minidumps: ${data.crashDumps.minidumpCount}`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: sc.criticalCount > 0 || sc.osBsodPower > 0 ? 'warning' : 'info',
+      target: {
+        type: 'device',
+        name: data.hostname || data.targetIp,
+        ip: data.targetIp,
+        metadata: {
+          osFamily: data.osFamily,
+          racStatus: data.racStatus,
+          currentStabilityIndex: data.currentStabilityIndex,
+          summaryCounts: sc,
+          minidumpCount: data.crashDumps.minidumpCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Endpoint reliability collection failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_reliability_monitor_failed',
+      title: `خطا در پایش قابلیت اطمینان سیستم ${target.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Reliability Monitor Failed: ${target.targetIp || 'Unknown'}`,
+      targetIp: target.targetIp,
+      errorMsg: msg,
+    });
+    return res.status(/invalid|required/i.test(msg) ? 400 : 502).json({
       success: false,
       error: msg,
       errorFa: msg,

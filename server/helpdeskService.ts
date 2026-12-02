@@ -34,6 +34,17 @@ import {
   normalizeShareRegistryEntry,
   validateMappedShareRestorePlan,
 } from './helpdeskShareRegistry';
+import {
+  HelpdeskReliabilityAnalysis,
+  HelpdeskReliabilityGroupedError,
+  RawLinuxFailedUnit,
+  RawLinuxJournalEntry,
+  RawWinCrashDumpSummary,
+  RawWinEventItem,
+  RawWinRacRecord,
+  RawWinStabilityDay,
+  parseReliabilityTelemetry,
+} from './helpdeskReliabilityParser';
 
 export type HelpdeskProtocol = 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc' | 'ssh';
 export type HelpdeskResolvedProtocol = 'winrm_https' | 'winrm_http' | 'smb_rpc' | 'ssh';
@@ -17038,7 +17049,8 @@ export type HelpdeskDiagnosticCheckId =
   | 'active_directory_policy'
   | 'drivers_status'
   | 'cpu_ram_usage'
-  | 'top_resource_apps';
+  | 'top_resource_apps'
+  | 'system_reliability';
 
 export const ALL_DIAGNOSTIC_CHECK_IDS: HelpdeskDiagnosticCheckId[] = [
   'ip_dns',
@@ -17055,6 +17067,7 @@ export const ALL_DIAGNOSTIC_CHECK_IDS: HelpdeskDiagnosticCheckId[] = [
   'drivers_status',
   'cpu_ram_usage',
   'top_resource_apps',
+  'system_reliability',
 ];
 
 const DIAGNOSTIC_CHECK_SET = new Set<string>(ALL_DIAGNOSTIC_CHECK_IDS);
@@ -17081,7 +17094,16 @@ export interface HelpdeskDiagnosticTagSection {
 }
 
 export interface HelpdeskDiagnosticJumpTarget {
-  tab: 'health' | 'disks_shares' | 'hardware' | 'network' | 'maintenance' | 'updates' | 'hardware_domain';
+  tab:
+    | 'health'
+    | 'disks_shares'
+    | 'hardware'
+    | 'network'
+    | 'events'
+    | 'diagnostics'
+    | 'maintenance'
+    | 'updates'
+    | 'hardware_domain';
   sectionId: string;
   labelEn: string;
   labelFa: string;
@@ -17128,6 +17150,17 @@ export interface HelpdeskDiagnosticsSuiteResult {
     overallStatus: 'healthy' | 'warning' | 'critical';
   };
   checks: HelpdeskDiagnosticCheckResult[];
+  reliabilityAnalysis?: HelpdeskReliabilityAnalysis;
+}
+
+export interface HelpdeskEndpointReliabilityResult extends HelpdeskReliabilityAnalysis {
+  targetIp: string;
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  hostname: string;
+  osName: string;
+  loggedInUser: string;
+  durationMs: number;
 }
 
 const DIAGNOSTIC_JUMP_TARGETS: Record<HelpdeskDiagnosticCheckId, HelpdeskDiagnosticJumpTarget> = {
@@ -17215,6 +17248,12 @@ const DIAGNOSTIC_JUMP_TARGETS: Record<HelpdeskDiagnosticCheckId, HelpdeskDiagnos
     labelEn: 'Manage Processes in Health Tab',
     labelFa: 'مدیریت پروسس‌های پرمصرف',
   },
+  system_reliability: {
+    tab: 'events',
+    sectionId: 'hd-section-event-viewer',
+    labelEn: 'Open Event Viewer & Crash Logs',
+    labelFa: 'مشاهده جزئیات رویدادها و لاگ کرش',
+  },
 };
 
 function normalizeSelectedDiagnosticChecks(rawChecks?: unknown): HelpdeskDiagnosticCheckId[] {
@@ -17273,6 +17312,382 @@ function formatBytesHuman(bytes: number): string {
   if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
   if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
   return `${Math.round(b)} B`;
+}
+
+function buildWindowsReliabilityPsCollector(relDays = 30): string {
+  const safeDays = Math.max(7, Math.min(30, Math.round(Number(relDays) || 30)));
+  return `
+    $relSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $relDays = ${safeDays}
+    $relStartDt = (Get-Date).AddDays(-$relDays)
+    $relDmtf = $relStartDt.ToUniversalTime().ToString('yyyyMMddHHmmss.000000+000')
+
+    $relTaskEnabled = $null
+    try {
+      $rt = Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\RAC\\' -TaskName 'RacTask' -ErrorAction SilentlyContinue
+      if ($rt) {
+        $relTaskEnabled = ([string]$rt.State -ne 'Disabled') -and ([bool]$rt.Settings.Enabled)
+      }
+    } catch {}
+
+    # 1. Win32_ReliabilityStabilityMetrics (Daily index 1.0 - 10.0)
+    $racMetricsByDay = @{}
+    $rawMetrics = @()
+    try {
+      $rawMetrics = @(Get-CimInstance -ClassName Win32_ReliabilityStabilityMetrics -Filter "TimeGenerated >= '$relDmtf'" -ErrorAction SilentlyContinue)
+    } catch {}
+    if ($rawMetrics.Count -eq 0) {
+      try {
+        $rawMetrics = @(Get-WmiObject -Class Win32_ReliabilityStabilityMetrics -Filter "TimeGenerated >= '$relDmtf'" -ErrorAction SilentlyContinue)
+      } catch {}
+    }
+    foreach ($m in ($rawMetrics | Sort-Object TimeGenerated)) {
+      $dt = $null
+      try {
+        if ($m.TimeGenerated -is [DateTime]) {
+          $dt = $m.TimeGenerated
+        } elseif ($m.TimeGenerated) {
+          $dt = [System.Management.ManagementDateTimeConverter]::ToDateTime([string]$m.TimeGenerated)
+        }
+      } catch {}
+      if (-not $dt) { continue }
+      $dayKey = $dt.ToUniversalTime().ToString('yyyy-MM-dd')
+      $idxVal = $null
+      try {
+        if ($null -ne $m.SystemStabilityIndex) { $idxVal = [Math]::Round([double]$m.SystemStabilityIndex, 2) }
+      } catch {}
+      if ($null -ne $idxVal) {
+        $racMetricsByDay[$dayKey] = [PSCustomObject]@{ date = $dayKey; index = $idxVal }
+      }
+    }
+    $racMetricsOut = @($racMetricsByDay.Keys | Sort-Object | ForEach-Object { $racMetricsByDay[$_] } | Select-Object -Last 30)
+
+    # 2. Win32_ReliabilityRecords (AppCrash, AppHang, Windows/Update Failures)
+    $rawRecs = @()
+    try {
+      $rawRecs = @(Get-CimInstance -ClassName Win32_ReliabilityRecords -Filter "TimeGenerated >= '$relDmtf'" -ErrorAction SilentlyContinue | Sort-Object TimeGenerated -Descending | Select-Object -First 140)
+    } catch {}
+    if ($rawRecs.Count -eq 0) {
+      try {
+        $rawRecs = @(Get-WmiObject -Class Win32_ReliabilityRecords -Filter "TimeGenerated >= '$relDmtf'" -ErrorAction SilentlyContinue | Sort-Object TimeGenerated -Descending | Select-Object -First 140)
+      } catch {}
+    }
+    $racRecordsOut = @()
+    foreach ($r in $rawRecs) {
+      $tsIso = ''
+      try {
+        if ($r.TimeGenerated -is [DateTime]) {
+          $tsIso = $r.TimeGenerated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        } elseif ($r.TimeGenerated) {
+          $tsIso = ([System.Management.ManagementDateTimeConverter]::ToDateTime([string]$r.TimeGenerated)).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+      } catch {}
+      $insArr = @()
+      if ($r.InsertionStrings) {
+        foreach ($ins in @($r.InsertionStrings | Select-Object -First 12)) {
+          $sIns = To-Str $ins
+          if ($sIns.Length -gt 160) { $sIns = $sIns.Substring(0, 160) }
+          $insArr += $sIns
+        }
+      }
+      $rMsg = To-Str $r.Message
+      if ($rMsg.Length -gt 520) { $rMsg = $rMsg.Substring(0, 520) + '...' }
+      $racRecordsOut += [PSCustomObject]@{
+        sourceName = To-Str $r.SourceName
+        productName = To-Str $r.ProductName
+        eventId = To-Int $r.EventIdentifier
+        recordNumber = To-Int $r.RecordNumber
+        timeGenerated = $tsIso
+        insertionStrings = $insArr
+        message = $rMsg
+        user = To-Str $r.User
+      }
+    }
+
+    # 3. Real Windows Event Logs (Application, System, WindowsUpdateClient) for full coverage & RAC-disabled fallback
+    $relEventsOut = @()
+    $evQueries = @(
+      @{ LogName = 'Application'; Id = @(1000, 1001, 1002, 1026); StartTime = $relStartDt; Max = 60 },
+      @{ LogName = 'System'; Id = @(41, 1001, 6008, 7000, 7001, 7023, 7024, 7031, 7034, 7, 11, 51, 55, 98, 153, 17, 18, 19, 47, 4101); StartTime = $relStartDt; Max = 65 },
+      @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = @(20, 24, 25); StartTime = $relStartDt; Max = 25 }
+    )
+    foreach ($eq in $evQueries) {
+      $evList = @()
+      try {
+        $evList = @(Get-WinEvent -FilterHashtable @{ LogName = $eq.LogName; Id = $eq.Id; StartTime = $eq.StartTime } -MaxEvents $eq.Max -ErrorAction SilentlyContinue)
+      } catch {}
+      foreach ($ev in $evList) {
+        $eMsg = To-Str $ev.Message
+        $bugRaw = ''
+        $propsOut = @()
+        if ($ev.Properties) {
+          foreach ($p in @($ev.Properties | Select-Object -First 12)) {
+            $pv = To-Str $p.Value
+            if ($pv.Length -gt 160) { $pv = $pv.Substring(0, 160) }
+            $propsOut += $pv
+          }
+        }
+        if (([int]$ev.Id -eq 41 -and [string]$ev.ProviderName -like '*Kernel-Power*') -or [int]$ev.Id -eq 1001 -or -not $eMsg) {
+          try {
+            [xml]$x = $ev.ToXml()
+            $bcNode = $x.Event.EventData.Data | Where-Object { $_.Name -eq 'BugcheckCode' -or $_.Name -eq 'param1' } | Select-Object -First 1
+            if ($bcNode -and $bcNode.'#text') {
+              $bTxt = ([string]$bcNode.'#text').Trim()
+              if ($bTxt -and $bTxt -ne '0') { $bugRaw = $bTxt }
+            }
+            if (-not $eMsg -and $x.Event.EventData.Data) {
+              $pairs = @($x.Event.EventData.Data | ForEach-Object { "$($_.Name)=$($_.'#text')" })
+              if ($pairs.Count -gt 0) { $eMsg = ($pairs -join '; ') }
+            }
+          } catch {}
+        }
+        if ($eMsg.Length -gt 520) { $eMsg = $eMsg.Substring(0, 520) + '...' }
+        $evIso = ''
+        try { if ($ev.TimeCreated) { $evIso = $ev.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } } catch {}
+        $relEventsOut += [PSCustomObject]@{
+          channel = To-Str $ev.LogName
+          eventId = [int]$ev.Id
+          recordId = [long]$ev.RecordId
+          level = [int]$ev.Level
+          provider = To-Str $ev.ProviderName
+          timeCreated = $evIso
+          message = $eMsg
+          bugcheckCodeRaw = $bugRaw
+          properties = $propsOut
+        }
+      }
+    }
+
+    # 4. Windows Crash Dumps Inspection
+    $dumpFiles = @()
+    $minidumpTotal = 0
+    $latestDumpAt = $null
+    $miniDir = Join-Path $env:SystemRoot 'Minidump'
+    if (Test-Path -LiteralPath $miniDir) {
+      try {
+        $allDmp = @(Get-ChildItem -LiteralPath $miniDir -Filter '*.dmp' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+        $minidumpTotal = $allDmp.Count
+        foreach ($df in ($allDmp | Select-Object -First 12)) {
+          $mIso = $df.LastWriteTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          if (-not $latestDumpAt) { $latestDumpAt = $mIso }
+          $dumpFiles += [PSCustomObject]@{
+            fileName = [string]$df.Name
+            fullPath = [string]$df.FullName
+            sizeKb = [Math]::Round($df.Length / 1024, 1)
+            modifiedAt = $mIso
+          }
+        }
+      } catch {}
+    }
+    $memDumpExists = $false
+    $memDumpMb = $null
+    $memDumpAt = $null
+    $memPath = Join-Path $env:SystemRoot 'MEMORY.DMP'
+    if (Test-Path -LiteralPath $memPath) {
+      try {
+        $mf = Get-Item -LiteralPath $memPath -ErrorAction SilentlyContinue
+        if ($mf) {
+          $memDumpExists = $true
+          $memDumpMb = [Math]::Round($mf.Length / 1048576, 1)
+          $memDumpAt = $mf.LastWriteTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+      } catch {}
+    }
+    $crashDumpSetting = $null
+    try {
+      $cc = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CrashControl' -ErrorAction SilentlyContinue
+      if ($cc -and $null -ne $cc.CrashDumpEnabled) { $crashDumpSetting = [int]$cc.CrashDumpEnabled }
+    } catch {}
+
+    $relSw.Stop()
+    $relObj = [PSCustomObject]@{
+      ok = $true
+      durationMs = [int]$relSw.ElapsedMilliseconds
+      periodDays = $relDays
+      racTaskEnabled = $relTaskEnabled
+      racMetrics = $racMetricsOut
+      racRecords = $racRecordsOut
+      events = $relEventsOut
+      crashDumps = [PSCustomObject]@{
+        minidumpCount = $minidumpTotal
+        latestDumpAt = $latestDumpAt
+        memoryDumpExists = $memDumpExists
+        memoryDumpSizeMb = $memDumpMb
+        memoryDumpAt = $memDumpAt
+        crashDumpSetting = $crashDumpSetting
+        files = $dumpFiles
+      }
+    }
+  `;
+}
+
+function buildLinuxReliabilityPyFunction(relDays = 14): string {
+  const safeDays = Math.max(7, Math.min(30, Math.round(Number(relDays) || 14)));
+  return `
+def collect_linux_reliability():
+    import datetime, glob, re
+    t0 = time.time()
+    failed_units = []
+    rc_u, u_out = run_cmd(["systemctl", "--failed", "--no-legend", "--plain"], timeout=6)
+    if rc_u == 0 and u_out.strip():
+        for ln in u_out.splitlines()[:30]:
+            parts = ln.split(None, 4)
+            if parts and parts[0]:
+                failed_units.append({
+                    "unit": parts[0].strip(),
+                    "load": parts[1] if len(parts) > 1 else "",
+                    "active": parts[2] if len(parts) > 2 else "failed",
+                    "sub": parts[3] if len(parts) > 3 else "failed",
+                    "description": parts[4].strip() if len(parts) > 4 else ""
+                })
+
+    journal_entries = []
+    rc_j, j_out = run_cmd(["journalctl", "--since", "${safeDays} days ago", "-p", "0..3", "-n", "120", "--no-pager", "-o", "json"], timeout=8)
+    if rc_j == 0 and j_out.strip():
+        for ln in j_out.splitlines():
+            s = ln.strip()
+            if not s: continue
+            try:
+                obj = json.loads(s)
+            except Exception:
+                continue
+            msg = str(obj.get("MESSAGE") or "")[:520]
+            if not msg: continue
+            ts_us = 0
+            try:
+                ts_us = int(obj.get("__REALTIME_TIMESTAMP", 0) or 0)
+            except Exception:
+                ts_us = 0
+            ts_iso = datetime.datetime.fromtimestamp(ts_us / 1e6, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts_us else datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            journal_entries.append({
+                "unit": str(obj.get("_SYSTEMD_UNIT") or ""),
+                "identifier": str(obj.get("SYSLOG_IDENTIFIER") or obj.get("_COMM") or "kernel"),
+                "priority": int(obj.get("PRIORITY", 3) or 3),
+                "timeCreated": ts_iso,
+                "message": msg
+            })
+    else:
+        rc_d, d_out = run_cmd(["dmesg", "--level=emerg,alert,crit,err"], timeout=6)
+        if rc_d == 0 and d_out.strip():
+            now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            for ln in d_out.splitlines()[-60:]:
+                s = ln.strip()
+                if s:
+                    journal_entries.append({
+                        "unit": "kernel",
+                        "identifier": "dmesg",
+                        "priority": 3,
+                        "timeCreated": now_iso,
+                        "message": s[:520]
+                    })
+
+    return {
+        "ok": True,
+        "durationMs": int((time.time() - t0) * 1000),
+        "periodDays": ${safeDays},
+        "failedUnits": failed_units,
+        "journalEntries": journal_entries,
+        "pendingReboot": os.path.exists("/var/run/reboot-required")
+    }
+`;
+}
+
+export async function collectEndpointReliabilityMonitor(
+  input: HelpdeskTargetInput,
+  periodDays = 30
+): Promise<HelpdeskEndpointReliabilityResult> {
+  const startedAtMs = Date.now();
+  const safeDays = Math.max(7, Math.min(30, Math.round(Number(periodDays) || 30)));
+  const relSnippet = buildWindowsReliabilityPsCollector(safeDays);
+  const winPs = `
+$ErrorActionPreference = 'SilentlyContinue'
+function To-Str($v) { if ($null -eq $v) { return '' }; try { return [string]$v } catch { return '' } }
+function To-Int($v) { if ($null -eq $v) { return 0 }; try { return [int]$v } catch { return 0 } }
+$hostname = To-Str $env:COMPUTERNAME
+$osObj = $null
+try { $osObj = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue } catch {}
+if (-not $osObj) { try { $osObj = Get-WmiObject -Class Win32_OperatingSystem -ErrorAction SilentlyContinue } catch {} }
+$osName = if ($osObj) { (To-Str $osObj.Caption).Trim() } else { 'Windows' }
+$loggedUser = ''
+try {
+  $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+  if ($cs -and $cs.UserName) { $loggedUser = To-Str $cs.UserName }
+} catch {}
+${relSnippet}
+[PSCustomObject]@{
+  hostname = $hostname
+  osName = $osName
+  loggedInUser = $loggedUser
+  reliability = $relObj
+} | ConvertTo-Json -Depth 7 -Compress
+`;
+
+  const linuxSh = `python3 - <<'PY'
+import json, os, socket, subprocess, time
+hostname = socket.gethostname()
+os_name = "Linux"
+try:
+    with open("/etc/os-release", "r") as f:
+        for line in f:
+            if line.startswith("PRETTY_NAME="):
+                os_name = line.split("=", 1)[1].strip().strip('"')
+                break
+except Exception:
+    pass
+def run_cmd(cmd, timeout=8):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return 1, str(e)
+${buildLinuxReliabilityPyFunction(safeDays)}
+rel = collect_linux_reliability()
+print(json.dumps({"hostname": hostname, "osName": os_name, "loggedInUser": "", "reliability": rel}))
+PY`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: Math.max(55000, input.timeoutMs || 55000) },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'endpoint reliability monitor');
+  const rawRel = parsed?.reliability || {};
+  const analysis = parseReliabilityTelemetry(
+    execRes.osFamily === 'linux'
+      ? {
+          osFamily: 'linux',
+          hostname: String(parsed?.hostname || execRes.host),
+          osName: String(parsed?.osName || 'Linux'),
+          loggedInUser: String(parsed?.loggedInUser || ''),
+          periodDays: safeDays,
+          failedUnits: Array.isArray(rawRel.failedUnits) ? rawRel.failedUnits : [],
+          journalEntries: Array.isArray(rawRel.journalEntries) ? rawRel.journalEntries : [],
+          pendingReboot: Boolean(rawRel.pendingReboot),
+        }
+      : {
+          osFamily: 'windows',
+          hostname: String(parsed?.hostname || execRes.host),
+          osName: String(parsed?.osName || 'Windows'),
+          loggedInUser: String(parsed?.loggedInUser || ''),
+          periodDays: safeDays,
+          racTaskEnabled: typeof rawRel.racTaskEnabled === 'boolean' ? rawRel.racTaskEnabled : null,
+          racMetrics: Array.isArray(rawRel.racMetrics) ? rawRel.racMetrics : [],
+          racRecords: Array.isArray(rawRel.racRecords) ? rawRel.racRecords : [],
+          events: Array.isArray(rawRel.events) ? rawRel.events : [],
+          crashDumps: rawRel.crashDumps || undefined,
+        }
+  );
+
+  return {
+    ...analysis,
+    targetIp: execRes.host,
+    protocolUsed: execRes.protocolUsed,
+    portUsed: execRes.portUsed,
+    hostname: String(parsed?.hostname || execRes.host),
+    osName: String(parsed?.osName || (execRes.osFamily === 'linux' ? 'Linux' : 'Windows')),
+    loggedInUser: String(parsed?.loggedInUser || ''),
+    durationMs: Date.now() - startedAtMs,
+  };
 }
 
 export async function runEndpointDiagnostics(
@@ -18321,6 +18736,16 @@ if ($flags.active_directory_policy) {
   }
 }
 
+# 15. SYSTEM RELIABILITY MONITOR (RAC WMI + EVENT LOGS + CRASH DUMPS)
+if ($flags.system_reliability) {
+  try {
+${buildWindowsReliabilityPsCollector(30)}
+    $out.checks['system_reliability'] = $relObj
+  } catch {
+    $out.checks['system_reliability'] = [PSCustomObject]@{ ok = $false; durationMs = 0; error = To-Str $_.Exception.Message }
+  }
+}
+
 $out | ConvertTo-Json -Depth 7 -Compress
 `;
 
@@ -18564,6 +18989,11 @@ if flags.get("active_directory_policy"):
         "localUserGroups": ad_groups if not (rc_realm == 0 and realm_out.strip()) else [],
     }
 
+${buildLinuxReliabilityPyFunction(14)}
+
+if flags.get("system_reliability"):
+    checks["system_reliability"] = collect_linux_reliability()
+
 print(json.dumps({"hostname": hostname, "osName": os_name, "loggedInUser": "", "checks": checks}))
 PY`;
 
@@ -18576,19 +19006,27 @@ PY`;
   const rawChecks: Record<string, any> = parsed?.checks && typeof parsed.checks === 'object' ? parsed.checks : {};
 
   const results: HelpdeskDiagnosticCheckResult[] = [];
+  let reliabilityAnalysis: HelpdeskReliabilityAnalysis | undefined = undefined;
 
   for (const id of requestedChecks) {
     const raw = rawChecks[id];
     const jumpTarget = DIAGNOSTIC_JUMP_TARGETS[id];
 
+    const fallbackCat =
+      id === 'os_drive_cleanup' ||
+      id === 'windows_integrity' ||
+      id === 'windows_update_last' ||
+      id === 'active_directory_policy' ||
+      id === 'system_reliability'
+        ? 'system_storage'
+        : id === 'drivers_status' || id === 'cpu_ram_usage' || id === 'top_resource_apps'
+        ? 'hardware_perf'
+        : 'network';
+
     if (!raw) {
       results.push({
         id,
-        category: id === 'os_drive_cleanup' || id === 'windows_integrity' || id === 'windows_update_last'
-          ? 'system_storage'
-          : id === 'drivers_status' || id === 'cpu_ram_usage' || id === 'top_resource_apps'
-          ? 'hardware_perf'
-          : 'network',
+        category: fallbackCat,
         titleEn: id,
         titleFa: id,
         status: 'skipped',
@@ -18609,11 +19047,7 @@ PY`;
     if (raw.ok === false) {
       results.push({
         id,
-        category: id === 'os_drive_cleanup' || id === 'windows_integrity' || id === 'windows_update_last'
-          ? 'system_storage'
-          : id === 'drivers_status' || id === 'cpu_ram_usage' || id === 'top_resource_apps'
-          ? 'hardware_perf'
-          : 'network',
+        category: fallbackCat,
         titleEn: id,
         titleFa: id,
         status: 'fail',
@@ -19474,6 +19908,122 @@ PY`;
           labelFa: 'اکانت و گروه‌های دامین',
         },
       });
+    } else if (id === 'system_reliability') {
+      reliabilityAnalysis = parseReliabilityTelemetry(
+        execRes.osFamily === 'linux'
+          ? {
+              osFamily: 'linux',
+              hostname: String(parsed?.hostname || execRes.host),
+              osName: String(parsed?.osName || 'Linux'),
+              loggedInUser: String(parsed?.loggedInUser || ''),
+              periodDays: Number(raw.periodDays) || 14,
+              failedUnits: Array.isArray(raw.failedUnits) ? raw.failedUnits : [],
+              journalEntries: Array.isArray(raw.journalEntries) ? raw.journalEntries : [],
+              pendingReboot: Boolean(raw.pendingReboot),
+            }
+          : {
+              osFamily: 'windows',
+              hostname: String(parsed?.hostname || execRes.host),
+              osName: String(parsed?.osName || 'Windows'),
+              loggedInUser: String(parsed?.loggedInUser || ''),
+              periodDays: Number(raw.periodDays) || 30,
+              racTaskEnabled: typeof raw.racTaskEnabled === 'boolean' ? raw.racTaskEnabled : null,
+              racMetrics: Array.isArray(raw.racMetrics) ? raw.racMetrics : [],
+              racRecords: Array.isArray(raw.racRecords) ? raw.racRecords : [],
+              events: Array.isArray(raw.events) ? raw.events : [],
+              crashDumps: raw.crashDumps || undefined,
+            }
+      );
+
+      const sc = reliabilityAnalysis.summaryCounts;
+      const idx = reliabilityAnalysis.currentStabilityIndex;
+      let status: 'pass' | 'warn' | 'fail' = 'pass';
+      if (
+        (idx !== null && idx < 4.0) ||
+        sc.criticalCount > 0 ||
+        sc.osBsodPower > 0 ||
+        sc.hardwareDisk > 0 ||
+        reliabilityAnalysis.crashDumps.minidumpCount > 0
+      ) {
+        status = 'fail';
+      } else if ((idx !== null && idx < 7.0) || sc.totalEvents > 0) {
+        status = 'warn';
+      }
+
+      const topGroups = reliabilityAnalysis.groupedErrors.slice(0, 5);
+      results.push({
+        id,
+        category: 'system_storage',
+        titleEn: 'System Reliability Monitor & Exception Codes',
+        titleFa: 'پایش قابلیت اطمینان سیستم و کد خطاهای واقعی (Reliability Monitor)',
+        status,
+        statusLabelEn:
+          status === 'pass'
+            ? idx !== null
+              ? `Stable (${idx}/10)`
+              : 'No Critical Failures'
+            : status === 'warn'
+            ? `${sc.totalEvents} Event(s) Found`
+            : `Critical Issues (${sc.criticalCount + sc.osBsodPower})`,
+        statusLabelFa:
+          status === 'pass'
+            ? idx !== null
+              ? `پایدار (${idx} از ۱۰)`
+              : 'بدون خطای بحرانی'
+            : status === 'warn'
+            ? `${sc.totalEvents} خطای ثبت‌شده`
+            : `خطای بحرانی (${sc.criticalCount + sc.osBsodPower})`,
+        summaryEn:
+          idx !== null
+            ? `Stability Index: ${idx}/10 · ${sc.totalEvents} events (${sc.uniqueErrorCodes} unique codes: ${sc.appCrashes} AppCrash, ${sc.appHangs} AppHang, ${sc.osBsodPower} BSOD/Power, ${sc.hardwareDisk} Disk/WHEA, ${sc.updateInstall} Update, ${sc.serviceFailures} Service).`
+            : `${reliabilityAnalysis.noteEn} Unique codes: ${sc.uniqueErrorCodes} (${sc.appCrashes} AppCrash, ${sc.appHangs} AppHang, ${sc.osBsodPower} BSOD/Power, ${sc.hardwareDisk} Disk/WHEA).`,
+        summaryFa:
+          idx !== null
+            ? `شاخص پایداری سیستم: ${idx} از ۱۰ · ${sc.totalEvents} رویداد در ${sc.uniqueErrorCodes} کد خطای مجزا (${sc.appCrashes} کرش برنامه، ${sc.appHangs} هنگ، ${sc.osBsodPower} BSOD/برق، ${sc.hardwareDisk} دیسک/سخت‌افزار، ${sc.updateInstall} آپدیت، ${sc.serviceFailures} سرویس).`
+            : `${reliabilityAnalysis.noteFa} (${sc.uniqueErrorCodes} کد خطای مجزا).`,
+        recommendationEn:
+          sc.totalEvents === 0
+            ? 'No recurring crash exceptions or hardware failures recorded.'
+            : 'Click any extracted error code to review root causes and remediation steps, or inspect raw logs in Event Viewer.',
+        recommendationFa:
+          sc.totalEvents === 0
+            ? 'هیچ کرش یا خطای سخت‌افزاری/سیستمی در بازه بررسی‌شده یافت نشد.'
+            : 'برای بررسی دقیق هر کد خطا به بخش جزئیات رویدادها (Event Viewer) مراجعه کنید.',
+        metrics: [
+          {
+            labelEn: 'Stability Index',
+            labelFa: 'شاخص پایداری',
+            value: idx !== null ? `${idx} / 10` : reliabilityAnalysis.osFamily === 'linux' ? 'Linux Journal' : 'RAC Empty',
+            tone: idx === null ? 'info' : idx >= 7 ? 'ok' : idx >= 4 ? 'warn' : 'fail',
+          },
+          {
+            labelEn: 'App Crashes / Hangs',
+            labelFa: 'کرش و هنگ برنامه',
+            value: `${sc.appCrashes} / ${sc.appHangs}`,
+            tone: sc.appCrashes + sc.appHangs > 0 ? 'warn' : 'ok',
+          },
+          {
+            labelEn: 'BSOD / HW / Disk',
+            labelFa: 'BSOD / دیسک / سخت‌افزار',
+            value: `${sc.osBsodPower} / ${sc.hardwareDisk}`,
+            tone: sc.osBsodPower + sc.hardwareDisk > 0 ? 'fail' : 'ok',
+          },
+          {
+            labelEn: 'Minidumps',
+            labelFa: 'فایل Minidump',
+            value: String(reliabilityAnalysis.crashDumps.minidumpCount),
+            tone: reliabilityAnalysis.crashDumps.minidumpCount > 0 ? 'fail' : 'ok',
+          },
+        ],
+        highlights: topGroups.map((g) => ({
+          primary: `${g.normalizedCode} — ${g.culpritApp}${g.faultingModule ? ` (${g.faultingModule})` : ''}`,
+          secondary: `${g.sampleMessage.slice(0, 140)}`,
+          badge: `${g.count}x`,
+          badgeTone: g.severity === 'critical' ? 'fail' : g.severity === 'error' ? 'warn' : 'info',
+        })),
+        durationMs,
+        jumpTarget,
+      });
     }
   }
 
@@ -19511,6 +20061,7 @@ PY`;
       overallStatus: failures > 0 ? 'critical' : warnings > 0 ? 'warning' : 'healthy',
     },
     checks: results,
+    ...(reliabilityAnalysis ? { reliabilityAnalysis } : {}),
   };
 }
 
