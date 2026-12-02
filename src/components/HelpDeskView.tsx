@@ -188,8 +188,6 @@ import {
   HelpdeskMappedShareRegistryBackupRecord,
   backupHelpdeskSharesRegistry,
   listHelpdeskSharesRegistryBackups,
-  executeHelpdeskRemoteCommand,
-  completeHelpdeskRemoteCommand,
 } from '../services/api';
 import {
   HelpdeskSubTab,
@@ -913,14 +911,8 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
   const setCommandShellSelectedContext = setRamField('commandShellSelectedContext');
   const commandShellWorkingDir = ram.commandShellWorkingDir;
   const setCommandShellWorkingDir = setRamField('commandShellWorkingDir');
-  const commandShellTimeoutSec = ram.commandShellTimeoutSec;
-  const setCommandShellTimeoutSec = setRamField('commandShellTimeoutSec');
-  const commandShellHistory = ram.commandShellHistory;
-  const setCommandShellHistory = setRamField('commandShellHistory');
   const runningCommandShell = ram.runningCommandShell;
   const setRunningCommandShell = setRamField('runningCommandShell');
-  const commandShellError = ram.commandShellError;
-  const setCommandShellError = setRamField('commandShellError');
   const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
   const [selectedReliabilityErrorGroup, setSelectedReliabilityErrorGroup] =
     useState<HelpdeskReliabilityGroupedError | null>(null);
@@ -3560,49 +3552,6 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
     }
   };
 
-  const handleExecuteCommandShell = async (rawCommand: string) => {
-    if (!canExecuteCommands) {
-      setCommandShellError(
-        isEn
-          ? 'Access denied: Executing Command Prompt or PowerShell commands requires Super Admin, Domain Admin, or explicit RBAC permission (canExecuteHelpdeskCommands).'
-          : 'عدم دسترسی: اجرای دستورات Command Prompt و PowerShell نیازمند نقش سوپرادمین، دامین ادمین یا مجوز صریح RBAC است.'
-      );
-      return;
-    }
-    const payload = buildPayload();
-    if (!payload) return;
-    if (!rawCommand.trim()) return;
-
-    setRunningCommandShell(true);
-    setCommandShellError(null);
-    try {
-      const res = await executeHelpdeskRemoteCommand({
-        ...payload,
-        shell: commandShellSelectedShell,
-        executionContext: commandShellSelectedContext,
-        command: rawCommand,
-        workingDirectory: commandShellWorkingDir.trim() || undefined,
-        timeoutSeconds: commandShellTimeoutSec,
-      });
-      if (res.rateLimit) setRateLimit(res.rateLimit);
-      if (res.data?.resolvedWorkingDirectory) {
-        setCommandShellWorkingDir(res.data.resolvedWorkingDirectory);
-      }
-      const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      setCommandShellHistory((prev) => [{ id: entryId, result: res.data }, ...(prev || [])].slice(0, 60));
-    } catch (err: any) {
-      setCommandShellError(
-        (isEn ? err?.message : err?.errorFa || err?.message) ||
-          (isEn
-            ? 'Failed to execute remote command on the target workstation.'
-            : 'خطا در اجرای دستور روی سیستم مقصد.')
-      );
-    } finally {
-      setRunningCommandShell(false);
-      notifyHelpdeskAuditUpdated();
-    }
-  };
-
   const handleInspectBattery = async () => {
     const payload = buildPayload();
     if (!payload) return;
@@ -6107,7 +6056,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             (tab.id === 'browser_manage' && Boolean(browserManageData)) ||
             (tab.id === 'browser_history' && Boolean(browserHistoryData)) ||
             (tab.id === 'maintenance' && Boolean(gpoData || domainUserData || diskHealthData)) ||
-            (tab.id === 'command_shell' && commandShellHistory.length > 0) ||
+            (tab.id === 'command_shell' && runningCommandShell) ||
             (tab.id === 'hardware_domain' && Boolean(batteryData)) ||
             (tab.id === 'history' && Boolean(historyStats?.totalConnections));
           const hasSecurityDisableAlert =
@@ -16972,7 +16921,7 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* TAB 7C: COMMAND PROMPT & POWERSHELL REMOTE EXECUTION                */}
+      {/* TAB 7C: COMMAND PROMPT & POWERSHELL LIVE XTERM.JS CONSOLE           */}
       {/* =================================================================== */}
       {activeSubTab === 'command_shell' && canExecuteCommands && (
         <CommandShellTab
@@ -16981,11 +16930,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           targetIp={targetIp}
           hostname={activeSessionSummary?.hostname || healthData?.hostname || ''}
           osFamily={activeSessionSummary?.osFamily || healthData?.osFamily || 'unknown'}
+          protocol={protocol}
+          port={customPort.trim() && Number.isInteger(Number(customPort.trim())) ? Number(customPort.trim()) : undefined}
+          jeaConfigName={jeaConfigName.trim() || undefined}
           sessionUsername={username}
+          sessionPassword={password}
           detectedLoggedInUser={
             activeSessionSummary?.loggedInUser ||
             detectedEndpointActiveUser ||
-            commandShellHistory[0]?.result?.loggedInUser ||
             ''
           }
           hasCredentials={Boolean(targetIp.trim() && username.trim() && password)}
@@ -16995,35 +16947,10 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           selectedShell={commandShellSelectedShell}
           selectedContext={commandShellSelectedContext}
           workingDirectory={commandShellWorkingDir}
-          timeoutSeconds={commandShellTimeoutSec}
-          history={commandShellHistory}
-          running={runningCommandShell}
-          error={commandShellError}
           onChangeShell={setCommandShellSelectedShell}
           onChangeContext={setCommandShellSelectedContext}
           onChangeWorkingDirectory={setCommandShellWorkingDir}
-          onChangeTimeoutSeconds={setCommandShellTimeoutSec}
-          onExecute={handleExecuteCommandShell}
-          onCompleteCommand={async (params) => {
-            const payload = buildPayload();
-            if (!payload) return null;
-            const res = await completeHelpdeskRemoteCommand(
-              {
-                ...payload,
-                shell: params.shell,
-                executionContext: params.executionContext,
-                line: params.line,
-                cursorPosition: params.cursorPosition,
-                workingDirectory: params.workingDirectory,
-              },
-              params.signal
-            );
-            return res?.data || null;
-          }}
-          onClearHistory={() => {
-            setCommandShellHistory([]);
-            setCommandShellError(null);
-          }}
+          onConnectionStateChange={setRunningCommandShell}
           onNavigateToSecurityAv={() => setActiveSubTab('security_av')}
         />
       )}

@@ -8,35 +8,27 @@ import {
   AlertCircle,
   Copy,
   Check,
-  Trash2,
   Download,
   FolderOpen,
   Sparkles,
   Server,
   Monitor,
-  Timer,
-  ChevronRight,
-  Folder,
-  FileText,
-  History as HistoryIcon,
+  Plug,
+  PowerOff,
+  RotateCcw,
+  Maximize2,
   Zap,
   X,
 } from 'lucide-react';
+import { ITheme } from '@xterm/xterm';
 import {
+  HelpdeskProtocol,
   HelpdeskRemoteShellType,
   HelpdeskRemoteExecutionContext,
-  HelpdeskRemoteCompletionResult,
 } from '../../services/api';
-import { HelpdeskRemoteCommandHistoryItem } from '../../services/helpdeskRamSession';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
 import { TimeoutAntivirusHint } from './TimeoutAntivirusHint';
-import {
-  TerminalSuggestionItem,
-  TerminalSuggestionKind,
-  applyCompletionToLine,
-  findLongestCommonPrefix,
-  getLocalCompletions,
-} from './terminalIntellisense';
+import { XtermTerminal, XtermTerminalHandle } from '../terminal/XtermTerminal';
 
 export interface CommandShellTabProps {
   isLightMode: boolean;
@@ -44,7 +36,11 @@ export interface CommandShellTabProps {
   targetIp: string;
   hostname?: string;
   osFamily?: 'windows' | 'linux' | 'unknown';
+  protocol: HelpdeskProtocol;
+  port?: number;
+  jeaConfigName?: string;
   sessionUsername: string;
+  sessionPassword: string;
   detectedLoggedInUser: string;
   hasCredentials: boolean;
   canExecuteCommands: boolean;
@@ -53,26 +49,15 @@ export interface CommandShellTabProps {
   selectedShell: HelpdeskRemoteShellType;
   selectedContext: HelpdeskRemoteExecutionContext;
   workingDirectory: string;
-  timeoutSeconds: number;
-  history: HelpdeskRemoteCommandHistoryItem[];
-  running: boolean;
-  error: string | null;
   onChangeShell: (shell: HelpdeskRemoteShellType) => void;
   onChangeContext: (ctx: HelpdeskRemoteExecutionContext) => void;
   onChangeWorkingDirectory: (dir: string) => void;
-  onChangeTimeoutSeconds: (sec: number) => void;
-  onExecute: (command: string) => Promise<void>;
-  onCompleteCommand?: (params: {
-    shell: HelpdeskRemoteShellType;
-    executionContext: HelpdeskRemoteExecutionContext;
-    line: string;
-    cursorPosition: number;
-    workingDirectory?: string;
-    signal?: AbortSignal;
-  }) => Promise<HelpdeskRemoteCompletionResult | null>;
-  onClearHistory: () => void;
+  onConnectionStateChange?: (connected: boolean) => void;
   onNavigateToSecurityAv: () => void;
 }
+
+type ConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
+type ViewportPreset = 'compact' | 'standard' | 'tall';
 
 interface QuickSnippetItem {
   id: string;
@@ -81,12 +66,18 @@ interface QuickSnippetItem {
   command: string;
 }
 
-interface LocalConsoleNotice {
-  id: string;
-  afterHistoryCount: number;
-  prompt: string;
-  text: string;
-  kind: 'interrupt' | 'info' | 'error';
+interface SessionReadyMeta {
+  host: string;
+  hostname: string;
+  osFamily: 'windows' | 'linux';
+  protocolUsed: string;
+  portUsed: number;
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  executedAs: string;
+  loggedInUser: string;
+  resolvedWorkingDirectory: string;
+  mode: 'conpty' | 'ssh_pty' | 'pipe_pty';
 }
 
 const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
@@ -204,52 +195,28 @@ const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
   ],
 };
 
-function formatTimeShort(iso: string, isEn: boolean): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+function readPortalJwtToken(): string {
   try {
-    return d.toLocaleTimeString(isEn ? 'en-US' : 'fa-IR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+    return (
+      sessionStorage.getItem('nettopology_auth_token_v1') ||
+      localStorage.getItem('nettopology_auth_token_v1') ||
+      ''
+    );
   } catch {
-    return d.toISOString().slice(11, 19);
+    return '';
   }
 }
 
-function mapRemoteResultType(rawType: string): TerminalSuggestionKind {
-  switch (rawType) {
-    case 'ProviderContainer':
-      return 'ProviderContainer';
-    case 'ProviderItem':
-      return 'ProviderItem';
-    case 'ParameterName':
-    case 'ParameterValue':
-      return 'Parameter';
-    case 'Variable':
-      return 'Variable';
-    case 'Type':
-    case 'Namespace':
-      return 'Class';
-    case 'Cmdlet':
-      return 'Cmdlet';
-    default:
-      return 'Command';
+function readSimulatedRoleHeader(): string {
+  try {
+    const val =
+      sessionStorage.getItem('nettopology_simulated_role_v1') ||
+      localStorage.getItem('nettopology_simulated_role_v1') ||
+      '';
+    return val && val !== 'actual-user' && val !== 'none' ? val : '';
+  } catch {
+    return '';
   }
-}
-
-function buildPromptText(
-  shell: HelpdeskRemoteShellType,
-  cwd: string,
-  userLabel: string,
-  hostLabel: string,
-  osFamily: 'windows' | 'linux' | 'unknown'
-): string {
-  const cleanDir = cwd || (osFamily === 'linux' || shell === 'bash' ? '~' : 'C:\\Windows\\System32');
-  if (shell === 'powershell') return `PS ${cleanDir}>`;
-  if (shell === 'cmd') return `${cleanDir}>`;
-  return `${userLabel || 'user'}@${hostLabel || 'host'}:${cleanDir}$`;
 }
 
 export const CommandShellTab: React.FC<CommandShellTabProps> = ({
@@ -258,7 +225,11 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
   targetIp,
   hostname,
   osFamily = 'unknown',
+  protocol,
+  port,
+  jeaConfigName,
   sessionUsername,
+  sessionPassword,
   detectedLoggedInUser,
   hasCredentials,
   canExecuteCommands,
@@ -267,52 +238,33 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
   selectedShell,
   selectedContext,
   workingDirectory,
-  timeoutSeconds,
-  history,
-  running,
-  error,
   onChangeShell,
   onChangeContext,
   onChangeWorkingDirectory,
-  onChangeTimeoutSeconds,
-  onExecute,
-  onCompleteCommand,
-  onClearHistory,
+  onConnectionStateChange,
   onNavigateToSecurityAv,
 }) => {
-  const [commandInput, setCommandInput] = useState<string>('');
-  const [cursorPos, setCursorPos] = useState<number>(0);
+  const [connState, setConnState] = useState<ConnectionState>('idle');
+  const [connError, setConnError] = useState<string | null>(null);
+  const [sessionMeta, setSessionMeta] = useState<SessionReadyMeta | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showSnippetsBar, setShowSnippetsBar] = useState<boolean>(false);
   const [showCwdEditor, setShowCwdEditor] = useState<boolean>(false);
   const [cwdDraft, setCwdDraft] = useState<string>(workingDirectory);
-  const [clearedBeforeCount, setClearedBeforeCount] = useState<number>(0);
-  const [localNotices, setLocalNotices] = useState<LocalConsoleNotice[]>([]);
+  const [viewportPreset, setViewportPreset] = useState<ViewportPreset>('standard');
 
-  // Up/Down command history navigation
-  const [historyNavIdx, setHistoryNavIdx] = useState<number>(-1);
-  const [historyDraftBackup, setHistoryDraftBackup] = useState<string>('');
-
-  // IntelliSense / Tab Completion state
-  const [suggestions, setSuggestions] = useState<TerminalSuggestionItem[]>([]);
-  const [completionRange, setCompletionRange] = useState<{ index: number; length: number }>({
-    index: 0,
-    length: 0,
-  });
-  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
-  const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
-  const [loadingRemoteComplete, setLoadingRemoteComplete] = useState<boolean>(false);
-
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const completeAbortRef = useRef<AbortController | null>(null);
-  const completeSeqRef = useRef<number>(0);
-  const lastAppliedTabRef = useRef<{ value: string; index: number } | null>(null);
+  const xtermRef = useRef<XtermTerminalHandle | null>(null);
+  const termBoxRef = useRef<HTMLDivElement | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const connIdRef = useRef<number>(0);
+  const manualDisconnectRef = useRef<boolean>(false);
+  const pendingCommandQueueRef = useRef<string[]>([]);
+  const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const dimsRef = useRef<{ cols: number; rows: number }>({ cols: 120, rows: 30 });
 
   const cardSurface = isLightMode
     ? 'bg-white border-slate-200 shadow-sm'
     : 'bg-slate-900/85 border-slate-800 shadow-lg';
-  const textPrimary = isLightMode ? 'text-slate-900' : 'text-slate-100';
   const textSecondary = isLightMode ? 'text-slate-600' : 'text-slate-300';
   const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
 
@@ -321,436 +273,480 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
     [selectedShell]
   );
 
-  // Chronological order (oldest -> newest) for genuine terminal transcript flow
-  const chronologicalAll = useMemo(() => [...history].reverse(), [history]);
-  const visibleHistory = useMemo(() => {
-    const safeOffset = Math.min(clearedBeforeCount, chronologicalAll.length);
-    return chronologicalAll.slice(safeOffset);
-  }, [chronologicalAll, clearedBeforeCount]);
-
-  // Distinct recent command strings (newest first) for Up/Down & IntelliSense history recall
-  const recentCommandStrings = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of history) {
-      const cmd = String(item.result?.command || '').trim();
-      if (cmd && !seen.has(cmd)) {
-        seen.add(cmd);
-        out.push(cmd);
-      }
-    }
-    return out;
-  }, [history]);
-
   const effectiveHostLabel = useMemo(
-    () => (hostname || history[0]?.result?.hostname || targetIp || 'WORKSTATION').trim(),
-    [hostname, history, targetIp]
+    () => (sessionMeta?.hostname || hostname || targetIp || 'WORKSTATION').trim(),
+    [sessionMeta?.hostname, hostname, targetIp]
   );
 
   const effectiveUserLabel = useMemo(() => {
+    if (sessionMeta?.executedAs) return sessionMeta.executedAs;
     if (selectedContext === 'current_user') {
-      return (detectedLoggedInUser || history[0]?.result?.loggedInUser || 'user').replace(/^.*\\/, '');
+      return (detectedLoggedInUser || 'Current User').replace(/^.*\\/, '');
     }
     return (sessionUsername || 'Administrator').replace(/^.*\\/, '');
-  }, [selectedContext, detectedLoggedInUser, history, sessionUsername]);
+  }, [sessionMeta?.executedAs, selectedContext, detectedLoggedInUser, sessionUsername]);
 
   const displayCwd = useMemo(() => {
     if (workingDirectory.trim()) return workingDirectory.trim();
-    const lastResolved = history[0]?.result?.resolvedWorkingDirectory;
-    if (lastResolved) return lastResolved;
+    if (sessionMeta?.resolvedWorkingDirectory) return sessionMeta.resolvedWorkingDirectory;
     return osFamily === 'linux' || selectedShell === 'bash' ? '~' : 'C:\\Windows\\System32';
-  }, [workingDirectory, history, osFamily, selectedShell]);
-
-  const activePrompt = useMemo(
-    () => buildPromptText(selectedShell, displayCwd, effectiveUserLabel, effectiveHostLabel, osFamily),
-    [selectedShell, displayCwd, effectiveUserLabel, effectiveHostLabel, osFamily]
-  );
+  }, [workingDirectory, sessionMeta?.resolvedWorkingDirectory, osFamily, selectedShell]);
 
   useEffect(() => {
     setCwdDraft(workingDirectory);
   }, [workingDirectory]);
 
-  // Auto-reset clear offset if parent clears history array completely
-  useEffect(() => {
-    if (history.length === 0) {
-      setClearedBeforeCount(0);
-      setLocalNotices([]);
+  // Authentic shell palettes for xterm.js + chrome header
+  const terminalPalette = useMemo((): {
+    frameBorder: string;
+    titleBarBg: string;
+    activeTabBg: string;
+    canvasHex: string;
+    statusBg: string;
+    tabTitle: string;
+    badgeText: string;
+    badgeStyle: string;
+    xtermTheme: ITheme;
+  } => {
+    if (selectedShell === 'powershell') {
+      return {
+        frameBorder: isLightMode ? 'border-slate-700' : 'border-sky-500/35',
+        titleBarBg: 'bg-[#1c2331] border-b border-[#2b374d]',
+        activeTabBg: 'bg-[#012456] text-white border-t-2 border-t-sky-400',
+        canvasHex: '#012456',
+        statusBg: 'bg-[#011a3d] border-t border-sky-900/60',
+        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Windows PowerShell`,
+        badgeText: 'PS',
+        badgeStyle: 'bg-sky-500 text-slate-950',
+        xtermTheme: {
+          background: '#012456',
+          foreground: '#f1f5f9',
+          cursor: '#38bdf8',
+          cursorAccent: '#012456',
+          selectionBackground: 'rgba(56, 189, 248, 0.35)',
+          black: '#0c0c0c',
+          red: '#c50f1f',
+          green: '#13a10e',
+          yellow: '#c19c00',
+          blue: '#0037da',
+          magenta: '#881798',
+          cyan: '#3a96dd',
+          white: '#cccccc',
+          brightBlack: '#767676',
+          brightRed: '#e74856',
+          brightGreen: '#16c60c',
+          brightYellow: '#f9f1a5',
+          brightBlue: '#3b78ff',
+          brightMagenta: '#b4009e',
+          brightCyan: '#61d6d6',
+          brightWhite: '#f2f2f2',
+        },
+      };
     }
-  }, [history.length]);
+    if (selectedShell === 'cmd') {
+      return {
+        frameBorder: isLightMode ? 'border-slate-800' : 'border-slate-700',
+        titleBarBg: 'bg-[#1f1f1f] border-b border-[#333333]',
+        activeTabBg: 'bg-[#0c0c0c] text-slate-100 border-t-2 border-t-amber-400',
+        canvasHex: '#0c0c0c',
+        statusBg: 'bg-[#141414] border-t border-[#2a2a2a]',
+        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Command Prompt`,
+        badgeText: 'C:\\>',
+        badgeStyle: 'bg-amber-400 text-slate-950',
+        xtermTheme: {
+          background: '#0c0c0c',
+          foreground: '#cccccc',
+          cursor: '#ffffff',
+          cursorAccent: '#0c0c0c',
+          selectionBackground: 'rgba(255, 255, 255, 0.28)',
+          black: '#0c0c0c',
+          red: '#c50f1f',
+          green: '#13a10e',
+          yellow: '#c19c00',
+          blue: '#0037da',
+          magenta: '#881798',
+          cyan: '#3a96dd',
+          white: '#cccccc',
+          brightBlack: '#767676',
+          brightRed: '#e74856',
+          brightGreen: '#16c60c',
+          brightYellow: '#f9f1a5',
+          brightBlue: '#3b78ff',
+          brightMagenta: '#b4009e',
+          brightCyan: '#61d6d6',
+          brightWhite: '#f2f2f2',
+        },
+      };
+    }
+    return {
+      frameBorder: isLightMode ? 'border-slate-800' : 'border-emerald-500/35',
+      titleBarBg: 'bg-[#181b20] border-b border-[#2a303b]',
+      activeTabBg: 'bg-[#0c0f14] text-emerald-100 border-t-2 border-t-emerald-400',
+      canvasHex: '#0c0f14',
+      statusBg: 'bg-[#11161d] border-t border-slate-800',
+      tabTitle: `${effectiveUserLabel}@${effectiveHostLabel}: ~`,
+      badgeText: '$_',
+      badgeStyle: 'bg-emerald-500 text-slate-950',
+      xtermTheme: {
+        background: '#0c0f14',
+        foreground: '#e2e8f0',
+        cursor: '#34d399',
+        cursorAccent: '#0c0f14',
+        selectionBackground: 'rgba(52, 211, 153, 0.3)',
+      },
+    };
+  }, [selectedShell, isLightMode, selectedContext, effectiveUserLabel, effectiveHostLabel]);
 
-  // Auto-resize multiline terminal input cleanly
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(180, Math.max(22, el.scrollHeight))}px`;
-  }, [commandInput]);
-
-  // Auto-scroll terminal viewport to bottom when new output, notices, or prompt changes occur
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    vp.scrollTop = vp.scrollHeight;
-  }, [visibleHistory.length, localNotices.length, running, error, isPopupOpen]);
-
-  const focusTerminalInput = useCallback(() => {
-    const sel = window.getSelection?.()?.toString();
-    if (sel && sel.length > 0) return;
-    inputRef.current?.focus();
+  const stopHeartbeat = useCallback(() => {
+    if (heartbeatRef.current) {
+      clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
   }, []);
 
-  const handleCopy = async (token: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(token);
-      setTimeout(() => {
-        setCopiedId((prev) => (prev === token ? null : prev));
-      }, 1800);
-    } catch {}
-  };
-
-  const refreshLocalIntelliSense = useCallback(
-    (line: string, cursor: number, openIfMatched: boolean) => {
-      const lookup = getLocalCompletions(selectedShell, line, cursor, recentCommandStrings);
-      setCompletionRange({ index: lookup.replacementIndex, length: lookup.replacementLength });
-      setSuggestions(lookup.items);
-      setSelectedSuggestionIdx(0);
-      if (openIfMatched) {
-        setIsPopupOpen(lookup.items.length > 0);
-      } else if (!line.trim()) {
-        setIsPopupOpen(false);
+  const closeActiveSocket = useCallback(
+    (markDisconnected = true) => {
+      connIdRef.current += 1;
+      stopHeartbeat();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'close' }));
+          }
+        } catch {}
+        try {
+          ws.close(1000, 'Session closed');
+        } catch {}
       }
-      return lookup;
+      if (markDisconnected) {
+        setConnState('disconnected');
+        setSessionMeta(null);
+      }
     },
-    [selectedShell, recentCommandStrings]
+    [stopHeartbeat]
   );
 
-  // Live inline ghost text when cursor is at the end of input
-  const inlineGhostSuffix = useMemo(() => {
-    if (!commandInput || cursorPos !== commandInput.length) return '';
-    const top = suggestions[selectedSuggestionIdx] || suggestions[0];
-    if (!top) return '';
-    if (top.source === 'history') {
-      if (top.completionText.toLowerCase().startsWith(commandInput.toLowerCase())) {
-        return top.completionText.slice(commandInput.length);
-      }
-      return '';
-    }
-    const tokenSlice = commandInput.slice(completionRange.index, cursorPos);
-    if (!tokenSlice && !commandInput.endsWith(' ')) return '';
-    if (tokenSlice && top.completionText.toLowerCase().startsWith(tokenSlice.toLowerCase())) {
-      return top.completionText.slice(tokenSlice.length);
-    }
-    return '';
-  }, [commandInput, cursorPos, suggestions, selectedSuggestionIdx, completionRange.index]);
+  // Sync connection active flag to HelpDeskView tab badge
+  useEffect(() => {
+    onConnectionStateChange?.(connState === 'connected' || connState === 'connecting');
+  }, [connState, onConnectionStateChange]);
 
-  const acceptSuggestion = useCallback(
-    (item: TerminalSuggestionItem, repIdx = completionRange.index, repLen = completionRange.length) => {
-      const { nextLine, nextCursor } = applyCompletionToLine(
-        commandInput,
-        cursorPos,
-        item,
-        repIdx,
-        repLen
-      );
-      setCommandInput(nextLine);
-      setCursorPos(nextCursor);
-      setIsPopupOpen(false);
-      setSuggestions([]);
-      lastAppliedTabRef.current = null;
+  // Strictly fit xterm inside fixed viewport height whenever container size or preset changes
+  useEffect(() => {
+    const el = termBoxRef.current;
+    if (!el) return;
+    const fitOnce = () => {
       requestAnimationFrame(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.setSelectionRange(nextCursor, nextCursor);
-        }
+        xtermRef.current?.fit();
       });
-    },
-    [commandInput, cursorPos, completionRange.index, completionRange.length]
-  );
+    };
+    fitOnce();
 
-  const fetchAndMergeRemoteCompletions = useCallback(
-    async (line: string, cursor: number, applyFirstOrPrefixOnReturn: boolean) => {
-      if (!onCompleteCommand || !hasCredentials || !canExecuteCommands) return null;
-      if (completeAbortRef.current) {
-        completeAbortRef.current.abort();
+    let obs: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      obs = new ResizeObserver(() => fitOnce());
+      obs.observe(el);
+    }
+    return () => {
+      obs?.disconnect();
+    };
+  }, [viewportPreset]);
+
+  const connectPersistentSession = useCallback(
+    (overrideWorkingDir?: string) => {
+      if (!canExecuteCommands || !hasCredentials || !targetIp.trim() || !sessionUsername.trim() || !sessionPassword) {
+        return;
       }
-      const controller = new AbortController();
-      completeAbortRef.current = controller;
-      const reqId = ++completeSeqRef.current;
-      setLoadingRemoteComplete(true);
-      try {
-        const res = await onCompleteCommand({
-          shell: selectedShell,
-          executionContext: selectedContext,
-          line,
-          cursorPosition: cursor,
-          workingDirectory: workingDirectory.trim() || undefined,
-          signal: controller.signal,
-        });
-        if (reqId !== completeSeqRef.current || controller.signal.aborted) return null;
-        if (!res) return null;
 
-        const remoteItems: TerminalSuggestionItem[] = (res.items || [])
-          .filter((it) => it.completionText)
-          .map((it, idx) => ({
-            id: `remote:${idx}:${it.completionText}`,
-            completionText: it.completionText,
-            listItemText: it.listItemText || it.completionText,
-            kind: mapRemoteResultType(it.resultType),
-            detail: it.toolTip,
-            source: 'remote',
-          }));
+      manualDisconnectRef.current = false;
+      closeActiveSocket(false);
+      const myConnId = ++connIdRef.current;
+      setConnState('connecting');
+      setConnError(null);
+      setSessionMeta(null);
 
-        const localLookup = getLocalCompletions(selectedShell, line, cursor, recentCommandStrings);
-        const merged: TerminalSuggestionItem[] = [];
-        const seen = new Set<string>();
-        // Prioritize live remote endpoint matches when completing arguments/paths, merge cleanly with local catalog
-        for (const r of remoteItems) {
-          const k = r.completionText.toLowerCase();
-          if (!seen.has(k)) {
-            seen.add(k);
-            merged.push(r);
-          }
+      xtermRef.current?.fit();
+      const term = xtermRef.current?.getTerminal();
+      const cols = Math.max(40, term?.cols || dimsRef.current.cols || 120);
+      const rows = Math.max(10, term?.rows || dimsRef.current.rows || 30);
+      dimsRef.current = { cols, rows };
+
+      xtermRef.current?.writeln(
+        `\x1b[90m[${isEn ? 'Connecting persistent shell' : 'در حال برقراری نشست پایدار ترمینال'}: ${selectedShell.toUpperCase()} (${selectedContext}) → ${targetIp.trim()} ...]\x1b[0m`
+      );
+
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = readPortalJwtToken();
+      const simRole = readSimulatedRoleHeader();
+      const q = new URLSearchParams();
+      if (token) q.set('token', token);
+      if (simRole) q.set('simulatedRole', simRole);
+      const wsUrl = `${wsProto}//${window.location.host}/ws/helpdesk-shell${q.toString() ? `?${q.toString()}` : ''}`;
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (myConnId !== connIdRef.current) {
+          try {
+            ws.close();
+          } catch {}
+          return;
         }
-        for (const l of localLookup.items) {
-          const k = l.completionText.toLowerCase();
-          if (!seen.has(k)) {
-            seen.add(k);
-            merged.push(l);
+        const effectiveWd =
+          overrideWorkingDir !== undefined ? overrideWorkingDir.trim() : workingDirectory.trim();
+        ws.send(
+          JSON.stringify({
+            type: 'init',
+            token,
+            simulatedRole: simRole || undefined,
+            targetIp: targetIp.trim(),
+            protocol,
+            port,
+            jeaConfigName: jeaConfigName?.trim() || undefined,
+            username: sessionUsername.trim(),
+            password: sessionPassword,
+            shell: selectedShell,
+            executionContext: selectedContext,
+            workingDirectory: effectiveWd || undefined,
+            cols,
+            rows,
+            lang: isEn ? 'en' : 'fa',
+          })
+        );
+
+        stopHeartbeat();
+        heartbeatRef.current = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {}
           }
+        }, 25000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (myConnId !== connIdRef.current) return;
+        let msg: any;
+        try {
+          msg = JSON.parse(String(ev.data || ''));
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+
+        if (msg.type === 'output' && typeof msg.data === 'string') {
+          xtermRef.current?.write(msg.data);
+          return;
         }
 
-        const repIndex = remoteItems.length > 0 ? res.replacementIndex : localLookup.replacementIndex;
-        const repLength = remoteItems.length > 0 ? res.replacementLength : localLookup.replacementLength;
-
-        if (applyFirstOrPrefixOnReturn && merged.length === 1) {
-          const { nextLine, nextCursor } = applyCompletionToLine(
-            line,
-            cursor,
-            merged[0],
-            repIndex,
-            repLength
-          );
-          setCommandInput(nextLine);
-          setCursorPos(nextCursor);
-          setSuggestions([]);
-          setIsPopupOpen(false);
-          requestAnimationFrame(() => {
-            inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+        if (msg.type === 'ready') {
+          setConnState('connected');
+          setConnError(null);
+          setSessionMeta({
+            host: String(msg.host || targetIp),
+            hostname: String(msg.hostname || hostname || targetIp),
+            osFamily: msg.osFamily === 'linux' ? 'linux' : 'windows',
+            protocolUsed: String(msg.protocolUsed || ''),
+            portUsed: Number(msg.portUsed || 0),
+            shell: (msg.shell || selectedShell) as HelpdeskRemoteShellType,
+            executionContext: (msg.executionContext || selectedContext) as HelpdeskRemoteExecutionContext,
+            executedAs: String(msg.executedAs || ''),
+            loggedInUser: String(msg.loggedInUser || ''),
+            resolvedWorkingDirectory: String(msg.resolvedWorkingDirectory || ''),
+            mode: msg.mode || 'conpty',
           });
-          return merged;
+          xtermRef.current?.clear();
+          xtermRef.current?.fit();
+          xtermRef.current?.focus();
+
+          if (pendingCommandQueueRef.current.length > 0) {
+            const queued = [...pendingCommandQueueRef.current];
+            pendingCommandQueueRef.current = [];
+            for (const cmd of queued) {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'input', data: cmd }));
+              }
+            }
+          }
+          return;
         }
 
-        if (merged.length > 0) {
-          setCompletionRange({ index: repIndex, length: repLength });
-          setSuggestions(merged.slice(0, 28));
-          setSelectedSuggestionIdx(0);
-          setIsPopupOpen(true);
+        if (msg.type === 'error') {
+          const errText =
+            (isEn ? msg.error : msg.errorFa || msg.error) ||
+            (isEn ? 'Interactive terminal connection error.' : 'خطا در اتصال زنده ترمینال.');
+          setConnError(errText);
+          setConnState('error');
+          xtermRef.current?.writeln(`\r\n\x1b[31m[ERROR] ${errText}\x1b[0m`);
+          return;
         }
-        return merged;
-      } catch {
-        return null;
-      } finally {
-        if (reqId === completeSeqRef.current) {
-          setLoadingRemoteComplete(false);
+
+        if (msg.type === 'exit') {
+          stopHeartbeat();
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+          }
+          setConnState('disconnected');
+          setSessionMeta(null);
+          xtermRef.current?.writeln(
+            `\r\n\x1b[33m[${isEn ? 'Session closed' : 'نشست بسته شد'}${msg.code !== undefined ? ` (exit ${msg.code})` : ''}]\x1b[0m`
+          );
         }
-      }
+      };
+
+      ws.onerror = () => {
+        if (myConnId !== connIdRef.current) return;
+        stopHeartbeat();
+        setConnState((prev) => (prev === 'connected' ? 'error' : prev));
+        setConnError((prev) =>
+          prev ||
+          (isEn
+            ? 'WebSocket terminal connection dropped or could not reach backend gateway.'
+            : 'ارتباط وب‌سوکت ترمینال قطع شد یا به سرور متصل نشد.')
+        );
+      };
+
+      ws.onclose = (ev) => {
+        if (myConnId !== connIdRef.current) return;
+        stopHeartbeat();
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        setSessionMeta(null);
+        setConnState((prev) => {
+          if (prev === 'error') return 'error';
+          return 'disconnected';
+        });
+        if (ev.code !== 1000 && ev.reason) {
+          xtermRef.current?.writeln(`\r\n\x1b[90m[Disconnected: ${ev.reason}]\x1b[0m`);
+        }
+      };
     },
     [
-      onCompleteCommand,
-      hasCredentials,
       canExecuteCommands,
+      hasCredentials,
+      targetIp,
+      sessionUsername,
+      sessionPassword,
+      closeActiveSocket,
+      isEn,
       selectedShell,
       selectedContext,
       workingDirectory,
-      recentCommandStrings,
+      protocol,
+      port,
+      jeaConfigName,
+      stopHeartbeat,
+      hostname,
     ]
   );
 
-  const handleTabTrigger = useCallback(
-    async (reverse: boolean) => {
-      // 1. If completion popup is already open: cycle or accept
-      if (isPopupOpen && suggestions.length > 0) {
-        if (suggestions.length === 1) {
-          acceptSuggestion(suggestions[0]);
-          return;
-        }
-        const nextIdx = reverse
-          ? (selectedSuggestionIdx - 1 + suggestions.length) % suggestions.length
-          : (selectedSuggestionIdx + 1) % suggestions.length;
-        setSelectedSuggestionIdx(nextIdx);
+  // Reset manual disconnect flag if target IP changes
+  useEffect(() => {
+    manualDisconnectRef.current = false;
+  }, [targetIp]);
 
-        // Apply longest common prefix once if we haven't extended the token yet
-        const tokenSlice = commandInput.slice(completionRange.index, completionRange.index + completionRange.length);
-        const nonHistoryCandidates = suggestions
-          .filter((s) => s.source !== 'history')
-          .map((s) => s.completionText);
-        const lcp = findLongestCommonPrefix(nonHistoryCandidates);
-        if (lcp && lcp.length > tokenSlice.length && !reverse && lastAppliedTabRef.current?.value !== commandInput) {
-          const before = commandInput.slice(0, completionRange.index);
-          const after = commandInput.slice(Math.max(cursorPos, completionRange.index + completionRange.length));
-          const updated = before + lcp + after;
-          const nextCur = before.length + lcp.length;
-          lastAppliedTabRef.current = { value: updated, index: nextIdx };
-          setCommandInput(updated);
-          setCursorPos(nextCur);
-          setCompletionRange({ index: completionRange.index, length: lcp.length });
-          requestAnimationFrame(() => {
-            inputRef.current?.setSelectionRange(nextCur, nextCur);
-          });
-        } else {
-          // Accept selected item on Tab when already expanded or navigated
-          acceptSuggestion(suggestions[selectedSuggestionIdx]);
-        }
-        return;
-      }
-
-      // 2. Fresh Tab press: get synchronous local suggestions first
-      const localLookup = getLocalCompletions(
-        selectedShell,
-        commandInput,
-        cursorPos,
-        recentCommandStrings
-      );
-
-      // Check whether token looks like a path / argument where live endpoint completion shines
-      const beforeCursor = commandInput.slice(0, cursorPos);
-      const isLikelyRemoteTarget =
-        beforeCursor.includes('\\') ||
-        beforeCursor.includes('/') ||
-        beforeCursor.includes(':') ||
-        beforeCursor.includes(' ') ||
-        beforeCursor.includes('-');
-
-      if (localLookup.items.length === 1 && !isLikelyRemoteTarget) {
-        acceptSuggestion(localLookup.items[0], localLookup.replacementIndex, localLookup.replacementLength);
-        return;
-      }
-
-      if (localLookup.items.length > 0) {
-        const nonHist = localLookup.items
-          .filter((s) => s.source !== 'history')
-          .map((s) => s.completionText);
-        const lcp = findLongestCommonPrefix(nonHist);
-        const tokSlice = commandInput.slice(
-          localLookup.replacementIndex,
-          localLookup.replacementIndex + localLookup.replacementLength
-        );
-        if (lcp && lcp.length > tokSlice.length && localLookup.items.length > 1) {
-          const before = commandInput.slice(0, localLookup.replacementIndex);
-          const after = commandInput.slice(
-            Math.max(cursorPos, localLookup.replacementIndex + localLookup.replacementLength)
-          );
-          const nextLine = before + lcp + after;
-          const nextCur = before.length + lcp.length;
-          setCommandInput(nextLine);
-          setCursorPos(nextCur);
-          setCompletionRange({ index: localLookup.replacementIndex, length: lcp.length });
-          setSuggestions(localLookup.items);
-          setSelectedSuggestionIdx(0);
-          setIsPopupOpen(true);
-          requestAnimationFrame(() => {
-            inputRef.current?.setSelectionRange(nextCur, nextCur);
-          });
-        } else {
-          setCompletionRange({ index: localLookup.replacementIndex, length: localLookup.replacementLength });
-          setSuggestions(localLookup.items);
-          setSelectedSuggestionIdx(0);
-          setIsPopupOpen(true);
-        }
-      }
-
-      // 3. Query real remote PowerShell TabExpansion2 / CMD / Bash filesystem completions
-      if (onCompleteCommand && hasCredentials && canExecuteCommands) {
-        void fetchAndMergeRemoteCompletions(
-          commandInput,
-          cursorPos,
-          localLookup.items.length === 0
-        );
-      }
-    },
-    [
-      isPopupOpen,
-      suggestions,
-      selectedSuggestionIdx,
-      acceptSuggestion,
-      commandInput,
-      cursorPos,
-      completionRange.index,
-      completionRange.length,
-      selectedShell,
-      recentCommandStrings,
-      onCompleteCommand,
-      hasCredentials,
-      canExecuteCommands,
-      fetchAndMergeRemoteCompletions,
-    ]
-  );
-
-  const handleClearConsole = useCallback(() => {
-    setClearedBeforeCount(chronologicalAll.length);
-    setLocalNotices([]);
-    setIsPopupOpen(false);
-    inputRef.current?.focus();
-  }, [chronologicalAll.length]);
-
-  const handleRunCommand = useCallback(async () => {
-    const clean = commandInput.trim();
-    if (!clean) return;
-
-    // Built-in local console commands: cls / clear
-    if (/^(cls|clear)$/i.test(clean)) {
-      setCommandInput('');
-      setCursorPos(0);
-      setHistoryNavIdx(-1);
-      handleClearConsole();
+  // Connect ONCE cleanly when tab mounts or target/shell/context changes (never on keystroke!)
+  useEffect(() => {
+    if (!canExecuteCommands || !hasCredentials || !targetIp.trim() || !sessionUsername.trim() || !sessionPassword) {
+      closeActiveSocket(true);
+      setConnState('idle');
       return;
     }
+    if (manualDisconnectRef.current) {
+      return;
+    }
+    connectPersistentSession();
+    return () => {
+      closeActiveSocket(false);
+    };
+    // Intentionally connect once per target/shell/context/protocol triple;
+    // changing working directory manually reconnects explicitly on Enter/OK.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetIp, protocol, port, jeaConfigName, sessionUsername, sessionPassword, selectedShell, selectedContext, canExecuteCommands, hasCredentials]);
 
-    if (running || !hasCredentials || !canExecuteCommands) return;
+  // Stream raw keystrokes straight into the persistent WebSocket PTY
+  const handleTerminalData = useCallback((data: string) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data }));
+    }
+  }, []);
 
-    const executedStr = commandInput;
-    setIsPopupOpen(false);
-    setSuggestions([]);
-    setCommandInput('');
-    setCursorPos(0);
-    setHistoryNavIdx(-1);
-    setHistoryDraftBackup('');
-    lastAppliedTabRef.current = null;
-    await onExecute(executedStr);
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-  }, [commandInput, running, hasCredentials, canExecuteCommands, onExecute, handleClearConsole]);
+  // Propagate real terminal cols/rows changes to Windows ConPTY / SSH PTY
+  const handleTerminalResize = useCallback((cols: number, rows: number) => {
+    dimsRef.current = { cols, rows };
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    }
+  }, []);
+
+  const handleDisconnectClick = () => {
+    manualDisconnectRef.current = true;
+    closeActiveSocket(true);
+    xtermRef.current?.writeln(`\r\n\x1b[90m[${isEn ? 'Disconnected by operator' : 'اتصال توسط کاربر قطع شد'}]\x1b[0m`);
+  };
+
+  const handleReconnectClick = () => {
+    manualDisconnectRef.current = false;
+    connectPersistentSession();
+  };
+
+  const handleClearConsole = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && connState === 'connected') {
+      const cmd = selectedShell === 'bash' ? 'clear\n' : 'cls\r';
+      ws.send(JSON.stringify({ type: 'input', data: cmd }));
+    } else {
+      xtermRef.current?.clear();
+    }
+    xtermRef.current?.focus();
+  }, [connState, selectedShell]);
+
+  const handleSnippetRun = (snippetCommand: string) => {
+    const eol = selectedShell === 'bash' ? '\n' : '\r';
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && connState === 'connected') {
+      ws.send(JSON.stringify({ type: 'input', data: snippetCommand + eol }));
+      xtermRef.current?.focus();
+    } else if (hasCredentials && canExecuteCommands) {
+      pendingCommandQueueRef.current.push(snippetCommand + eol);
+      if (connState !== 'connecting') {
+        handleReconnectClick();
+      }
+    }
+  };
+
+  const handleCopyBuffer = async () => {
+    const sel = xtermRef.current?.getSelection();
+    const content = sel && sel.length > 0 ? sel : xtermRef.current?.getRecentLines(10000) || '';
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedId('buffer');
+      setTimeout(() => setCopiedId((p) => (p === 'buffer' ? null : p)), 1800);
+    } catch {}
+  };
 
   const handleExportTranscript = () => {
-    if (!history.length) return;
-    const lines: string[] = [
-      `================================================================`,
-      `Net-Management HelpDesk Windows Terminal Transcript`,
+    const text = xtermRef.current?.getRecentLines(10000) || '';
+    if (!text.trim()) return;
+    const header = [
+      '================================================================',
+      'Net-Management HelpDesk Interactive Terminal Transcript',
       `Endpoint IP : ${targetIp}`,
       `Hostname    : ${effectiveHostLabel}`,
-      `Executed By : ${sessionUsername || '-'}`,
+      `Shell / Ctx : ${selectedShell.toUpperCase()} | ${selectedContext} (${effectiveUserLabel})`,
+      `Transport   : ${sessionMeta?.protocolUsed || protocol} (${sessionMeta?.mode || 'pty'})`,
       `Exported At : ${new Date().toISOString()}`,
-      `================================================================`,
+      '================================================================',
       '',
-    ];
-    for (const item of chronologicalAll) {
-      const r = item.result;
-      const pText = buildPromptText(
-        r.shell,
-        r.resolvedWorkingDirectory || r.workingDirectory,
-        r.executedAs,
-        r.hostname || targetIp,
-        r.osFamily
-      );
-      lines.push(`[${r.executedAt}] [${r.shell.toUpperCase()} | ${r.executionContext} | whoami: ${r.executedAs} | Exit: ${r.exitCode} | ${r.durationMs}ms]`);
-      lines.push(`${pText} ${r.command}`);
-      if (r.stdout) lines.push(r.stdout.trimEnd());
-      if (r.stderr) lines.push(`[STDERR]\n${r.stderr.trimEnd()}`);
-      lines.push('');
-    }
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    ].join('\n');
+    const blob = new Blob([header + text + '\n'], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -761,91 +757,60 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleCopyFullTranscript = () => {
-    const transcript = visibleHistory
-      .map(({ result: r }) => {
-        const p = buildPromptText(
-          r.shell,
-          r.resolvedWorkingDirectory || r.workingDirectory,
-          r.executedAs,
-          r.hostname || targetIp,
-          r.osFamily
-        );
-        return [
-          `${p} ${r.command}`,
-          r.stdout?.trimEnd(),
-          r.stderr ? `[STDERR]\n${r.stderr.trimEnd()}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-      })
-      .join('\n\n');
-    if (transcript) void handleCopy('full_transcript', transcript);
-  };
+  const viewportHeightClass =
+    viewportPreset === 'compact'
+      ? 'h-[380px]'
+      : viewportPreset === 'tall'
+      ? 'h-[640px]'
+      : 'h-[500px]';
 
-  // Authentic Windows Terminal palette by shell
-  const terminalTheme = useMemo(() => {
-    if (selectedShell === 'powershell') {
-      return {
-        frameBorder: isLightMode ? 'border-slate-700' : 'border-sky-500/30',
-        titleBarBg: 'bg-[#1c2331] border-b border-[#2b374d]',
-        activeTabBg: 'bg-[#012456] text-white border-t-2 border-t-sky-400',
-        canvasBg: 'bg-[#012456]',
-        promptPrefixColor: 'text-sky-300',
-        promptPathColor: 'text-slate-100',
-        cmdColor: 'text-amber-200',
-        stdoutColor: 'text-slate-100',
-        bannerColor: 'text-sky-200/80',
-        statusBg: 'bg-[#011a3d] border-t border-sky-900/60',
-        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Windows PowerShell`,
-        badgeText: 'PS',
-        badgeStyle: 'bg-sky-500 text-slate-950',
-      };
+  const statusPill = (() => {
+    if (connState === 'connected') {
+      const modeBadge =
+        sessionMeta?.mode === 'conpty'
+          ? 'ConPTY'
+          : sessionMeta?.mode === 'ssh_pty'
+          ? 'SSH PTY'
+          : 'Pipe PTY';
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          <span>{isEn ? `Connected • ${modeBadge}` : `متصل • ${modeBadge}`}</span>
+        </span>
+      );
     }
-    if (selectedShell === 'cmd') {
-      return {
-        frameBorder: isLightMode ? 'border-slate-800' : 'border-slate-700',
-        titleBarBg: 'bg-[#1f1f1f] border-b border-[#333333]',
-        activeTabBg: 'bg-[#0c0c0c] text-slate-100 border-t-2 border-t-amber-400',
-        canvasBg: 'bg-[#0c0c0c]',
-        promptPrefixColor: 'text-slate-200',
-        promptPathColor: 'text-slate-200',
-        cmdColor: 'text-white',
-        stdoutColor: 'text-[#cccccc]',
-        bannerColor: 'text-slate-400',
-        statusBg: 'bg-[#141414] border-t border-[#2a2a2a]',
-        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Command Prompt`,
-        badgeText: 'C:\\>',
-        badgeStyle: 'bg-amber-400 text-slate-950',
-      };
+    if (connState === 'connecting') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
+          <Loader2 className="w-3 h-3 animate-spin" />
+          <span>{isEn ? 'Connecting...' : 'در حال اتصال...'}</span>
+        </span>
+      );
     }
-    return {
-      frameBorder: isLightMode ? 'border-slate-800' : 'border-emerald-500/30',
-      titleBarBg: 'bg-[#181b20] border-b border-[#2a303b]',
-      activeTabBg: 'bg-[#0c0f14] text-emerald-100 border-t-2 border-t-emerald-400',
-      canvasBg: 'bg-[#0c0f14]',
-      promptPrefixColor: 'text-emerald-400',
-      promptPathColor: 'text-sky-300',
-      cmdColor: 'text-slate-100',
-      stdoutColor: 'text-slate-200',
-      bannerColor: 'text-emerald-300/75',
-      statusBg: 'bg-[#11161d] border-t border-slate-800',
-      tabTitle: `${effectiveUserLabel}@${effectiveHostLabel}: ~`,
-      badgeText: '$_',
-      badgeStyle: 'bg-emerald-500 text-slate-950',
-    };
-  }, [selectedShell, isLightMode, selectedContext, effectiveUserLabel, effectiveHostLabel]);
-
-  const anyTimedOut = useMemo(() => history.some((h) => h.result.timedOut), [history]);
+    if (connState === 'error') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold">
+          <AlertCircle className="w-3 h-3" />
+          <span>{isEn ? 'Connection Failed' : 'خطای اتصال'}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-500/20 border border-slate-500/35 text-slate-300 text-[10px] font-bold">
+        <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+        <span>{isEn ? 'Disconnected' : 'قطع'}</span>
+      </span>
+    );
+  })();
 
   return (
     <div className="space-y-3">
       {/* Compact Terminal Session Controls Toolbar */}
       <div className={`rounded-2xl border p-3.5 ${cardSurface}`}>
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Left: Context & Shell Switchers */}
+          {/* Left: Context, Shell, Connect/Disconnect */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Execution Context Switcher (Domain Admin vs Current Logged-In User) */}
+            {/* Execution Context Switcher */}
             <div className="flex items-center gap-1">
               <div
                 className={`inline-flex rounded-xl p-0.5 border ${
@@ -881,21 +846,21 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                 </button>
               </div>
               <FieldInfoTooltip
-                title={isEn ? 'Execution Identity Context' : 'سطح دسترسی اجرای دستور'}
+                title={isEn ? 'Execution Identity Context' : 'سطح دسترسی نشست ترمینال'}
                 whatIsIt={
                   isEn
-                    ? 'Determines whether terminal commands execute under your elevated Domain/Session credentials or inside the active desktop user session.'
-                    : 'تعیین می‌کند دستورات ترمینال با دسترسی ادمین دامین اجرا شوند یا در نشست تعاملی کاربر فعلی لاگین‌شده.'
+                    ? 'Determines whether the persistent ConPTY/SSH shell session starts under your elevated credentials or inside the active desktop user session.'
+                    : 'تعیین می‌کند نشست پایدار ترمینال (ConPTY / SSH) با دسترسی ادمین دامین باز شود یا در نشست تعاملی کاربر جاری.'
                 }
                 whyNeeded={
                   isEn
-                    ? 'User environment variables (%USERPROFILE%, HKCU, mapped drives, Kerberos tickets) only match the user session when run as Current User.'
-                    : 'متغیرهای محیطی کاربر، درایوهای مپ‌شده، رجیستری HKCU و تیکت‌های کربروس فقط در حالت کاربر جاری قابل بررسی دقیق هستند.'
+                    ? 'User variables (%USERPROFILE%, HKCU, mapped network drives, Kerberos tickets) only match the user session under Current User.'
+                    : 'درایوهای شبکه مپ‌شده، رجیستری HKCU و تیکت‌های کربروس کاربر فقط در حالت کاربر جاری در دسترس هستند.'
                 }
                 example={
                   isEn
-                    ? 'Use Domain Admin for system services/GPO/SFC; use Current User for "net use", "whoami /groups", and HKCU troubleshooting.'
-                    : 'برای سرویس‌ها و GPO از Domain Admin و برای بررسی "net use" یا "whoami" کاربر از Current User استفاده کنید.'
+                    ? 'Use Domain Admin for services/GPO/SFC; use Current User for "net use", "whoami /groups", and user drive issues.'
+                    : 'برای بررسی سرویس‌ها و رجیستری سیستم از Domain Admin و برای بررسی درایوهای کاربر از Current User استفاده کنید.'
                 }
                 isLightMode={isLightMode}
                 isEn={isEn}
@@ -957,50 +922,94 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                 </button>
               </div>
               <FieldInfoTooltip
-                title={isEn ? 'Windows Terminal Shell Engine' : 'موتور پوسته ترمینال ویندوز'}
+                title={isEn ? 'Persistent Terminal Engine (xterm.js)' : 'موتور ترمینال تعاملی زنده (xterm.js)'}
                 whatIsIt={
                   isEn
-                    ? 'Switches the terminal between Windows PowerShell (powershell.exe), Command Prompt (cmd.exe), or Linux Bash.'
-                    : 'پوسته ترمینال را بین Windows PowerShell، Command Prompt (cmd.exe) و Bash لینوکس جابه‌جا می‌کند.'
+                    ? 'Connects once over WebSocket to a persistent Windows ConPTY (powershell.exe / cmd.exe) or OpenSSH PTY session.'
+                    : 'یک بار از طریق WebSocket به نشست واقعی و پیوسته ConPTY ویندوز (PowerShell / CMD) یا OpenSSH PTY متصل می‌شود.'
                 }
                 whyNeeded={
                   isEn
-                    ? 'Tab IntelliSense, prompt style, and execution wrapper adapt automatically to the selected shell.'
-                    : 'هوش مصنوعی تکمیل دستور (Tab IntelliSense)، ظاهر پرامت و نحوه اجرا دقیقاً بر اساس پوسته انتخابی تغییر می‌کند.'
+                    ? 'Maintains directory state (cd), variables, native remote Tab completion, Up/Down history, Ctrl+C interrupt, and fixed viewport scrolling.'
+                    : 'مسیر جاری (cd)، متغیرها، تکمیل بومی کلید Tab، تاریخچه ↑/↓ و Ctrl+C را دقیقاً مشابه ترمینال واقعی و بدون بزرگ‌شدن ارتفاع صفحه نگه می‌دارد.'
                 }
                 example={
                   isEn
-                    ? 'Press Tab in PowerShell for live TabExpansion2 cmdlets/paths, or Tab in CMD for folder/executable completion.'
-                    : 'در PowerShell کلید Tab دستورات و پارامترها را تکمیل می‌کند و در CMD مسیر فایل‌ها و ابزارها را پیشنهاد می‌دهد.'
+                    ? 'Press Tab directly in the xterm canvas to complete paths/cmdlets remotely, or run interactive commands without reconnecting.'
+                    : 'کلید Tab را مستقیماً در صفحه ترمینال بزنید تا مسیرها و دستورات سیستم مقصد تکمیل شوند.'
                 }
                 isLightMode={isLightMode}
                 isEn={isEn}
               />
             </div>
 
-            {/* Timeout Compact Selector */}
+            {/* Fixed Viewport Height Selector */}
             <div
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] ${
                 isLightMode ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950 border-slate-800 text-slate-200'
               }`}
+              title={isEn ? 'Terminal Viewport Fixed Height' : 'ارتفاع ثابت کادر ترمینال'}
             >
-              <Timer className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <Maximize2 className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
               <select
-                value={timeoutSeconds}
-                onChange={(e) => onChangeTimeoutSeconds(Number(e.target.value) || 30)}
-                aria-label={isEn ? 'Command Timeout' : 'زمان انتظار دستور'}
+                value={viewportPreset}
+                onChange={(e) => setViewportPreset(e.target.value as ViewportPreset)}
+                aria-label={isEn ? 'Terminal Viewport Height' : 'ارتفاع صفحه ترمینال'}
                 className="bg-transparent font-mono font-semibold focus:outline-none cursor-pointer"
               >
-                <option value={15} className="bg-slate-900 text-white">15s</option>
-                <option value={30} className="bg-slate-900 text-white">30s</option>
-                <option value={60} className="bg-slate-900 text-white">60s</option>
-                <option value={120} className="bg-slate-900 text-white">120s</option>
+                <option value="compact" className="bg-slate-900 text-white">380px</option>
+                <option value="standard" className="bg-slate-900 text-white">500px</option>
+                <option value="tall" className="bg-slate-900 text-white">640px</option>
               </select>
             </div>
           </div>
 
-          {/* Right: Quick Templates Drawer, Export, Clear */}
+          {/* Right: Connect / Disconnect / Snippets / Copy / Export / Clear */}
           <div className="flex flex-wrap items-center gap-1.5">
+            {connState === 'connected' || connState === 'connecting' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleReconnectClick}
+                  title={isEn ? 'Reconnect persistent shell session' : 'اتصال مجدد نشست ترمینال'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
+                    isLightMode
+                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                      : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Reconnect' : 'اتصال مجدد'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnectClick}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
+                    isLightMode
+                      ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                      : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                  }`}
+                >
+                  <PowerOff className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Disconnect' : 'قطع اتصال'}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={handleReconnectClick}
+                disabled={!hasCredentials || !canExecuteCommands}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition ${
+                  !hasCredentials || !canExecuteCommands
+                    ? 'opacity-45 cursor-not-allowed bg-slate-700 text-slate-300'
+                    : 'cursor-pointer bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                }`}
+              >
+                <Plug className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Connect Terminal' : 'اتصال ترمینال'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowSnippetsBar((v) => !v)}
@@ -1020,31 +1029,25 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
 
             <button
               type="button"
-              onClick={handleCopyFullTranscript}
-              disabled={visibleHistory.length === 0}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition ${
-                visibleHistory.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-              } ${
+              onClick={handleCopyBuffer}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
                 isLightMode
                   ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
                   : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
               }`}
             >
-              {copiedId === 'full_transcript' ? (
+              {copiedId === 'buffer' ? (
                 <Check className="w-3.5 h-3.5 text-emerald-500" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{copiedId === 'full_transcript' ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
+              <span>{copiedId === 'buffer' ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleExportTranscript}
-              disabled={history.length === 0}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition ${
-                history.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-              } ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
                 isLightMode
                   ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
                   : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
@@ -1057,7 +1060,7 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
             <button
               type="button"
               onClick={handleClearConsole}
-              title={isEn ? 'Clear terminal display (Ctrl+L or type cls)' : 'پاک کردن صفحه ترمینال (Ctrl+L یا cls)'}
+              title={isEn ? 'Clear terminal screen (cls)' : 'پاک کردن صفحه ترمینال (cls)'}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
                 isLightMode
                   ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
@@ -1067,21 +1070,6 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
               <Terminal className="w-3.5 h-3.5" />
               <span>cls</span>
             </button>
-
-            {history.length > 0 && (
-              <button
-                type="button"
-                onClick={onClearHistory}
-                title={isEn ? 'Purge session command history' : 'حذف کامل تاریخچه دستورات نشست'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
-                  isLightMode
-                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
-                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
-                }`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -1093,21 +1081,13 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
             }`}
           >
             <span className={`text-[10px] font-bold uppercase tracking-wider me-1 ${textMuted}`}>
-              {isEn ? 'Insert into prompt:' : 'درج در ترمینال:'}
+              {isEn ? 'Send to live shell:' : 'اجرا در ترمینال زنده:'}
             </span>
             {snippets.map((snip) => (
               <button
                 key={snip.id}
                 type="button"
-                onClick={() => {
-                  setCommandInput(snip.command);
-                  setCursorPos(snip.command.length);
-                  setIsPopupOpen(false);
-                  requestAnimationFrame(() => {
-                    inputRef.current?.focus();
-                    inputRef.current?.setSelectionRange(snip.command.length, snip.command.length);
-                  });
-                }}
+                onClick={() => handleSnippetRun(snip.command)}
                 title={snip.command}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
                   isLightMode
@@ -1135,38 +1115,50 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
           <span>
             {isEn
-              ? 'Enter Target IP and Domain Admin / Remote credentials in the connection header above to execute commands and enable live endpoint Tab IntelliSense. Built-in syntax autocomplete remains active.'
-              : 'برای اجرای دستورات و تکمیل زنده مسیرهای سیستم مقصد، IP مقصد و نام‌کاربری/رمز را در کادر اتصال بالا وارد کنید. تکمیل هوشمند سینتکس همچنان فعال است.'}
+              ? 'Enter Target IP and Domain Admin / Remote credentials in the connection header above to open a persistent interactive terminal session.'
+              : 'برای باز کردن نشست زنده ترمینال، آدرس IP مقصد و نام‌کاربری/رمز را در کادر اتصال بالا وارد کنید.'}
           </span>
         </div>
       )}
 
+      {/* Connection Error Banner */}
+      {connError && (
+        <div
+          className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+            isLightMode
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0 whitespace-pre-wrap break-words">{connError}</div>
+        </div>
+      )}
+
       {/* =================================================================== */}
-      {/* AUTHENTIC WINDOWS TERMINAL CONSOLE                                  */}
+      {/* AUTHENTIC FIXED-HEIGHT XTERM.JS WINDOWS TERMINAL CONSOLE            */}
       {/* =================================================================== */}
       <div
-        className={`rounded-xl border overflow-hidden shadow-2xl ${terminalTheme.frameBorder}`}
+        className={`rounded-xl border overflow-hidden shadow-2xl ${terminalPalette.frameBorder}`}
         dir="ltr"
       >
         {/* Windows Terminal Titlebar & Tab Header */}
-        <div className={`flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2 ${terminalTheme.titleBarBg}`}>
+        <div className={`flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2 ${terminalPalette.titleBarBg}`}>
           <div className="flex items-center gap-1.5 min-w-0">
-            {/* Active Windows Terminal Tab */}
             <div
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-medium min-w-0 max-w-md ${terminalTheme.activeTabBg}`}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-medium min-w-0 max-w-md ${terminalPalette.activeTabBg}`}
             >
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold shrink-0 ${terminalTheme.badgeStyle}`}
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold shrink-0 ${terminalPalette.badgeStyle}`}
               >
-                {terminalTheme.badgeText}
+                {terminalPalette.badgeText}
               </span>
-              <span className="truncate">{terminalTheme.tabTitle}</span>
+              <span className="truncate">{terminalPalette.tabTitle}</span>
               <span className="text-[10px] text-slate-400 font-mono truncate hidden sm:inline">
                 — {effectiveHostLabel}
               </span>
             </div>
 
-            {/* Quick Shell Tabs inside Windows Terminal Header */}
             <div className="hidden md:flex items-center gap-1 pb-1 px-1">
               {selectedShell !== 'powershell' && (
                 <button
@@ -1189,8 +1181,10 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
             </div>
           </div>
 
-          {/* Right Header Metadata: Live CWD Jump & Endpoint Status */}
+          {/* Right Header Metadata: Status Pill, Working Directory, Target */}
           <div className="flex items-center gap-2 pb-1.5">
+            {statusPill}
+
             {showCwdEditor ? (
               <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5">
                 <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
@@ -1200,9 +1194,12 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                   onChange={(e) => setCwdDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      onChangeWorkingDirectory(cwdDraft.trim());
+                      const nextWd = cwdDraft.trim();
+                      onChangeWorkingDirectory(nextWd);
                       setShowCwdEditor(false);
-                      inputRef.current?.focus();
+                      if (hasCredentials && canExecuteCommands) {
+                        connectPersistentSession(nextWd);
+                      }
                     } else if (e.key === 'Escape') {
                       setCwdDraft(workingDirectory);
                       setShowCwdEditor(false);
@@ -1215,9 +1212,12 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onChangeWorkingDirectory(cwdDraft.trim());
+                    const nextWd = cwdDraft.trim();
+                    onChangeWorkingDirectory(nextWd);
                     setShowCwdEditor(false);
-                    inputRef.current?.focus();
+                    if (hasCredentials && canExecuteCommands) {
+                      connectPersistentSession(nextWd);
+                    }
                   }}
                   className="text-emerald-400 hover:text-emerald-300 text-[10px] font-bold px-1 cursor-pointer"
                 >
@@ -1241,8 +1241,12 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
                   setCwdDraft(workingDirectory);
                   setShowCwdEditor(true);
                 }}
-                title={isEn ? 'Click to set initial Working Directory manually' : 'برای تنظیم دستی مسیر کاری کلیک کنید'}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-mono text-slate-300 max-w-[220px] truncate cursor-pointer transition"
+                title={
+                  isEn
+                    ? 'Click to change initial working directory (applies immediately on OK)'
+                    : 'برای تغییر مسیر شروع ترمینال کلیک کنید'
+                }
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-mono text-slate-300 max-w-[200px] truncate cursor-pointer transition"
               >
                 <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
                 <span className="truncate">{displayCwd}</span>
@@ -1260,519 +1264,65 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
           </div>
         </div>
 
-        {/* Terminal Viewport (Interactive Console Canvas) */}
+        {/* Fixed-Height Scrollable Xterm.js Viewport (NEVER expands page vertically) */}
         <div
-          ref={viewportRef}
-          onClick={focusTerminalInput}
-          className={`relative ${terminalTheme.canvasBg} px-4 py-3.5 font-mono text-[13px] leading-[1.48] min-h-[430px] max-h-[600px] overflow-y-auto cursor-text select-text`}
+          ref={termBoxRef}
+          className={`w-full ${viewportHeightClass} overflow-hidden p-2 transition-[height] duration-150`}
+          style={{ backgroundColor: terminalPalette.canvasHex }}
+          onClick={() => xtermRef.current?.focus()}
         >
-          {/* Authentic Shell Header Banner */}
-          <div className={`mb-3 text-xs select-none space-y-0.5 ${terminalTheme.bannerColor}`}>
-            {selectedShell === 'powershell' ? (
-              <>
-                <div className="font-semibold text-slate-100">Windows PowerShell (Remote Agentless Session)</div>
-                <div>
-                  Host: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'}) • Context:{' '}
-                  <span className="text-sky-300 font-semibold">
-                    {selectedContext === 'current_user'
-                      ? `Current User (${effectiveUserLabel})`
-                      : `Domain Admin (${effectiveUserLabel})`}
-                  </span>
-                </div>
-              </>
-            ) : selectedShell === 'cmd' ? (
-              <>
-                <div className="text-slate-200">Microsoft Windows Command Prompt [Agentless Remote Console]</div>
-                <div>
-                  Target: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'}) • Context:{' '}
-                  <span className="text-amber-300 font-semibold">
-                    {selectedContext === 'current_user'
-                      ? `Current User (${effectiveUserLabel})`
-                      : `Domain Admin (${effectiveUserLabel})`}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-emerald-200 font-semibold">Linux Remote Interactive Shell ({selectedShell})</div>
-                <div>
-                  Target: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'})
-                </div>
-              </>
-            )}
-            <div className="text-[11px] opacity-80">
-              {isEn
-                ? 'Press Tab for IntelliSense autocomplete • Up/Down for command history • Ctrl+L or "cls" to clear • Ctrl+C to cancel line.'
-                : 'Tab: تکمیل هوشمند دستور • ↑/↓: تاریخچه دستورات • Ctrl+L یا cls: پاک کردن صفحه • Ctrl+C: لغو خط فعلی.'}
-            </div>
-          </div>
-
-          {/* Chronological Command & Output Stream */}
-          <div className="space-y-3">
-            {visibleHistory.map((entry, idx) => {
-              const r = entry.result;
-              const entryPrompt = buildPromptText(
-                r.shell,
-                r.workingDirectory || r.resolvedWorkingDirectory,
-                r.executedAs,
-                r.hostname || effectiveHostLabel,
-                r.osFamily
-              );
-              const isEntryCopied = copiedId === entry.id;
-              const combineEntry = [
-                `${entryPrompt} ${r.command}`,
-                r.stdout?.trimEnd(),
-                r.stderr ? `[STDERR]\n${r.stderr.trimEnd()}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n');
-
-              const noticesHere = localNotices.filter((n) => n.afterHistoryCount === clearedBeforeCount + idx);
-
-              return (
-                <React.Fragment key={entry.id}>
-                  {noticesHere.map((n) => (
-                    <div key={n.id} className="whitespace-pre-wrap break-all">
-                      <span className={terminalTheme.promptPathColor}>{n.prompt} </span>
-                      <span className={n.kind === 'interrupt' ? 'text-amber-300' : 'text-slate-400'}>{n.text}</span>
-                    </div>
-                  ))}
-
-                  <div className="group space-y-1">
-                    {/* Executed Prompt Line + Subtle Hover Actions */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex-1 min-w-0 whitespace-pre-wrap break-all">
-                        <span className={`font-semibold select-none ${terminalTheme.promptPrefixColor}`}>
-                          {entryPrompt}{' '}
-                        </span>
-                        <span className={terminalTheme.cmdColor}>{r.command}</span>
-                      </div>
-
-                      <div className="shrink-0 flex items-center gap-1.5 opacity-60 group-hover:opacity-100 transition-opacity select-none text-[10px]">
-                        <span
-                          className={`px-1.5 py-0.5 rounded font-semibold ${
-                            r.timedOut
-                              ? 'bg-amber-500/25 text-amber-300'
-                              : r.exitCode === 0
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-rose-500/25 text-rose-300'
-                          }`}
-                        >
-                          {r.timedOut ? 'TIMEOUT' : `exit ${r.exitCode}`} • {r.durationMs}ms
-                        </span>
-                        {r.executedAs && (
-                          <span className="hidden sm:inline text-slate-400">{r.executedAs}</span>
-                        )}
-                        <span className="hidden md:inline text-slate-500">
-                          {formatTimeShort(r.executedAt, isEn)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleCopy(entry.id, combineEntry);
-                          }}
-                          title="Copy output"
-                          className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
-                        >
-                          {isEntryCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* STDOUT */}
-                    {r.stdout ? (
-                      <pre className={`whitespace-pre-wrap break-words font-mono text-[13px] leading-[1.45] ${terminalTheme.stdoutColor}`}>
-                        {r.stdout.replace(/\n$/, '')}
-                      </pre>
-                    ) : null}
-                    {r.stdoutTruncated && (
-                      <div className="text-[11px] text-amber-300">[STDOUT truncated at 128 KB]</div>
-                    )}
-
-                    {/* STDERR */}
-                    {r.stderr ? (
-                      <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-[1.45] text-[#ff6b6b]">
-                        {r.stderr.replace(/\n$/, '')}
-                      </pre>
-                    ) : null}
-                    {r.stderrTruncated && (
-                      <div className="text-[11px] text-amber-300">[STDERR truncated at 128 KB]</div>
-                    )}
-
-                    {/* CWD Update Note when directory changed */}
-                    {r.resolvedWorkingDirectory &&
-                      r.workingDirectory &&
-                      r.resolvedWorkingDirectory.toLowerCase() !== r.workingDirectory.toLowerCase() && (
-                        <div className="text-[11px] text-sky-300/80">
-                          ↳ Working directory changed to: {r.resolvedWorkingDirectory}
-                        </div>
-                      )}
-
-                    {/* Non-zero / empty output hint */}
-                    {!r.stdout && !r.stderr && r.timedOut && (
-                      <div className="text-xs text-amber-300">
-                        Command timed out after {timeoutSeconds}s with no console output.
-                      </div>
-                    )}
-                    {!r.stdout && !r.stderr && !r.timedOut && r.exitCode !== 0 && (
-                      <div className="text-xs text-rose-300">
-                        Command exited with code {r.exitCode} and produced no output.
-                      </div>
-                    )}
-                  </div>
-                </React.Fragment>
-              );
-            })}
-
-            {/* Trailing local notices (^C etc.) after latest command */}
-            {localNotices
-              .filter((n) => n.afterHistoryCount >= clearedBeforeCount + visibleHistory.length)
-              .map((n) => (
-                <div key={n.id} className="whitespace-pre-wrap break-all">
-                  <span className={terminalTheme.promptPathColor}>{n.prompt} </span>
-                  <span className={n.kind === 'interrupt' ? 'text-amber-300' : 'text-slate-400'}>{n.text}</span>
-                </div>
-              ))}
-
-            {/* Execution Error Inline Console Line */}
-            {error && (
-              <div className="rounded border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span className="whitespace-pre-wrap break-words">{error}</span>
-              </div>
-            )}
-          </div>
-
-          {/* =============================================================== */}
-          {/* LIVE INTERACTIVE PROMPT ROW + INTELLISENSE POPUP                */}
-          {/* =============================================================== */}
-          <div className="relative mt-3 pt-1">
-            {/* Floating IntelliSense Completion Menu */}
-            {isPopupOpen && suggestions.length > 0 && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="mb-2 rounded-lg border border-slate-700 bg-[#181c24]/98 shadow-2xl overflow-hidden max-w-2xl"
-              >
-                <div className="flex items-center justify-between px-2.5 py-1 bg-[#202632] border-b border-slate-700/80 text-[10px] text-slate-300">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sky-300">IntelliSense</span>
-                    <span>
-                      ({suggestions.length} {suggestions.length === 1 ? 'match' : 'matches'})
-                    </span>
-                    {loadingRemoteComplete && (
-                      <span className="inline-flex items-center gap-1 text-amber-300">
-                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                        querying endpoint...
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-slate-400 hidden sm:inline">
-                    Tab: insert • ↑↓: choose • Enter: execute • Esc: close
-                  </span>
-                </div>
-
-                <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70">
-                  {suggestions.map((item, sIdx) => {
-                    const active = sIdx === selectedSuggestionIdx;
-                    const badgeColor =
-                      item.kind === 'Cmdlet'
-                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/35'
-                        : item.kind === 'Parameter'
-                        ? 'bg-violet-500/20 text-violet-300 border-violet-500/35'
-                        : item.kind === 'ProviderContainer'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/35'
-                        : item.kind === 'ProviderItem'
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
-                        : item.kind === 'History'
-                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/35'
-                        : 'bg-slate-700/60 text-slate-200 border-slate-600';
-
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          acceptSuggestion(item);
-                        }}
-                        className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                          active ? 'bg-sky-600/30 text-white' : 'hover:bg-white/5 text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {item.kind === 'ProviderContainer' ? (
-                            <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          ) : item.kind === 'ProviderItem' ? (
-                            <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          ) : item.kind === 'History' ? (
-                            <HistoryIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          )}
-                          <span className="font-mono font-semibold truncate">{item.listItemText}</span>
-                          <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase shrink-0 ${badgeColor}`}>
-                            {item.kind === 'ProviderContainer'
-                              ? 'DIR'
-                              : item.kind === 'ProviderItem'
-                              ? 'FILE'
-                              : item.kind}
-                          </span>
-                          {item.source === 'remote' && (
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase shrink-0">
-                              LIVE
-                            </span>
-                          )}
-                        </div>
-                        {item.detail && (
-                          <span className="text-[11px] text-slate-400 truncate max-w-[260px]">
-                            {item.detail}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {running ? (
-              <div className="flex items-center gap-2 text-sky-300 text-xs py-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>
-                  Executing on {targetIp} as {selectedContext === 'current_user' ? 'Current Logged-In User' : 'Domain Admin'}...
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-start gap-2">
-                <span className={`font-semibold select-none shrink-0 pt-[1px] ${terminalTheme.promptPrefixColor}`}>
-                  {activePrompt}
-                </span>
-
-                <div className="relative flex-1 min-w-0">
-                  {/* Inline Ghost Suggestion Overlay (for single-line cursor-at-end completion) */}
-                  {inlineGhostSuffix && !commandInput.includes('\n') && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 font-mono text-[13px] leading-[1.48] whitespace-pre overflow-hidden"
-                    >
-                      <span className="invisible">{commandInput}</span>
-                      <span className="text-white/35">{inlineGhostSuffix}</span>
-                    </div>
-                  )}
-
-                  <textarea
-                    ref={inputRef}
-                    rows={1}
-                    value={commandInput}
-                    disabled={!canExecuteCommands}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const pos = e.target.selectionStart ?? val.length;
-                      setCommandInput(val);
-                      setCursorPos(pos);
-                      setHistoryNavIdx(-1);
-                      lastAppliedTabRef.current = null;
-                      refreshLocalIntelliSense(val, pos, false);
-                    }}
-                    onClick={(e) => {
-                      const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
-                      setCursorPos(pos);
-                    }}
-                    onKeyUp={(e) => {
-                      const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
-                      setCursorPos(pos);
-                    }}
-                    onKeyDown={(e) => {
-                      // Tab / Shift+Tab: IntelliSense Trigger & Accept
-                      if (e.key === 'Tab') {
-                        e.preventDefault();
-                        void handleTabTrigger(e.shiftKey);
-                        return;
-                      }
-
-                      // Ctrl+Space: Force IntelliSense Popup + Remote Completion
-                      if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
-                        e.preventDefault();
-                        const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
-                        refreshLocalIntelliSense(commandInput, pos, true);
-                        void fetchAndMergeRemoteCompletions(commandInput, pos, false);
-                        return;
-                      }
-
-                      // Ctrl+L: Clear Console Screen
-                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
-                        e.preventDefault();
-                        handleClearConsole();
-                        return;
-                      }
-
-                      // Ctrl+C: Cancel current line when no text selected
-                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-                        const sel = window.getSelection?.()?.toString();
-                        if (!sel) {
-                          e.preventDefault();
-                          setLocalNotices((prev) => [
-                            ...prev,
-                            {
-                              id: `cc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                              afterHistoryCount: chronologicalAll.length,
-                              prompt: activePrompt,
-                              text: `${commandInput}^C`,
-                              kind: 'interrupt',
-                            },
-                          ]);
-                          setCommandInput('');
-                          setCursorPos(0);
-                          setIsPopupOpen(false);
-                          setHistoryNavIdx(-1);
-                        }
-                        return;
-                      }
-
-                      // Escape: Close IntelliSense popup
-                      if (e.key === 'Escape') {
-                        if (isPopupOpen) {
-                          e.preventDefault();
-                          setIsPopupOpen(false);
-                        }
-                        return;
-                      }
-
-                      // RightArrow at end of line: Accept inline ghost suggestion
-                      if (
-                        e.key === 'ArrowRight' &&
-                        inlineGhostSuffix &&
-                        cursorPos === commandInput.length &&
-                        !commandInput.includes('\n')
-                      ) {
-                        const top = suggestions[selectedSuggestionIdx] || suggestions[0];
-                        if (top) {
-                          e.preventDefault();
-                          acceptSuggestion(top);
-                          return;
-                        }
-                      }
-
-                      // ArrowUp / ArrowDown: Popup navigation OR Command History Recall
-                      if (e.key === 'ArrowUp') {
-                        if (isPopupOpen && suggestions.length > 0) {
-                          e.preventDefault();
-                          setSelectedSuggestionIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
-                          return;
-                        }
-                        if (!commandInput.includes('\n') && recentCommandStrings.length > 0) {
-                          e.preventDefault();
-                          if (historyNavIdx === -1) {
-                            setHistoryDraftBackup(commandInput);
-                          }
-                          const nextHistIdx = Math.min(recentCommandStrings.length - 1, historyNavIdx + 1);
-                          const chosen = recentCommandStrings[nextHistIdx];
-                          if (chosen !== undefined) {
-                            setHistoryNavIdx(nextHistIdx);
-                            setCommandInput(chosen);
-                            setCursorPos(chosen.length);
-                            requestAnimationFrame(() => {
-                              inputRef.current?.setSelectionRange(chosen.length, chosen.length);
-                            });
-                          }
-                          return;
-                        }
-                      }
-
-                      if (e.key === 'ArrowDown') {
-                        if (isPopupOpen && suggestions.length > 0) {
-                          e.preventDefault();
-                          setSelectedSuggestionIdx((i) => (i + 1) % suggestions.length);
-                          return;
-                        }
-                        if (!commandInput.includes('\n') && historyNavIdx >= 0) {
-                          e.preventDefault();
-                          const nextHistIdx = historyNavIdx - 1;
-                          if (nextHistIdx < 0) {
-                            setHistoryNavIdx(-1);
-                            setCommandInput(historyDraftBackup);
-                            setCursorPos(historyDraftBackup.length);
-                            requestAnimationFrame(() => {
-                              inputRef.current?.setSelectionRange(historyDraftBackup.length, historyDraftBackup.length);
-                            });
-                          } else {
-                            const chosen = recentCommandStrings[nextHistIdx] || '';
-                            setHistoryNavIdx(nextHistIdx);
-                            setCommandInput(chosen);
-                            setCursorPos(chosen.length);
-                            requestAnimationFrame(() => {
-                              inputRef.current?.setSelectionRange(chosen.length, chosen.length);
-                            });
-                          }
-                          return;
-                        }
-                      }
-
-                      // Enter executes command; Shift+Enter adds newline
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleRunCommand();
-                      }
-                    }}
-                    placeholder={
-                      !hasCredentials
-                        ? 'Connect endpoint above to run commands (Tab autocomplete ready)...'
-                        : 'Type command... (Tab for IntelliSense, Enter to run, Shift+Enter for newline)'
-                    }
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    className={`w-full resize-none overflow-hidden bg-transparent font-mono text-[13px] leading-[1.48] focus:outline-none placeholder:text-white/30 caret-white ${terminalTheme.cmdColor}`}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
+          <XtermTerminal
+            ref={xtermRef}
+            onData={handleTerminalData}
+            onResize={handleTerminalResize}
+            theme={terminalPalette.xtermTheme}
+            fontSize={13}
+            fontFamily="'Cascadia Mono', 'Cascadia Code', 'Consolas', 'JetBrains Mono', monospace"
+            autoFocus={true}
+            className="w-full h-full"
+          />
         </div>
 
         {/* Bottom Windows Terminal Status Bar */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 text-[10px] font-mono text-slate-400 ${terminalTheme.statusBg}`}
+          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 text-[10px] font-mono text-slate-400 ${terminalPalette.statusBg}`}
         >
           <div className="flex flex-wrap items-center gap-3">
             <span>
-              Shell:{' '}
-              <strong className="text-slate-200 uppercase">{selectedShell}</strong>
+              Shell: <strong className="text-slate-200 uppercase">{selectedShell}</strong>
             </span>
             <span>
-              Mode:{' '}
+              User:{' '}
               <strong className={selectedContext === 'current_user' ? 'text-violet-300' : 'text-cyan-300'}>
-                {selectedContext === 'current_user' ? 'Current Logged-In User' : 'Domain Admin'}
+                {effectiveUserLabel}
               </strong>
             </span>
-            {inlineGhostSuffix && (
-              <span className="text-sky-300">
-                → Ghost completion ready (press Tab or →)
+            {sessionMeta?.protocolUsed && (
+              <span>
+                Transport:{' '}
+                <strong className="text-emerald-300">
+                  {sessionMeta.protocolUsed}:{sessionMeta.portUsed}
+                </strong>
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span>
-              {loadingRemoteComplete
-                ? 'Syncing endpoint completions...'
-                : hasCredentials
-                ? 'Tab: Live Endpoint + Local IntelliSense'
-                : 'Tab: Local Syntax IntelliSense'}
+              {isEn
+                ? 'Tab: Native Shell Completion • Ctrl+C: Copy/Interrupt • Right-Click: Paste'
+                : 'Tab: تکمیل بومی شل • Ctrl+C: کپی/لغو • راست‌کلیک: چسباندن'}
             </span>
-            <span>Shift+Enter: Newline</span>
           </div>
         </div>
       </div>
 
-      {/* Antivirus Hint on Timeout */}
-      {(anyTimedOut || (error && /timed?\s*out|timeout|blocked|antivirus/i.test(error))) && (
+      {/* Antivirus / Port Hint if connection fails or times out */}
+      {connError && /timed?\s*out|timeout|blocked|antivirus|unreachable|refused|winrm/i.test(connError) && (
         <TimeoutAntivirusHint
           isLightMode={isLightMode}
           isEn={isEn}
-          errorText={error || (anyTimedOut ? 'timeout' : '')}
+          errorText={connError}
           canViewSecurityAv={canViewSecurityAv}
           canControlAntivirus={canControlAntivirus}
           onGoToAntivirus={onNavigateToSecurityAv}

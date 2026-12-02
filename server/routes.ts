@@ -8539,6 +8539,141 @@ async function logHelpdeskErrorAudit(params: {
   }).catch(() => {});
 }
 
+export async function authorizeHelpdeskShellWsSession(params: {
+  token: string;
+  simulatedRole?: string;
+  targetBody: Record<string, any>;
+  clientIp: string;
+}) {
+  const syntheticReq = {
+    method: 'POST',
+    path: '/helpdesk/command/ws',
+    headers: {
+      authorization: params.token ? `Bearer ${params.token}` : '',
+      'x-forwarded-for': params.clientIp || '127.0.0.1',
+      ...(params.simulatedRole ? { 'x-simulated-role': params.simulatedRole } : {}),
+    },
+    body: params.targetBody || {},
+    socket: { remoteAddress: params.clientIp || '127.0.0.1' },
+  } as unknown as Request;
+
+  const auth = await resolveHelpdeskAuth(syntheticReq, 'command_shell');
+  if (!auth.ok) {
+    return {
+      ok: false as const,
+      status: auth.status,
+      error: auth.error,
+      errorFa: auth.errorFa,
+      blockedByException: Boolean((auth as any).blockedByException),
+      code: (auth as any).code as string | undefined,
+    };
+  }
+
+  const rlStatus = getHelpdeskRateLimitStatus(auth.actorName);
+  if (rlStatus.isFrozen) {
+    return {
+      ok: false as const,
+      status: 429,
+      error: `Safety circuit breaker is temporarily active until ${rlStatus.freezeUntilIso}. Remote terminal access is paused.`,
+      errorFa: `محدودیت امنیتی تا ساعت ${rlStatus.freezeUntilIso} فعال است و اتصال ترمینال موقتاً متوقف شده است.`,
+      blockedByException: false,
+      code: 'RATE_LIMIT_FROZEN',
+    };
+  }
+
+  const target = extractHelpdeskTargetFromBody(params.targetBody || {});
+  return {
+    ok: true as const,
+    auth: {
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      hasFullHelpdeskAccess: auth.hasFullHelpdeskAccess,
+      isSuperAdmin: auth.isSuperAdmin,
+    },
+    target,
+    rateLimit: rlStatus,
+  };
+}
+
+export async function auditHelpdeskShellWsLifecycle(params: {
+  actorName: string;
+  actorRole: string;
+  clientIp: string;
+  event: 'open' | 'close' | 'error';
+  targetIp: string;
+  hostname?: string;
+  shell: string;
+  executionContext: string;
+  executedAs?: string;
+  loggedInUser?: string;
+  protocolUsed?: string;
+  mode?: string;
+  errorMsg?: string;
+  errorCode?: string;
+}): Promise<void> {
+  if (params.event === 'error') {
+    await logHelpdeskErrorAudit({
+      actorName: params.actorName,
+      actorRole: params.actorRole,
+      clientIp: params.clientIp,
+      action: 'helpdesk_command_shell_ws_failed',
+      title: `خطا در اتصال ترمینال زنده ${params.shell.toUpperCase()} روی ${params.targetIp || 'Unknown'}`,
+      title_en: `HelpDesk Live ${params.shell.toUpperCase()} Terminal Failed on ${params.targetIp || 'Unknown'}`,
+      targetIp: params.targetIp,
+      errorMsg: params.errorMsg || 'Interactive shell session failed',
+      metadata: {
+        shell: params.shell,
+        executionContext: params.executionContext,
+        errorCode: params.errorCode,
+      },
+    });
+    return;
+  }
+
+  const isOpen = params.event === 'open';
+  const ctxFa = params.executionContext === 'current_user' ? 'کاربر جاری' : 'دامین ادمین';
+  const ctxEn = params.executionContext === 'current_user' ? 'Current User' : 'Domain Admin';
+  await addPortalAuditLog({
+    category: 'helpdesk',
+    action: isOpen
+      ? `helpdesk_command_shell_ws_open_${params.shell}_${params.executionContext}`
+      : `helpdesk_command_shell_ws_close_${params.shell}_${params.executionContext}`,
+    title: isOpen
+      ? `اتصال ترمینال زنده ${params.shell.toUpperCase()} (${ctxFa}) به ${params.targetIp}`
+      : `بسته‌شدن نشست ترمینال زنده ${params.shell.toUpperCase()} روی ${params.targetIp}`,
+    title_en: isOpen
+      ? `HelpDesk Live ${params.shell.toUpperCase()} Terminal Opened (${ctxEn}) on ${params.targetIp}`
+      : `HelpDesk Live ${params.shell.toUpperCase()} Terminal Closed on ${params.targetIp}`,
+    details: isOpen
+      ? `پروتکل: ${params.protocolUsed || '-'} | حالت: ${params.mode || '-'} | کاربر اجراکننده: ${params.executedAs || '-'}`
+      : `نشست تعاملی با کد و وضعیت عادی خاتمه یافت (${params.executedAs || '-'}).`,
+    details_en: isOpen
+      ? `Transport: ${params.protocolUsed || '-'} | PTY Mode: ${params.mode || '-'} | Executed as: ${params.executedAs || '-'}`
+      : `Interactive session closed cleanly (${params.executedAs || '-'}).`,
+    userName: params.actorName,
+    userRole: params.actorRole,
+    status: 'success',
+    severity: isOpen && params.executionContext === 'domain_admin' ? 'warning' : 'info',
+    target: {
+      type: 'device',
+      name: params.targetIp || params.hostname || 'unknown',
+      ip: params.targetIp || undefined,
+      metadata: {
+        targetIp: params.targetIp,
+        hostname: params.hostname,
+        shell: params.shell,
+        executionContext: params.executionContext,
+        executedAs: params.executedAs,
+        loggedInUser: params.loggedInUser,
+        protocolUsed: params.protocolUsed,
+        mode: params.mode,
+      },
+    },
+    clientIp: params.clientIp,
+  }).catch(() => {});
+}
+
 async function logHelpdeskRateLimitAudit(params: {
   actorName: string;
   actorRole: string;

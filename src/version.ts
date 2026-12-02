@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.534.0';
+export const APP_VERSION = '1.535.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.535.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'بازطراحی کامل ترمینال Command Prompt و PowerShell با موتور واقعی xterm.js و اتصال پایدار تک‌نشسته',
+    title_en: 'HelpDesk: Real xterm.js Persistent Interactive Terminal Console for Command Prompt, PowerShell & SSH',
+    changes: [
+      'جایگزینی کامل رابط تکست‌باکس قبلی در تب `Command Prompt و PowerShell` با ترمینال واقعی مبتنی بر کتابخانه `@xterm/xterm` (`XtermTerminal`) دارای بافر اسکرول ۱۰٬۰۰۰ خطی و ارتفاع ثابت قابل تنظیم (`380px` / `500px` / `640px`) بدون افزایش ارتفاع صفحه.',
+      'راه‌اندازی درگاه وب‌سوکت زنده `/ws/helpdesk-shell` (`helpdeskShellWs.ts`) همراه با موتور اتصال پایدار تک‌نشسته سمت سرور (`openPersistentHelpdeskShellSession`) روی `Windows ConPTY (CreatePseudoConsole)` و `OpenSSH PTY` تا اتصال فقط یک بار برقرار شده و تمام دستورات، مسیر کاری (`cd`)، تکمیل بومی `Tab`، تاریخچه `↑/↓`، `Ctrl+C` و تغییر سایز زنده (`ResizePseudoConsole`) بدون اسپان مجدد پردازش اجرا شوند.',
+      'اجرای کامل قوانین کنترل دسترسی PostgreSQL RBAC (`canExecuteHelpdeskCommands`)، استثنائات هدف و ثبت لاگ‌های ممیزی باز و بسته شدن نشست در درگاه وب‌سوکت همراه با پشتیبانی کامل از اجرای تعاملی در نشست کاربر جاری (`Current User`) و `Domain Admin`.'
+    ],
+    changes_en: [
+      'Replaced the form/transcript console in the HelpDesk `Command Prompt & PowerShell` tab with a genuine `@xterm/xterm` interactive terminal (`CommandShellTab.tsx` + `XtermTerminal`) inside a strictly bounded scrollable viewport (`380px` / `500px` / `640px`) that never expands vertical page height.',
+      'Added `/ws/helpdesk-shell` WebSocket gateway (`server/helpdeskShellWs.ts`) backed by `openPersistentHelpdeskShellSession` (`server/helpdeskService.ts`), establishing ONE persistent Windows ConPTY (`CreatePseudoConsole`) over WinRS or native `OpenSSH PTY` shell session with genuine remote `Tab` completion, `Up/Down` history, persistent `cd`, `Ctrl+C` interrupts, and live terminal resizing.',
+      'Enforced full PostgreSQL RBAC (`canExecuteHelpdeskCommands`), endpoint exception/blocklist checks, circuit-breaker limits, and lifecycle audit logging on the WebSocket gateway with full support for both `Domain Admin` and interactive desktop `Current User` NamedPipe sessions.'
+    ]
+  },
   {
     version: '1.534.0',
     releaseDate: '2026-12-02',

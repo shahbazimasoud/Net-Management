@@ -39,6 +39,7 @@ import { initDatabase, findUserById, findUserByUsername, getEffectivePolicyForUs
 import { verifyToken } from './server/auth';
 import { apiRouter } from './server/routes';
 import { setupTerminalWebSocket } from './server/terminalWs';
+import { setupHelpdeskShellWebSocket } from './server/helpdeskShellWs';
 import { setupPortMonitorWebSocket } from './server/portMonitorWs';
 import { setupCommsWebSocket } from './server/commsWs';
 import { commsRouter } from './server/commsRoutes';
@@ -1669,6 +1670,9 @@ async function startServer() {
 
   // Setup native WebSocket terminal engine for interactive SSH/CLI sessions
   setupTerminalWebSocket(server, PYTHON_PORT, projectRoot, PYTHON_WS_PORT);
+
+  // Setup persistent ConPTY / WinRM / SSH PTY WebSocket for HelpDesk Command Prompt & PowerShell
+  setupHelpdeskShellWebSocket(server);
 
   // Setup In-Browser Remote Desktop / Remote Console (RDP & VNC) gateway via Guacamole protocol
   setupRemoteDesktopWebSocket(server, projectRoot);

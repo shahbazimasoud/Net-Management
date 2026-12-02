@@ -1393,6 +1393,270 @@ class NativeWinRmSession {
       await this.soapRequest(deleteXml).catch(() => {});
     }
   }
+
+  async createInteractiveShell(jeaConfigName?: string): Promise<string> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+
+    const createXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+  xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"
+  xmlns:p="http://schemas.microsoft.com/wbem/wsman/1/wsman.xsd">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/04/transfer/Create</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:OperationTimeout>PT30S</w:OperationTimeout>
+    <w:OptionSet>
+      <w:Option Name="WINRS_NOPROFILE">TRUE</w:Option>
+      <w:Option Name="WINRS_CODEPAGE">65001</w:Option>
+    </w:OptionSet>
+  </env:Header>
+  <env:Body>
+    <rsp:Shell>
+      <rsp:InputStreams>stdin</rsp:InputStreams>
+      <rsp:OutputStreams>stdout stderr</rsp:OutputStreams>
+      <rsp:IdleTimeOut>PT1800S</rsp:IdleTimeOut>
+    </rsp:Shell>
+  </env:Body>
+</env:Envelope>`;
+
+    const createRes = await this.soapRequest(createXml, Math.min(this.timeoutMs, 12000));
+    const shellIdMatch = createRes.match(/<[^>]*ShellId[^>]*>([^<]+)<\/[^>]*ShellId>/i);
+    if (!shellIdMatch) {
+      throw new Error(`WinRM failed to create persistent shell: ${extractSoapFault(createRes)}`);
+    }
+    return shellIdMatch[1].trim();
+  }
+
+  async startShellCommand(
+    shellId: string,
+    command: string,
+    args: string,
+    jeaConfigName?: string
+  ): Promise<string> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+
+    const commandXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+  xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:OperationTimeout>PT30S</w:OperationTimeout>
+    <w:SelectorSet><w:Selector Name="ShellId">${escapeXml(shellId)}</w:Selector></w:SelectorSet>
+  </env:Header>
+  <env:Body>
+    <rsp:CommandLine>
+      <rsp:Command>${escapeXml(command)}</rsp:Command>${
+      args ? `\n      <rsp:Arguments>${escapeXml(args)}</rsp:Arguments>` : ''
+    }
+    </rsp:CommandLine>
+  </env:Body>
+</env:Envelope>`;
+
+    const cmdRes = await this.soapRequest(commandXml, Math.min(this.timeoutMs, 15000));
+    const cmdIdMatch = cmdRes.match(/<[^>]*CommandId[^>]*>([^<]+)<\/[^>]*CommandId>/i);
+    if (!cmdIdMatch) {
+      throw new Error(`WinRM failed to launch interactive shell command: ${extractSoapFault(cmdRes)}`);
+    }
+    return cmdIdMatch[1].trim();
+  }
+
+  async sendShellInput(
+    shellId: string,
+    commandId: string,
+    data: Buffer,
+    endStream = false,
+    jeaConfigName?: string
+  ): Promise<void> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+    const b64 = data.toString('base64');
+
+    const sendXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+  xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:OperationTimeout>PT10S</w:OperationTimeout>
+    <w:SelectorSet><w:Selector Name="ShellId">${escapeXml(shellId)}</w:Selector></w:SelectorSet>
+  </env:Header>
+  <env:Body>
+    <rsp:Send>
+      <rsp:Stream Name="stdin" CommandId="${escapeXml(commandId)}"${endStream ? ' End="true"' : ''}>${b64}</rsp:Stream>
+    </rsp:Send>
+  </env:Body>
+</env:Envelope>`;
+
+    await this.soapRequest(sendXml, 10000);
+  }
+
+  async receiveShellOutput(
+    shellId: string,
+    commandId: string,
+    pollTimeoutSec = 10,
+    jeaConfigName?: string
+  ): Promise<{ stdout: Buffer; stderr: Buffer; done: boolean; exitCode: number }> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+
+    const receiveXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+  xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:OperationTimeout>PT${pollTimeoutSec}S</w:OperationTimeout>
+    <w:SelectorSet><w:Selector Name="ShellId">${escapeXml(shellId)}</w:Selector></w:SelectorSet>
+  </env:Header>
+  <env:Body>
+    <rsp:Receive>
+      <rsp:DesiredStream CommandId="${escapeXml(commandId)}">stdout stderr</rsp:DesiredStream>
+    </rsp:Receive>
+  </env:Body>
+</env:Envelope>`;
+
+    let recRes = '';
+    try {
+      recRes = await this.soapRequest(receiveXml, (pollTimeoutSec + 8) * 1000);
+    } catch (pollErr: any) {
+      if (/OperationTimeout|2150858793/i.test(String(pollErr?.message || ''))) {
+        return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), done: false, exitCode: 0 };
+      }
+      throw pollErr;
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const streamRegex = /<[^>]*Stream[^>]*Name="([^"]+)"[^>]*>([^<]*)<\/[^>]*Stream>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = streamRegex.exec(recRes)) !== null) {
+      const streamName = m[1].toLowerCase();
+      const b64 = (m[2] || '').trim();
+      if (!b64) continue;
+      const decoded = Buffer.from(b64, 'base64');
+      if (streamName === 'stdout') stdoutChunks.push(decoded);
+      else if (streamName === 'stderr') stderrChunks.push(decoded);
+    }
+
+    const doneMatch = /State="http:\/\/schemas\.microsoft\.com\/wbem\/wsman\/1\/windows\/shell\/CommandState\/Done"/i.test(recRes);
+    let exitCode = 0;
+    if (doneMatch) {
+      const exitMatch = recRes.match(/<[^>]*ExitCode[^>]*>(\d+)<\/[^>]*ExitCode>/i);
+      if (exitMatch) exitCode = parseInt(exitMatch[1], 10);
+    }
+
+    return {
+      stdout: Buffer.concat(stdoutChunks),
+      stderr: Buffer.concat(stderrChunks),
+      done: doneMatch,
+      exitCode,
+    };
+  }
+
+  async signalShellCommand(
+    shellId: string,
+    commandId: string,
+    signal: 'ctrl_c' | 'terminate',
+    jeaConfigName?: string
+  ): Promise<void> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+    const sigUri =
+      signal === 'ctrl_c'
+        ? 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/ctrl_c'
+        : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/terminate';
+
+    const signalXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+  xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:SelectorSet><w:Selector Name="ShellId">${escapeXml(shellId)}</w:Selector></w:SelectorSet>
+  </env:Header>
+  <env:Body>
+    <rsp:Signal CommandId="${escapeXml(commandId)}">
+      <rsp:Code>${sigUri}</rsp:Code>
+    </rsp:Signal>
+  </env:Body>
+</env:Envelope>`;
+
+    await this.soapRequest(signalXml, 6000);
+  }
+
+  async deleteShell(shellId: string, jeaConfigName?: string): Promise<void> {
+    const resourceUri = jeaConfigName
+      ? `http://schemas.microsoft.com/powershell/${escapeXml(jeaConfigName)}`
+      : 'http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd';
+    const targetUrl = `${this.useHttps ? 'https' : 'http'}://${this.host}:${this.port}/wsman`;
+    const msgId = () => `uuid:${crypto.randomUUID()}`;
+
+    const deleteXml = `<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+  xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd">
+  <env:Header>
+    <a:To>${escapeXml(targetUrl)}</a:To>
+    <w:ResourceURI mustUnderstand="true">${resourceUri}</w:ResourceURI>
+    <a:ReplyTo><a:Address mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/04/transfer/Delete</a:Action>
+    <w:MaxEnvelopeSize mustUnderstand="true">512000</w:MaxEnvelopeSize>
+    <a:MessageID>${msgId()}</a:MessageID>
+    <w:SelectorSet><w:Selector Name="ShellId">${escapeXml(shellId)}</w:Selector></w:SelectorSet>
+  </env:Header>
+  <env:Body />
+</env:Envelope>`;
+
+    await this.soapRequest(deleteXml, 6000).catch(() => {});
+  }
 }
 
 function extractSoapFault(xml: string): string {
@@ -33453,6 +33717,1114 @@ PY
       : [],
   };
 }
+
+// ============================================================================
+// PERSISTENT INTERACTIVE TERMINAL SESSION (WinRM ConPTY/Pipe & SSH PTY)
+// ============================================================================
+
+export interface HelpdeskPersistentShellOptions {
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  workingDirectory?: string;
+  cols?: number;
+  rows?: number;
+  onOutput: (data: string) => void;
+  onExit: (code: number, reason?: string) => void;
+  onError: (err: Error) => void;
+}
+
+export interface HelpdeskPersistentShellSession {
+  host: string;
+  osFamily: 'windows' | 'linux';
+  protocolUsed: HelpdeskResolvedProtocol;
+  portUsed: number;
+  hostname: string;
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  executedAs: string;
+  loggedInUser: string;
+  resolvedWorkingDirectory: string;
+  mode: 'conpty' | 'ssh_pty' | 'pipe_pty';
+  write: (data: string) => void;
+  resize: (cols: number, rows: number) => void;
+  close: () => Promise<void>;
+}
+
+const CS_CONPTY_HOST_SOURCE = `
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public class NetTopoConPtyHost {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct COORD {
+    public short X;
+    public short Y;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct STARTUPINFO {
+    public int cb;
+    public IntPtr lpReserved;
+    public IntPtr lpDesktop;
+    public IntPtr lpTitle;
+    public int dwX;
+    public int dwY;
+    public int dwXSize;
+    public int dwYSize;
+    public int dwXCountChars;
+    public int dwYCountChars;
+    public int dwFillAttribute;
+    public int dwFlags;
+    public short wShowWindow;
+    public short cbReserved2;
+    public IntPtr lpReserved2;
+    public IntPtr hStdInput;
+    public IntPtr hStdOutput;
+    public IntPtr hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct STARTUPINFOEX {
+    public STARTUPINFO StartupInfo;
+    public IntPtr lpAttributeList;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct PROCESS_INFORMATION {
+    public IntPtr hProcess;
+    public IntPtr hThread;
+    public int dwProcessId;
+    public int dwThreadId;
+  }
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CreatePipe(out SafeFileHandle hReadPipe, out SafeFileHandle hWritePipe, IntPtr lpPipeAttributes, int nSize);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern int CreatePseudoConsole(COORD size, SafeFileHandle hInput, SafeFileHandle hOutput, uint dwFlags, out IntPtr phPC);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern int ResizePseudoConsole(IntPtr hPC, COORD size);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern void ClosePseudoConsole(IntPtr hPC);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CreateProcessW(
+    string lpApplicationName,
+    string lpCommandLine,
+    IntPtr lpProcessAttributes,
+    IntPtr lpThreadAttributes,
+    bool bInheritHandles,
+    uint dwCreationFlags,
+    IntPtr lpEnvironment,
+    string lpCurrentDirectory,
+    ref STARTUPINFOEX lpStartupInfo,
+    out PROCESS_INFORMATION lpProcessInformation
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr hObject);
+
+  public static int Run(string commandLine, string workingDir, short cols, short rows, Stream inStream, Stream outStream) {
+    SafeFileHandle ptyInRead = null;
+    SafeFileHandle ptyInWrite = null;
+    SafeFileHandle ptyOutRead = null;
+    SafeFileHandle ptyOutWrite = null;
+    IntPtr hPC = IntPtr.Zero;
+    IntPtr attrList = IntPtr.Zero;
+    PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+    bool closedPty = false;
+    object ptyLock = new object();
+
+    Action safeClosePty = () => {
+      lock (ptyLock) {
+        if (!closedPty && hPC != IntPtr.Zero) {
+          closedPty = true;
+          try { ClosePseudoConsole(hPC); } catch {}
+          hPC = IntPtr.Zero;
+        }
+      }
+    };
+
+    try {
+      if (!CreatePipe(out ptyInRead, out ptyInWrite, IntPtr.Zero, 0)) {
+        throw new Exception("CreatePipe(in) failed: " + Marshal.GetLastWin32Error());
+      }
+      if (!CreatePipe(out ptyOutRead, out ptyOutWrite, IntPtr.Zero, 0)) {
+        throw new Exception("CreatePipe(out) failed: " + Marshal.GetLastWin32Error());
+      }
+
+      COORD size = new COORD { X = Math.Max((short)20, cols), Y = Math.Max((short)5, rows) };
+      int hr = CreatePseudoConsole(size, ptyInRead, ptyOutWrite, 0, out hPC);
+      if (hr != 0 || hPC == IntPtr.Zero) {
+        throw new Exception("CreatePseudoConsole unavailable or failed (hr=0x" + hr.ToString("X8") + ")");
+      }
+
+      IntPtr attrSize = IntPtr.Zero;
+      InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+      attrList = Marshal.AllocHGlobal(attrSize);
+      if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize)) {
+        throw new Exception("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
+      }
+
+      if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)0x00020016, hPC, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
+        throw new Exception("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
+      }
+
+      STARTUPINFOEX siEx = new STARTUPINFOEX();
+      siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+      siEx.lpAttributeList = attrList;
+
+      string wd = string.IsNullOrEmpty(workingDir) ? null : workingDir;
+      if (!CreateProcessW(null, commandLine, IntPtr.Zero, IntPtr.Zero, false, 0x00080000, IntPtr.Zero, wd, ref siEx, out pi)) {
+        throw new Exception("CreateProcessW failed: " + Marshal.GetLastWin32Error());
+      }
+
+      DeleteProcThreadAttributeList(attrList);
+      Marshal.FreeHGlobal(attrList);
+      attrList = IntPtr.Zero;
+
+      // Close ConPTY side handles in parent so EOF propagates cleanly on exit
+      ptyInRead.Dispose(); ptyInRead = null;
+      ptyOutWrite.Dispose(); ptyOutWrite = null;
+
+      FileStream ptyInFs = new FileStream(ptyInWrite, FileAccess.Write, 4096, false);
+      FileStream ptyOutFs = new FileStream(ptyOutRead, FileAccess.Read, 8192, false);
+
+      volatile bool running = true;
+      uint procExitCode = 0;
+
+      Thread outThread = new Thread(() => {
+        byte[] buf = new byte[8192];
+        try {
+          while (true) {
+            int n = ptyOutFs.Read(buf, 0, buf.Length);
+            if (n <= 0) break;
+            outStream.Write(buf, 0, n);
+            outStream.Flush();
+          }
+        } catch {}
+      });
+      outThread.IsBackground = true;
+      outThread.Start();
+
+      Thread waitThread = new Thread(() => {
+        try {
+          if (pi.hProcess != IntPtr.Zero) {
+            WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+            GetExitCodeProcess(pi.hProcess, out procExitCode);
+          }
+        } catch {}
+        running = false;
+        safeClosePty();
+        try { ptyInFs.Dispose(); } catch {}
+      });
+      waitThread.IsBackground = true;
+      waitThread.Start();
+
+      Thread inThread = new Thread(() => {
+        try {
+          using (StreamReader reader = new StreamReader(inStream, Encoding.UTF8, false, 4096, true)) {
+            string line;
+            while (running && (line = reader.ReadLine()) != null) {
+              if (line.Length == 0) continue;
+              if (line.StartsWith("I:")) {
+                byte[] raw = Convert.FromBase64String(line.Substring(2));
+                if (raw.Length > 0) {
+                  ptyInFs.Write(raw, 0, raw.Length);
+                  ptyInFs.Flush();
+                }
+              } else if (line.StartsWith("R:")) {
+                string[] parts = line.Substring(2).Split(',');
+                if (parts.Length == 2) {
+                  short c; short r;
+                  if (short.TryParse(parts[0], out c) && short.TryParse(parts[1], out r)) {
+                    lock (ptyLock) {
+                      if (!closedPty && hPC != IntPtr.Zero) {
+                        ResizePseudoConsole(hPC, new COORD { X = Math.Max((short)20, c), Y = Math.Max((short)5, r) });
+                      }
+                    }
+                  }
+                }
+              } else if (line == "X") {
+                running = false;
+                try {
+                  if (pi.hProcess != IntPtr.Zero) TerminateProcess(pi.hProcess, 0);
+                } catch {}
+                safeClosePty();
+                break;
+              }
+            }
+          }
+        } catch {}
+        if (running) {
+          running = false;
+          try { if (pi.hProcess != IntPtr.Zero) TerminateProcess(pi.hProcess, 0); } catch {}
+          safeClosePty();
+        }
+      });
+      inThread.IsBackground = true;
+      inThread.Start();
+
+      outThread.Join(Timeout.Infinite);
+      try { waitThread.Join(1500); } catch {}
+      return (int)procExitCode;
+    } finally {
+      safeClosePty();
+      if (attrList != IntPtr.Zero) {
+        try { DeleteProcThreadAttributeList(attrList); } catch {}
+        try { Marshal.FreeHGlobal(attrList); } catch {}
+      }
+      if (pi.hThread != IntPtr.Zero) try { CloseHandle(pi.hThread); } catch {}
+      if (pi.hProcess != IntPtr.Zero) try { CloseHandle(pi.hProcess); } catch {}
+      if (ptyInRead != null) try { ptyInRead.Dispose(); } catch {}
+      if (ptyInWrite != null) try { ptyInWrite.Dispose(); } catch {}
+      if (ptyOutRead != null) try { ptyOutRead.Dispose(); } catch {}
+      if (ptyOutWrite != null) try { ptyOutWrite.Dispose(); } catch {}
+    }
+  }
+}
+`;
+
+function buildWindowsPersistentConPtyHostScript(opts: {
+  shell: 'cmd' | 'powershell';
+  commandLine: string;
+  workingDirectory: string;
+  cols: number;
+  rows: number;
+}): string {
+  const wdB64 = opts.workingDirectory ? Buffer.from(opts.workingDirectory, 'utf8').toString('base64') : '';
+  const cmdB64 = Buffer.from(opts.commandLine, 'utf8').toString('base64');
+  const csB64 = Buffer.from(CS_CONPTY_HOST_SOURCE, 'utf8').toString('base64');
+  const fallbackExe = opts.shell === 'cmd' ? 'cmd.exe' : 'powershell.exe';
+  const fallbackArgs = opts.shell === 'cmd' ? '/Q' : '-NoLogo -NoExit -Command -';
+
+  return `
+$ErrorActionPreference = 'Continue'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$cmdLine = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cmdB64}'))
+$workDir = ''
+if ('${wdB64}') { $workDir = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${wdB64}')) }
+$cols = [int16]${Math.max(40, Math.min(320, Math.floor(opts.cols || 120)))}
+$rows = [int16]${Math.max(10, Math.min(120, Math.floor(opts.rows || 32)))}
+$inStream = [Console]::OpenStandardInput()
+$outStream = [Console]::OpenStandardOutput()
+
+$conPtyUsed = $false
+try {
+  $csCode = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${csB64}'))
+  if (-not ('NetTopoConPtyHost' -as [type])) {
+    Add-Type -TypeDefinition $csCode -Language CSharp -ErrorAction Stop
+  }
+  $conPtyUsed = $true
+  $rc = [NetTopoConPtyHost]::Run($cmdLine, $workDir, $cols, $rows, $inStream, $outStream)
+  exit $rc
+} catch {
+  $errTxt = [string]$_.Exception.Message
+  if (-not $conPtyUsed -or $errTxt -match 'CreatePseudoConsole|unavailable') {
+    $warnMsg = [System.Text.Encoding]::UTF8.GetBytes("[Legacy Pipe PTY Fallback - ConPTY unavailable: $errTxt]\`r\`n")
+    $outStream.Write($warnMsg, 0, $warnMsg.Length)
+    $outStream.Flush()
+  } else {
+    $fatalMsg = [System.Text.Encoding]::UTF8.GetBytes("\`r\`n[Terminal Host Error: $errTxt]\`r\`n")
+    $outStream.Write($fatalMsg, 0, $fatalMsg.Length)
+    $outStream.Flush()
+    exit 1
+  }
+}
+
+# Fallback for legacy Windows (<10 1809 / Server 2016) where CreatePseudoConsole is absent
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = '${fallbackExe}'
+$psi.Arguments = '${fallbackArgs}'
+if ($workDir -and (Test-Path -LiteralPath $workDir -PathType Container)) { $psi.WorkingDirectory = $workDir }
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+$p = New-Object System.Diagnostics.Process
+$p.StartInfo = $psi
+[void]$p.Start()
+$writeLock = New-Object System.Object
+$sendOut = {
+  param([string]$txt)
+  if (-not $txt) { return }
+  $b = [System.Text.Encoding]::UTF8.GetBytes($txt)
+  [System.Threading.Monitor]::Enter($writeLock)
+  try { $outStream.Write($b, 0, $b.Length); $outStream.Flush() } finally { [System.Threading.Monitor]::Exit($writeLock) }
+}
+$outJob = [PowerShell]::Create()
+[void]$outJob.AddScript({
+  param($r, $o, $lk)
+  try {
+    $buf = New-Object char[] 4096
+    while (($n = $r.Read($buf, 0, $buf.Length)) -gt 0) {
+      $b = [System.Text.Encoding]::UTF8.GetBytes((New-Object string($buf, 0, $n)))
+      [System.Threading.Monitor]::Enter($lk)
+      try { $o.Write($b, 0, $b.Length); $o.Flush() } finally { [System.Threading.Monitor]::Exit($lk) }
+    }
+  } catch {}
+}).AddArgument($p.StandardOutput).AddArgument($outStream).AddArgument($writeLock)
+$null = $outJob.BeginInvoke()
+$errJob = [PowerShell]::Create()
+[void]$errJob.AddScript({
+  param($r, $o, $lk)
+  try {
+    $buf = New-Object char[] 4096
+    while (($n = $r.Read($buf, 0, $buf.Length)) -gt 0) {
+      $b = [System.Text.Encoding]::UTF8.GetBytes((New-Object string($buf, 0, $n)))
+      [System.Threading.Monitor]::Enter($lk)
+      try { $o.Write($b, 0, $b.Length); $o.Flush() } finally { [System.Threading.Monitor]::Exit($lk) }
+    }
+  } catch {}
+}).AddArgument($p.StandardError).AddArgument($outStream).AddArgument($writeLock)
+$null = $errJob.BeginInvoke()
+
+if ('${opts.shell}' -eq 'powershell') {
+  & $sendOut ("PS " + (Get-Location).Path + "> ")
+}
+$lineBuf = New-Object System.Text.StringBuilder
+$sr = New-Object System.IO.StreamReader($inStream, [System.Text.Encoding]::UTF8)
+while (-not $p.HasExited -and ($pkt = $sr.ReadLine()) -ne $null) {
+  if ($pkt.StartsWith('I:')) {
+    $chunk = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pkt.Substring(2)))
+    foreach ($ch in $chunk.ToCharArray()) {
+      if ($ch -eq [char]3) {
+        [void]$lineBuf.Clear()
+        & $sendOut "^C\`r\`n"
+        if ('${opts.shell}' -eq 'powershell') { & $sendOut ("PS " + (Get-Location).Path + "> ") }
+      } elseif ($ch -eq [char]8 -or $ch -eq [char]127) {
+        if ($lineBuf.Length -gt 0) {
+          [void]$lineBuf.Remove($lineBuf.Length - 1, 1)
+          & $sendOut "\`b \`b"
+        }
+      } elseif ($ch -eq [char]13 -or $ch -eq [char]10) {
+        $cmdLineTxt = $lineBuf.ToString()
+        [void]$lineBuf.Clear()
+        & $sendOut "\`r\`n"
+        if ('${opts.shell}' -eq 'powershell') {
+          if ($cmdLineTxt.Trim().ToLower() -eq 'exit') {
+            $p.StandardInput.WriteLine('exit')
+          } elseif ($cmdLineTxt.Trim()) {
+            $p.StandardInput.WriteLine($cmdLineTxt + '; Write-Host -NoNewline ("PS " + (Get-Location).Path + "> ")')
+          } else {
+            & $sendOut ("PS " + (Get-Location).Path + "> ")
+          }
+        } else {
+          $p.StandardInput.WriteLine($cmdLineTxt)
+        }
+        $p.StandardInput.Flush()
+      } elseif ([int][char]$ch -ge 32) {
+        [void]$lineBuf.Append($ch)
+        & $sendOut ([string]$ch)
+      }
+    }
+  } elseif ($pkt -eq 'X') {
+    try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+    break
+  }
+}
+try { $p.WaitForExit(3000) } catch {}
+try { $outJob.Dispose(); $errJob.Dispose() } catch {}
+exit ($p.ExitCode)
+`;
+}
+
+function buildWindowsCurrentUserBridgeHostScript(opts: {
+  loggedUser: string;
+  shell: 'cmd' | 'powershell';
+  commandLine: string;
+  workingDirectory: string;
+  cols: number;
+  rows: number;
+}): string {
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const childScript = buildWindowsPersistentConPtyHostScript({
+    shell: opts.shell,
+    commandLine: opts.commandLine,
+    workingDirectory: opts.workingDirectory,
+    cols: opts.cols,
+    rows: opts.rows,
+  });
+
+  // Replace [Console]::OpenStandardInput/Output inside childScript with NamedPipeClientStream streams
+  const pipeChildScript = childScript
+    .replace(
+      '$inStream = [Console]::OpenStandardInput()\n$outStream = [Console]::OpenStandardOutput()',
+      `
+$pipeInClient = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'NetTopoIn_${nonce}', [System.IO.Pipes.PipeDirection]::In)
+$pipeOutClient = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'NetTopoOut_${nonce}', [System.IO.Pipes.PipeDirection]::Out)
+$pipeInClient.Connect(12000)
+$pipeOutClient.Connect(12000)
+$inStream = $pipeInClient
+$outStream = $pipeOutClient
+`.trim()
+    );
+  const childB64 = encodePowerShellBase64(pipeChildScript);
+  const userEsc = opts.loggedUser.replace(/'/g, "''");
+
+  return `
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$inName = 'NetTopoIn_${nonce}'
+$outName = 'NetTopoOut_${nonce}'
+$tName = 'NetTopo_ConPty_${nonce}'
+
+$ps = New-Object System.IO.Pipes.PipeSecurity
+$ruleUser = New-Object System.IO.Pipes.PipeAccessRule('${userEsc}', 'FullControl', 'Allow')
+$ruleAdmin = New-Object System.IO.Pipes.PipeAccessRule('BUILTIN\\Administrators', 'FullControl', 'Allow')
+$ruleSys = New-Object System.IO.Pipes.PipeAccessRule('NT AUTHORITY\\SYSTEM', 'FullControl', 'Allow')
+$ps.AddAccessRule($ruleUser)
+$ps.AddAccessRule($ruleAdmin)
+$ps.AddAccessRule($ruleSys)
+
+$pipeInSrv = New-Object System.IO.Pipes.NamedPipeServerStream($inName, [System.IO.Pipes.PipeDirection]::Out, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 4096, 4096, $ps)
+$pipeOutSrv = New-Object System.IO.Pipes.NamedPipeServerStream($outName, [System.IO.Pipes.PipeDirection]::In, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 8192, 8192, $ps)
+
+try {
+  $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand ${childB64}'
+  $pri = New-ScheduledTaskPrincipal -UserId '${userEsc}' -LogonType Interactive -RunLevel Limited
+  $st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4)
+  Register-ScheduledTask -TaskName $tName -Action $act -Principal $pri -Settings $st -Force | Out-Null
+  Start-ScheduledTask -TaskName $tName
+
+  $arIn = $pipeInSrv.BeginWaitForConnection($null, $null)
+  $arOut = $pipeOutSrv.BeginWaitForConnection($null, $null)
+  if (-not $arIn.AsyncWaitHandle.WaitOne(12000)) { throw "Interactive session user '${userEsc}' did not connect input pipe within 12s." }
+  if (-not $arOut.AsyncWaitHandle.WaitOne(12000)) { throw "Interactive session user '${userEsc}' did not connect output pipe within 12s." }
+  $pipeInSrv.EndWaitForConnection($arIn)
+  $pipeOutSrv.EndWaitForConnection($arOut)
+
+  $winIn = [Console]::OpenStandardInput()
+  $winOut = [Console]::OpenStandardOutput()
+
+  $outTask = [PowerShell]::Create()
+  [void]$outTask.AddScript({
+    param($src, $dst)
+    $buf = New-Object byte[] 8192
+    try {
+      while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+        $dst.Write($buf, 0, $n)
+        $dst.Flush()
+      }
+    } catch {}
+  }).AddArgument($pipeOutSrv).AddArgument($winOut)
+  $outAsync = $outTask.BeginInvoke()
+
+  $sr = New-Object System.IO.StreamReader($winIn, [System.Text.Encoding]::UTF8)
+  $sw = New-Object System.IO.StreamWriter($pipeInSrv, (New-Object System.Text.UTF8Encoding($false)))
+  $sw.AutoFlush = $true
+  while (-not $outAsync.IsCompleted -and ($line = $sr.ReadLine()) -ne $null) {
+    $sw.WriteLine($line)
+    if ($line -eq 'X') { break }
+  }
+  try { [void]$outTask.EndInvoke($outAsync); $outTask.Dispose() } catch {}
+} finally {
+  try { Stop-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue | Out-Null } catch {}
+  try { Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
+  try { $pipeInSrv.Dispose() } catch {}
+  try { $pipeOutSrv.Dispose() } catch {}
+}
+`;
+}
+
+async function resolveInteractiveShellRoute(input: HelpdeskTargetInput): Promise<{
+  host: string;
+  protocol: HelpdeskResolvedProtocol;
+  port: number;
+  jeaConfigName?: string;
+}> {
+  const host = validateTargetEndpointHost(input.targetIp);
+  const jeaConfigName = validateJeaConfigName(input.jeaConfigName);
+  const requested = input.protocol || 'auto';
+
+  if (requested === 'winrm_https') {
+    return { host, protocol: 'winrm_https', port: input.port || 5986, jeaConfigName };
+  }
+  if (requested === 'winrm_http') {
+    return { host, protocol: 'winrm_http', port: input.port || 5985, jeaConfigName };
+  }
+  if (requested === 'ssh') {
+    return { host, protocol: 'ssh', port: input.port || 22, jeaConfigName };
+  }
+  if (requested === 'smb_rpc') {
+    throw new HelpdeskCommandExecutionError(
+      'SMB/RPC (port 445) supports single-command execution only. Enable WinRM (5985/5986) or OpenSSH (22) for a persistent interactive xterm.js terminal.',
+      'پروتکل SMB/RPC (پورت ۴۴۵) فقط اجرای تک‌دستور را پشتیبانی می‌کند. برای ترمینال تعاملی پایدار xterm.js باید WinRM (پورت ۵۹۸۵/۵۹۸۶) یا OpenSSH (پورت ۲۲) فعال باشد.',
+      'INTERACTIVE_REQUIRES_WINRM_OR_SSH',
+      400
+    );
+  }
+
+  // Prefer persistent interactive transports: WinRM HTTPS (5986) -> WinRM HTTP (5985) -> OpenSSH (22)
+  const [p5986, p5985, p22] = await Promise.all([
+    tcpPortOpen(host, 5986, 1200),
+    tcpPortOpen(host, 5985, 1200),
+    tcpPortOpen(host, 22, 1200),
+  ]);
+  if (p5986) return { host, protocol: 'winrm_https', port: 5986, jeaConfigName };
+  if (p5985) return { host, protocol: 'winrm_http', port: 5985, jeaConfigName };
+  if (p22) return { host, protocol: 'ssh', port: 22, jeaConfigName };
+
+  throw new HelpdeskCommandExecutionError(
+    `Endpoint ${host} has no reachable interactive shell transport (WinRM 5986/5985 or OpenSSH 22).`,
+    `هیچ پورت ترمینال تعاملی (WinRM 5986/5985 یا OpenSSH 22) روی سیستم ${host} در دسترس نیست.`,
+    'INTERACTIVE_PORT_UNREACHABLE',
+    502
+  );
+}
+
+export async function openPersistentHelpdeskShellSession(
+  input: HelpdeskTargetInput,
+  options: HelpdeskPersistentShellOptions
+): Promise<HelpdeskPersistentShellSession> {
+  const username = String(input.username || '').trim();
+  const password = String(input.password || '');
+  if (!username || !password) {
+    throw new HelpdeskCommandExecutionError(
+      'Session username and password are required.',
+      'نام کاربری و رمز عبور نشست الزامی است.',
+      'MISSING_CREDENTIALS',
+      400
+    );
+  }
+
+  const rawShell = String(options.shell || 'powershell').trim().toLowerCase();
+  if (rawShell !== 'cmd' && rawShell !== 'powershell' && rawShell !== 'bash') {
+    throw new HelpdeskCommandExecutionError(
+      'Invalid shell mode. Allowed values: cmd, powershell, bash.',
+      'نوع پوسته نامعتبر است.',
+      'INVALID_SHELL',
+      400
+    );
+  }
+  const shell: HelpdeskRemoteShellType = rawShell;
+
+  const rawCtx = String(options.executionContext || 'domain_admin').trim().toLowerCase();
+  const executionContext: HelpdeskRemoteExecutionContext =
+    rawCtx === 'current_user' ? 'current_user' : 'domain_admin';
+
+  const workingDirectory = String(options.workingDirectory || '').trim();
+  if (workingDirectory.length > 260 || /[\r\n\0]/.test(workingDirectory)) {
+    throw new HelpdeskCommandExecutionError(
+      'Working directory path is invalid or exceeds 260 characters.',
+      'مسیر کاری نامعتبر است.',
+      'INVALID_WORKING_DIR',
+      400
+    );
+  }
+
+  const cols = Math.max(40, Math.min(320, Math.floor(Number(options.cols) || 120)));
+  const rows = Math.max(10, Math.min(120, Math.floor(Number(options.rows) || 32)));
+  const route = await resolveInteractiveShellRoute(input);
+
+  // --------------------------------------------------------------------------
+  // TRANSPORT 1: NATIVE SSH PTY (Linux Bash/pwsh or Windows OpenSSH)
+  // --------------------------------------------------------------------------
+  if (route.protocol === 'ssh') {
+    const connectSsh = (legacy: boolean) =>
+      new Promise<Client>((resolve, reject) => {
+        const client = new Client();
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { client.end(); } catch {}
+          reject(new Error(`SSH connection to ${route.host}:${route.port} timed out.`));
+        }, 12000);
+
+        client.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        client.once('ready', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(client);
+        });
+
+        const cfg: ConnectConfig = {
+          host: route.host,
+          port: route.port,
+          username,
+          password,
+          readyTimeout: 10000,
+        };
+        if (legacy) {
+          cfg.algorithms = {
+            kex: [
+              'ecdh-sha2-nistp256',
+              'ecdh-sha2-nistp384',
+              'diffie-hellman-group-exchange-sha256',
+              'diffie-hellman-group14-sha256',
+              'diffie-hellman-group14-sha1',
+              'diffie-hellman-group1-sha1',
+            ],
+            serverHostKey: ['ssh-ed25519', 'rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'],
+            cipher: ['aes128-gcm', 'aes256-gcm', 'aes128-ctr', 'aes256-ctr', 'aes128-cbc', '3des-cbc'],
+          };
+        }
+        client.connect(cfg);
+      });
+
+    let conn: Client;
+    try {
+      conn = await connectSsh(false);
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (/handshake|no matching|key exchange|cipher|algorithm/.test(msg)) {
+        conn = await connectSsh(true);
+      } else {
+        throw err;
+      }
+    }
+
+    const execQuick = (cmd: string): Promise<string> =>
+      new Promise((resolve) => {
+        conn.exec(cmd, (err, stream) => {
+          if (err) return resolve('');
+          let out = '';
+          stream.on('data', (d: Buffer) => { out += d.toString('utf-8'); });
+          stream.on('close', () => resolve(out.trim()));
+          try { stream.end(); } catch {}
+        });
+      });
+
+    const probe = await execQuick('uname -s 2>/dev/null || echo WINDOWS_OPENSSH');
+    const osFamily: 'windows' | 'linux' = /linux|darwin|freebsd/i.test(probe) ? 'linux' : 'windows';
+    if (osFamily === 'linux' && shell === 'cmd') {
+      try { conn.end(); } catch {}
+      throw new HelpdeskCommandExecutionError(
+        'Windows Command Prompt (cmd.exe) is not supported on Linux endpoints. Select Bash or PowerShell.',
+        'پوسته Command Prompt ویندوز (cmd.exe) روی لینوکس پشتیبانی نمی‌شود. Bash یا PowerShell را انتخاب کنید.',
+        'UNSUPPORTED_SHELL_LINUX',
+        400
+      );
+    }
+    if (osFamily === 'windows' && shell === 'bash') {
+      try { conn.end(); } catch {}
+      throw new HelpdeskCommandExecutionError(
+        'Bash shell is intended for Linux endpoints. Select PowerShell or Command Prompt for Windows.',
+        'پوسته Bash مخصوص سیستم‌های لینوکسی است.',
+        'UNSUPPORTED_SHELL_WINDOWS',
+        400
+      );
+    }
+
+    let hostname = route.host;
+    let loggedInUser = '';
+    if (osFamily === 'linux') {
+      const infoRaw = await execQuick('hostname 2>/dev/null; echo "||"; who 2>/dev/null | awk \'{print $1}\' | grep -v "^root$" | head -n1');
+      const [hPart, uPart] = infoRaw.split('||');
+      if (hPart?.trim()) hostname = hPart.trim();
+      loggedInUser = (uPart || '').trim();
+      if (executionContext === 'current_user' && !loggedInUser) {
+        try { conn.end(); } catch {}
+        throw new HelpdeskCommandExecutionError(
+          'No active non-root user session is currently logged on this Linux endpoint.',
+          'هیچ نشست فعال غیرروت روی این سیستم لینوکسی لاگین نکرده است.',
+          'NO_ACTIVE_USER',
+          409
+        );
+      }
+      if (shell === 'powershell') {
+        const hasPwsh = await execQuick('command -v pwsh 2>/dev/null');
+        if (!hasPwsh) {
+          try { conn.end(); } catch {}
+          throw new HelpdeskCommandExecutionError(
+            'PowerShell Core (pwsh) is not installed on this Linux endpoint. Switch shell to Bash.',
+            'پاورشل لینوکس (pwsh) روی این سیستم نصب نیست. پوسته را روی Bash بگذارید.',
+            'PWSH_NOT_INSTALLED',
+            400
+          );
+        }
+      }
+    } else {
+      const hRaw = await execQuick('hostname');
+      if (hRaw) hostname = hRaw.split(/\r?\n/)[0].trim();
+    }
+
+    const sshStream = await new Promise<any>((resolve, reject) => {
+      conn.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => {
+        if (err) reject(err);
+        else resolve(stream);
+      });
+    });
+
+    let closed = false;
+    sshStream.on('data', (chunk: Buffer) => {
+      if (!closed) options.onOutput(chunk.toString('utf-8'));
+    });
+    sshStream.stderr?.on('data', (chunk: Buffer) => {
+      if (!closed) options.onOutput(chunk.toString('utf-8'));
+    });
+    sshStream.on('close', () => {
+      if (closed) return;
+      closed = true;
+      try { conn.end(); } catch {}
+      options.onExit(0, 'SSH shell closed');
+    });
+    conn.on('error', (err) => {
+      if (!closed) options.onError(err);
+    });
+    conn.on('close', () => {
+      if (!closed) {
+        closed = true;
+        options.onExit(0, 'SSH connection closed');
+      }
+    });
+
+    // Apply initial directory / target shell / user context on the persistent PTY stream cleanly
+    if (osFamily === 'linux') {
+      const targetUser = executionContext === 'current_user' ? loggedInUser : '';
+      const initCmds: string[] = [];
+      if (workingDirectory) {
+        const safeWd = workingDirectory.replace(/'/g, "'\\''");
+        initCmds.push(`cd '${safeWd}'`);
+      }
+      if (targetUser && targetUser !== username) {
+        const shellExec = shell === 'powershell' ? 'pwsh -NoLogo' : '${SHELL:-/bin/bash} -l';
+        initCmds.push(`exec sudo -iu ${targetUser} ${shellExec}`);
+      } else if (shell === 'powershell') {
+        initCmds.push('exec pwsh -NoLogo');
+      }
+      if (initCmds.length > 0) {
+        sshStream.write(initCmds.join(' && ') + '\n');
+      }
+    } else {
+      if (shell === 'powershell') {
+        if (workingDirectory) {
+          const safeWd = workingDirectory.replace(/'/g, "''");
+          sshStream.write(`powershell.exe -NoLogo -NoExit -Command "Set-Location -LiteralPath '${safeWd}'"\r`);
+        } else {
+          sshStream.write('powershell.exe -NoLogo\r');
+        }
+      } else if (workingDirectory) {
+        sshStream.write(`cd /d "${workingDirectory.replace(/"/g, '')}"\r`);
+      }
+    }
+
+    return {
+      host: route.host,
+      osFamily,
+      protocolUsed: 'ssh',
+      portUsed: route.port,
+      hostname,
+      shell,
+      executionContext,
+      executedAs: executionContext === 'current_user' && loggedInUser ? loggedInUser : username,
+      loggedInUser,
+      resolvedWorkingDirectory: workingDirectory,
+      mode: 'ssh_pty',
+      write: (data: string) => {
+        if (!closed && data) {
+          try { sshStream.write(data); } catch {}
+        }
+      },
+      resize: (c: number, r: number) => {
+        if (!closed) {
+          try { sshStream.setWindow(Math.max(5, r), Math.max(20, c), 0, 0); } catch {}
+        }
+      },
+      close: async () => {
+        if (closed) return;
+        closed = true;
+        try { sshStream.end(); } catch {}
+        try { conn.end(); } catch {}
+      },
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // TRANSPORT 2: WINDOWS WINRM PERSISTENT SHELL (ConPTY + Legacy Pipe Fallback)
+  // --------------------------------------------------------------------------
+  if (shell === 'bash') {
+    throw new HelpdeskCommandExecutionError(
+      'Bash shell mode is intended for Linux endpoints. Select PowerShell or Command Prompt (CMD) for Windows workstations.',
+      'پوسته Bash مخصوص سیستم‌های لینوکسی است. برای سیستم‌های ویندوزی از PowerShell یا Command Prompt استفاده کنید.',
+      'UNSUPPORTED_SHELL_WINDOWS',
+      400
+    );
+  }
+
+  const useHttps = route.protocol === 'winrm_https';
+  const preflightWinRm = new NativeWinRmSession({
+    host: route.host,
+    port: route.port,
+    useHttps,
+    username,
+    password,
+    timeoutMs: 12000,
+  });
+
+  const wdCheckB64 = workingDirectory ? Buffer.from(workingDirectory, 'utf8').toString('base64') : '';
+  const preflightScript = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+${PS_HELPDESK_DETECT_LOGGED_USER}
+$reqWd = ''
+if ('${wdCheckB64}') { $reqWd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${wdCheckB64}')).Trim() }
+if ($reqWd -and -not (Test-Path -LiteralPath $reqWd -PathType Container)) {
+  [PSCustomObject]@{ ok = $false; errorCode = 'INVALID_WORKING_DIR'; error = "Working directory does not exist: $reqWd"; errorFa = "مسیر کاری روی سیستم یافت نشد: $reqWd" } | ConvertTo-Json -Compress
+  return
+}
+$resolvedWd = if ($reqWd) { (Resolve-Path -LiteralPath $reqWd).Path } else { (Get-Location).Path }
+$who = try { ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) } catch { [string]$env:USERNAME }
+[PSCustomObject]@{
+  ok = $true
+  computerName = [string]$env:COMPUTERNAME
+  loggedInUser = [string]$loggedUser
+  currentIdentity = [string]$who
+  resolvedWorkingDirectory = [string]$resolvedWd
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+
+  let preInfo: any;
+  try {
+    const preRes = await preflightWinRm.runPowerShellScript(preflightScript, route.jeaConfigName);
+    if (!preRes.stdout.trim() && preRes.stderr.trim()) {
+      throw new Error(preRes.stderr.trim().slice(0, 400));
+    }
+    preInfo = parseJsonFromStdout<any>(preRes.stdout, 'interactive shell preflight');
+  } finally {
+    preflightWinRm.destroy();
+  }
+
+  if (preInfo?.ok === false) {
+    throw new HelpdeskCommandExecutionError(
+      String(preInfo.error || 'Preflight validation failed'),
+      String(preInfo.errorFa || preInfo.error || 'اعتبارسنجی اولیه ناموفق بود.'),
+      String(preInfo.errorCode || 'PREFLIGHT_FAILED'),
+      preInfo.errorCode === 'INVALID_WORKING_DIR' ? 400 : 502
+    );
+  }
+
+  const hostname = String(preInfo?.computerName || route.host);
+  const loggedInUser = String(preInfo?.loggedInUser || '');
+  const resolvedWd = String(preInfo?.resolvedWorkingDirectory || workingDirectory || 'C:\\Windows\\System32');
+  const currentIdentity = String(preInfo?.currentIdentity || username);
+
+  if (executionContext === 'current_user') {
+    const acctTail = loggedInUser.includes('\\') ? loggedInUser.split('\\').pop() || '' : loggedInUser;
+    if (!loggedInUser || /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(acctTail)) {
+      throw new HelpdeskCommandExecutionError(
+        'No active interactive Windows user session is currently logged on. Switch execution context to Domain Admin or wait for user sign-in.',
+        'هیچ نشست فعالی از کاربر روی این سیستم لاگین نکرده است؛ برای باز کردن ترمینال، دسترسی را روی دامین ادمین قرار دهید.',
+        'NO_ACTIVE_USER',
+        409
+      );
+    }
+  }
+
+  const targetCmdLine =
+    shell === 'cmd'
+      ? workingDirectory
+        ? `cmd.exe /K cd /d "${resolvedWd.replace(/"/g, '')}"`
+        : 'cmd.exe'
+      : workingDirectory
+      ? `powershell.exe -NoLogo -NoExit -Command "Set-Location -LiteralPath '${resolvedWd.replace(/'/g, "''")}'"`
+      : 'powershell.exe -NoLogo';
+
+  const hostPsScript =
+    executionContext === 'current_user'
+      ? buildWindowsCurrentUserBridgeHostScript({
+          loggedUser: loggedInUser,
+          shell,
+          commandLine: targetCmdLine,
+          workingDirectory: resolvedWd,
+          cols,
+          rows,
+        })
+      : buildWindowsPersistentConPtyHostScript({
+          shell,
+          commandLine: targetCmdLine,
+          workingDirectory: resolvedWd,
+          cols,
+          rows,
+        });
+
+  const rxWinRm = new NativeWinRmSession({
+    host: route.host,
+    port: route.port,
+    useHttps,
+    username,
+    password,
+    timeoutMs: 30000,
+  });
+  const txWinRm = new NativeWinRmSession({
+    host: route.host,
+    port: route.port,
+    useHttps,
+    username,
+    password,
+    timeoutMs: 15000,
+  });
+
+  let shellId = '';
+  let commandId = '';
+  let closed = false;
+
+  try {
+    shellId = await rxWinRm.createInteractiveShell(route.jeaConfigName);
+    const encodedHost = encodePowerShellBase64(hostPsScript);
+    commandId = await rxWinRm.startShellCommand(
+      shellId,
+      'powershell.exe',
+      `-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encodedHost}`,
+      route.jeaConfigName
+    );
+  } catch (initErr) {
+    if (shellId) await rxWinRm.deleteShell(shellId, route.jeaConfigName).catch(() => {});
+    rxWinRm.destroy();
+    txWinRm.destroy();
+    throw initErr;
+  }
+
+  // Sequentially coalesce outgoing input packets on txWinRm so rapid typing never stalls or drops
+  const pendingPackets: string[] = [];
+  let flushingTx = false;
+  const flushTxQueue = async () => {
+    if (flushingTx || closed) return;
+    flushingTx = true;
+    try {
+      while (!closed && pendingPackets.length > 0) {
+        // Coalesce consecutive I:<b64> input frames into one SOAP Send when user types rapidly
+        const coalescedLines: string[] = [];
+        let accB64Buffers: Buffer[] = [];
+        while (pendingPackets.length > 0 && coalescedLines.length + (accB64Buffers.length ? 1 : 0) < 20) {
+          const pkt = pendingPackets.shift()!;
+          if (pkt.startsWith('I:')) {
+            accB64Buffers.push(Buffer.from(pkt.slice(2), 'base64'));
+          } else {
+            if (accB64Buffers.length > 0) {
+              coalescedLines.push('I:' + Buffer.concat(accB64Buffers).toString('base64'));
+              accB64Buffers = [];
+            }
+            coalescedLines.push(pkt);
+          }
+        }
+        if (accB64Buffers.length > 0) {
+          coalescedLines.push('I:' + Buffer.concat(accB64Buffers).toString('base64'));
+        }
+        const payloadBuf = Buffer.from(coalescedLines.join('\n') + '\n', 'utf-8');
+        await txWinRm.sendShellInput(shellId, commandId, payloadBuf, false, route.jeaConfigName);
+      }
+    } catch (sendErr: any) {
+      if (!closed) {
+        options.onError(sendErr instanceof Error ? sendErr : new Error(String(sendErr)));
+      }
+    } finally {
+      flushingTx = false;
+      if (!closed && pendingPackets.length > 0) {
+        void flushTxQueue();
+      }
+    }
+  };
+
+  const enqueuePacket = (pkt: string) => {
+    if (closed) return;
+    pendingPackets.push(pkt);
+    void flushTxQueue();
+  };
+
+  const closeSession = async () => {
+    if (closed) return;
+    closed = true;
+    try {
+      await txWinRm.sendShellInput(shellId, commandId, Buffer.from('X\n', 'utf-8'), true, route.jeaConfigName).catch(() => {});
+      await txWinRm.signalShellCommand(shellId, commandId, 'terminate', route.jeaConfigName).catch(() => {});
+      await txWinRm.deleteShell(shellId, route.jeaConfigName).catch(() => {});
+    } catch {}
+    rxWinRm.destroy();
+    txWinRm.destroy();
+  };
+
+  // Start background WinRS stdout/stderr streaming loop on rxWinRm
+  void (async () => {
+    try {
+      while (!closed) {
+        const rec = await rxWinRm.receiveShellOutput(shellId, commandId, 12, route.jeaConfigName);
+        if (closed) break;
+        if (rec.stdout.length > 0) {
+          options.onOutput(rec.stdout.toString('utf-8'));
+        }
+        if (rec.stderr.length > 0) {
+          options.onOutput(rec.stderr.toString('utf-8'));
+        }
+        if (rec.done) {
+          const exitCode = rec.exitCode;
+          await closeSession();
+          options.onExit(exitCode, 'Remote shell exited');
+          break;
+        }
+      }
+    } catch (loopErr: any) {
+      if (!closed) {
+        await closeSession();
+        options.onError(loopErr instanceof Error ? loopErr : new Error(String(loopErr)));
+      }
+    }
+  })();
+
+  return {
+    host: route.host,
+    osFamily: 'windows',
+    protocolUsed: route.protocol,
+    portUsed: route.port,
+    hostname,
+    shell,
+    executionContext,
+    executedAs: executionContext === 'current_user' ? loggedInUser : currentIdentity,
+    loggedInUser,
+    resolvedWorkingDirectory: resolvedWd,
+    mode: 'conpty',
+    write: (data: string) => {
+      if (!closed && data) {
+        enqueuePacket('I:' + Buffer.from(data, 'utf-8').toString('base64'));
+      }
+    },
+    resize: (c: number, r: number) => {
+      if (!closed) {
+        const safeC = Math.max(20, Math.min(320, Math.floor(c || 120)));
+        const safeR = Math.max(5, Math.min(120, Math.floor(r || 32)));
+        enqueuePacket(`R:${safeC},${safeR}`);
+      }
+    },
+    close: closeSession,
+  };
+}
+
 
 
 
