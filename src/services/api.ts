@@ -1989,6 +1989,46 @@ export async function executeHelpdeskRemoteCommand(
   return res.json();
 }
 
+export interface HelpdeskRemoteCompletionItem {
+  completionText: string;
+  listItemText: string;
+  resultType: string;
+  toolTip?: string;
+}
+
+export interface HelpdeskRemoteCompletionResult {
+  shell: HelpdeskRemoteShellType;
+  osFamily: 'windows' | 'linux';
+  resolvedWorkingDirectory: string;
+  replacementIndex: number;
+  replacementLength: number;
+  items: HelpdeskRemoteCompletionItem[];
+}
+
+export async function completeHelpdeskRemoteCommand(
+  payload: HelpdeskConnectionPayload & {
+    shell: HelpdeskRemoteShellType;
+    executionContext: HelpdeskRemoteExecutionContext;
+    line: string;
+    cursorPosition?: number;
+    workingDirectory?: string;
+  },
+  signal?: AbortSignal
+): Promise<{
+  success: boolean;
+  data: HelpdeskRemoteCompletionResult;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/helpdesk/command/complete`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) await parseErrorAndThrow(res, 'Failed to fetch remote command completions');
+  return res.json();
+}
+
 export async function runHelpdeskNetworkProbe(
   payload: HelpdeskConnectionPayload & {
     probeType: 'ping' | 'port' | 'dns' | 'nslookup' | 'tracert' | 'http' | 'arp';

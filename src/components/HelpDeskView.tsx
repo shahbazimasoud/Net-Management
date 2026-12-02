@@ -188,6 +188,7 @@ import {
   backupHelpdeskSharesRegistry,
   listHelpdeskSharesRegistryBackups,
   executeHelpdeskRemoteCommand,
+  completeHelpdeskRemoteCommand,
 } from '../services/api';
 import {
   HelpdeskSubTab,
@@ -3583,6 +3584,9 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
         timeoutSeconds: commandShellTimeoutSec,
       });
       if (res.rateLimit) setRateLimit(res.rateLimit);
+      if (res.data?.resolvedWorkingDirectory) {
+        setCommandShellWorkingDir(res.data.resolvedWorkingDirectory);
+      }
       const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setCommandShellHistory((prev) => [{ id: entryId, result: res.data }, ...(prev || [])].slice(0, 60));
     } catch (err: any) {
@@ -6360,16 +6364,6 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'System Repair, GPO & AD Members',
             labelFa: 'تعمیر سیستم، GPO و اعضای AD',
           },
-          ...(canExecuteCommands
-            ? [
-                {
-                  id: 'command_shell' as HelpdeskSubTab,
-                  icon: Terminal,
-                  labelEn: 'Command Prompt & PowerShell',
-                  labelFa: 'Command Prompt و PowerShell',
-                },
-              ]
-            : []),
           {
             id: 'hardware_domain' as HelpdeskSubTab,
             icon: BatteryCharging,
@@ -6394,6 +6388,16 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
             labelEn: 'Updates, WSUS & System Info',
             labelFa: 'آپدیت ویندوز، WSUS و مشخصات سیستم',
           },
+          ...(canExecuteCommands
+            ? [
+                {
+                  id: 'command_shell' as HelpdeskSubTab,
+                  icon: Terminal,
+                  labelEn: 'Command Prompt & PowerShell',
+                  labelFa: 'Command Prompt و PowerShell',
+                },
+              ]
+            : []),
           {
             id: 'history' as HelpdeskSubTab,
             icon: Clock,
@@ -17315,6 +17319,22 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
           onChangeWorkingDirectory={setCommandShellWorkingDir}
           onChangeTimeoutSeconds={setCommandShellTimeoutSec}
           onExecute={handleExecuteCommandShell}
+          onCompleteCommand={async (params) => {
+            const payload = buildPayload();
+            if (!payload) return null;
+            const res = await completeHelpdeskRemoteCommand(
+              {
+                ...payload,
+                shell: params.shell,
+                executionContext: params.executionContext,
+                line: params.line,
+                cursorPosition: params.cursorPosition,
+                workingDirectory: params.workingDirectory,
+              },
+              params.signal
+            );
+            return res?.data || null;
+          }}
           onClearHistory={() => {
             setCommandShellHistory([]);
             setCommandShellError(null);

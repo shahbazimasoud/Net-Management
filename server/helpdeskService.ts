@@ -32246,7 +32246,7 @@ function buildWindowsCommandProcessBlock(opts: {
   const { shell, command, workDirB64, nonce, timeoutSeconds, maxOutputChars, jobDirExpr, cleanupJobDir } = opts;
   const timeoutMs = timeoutSeconds * 1000;
   const cmdUtf8B64 = Buffer.from(command, 'utf8').toString('base64');
-  const psWrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$ErrorActionPreference = 'Continue'\n${command}`;
+  const psWrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$ErrorActionPreference = 'Continue'\ntry {\n${command}\n} finally {\n  $__ntSavedExit = $LASTEXITCODE\n  try {\n    if ($env:__NT_CWD_MARKER) {\n      [System.IO.File]::WriteAllText($env:__NT_CWD_MARKER, (Get-Location).ProviderPath, (New-Object System.Text.UTF8Encoding($false)))\n    }\n  } catch {}\n  $global:LASTEXITCODE = $__ntSavedExit\n}`;
   const psUserB64 = encodePowerShellBase64(psWrapped);
 
   return `
@@ -32293,6 +32293,7 @@ try {
     try { $execWhoami = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
   }
 
+  $cwdMarkerPath = Join-Path $jobDir 'cwd_${nonce}.txt'
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.WorkingDirectory = $resolvedWd
   $psi.UseShellExecute = $false
@@ -32301,13 +32302,23 @@ try {
   $psi.RedirectStandardError = $true
   $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
   $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+  $psi.EnvironmentVariables['__NT_CWD_MARKER'] = $cwdMarkerPath
 
   if ('${shell}' -eq 'cmd') {
     $rawCmdText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${cmdUtf8B64}'))
     $batPath = Join-Path $jobDir 'exec_${nonce}.cmd'
     $cmdFileToClean = $batPath
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $batContent = "@echo off\`r\`nchcp 65001 >nul\`r\`n$rawCmdText\`r\`n"
+    $crlf = [string]::Concat([char]13, [char]10)
+    $batLines = @(
+      '@echo off',
+      'chcp 65001 >nul',
+      $rawCmdText,
+      'set "__NTEC=%ERRORLEVEL%"',
+      ('> "' + $cwdMarkerPath + '" (echo(%CD%)'),
+      'exit /b %__NTEC%'
+    )
+    $batContent = ($batLines -join $crlf) + $crlf
     [System.IO.File]::WriteAllText($batPath, $batContent, $utf8NoBom)
     $psi.FileName = 'cmd.exe'
     $psi.Arguments = '/d /c "' + $batPath + '"'
@@ -32333,6 +32344,15 @@ try {
   $stderrRaw = ''
   try { if ($outTask.Wait(2000) -and $null -ne $outTask.Result) { $stdoutRaw = [string]$outTask.Result } } catch {}
   try { if ($errTask.Wait(2000) -and $null -ne $errTask.Result) { $stderrRaw = [string]$errTask.Result } } catch {}
+
+  if (Test-Path -LiteralPath $cwdMarkerPath) {
+    try {
+      $postWdRaw = [System.IO.File]::ReadAllText($cwdMarkerPath, [System.Text.Encoding]::UTF8).Trim()
+      if ($postWdRaw -and (Test-Path -LiteralPath $postWdRaw -PathType Container)) {
+        $resolvedWd = (Resolve-Path -LiteralPath $postWdRaw).ProviderPath
+      }
+    } catch {}
+  }
 
   $exitCode = if ($timedOut) { 124 } else { [int]$p.ExitCode }
   $stdoutTrunc = $false
@@ -32717,10 +32737,19 @@ else:
     else:
         resolved_wd = os.path.expanduser("~") or "/"
 
+import tempfile
+cwd_tmp_dir = tempfile.mkdtemp(prefix="nt_cwd_")
+try:
+    os.chmod(cwd_tmp_dir, 0o777)
+except Exception:
+    pass
+cwd_marker = os.path.join(cwd_tmp_dir, "cwd.txt")
+
 argv = None
 if shell_mode == "powershell":
     pwsh_bin = shutil.which("pwsh")
     if not pwsh_bin:
+        shutil.rmtree(cwd_tmp_dir, ignore_errors=True)
         print(json.dumps({
             "ok": False,
             "errorCode": "PWSH_NOT_INSTALLED",
@@ -32729,11 +32758,13 @@ if shell_mode == "powershell":
             "loggedInUser": logged_user,
         }))
         raise SystemExit(0)
-    encoded_pwsh = base64.b64encode(cmd_text.encode("utf-16-le")).decode("ascii")
+    wrapped_pwsh = f"try {{\n{cmd_text}\n}} finally {{ try {{ Set-Content -LiteralPath '{cwd_marker}' -Value (Get-Location).Path -NoNewline -ErrorAction SilentlyContinue }} catch {{}} }}"
+    encoded_pwsh = base64.b64encode(wrapped_pwsh.encode("utf-16-le")).decode("ascii")
     inner_argv = [pwsh_bin, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_pwsh]
 else:
     bash_bin = shutil.which("bash") or "/bin/sh"
-    inner_argv = [bash_bin, "-lc", cmd_text]
+    wrapped_bash = f"eval \"$(printf '%s' '{cmdUtf8B64ForLinux}' | base64 -d)\"; __nt_rc=$?; pwd > '{cwd_marker}' 2>/dev/null || true; exit $__nt_rc"
+    inner_argv = [bash_bin, "-lc", wrapped_bash]
 
 if target_user:
     argv = ["sudo", "-n", "-u", target_user, "-H", *inner_argv]
@@ -32760,6 +32791,17 @@ except subprocess.TimeoutExpired as te:
 except Exception as ex:
     exit_code = 1
     stderr_raw = str(ex)
+
+try:
+    if os.path.isfile(cwd_marker):
+        with open(cwd_marker, "r", encoding="utf-8", errors="replace") as cf:
+            post_wd = cf.read().strip()
+        if post_wd and os.path.isdir(post_wd):
+            resolved_wd = os.path.abspath(post_wd)
+except Exception:
+    pass
+finally:
+    shutil.rmtree(cwd_tmp_dir, ignore_errors=True)
 
 duration_ms = int((time.monotonic() - t0) * 1000)
 stdout_trunc = len(stdout_raw) > max_chars
@@ -32832,6 +32874,351 @@ PY
     executedAt: new Date().toISOString(),
   };
 }
+
+export interface HelpdeskRemoteCompletionItem {
+  completionText: string;
+  listItemText: string;
+  resultType: string;
+  toolTip?: string;
+}
+
+export interface HelpdeskRemoteCompletionInput {
+  shell: HelpdeskRemoteShellType;
+  executionContext: HelpdeskRemoteExecutionContext;
+  line: string;
+  cursorPosition?: number;
+  workingDirectory?: string;
+}
+
+export interface HelpdeskRemoteCompletionResult {
+  shell: HelpdeskRemoteShellType;
+  osFamily: 'windows' | 'linux';
+  resolvedWorkingDirectory: string;
+  replacementIndex: number;
+  replacementLength: number;
+  items: HelpdeskRemoteCompletionItem[];
+}
+
+export async function completeEndpointCommandShell(
+  input: HelpdeskTargetInput,
+  options: HelpdeskRemoteCompletionInput
+): Promise<HelpdeskRemoteCompletionResult> {
+  const rawShell = String(options?.shell || 'powershell').trim().toLowerCase();
+  const shell: HelpdeskRemoteShellType =
+    rawShell === 'cmd' || rawShell === 'powershell' || rawShell === 'bash' ? rawShell : 'powershell';
+  const rawCtx = String(options?.executionContext || 'domain_admin').trim().toLowerCase();
+  const executionContext: HelpdeskRemoteExecutionContext =
+    rawCtx === 'current_user' ? 'current_user' : 'domain_admin';
+
+  const line = String(options?.line ?? '').replace(/[\r\n\0]/g, ' ').slice(0, 2000);
+  const rawCursor = Number(options?.cursorPosition);
+  const cursorPosition = Number.isFinite(rawCursor)
+    ? Math.max(0, Math.min(line.length, Math.floor(rawCursor)))
+    : line.length;
+
+  const workingDirectory = String(options?.workingDirectory || '').trim();
+  if (workingDirectory.length > 260 || /[\r\n\0]/.test(workingDirectory)) {
+    throw new HelpdeskCommandExecutionError(
+      'Working directory path is invalid or exceeds 260 characters.',
+      'مسیر پوشه کاری نامعتبر است.',
+      'INVALID_WORKING_DIR',
+      400
+    );
+  }
+
+  const lineB64 = Buffer.from(line, 'utf8').toString('base64');
+  const workDirB64 = workingDirectory ? Buffer.from(workingDirectory, 'utf8').toString('base64') : '';
+
+  const winPs = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+${executionContext === 'current_user' ? PS_HELPDESK_DETECT_LOGGED_USER : "$loggedUser = ''; $userSid = ''"}
+
+$lineText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${lineB64}'))
+$cursorPos = [Math]::Max(0, [Math]::Min($lineText.Length, ${cursorPosition}))
+$reqWd = ''
+if ('${workDirB64}') {
+  $reqWd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${workDirB64}')).Trim()
+}
+
+$resolvedWd = ''
+if ($reqWd) {
+  try {
+    $expWd = [Environment]::ExpandEnvironmentVariables($reqWd)
+    if (Test-Path -LiteralPath $expWd -PathType Container) {
+      $resolvedWd = (Resolve-Path -LiteralPath $expWd).ProviderPath
+    }
+  } catch {}
+}
+if (-not $resolvedWd -and '${executionContext}' -eq 'current_user' -and $userSid) {
+  try {
+    $pk = Get-ItemProperty -Path ("Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + $userSid) -ErrorAction SilentlyContinue
+    if ($pk -and $pk.ProfileImagePath -and (Test-Path -LiteralPath $pk.ProfileImagePath -PathType Container)) {
+      $resolvedWd = [string]$pk.ProfileImagePath
+    }
+  } catch {}
+}
+if (-not $resolvedWd) {
+  if ($env:USERPROFILE -and (Test-Path -LiteralPath $env:USERPROFILE -PathType Container)) {
+    $resolvedWd = $env:USERPROFILE
+  } else {
+    $resolvedWd = "$env:SystemDrive\\"
+  }
+}
+
+try { Set-Location -LiteralPath $resolvedWd } catch {}
+
+$repIndex = $cursorPos
+$repLen = 0
+$items = New-Object System.Collections.ArrayList
+
+if ('${shell}' -eq 'powershell') {
+  try {
+    $comp = [System.Management.Automation.CommandCompletion]::CompleteInput($lineText, $cursorPos, $null)
+    if ($comp) {
+      $repIndex = [int]$comp.ReplacementIndex
+      $repLen = [int]$comp.ReplacementLength
+      if ($comp.CompletionMatches) {
+        $count = 0
+        foreach ($m in $comp.CompletionMatches) {
+          if ($count -ge 30) { break }
+          $count++
+          $cText = [string]$m.CompletionText
+          $lText = [string]$m.ListItemText
+          $rType = [string]$m.ResultType
+          $tip = if ($m.ToolTip) { [string]$m.ToolTip } else { '' }
+          if ($tip.Length -gt 180) { $tip = $tip.Substring(0, 180) + '...' }
+          [void]$items.Add([PSCustomObject]@{
+            completionText = $cText
+            listItemText = $lText
+            resultType = $rType
+            toolTip = $tip
+          })
+        }
+      }
+    }
+  } catch {}
+} elseif ('${shell}' -eq 'cmd') {
+  $before = $lineText.Substring(0, $cursorPos)
+  $inQuotes = $false
+  $tokenStart = 0
+  for ($i = 0; $i -lt $before.Length; $i++) {
+    $ch = $before[$i]
+    if ($ch -eq '"') {
+      if (-not $inQuotes) { $tokenStart = $i }
+      $inQuotes = -not $inQuotes
+    } elseif (-not $inQuotes -and [char]::IsWhiteSpace($ch)) {
+      $tokenStart = $i + 1
+    }
+  }
+  $rawToken = $before.Substring($tokenStart)
+  $repIndex = $tokenStart
+  $repLen = $rawToken.Length
+
+  $hasOpenQuote = $rawToken.StartsWith('"')
+  $cleanToken = if ($hasOpenQuote) { $rawToken.Substring(1).TrimEnd('"') } else { $rawToken }
+  $expandedToken = [Environment]::ExpandEnvironmentVariables($cleanToken).Replace('/', '\\')
+  $trimmedBefore = $before.Substring(0, $tokenStart).Trim()
+  $isFirstWord = ($trimmedBefore.Length -eq 0)
+  $hasPathHint = $expandedToken.Contains('\\') -or $expandedToken.Contains(':') -or $expandedToken.StartsWith('.')
+
+  if ((-not $isFirstWord) -or $hasPathHint) {
+    $lastSlash = $expandedToken.LastIndexOf('\\')
+    $dirPart = if ($lastSlash -ge 0) { $expandedToken.Substring(0, $lastSlash + 1) } else { '' }
+    $leafPrefix = if ($lastSlash -ge 0) { $expandedToken.Substring($lastSlash + 1) } else { $expandedToken }
+
+    $rawDirPrefix = ''
+    $rawLastSlash = $cleanToken.Replace('/', '\\').LastIndexOf('\\')
+    if ($rawLastSlash -ge 0) {
+      $rawDirPrefix = $cleanToken.Substring(0, $rawLastSlash + 1)
+    }
+
+    $searchDir = $resolvedWd
+    if ($dirPart) {
+      if ([System.IO.Path]::IsPathRooted($dirPart)) {
+        $searchDir = $dirPart
+      } else {
+        $searchDir = Join-Path $resolvedWd $dirPart
+      }
+    }
+
+    if (Test-Path -LiteralPath $searchDir -PathType Container) {
+      $children = Get-ChildItem -LiteralPath $searchDir -ErrorAction SilentlyContinue |
+        Where-Object { -not $leafPrefix -or $_.Name.StartsWith($leafPrefix, [System.StringComparison]::OrdinalIgnoreCase) } |
+        Sort-Object @{Expression={-not $_.PSIsContainer}}, Name |
+        Select-Object -First 30
+      foreach ($child in $children) {
+        $rel = $rawDirPrefix + $child.Name + $(if ($child.PSIsContainer) { '\\' } else { '' })
+        $compText = if ($rel -match '\\s' -or $hasOpenQuote) { '"' + $rel + $(if ($child.PSIsContainer) { '' } else { '"' }) } else { $rel }
+        [void]$items.Add([PSCustomObject]@{
+          completionText = $compText
+          listItemText = $child.Name + $(if ($child.PSIsContainer) { '\\' } else { '' })
+          resultType = $(if ($child.PSIsContainer) { 'ProviderContainer' } else { 'ProviderItem' })
+          toolTip = $child.FullName
+        })
+      }
+    }
+  } else {
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $builtins = @('assoc','attrib','break','call','cd','chdir','chcp','chkdsk','cls','cmd','color','comp','compact','copy','date','del','dir','diskpart','doskey','driverquery','echo','endlocal','erase','exit','fc','find','findstr','for','format','fsutil','ftype','gpresult','gpupdate','hostname','icacls','if','ipconfig','klist','label','md','mkdir','mklink','more','move','nbtstat','net','netsh','netstat','nslookup','path','pathping','pause','ping','popd','powershell','print','prompt','pushd','query','quser','qwinsta','rd','recover','reg','rem','ren','rename','replace','rmdir','robocopy','route','runas','sc','schtasks','set','setlocal','sfc','shift','shutdown','sort','start','subst','systeminfo','takeown','taskkill','tasklist','time','timeout','title','tracert','tree','type','ver','verify','vol','where','whoami','wmic','xcopy')
+    foreach ($b in $builtins) {
+      if ((-not $cleanToken) -or $b.StartsWith($cleanToken, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($seen.Add($b)) {
+          [void]$items.Add([PSCustomObject]@{
+            completionText = $b
+            listItemText = $b
+            resultType = 'Command'
+            toolTip = 'Windows CMD command'
+          })
+        }
+      }
+      if ($items.Count -ge 30) { break }
+    }
+    if ($items.Count -lt 30 -and (Test-Path -LiteralPath $resolvedWd -PathType Container)) {
+      $localFiles = Get-ChildItem -LiteralPath $resolvedWd -ErrorAction SilentlyContinue |
+        Where-Object { (-not $cleanToken) -or $_.Name.StartsWith($cleanToken, [System.StringComparison]::OrdinalIgnoreCase) } |
+        Select-Object -First 15
+      foreach ($f in $localFiles) {
+        if ($seen.Add($f.Name)) {
+          $rel = $f.Name + $(if ($f.PSIsContainer) { '\\' } else { '' })
+          $compText = if ($rel -match '\\s') { '"' + $rel + '"' } else { $rel }
+          [void]$items.Add([PSCustomObject]@{
+            completionText = $compText
+            listItemText = $rel
+            resultType = $(if ($f.PSIsContainer) { 'ProviderContainer' } else { 'ProviderItem' })
+            toolTip = $f.FullName
+          })
+        }
+        if ($items.Count -ge 30) { break }
+      }
+    }
+  }
+}
+
+[PSCustomObject]@{
+  ok = $true
+  resolvedWorkingDirectory = [string]$resolvedWd
+  replacementIndex = [int]$repIndex
+  replacementLength = [int]$repLen
+  items = @($items)
+} | ConvertTo-Json -Depth 4 -Compress
+`;
+
+  const linuxSh = `
+python3 - <<'PY'
+import base64, json, os, shlex
+
+shell_mode = "${shell}"
+line_text = base64.b64decode("${lineB64}").decode("utf-8", errors="replace")
+cursor_pos = max(0, min(len(line_text), ${cursorPosition}))
+req_wd = base64.b64decode("${workDirB64}").decode("utf-8", errors="replace").strip() if "${workDirB64}" else ""
+resolved_wd = os.path.abspath(req_wd) if (req_wd and os.path.isdir(req_wd)) else (os.path.expanduser("~") or "/")
+
+before = line_text[:cursor_pos]
+tok_start = 0
+in_q = None
+for i, ch in enumerate(before):
+    if ch in ("'", '"'):
+        if in_q is None:
+            in_q = ch
+        elif in_q == ch:
+            in_q = None
+    elif in_q is None and ch.isspace():
+        tok_start = i + 1
+
+token = before[tok_start:]
+rep_index = tok_start
+rep_length = len(token)
+is_first = before[:tok_start].strip() == ""
+items = []
+seen = set()
+
+if is_first and "/" not in token and not token.startswith("."):
+    for d in os.environ.get("PATH", "").split(":"):
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            for name in os.listdir(d):
+                if (not token or name.startswith(token)) and name not in seen:
+                    full = os.path.join(d, name)
+                    if os.access(full, os.X_OK):
+                        seen.add(name)
+                        items.append({
+                            "completionText": name,
+                            "listItemText": name,
+                            "resultType": "Command",
+                            "toolTip": full,
+                        })
+                        if len(items) >= 30:
+                            break
+        except Exception:
+            pass
+        if len(items) >= 30:
+            break
+else:
+    q_chars = chr(39) + chr(34)
+    expanded = os.path.expanduser(token.strip(q_chars))
+    dir_part, leaf = os.path.split(expanded)
+    raw_dir, _ = os.path.split(token.strip(q_chars))
+    raw_prefix = (raw_dir + "/") if raw_dir else ("/" if expanded.startswith("/") else "")
+    search_dir = dir_part if os.path.isabs(expanded) else os.path.join(resolved_wd, dir_part)
+    if os.path.isdir(search_dir):
+        try:
+            entries = sorted(os.listdir(search_dir), key=lambda n: (not os.path.isdir(os.path.join(search_dir, n)), n.lower()))
+            for name in entries:
+                if name.startswith(".") and not leaf.startswith("."):
+                    continue
+                if not leaf or name.startswith(leaf):
+                    full = os.path.join(search_dir, name)
+                    is_dir = os.path.isdir(full)
+                    rel = raw_prefix + name + ("/" if is_dir else "")
+                    comp = shlex.quote(rel) if " " in rel else rel
+                    items.append({
+                        "completionText": comp,
+                        "listItemText": name + ("/" if is_dir else ""),
+                        "resultType": "ProviderContainer" if is_dir else "ProviderItem",
+                        "toolTip": full,
+                    })
+                    if len(items) >= 30:
+                        break
+        except Exception:
+            pass
+
+print(json.dumps({
+    "ok": True,
+    "resolvedWorkingDirectory": resolved_wd,
+    "replacementIndex": rep_index,
+    "replacementLength": rep_length,
+    "items": items[:30],
+}))
+PY
+`;
+
+  const execRes = await executeHardcodedScripts(
+    { ...input, timeoutMs: 12_000 },
+    winPs,
+    linuxSh
+  );
+  const parsed = parseJsonFromStdout<any>(execRes.stdout, 'remote shell completion');
+
+  return {
+    shell,
+    osFamily: execRes.osFamily,
+    resolvedWorkingDirectory: String(parsed?.resolvedWorkingDirectory || workingDirectory || ''),
+    replacementIndex: Number(parsed?.replacementIndex ?? cursorPosition),
+    replacementLength: Number(parsed?.replacementLength ?? 0),
+    items: Array.isArray(parsed?.items)
+      ? parsed.items.slice(0, 30).map((it: any) => ({
+          completionText: String(it?.completionText || ''),
+          listItemText: String(it?.listItemText || it?.completionText || ''),
+          resultType: String(it?.resultType || 'Command'),
+          toolTip: it?.toolTip ? String(it.toolTip) : undefined,
+        }))
+      : [],
+  };
+}
+
 
 
 

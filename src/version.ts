@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.532.0';
+export const APP_VERSION = '1.533.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.533.0',
+    releaseDate: '2026-12-02',
+    type: 'minor',
+    title: 'تبدیل کامل Command Prompt و PowerShell به ترمینال تعاملی واقعی ویندوز با تکمیل هوشمند Tab (IntelliSense) و انتقال تب به قبل از Connection History',
+    title_en: 'HelpDesk: Native Windows Terminal Console with Intelligent Tab Completion (IntelliSense) & Tab Reordering',
+    changes: [
+      'بازطراحی کامل `CommandShellTab.tsx` به محیط واقعی و تعاملی Windows Terminal (با ظاهر اصیل PowerShell، Command Prompt و Bash، پرامت زنده مسیر کاری، نمایش خطی تاریخچه و خروجی‌ها، پشتیبانی از کلیدهای جهت بالا/پایین تاریخچه، `Ctrl+L`/`cls`، `Ctrl+C` و ارسال مستقیم با `Enter`).',
+      'افزودن موتور تکمیل هوشمند و IntelliSense کلید `Tab` شامل دیکشنری بومی دستورات و پارامترهای PowerShell/CMD/Bash (`terminalIntellisense.ts`)، تکمیل Ghost در خط و منوی کشویی IntelliSense همراه با مسیر زنده `POST /api/helpdesk/command/complete` (`completeEndpointCommandShell`) برای تکمیل واقعی مسیر پوشه‌ها، فایل‌ها و دستورات سمت سیستم مقصد (`TabExpansion2`).',
+      'پشتیبانی از حفظ خودکار تغییر دایرکتوری (`cd` / `Set-Location`) در مسیر کاری ترمینال و جابه‌جایی جایگاه تب `Command Prompt & PowerShell` در صفحه `Agentless Endpoint HelpDesk` به یکی‌مانده به آخر (بلافاصله قبل از `Connection History`).'
+    ],
+    changes_en: [
+      'Redesigned `CommandShellTab.tsx` into an authentic interactive Windows Terminal console (PowerShell sapphire / CMD charcoal / Linux Bash themes, live inline CWD prompt, chronological transcript buffer, Up/Down history recall, `Ctrl+L`/`cls` screen clear, `Ctrl+C` line interrupt, and `Enter` execution with `Shift+Enter` multiline).',
+      'Implemented intelligent `Tab` Autocomplete & IntelliSense combining instant client-side PowerShell/CMD/Bash cmdlet, parameter, CIM class, and environment variable definitions (`terminalIntellisense.ts`) with live remote endpoint completion via `POST /api/helpdesk/command/complete` (`completeEndpointCommandShell` using PowerShell `CommandCompletion::CompleteInput` and CMD/Bash filesystem/PATH completion).',
+      'Added post-execution working directory tracking so `cd` / `Set-Location` persists across commands in the terminal prompt, and relocated the `Command Prompt & PowerShell` tab in `Agentless Endpoint HelpDesk` to second-to-last directly before `Connection History`.'
+    ]
+  },
   {
     version: '1.532.0',
     releaseDate: '2026-12-02',

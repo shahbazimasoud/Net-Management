@@ -143,6 +143,7 @@ import {
   backupEndpointMappedSharesRegistry,
   restoreEndpointMappedSharesRegistry,
   executeEndpointCommandShell,
+  completeEndpointCommandShell,
   HelpdeskCommandExecutionError,
   HelpdeskRemoteShellType,
   HelpdeskRemoteExecutionContext,
@@ -14958,6 +14959,66 @@ apiRouter.post('/helpdesk/command/execute', async (req: Request, res: Response) 
       errorFa: msgFa,
       errorCode: isCmdErr ? err.errorCode : undefined,
       rateLimit: getHelpdeskRateLimitStatus(auth.actorName),
+    });
+  }
+});
+
+// Lightweight per-actor burst limit for Tab IntelliSense completion (90 lookups / 60s)
+const helpdeskShellCompleteTimestamps = new Map<string, number[]>();
+
+// POST /helpdesk/command/complete - Remote PowerShell TabExpansion2 / CMD & Bash Path & Command IntelliSense
+apiRouter.post('/helpdesk/command/complete', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'command_shell');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const target = extractHelpdeskTargetFromBody(req.body);
+  const rlStatus = getHelpdeskRateLimitStatus(auth.actorName);
+  if (rlStatus.isFrozen) {
+    return res.status(429).json({
+      success: false,
+      error: `Safety circuit breaker is temporarily active until ${rlStatus.freezeUntilIso}.`,
+      errorFa: `محدودیت امنیتی تا ساعت ${rlStatus.freezeUntilIso} فعال است.`,
+    });
+  }
+
+  const now = Date.now();
+  const actorKey = String(auth.actorName || 'anonymous').trim().toLowerCase();
+  const hits = (helpdeskShellCompleteTimestamps.get(actorKey) || []).filter((ts) => now - ts <= 60_000);
+  if (hits.length >= 90) {
+    return res.status(429).json({
+      success: false,
+      error: 'Autocomplete rate limit reached. Continue typing or wait a moment.',
+      errorFa: 'سقف درخواست تکمیل خودکار موقتاً پر شده است.',
+    });
+  }
+  hits.push(now);
+  helpdeskShellCompleteTimestamps.set(actorKey, hits);
+
+  const shell = String(req.body?.shell || 'powershell').trim().toLowerCase() as HelpdeskRemoteShellType;
+  const executionContext = String(req.body?.executionContext || 'domain_admin').trim().toLowerCase() as HelpdeskRemoteExecutionContext;
+  const line = String(req.body?.line ?? '');
+  const cursorPosition = req.body?.cursorPosition !== undefined ? Number(req.body.cursorPosition) : line.length;
+  const workingDirectory = req.body?.workingDirectory ? String(req.body.workingDirectory) : '';
+
+  try {
+    const data = await completeEndpointCommandShell(target, {
+      shell,
+      executionContext,
+      line,
+      cursorPosition,
+      workingDirectory,
+    });
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const isCmdErr = err instanceof HelpdeskCommandExecutionError;
+    const msg = String(err?.message || 'Failed to compute remote command completions.');
+    const msgFa = isCmdErr ? err.errorFa : msg;
+    const statusCode = isCmdErr ? err.statusCode : /invalid|blocked|required/i.test(msg) ? 400 : 502;
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: msgFa,
     });
   }
 });

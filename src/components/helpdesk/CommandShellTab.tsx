@@ -1,32 +1,42 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Terminal,
-  Play,
   Loader2,
   ShieldCheck,
   UserCheck,
   AlertTriangle,
   AlertCircle,
-  CheckCircle2,
-  Clock,
   Copy,
   Check,
   Trash2,
   Download,
-  RotateCcw,
   FolderOpen,
   Sparkles,
   Server,
   Monitor,
   Timer,
+  ChevronRight,
+  Folder,
+  FileText,
+  History as HistoryIcon,
+  Zap,
+  X,
 } from 'lucide-react';
 import {
   HelpdeskRemoteShellType,
   HelpdeskRemoteExecutionContext,
+  HelpdeskRemoteCompletionResult,
 } from '../../services/api';
 import { HelpdeskRemoteCommandHistoryItem } from '../../services/helpdeskRamSession';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
 import { TimeoutAntivirusHint } from './TimeoutAntivirusHint';
+import {
+  TerminalSuggestionItem,
+  TerminalSuggestionKind,
+  applyCompletionToLine,
+  findLongestCommonPrefix,
+  getLocalCompletions,
+} from './terminalIntellisense';
 
 export interface CommandShellTabProps {
   isLightMode: boolean;
@@ -52,6 +62,14 @@ export interface CommandShellTabProps {
   onChangeWorkingDirectory: (dir: string) => void;
   onChangeTimeoutSeconds: (sec: number) => void;
   onExecute: (command: string) => Promise<void>;
+  onCompleteCommand?: (params: {
+    shell: HelpdeskRemoteShellType;
+    executionContext: HelpdeskRemoteExecutionContext;
+    line: string;
+    cursorPosition: number;
+    workingDirectory?: string;
+    signal?: AbortSignal;
+  }) => Promise<HelpdeskRemoteCompletionResult | null>;
   onClearHistory: () => void;
   onNavigateToSecurityAv: () => void;
 }
@@ -61,6 +79,14 @@ interface QuickSnippetItem {
   labelEn: string;
   labelFa: string;
   command: string;
+}
+
+interface LocalConsoleNotice {
+  id: string;
+  afterHistoryCount: number;
+  prompt: string;
+  text: string;
+  kind: 'interrupt' | 'info' | 'error';
 }
 
 const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
@@ -82,23 +108,26 @@ const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
       id: 'ps_net',
       labelEn: 'IP & DNS Config',
       labelFa: 'تنظیمات IP و DNS',
-      command: 'Get-NetIPConfiguration | Select-Object InterfaceAlias, IPv4Address, IPv4DefaultGateway, DNSServer | Format-List',
+      command:
+        'Get-NetIPConfiguration | Select-Object InterfaceAlias, IPv4Address, IPv4DefaultGateway, DNSServer | Format-List',
     },
     {
       id: 'ps_drives',
-      labelEn: 'Drives & Mapped Shares',
+      labelEn: 'Drives & Shares',
       labelFa: 'درایوها و شیرفولدرها',
-      command: 'Get-PSDrive -PSProvider FileSystem | Select-Object Name, Root, @{N="FreeGB";E={[math]::Round($_.Free/1GB,2)}}, DisplayRoot | Format-Table -AutoSize',
+      command:
+        'Get-PSDrive -PSProvider FileSystem | Select-Object Name, Root, @{N="FreeGB";E={[math]::Round($_.Free/1GB,2)}}, DisplayRoot | Format-Table -AutoSize',
     },
     {
       id: 'ps_top_proc',
       labelEn: 'Top CPU Processes',
       labelFa: 'پروسس‌های پرمصرف CPU',
-      command: 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, @{N="CPU_s";E={[math]::Round($_.CPU,1)}}, @{N="RAM_MB";E={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize',
+      command:
+        'Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, @{N="CPU_s";E={[math]::Round($_.CPU,1)}}, @{N="RAM_MB";E={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize',
     },
     {
       id: 'ps_klist',
-      labelEn: 'Kerberos Tickets (klist)',
+      labelEn: 'Kerberos Tickets',
       labelFa: 'تیکت‌های Kerberos',
       command: 'klist',
     },
@@ -124,19 +153,19 @@ const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
     },
     {
       id: 'cmd_net_use',
-      labelEn: 'Mapped Drives (net use)',
+      labelEn: 'net use',
       labelFa: 'درایوهای شبکه (net use)',
       command: 'net use',
     },
     {
       id: 'cmd_net_user',
-      labelEn: 'Domain Account Info',
+      labelEn: 'net user /domain',
       labelFa: 'اطلاعات اکانت دامین',
       command: 'net user /domain %USERNAME%',
     },
     {
       id: 'cmd_route',
-      labelEn: 'Routing Table (route print)',
+      labelEn: 'route print -4',
       labelFa: 'جدول مسیریابی (route)',
       command: 'route print -4',
     },
@@ -144,31 +173,31 @@ const QUICK_SNIPPETS: Record<HelpdeskRemoteShellType, QuickSnippetItem[]> = {
   bash: [
     {
       id: 'sh_whoami',
-      labelEn: 'User & Groups (id)',
+      labelEn: 'whoami && id',
       labelFa: 'هویت کاربر و گروه‌ها',
       command: 'whoami && id',
     },
     {
       id: 'sh_uname',
-      labelEn: 'Kernel & Uptime',
+      labelEn: 'uname -a && uptime',
       labelFa: 'کرنل و آپتایم',
       command: 'uname -a && uptime',
     },
     {
       id: 'sh_ip',
-      labelEn: 'Network Interfaces',
+      labelEn: 'ip -br a && ip route',
       labelFa: 'اینترفیس‌های شبکه',
       command: 'ip -br a && ip route',
     },
     {
       id: 'sh_df',
-      labelEn: 'Disk Usage (df -h)',
+      labelEn: 'df -h',
       labelFa: 'فضای دیسک‌ها',
       command: 'df -h',
     },
     {
       id: 'sh_failed',
-      labelEn: 'Failed Services',
+      labelEn: 'systemctl --failed',
       labelFa: 'سرویس‌های خطادار',
       command: 'systemctl --failed --no-pager',
     },
@@ -187,6 +216,40 @@ function formatTimeShort(iso: string, isEn: boolean): string {
   } catch {
     return d.toISOString().slice(11, 19);
   }
+}
+
+function mapRemoteResultType(rawType: string): TerminalSuggestionKind {
+  switch (rawType) {
+    case 'ProviderContainer':
+      return 'ProviderContainer';
+    case 'ProviderItem':
+      return 'ProviderItem';
+    case 'ParameterName':
+    case 'ParameterValue':
+      return 'Parameter';
+    case 'Variable':
+      return 'Variable';
+    case 'Type':
+    case 'Namespace':
+      return 'Class';
+    case 'Cmdlet':
+      return 'Cmdlet';
+    default:
+      return 'Command';
+  }
+}
+
+function buildPromptText(
+  shell: HelpdeskRemoteShellType,
+  cwd: string,
+  userLabel: string,
+  hostLabel: string,
+  osFamily: 'windows' | 'linux' | 'unknown'
+): string {
+  const cleanDir = cwd || (osFamily === 'linux' || shell === 'bash' ? '~' : 'C:\\Windows\\System32');
+  if (shell === 'powershell') return `PS ${cleanDir}>`;
+  if (shell === 'cmd') return `${cleanDir}>`;
+  return `${userLabel || 'user'}@${hostLabel || 'host'}:${cleanDir}$`;
 }
 
 export const CommandShellTab: React.FC<CommandShellTabProps> = ({
@@ -213,24 +276,128 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
   onChangeWorkingDirectory,
   onChangeTimeoutSeconds,
   onExecute,
+  onCompleteCommand,
   onClearHistory,
   onNavigateToSecurityAv,
 }) => {
   const [commandInput, setCommandInput] = useState<string>('');
+  const [cursorPos, setCursorPos] = useState<number>(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [showSnippetsBar, setShowSnippetsBar] = useState<boolean>(false);
+  const [showCwdEditor, setShowCwdEditor] = useState<boolean>(false);
+  const [cwdDraft, setCwdDraft] = useState<string>(workingDirectory);
+  const [clearedBeforeCount, setClearedBeforeCount] = useState<number>(0);
+  const [localNotices, setLocalNotices] = useState<LocalConsoleNotice[]>([]);
+
+  // Up/Down command history navigation
+  const [historyNavIdx, setHistoryNavIdx] = useState<number>(-1);
+  const [historyDraftBackup, setHistoryDraftBackup] = useState<string>('');
+
+  // IntelliSense / Tab Completion state
+  const [suggestions, setSuggestions] = useState<TerminalSuggestionItem[]>([]);
+  const [completionRange, setCompletionRange] = useState<{ index: number; length: number }>({
+    index: 0,
+    length: 0,
+  });
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
+  const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
+  const [loadingRemoteComplete, setLoadingRemoteComplete] = useState<boolean>(false);
+
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const completeAbortRef = useRef<AbortController | null>(null);
+  const completeSeqRef = useRef<number>(0);
+  const lastAppliedTabRef = useRef<{ value: string; index: number } | null>(null);
 
   const cardSurface = isLightMode
     ? 'bg-white border-slate-200 shadow-sm'
     : 'bg-slate-900/85 border-slate-800 shadow-lg';
-  const subSurface = isLightMode
-    ? 'bg-slate-50 border-slate-200'
-    : 'bg-slate-950/75 border-slate-800';
   const textPrimary = isLightMode ? 'text-slate-900' : 'text-slate-100';
   const textSecondary = isLightMode ? 'text-slate-600' : 'text-slate-300';
   const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
 
-  const snippets = useMemo(() => QUICK_SNIPPETS[selectedShell] || QUICK_SNIPPETS.powershell, [selectedShell]);
+  const snippets = useMemo(
+    () => QUICK_SNIPPETS[selectedShell] || QUICK_SNIPPETS.powershell,
+    [selectedShell]
+  );
+
+  // Chronological order (oldest -> newest) for genuine terminal transcript flow
+  const chronologicalAll = useMemo(() => [...history].reverse(), [history]);
+  const visibleHistory = useMemo(() => {
+    const safeOffset = Math.min(clearedBeforeCount, chronologicalAll.length);
+    return chronologicalAll.slice(safeOffset);
+  }, [chronologicalAll, clearedBeforeCount]);
+
+  // Distinct recent command strings (newest first) for Up/Down & IntelliSense history recall
+  const recentCommandStrings = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of history) {
+      const cmd = String(item.result?.command || '').trim();
+      if (cmd && !seen.has(cmd)) {
+        seen.add(cmd);
+        out.push(cmd);
+      }
+    }
+    return out;
+  }, [history]);
+
+  const effectiveHostLabel = useMemo(
+    () => (hostname || history[0]?.result?.hostname || targetIp || 'WORKSTATION').trim(),
+    [hostname, history, targetIp]
+  );
+
+  const effectiveUserLabel = useMemo(() => {
+    if (selectedContext === 'current_user') {
+      return (detectedLoggedInUser || history[0]?.result?.loggedInUser || 'user').replace(/^.*\\/, '');
+    }
+    return (sessionUsername || 'Administrator').replace(/^.*\\/, '');
+  }, [selectedContext, detectedLoggedInUser, history, sessionUsername]);
+
+  const displayCwd = useMemo(() => {
+    if (workingDirectory.trim()) return workingDirectory.trim();
+    const lastResolved = history[0]?.result?.resolvedWorkingDirectory;
+    if (lastResolved) return lastResolved;
+    return osFamily === 'linux' || selectedShell === 'bash' ? '~' : 'C:\\Windows\\System32';
+  }, [workingDirectory, history, osFamily, selectedShell]);
+
+  const activePrompt = useMemo(
+    () => buildPromptText(selectedShell, displayCwd, effectiveUserLabel, effectiveHostLabel, osFamily),
+    [selectedShell, displayCwd, effectiveUserLabel, effectiveHostLabel, osFamily]
+  );
+
+  useEffect(() => {
+    setCwdDraft(workingDirectory);
+  }, [workingDirectory]);
+
+  // Auto-reset clear offset if parent clears history array completely
+  useEffect(() => {
+    if (history.length === 0) {
+      setClearedBeforeCount(0);
+      setLocalNotices([]);
+    }
+  }, [history.length]);
+
+  // Auto-resize multiline terminal input cleanly
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(180, Math.max(22, el.scrollHeight))}px`;
+  }, [commandInput]);
+
+  // Auto-scroll terminal viewport to bottom when new output, notices, or prompt changes occur
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    vp.scrollTop = vp.scrollHeight;
+  }, [visibleHistory.length, localNotices.length, running, error, isPopupOpen]);
+
+  const focusTerminalInput = useCallback(() => {
+    const sel = window.getSelection?.()?.toString();
+    if (sel && sel.length > 0) return;
+    inputRef.current?.focus();
+  }, []);
 
   const handleCopy = async (token: string, text: string) => {
     try {
@@ -242,886 +409,1375 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
     } catch {}
   };
 
-  const handleRun = async () => {
+  const refreshLocalIntelliSense = useCallback(
+    (line: string, cursor: number, openIfMatched: boolean) => {
+      const lookup = getLocalCompletions(selectedShell, line, cursor, recentCommandStrings);
+      setCompletionRange({ index: lookup.replacementIndex, length: lookup.replacementLength });
+      setSuggestions(lookup.items);
+      setSelectedSuggestionIdx(0);
+      if (openIfMatched) {
+        setIsPopupOpen(lookup.items.length > 0);
+      } else if (!line.trim()) {
+        setIsPopupOpen(false);
+      }
+      return lookup;
+    },
+    [selectedShell, recentCommandStrings]
+  );
+
+  // Live inline ghost text when cursor is at the end of input
+  const inlineGhostSuffix = useMemo(() => {
+    if (!commandInput || cursorPos !== commandInput.length) return '';
+    const top = suggestions[selectedSuggestionIdx] || suggestions[0];
+    if (!top) return '';
+    if (top.source === 'history') {
+      if (top.completionText.toLowerCase().startsWith(commandInput.toLowerCase())) {
+        return top.completionText.slice(commandInput.length);
+      }
+      return '';
+    }
+    const tokenSlice = commandInput.slice(completionRange.index, cursorPos);
+    if (!tokenSlice && !commandInput.endsWith(' ')) return '';
+    if (tokenSlice && top.completionText.toLowerCase().startsWith(tokenSlice.toLowerCase())) {
+      return top.completionText.slice(tokenSlice.length);
+    }
+    return '';
+  }, [commandInput, cursorPos, suggestions, selectedSuggestionIdx, completionRange.index]);
+
+  const acceptSuggestion = useCallback(
+    (item: TerminalSuggestionItem, repIdx = completionRange.index, repLen = completionRange.length) => {
+      const { nextLine, nextCursor } = applyCompletionToLine(
+        commandInput,
+        cursorPos,
+        item,
+        repIdx,
+        repLen
+      );
+      setCommandInput(nextLine);
+      setCursorPos(nextCursor);
+      setIsPopupOpen(false);
+      setSuggestions([]);
+      lastAppliedTabRef.current = null;
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.focus();
+          inputRef.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+    [commandInput, cursorPos, completionRange.index, completionRange.length]
+  );
+
+  const fetchAndMergeRemoteCompletions = useCallback(
+    async (line: string, cursor: number, applyFirstOrPrefixOnReturn: boolean) => {
+      if (!onCompleteCommand || !hasCredentials || !canExecuteCommands) return null;
+      if (completeAbortRef.current) {
+        completeAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      completeAbortRef.current = controller;
+      const reqId = ++completeSeqRef.current;
+      setLoadingRemoteComplete(true);
+      try {
+        const res = await onCompleteCommand({
+          shell: selectedShell,
+          executionContext: selectedContext,
+          line,
+          cursorPosition: cursor,
+          workingDirectory: workingDirectory.trim() || undefined,
+          signal: controller.signal,
+        });
+        if (reqId !== completeSeqRef.current || controller.signal.aborted) return null;
+        if (!res) return null;
+
+        const remoteItems: TerminalSuggestionItem[] = (res.items || [])
+          .filter((it) => it.completionText)
+          .map((it, idx) => ({
+            id: `remote:${idx}:${it.completionText}`,
+            completionText: it.completionText,
+            listItemText: it.listItemText || it.completionText,
+            kind: mapRemoteResultType(it.resultType),
+            detail: it.toolTip,
+            source: 'remote',
+          }));
+
+        const localLookup = getLocalCompletions(selectedShell, line, cursor, recentCommandStrings);
+        const merged: TerminalSuggestionItem[] = [];
+        const seen = new Set<string>();
+        // Prioritize live remote endpoint matches when completing arguments/paths, merge cleanly with local catalog
+        for (const r of remoteItems) {
+          const k = r.completionText.toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(r);
+          }
+        }
+        for (const l of localLookup.items) {
+          const k = l.completionText.toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(l);
+          }
+        }
+
+        const repIndex = remoteItems.length > 0 ? res.replacementIndex : localLookup.replacementIndex;
+        const repLength = remoteItems.length > 0 ? res.replacementLength : localLookup.replacementLength;
+
+        if (applyFirstOrPrefixOnReturn && merged.length === 1) {
+          const { nextLine, nextCursor } = applyCompletionToLine(
+            line,
+            cursor,
+            merged[0],
+            repIndex,
+            repLength
+          );
+          setCommandInput(nextLine);
+          setCursorPos(nextCursor);
+          setSuggestions([]);
+          setIsPopupOpen(false);
+          requestAnimationFrame(() => {
+            inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+          });
+          return merged;
+        }
+
+        if (merged.length > 0) {
+          setCompletionRange({ index: repIndex, length: repLength });
+          setSuggestions(merged.slice(0, 28));
+          setSelectedSuggestionIdx(0);
+          setIsPopupOpen(true);
+        }
+        return merged;
+      } catch {
+        return null;
+      } finally {
+        if (reqId === completeSeqRef.current) {
+          setLoadingRemoteComplete(false);
+        }
+      }
+    },
+    [
+      onCompleteCommand,
+      hasCredentials,
+      canExecuteCommands,
+      selectedShell,
+      selectedContext,
+      workingDirectory,
+      recentCommandStrings,
+    ]
+  );
+
+  const handleTabTrigger = useCallback(
+    async (reverse: boolean) => {
+      // 1. If completion popup is already open: cycle or accept
+      if (isPopupOpen && suggestions.length > 0) {
+        if (suggestions.length === 1) {
+          acceptSuggestion(suggestions[0]);
+          return;
+        }
+        const nextIdx = reverse
+          ? (selectedSuggestionIdx - 1 + suggestions.length) % suggestions.length
+          : (selectedSuggestionIdx + 1) % suggestions.length;
+        setSelectedSuggestionIdx(nextIdx);
+
+        // Apply longest common prefix once if we haven't extended the token yet
+        const tokenSlice = commandInput.slice(completionRange.index, completionRange.index + completionRange.length);
+        const nonHistoryCandidates = suggestions
+          .filter((s) => s.source !== 'history')
+          .map((s) => s.completionText);
+        const lcp = findLongestCommonPrefix(nonHistoryCandidates);
+        if (lcp && lcp.length > tokenSlice.length && !reverse && lastAppliedTabRef.current?.value !== commandInput) {
+          const before = commandInput.slice(0, completionRange.index);
+          const after = commandInput.slice(Math.max(cursorPos, completionRange.index + completionRange.length));
+          const updated = before + lcp + after;
+          const nextCur = before.length + lcp.length;
+          lastAppliedTabRef.current = { value: updated, index: nextIdx };
+          setCommandInput(updated);
+          setCursorPos(nextCur);
+          setCompletionRange({ index: completionRange.index, length: lcp.length });
+          requestAnimationFrame(() => {
+            inputRef.current?.setSelectionRange(nextCur, nextCur);
+          });
+        } else {
+          // Accept selected item on Tab when already expanded or navigated
+          acceptSuggestion(suggestions[selectedSuggestionIdx]);
+        }
+        return;
+      }
+
+      // 2. Fresh Tab press: get synchronous local suggestions first
+      const localLookup = getLocalCompletions(
+        selectedShell,
+        commandInput,
+        cursorPos,
+        recentCommandStrings
+      );
+
+      // Check whether token looks like a path / argument where live endpoint completion shines
+      const beforeCursor = commandInput.slice(0, cursorPos);
+      const isLikelyRemoteTarget =
+        beforeCursor.includes('\\') ||
+        beforeCursor.includes('/') ||
+        beforeCursor.includes(':') ||
+        beforeCursor.includes(' ') ||
+        beforeCursor.includes('-');
+
+      if (localLookup.items.length === 1 && !isLikelyRemoteTarget) {
+        acceptSuggestion(localLookup.items[0], localLookup.replacementIndex, localLookup.replacementLength);
+        return;
+      }
+
+      if (localLookup.items.length > 0) {
+        const nonHist = localLookup.items
+          .filter((s) => s.source !== 'history')
+          .map((s) => s.completionText);
+        const lcp = findLongestCommonPrefix(nonHist);
+        const tokSlice = commandInput.slice(
+          localLookup.replacementIndex,
+          localLookup.replacementIndex + localLookup.replacementLength
+        );
+        if (lcp && lcp.length > tokSlice.length && localLookup.items.length > 1) {
+          const before = commandInput.slice(0, localLookup.replacementIndex);
+          const after = commandInput.slice(
+            Math.max(cursorPos, localLookup.replacementIndex + localLookup.replacementLength)
+          );
+          const nextLine = before + lcp + after;
+          const nextCur = before.length + lcp.length;
+          setCommandInput(nextLine);
+          setCursorPos(nextCur);
+          setCompletionRange({ index: localLookup.replacementIndex, length: lcp.length });
+          setSuggestions(localLookup.items);
+          setSelectedSuggestionIdx(0);
+          setIsPopupOpen(true);
+          requestAnimationFrame(() => {
+            inputRef.current?.setSelectionRange(nextCur, nextCur);
+          });
+        } else {
+          setCompletionRange({ index: localLookup.replacementIndex, length: localLookup.replacementLength });
+          setSuggestions(localLookup.items);
+          setSelectedSuggestionIdx(0);
+          setIsPopupOpen(true);
+        }
+      }
+
+      // 3. Query real remote PowerShell TabExpansion2 / CMD / Bash filesystem completions
+      if (onCompleteCommand && hasCredentials && canExecuteCommands) {
+        void fetchAndMergeRemoteCompletions(
+          commandInput,
+          cursorPos,
+          localLookup.items.length === 0
+        );
+      }
+    },
+    [
+      isPopupOpen,
+      suggestions,
+      selectedSuggestionIdx,
+      acceptSuggestion,
+      commandInput,
+      cursorPos,
+      completionRange.index,
+      completionRange.length,
+      selectedShell,
+      recentCommandStrings,
+      onCompleteCommand,
+      hasCredentials,
+      canExecuteCommands,
+      fetchAndMergeRemoteCompletions,
+    ]
+  );
+
+  const handleClearConsole = useCallback(() => {
+    setClearedBeforeCount(chronologicalAll.length);
+    setLocalNotices([]);
+    setIsPopupOpen(false);
+    inputRef.current?.focus();
+  }, [chronologicalAll.length]);
+
+  const handleRunCommand = useCallback(async () => {
     const clean = commandInput.trim();
-    if (!clean || running || !hasCredentials || !canExecuteCommands) return;
-    await onExecute(commandInput);
-  };
+    if (!clean) return;
+
+    // Built-in local console commands: cls / clear
+    if (/^(cls|clear)$/i.test(clean)) {
+      setCommandInput('');
+      setCursorPos(0);
+      setHistoryNavIdx(-1);
+      handleClearConsole();
+      return;
+    }
+
+    if (running || !hasCredentials || !canExecuteCommands) return;
+
+    const executedStr = commandInput;
+    setIsPopupOpen(false);
+    setSuggestions([]);
+    setCommandInput('');
+    setCursorPos(0);
+    setHistoryNavIdx(-1);
+    setHistoryDraftBackup('');
+    lastAppliedTabRef.current = null;
+    await onExecute(executedStr);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  }, [commandInput, running, hasCredentials, canExecuteCommands, onExecute, handleClearConsole]);
 
   const handleExportTranscript = () => {
-    if (history.length === 0) return;
-    const lines: string[] = [];
-    lines.push(
-      `=== Agentless Endpoint HelpDesk — Command Execution Transcript ===`,
-      `Target Endpoint : ${targetIp || 'Unknown'}${hostname ? ` (${hostname})` : ''}`,
-      `Exported At     : ${new Date().toISOString()}`,
-      `Total Entries   : ${history.length}`,
-      `==================================================================`,
-      ''
-    );
-    [...history].reverse().forEach((item, idx) => {
+    if (!history.length) return;
+    const lines: string[] = [
+      `================================================================`,
+      `Net-Management HelpDesk Windows Terminal Transcript`,
+      `Endpoint IP : ${targetIp}`,
+      `Hostname    : ${effectiveHostLabel}`,
+      `Executed By : ${sessionUsername || '-'}`,
+      `Exported At : ${new Date().toISOString()}`,
+      `================================================================`,
+      '',
+    ];
+    for (const item of chronologicalAll) {
       const r = item.result;
-      lines.push(
-        `[#${idx + 1}] ${r.executedAt} | Shell: ${r.shell.toUpperCase()} | Context: ${
-          r.executionContext === 'current_user' ? 'Current Logged-In User' : 'Domain Admin / Session'
-        } | Executed As: ${r.executedAs || '-'} | Dir: ${r.resolvedWorkingDirectory || '-'} | Exit: ${r.exitCode}${
-          r.timedOut ? ' (TIMEOUT)' : ''
-        } | ${r.durationMs}ms | ${r.protocolUsed}`,
-        `$ ${r.command}`,
-        ...(r.stdout ? ['--- STDOUT ---', r.stdout.trimEnd()] : []),
-        ...(r.stderr ? ['--- STDERR ---', r.stderr.trimEnd()] : []),
-        ''
+      const pText = buildPromptText(
+        r.shell,
+        r.resolvedWorkingDirectory || r.workingDirectory,
+        r.executedAs,
+        r.hostname || targetIp,
+        r.osFamily
       );
-    });
+      lines.push(`[${r.executedAt}] [${r.shell.toUpperCase()} | ${r.executionContext} | whoami: ${r.executedAs} | Exit: ${r.exitCode} | ${r.durationMs}ms]`);
+      lines.push(`${pText} ${r.command}`);
+      if (r.stdout) lines.push(r.stdout.trimEnd());
+      if (r.stderr) lines.push(`[STDERR]\n${r.stderr.trimEnd()}`);
+      lines.push('');
+    }
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `helpdesk-shell-${(hostname || targetIp || 'endpoint').replace(/[^a-zA-Z0-9._-]/g, '_')}-${new Date()
-      .toISOString()
-      .slice(0, 19)
-      .replace(/[:T]/g, '-')}.txt`;
+    a.download = `terminal_${(targetIp || 'endpoint').replace(/[^a-zA-Z0-9.-]/g, '_')}_${Date.now()}.txt`;
     document.body.appendChild(a);
     a.click();
-    a.remove();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
+  const handleCopyFullTranscript = () => {
+    const transcript = visibleHistory
+      .map(({ result: r }) => {
+        const p = buildPromptText(
+          r.shell,
+          r.resolvedWorkingDirectory || r.workingDirectory,
+          r.executedAs,
+          r.hostname || targetIp,
+          r.osFamily
+        );
+        return [
+          `${p} ${r.command}`,
+          r.stdout?.trimEnd(),
+          r.stderr ? `[STDERR]\n${r.stderr.trimEnd()}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      })
+      .join('\n\n');
+    if (transcript) void handleCopy('full_transcript', transcript);
+  };
+
+  // Authentic Windows Terminal palette by shell
+  const terminalTheme = useMemo(() => {
+    if (selectedShell === 'powershell') {
+      return {
+        frameBorder: isLightMode ? 'border-slate-700' : 'border-sky-500/30',
+        titleBarBg: 'bg-[#1c2331] border-b border-[#2b374d]',
+        activeTabBg: 'bg-[#012456] text-white border-t-2 border-t-sky-400',
+        canvasBg: 'bg-[#012456]',
+        promptPrefixColor: 'text-sky-300',
+        promptPathColor: 'text-slate-100',
+        cmdColor: 'text-amber-200',
+        stdoutColor: 'text-slate-100',
+        bannerColor: 'text-sky-200/80',
+        statusBg: 'bg-[#011a3d] border-t border-sky-900/60',
+        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Windows PowerShell`,
+        badgeText: 'PS',
+        badgeStyle: 'bg-sky-500 text-slate-950',
+      };
+    }
+    if (selectedShell === 'cmd') {
+      return {
+        frameBorder: isLightMode ? 'border-slate-800' : 'border-slate-700',
+        titleBarBg: 'bg-[#1f1f1f] border-b border-[#333333]',
+        activeTabBg: 'bg-[#0c0c0c] text-slate-100 border-t-2 border-t-amber-400',
+        canvasBg: 'bg-[#0c0c0c]',
+        promptPrefixColor: 'text-slate-200',
+        promptPathColor: 'text-slate-200',
+        cmdColor: 'text-white',
+        stdoutColor: 'text-[#cccccc]',
+        bannerColor: 'text-slate-400',
+        statusBg: 'bg-[#141414] border-t border-[#2a2a2a]',
+        tabTitle: `${selectedContext === 'current_user' ? effectiveUserLabel : 'Administrator'}: Command Prompt`,
+        badgeText: 'C:\\>',
+        badgeStyle: 'bg-amber-400 text-slate-950',
+      };
+    }
+    return {
+      frameBorder: isLightMode ? 'border-slate-800' : 'border-emerald-500/30',
+      titleBarBg: 'bg-[#181b20] border-b border-[#2a303b]',
+      activeTabBg: 'bg-[#0c0f14] text-emerald-100 border-t-2 border-t-emerald-400',
+      canvasBg: 'bg-[#0c0f14]',
+      promptPrefixColor: 'text-emerald-400',
+      promptPathColor: 'text-sky-300',
+      cmdColor: 'text-slate-100',
+      stdoutColor: 'text-slate-200',
+      bannerColor: 'text-emerald-300/75',
+      statusBg: 'bg-[#11161d] border-t border-slate-800',
+      tabTitle: `${effectiveUserLabel}@${effectiveHostLabel}: ~`,
+      badgeText: '$_',
+      badgeStyle: 'bg-emerald-500 text-slate-950',
+    };
+  }, [selectedShell, isLightMode, selectedContext, effectiveUserLabel, effectiveHostLabel]);
+
+  const anyTimedOut = useMemo(() => history.some((h) => h.result.timedOut), [history]);
+
   return (
-    <div className="space-y-4">
-      {/* Header & Execution Policy Summary Banner */}
-      <div className={`rounded-2xl border p-4 sm:p-5 ${cardSurface}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div
-              className={`p-2.5 rounded-xl border shrink-0 ${
-                isLightMode
-                  ? 'bg-teal-50 border-teal-200 text-teal-700'
-                  : 'bg-teal-500/15 border-teal-500/35 text-teal-300'
-              }`}
-            >
-              <Terminal className="w-5 h-5" />
-            </div>
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className={`text-base font-bold ${textPrimary}`}>
-                  {isEn ? 'Command Prompt & PowerShell' : 'خط فرمان (Command Prompt و PowerShell)'}
-                </h3>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
-                    isLightMode
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+    <div className="space-y-3">
+      {/* Compact Terminal Session Controls Toolbar */}
+      <div className={`rounded-2xl border p-3.5 ${cardSurface}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Context & Shell Switchers */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Execution Context Switcher (Domain Admin vs Current Logged-In User) */}
+            <div className="flex items-center gap-1">
+              <div
+                className={`inline-flex rounded-xl p-0.5 border ${
+                  isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeContext('domain_admin')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    selectedContext === 'domain_admin'
+                      ? 'bg-cyan-600 text-white shadow-sm'
+                      : `${textSecondary} hover:bg-white/10`
                   }`}
                 >
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>{isEn ? 'Full Audit Logged' : 'ثبت کامل در Audit Log'}</span>
-                </span>
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isEn ? 'Domain Admin' : 'دامین ادمین'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeContext('current_user')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    selectedContext === 'current_user'
+                      ? 'bg-violet-600 text-white shadow-sm'
+                      : `${textSecondary} hover:bg-white/10`
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isEn ? 'Current User' : 'کاربر جاری'}
+                    {detectedLoggedInUser ? ` (${detectedLoggedInUser.replace(/^.*\\/, '')})` : ''}
+                  </span>
+                </button>
               </div>
-              <p className={`text-xs leading-relaxed ${textMuted}`}>
-                {isEn
-                  ? 'Run authentic live CMD or PowerShell commands directly on the endpoint either as Domain Admin (workstation session credentials) or inside the currently logged-in interactive user desktop session.'
-                  : 'اجرای مستقیم دستورات واقعی Command Prompt و PowerShell روی سیستم کاربر؛ با قابلیت انتخاب اجرای دستور با دسترسی دامین ادمین (نشست متصل‌شده) یا داخل نشست کاربری لاگین‌شده فعلی سیستم.'}
-              </p>
+              <FieldInfoTooltip
+                title={isEn ? 'Execution Identity Context' : 'سطح دسترسی اجرای دستور'}
+                whatIsIt={
+                  isEn
+                    ? 'Determines whether terminal commands execute under your elevated Domain/Session credentials or inside the active desktop user session.'
+                    : 'تعیین می‌کند دستورات ترمینال با دسترسی ادمین دامین اجرا شوند یا در نشست تعاملی کاربر فعلی لاگین‌شده.'
+                }
+                whyNeeded={
+                  isEn
+                    ? 'User environment variables (%USERPROFILE%, HKCU, mapped drives, Kerberos tickets) only match the user session when run as Current User.'
+                    : 'متغیرهای محیطی کاربر، درایوهای مپ‌شده، رجیستری HKCU و تیکت‌های کربروس فقط در حالت کاربر جاری قابل بررسی دقیق هستند.'
+                }
+                example={
+                  isEn
+                    ? 'Use Domain Admin for system services/GPO/SFC; use Current User for "net use", "whoami /groups", and HKCU troubleshooting.'
+                    : 'برای سرویس‌ها و GPO از Domain Admin و برای بررسی "net use" یا "whoami" کاربر از Current User استفاده کنید.'
+                }
+                isLightMode={isLightMode}
+                isEn={isEn}
+              />
+            </div>
+
+            {/* Shell Selector (PowerShell / Command Prompt / Bash) */}
+            <div className="flex items-center gap-1">
+              <div
+                className={`inline-flex rounded-xl p-0.5 border ${
+                  isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeShell('powershell')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    selectedShell === 'powershell'
+                      ? 'bg-[#012456] text-sky-200 ring-1 ring-sky-400/60 shadow-sm'
+                      : `${textSecondary} hover:bg-white/10`
+                  }`}
+                >
+                  <span className="font-mono text-[10px] px-1 rounded bg-sky-500/20 text-sky-300">PS</span>
+                  <span>PowerShell</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeShell('cmd')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    selectedShell === 'cmd'
+                      ? 'bg-[#0c0c0c] text-amber-300 ring-1 ring-amber-400/50 shadow-sm'
+                      : `${textSecondary} hover:bg-white/10`
+                  }`}
+                >
+                  <span className="font-mono text-[10px] px-1 rounded bg-amber-500/20 text-amber-300">C:\&gt;</span>
+                  <span>Command Prompt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeShell('bash')}
+                  disabled={osFamily === 'windows'}
+                  title={
+                    osFamily === 'windows'
+                      ? isEn
+                        ? 'Bash is intended for Linux endpoints'
+                        : 'پوسته Bash مخصوص سیستم‌های لینوکسی است'
+                      : undefined
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    osFamily === 'windows' ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    selectedShell === 'bash'
+                      ? 'bg-emerald-700 text-white shadow-sm'
+                      : `${textSecondary} hover:bg-white/10`
+                  }`}
+                >
+                  <span className="font-mono text-[10px]">$_</span>
+                  <span>Bash</span>
+                </button>
+              </div>
+              <FieldInfoTooltip
+                title={isEn ? 'Windows Terminal Shell Engine' : 'موتور پوسته ترمینال ویندوز'}
+                whatIsIt={
+                  isEn
+                    ? 'Switches the terminal between Windows PowerShell (powershell.exe), Command Prompt (cmd.exe), or Linux Bash.'
+                    : 'پوسته ترمینال را بین Windows PowerShell، Command Prompt (cmd.exe) و Bash لینوکس جابه‌جا می‌کند.'
+                }
+                whyNeeded={
+                  isEn
+                    ? 'Tab IntelliSense, prompt style, and execution wrapper adapt automatically to the selected shell.'
+                    : 'هوش مصنوعی تکمیل دستور (Tab IntelliSense)، ظاهر پرامت و نحوه اجرا دقیقاً بر اساس پوسته انتخابی تغییر می‌کند.'
+                }
+                example={
+                  isEn
+                    ? 'Press Tab in PowerShell for live TabExpansion2 cmdlets/paths, or Tab in CMD for folder/executable completion.'
+                    : 'در PowerShell کلید Tab دستورات و پارامترها را تکمیل می‌کند و در CMD مسیر فایل‌ها و ابزارها را پیشنهاد می‌دهد.'
+                }
+                isLightMode={isLightMode}
+                isEn={isEn}
+              />
+            </div>
+
+            {/* Timeout Compact Selector */}
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] ${
+                isLightMode ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950 border-slate-800 text-slate-200'
+              }`}
+            >
+              <Timer className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <select
+                value={timeoutSeconds}
+                onChange={(e) => onChangeTimeoutSeconds(Number(e.target.value) || 30)}
+                aria-label={isEn ? 'Command Timeout' : 'زمان انتظار دستور'}
+                className="bg-transparent font-mono font-semibold focus:outline-none cursor-pointer"
+              >
+                <option value={15} className="bg-slate-900 text-white">15s</option>
+                <option value={30} className="bg-slate-900 text-white">30s</option>
+                <option value={60} className="bg-slate-900 text-white">60s</option>
+                <option value={120} className="bg-slate-900 text-white">120s</option>
+              </select>
             </div>
           </div>
 
-          {/* Target & Active Identity Badges */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${subSurface}`}
-              dir="ltr"
+          {/* Right: Quick Templates Drawer, Export, Clear */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowSnippetsBar((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
+                showSnippetsBar
+                  ? isLightMode
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : isLightMode
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
             >
-              <Server className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-              <span className={`font-mono font-semibold ${textPrimary}`}>
-                {targetIp.trim() || '—'}
-                {hostname ? ` (${hostname})` : ''}
-              </span>
-            </div>
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${subSurface}`}
-              dir="ltr"
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span>{isEn ? 'Quick Commands' : 'الگوهای آماده'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyFullTranscript}
+              disabled={visibleHistory.length === 0}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition ${
+                visibleHistory.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                isLightMode
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-              <span className={textMuted}>Admin:</span>
-              <span className={`font-mono font-semibold ${textPrimary}`}>{sessionUsername.trim() || '—'}</span>
-            </div>
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${subSurface}`}
-              dir="ltr"
+              {copiedId === 'full_transcript' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedId === 'full_transcript' ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportTranscript}
+              disabled={history.length === 0}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition ${
+                history.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                isLightMode
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
             >
-              <Monitor className="w-3.5 h-3.5 text-violet-500 shrink-0" />
-              <span className={textMuted}>Active User:</span>
-              <span className={`font-mono font-semibold ${detectedLoggedInUser ? textPrimary : textMuted}`}>
-                {detectedLoggedInUser || (isEn ? 'Not detected' : 'تشخیص داده نشده')}
-              </span>
-            </div>
+              <Download className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Export .TXT' : 'خروجی .TXT'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleClearConsole}
+              title={isEn ? 'Clear terminal display (Ctrl+L or type cls)' : 'پاک کردن صفحه ترمینال (Ctrl+L یا cls)'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
+                isLightMode
+                  ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              <span>cls</span>
+            </button>
+
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearHistory}
+                title={isEn ? 'Purge session command history' : 'حذف کامل تاریخچه دستورات نشست'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Collapsible Quick Diagnostic Snippets Strip */}
+        {showSnippetsBar && (
+          <div
+            className={`mt-3 pt-3 border-t flex flex-wrap items-center gap-1.5 ${
+              isLightMode ? 'border-slate-200' : 'border-slate-800'
+            }`}
+          >
+            <span className={`text-[10px] font-bold uppercase tracking-wider me-1 ${textMuted}`}>
+              {isEn ? 'Insert into prompt:' : 'درج در ترمینال:'}
+            </span>
+            {snippets.map((snip) => (
+              <button
+                key={snip.id}
+                type="button"
+                onClick={() => {
+                  setCommandInput(snip.command);
+                  setCursorPos(snip.command.length);
+                  setIsPopupOpen(false);
+                  requestAnimationFrame(() => {
+                    inputRef.current?.focus();
+                    inputRef.current?.setSelectionRange(snip.command.length, snip.command.length);
+                  });
+                }}
+                title={snip.command}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-slate-50 hover:bg-cyan-50 border-slate-200 hover:border-cyan-300 text-slate-700 hover:text-cyan-800'
+                    : 'bg-slate-950 hover:bg-cyan-500/15 border-slate-800 hover:border-cyan-500/40 text-slate-200 hover:text-cyan-200'
+                }`}
+              >
+                <Zap className="w-3 h-3 text-amber-500 shrink-0" />
+                <span>{isEn ? snip.labelEn : snip.labelFa}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Credentials / RBAC Warning if missing */}
+      {/* Missing Credentials Banner */}
       {!hasCredentials && (
         <div
-          className={`rounded-xl border p-3.5 flex items-start gap-2.5 text-xs ${
+          className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
             isLightMode
               ? 'bg-amber-50 border-amber-200 text-amber-900'
-              : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+              : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
           }`}
         >
-          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
           <span>
             {isEn
-              ? 'Enter the target workstation IP and ephemeral admin/session credentials in the connection bar above before executing remote commands.'
-              : 'برای اجرای دستور روی سیستم کاربر، ابتدا IP سیستم مقصد و نام کاربری/رمز نشست را در کادر بالای صفحه وارد کنید.'}
+              ? 'Enter Target IP and Domain Admin / Remote credentials in the connection header above to execute commands and enable live endpoint Tab IntelliSense. Built-in syntax autocomplete remains active.'
+              : 'برای اجرای دستورات و تکمیل زنده مسیرهای سیستم مقصد، IP مقصد و نام‌کاربری/رمز را در کادر اتصال بالا وارد کنید. تکمیل هوشمند سینتکس همچنان فعال است.'}
           </span>
         </div>
       )}
 
-      {/* Shell & Execution Identity Control Panel */}
-      <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {/* 1. Shell Engine Selector */}
-          <div className={`rounded-xl border p-3.5 space-y-2.5 ${subSurface}`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Terminal className="w-4 h-4 text-teal-500 shrink-0" />
-                <span className={`text-xs font-bold ${textPrimary}`}>
-                  {isEn ? '1. Command Shell Interpreter' : '۱. انتخاب پوسته دستوری (Shell)'}
-                </span>
-                <FieldInfoTooltip
-                  isEn={isEn}
-                  isLightMode={isLightMode}
-                  title={isEn ? 'Shell Interpreter' : 'انتخاب پوسته دستوری'}
-                  infoWhatEn="Choose whether your command runs through Windows PowerShell (powershell.exe), Windows Command Prompt (cmd.exe), or Linux Bash."
-                  infoWhatFa="تعیین می‌کند دستور شما توسط موتور Windows PowerShell، خط فرمان کلاسیک Command Prompt (CMD) یا پوسته Bash لینوکس اجرا شود."
-                  infoWhyEn="Some troubleshooting utilities and batch syntax (like net use, %USERNAME%, chkdsk flags) behave differently in CMD vs PowerShell object pipelines."
-                  infoWhyFa="برخی دستورات قدیمی، متغیرهای %ENV% و اسکریپت‌های مدیریتی در CMD یا PowerShell رفتار و سینتکس متفاوتی دارند."
-                  infoExampleEn="PowerShell: Get-Service Spooler | CMD: gpresult /r"
-                  infoExampleFa="PowerShell: Get-Service Spooler | CMD: gpresult /r"
-                />
-              </div>
-              {osFamily !== 'unknown' && (
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
-                    osFamily === 'linux'
-                      ? isLightMode
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                      : isLightMode
-                      ? 'bg-sky-50 border-sky-200 text-sky-700'
-                      : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
-                  }`}
-                >
-                  {osFamily === 'linux' ? 'Linux Target' : 'Windows Target'}
-                </span>
-              )}
+      {/* =================================================================== */}
+      {/* AUTHENTIC WINDOWS TERMINAL CONSOLE                                  */}
+      {/* =================================================================== */}
+      <div
+        className={`rounded-xl border overflow-hidden shadow-2xl ${terminalTheme.frameBorder}`}
+        dir="ltr"
+      >
+        {/* Windows Terminal Titlebar & Tab Header */}
+        <div className={`flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2 ${terminalTheme.titleBarBg}`}>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {/* Active Windows Terminal Tab */}
+            <div
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-medium min-w-0 max-w-md ${terminalTheme.activeTabBg}`}
+            >
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-extrabold shrink-0 ${terminalTheme.badgeStyle}`}
+              >
+                {terminalTheme.badgeText}
+              </span>
+              <span className="truncate">{terminalTheme.tabTitle}</span>
+              <span className="text-[10px] text-slate-400 font-mono truncate hidden sm:inline">
+                — {effectiveHostLabel}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {[
-                {
-                  id: 'powershell' as HelpdeskRemoteShellType,
-                  titleEn: 'PowerShell',
-                  titleFa: 'PowerShell',
-                  subEn: osFamily === 'linux' ? 'pwsh (if installed)' : 'powershell.exe',
-                  subFa: osFamily === 'linux' ? 'pwsh (در صورت نصب)' : 'powershell.exe',
-                  activeCls: isLightMode
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                    : 'bg-indigo-500/25 text-indigo-200 border-indigo-400/60 shadow-sm',
-                },
-                {
-                  id: 'cmd' as HelpdeskRemoteShellType,
-                  titleEn: 'Command Prompt',
-                  titleFa: 'Command Prompt (CMD)',
-                  subEn: 'cmd.exe /d /c',
-                  subFa: 'cmd.exe /d /c',
-                  activeCls: isLightMode
-                    ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                    : 'bg-amber-500/25 text-amber-200 border-amber-400/60 shadow-sm',
-                },
-                {
-                  id: 'bash' as HelpdeskRemoteShellType,
-                  titleEn: 'Bash (Linux)',
-                  titleFa: 'Bash (لینوکس)',
-                  subEn: '/bin/bash -lc',
-                  subFa: '/bin/bash -lc',
-                  activeCls: isLightMode
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                    : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60 shadow-sm',
-                },
-              ].map((opt) => {
-                const isSelected = selectedShell === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={running}
-                    onClick={() => onChangeShell(opt.id)}
-                    className={`text-start px-3 py-2.5 rounded-xl border transition cursor-pointer disabled:opacity-60 ${
-                      isSelected
-                        ? opt.activeCls
-                        : isLightMode
-                        ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
-                        : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-200'
-                    }`}
-                  >
-                    <div className="text-xs font-bold truncate">{isEn ? opt.titleEn : opt.titleFa}</div>
-                    <div
-                      className={`text-[10px] font-mono truncate mt-0.5 ${
-                        isSelected ? 'opacity-90' : textMuted
-                      }`}
-                      dir="ltr"
-                    >
-                      {isEn ? opt.subEn : opt.subFa}
-                    </div>
-                  </button>
-                );
-              })}
+            {/* Quick Shell Tabs inside Windows Terminal Header */}
+            <div className="hidden md:flex items-center gap-1 pb-1 px-1">
+              {selectedShell !== 'powershell' && (
+                <button
+                  type="button"
+                  onClick={() => onChangeShell('powershell')}
+                  className="px-2 py-1 rounded text-[11px] font-mono text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                >
+                  + PowerShell
+                </button>
+              )}
+              {selectedShell !== 'cmd' && (
+                <button
+                  type="button"
+                  onClick={() => onChangeShell('cmd')}
+                  className="px-2 py-1 rounded text-[11px] font-mono text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                >
+                  + Command Prompt
+                </button>
+              )}
             </div>
           </div>
 
-          {/* 2. Execution Access Context Selector (Domain Admin vs Current Logged-In User) */}
-          <div className={`rounded-xl border p-3.5 space-y-2.5 ${subSurface}`}>
-            <div className="flex items-center gap-1.5">
-              <UserCheck className="w-4 h-4 text-teal-500 shrink-0" />
-              <span className={`text-xs font-bold ${textPrimary}`}>
-                {isEn ? '2. Execution Access Context (Run As)' : '۲. سطح دسترسی اجرای دستور (Run As)'}
-              </span>
-              <FieldInfoTooltip
-                isEn={isEn}
-                isLightMode={isLightMode}
-                title={isEn ? 'Execution Access Context' : 'سطح دسترسی اجرای دستور'}
-                infoWhatEn="Controls whether the command runs with the remote Domain Admin / elevated session account or inside the active desktop user session on the workstation."
-                infoWhatFa="مشخص می‌کند دستور با حساب دامین ادمین (اعتبار نشست مدیریتی) اجرا شود یا مستقیم در نشست کاربری که هم‌اکنون پشت سیستم لاگین است."
-                infoWhyEn="User-scoped diagnostics (gpresult /r user policies, HKCU registry, mapped network drives, %APPDATA%, Kerberos tickets) must run as the Current Logged-In User to reflect what the user actually experiences."
-                infoWhyFa="بررسی مشکلات مختص کاربر (مثل درایوهای مپ‌شده، رجیستری HKCU، پوشه AppData، تیکت Kerberos یا GPO کاربر) فقط در حالت «کاربر جاری» نتیجه واقعی می‌دهد، در حالی که تعمیرات سیستمی نیازمند «دامین ادمین» است."
-                infoExampleEn="Current User: net use / klist | Domain Admin: sc query / netsh"
-                infoExampleFa="کاربر جاری: net use / klist | دامین ادمین: netsh / sfc"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {/* Right Header Metadata: Live CWD Jump & Endpoint Status */}
+          <div className="flex items-center gap-2 pb-1.5">
+            {showCwdEditor ? (
+              <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5">
+                <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
+                <input
+                  type="text"
+                  value={cwdDraft}
+                  onChange={(e) => setCwdDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      onChangeWorkingDirectory(cwdDraft.trim());
+                      setShowCwdEditor(false);
+                      inputRef.current?.focus();
+                    } else if (e.key === 'Escape') {
+                      setCwdDraft(workingDirectory);
+                      setShowCwdEditor(false);
+                    }
+                  }}
+                  placeholder={osFamily === 'linux' ? '/var/log' : 'C:\\Windows\\System32'}
+                  className="w-44 bg-transparent text-[11px] font-mono text-slate-100 focus:outline-none"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeWorkingDirectory(cwdDraft.trim());
+                    setShowCwdEditor(false);
+                    inputRef.current?.focus();
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 text-[10px] font-bold px-1 cursor-pointer"
+                >
+                  OK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCwdDraft(workingDirectory);
+                    setShowCwdEditor(false);
+                  }}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                disabled={running}
-                onClick={() => onChangeContext('domain_admin')}
-                className={`text-start px-3.5 py-2.5 rounded-xl border transition cursor-pointer disabled:opacity-60 ${
-                  selectedContext === 'domain_admin'
-                    ? isLightMode
-                      ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
-                      : 'bg-teal-500/25 text-teal-100 border-teal-400/60 shadow-sm'
-                    : isLightMode
-                    ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
-                    : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-200'
-                }`}
+                onClick={() => {
+                  setCwdDraft(workingDirectory);
+                  setShowCwdEditor(true);
+                }}
+                title={isEn ? 'Click to set initial Working Directory manually' : 'برای تنظیم دستی مسیر کاری کلیک کنید'}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-mono text-slate-300 max-w-[220px] truncate cursor-pointer transition"
               >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isEn ? 'Domain Admin / Session Admin' : 'دامین ادمین (دسترسی نشست)'}</span>
-                </div>
-                <div
-                  className={`text-[10px] font-mono truncate mt-0.5 ${
-                    selectedContext === 'domain_admin' ? 'opacity-90' : textMuted
-                  }`}
-                  dir="ltr"
-                >
-                  {sessionUsername.trim() || (isEn ? 'Elevated session account' : 'حساب ادمین نشست')}
-                </div>
+                <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="truncate">{displayCwd}</span>
               </button>
+            )}
 
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => onChangeContext('current_user')}
-                className={`text-start px-3.5 py-2.5 rounded-xl border transition cursor-pointer disabled:opacity-60 ${
-                  selectedContext === 'current_user'
-                    ? isLightMode
-                      ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
-                      : 'bg-violet-500/25 text-violet-100 border-violet-400/60 shadow-sm'
-                    : isLightMode
-                    ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
-                    : 'bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-200'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>{isEn ? 'Current Logged-In User' : 'کاربر جاری سیستم (Active User)'}</span>
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
+              {selectedContext === 'current_user' ? (
+                <Monitor className="w-3 h-3 text-violet-400" />
+              ) : (
+                <Server className="w-3 h-3 text-cyan-400" />
+              )}
+              <span>{targetIp || 'No IP'}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Terminal Viewport (Interactive Console Canvas) */}
+        <div
+          ref={viewportRef}
+          onClick={focusTerminalInput}
+          className={`relative ${terminalTheme.canvasBg} px-4 py-3.5 font-mono text-[13px] leading-[1.48] min-h-[430px] max-h-[600px] overflow-y-auto cursor-text select-text`}
+        >
+          {/* Authentic Shell Header Banner */}
+          <div className={`mb-3 text-xs select-none space-y-0.5 ${terminalTheme.bannerColor}`}>
+            {selectedShell === 'powershell' ? (
+              <>
+                <div className="font-semibold text-slate-100">Windows PowerShell (Remote Agentless Session)</div>
+                <div>
+                  Host: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'}) • Context:{' '}
+                  <span className="text-sky-300 font-semibold">
+                    {selectedContext === 'current_user'
+                      ? `Current User (${effectiveUserLabel})`
+                      : `Domain Admin (${effectiveUserLabel})`}
+                  </span>
                 </div>
-                <div
-                  className={`text-[10px] font-mono truncate mt-0.5 ${
-                    selectedContext === 'current_user' ? 'opacity-90' : textMuted
-                  }`}
-                  dir="ltr"
-                >
-                  {detectedLoggedInUser || (isEn ? 'Detected live on endpoint' : 'تشخیص خودکار کاربر فعال')}
+              </>
+            ) : selectedShell === 'cmd' ? (
+              <>
+                <div className="text-slate-200">Microsoft Windows Command Prompt [Agentless Remote Console]</div>
+                <div>
+                  Target: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'}) • Context:{' '}
+                  <span className="text-amber-300 font-semibold">
+                    {selectedContext === 'current_user'
+                      ? `Current User (${effectiveUserLabel})`
+                      : `Domain Admin (${effectiveUserLabel})`}
+                  </span>
                 </div>
-              </button>
+              </>
+            ) : (
+              <>
+                <div className="text-emerald-200 font-semibold">Linux Remote Interactive Shell ({selectedShell})</div>
+                <div>
+                  Target: <span className="text-white">{effectiveHostLabel}</span> ({targetIp || 'unconnected'})
+                </div>
+              </>
+            )}
+            <div className="text-[11px] opacity-80">
+              {isEn
+                ? 'Press Tab for IntelliSense autocomplete • Up/Down for command history • Ctrl+L or "cls" to clear • Ctrl+C to cancel line.'
+                : 'Tab: تکمیل هوشمند دستور • ↑/↓: تاریخچه دستورات • Ctrl+L یا cls: پاک کردن صفحه • Ctrl+C: لغو خط فعلی.'}
             </div>
+          </div>
 
-            {selectedContext === 'current_user' && !detectedLoggedInUser && (
+          {/* Chronological Command & Output Stream */}
+          <div className="space-y-3">
+            {visibleHistory.map((entry, idx) => {
+              const r = entry.result;
+              const entryPrompt = buildPromptText(
+                r.shell,
+                r.workingDirectory || r.resolvedWorkingDirectory,
+                r.executedAs,
+                r.hostname || effectiveHostLabel,
+                r.osFamily
+              );
+              const isEntryCopied = copiedId === entry.id;
+              const combineEntry = [
+                `${entryPrompt} ${r.command}`,
+                r.stdout?.trimEnd(),
+                r.stderr ? `[STDERR]\n${r.stderr.trimEnd()}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n');
+
+              const noticesHere = localNotices.filter((n) => n.afterHistoryCount === clearedBeforeCount + idx);
+
+              return (
+                <React.Fragment key={entry.id}>
+                  {noticesHere.map((n) => (
+                    <div key={n.id} className="whitespace-pre-wrap break-all">
+                      <span className={terminalTheme.promptPathColor}>{n.prompt} </span>
+                      <span className={n.kind === 'interrupt' ? 'text-amber-300' : 'text-slate-400'}>{n.text}</span>
+                    </div>
+                  ))}
+
+                  <div className="group space-y-1">
+                    {/* Executed Prompt Line + Subtle Hover Actions */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex-1 min-w-0 whitespace-pre-wrap break-all">
+                        <span className={`font-semibold select-none ${terminalTheme.promptPrefixColor}`}>
+                          {entryPrompt}{' '}
+                        </span>
+                        <span className={terminalTheme.cmdColor}>{r.command}</span>
+                      </div>
+
+                      <div className="shrink-0 flex items-center gap-1.5 opacity-60 group-hover:opacity-100 transition-opacity select-none text-[10px]">
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-semibold ${
+                            r.timedOut
+                              ? 'bg-amber-500/25 text-amber-300'
+                              : r.exitCode === 0
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/25 text-rose-300'
+                          }`}
+                        >
+                          {r.timedOut ? 'TIMEOUT' : `exit ${r.exitCode}`} • {r.durationMs}ms
+                        </span>
+                        {r.executedAs && (
+                          <span className="hidden sm:inline text-slate-400">{r.executedAs}</span>
+                        )}
+                        <span className="hidden md:inline text-slate-500">
+                          {formatTimeShort(r.executedAt, isEn)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCopy(entry.id, combineEntry);
+                          }}
+                          title="Copy output"
+                          className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
+                        >
+                          {isEntryCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* STDOUT */}
+                    {r.stdout ? (
+                      <pre className={`whitespace-pre-wrap break-words font-mono text-[13px] leading-[1.45] ${terminalTheme.stdoutColor}`}>
+                        {r.stdout.replace(/\n$/, '')}
+                      </pre>
+                    ) : null}
+                    {r.stdoutTruncated && (
+                      <div className="text-[11px] text-amber-300">[STDOUT truncated at 128 KB]</div>
+                    )}
+
+                    {/* STDERR */}
+                    {r.stderr ? (
+                      <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-[1.45] text-[#ff6b6b]">
+                        {r.stderr.replace(/\n$/, '')}
+                      </pre>
+                    ) : null}
+                    {r.stderrTruncated && (
+                      <div className="text-[11px] text-amber-300">[STDERR truncated at 128 KB]</div>
+                    )}
+
+                    {/* CWD Update Note when directory changed */}
+                    {r.resolvedWorkingDirectory &&
+                      r.workingDirectory &&
+                      r.resolvedWorkingDirectory.toLowerCase() !== r.workingDirectory.toLowerCase() && (
+                        <div className="text-[11px] text-sky-300/80">
+                          ↳ Working directory changed to: {r.resolvedWorkingDirectory}
+                        </div>
+                      )}
+
+                    {/* Non-zero / empty output hint */}
+                    {!r.stdout && !r.stderr && r.timedOut && (
+                      <div className="text-xs text-amber-300">
+                        Command timed out after {timeoutSeconds}s with no console output.
+                      </div>
+                    )}
+                    {!r.stdout && !r.stderr && !r.timedOut && r.exitCode !== 0 && (
+                      <div className="text-xs text-rose-300">
+                        Command exited with code {r.exitCode} and produced no output.
+                      </div>
+                    )}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+
+            {/* Trailing local notices (^C etc.) after latest command */}
+            {localNotices
+              .filter((n) => n.afterHistoryCount >= clearedBeforeCount + visibleHistory.length)
+              .map((n) => (
+                <div key={n.id} className="whitespace-pre-wrap break-all">
+                  <span className={terminalTheme.promptPathColor}>{n.prompt} </span>
+                  <span className={n.kind === 'interrupt' ? 'text-amber-300' : 'text-slate-400'}>{n.text}</span>
+                </div>
+              ))}
+
+            {/* Execution Error Inline Console Line */}
+            {error && (
+              <div className="rounded border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="whitespace-pre-wrap break-words">{error}</span>
+              </div>
+            )}
+          </div>
+
+          {/* =============================================================== */}
+          {/* LIVE INTERACTIVE PROMPT ROW + INTELLISENSE POPUP                */}
+          {/* =============================================================== */}
+          <div className="relative mt-3 pt-1">
+            {/* Floating IntelliSense Completion Menu */}
+            {isPopupOpen && suggestions.length > 0 && (
               <div
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1.5 ${
-                  isLightMode
-                    ? 'bg-amber-50 border-amber-200 text-amber-800'
-                    : 'bg-amber-950/30 border-amber-500/35 text-amber-200'
-                }`}
+                onClick={(e) => e.stopPropagation()}
+                className="mb-2 rounded-lg border border-slate-700 bg-[#181c24]/98 shadow-2xl overflow-hidden max-w-2xl"
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <div className="flex items-center justify-between px-2.5 py-1 bg-[#202632] border-b border-slate-700/80 text-[10px] text-slate-300">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sky-300">IntelliSense</span>
+                    <span>
+                      ({suggestions.length} {suggestions.length === 1 ? 'match' : 'matches'})
+                    </span>
+                    {loadingRemoteComplete && (
+                      <span className="inline-flex items-center gap-1 text-amber-300">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        querying endpoint...
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-slate-400 hidden sm:inline">
+                    Tab: insert • ↑↓: choose • Enter: execute • Esc: close
+                  </span>
+                </div>
+
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70">
+                  {suggestions.map((item, sIdx) => {
+                    const active = sIdx === selectedSuggestionIdx;
+                    const badgeColor =
+                      item.kind === 'Cmdlet'
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/35'
+                        : item.kind === 'Parameter'
+                        ? 'bg-violet-500/20 text-violet-300 border-violet-500/35'
+                        : item.kind === 'ProviderContainer'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/35'
+                        : item.kind === 'ProviderItem'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+                        : item.kind === 'History'
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/35'
+                        : 'bg-slate-700/60 text-slate-200 border-slate-600';
+
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          acceptSuggestion(item);
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                          active ? 'bg-sky-600/30 text-white' : 'hover:bg-white/5 text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {item.kind === 'ProviderContainer' ? (
+                            <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          ) : item.kind === 'ProviderItem' ? (
+                            <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : item.kind === 'History' ? (
+                            <HistoryIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          )}
+                          <span className="font-mono font-semibold truncate">{item.listItemText}</span>
+                          <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase shrink-0 ${badgeColor}`}>
+                            {item.kind === 'ProviderContainer'
+                              ? 'DIR'
+                              : item.kind === 'ProviderItem'
+                              ? 'FILE'
+                              : item.kind}
+                          </span>
+                          {item.source === 'remote' && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase shrink-0">
+                              LIVE
+                            </span>
+                          )}
+                        </div>
+                        {item.detail && (
+                          <span className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                            {item.detail}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {running ? (
+              <div className="flex items-center gap-2 text-sky-300 text-xs py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 <span>
-                  {isEn
-                    ? 'Active desktop user has not been cached yet — it will be verified live on the endpoint when you execute.'
-                    : 'نام کاربر لاگین‌شده هنوز کش نشده است؛ هنگام اجرای دستور به صورت زنده روی سیستم بررسی می‌شود (در صورت عدم لاگین کاربر، خطا برگردانده می‌شود).'}
+                  Executing on {targetIp} as {selectedContext === 'current_user' ? 'Current Logged-In User' : 'Domain Admin'}...
                 </span>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2">
+                <span className={`font-semibold select-none shrink-0 pt-[1px] ${terminalTheme.promptPrefixColor}`}>
+                  {activePrompt}
+                </span>
+
+                <div className="relative flex-1 min-w-0">
+                  {/* Inline Ghost Suggestion Overlay (for single-line cursor-at-end completion) */}
+                  {inlineGhostSuffix && !commandInput.includes('\n') && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 font-mono text-[13px] leading-[1.48] whitespace-pre overflow-hidden"
+                    >
+                      <span className="invisible">{commandInput}</span>
+                      <span className="text-white/35">{inlineGhostSuffix}</span>
+                    </div>
+                  )}
+
+                  <textarea
+                    ref={inputRef}
+                    rows={1}
+                    value={commandInput}
+                    disabled={!canExecuteCommands}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const pos = e.target.selectionStart ?? val.length;
+                      setCommandInput(val);
+                      setCursorPos(pos);
+                      setHistoryNavIdx(-1);
+                      lastAppliedTabRef.current = null;
+                      refreshLocalIntelliSense(val, pos, false);
+                    }}
+                    onClick={(e) => {
+                      const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
+                      setCursorPos(pos);
+                    }}
+                    onKeyUp={(e) => {
+                      const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
+                      setCursorPos(pos);
+                    }}
+                    onKeyDown={(e) => {
+                      // Tab / Shift+Tab: IntelliSense Trigger & Accept
+                      if (e.key === 'Tab') {
+                        e.preventDefault();
+                        void handleTabTrigger(e.shiftKey);
+                        return;
+                      }
+
+                      // Ctrl+Space: Force IntelliSense Popup + Remote Completion
+                      if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
+                        e.preventDefault();
+                        const pos = (e.target as HTMLTextAreaElement).selectionStart ?? commandInput.length;
+                        refreshLocalIntelliSense(commandInput, pos, true);
+                        void fetchAndMergeRemoteCompletions(commandInput, pos, false);
+                        return;
+                      }
+
+                      // Ctrl+L: Clear Console Screen
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+                        e.preventDefault();
+                        handleClearConsole();
+                        return;
+                      }
+
+                      // Ctrl+C: Cancel current line when no text selected
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+                        const sel = window.getSelection?.()?.toString();
+                        if (!sel) {
+                          e.preventDefault();
+                          setLocalNotices((prev) => [
+                            ...prev,
+                            {
+                              id: `cc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                              afterHistoryCount: chronologicalAll.length,
+                              prompt: activePrompt,
+                              text: `${commandInput}^C`,
+                              kind: 'interrupt',
+                            },
+                          ]);
+                          setCommandInput('');
+                          setCursorPos(0);
+                          setIsPopupOpen(false);
+                          setHistoryNavIdx(-1);
+                        }
+                        return;
+                      }
+
+                      // Escape: Close IntelliSense popup
+                      if (e.key === 'Escape') {
+                        if (isPopupOpen) {
+                          e.preventDefault();
+                          setIsPopupOpen(false);
+                        }
+                        return;
+                      }
+
+                      // RightArrow at end of line: Accept inline ghost suggestion
+                      if (
+                        e.key === 'ArrowRight' &&
+                        inlineGhostSuffix &&
+                        cursorPos === commandInput.length &&
+                        !commandInput.includes('\n')
+                      ) {
+                        const top = suggestions[selectedSuggestionIdx] || suggestions[0];
+                        if (top) {
+                          e.preventDefault();
+                          acceptSuggestion(top);
+                          return;
+                        }
+                      }
+
+                      // ArrowUp / ArrowDown: Popup navigation OR Command History Recall
+                      if (e.key === 'ArrowUp') {
+                        if (isPopupOpen && suggestions.length > 0) {
+                          e.preventDefault();
+                          setSelectedSuggestionIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                          return;
+                        }
+                        if (!commandInput.includes('\n') && recentCommandStrings.length > 0) {
+                          e.preventDefault();
+                          if (historyNavIdx === -1) {
+                            setHistoryDraftBackup(commandInput);
+                          }
+                          const nextHistIdx = Math.min(recentCommandStrings.length - 1, historyNavIdx + 1);
+                          const chosen = recentCommandStrings[nextHistIdx];
+                          if (chosen !== undefined) {
+                            setHistoryNavIdx(nextHistIdx);
+                            setCommandInput(chosen);
+                            setCursorPos(chosen.length);
+                            requestAnimationFrame(() => {
+                              inputRef.current?.setSelectionRange(chosen.length, chosen.length);
+                            });
+                          }
+                          return;
+                        }
+                      }
+
+                      if (e.key === 'ArrowDown') {
+                        if (isPopupOpen && suggestions.length > 0) {
+                          e.preventDefault();
+                          setSelectedSuggestionIdx((i) => (i + 1) % suggestions.length);
+                          return;
+                        }
+                        if (!commandInput.includes('\n') && historyNavIdx >= 0) {
+                          e.preventDefault();
+                          const nextHistIdx = historyNavIdx - 1;
+                          if (nextHistIdx < 0) {
+                            setHistoryNavIdx(-1);
+                            setCommandInput(historyDraftBackup);
+                            setCursorPos(historyDraftBackup.length);
+                            requestAnimationFrame(() => {
+                              inputRef.current?.setSelectionRange(historyDraftBackup.length, historyDraftBackup.length);
+                            });
+                          } else {
+                            const chosen = recentCommandStrings[nextHistIdx] || '';
+                            setHistoryNavIdx(nextHistIdx);
+                            setCommandInput(chosen);
+                            setCursorPos(chosen.length);
+                            requestAnimationFrame(() => {
+                              inputRef.current?.setSelectionRange(chosen.length, chosen.length);
+                            });
+                          }
+                          return;
+                        }
+                      }
+
+                      // Enter executes command; Shift+Enter adds newline
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleRunCommand();
+                      }
+                    }}
+                    placeholder={
+                      !hasCredentials
+                        ? 'Connect endpoint above to run commands (Tab autocomplete ready)...'
+                        : 'Type command... (Tab for IntelliSense, Enter to run, Shift+Enter for newline)'
+                    }
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    className={`w-full resize-none overflow-hidden bg-transparent font-mono text-[13px] leading-[1.48] focus:outline-none placeholder:text-white/30 caret-white ${terminalTheme.cmdColor}`}
+                  />
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Optional Working Directory + Timeout Row */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-8 space-y-1">
-            <div className="flex items-center gap-1.5">
-              <FolderOpen className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-              <label className={`text-[11px] font-semibold ${textSecondary}`}>
-                {isEn ? 'Working Directory (Optional)' : 'مسیر کاری / پوشه شروع دستور (اختیاری)'}
-              </label>
-              <FieldInfoTooltip
-                isEn={isEn}
-                isLightMode={isLightMode}
-                title={isEn ? 'Working Directory' : 'مسیر کاری (Working Directory)'}
-                infoWhatEn="Optional folder path where CMD or PowerShell begins executing the command on the endpoint. Leave empty for the target account default profile directory."
-                infoWhatFa="مسیر پوشه‌ای که دستور از داخل آن روی سیستم مقصد اجرا می‌شود. اگر خالی بگذارید به‌طور پیش‌فرض از پروفایل حساب اجراکننده استفاده می‌شود."
-                infoWhyEn="Remote commands execute statelessly per run; setting a working directory avoids needing manual cd prefixes."
-                infoWhyFa="هر اجرا به صورت مستقل انجام می‌شود؛ با تعیین این مسیر دیگر نیازی به نوشتن دستور cd در ابتدای هر فرمان نخواهید داشت."
-                infoExampleEn="C:\\Windows\\System32 or %USERPROFILE%\\Desktop or /var/log"
-                infoExampleFa="C:\\Windows\\System32 یا %USERPROFILE%\\Desktop یا /var/log"
-              />
-            </div>
-            <input
-              type="text"
-              dir="ltr"
-              value={workingDirectory}
-              disabled={running}
-              onChange={(e) => onChangeWorkingDirectory(e.target.value)}
-              placeholder={
-                selectedShell === 'bash'
-                  ? isEn
-                    ? 'Default user home (e.g. /var/log or /opt)'
-                    : 'پیش‌فرض دایرکتوری کاربر (مثلاً /var/log)'
-                  : isEn
-                  ? 'Default profile folder (e.g. C:\\Windows\\System32 or %USERPROFILE%)'
-                  : 'پیش‌فرض پروفایل کاربر (مثلاً C:\\Windows\\System32 یا %USERPROFILE%)'
-              }
-              className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none transition ${
-                isLightMode
-                  ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-teal-500'
-                  : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-teal-400'
-              }`}
-            />
-          </div>
-
-          <div className="md:col-span-4 space-y-1">
-            <div className="flex items-center gap-1.5">
-              <Timer className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-              <label className={`text-[11px] font-semibold ${textSecondary}`}>
-                {isEn ? 'Execution Timeout (5–120 sec)' : 'محدودیت زمان اجرا (۵ تا ۱۲۰ ثانیه)'}
-              </label>
-              <FieldInfoTooltip
-                isEn={isEn}
-                isLightMode={isLightMode}
-                title={isEn ? 'Execution Timeout' : 'محدودیت زمان اجرا'}
-                infoWhatEn="Maximum seconds the endpoint waits for your command before forcefully terminating the child process tree and returning partial output."
-                infoWhatFa="حداکثر زمان مجاز به ثانیه برای اتمام دستور؛ در صورت طولانی شدن، پروسس متوقف شده و خروجی تا آن لحظه همراه با کد ۱۲۴ برگردانده می‌شود."
-                infoWhyEn="Prevents hanging interactive prompts or endless commands (like ping -t) from locking the remote session."
-                infoWhyFa="از قفل شدن نشست یا بی‌نهایت ماندن دستوراتی مثل ping -t جلوگیری می‌کند."
-                infoExampleEn="30s for quick checks, 90–120s for gpresult / dism queries"
-                infoExampleFa="۳۰ ثانیه برای دستورات سریع، ۹۰ تا ۱۲۰ ثانیه برای دستورات زمان‌بر"
-              />
-            </div>
-            <select
-              value={timeoutSeconds}
-              disabled={running}
-              onChange={(e) => onChangeTimeoutSeconds(Number(e.target.value) || 30)}
-              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none transition cursor-pointer ${
-                isLightMode
-                  ? 'bg-white border-slate-300 text-slate-900 focus:border-teal-500'
-                  : 'bg-slate-950 border-slate-700 text-slate-100 focus:border-teal-400'
-              }`}
-            >
-              {[15, 30, 60, 90, 120].map((sec) => (
-                <option key={sec} value={sec}>
-                  {sec} {isEn ? 'seconds' : 'ثانیه'}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Quick Diagnostic Command Snippets */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className={`text-[11px] font-semibold ${textMuted}`}>
-              {isEn
-                ? 'Quick Diagnostic Templates (click to insert into editor):'
-                : 'الگوهای آماده عیب‌یابی (با کلیک در کادر دستور قرار می‌گیرد):'}
+        {/* Bottom Windows Terminal Status Bar */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 text-[10px] font-mono text-slate-400 ${terminalTheme.statusBg}`}
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              Shell:{' '}
+              <strong className="text-slate-200 uppercase">{selectedShell}</strong>
             </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {snippets.map((snip) => (
-              <button
-                key={snip.id}
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  setCommandInput(snip.command);
-                  setTimeout(() => textareaRef.current?.focus(), 0);
-                }}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer disabled:opacity-50 ${
-                  isLightMode
-                    ? 'bg-slate-50 hover:bg-teal-50 border-slate-200 hover:border-teal-300 text-slate-700 hover:text-teal-800'
-                    : 'bg-slate-950/70 hover:bg-teal-950/40 border-slate-800 hover:border-teal-500/40 text-slate-300 hover:text-teal-200'
-                }`}
-                title={snip.command}
-              >
-                {isEn ? snip.labelEn : snip.labelFa}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Command Prompt / PowerShell Input Box */}
-        <div className="space-y-2">
-          <div
-            className={`rounded-xl border overflow-hidden ${
-              isLightMode ? 'border-slate-300 bg-slate-950' : 'border-slate-700/80 bg-slate-950'
-            }`}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-slate-900/90 text-[11px] font-mono text-slate-300"
-              dir="ltr"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                    selectedShell === 'powershell'
-                      ? 'bg-indigo-500/25 text-indigo-300 border border-indigo-500/40'
-                      : selectedShell === 'cmd'
-                      ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
-                      : 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
-                  }`}
-                >
-                  {selectedShell}
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                    selectedContext === 'current_user'
-                      ? 'bg-violet-500/25 text-violet-200 border border-violet-500/40'
-                      : 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/40'
-                  }`}
-                >
-                  {selectedContext === 'current_user'
-                    ? `Current User: ${detectedLoggedInUser || 'Active Desktop Session'}`
-                    : `Domain Admin: ${sessionUsername || 'Session Admin'}`}
-                </span>
-                {workingDirectory.trim() && (
-                  <span className="text-slate-400 truncate max-w-[240px]">{workingDirectory.trim()}</span>
-                )}
-              </div>
-              <span className="text-[10px] text-slate-400">
-                {isEn ? 'Ctrl+Enter to Execute • Stateless Shell' : 'Ctrl+Enter برای اجرا • اجرای مستقل هر دستور'}
+            <span>
+              Mode:{' '}
+              <strong className={selectedContext === 'current_user' ? 'text-violet-300' : 'text-cyan-300'}>
+                {selectedContext === 'current_user' ? 'Current Logged-In User' : 'Domain Admin'}
+              </strong>
+            </span>
+            {inlineGhostSuffix && (
+              <span className="text-sky-300">
+                → Ghost completion ready (press Tab or →)
               </span>
-            </div>
-
-            <textarea
-              ref={textareaRef}
-              dir="ltr"
-              rows={4}
-              disabled={running}
-              value={commandInput}
-              onChange={(e) => setCommandInput(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  handleRun();
-                }
-              }}
-              placeholder={
-                selectedShell === 'powershell'
-                  ? 'PS> Get-Process | Sort-Object CPU -Descending | Select-Object -First 10'
-                  : selectedShell === 'cmd'
-                  ? 'C:\\> ipconfig /all && whoami'
-                  : '$ whoami && uname -a'
-              }
-              className="w-full p-3.5 bg-slate-950 text-emerald-300 placeholder:text-slate-600 font-mono text-xs leading-relaxed outline-none resize-y min-h-[96px]"
-            />
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className={`text-[11px] ${textMuted}`}>
-              {isEn
-                ? 'Note: Each execution starts a clean non-interactive shell; avoid commands that pause waiting for keyboard input.'
-                : 'نکته: هر فرمان در یک پوسته غیرتعاملی تازه اجرا می‌شود؛ از اجرای دستوراتی که منتظر ورودی صفحه‌کلید (مثل pause) می‌مانند خودداری کنید.'}
-            </p>
-            <div className="flex items-center gap-2">
-              {commandInput.length > 0 && (
-                <button
-                  type="button"
-                  disabled={running}
-                  onClick={() => setCommandInput('')}
-                  className={`px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer disabled:opacity-50 ${
-                    isLightMode
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  {isEn ? 'Clear Input' : 'پاک کردن کادر'}
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={running || !commandInput.trim() || !hasCredentials || !canExecuteCommands}
-                onClick={handleRun}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-500 text-white shadow-md shadow-teal-500/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-                <span>
-                  {running
-                    ? isEn
-                      ? 'Executing on Endpoint...'
-                      : 'در حال اجرا روی سیستم...'
-                    : isEn
-                    ? 'Execute Command'
-                    : 'اجرای دستور'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Inline Execution Error Banner + Antivirus Timeout Helper */}
-        {error && (
-          <div
-            className={`rounded-xl border p-3.5 text-xs space-y-2 ${
-              isLightMode
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : 'bg-rose-950/35 border-rose-500/40 text-rose-200'
-            }`}
-          >
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-              <span className="leading-relaxed font-medium">{error}</span>
-            </div>
-            <TimeoutAntivirusHint
-              errorText={error}
-              isEn={isEn}
-              isLightMode={isLightMode}
-              canViewSecurityAv={canViewSecurityAv}
-              canControlAntivirus={canControlAntivirus}
-              onGoToAntivirus={onNavigateToSecurityAv}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Live Execution Output Console Transcript */}
-      <div className={`rounded-2xl border p-4 sm:p-5 space-y-3 ${cardSurface}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-teal-500 shrink-0" />
-            <h4 className={`text-sm font-bold ${textPrimary}`}>
-              {isEn ? 'Execution Output & Session Console History' : 'خروجی دستورات و تاریخچه نشست فعلی'}
-            </h4>
-            <span
-              className={`px-2 py-0.5 rounded-md border text-[11px] font-mono font-bold ${
-                isLightMode
-                  ? 'bg-slate-100 border-slate-200 text-slate-700'
-                  : 'bg-slate-800 border-slate-700 text-slate-300'
-              }`}
-            >
-              {history.length}
+          <div className="flex items-center gap-3">
+            <span>
+              {loadingRemoteComplete
+                ? 'Syncing endpoint completions...'
+                : hasCredentials
+                ? 'Tab: Live Endpoint + Local IntelliSense'
+                : 'Tab: Local Syntax IntelliSense'}
             </span>
+            <span>Shift+Enter: Newline</span>
           </div>
-
-          {history.length > 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleExportTranscript}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                  isLightMode
-                    ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                }`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Export .TXT' : 'خروجی TXT'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearHistory}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                  isLightMode
-                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
-                    : 'bg-rose-950/35 hover:bg-rose-900/45 border-rose-500/35 text-rose-300'
-                }`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Clear Console' : 'پاک‌سازی تاریخچه'}</span>
-              </button>
-            </div>
-          )}
         </div>
-
-        {history.length === 0 ? (
-          <div
-            className={`rounded-xl border border-dashed p-8 text-center space-y-2 ${
-              isLightMode ? 'border-slate-300 bg-slate-50/70' : 'border-slate-800 bg-slate-950/40'
-            }`}
-          >
-            <Terminal className={`w-8 h-8 mx-auto opacity-45 ${textMuted}`} />
-            <div className={`text-xs font-semibold ${textSecondary}`}>
-              {isEn ? 'No commands executed in this session yet.' : 'هنوز دستوری در این نشست اجرا نشده است.'}
-            </div>
-            <p className={`text-[11px] max-w-md mx-auto ${textMuted}`}>
-              {isEn
-                ? 'Choose CMD or PowerShell, pick Domain Admin or Current Logged-In User, and run any diagnostic command to inspect real endpoint output here.'
-                : 'نوع پوسته (CMD یا PowerShell) و سطح دسترسی (دامین ادمین یا کاربر جاری) را انتخاب کرده و دستور خود را اجرا کنید تا خروجی واقعی سیستم اینجا نمایش داده شود.'}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {history.map((entry) => {
-              const r = entry.result;
-              const combinedCopy = [
-                `$ ${r.command}`,
-                r.stdout ? r.stdout.trimEnd() : '',
-                r.stderr ? `[STDERR]\n${r.stderr.trimEnd()}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n\n');
-              const isCopied = copiedId === entry.id;
-
-              return (
-                <div
-                  key={entry.id}
-                  className={`rounded-xl border overflow-hidden ${
-                    r.timedOut
-                      ? isLightMode
-                        ? 'border-amber-300 bg-white'
-                        : 'border-amber-500/40 bg-slate-950/85'
-                      : r.success
-                      ? isLightMode
-                        ? 'border-slate-200 bg-white'
-                        : 'border-slate-800 bg-slate-950/85'
-                      : isLightMode
-                      ? 'border-rose-200 bg-white'
-                      : 'border-rose-500/40 bg-slate-950/85'
-                  }`}
-                >
-                  {/* Entry Metadata Bar */}
-                  <div
-                    className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b text-[11px] ${
-                      isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/90 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`px-2 py-0.5 rounded font-mono font-bold uppercase border ${
-                          r.shell === 'powershell'
-                            ? isLightMode
-                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                              : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35'
-                            : r.shell === 'cmd'
-                            ? isLightMode
-                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                              : 'bg-amber-500/20 text-amber-300 border-amber-500/35'
-                            : isLightMode
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
-                        }`}
-                      >
-                        {r.shell}
-                      </span>
-
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold border ${
-                          r.executionContext === 'current_user'
-                            ? isLightMode
-                              ? 'bg-violet-50 text-violet-800 border-violet-200'
-                              : 'bg-violet-500/20 text-violet-300 border-violet-500/35'
-                            : isLightMode
-                            ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
-                            : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/35'
-                        }`}
-                      >
-                        {r.executionContext === 'current_user' ? (
-                          <UserCheck className="w-3 h-3" />
-                        ) : (
-                          <ShieldCheck className="w-3 h-3" />
-                        )}
-                        <span>
-                          {r.executionContext === 'current_user'
-                            ? isEn
-                              ? 'Current User'
-                              : 'کاربر جاری'
-                            : isEn
-                            ? 'Domain Admin'
-                            : 'دامین ادمین'}
-                        </span>
-                      </span>
-
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold border ${
-                          r.timedOut
-                            ? isLightMode
-                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                              : 'bg-amber-500/20 text-amber-300 border-amber-500/35'
-                            : r.exitCode === 0
-                            ? isLightMode
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
-                            : isLightMode
-                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : 'bg-rose-500/20 text-rose-300 border-rose-500/35'
-                        }`}
-                        dir="ltr"
-                      >
-                        {r.timedOut ? (
-                          <>
-                            <Clock className="w-3 h-3" />
-                            <span>TIMEOUT (124)</span>
-                          </>
-                        ) : r.exitCode === 0 ? (
-                          <>
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Exit 0</span>
-                          </>
-                        ) : (
-                          <>
-                            <AlertCircle className="w-3 h-3" />
-                            <span>Exit {r.exitCode}</span>
-                          </>
-                        )}
-                      </span>
-
-                      <span className={`font-mono ${textSecondary}`} dir="ltr">
-                        whoami: <strong>{r.executedAs || '—'}</strong>
-                      </span>
-
-                      <span className={`font-mono ${textMuted}`} dir="ltr">
-                        • {r.durationMs}ms • {r.protocolUsed}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <span className={`font-mono text-[10px] ${textMuted}`} dir="ltr">
-                        {formatTimeShort(r.executedAt, isEn)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onChangeShell(r.shell);
-                          onChangeContext(r.executionContext);
-                          if (r.workingDirectory) onChangeWorkingDirectory(r.workingDirectory);
-                          setCommandInput(r.command);
-                          setTimeout(() => textareaRef.current?.focus(), 0);
-                        }}
-                        title={isEn ? 'Load command back into editor' : 'بارگذاری مجدد دستور در ویرایشگر'}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold transition cursor-pointer ${
-                          isLightMode
-                            ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                        }`}
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{isEn ? 'Reuse' : 'استفاده مجدد'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(entry.id, combinedCopy)}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-semibold transition cursor-pointer ${
-                          isLightMode
-                            ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                        }`}
-                      >
-                        {isCopied ? (
-                          <Check className="w-3 h-3 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{isCopied ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Executed Command + Working Dir */}
-                  <div
-                    className="px-3.5 py-2.5 bg-slate-950 text-slate-100 font-mono text-xs border-b border-slate-800/80"
-                    dir="ltr"
-                  >
-                    <div className="text-[10px] text-slate-400 mb-1 truncate">
-                      {r.resolvedWorkingDirectory || (r.osFamily === 'linux' ? '~' : 'C:\\')}
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <span className="text-teal-400 font-bold select-none shrink-0">
-                        {r.shell === 'powershell' ? 'PS>' : r.shell === 'cmd' ? 'C:\\>' : '$'}
-                      </span>
-                      <pre className="whitespace-pre-wrap break-all text-sky-300 font-mono text-xs flex-1">
-                        {r.command}
-                      </pre>
-                    </div>
-                  </div>
-
-                  {/* STDOUT / STDERR Output */}
-                  <div className="bg-slate-950 px-3.5 py-3 space-y-2.5 font-mono text-xs" dir="ltr">
-                    {r.stdout ? (
-                      <div className="space-y-1">
-                        <pre className="whitespace-pre-wrap break-words text-slate-100 leading-relaxed max-h-[420px] overflow-y-auto">
-                          {r.stdout}
-                        </pre>
-                        {r.stdoutTruncated && (
-                          <div className="text-[10px] text-amber-400">
-                            [Output truncated at 128 KB to protect session payload limits]
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-
-                    {r.stderr ? (
-                      <div className="rounded-lg border border-rose-500/35 bg-rose-950/35 p-2.5 space-y-1">
-                        <div className="text-[10px] font-bold uppercase text-rose-400">STDERR</div>
-                        <pre className="whitespace-pre-wrap break-words text-rose-200 leading-relaxed max-h-[260px] overflow-y-auto">
-                          {r.stderr}
-                        </pre>
-                        {r.stderrTruncated && (
-                          <div className="text-[10px] text-amber-400">
-                            [Error stream truncated at 128 KB]
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-
-                    {!r.stdout && !r.stderr && (
-                      <div className="text-[11px] text-slate-400 italic">
-                        {r.timedOut
-                          ? isEn
-                            ? '(Command timed out with no console output produced.)'
-                            : '(زمان اجرای دستور به پایان رسید و خروجی متنی تولید نشد.)'
-                          : isEn
-                          ? `(Completed with exit code ${r.exitCode}; no console output returned.)`
-                          : `(دستور با کد خروج ${r.exitCode} به پایان رسید؛ خروجی متنی نداشت.)`}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
+
+      {/* Antivirus Hint on Timeout */}
+      {(anyTimedOut || (error && /timed?\s*out|timeout|blocked|antivirus/i.test(error))) && (
+        <TimeoutAntivirusHint
+          isLightMode={isLightMode}
+          isEn={isEn}
+          errorText={error || (anyTimedOut ? 'timeout' : '')}
+          canViewSecurityAv={canViewSecurityAv}
+          canControlAntivirus={canControlAntivirus}
+          onGoToAntivirus={onNavigateToSecurityAv}
+        />
+      )}
     </div>
   );
 };
