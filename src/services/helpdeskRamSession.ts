@@ -483,6 +483,15 @@ export function patchHelpdeskRamSnapshot(
   patch: Partial<HelpdeskRamState> | ((prev: HelpdeskRamState) => Partial<HelpdeskRamState>)
 ): void {
   const partial = typeof patch === 'function' ? patch(ramState) : patch;
+  if (!partial || typeof partial !== 'object') return;
+  let hasChanges = false;
+  for (const key of Object.keys(partial) as (keyof HelpdeskRamState)[]) {
+    if (!Object.is(ramState[key], partial[key])) {
+      hasChanges = true;
+      break;
+    }
+  }
+  if (!hasChanges) return;
   ramState = { ...ramState, ...partial };
   emitChange();
 }

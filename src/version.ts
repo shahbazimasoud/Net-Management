@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.536.0';
+export const APP_VERSION = '1.536.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.536.1',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع ریشه‌ای هنگ و کندی شدید مرورگر هنگام کلیک روی تب Command Prompt & PowerShell در HelpDesk',
+    title_en: 'HelpDesk: Fix Root-Cause Infinite Render Loop Freezing Browser on Command Prompt & PowerShell Tab',
+    changes: [
+      'رفع کامل حلقه بی‌نهایت رندر مجدد React هنگام باز کردن تب `Command Prompt و PowerShell`: با تغییر `setRamField` در `HelpDeskView.tsx` به مرجع پایدار مبتنی بر `useRef`، تمام توابع setter استیت RAM بین رندرها هویت ثابت دارند.',
+      'بهینه‌سازی `patchHelpdeskRamSnapshot` در `helpdeskRamSession.ts` برای بررسی تغییر واقعی مقادیر با `Object.is` و جلوگیری از ایجاد رفرنس جدید و فراخوانی `emitChange()` در صورت یکسان بودن مقدار فیلدها.',
+      'اصلاح `CommandShellTab.tsx` جهت نگهداری `onConnectionStateChange` در `useRef` و وابستگی `useEffect` صرفاً به وضعیت بولین اتصال، به همراه پاکسازی وضعیت روی unmount و لغو تمیز `requestAnimationFrame` در `ResizeObserver`.'
+    ],
+    changes_en: [
+      'Resolved the root-cause infinite React re-render loop ("This page is slowing down your browser") triggered when opening the HelpDesk `Command Prompt & PowerShell` tab by caching per-field setter references inside `HelpDeskView.tsx` (`ramSettersRef`).',
+      'Made `patchHelpdeskRamSnapshot` in `src/services/helpdeskRamSession.ts` idempotent via `Object.is` field comparison so redundant state writes never allocate a new snapshot object or emit unnecessary `useSyncExternalStore` notifications.',
+      'Updated `CommandShellTab.tsx` to store `onConnectionStateChange` in a `useRef`, trigger synchronization only when the active connection boolean changes (plus reset to `false` on unmount), and cancel pending `requestAnimationFrame` callbacks on `ResizeObserver` cleanup.'
+    ]
+  },
   {
     version: '1.536.0',
     releaseDate: '2026-12-02',

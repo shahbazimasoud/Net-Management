@@ -428,17 +428,31 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
     [stopHeartbeat]
   );
 
-  // Sync connection active flag to HelpDeskView tab badge
+  const onConnectionStateChangeRef = useRef(onConnectionStateChange);
+  onConnectionStateChangeRef.current = onConnectionStateChange;
+
+  const isConnActive = connState === 'connected' || connState === 'connecting';
+
+  // Sync connection active flag to HelpDeskView tab badge without re-firing on callback identity changes
   useEffect(() => {
-    onConnectionStateChange?.(connState === 'connected' || connState === 'connecting');
-  }, [connState, onConnectionStateChange]);
+    onConnectionStateChangeRef.current?.(isConnActive);
+  }, [isConnActive]);
+
+  useEffect(() => {
+    return () => {
+      onConnectionStateChangeRef.current?.(false);
+    };
+  }, []);
 
   // Strictly fit xterm inside fixed viewport height whenever container size or preset changes
   useEffect(() => {
     const el = termBoxRef.current;
     if (!el) return;
+    let rafId: number | null = null;
     const fitOnce = () => {
-      requestAnimationFrame(() => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
         xtermRef.current?.fit();
       });
     };
@@ -450,6 +464,7 @@ export const CommandShellTab: React.FC<CommandShellTabProps> = ({
       obs.observe(el);
     }
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       obs?.disconnect();
     };
   }, [viewportPreset]);

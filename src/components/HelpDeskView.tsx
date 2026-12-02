@@ -428,20 +428,32 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
 
   // Volatile JS RAM-Only Session State (preserved across sidebar page navigation, NEVER stored in localStorage or DB!)
   const ram = useSyncExternalStore(subscribeHelpdeskRam, getHelpdeskRamSnapshot);
-  const setRamField =
-    <K extends keyof HelpdeskRamState>(key: K) =>
-    (
-      val:
-        | HelpdeskRamState[K]
-        | ((prev: HelpdeskRamState[K]) => HelpdeskRamState[K])
-    ) => {
-      patchHelpdeskRamSnapshot((prev) => ({
-        [key]:
-          typeof val === 'function'
-            ? (val as (p: HelpdeskRamState[K]) => HelpdeskRamState[K])(prev[key])
-            : val,
-      }));
-    };
+  const ramSettersRef = useRef<
+    Partial<{
+      [K in keyof HelpdeskRamState]: (
+        val: HelpdeskRamState[K] | ((prev: HelpdeskRamState[K]) => HelpdeskRamState[K])
+      ) => void;
+    }>
+  >({});
+  const setRamField = <K extends keyof HelpdeskRamState>(key: K) => {
+    let setter = ramSettersRef.current[key];
+    if (!setter) {
+      setter = (
+        val:
+          | HelpdeskRamState[K]
+          | ((prev: HelpdeskRamState[K]) => HelpdeskRamState[K])
+      ) => {
+        patchHelpdeskRamSnapshot((prev) => ({
+          [key]:
+            typeof val === 'function'
+              ? (val as (p: HelpdeskRamState[K]) => HelpdeskRamState[K])(prev[key])
+              : val,
+        }));
+      };
+      ramSettersRef.current[key] = setter;
+    }
+    return setter;
+  };
 
   const targetIp = ram.targetIp;
   const setTargetIp = setRamField('targetIp');
