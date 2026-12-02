@@ -26578,7 +26578,7 @@ if ($action -eq 'clean_temp') {
     message = "Cleaned $deleted temp/cache files ($fMb MB freed) for profile $acctName."
     messageFa = "تعداد $deleted فایل موقت و کش ($fMb مگابایت) از پروفایل $acctName پاک‌سازی شد."
   } | ConvertTo-Json -Compress
-  exit 0
+  return
 }
 
 if ($action -eq 'repair_bak') {
@@ -26597,18 +26597,18 @@ if ($action -eq 'repair_bak') {
     $normProps = Get-ItemProperty -Path $normPs -ErrorAction SilentlyContinue
     $normImg = if ($normProps -and $normProps.ProfileImagePath) { [string]$normProps.ProfileImagePath } else { '' }
     if ($normImg -match '\\\\TEMP(\\.|$)' -or -not (Test-Path -LiteralPath $normImg)) {
-      Remove-Item -Path $normPs -Recurse -Force -ErrorAction Stop
+      Remove-Item -Path $normPs -Recurse -Force -ErrorAction Stop | Out-Null
     } else {
       $ts = Get-Date -Format 'yyyyMMddHHmmss'
       & reg.exe copy $normKeyFs ($normKeyFs + '.old_' + $ts) /s /f | Out-Null
-      Remove-Item -Path $normPs -Recurse -Force -ErrorAction Stop
+      Remove-Item -Path $normPs -Recurse -Force -ErrorAction Stop | Out-Null
     }
   }
   & reg.exe copy $bakKeyFs $normKeyFs /s /f | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Failed to restore .bak registry key.' }
   Set-ItemProperty -Path $normPs -Name 'State' -Value 0 -Type DWord -Force
   Set-ItemProperty -Path $normPs -Name 'RefCount' -Value 0 -Type DWord -Force
-  Remove-Item -Path $bakPs -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -Path $bakPs -Recurse -Force -ErrorAction SilentlyContinue | Out-Null
   [PSCustomObject]@{
     success = $true
     action = $action
@@ -26617,7 +26617,7 @@ if ($action -eq 'repair_bak') {
     message = "Restored .bak profile registry entry and cleared Temporary Profile flags for $acctName."
     messageFa = "کلید رجیستری .bak برای $acctName با موفقیت بازیابی و وضعیت Temporary Profile برطرف شد."
   } | ConvertTo-Json -Compress
-  exit 0
+  return
 }
 
 if ($action -eq 'unload_hive') {
@@ -26637,7 +26637,7 @@ if ($action -eq 'unload_hive') {
       message = "Profile registry hive for $acctName is already unloaded."
       messageFa = "هایو رجیستری پروفایل $acctName هم‌اکنون در حالت Unloaded است."
     } | ConvertTo-Json -Compress
-    exit 0
+    return
   }
   [GC]::Collect()
   [GC]::WaitForPendingFinalizers()
@@ -26654,7 +26654,7 @@ if ($action -eq 'unload_hive') {
     message = "Unloaded HKU\\$baseSid registry hive for $acctName cleanly."
     messageFa = "هایو رجیستری HKU\\$baseSid برای کاربر $acctName با موفقیت Unload شد."
   } | ConvertTo-Json -Compress
-  exit 0
+  return
 }
 
 if ($action -eq 'delete_profile') {
@@ -26676,24 +26676,24 @@ if ($action -eq 'delete_profile') {
   }
 
   if ($isOrphan) {
-    Remove-Item -LiteralPath $profPath -Recurse -Force -ErrorAction Stop
+    Remove-Item -LiteralPath $profPath -Recurse -Force -ErrorAction Stop | Out-Null
   } else {
     $wp = Get-CimInstance Win32_UserProfile -Filter ("SID='" + $baseSid + "'") -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($wp) {
-      $wp | Remove-CimInstance -ErrorAction Stop
+      $wp | Remove-CimInstance -ErrorAction Stop | Out-Null
     } else {
       if ($profPath -and (Test-Path -LiteralPath $profPath)) {
         $normP = [System.IO.Path]::GetFullPath($profPath)
         if ($normP.StartsWith($usersRoot.TrimEnd('\\') + '\\', [System.StringComparison]::OrdinalIgnoreCase)) {
-          Remove-Item -LiteralPath $normP -Recurse -Force -ErrorAction Stop
+          Remove-Item -LiteralPath $normP -Recurse -Force -ErrorAction Stop | Out-Null
         }
       }
       if (Test-Path (Join-Path $regRoot $baseSid)) {
-        Remove-Item -Path (Join-Path $regRoot $baseSid) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $regRoot $baseSid) -Recurse -Force -ErrorAction SilentlyContinue | Out-Null
       }
-      if (Test-Path (Join-Path $regRoot ($baseSid + '.bak'))) {
-        Remove-Item -Path (Join-Path $regRoot ($baseSid + '.bak')) -Recurse -Force -ErrorAction SilentlyContinue
-      }
+    }
+    if (Test-Path (Join-Path $regRoot ($baseSid + '.bak'))) {
+      Remove-Item -Path (Join-Path $regRoot ($baseSid + '.bak')) -Recurse -Force -ErrorAction SilentlyContinue | Out-Null
     }
   }
 
@@ -26707,7 +26707,7 @@ if ($action -eq 'delete_profile') {
     message = "User profile $acctName deleted cleanly (~$fMb MB reclaimed)."
     messageFa = "پروفایل کاربر $acctName با موفقیت به‌طور کامل حذف شد (~$fMb مگابایت فضا آزاد گردید)."
   } | ConvertTo-Json -Compress
-  exit 0
+  return
 }
 `;
 

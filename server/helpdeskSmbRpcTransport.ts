@@ -1463,6 +1463,7 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
   const runId = crypto.randomBytes(6).toString('hex');
   const svcName = `NetTopoHD_${runId}`;
   const psRelPath = `Temp\\nt_hd_${runId}.ps1`;
+  const bodyRelPath = `Temp\\nt_hd_${runId}_body.ps1`;
   const startedRelPath = `Temp\\nt_hd_${runId}.started`;
   const outRelPath = `Temp\\nt_hd_${runId}.out`;
   const errRelPath = `Temp\\nt_hd_${runId}.err`;
@@ -1488,36 +1489,57 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     await client.negotiate();
     const { serverDomain } = await client.authenticate(opts.username, opts.password);
 
-    // 1. Connect to ADMIN$ and stage the hardcoded allowlisted PowerShell script
-    //    with atomic UTF-8 stdout/stderr/.done file capture inside PowerShell itself
-    //    (compatible with PowerShell 2.0..5.1+, zero Session-0 console handle crashes).
+    // 1. Connect to ADMIN$ and stage the hardcoded allowlisted PowerShell script as a standalone body file,
+    //    executed via a redirected ProcessStartInfo wrapper so `exit 0` / `exit N` inside scripts never aborts output capture.
     adminTreeId = await client.treeConnect('ADMIN$');
-    const wrappedPs = [
+    const bodyPs = [
       `$OutputEncoding = [System.Text.Encoding]::UTF8`,
       `try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}`,
+      opts.script,
+    ].join('\r\n');
+    const bodyPayload = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(bodyPs, 'utf-8'),
+    ]);
+    await client.writeFileAll(adminTreeId, bodyRelPath, bodyPayload);
+
+    const wrappedPs = [
+      `$OutputEncoding = [System.Text.Encoding]::UTF8`,
       `$__ntUtf8NoBom = New-Object System.Text.UTF8Encoding($false)`,
       `$__ntStartedPath = "$env:SystemRoot\\${startedRelPath}"`,
+      `$__ntBodyPath = "$env:SystemRoot\\${bodyRelPath}"`,
       `$__ntOutPath = "$env:SystemRoot\\${outRelPath}"`,
       `$__ntErrPath = "$env:SystemRoot\\${errRelPath}"`,
       `$__ntDonePath = "$env:SystemRoot\\${doneRelPath}"`,
       `try { [System.IO.File]::WriteAllText($__ntStartedPath, '1', $__ntUtf8NoBom) } catch {}`,
       `$__ntExit = 0`,
       `try {`,
-      `  $__ntRes = & {`,
-      opts.script,
-      `  } 2>&1`,
-      `  $__ntOut = New-Object System.Collections.Generic.List[string]`,
-      `  $__ntErr = New-Object System.Collections.Generic.List[string]`,
-      `  foreach ($__ntItem in $__ntRes) {`,
-      `    if ($__ntItem -is [System.Management.Automation.ErrorRecord]) {`,
-      `      $__ntErr.Add($__ntItem.ToString())`,
-      `    } else {`,
-      `      $__ntOut.Add([string]$__ntItem)`,
-      `    }`,
-      `  }`,
-      `  [System.IO.File]::WriteAllText($__ntOutPath, ($__ntOut -join "\`n"), $__ntUtf8NoBom)`,
-      `  if ($__ntErr.Count -gt 0) {`,
-      `    [System.IO.File]::WriteAllText($__ntErrPath, ($__ntErr -join "\`n"), $__ntUtf8NoBom)`,
+      `  $__ntPsi = New-Object System.Diagnostics.ProcessStartInfo`,
+      `  $__ntPsi.FileName = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"`,
+      `  $__ntPsi.Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -InputFormat None -ExecutionPolicy Bypass -File \`"$__ntBodyPath\`""`,
+      `  $__ntPsi.UseShellExecute = $false`,
+      `  $__ntPsi.CreateNoWindow = $true`,
+      `  $__ntPsi.RedirectStandardInput = $true`,
+      `  $__ntPsi.RedirectStandardOutput = $true`,
+      `  $__ntPsi.RedirectStandardError = $true`,
+      `  $__ntPsi.StandardOutputEncoding = [System.Text.Encoding]::UTF8`,
+      `  $__ntPsi.StandardErrorEncoding = [System.Text.Encoding]::UTF8`,
+      `  $__ntProc = New-Object System.Diagnostics.Process`,
+      `  $__ntProc.StartInfo = $__ntPsi`,
+      `  [void]$__ntProc.Start()`,
+      `  try { $__ntProc.StandardInput.Close() } catch {}`,
+      `  $__ntErrJob = [PowerShell]::Create()`,
+      `  [void]$__ntErrJob.AddScript({ param($sr); try { return $sr.ReadToEnd() } catch { return '' } }).AddArgument($__ntProc.StandardError)`,
+      `  $__ntErrAsync = $__ntErrJob.BeginInvoke()`,
+      `  $__ntOutTxt = $__ntProc.StandardOutput.ReadToEnd()`,
+      `  $__ntProc.WaitForExit()`,
+      `  $__ntExit = [int]$__ntProc.ExitCode`,
+      `  $__ntErrColl = $__ntErrJob.EndInvoke($__ntErrAsync)`,
+      `  try { $__ntErrJob.Dispose() } catch {}`,
+      `  $__ntErrTxt = if ($__ntErrColl -and $__ntErrColl.Count -gt 0) { [string]$__ntErrColl[0] } else { '' }`,
+      `  [System.IO.File]::WriteAllText($__ntOutPath, [string]$__ntOutTxt, $__ntUtf8NoBom)`,
+      `  if ($__ntErrTxt) {`,
+      `    [System.IO.File]::WriteAllText($__ntErrPath, $__ntErrTxt, $__ntUtf8NoBom)`,
       `  }`,
       `} catch {`,
       `  $__ntExit = 1`,
@@ -1662,6 +1684,7 @@ export async function runDomainAdminSmbRpcPowerShell(opts: {
     }
     if (adminTreeId !== null) {
       await client.deleteFileBestEffort(adminTreeId, psRelPath);
+      await client.deleteFileBestEffort(adminTreeId, bodyRelPath);
       await client.deleteFileBestEffort(adminTreeId, startedRelPath);
       await client.deleteFileBestEffort(adminTreeId, outRelPath);
       await client.deleteFileBestEffort(adminTreeId, errRelPath);

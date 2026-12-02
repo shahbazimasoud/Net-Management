@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.537.1';
+export const APP_VERSION = '1.537.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.537.2',
+    releaseDate: '2026-12-02',
+    type: 'patch',
+    title: 'رفع ریشه‌ای خطای non-JSON output هنگام حذف و مدیریت User Profiles (اصلاح مکانیزم خروج اسکریپت SMB/RPC)',
+    title_en: 'HelpDesk: Fix Root-Cause "non-JSON output" Error After Deleting/Managing User Profiles over SMB/RPC',
+    changes: [
+      'رفع ریشه‌ای خطای `Endpoint returned non-JSON output for manage endpoint user profile` هنگام حذف موفق پروفایل کاربر در تب `User Profiles` هلپ‌دسک.',
+      'اصلاح موتور اجرای PowerShell روی پروتکل SMB/RPC (`runDomainAdminSmbRpcPowerShell` در `helpdeskSmbRpcTransport.ts`) با اجرای فایل اسکریپت در پردازش مجزای ریدایرکت‌شده (`ProcessStartInfo`) تا دستور `exit 0` یا `exit N` در اسکریپت‌ها هرگز باعث توقف پیش از نوشتن خروجی JSON نشود (رفع مشکل مشابه در چندین ماژول دیگر هلپ‌دسک نیز به صورت یکجا).',
+      'اصلاح اسکریپت مدیریت پروفایل (`manageEndpointUserProfile` در `helpdeskService.ts`) جهت استفاده از `return` به جای `exit 0` و حذف خروجی‌های ناخواسته دستورات ریمو، همراه با پاک‌سازی کلیدهای `.bak` باقیمانده.'
+    ],
+    changes_en: [
+      'Resolved the root-cause `Endpoint returned non-JSON output for manage endpoint user profile` error when deleting or managing Windows user profiles cleanly.',
+      'Upgraded `runDomainAdminSmbRpcPowerShell` in `server/helpdeskSmbRpcTransport.ts` to execute the staged PowerShell body inside a redirected `ProcessStartInfo` child process (`StandardOutput`/`StandardError` UTF-8 streams), ensuring `exit 0` / `exit N` statements never terminate the outer host before flushing JSON stdout to `.out`.',
+      'Updated `manageEndpointUserProfile` in `server/helpdeskService.ts` to use `return` instead of `exit 0`, pipe `Remove-CimInstance` / `Remove-Item` to `Out-Null`, and clean up leftover `.bak` profile keys.'
+    ]
+  },
   {
     version: '1.537.1',
     releaseDate: '2026-12-02',
