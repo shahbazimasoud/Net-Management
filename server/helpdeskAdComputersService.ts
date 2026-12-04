@@ -1,3 +1,4 @@
+import net from 'net';
 import ldap from 'ldapjs';
 import { executeHelpdeskPowerShell } from './helpdeskService';
 import { runDomainAdminSmbRpcNativeCmd } from './helpdeskSmbRpcTransport';
@@ -9,7 +10,6 @@ import {
   filetimeToIso,
   getAllAttrs,
   getFirstAttr,
-  ldapSearchEntries,
   validateSafeHostOrIp,
 } from './helpdeskUserService';
 import { ldapSearchPagedEntries, openAdAuditSession } from './helpdeskAdAuditService';
@@ -154,6 +154,38 @@ function calcDaysAgo(iso: string | null, nowMs: number): number | null {
   const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return null;
   return Math.max(0, Math.floor((nowMs - ms) / 86400000));
+}
+
+function toAdGeneralizedTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}${pad(
+    d.getUTCHours()
+  )}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}.0Z`;
+}
+
+function tcpPortOpen(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = new net.Socket();
+    const finish = (open: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        sock.destroy();
+      } catch {}
+      resolve(open);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+    try {
+      sock.connect(port, host);
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 function parseWindowsBuildNumber(osVersionRaw: string): number | null {
@@ -311,7 +343,7 @@ $ErrorActionPreference = 'Stop'
 $xpath = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${xpathB64}'))
 $xmlList = New-Object System.Collections.ArrayList
 try {
-  $evts = @(Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 350 -ErrorAction Stop)
+  $evts = @(Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 250 -ErrorAction Stop)
   foreach ($e in $evts) { [void]$xmlList.Add($e.ToXml()) }
   ConvertTo-Json -InputObject ([PSCustomObject]@{ ok = $true; eventsXml = ($xmlList.ToArray() -join "\n") }) -Depth 3 -Compress
 } catch {
@@ -319,100 +351,154 @@ try {
 }
 `;
 
-  const allEvents: AdComputerEventLogItem[] = [];
-  const dcsQueried: string[] = [];
-  const errors: string[] = [];
-  let usedTransport: 'winrm' | 'smb_rpc' | null = null;
+  const EVENT_BUDGET_MS = 10000;
 
-  for (const host of params.orderedDcs.slice(0, 2)) {
-    let ok = false;
-    let xmlCombined = '';
+  const runQuery = async () => {
+    const allEvents: AdComputerEventLogItem[] = [];
+    const dcsQueried: string[] = [];
+    const errors: string[] = [];
+    let usedTransport: 'winrm' | 'smb_rpc' | null = null;
+    const deadlineAt = Date.now() + EVENT_BUDGET_MS - 400;
 
-    if (params.winrmProtocol !== 'smb_rpc') {
-      try {
-        const execRes = await executeHelpdeskPowerShell(
-          {
-            targetIp: host,
-            protocol: params.winrmProtocol,
+    for (const host of params.orderedDcs.slice(0, 2)) {
+      if (Date.now() >= deadlineAt) break;
+
+      const [hasHttps, hasHttp, hasSmb] = await Promise.all([
+        params.winrmProtocol === 'auto' || params.winrmProtocol === 'winrm_https'
+          ? tcpPortOpen(host, 5986, 800)
+          : Promise.resolve(false),
+        params.winrmProtocol === 'auto' || params.winrmProtocol === 'winrm_http'
+          ? tcpPortOpen(host, 5985, 800)
+          : Promise.resolve(false),
+        params.winrmProtocol === 'auto' || params.winrmProtocol === 'smb_rpc'
+          ? tcpPortOpen(host, 445, 800)
+          : Promise.resolve(false),
+      ]);
+
+      if (!hasHttps && !hasHttp && !hasSmb) {
+        errors.push(`${host}: WinRM/SMB ports unreachable`);
+        continue;
+      }
+
+      let ok = false;
+      let xmlCombined = '';
+
+      const winrmAttempts: Array<'winrm_https' | 'winrm_http'> = [];
+      if (params.winrmProtocol === 'winrm_https' && hasHttps) winrmAttempts.push('winrm_https');
+      else if (params.winrmProtocol === 'winrm_http' && hasHttp) winrmAttempts.push('winrm_http');
+      else if (params.winrmProtocol === 'auto') {
+        if (hasHttps) winrmAttempts.push('winrm_https');
+        if (hasHttp) winrmAttempts.push('winrm_http');
+      }
+
+      for (const proto of winrmAttempts) {
+        if (ok || Date.now() >= deadlineAt) break;
+        const remaining = Math.max(2500, Math.min(7000, deadlineAt - Date.now()));
+        try {
+          const execRes = await executeHelpdeskPowerShell(
+            {
+              targetIp: host,
+              protocol: proto,
+              username: params.adminUsername,
+              password: params.adminPassword,
+              timeoutMs: remaining,
+            },
+            psScript
+          );
+          const trimmed = execRes.stdout.trim();
+          const sIdx = trimmed.indexOf('{');
+          const eIdx = trimmed.lastIndexOf('}');
+          if (sIdx !== -1 && eIdx >= sIdx) {
+            const parsed = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
+            if (parsed.ok) {
+              ok = true;
+              xmlCombined = String(parsed.eventsXml || '');
+              if (!usedTransport) usedTransport = 'winrm';
+            } else {
+              errors.push(`${host} (${proto}): ${String(parsed.error || 'Error')}`);
+            }
+          }
+        } catch (wErr: any) {
+          errors.push(`${host} (${proto}): ${String(wErr?.message || wErr)}`);
+        }
+      }
+
+      if (!ok && hasSmb && (params.winrmProtocol === 'auto' || params.winrmProtocol === 'smb_rpc') && Date.now() < deadlineAt) {
+        const remaining = Math.max(2500, Math.min(8000, deadlineAt - Date.now()));
+        try {
+          const smbRes = await runDomainAdminSmbRpcNativeCmd({
+            host,
             username: params.adminUsername,
             password: params.adminPassword,
-            timeoutMs: 14000,
-          },
-          psScript
-        );
-        const trimmed = execRes.stdout.trim();
-        const sIdx = trimmed.indexOf('{');
-        const eIdx = trimmed.lastIndexOf('}');
-        if (sIdx !== -1 && eIdx >= sIdx) {
-          const parsed = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
-          if (parsed.ok) {
+            timeoutMs: remaining,
+            buildCmdArgs: ({ startedPath, outPath, errPath, donePath }) =>
+              `%COMSPEC% /Q /C (echo 1>"${startedPath}" & "%SystemRoot%\\System32\\wevtutil.exe" qe Security "/q:${xpathComp}" /rd:true /c:200 /f:xml >"${outPath}" 2>"${errPath}" & echo 0>"${donePath}") < NUL`,
+          });
+          if (smbRes.stdout.trim() || !smbRes.stderr.trim()) {
             ok = true;
-            xmlCombined = String(parsed.eventsXml || '');
-            if (!usedTransport) usedTransport = 'winrm';
+            xmlCombined = smbRes.stdout;
+            if (!usedTransport) usedTransport = 'smb_rpc';
           } else {
-            errors.push(`${host} (WinRM): ${String(parsed.error || 'Error')}`);
+            errors.push(`${host} (SMB/RPC): ${smbRes.stderr.replace(/\u0000/g, '').trim().slice(0, 180)}`);
           }
+        } catch (sErr: any) {
+          errors.push(`${host} (SMB/RPC): ${String(sErr?.message || sErr)}`);
         }
-      } catch (wErr: any) {
-        errors.push(`${host} (WinRM): ${String(wErr?.message || wErr)}`);
+      }
+
+      if (ok) {
+        dcsQueried.push(host);
+        allEvents.push(...parseComputerSecurityEventsXml(xmlCombined, host));
+        break;
       }
     }
 
-    if (!ok && (params.winrmProtocol === 'auto' || params.winrmProtocol === 'smb_rpc')) {
-      try {
-        const smbRes = await runDomainAdminSmbRpcNativeCmd({
-          host,
-          username: params.adminUsername,
-          password: params.adminPassword,
-          timeoutMs: 16000,
-          buildCmdArgs: ({ startedPath, outPath, errPath, donePath }) =>
-            `%COMSPEC% /Q /C (echo 1>"${startedPath}" & "%SystemRoot%\\System32\\wevtutil.exe" qe Security "/q:${xpathComp}" /rd:true /c:250 /f:xml >"${outPath}" 2>"${errPath}" & echo 0>"${donePath}") < NUL`,
-        });
-        if (smbRes.stdout.trim() || !smbRes.stderr.trim()) {
-          ok = true;
-          xmlCombined = smbRes.stdout;
-          if (!usedTransport) usedTransport = 'smb_rpc';
-        } else {
-          errors.push(`${host} (SMB/RPC): ${smbRes.stderr.replace(/\u0000/g, '').trim().slice(0, 180)}`);
-        }
-      } catch (sErr: any) {
-        errors.push(`${host} (SMB/RPC): ${String(sErr?.message || sErr)}`);
-      }
+    const seen = new Set<string>();
+    const deduped = allEvents
+      .filter((ev) => {
+        const k = `${ev.eventId}|${ev.timestamp}|${ev.targetComputer.toLowerCase()}|${ev.actor.toLowerCase()}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+    if (dcsQueried.length === 0) {
+      return {
+        eventLogTransport: 'unavailable' as const,
+        dcsQueried: [],
+        events: [],
+        noteEn: `DC Security Event Log (4741/4742/4743) unavailable via WinRM/SMB (${errors.slice(0, 2).join(' | ') || 'no access'}). Showing live LDAP computer inventory, OS versions, lastLogon, and Recycle Bin deletions.`,
+        noteFa: `لاگ رویدادهای Security کامپیوترها (4741/4742/4743) از WinRM/SMB در دسترس نبود (${errors.slice(0, 2).join(' | ') || 'عدم دسترسی'}). گزارش کامل LDAP شامل فهرست سیستم‌ها، نسخه ویندوز، آخرین اتصال و حذف‌شده‌ها ارائه شد.`,
+      };
     }
 
-    if (ok) {
-      dcsQueried.push(host);
-      allEvents.push(...parseComputerSecurityEventsXml(xmlCombined, host));
-    }
-  }
-
-  const seen = new Set<string>();
-  const deduped = allEvents
-    .filter((ev) => {
-      const k = `${ev.eventId}|${ev.timestamp}|${ev.targetComputer.toLowerCase()}|${ev.actor.toLowerCase()}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-  if (dcsQueried.length === 0) {
     return {
-      eventLogTransport: 'unavailable',
-      dcsQueried: [],
-      events: [],
-      noteEn: `DC Security Event Log (4741/4742/4743) unavailable via WinRM/SMB (${errors.slice(0, 2).join(' | ') || 'no access'}). Showing live LDAP computer inventory, OS versions, lastLogon, and Recycle Bin deletions.`,
-      noteFa: `لاگ رویدادهای Security کامپیوترها (4741/4742/4743) از WinRM/SMB در دسترس نبود (${errors.slice(0, 2).join(' | ') || 'عدم دسترسی'}). گزارش کامل LDAP شامل فهرست سیستم‌ها، نسخه ویندوز، آخرین اتصال و حذف‌شده‌ها ارائه شد.`,
+      eventLogTransport: (usedTransport || 'winrm') as 'winrm' | 'smb_rpc',
+      dcsQueried,
+      events: deduped,
+      noteEn: `Queried DC Security Event Logs (4741/4742/4743) on ${dcsQueried.join(', ')} via ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} (${params.recentDays}d window).`,
+      noteFa: `رویدادهای ایجاد/تغییر/حذف کامپیوتر (4741/4742/4743) از DCهای ${dcsQueried.join('، ')} با ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} در بازه ${params.recentDays} روز اخیر دریافت شد.`,
     };
-  }
-
-  return {
-    eventLogTransport: usedTransport || 'winrm',
-    dcsQueried,
-    events: deduped,
-    noteEn: `Queried DC Security Event Logs (4741/4742/4743) on ${dcsQueried.join(', ')} via ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} (${params.recentDays}d window).`,
-    noteFa: `رویدادهای ایجاد/تغییر/حذف کامپیوتر (4741/4742/4743) از DCهای ${dcsQueried.join('، ')} با ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} در بازه ${params.recentDays} روز اخیر دریافت شد.`,
   };
+
+  let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const budgetFallback = new Promise<Awaited<ReturnType<typeof runQuery>>>((resolve) => {
+      budgetTimer = setTimeout(() => {
+        resolve({
+          eventLogTransport: 'unavailable',
+          dcsQueried: [],
+          events: [],
+          noteEn: 'DC Security Event Log (4741/4742/4743) timed out within 10s budget; showing live LDAP computer inventory & Recycle Bin.',
+          noteFa: 'استعلام رویدادهای Security دامین کنترلر بیش از ۱۰ ثانیه طول کشید و متوقف شد؛ گزارش کامل LDAP و اشیاء حذف‌شده نمایش داده می‌شود.',
+        });
+      }, EVENT_BUDGET_MS);
+    });
+    return await Promise.race([runQuery(), budgetFallback]);
+  } finally {
+    if (budgetTimer) clearTimeout(budgetTimer);
+  }
 }
 
 export async function collectAdComputerReport(
@@ -468,7 +554,7 @@ export async function collectAdComputerReport(
       ],
     });
 
-    // 2. Query AD Deleted Objects / Recycle Bin for deleted computers
+    // 2. Query AD Deleted Objects / Recycle Bin for deleted computers (paged & time-filtered)
     let deletedObjectsSupported = false;
     let deletedObjectsNoteEn = 'AD Recycle Bin / Deleted Objects container checked.';
     let deletedObjectsNoteFa = 'مخزن اشیاء حذف‌شده (AD Deleted Objects) بررسی شد.';
@@ -481,12 +567,14 @@ export async function collectAdComputerReport(
           ? new ControlsCtor({ type: '1.2.840.113556.1.4.417', criticality: false })
           : undefined;
       const delBase = `CN=Deleted Objects,${baseDn}`;
-      const delRows = await ldapSearchEntries(
+      const deletedLookbackDays = Math.max(recentDaysThreshold, 90);
+      const cutoffGenTime = toAdGeneralizedTime(nowMs - deletedLookbackDays * 86400000);
+      const delRows = await ldapSearchPagedEntries(
         session.client,
         delBase,
         {
           scope: 'one',
-          filter: '(isDeleted=TRUE)',
+          filter: `(&(isDeleted=TRUE)(|(objectClass=computer)(sAMAccountName=*$))(whenChanged>=${cutoffGenTime}))`,
           attributes: [
             'distinguishedName',
             'cn',
@@ -500,7 +588,8 @@ export async function collectAdComputerReport(
             'whenChanged',
           ],
         },
-        showDeletedCtrl ? [showDeletedCtrl] : undefined
+        showDeletedCtrl ? [showDeletedCtrl] : undefined,
+        15000
       );
       deletedObjectsSupported = true;
       for (const row of delRows) {
@@ -513,10 +602,6 @@ export async function collectAdComputerReport(
         const cleanName = rdn.split('\nDEL:')[0].trim() || sam.replace(/\$$/, '') || row.dn;
         const whenCreated = adGeneralizedTimeToIso(getFirstAttr(row.attrs, 'whenCreated'));
         const whenChanged = adGeneralizedTimeToIso(getFirstAttr(row.attrs, 'whenChanged'));
-        const deletedDays = calcDaysAgo(whenChanged, nowMs);
-        if (deletedDays !== null && deletedDays > recentDaysThreshold && recentDaysThreshold < 365) {
-          // Keep deleted items within recentDaysThreshold when filter is strict, or allow up to recentDaysThreshold
-        }
 
         deletedFromLdap.push({
           name: cleanName,
@@ -676,13 +761,23 @@ export async function collectAdComputerReport(
 
     if (includeSecurityEvents) {
       const orderedDcs = dedupeStrings([pdcHost, session.host, ...dcCandidates]);
-      eventLogResult = await queryComputerSecurityEvents({
-        orderedDcs,
-        winrmProtocol,
-        adminUsername: effectiveAdminUser,
-        adminPassword: effectiveAdminPass,
-        recentDays: recentDaysThreshold,
-      });
+      try {
+        eventLogResult = await queryComputerSecurityEvents({
+          orderedDcs,
+          winrmProtocol,
+          adminUsername: effectiveAdminUser,
+          adminPassword: effectiveAdminPass,
+          recentDays: recentDaysThreshold,
+        });
+      } catch (evtErr: any) {
+        eventLogResult = {
+          eventLogTransport: 'unavailable',
+          dcsQueried: [],
+          events: [],
+          noteEn: `DC Security Event Log unavailable (${String(evtErr?.message || evtErr)}). Showing live LDAP inventory.`,
+          noteFa: `لاگ رویدادهای Security دامین کنترلر در دسترس نبود (${String(evtErr?.message || evtErr)}). گزارش کامل LDAP نمایش داده می‌شود.`,
+        };
+      }
     }
 
     // Merge Event 4743 / 5141 deletions with AD Deleted Objects
@@ -738,7 +833,7 @@ export async function collectAdComputerReport(
         domainName: session.domainName,
         domainController: session.host,
         pdcHost,
-        ldapMethod: session.protocol,
+        ldapMethod: session.useSsl ? 'ldaps' : 'ldap',
         ldapPort: session.port,
         deletedObjectsSupported,
         deletedObjectsNoteEn,

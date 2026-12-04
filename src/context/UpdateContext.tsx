@@ -327,9 +327,13 @@ export const UpdateProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [countdown]);
 
   // Initial update check on application load - strictly limited to Super Administrator
+  // Deferred so git ls-remote / remote version checks never stall initial panel load
   useEffect(() => {
+    let initialTimer: ReturnType<typeof setTimeout> | null = null;
     if (isAuthenticated && canUserCheckUpdate(user, effectivePolicy)) {
-      checkUpdate(false, true);
+      initialTimer = setTimeout(() => {
+        checkUpdate(false, true);
+      }, 5000);
     }
     // Periodically re-check every 15 minutes ONLY if authorized
     const interval = setInterval(() => {
@@ -337,7 +341,10 @@ export const UpdateProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         checkUpdate(false, true);
       }
     }, 15 * 60 * 1000);
-    return () => clearInterval(interval);
+    return () => {
+      if (initialTimer) clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
   }, [isAuthenticated, user, effectivePolicy, checkUpdate]);
 
   return (

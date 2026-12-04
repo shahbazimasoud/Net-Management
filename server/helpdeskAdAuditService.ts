@@ -407,19 +407,51 @@ function extractEntryFields(entry: any): RawLdapEntry {
 export async function ldapSearchPagedEntries(
   client: ldap.Client,
   searchBase: string,
-  options: ldap.SearchOptions
+  options: ldap.SearchOptions,
+  controls?: any,
+  maxWaitMs = 25000
 ): Promise<RawLdapEntry[]> {
   const execOnce = (searchOpts: ldap.SearchOptions): Promise<{ rows: RawLdapEntry[]; error?: any }> => {
     return new Promise((resolve) => {
       const rows: RawLdapEntry[] = [];
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const onClientClose = () => {
+        done(rows.length > 0 ? undefined : new Error('LDAP connection closed during paged search'));
+      };
+      const onClientError = (cErr: any) => {
+        done(rows.length > 0 ? undefined : cErr || new Error('LDAP client error during paged search'));
+      };
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        try {
+          client.removeListener('close', onClientClose);
+          client.removeListener('error', onClientError);
+        } catch {}
+      };
+
       const done = (error?: any) => {
         if (settled) return;
         settled = true;
+        cleanup();
         resolve({ rows, error });
       };
 
-      client.search(searchBase, searchOpts, (err, res) => {
+      timer = setTimeout(() => {
+        done(rows.length > 0 ? undefined : new Error('LDAP paged search timed out'));
+      }, Math.max(3000, maxWaitMs));
+
+      try {
+        client.on('close', onClientClose);
+        client.on('error', onClientError);
+      } catch {}
+
+      const handleSearch = (err: any, res: any) => {
         if (err || !res) {
           return done(err || new Error('LDAP paged search stream unavailable'));
         }
@@ -427,10 +459,22 @@ export async function ldapSearchPagedEntries(
           rows.push(extractEntryFields(entry));
         });
         res.on('searchReference', () => {});
-        res.on('pageError', () => {});
+        res.on('pageError', (pErr: any) => {
+          if (rows.length === 0) {
+            done(pErr || new Error('LDAP paged search page error'));
+          } else {
+            done(undefined);
+          }
+        });
         res.on('error', (sErr: any) => done(sErr));
         res.on('end', () => done(undefined));
-      });
+      };
+
+      if (controls) {
+        client.search(searchBase, searchOpts, controls, handleSearch);
+      } else {
+        client.search(searchBase, searchOpts, handleSearch);
+      }
     });
   };
 

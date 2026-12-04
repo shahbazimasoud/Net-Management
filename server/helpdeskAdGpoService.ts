@@ -851,7 +851,7 @@ export async function collectAdGpoReport(rawInput: AdGpoConnectionInput): Promis
         domainName: session.domainName,
         domainController: session.host,
         pdcHost,
-        ldapMethod: session.protocol,
+        ldapMethod: session.useSsl ? 'ldaps' : 'ldap',
         ldapPort: session.port,
         deletedObjectsSupported,
         deletedObjectsNoteEn,

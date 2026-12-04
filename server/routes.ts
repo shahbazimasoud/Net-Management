@@ -14566,12 +14566,22 @@ function extractAdComputersInput(body: any): AdComputersConnectionInput {
 
 // POST /helpdesk/ad-computers/report - Domain computer inventory, OS versions, inactive & created/modified/deleted computers
 apiRouter.post('/helpdesk/ad-computers/report', async (req: Request, res: Response) => {
-  const auth = await resolveHelpdeskAuth(req, 'ad_computers');
-  if (!auth.ok) {
-    return sendHelpdeskAuthFailure(res, auth);
-  }
-  const input = extractAdComputersInput(req.body);
+  let actorName = 'system';
+  let actorRole = 'user';
+  let clientIp = req.ip || '';
+  let targetDc = '';
   try {
+    const auth = await resolveHelpdeskAuth(req, 'ad_computers');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    actorName = auth.actorName;
+    actorRole = auth.actorRole;
+    clientIp = auth.clientIp;
+
+    const input = extractAdComputersInput(req.body);
+    targetDc = input.domainController || '';
+
     const data = await collectAdComputerReport(input);
     await addPortalAuditLog({
       category: 'helpdesk',
@@ -14580,8 +14590,8 @@ apiRouter.post('/helpdesk/ad-computers/report', async (req: Request, res: Respon
       title_en: `AD Computer Report (${data.connectionInfo.domainName})`,
       details: `کل سیستم‌ها: ${data.summary.totalComputers} (Win11: ${data.summary.windows11Count}، Win10: ${data.summary.windows10Count})، غیرفعال: ${data.summary.inactiveCount}، جدید: ${data.summary.recentlyCreatedCount}، تغییر داده‌شده: ${data.summary.recentlyModifiedCount}، حذف‌شده: ${data.summary.recentlyDeletedCount}.`,
       details_en: `Collected ${data.summary.totalComputers} AD computers via ${data.connectionInfo.domainController} (Win11: ${data.summary.windows11Count}, Win10: ${data.summary.windows10Count}, Inactive: ${data.summary.inactiveCount}, Created: ${data.summary.recentlyCreatedCount}, Modified: ${data.summary.recentlyModifiedCount}, Deleted: ${data.summary.recentlyDeletedCount}).`,
-      userName: auth.actorName,
-      userRole: auth.actorRole,
+      userName: actorName,
+      userRole: actorRole,
       status: 'success',
       severity: 'info',
       target: {
@@ -14596,22 +14606,23 @@ apiRouter.post('/helpdesk/ad-computers/report', async (req: Request, res: Respon
           inactiveCount: data.summary.inactiveCount,
         },
       },
-      clientIp: auth.clientIp,
+      clientIp,
     }).catch(() => {});
     return res.json({ success: true, data });
   } catch (err: any) {
     const msg = String(err?.message || 'AD Computer Report failed');
     await logHelpdeskErrorAudit({
-      actorName: auth.actorName,
-      actorRole: auth.actorRole,
-      clientIp: auth.clientIp,
+      actorName,
+      actorRole,
+      clientIp,
       action: 'helpdesk_ad_computers_report_failed',
       title: 'خطا در تهیه گزارش کامپیوترهای AD',
       title_en: 'AD Computer Report Failed',
-      targetIp: input.domainController || 'AD Domain',
+      targetIp: targetDc || 'AD Domain',
       errorMsg: msg,
-      metadata: { domainController: input.domainController || '' },
-    });
+      metadata: { domainController: targetDc },
+    }).catch(() => {});
+    if (res.headersSent) return;
     const statusCode =
       typeof err?.statusCode === 'number'
         ? err.statusCode

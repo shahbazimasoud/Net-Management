@@ -1,69 +1,24 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import { Navbar, ThemeType } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
-import { DashboardView } from './components/DashboardView';
 import { HomeDashboardView } from './components/HomeDashboardView';
-import { DeviceListView } from './components/DeviceListView';
-import { SchematicTopologyView } from './components/SchematicTopologyView';
-import { PortManagementView } from './components/PortManagementView';
-import { CdpLldpScannerView } from './components/CdpLldpScannerView';
-import { TemplateManagementView } from './components/TemplateManagementView';
-import { AddDeviceModal } from './components/AddDeviceModal';
-import { EditDeviceModal } from './components/EditDeviceModal';
-import { PortInspectorModal } from './components/PortInspectorModal';
-import { CiscoTerminalModal } from './components/CiscoTerminalModal';
-import { MikroTikTerminalModal } from './components/MikroTikTerminalModal';
-import { MikroTikDeviceManageModal } from './components/MikroTikDeviceManageModal';
-import { MultiTerminalWorkspace } from './components/terminal/MultiTerminalWorkspace';
-import { MultiPortWorkspace } from './components/ports/MultiPortWorkspace';
-import { ApplyTemplateModal } from './components/ApplyTemplateModal';
-import { ReleaseNotesModal } from './components/ReleaseNotesModal';
-import { TopologyDiscoveryModal } from './components/TopologyDiscoveryModal';
-import { BulkDeviceConfigModal } from './components/BulkDeviceConfigModal';
-import { SettingsView } from './components/settings/SettingsView';
-import { ActiveDirectoryTab } from './components/settings/ActiveDirectoryTab';
-import { GeneralSettingsView } from './components/settings/GeneralSettingsView';
-import { PanelServicesView } from './components/settings/PanelServicesView';
-import { LdapConnectionSettingsView } from './components/settings/LdapConnectionSettingsView';
-import { PanelUpdateSettingsView } from './components/settings/PanelUpdateSettingsView';
-import { EmailSettingsView } from './components/settings/EmailSettingsView';
-import { TelegramAlertsSettingsView } from './components/settings/TelegramAlertsSettingsView';
-import { LogRetentionSettingsView } from './components/settings/LogRetentionSettingsView';
-import { SessionRecordingSettingsView } from './components/settings/SessionRecordingSettingsView';
-import { AuditLogsView } from './components/logs/AuditLogsView';
-import { CommunicationsCenterView } from './components/comms/CommunicationsCenterView';
-import { UserProfileSecurityView, ProfileSubTab } from './components/profile/UserProfileSecurityView';
-import { RemoteServersView } from './components/servers/RemoteServersView';
-import { LicensesView } from './components/licenses/LicensesView';
-import { ContractsView } from './components/licenses/ContractsView';
-import { SslCertificatesView } from './components/licenses/SslCertificatesView';
-import { HelpDeskView } from './components/HelpDeskView';
 import { wipeHelpdeskRamOnLogout } from './services/helpdeskRamSession';
-import { HelpDeskUsersView } from './components/HelpDeskUsersView';
 import {
   patchHelpdeskUserRamSnapshot,
   wipeHelpdeskUserRamOnLogout,
 } from './services/helpdeskUserRamSession';
-import { HelpDeskGroupsView } from './components/HelpDeskGroupsView';
 import {
   patchHelpdeskGroupRamSnapshot,
   wipeHelpdeskGroupRamOnLogout,
 } from './services/helpdeskGroupRamSession';
-import { HelpDeskAdAuditView } from './components/HelpDeskAdAuditView';
 import { wipeHelpdeskAdAuditRamOnLogout } from './services/helpdeskAdAuditRamSession';
-import { HelpDeskAdInvestigatorView } from './components/HelpDeskAdInvestigatorView';
 import {
   handoffAndInvestigateFromAdAudit,
   wipeHelpdeskAdInvestigatorRamOnLogout,
 } from './services/helpdeskAdInvestigatorRamSession';
-import { HelpDeskAdGpoView } from './components/HelpDeskAdGpoView';
 import { wipeHelpdeskAdGpoRamOnLogout } from './services/helpdeskAdGpoRamSession';
-import { HelpDeskAdComputersView } from './components/HelpDeskAdComputersView';
 import { wipeHelpdeskAdComputersRamOnLogout } from './services/helpdeskAdComputersRamSession';
-import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
-import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
-import { HelpDeskFortigateMonitorView } from './components/HelpDeskFortigateMonitorView';
 import { wipeHelpdeskFortigateRamOnLogout } from './services/helpdeskFortigateRamSession';
 import {
   warmupFortigateMonitorOnLogin,
@@ -72,17 +27,60 @@ import {
 import { NetworkToolsMenu } from './components/tools/NetworkToolsMenu';
 import { ToolsDock, StandardModalId, MinimizedStandardModal } from './components/tools/ToolsDock';
 import { NetworkToolId, ActiveToolState } from './components/tools/types';
-import { IpSubnetModal } from './components/tools/IpSubnetModal';
-import { PasswordGeneratorModal } from './components/tools/PasswordGeneratorModal';
-import { PortScannerModal } from './components/tools/PortScannerModal';
-import { DnsUtilitiesModal } from './components/tools/DnsUtilitiesModal';
-import { TracerouteModal } from './components/tools/TracerouteModal';
-import { CertLookupModal } from './components/tools/CertLookupModal';
-import { HeaderAnalyzerModal } from './components/tools/HeaderAnalyzerModal';
-import { UpsCalculatorModal } from './components/tools/UpsCalculatorModal';
-import { HostCheckerModal } from './components/tools/HostCheckerModal';
-import { PasswordVaultModal } from './components/vault/PasswordVaultModal';
-import { MacIpTrackerModal } from './components/tools/MacIpTrackerModal';
+import type { ProfileSubTab } from './components/profile/UserProfileSecurityView';
+
+const DashboardView = lazy(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })));
+const DeviceListView = lazy(() => import('./components/DeviceListView').then((m) => ({ default: m.DeviceListView })));
+const SchematicTopologyView = lazy(() => import('./components/SchematicTopologyView').then((m) => ({ default: m.SchematicTopologyView })));
+const PortManagementView = lazy(() => import('./components/PortManagementView').then((m) => ({ default: m.PortManagementView })));
+const CdpLldpScannerView = lazy(() => import('./components/CdpLldpScannerView').then((m) => ({ default: m.CdpLldpScannerView })));
+const TemplateManagementView = lazy(() => import('./components/TemplateManagementView').then((m) => ({ default: m.TemplateManagementView })));
+const AddDeviceModal = lazy(() => import('./components/AddDeviceModal').then((m) => ({ default: m.AddDeviceModal })));
+const EditDeviceModal = lazy(() => import('./components/EditDeviceModal').then((m) => ({ default: m.EditDeviceModal })));
+const MultiTerminalWorkspace = lazy(() => import('./components/terminal/MultiTerminalWorkspace').then((m) => ({ default: m.MultiTerminalWorkspace })));
+const MultiPortWorkspace = lazy(() => import('./components/ports/MultiPortWorkspace').then((m) => ({ default: m.MultiPortWorkspace })));
+const ApplyTemplateModal = lazy(() => import('./components/ApplyTemplateModal').then((m) => ({ default: m.ApplyTemplateModal })));
+const ReleaseNotesModal = lazy(() => import('./components/ReleaseNotesModal').then((m) => ({ default: m.ReleaseNotesModal })));
+const TopologyDiscoveryModal = lazy(() => import('./components/TopologyDiscoveryModal').then((m) => ({ default: m.TopologyDiscoveryModal })));
+const BulkDeviceConfigModal = lazy(() => import('./components/BulkDeviceConfigModal').then((m) => ({ default: m.BulkDeviceConfigModal })));
+const SettingsView = lazy(() => import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })));
+const ActiveDirectoryTab = lazy(() => import('./components/settings/ActiveDirectoryTab').then((m) => ({ default: m.ActiveDirectoryTab })));
+const GeneralSettingsView = lazy(() => import('./components/settings/GeneralSettingsView').then((m) => ({ default: m.GeneralSettingsView })));
+const PanelServicesView = lazy(() => import('./components/settings/PanelServicesView').then((m) => ({ default: m.PanelServicesView })));
+const LdapConnectionSettingsView = lazy(() => import('./components/settings/LdapConnectionSettingsView').then((m) => ({ default: m.LdapConnectionSettingsView })));
+const PanelUpdateSettingsView = lazy(() => import('./components/settings/PanelUpdateSettingsView').then((m) => ({ default: m.PanelUpdateSettingsView })));
+const EmailSettingsView = lazy(() => import('./components/settings/EmailSettingsView').then((m) => ({ default: m.EmailSettingsView })));
+const TelegramAlertsSettingsView = lazy(() => import('./components/settings/TelegramAlertsSettingsView').then((m) => ({ default: m.TelegramAlertsSettingsView })));
+const LogRetentionSettingsView = lazy(() => import('./components/settings/LogRetentionSettingsView').then((m) => ({ default: m.LogRetentionSettingsView })));
+const SessionRecordingSettingsView = lazy(() => import('./components/settings/SessionRecordingSettingsView').then((m) => ({ default: m.SessionRecordingSettingsView })));
+const AuditLogsView = lazy(() => import('./components/logs/AuditLogsView').then((m) => ({ default: m.AuditLogsView })));
+const CommunicationsCenterView = lazy(() => import('./components/comms/CommunicationsCenterView').then((m) => ({ default: m.CommunicationsCenterView })));
+const UserProfileSecurityView = lazy(() => import('./components/profile/UserProfileSecurityView').then((m) => ({ default: m.UserProfileSecurityView })));
+const RemoteServersView = lazy(() => import('./components/servers/RemoteServersView').then((m) => ({ default: m.RemoteServersView })));
+const LicensesView = lazy(() => import('./components/licenses/LicensesView').then((m) => ({ default: m.LicensesView })));
+const ContractsView = lazy(() => import('./components/licenses/ContractsView').then((m) => ({ default: m.ContractsView })));
+const SslCertificatesView = lazy(() => import('./components/licenses/SslCertificatesView').then((m) => ({ default: m.SslCertificatesView })));
+const HelpDeskView = lazy(() => import('./components/HelpDeskView').then((m) => ({ default: m.HelpDeskView })));
+const HelpDeskUsersView = lazy(() => import('./components/HelpDeskUsersView').then((m) => ({ default: m.HelpDeskUsersView })));
+const HelpDeskGroupsView = lazy(() => import('./components/HelpDeskGroupsView').then((m) => ({ default: m.HelpDeskGroupsView })));
+const HelpDeskAdAuditView = lazy(() => import('./components/HelpDeskAdAuditView').then((m) => ({ default: m.HelpDeskAdAuditView })));
+const HelpDeskAdInvestigatorView = lazy(() => import('./components/HelpDeskAdInvestigatorView').then((m) => ({ default: m.HelpDeskAdInvestigatorView })));
+const HelpDeskAdGpoView = lazy(() => import('./components/HelpDeskAdGpoView').then((m) => ({ default: m.HelpDeskAdGpoView })));
+const HelpDeskAdComputersView = lazy(() => import('./components/HelpDeskAdComputersView').then((m) => ({ default: m.HelpDeskAdComputersView })));
+const HelpDeskSwitchLocatorView = lazy(() => import('./components/HelpDeskSwitchLocatorView').then((m) => ({ default: m.HelpDeskSwitchLocatorView })));
+const HelpDeskFortigateView = lazy(() => import('./components/HelpDeskFortigateView').then((m) => ({ default: m.HelpDeskFortigateView })));
+const HelpDeskFortigateMonitorView = lazy(() => import('./components/HelpDeskFortigateMonitorView').then((m) => ({ default: m.HelpDeskFortigateMonitorView })));
+const IpSubnetModal = lazy(() => import('./components/tools/IpSubnetModal').then((m) => ({ default: m.IpSubnetModal })));
+const PasswordGeneratorModal = lazy(() => import('./components/tools/PasswordGeneratorModal').then((m) => ({ default: m.PasswordGeneratorModal })));
+const PortScannerModal = lazy(() => import('./components/tools/PortScannerModal').then((m) => ({ default: m.PortScannerModal })));
+const DnsUtilitiesModal = lazy(() => import('./components/tools/DnsUtilitiesModal').then((m) => ({ default: m.DnsUtilitiesModal })));
+const TracerouteModal = lazy(() => import('./components/tools/TracerouteModal').then((m) => ({ default: m.TracerouteModal })));
+const CertLookupModal = lazy(() => import('./components/tools/CertLookupModal').then((m) => ({ default: m.CertLookupModal })));
+const HeaderAnalyzerModal = lazy(() => import('./components/tools/HeaderAnalyzerModal').then((m) => ({ default: m.HeaderAnalyzerModal })));
+const UpsCalculatorModal = lazy(() => import('./components/tools/UpsCalculatorModal').then((m) => ({ default: m.UpsCalculatorModal })));
+const HostCheckerModal = lazy(() => import('./components/tools/HostCheckerModal').then((m) => ({ default: m.HostCheckerModal })));
+const PasswordVaultModal = lazy(() => import('./components/vault/PasswordVaultModal').then((m) => ({ default: m.PasswordVaultModal })));
+const MacIpTrackerModal = lazy(() => import('./components/tools/MacIpTrackerModal').then((m) => ({ default: m.MacIpTrackerModal })));
 import { updateDocumentFavicon } from './utils/favicon';
 import { Wrench, ChevronUp } from 'lucide-react';
 import { APP_VERSION } from './version';
@@ -157,9 +155,9 @@ import {
   registerApprovalGateHandler,
 } from './utils/approvalGateBridge';
 import { FooterTeamChatDock } from './components/comms/FooterTeamChatDock';
-import { ShareToChatModal } from './components/comms/ShareToChatModal';
-import { ChannelHandoverModal } from './components/comms/ChannelHandoverModal';
-import { ManageChannelMembersModal } from './components/comms/ManageChannelMembersModal';
+const ShareToChatModal = lazy(() => import('./components/comms/ShareToChatModal').then((m) => ({ default: m.ShareToChatModal })));
+const ChannelHandoverModal = lazy(() => import('./components/comms/ChannelHandoverModal').then((m) => ({ default: m.ChannelHandoverModal })));
+const ManageChannelMembersModal = lazy(() => import('./components/comms/ManageChannelMembersModal').then((m) => ({ default: m.ManageChannelMembersModal })));
 import { HttpErrorPage } from './components/common/HttpErrorPage';
 
 export default function App() {
@@ -1128,6 +1126,7 @@ export default function App() {
     const tool = activeTools.find((t) => t.id === id);
     return !!tool && !tool.isMinimized;
   };
+  const isToolMounted = (id: NetworkToolId) => activeTools.some((t) => t.id === id);
 
   // Standard Modals Minimized State
   const [minimizedModals, setMinimizedModals] = useState<MinimizedStandardModal[]>([]);
@@ -1751,7 +1750,7 @@ export default function App() {
             if (res?.contracts) appDataCache.set('contracts_list', res.contracts);
           }),
         ]);
-      }, 300);
+      }, 3500);
 
       return () => clearTimeout(prefetchTimer);
     }
@@ -2209,6 +2208,13 @@ export default function App() {
             />
           </div>
 
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center p-12 min-h-[340px]">
+                <NetworkSocketLoader isEn={isEn} />
+              </div>
+            }
+          >
           {activeTab === 'dashboard' && (
             <DashboardView
               devices={authorizedDevices}
@@ -2775,6 +2781,7 @@ export default function App() {
               />
             </div>
           )}
+          </Suspense>
         </main>
       </div>
 
@@ -2870,32 +2877,36 @@ export default function App() {
         </div>
       )}
 
+      {/* Lazy-mounted Modals & Workspaces (only downloaded/mounted when active or minimized) */}
+      <Suspense fallback={null}>
       {/* Add Device Modal */}
-      <AddDeviceModal
-        isOpen={isAddModalOpen && !isModalMinimized('add_device')}
-        onClose={() => handleCloseStandardModal('add_device')}
-        onMinimize={() =>
-          handleMinimizeStandardModal({
-            id: 'add_device',
-            labelEn: 'Add Device',
-            labelFa: 'افزودن تجهیز جدید',
-            badge: 'Hardware',
-            category: 'device',
-          })
-        }
-        onAdd={handleAddDevice}
-        onOpenTerminal={(dev) => openTerminal(dev as any)}
-        effectivePolicy={effectivePolicy}
-        isSuperAdmin={isSuperAdmin}
-        onDeviceCreatedWithTemplate={(createdDevice, templateId) => {
-          if (!isTemplateApplyPermitted(effectivePolicy, isSuperAdmin)) {
-            console.warn('[RBAC Veto] User lacks canApplyTemplates authority. Initial template application suppressed.');
-            return;
+      {isAddModalOpen && (
+        <AddDeviceModal
+          isOpen={isAddModalOpen && !isModalMinimized('add_device')}
+          onClose={() => handleCloseStandardModal('add_device')}
+          onMinimize={() =>
+            handleMinimizeStandardModal({
+              id: 'add_device',
+              labelEn: 'Add Device',
+              labelFa: 'افزودن تجهیز جدید',
+              badge: 'Hardware',
+              category: 'device',
+            })
           }
-          setApplyTemplateDevice(createdDevice);
-          setApplyPreselectedTemplateId(templateId);
-        }}
-      />
+          onAdd={handleAddDevice}
+          onOpenTerminal={(dev) => openTerminal(dev as any)}
+          effectivePolicy={effectivePolicy}
+          isSuperAdmin={isSuperAdmin}
+          onDeviceCreatedWithTemplate={(createdDevice, templateId) => {
+            if (!isTemplateApplyPermitted(effectivePolicy, isSuperAdmin)) {
+              console.warn('[RBAC Veto] User lacks canApplyTemplates authority. Initial template application suppressed.');
+              return;
+            }
+            setApplyTemplateDevice(createdDevice);
+            setApplyPreselectedTemplateId(templateId);
+          }}
+        />
+      )}
 
       {/* Edit Device Modal */}
       {editingDevice && (
@@ -2920,114 +2931,124 @@ export default function App() {
       )}
 
       {/* Apply Template Interactive Modal */}
-      <ApplyTemplateModal
-        isOpen={!!applyTemplateDevice && !isModalMinimized('apply_template')}
-        onClose={() => handleCloseStandardModal('apply_template')}
-        onMinimize={() =>
-          handleMinimizeStandardModal({
-            id: 'apply_template',
-            labelEn: applyTemplateDevice ? `Template (${applyTemplateDevice.name})` : 'Apply Template',
-            labelFa: applyTemplateDevice ? `تمپلت (${applyTemplateDevice.name})` : 'اعمال تمپلت',
-            badge: 'CLI',
-            category: 'config',
-          })
-        }
-        targetDevice={applyTemplateDevice}
-        allDevices={devices}
-        preselectedTemplateId={applyPreselectedTemplateId}
-        onBackupCreated={() => {
-          loadData();
-        }}
-        onApplied={(updatedDevice) => {
-          loadData();
-          showToast(t('toast_template_applied', { name: updatedDevice.name }));
-        }}
-      />
+      {applyTemplateDevice && (
+        <ApplyTemplateModal
+          isOpen={!!applyTemplateDevice && !isModalMinimized('apply_template')}
+          onClose={() => handleCloseStandardModal('apply_template')}
+          onMinimize={() =>
+            handleMinimizeStandardModal({
+              id: 'apply_template',
+              labelEn: applyTemplateDevice ? `Template (${applyTemplateDevice.name})` : 'Apply Template',
+              labelFa: applyTemplateDevice ? `تمپلت (${applyTemplateDevice.name})` : 'اعمال تمپلت',
+              badge: 'CLI',
+              category: 'config',
+            })
+          }
+          targetDevice={applyTemplateDevice}
+          allDevices={devices}
+          preselectedTemplateId={applyPreselectedTemplateId}
+          onBackupCreated={() => {
+            loadData();
+          }}
+          onApplied={(updatedDevice) => {
+            loadData();
+            showToast(t('toast_template_applied', { name: updatedDevice.name }));
+          }}
+        />
+      )}
 
       {/* Multi-Port Workspace & Split Port Inspector (Cisco, Generic & MikroTik) */}
-      <MultiPortWorkspace
-        activePortDevices={activePortDevices}
-        isOpen={activePortDevices.length > 0 && !isModalMinimized('port_inspector')}
-        onClose={() => handleCloseStandardModal('port_inspector')}
-        onMinimize={() => {
-          const firstDev = activePortDevices.find((d) => d !== null);
-          const devName = firstDev ? firstDev.name : 'Device';
-          handleMinimizeStandardModal({
-            id: 'port_inspector',
-            labelEn: activePortDevices.length > 1 ? `Ports (${activePortDevices.length} panes)` : `Ports (${devName})`,
-            labelFa: activePortDevices.length > 1 ? `پورت‌ها (${activePortDevices.length} پنل)` : `پورت‌های ${devName}`,
-            badge: firstDev?.ip || 'Ports',
-            category: 'device',
-          });
-        }}
-        onDevicesChange={setActivePortDevices}
-        allDevices={topology?.devices || devices}
-        onPortUpdated={handleLightweightPortUpdated}
-        onConnectTerminal={(dev, initPort) => openTerminal(dev, initPort)}
-        onWriteMemory={handleWriteMemory}
-        onDeviceUpdated={handleLightweightPortUpdated}
-        isLightMode={isLightMode}
-      />
+      {activePortDevices.length > 0 && (
+        <MultiPortWorkspace
+          activePortDevices={activePortDevices}
+          isOpen={activePortDevices.length > 0 && !isModalMinimized('port_inspector')}
+          onClose={() => handleCloseStandardModal('port_inspector')}
+          onMinimize={() => {
+            const firstDev = activePortDevices.find((d) => d !== null);
+            const devName = firstDev ? firstDev.name : 'Device';
+            handleMinimizeStandardModal({
+              id: 'port_inspector',
+              labelEn: activePortDevices.length > 1 ? `Ports (${activePortDevices.length} panes)` : `Ports (${devName})`,
+              labelFa: activePortDevices.length > 1 ? `پورت‌ها (${activePortDevices.length} پنل)` : `پورت‌های ${devName}`,
+              badge: firstDev?.ip || 'Ports',
+              category: 'device',
+            });
+          }}
+          onDevicesChange={setActivePortDevices}
+          allDevices={topology?.devices || devices}
+          onPortUpdated={handleLightweightPortUpdated}
+          onConnectTerminal={(dev, initPort) => openTerminal(dev, initPort)}
+          onWriteMemory={handleWriteMemory}
+          onDeviceUpdated={handleLightweightPortUpdated}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* Multi-Terminal Workspace & Split CLI System (Cisco & MikroTik) */}
-      <MultiTerminalWorkspace
-        activeTerminalDevices={activeTerminals}
-        isOpen={activeTerminals.length > 0 && !isModalMinimized('terminal')}
-        onClose={() => handleCloseStandardModal('terminal')}
-        onMinimize={() => {
-          const firstDev = activeTerminals.find((d) => d !== null);
-          const devName = firstDev ? firstDev.name : 'Device';
-          handleMinimizeStandardModal({
-            id: 'terminal',
-            labelEn: activeTerminals.length > 1 ? `Terminal (${activeTerminals.length} panes)` : `CLI (${devName})`,
-            labelFa: activeTerminals.length > 1 ? `ترمینال (${activeTerminals.length} پنل)` : `ترمینال (${devName})`,
-            badge: firstDev?.ip || 'CLI',
-            category: 'terminal',
-          });
-        }}
-        onDevicesChange={setActiveTerminals}
-        allDevices={topology?.devices || devices}
-        onDeviceUpdated={loadData}
-        isLightMode={isLightMode}
-      />
+      {activeTerminals.length > 0 && (
+        <MultiTerminalWorkspace
+          activeTerminalDevices={activeTerminals}
+          isOpen={activeTerminals.length > 0 && !isModalMinimized('terminal')}
+          onClose={() => handleCloseStandardModal('terminal')}
+          onMinimize={() => {
+            const firstDev = activeTerminals.find((d) => d !== null);
+            const devName = firstDev ? firstDev.name : 'Device';
+            handleMinimizeStandardModal({
+              id: 'terminal',
+              labelEn: activeTerminals.length > 1 ? `Terminal (${activeTerminals.length} panes)` : `CLI (${devName})`,
+              labelFa: activeTerminals.length > 1 ? `ترمینال (${activeTerminals.length} پنل)` : `ترمینال (${devName})`,
+              badge: firstDev?.ip || 'CLI',
+              category: 'terminal',
+            });
+          }}
+          onDevicesChange={setActiveTerminals}
+          allDevices={topology?.devices || devices}
+          onDeviceUpdated={loadData}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* Release Notes & Version History Modal */}
-      <ReleaseNotesModal
-        isOpen={isReleaseNotesOpen && !isModalMinimized('release_notes')}
-        onClose={() => handleCloseStandardModal('release_notes')}
-        onMinimize={() =>
-          handleMinimizeStandardModal({
-            id: 'release_notes',
-            labelEn: `Release Notes v${APP_VERSION}`,
-            labelFa: `گزارش تغییرات v${APP_VERSION}`,
-            badge: `v${APP_VERSION}`,
-            category: 'system',
-          })
-        }
-      />
+      {isReleaseNotesOpen && (
+        <ReleaseNotesModal
+          isOpen={isReleaseNotesOpen && !isModalMinimized('release_notes')}
+          onClose={() => handleCloseStandardModal('release_notes')}
+          onMinimize={() =>
+            handleMinimizeStandardModal({
+              id: 'release_notes',
+              labelEn: `Release Notes v${APP_VERSION}`,
+              labelFa: `گزارش تغییرات v${APP_VERSION}`,
+              badge: `v${APP_VERSION}`,
+              category: 'system',
+            })
+          }
+        />
+      )}
 
       {/* CDP & LLDP Topology Discovery Modal */}
-      <TopologyDiscoveryModal
-        isOpen={isDiscoveryModalOpen && !isModalMinimized('topology_discovery')}
-        onClose={() => handleCloseStandardModal('topology_discovery')}
-        onMinimize={() =>
-          handleMinimizeStandardModal({
-            id: 'topology_discovery',
-            labelEn: 'CDP/LLDP Discovery',
-            labelFa: 'کشف هوشمند توپولوژی',
-            badge: 'CDP/LLDP',
-            category: 'config',
-          })
-        }
-        devices={topology?.devices || authorizedDevices}
-        onApplyToMap={() => {
-          loadData();
-        }}
-        isLightMode={isLightMode}
-      />
+      {isDiscoveryModalOpen && (
+        <TopologyDiscoveryModal
+          isOpen={isDiscoveryModalOpen && !isModalMinimized('topology_discovery')}
+          onClose={() => handleCloseStandardModal('topology_discovery')}
+          onMinimize={() =>
+            handleMinimizeStandardModal({
+              id: 'topology_discovery',
+              labelEn: 'CDP/LLDP Discovery',
+              labelFa: 'کشف هوشمند توپولوژی',
+              badge: 'CDP/LLDP',
+              category: 'config',
+            })
+          }
+          devices={topology?.devices || authorizedDevices}
+          onApplyToMap={() => {
+            loadData();
+          }}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* Bulk Device Configuration Modal (Cisco & MikroTik Real Execution) */}
-      {(!effectivePolicy || effectivePolicy.canBulkConfigureDevices !== false) && (
+      {isBulkConfigOpen && (!effectivePolicy || effectivePolicy.canBulkConfigureDevices !== false) && (
         <BulkDeviceConfigModal
           isOpen={isBulkConfigOpen && !isModalMinimized('bulk_device_config')}
           devices={bulkConfigDevices}
@@ -3047,6 +3068,7 @@ export default function App() {
           isLightMode={isLightMode}
         />
       )}
+      </Suspense>
 
       {/* Minimized Tools & Modals Dock (Shows all minimized tool & modal pills at bottom) */}
       <ToolsDock
@@ -3065,112 +3087,136 @@ export default function App() {
         isRtl={isRtl}
       />
 
+      <Suspense fallback={null}>
       {/* 1. IP Subnetting & VLSM Calculator Modal */}
-      <IpSubnetModal
-        isOpen={isToolOpen('ip_subnetting')}
-        onClose={() => handleCloseTool('ip_subnetting')}
-        onMinimize={() => handleMinimizeTool('ip_subnetting')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('ip_subnetting') && (
+        <IpSubnetModal
+          isOpen={isToolOpen('ip_subnetting')}
+          onClose={() => handleCloseTool('ip_subnetting')}
+          onMinimize={() => handleMinimizeTool('ip_subnetting')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 2. Device Password Generator Modal */}
-      <PasswordGeneratorModal
-        isOpen={isToolOpen('password_gen')}
-        onClose={() => handleCloseTool('password_gen')}
-        onMinimize={() => handleMinimizeTool('password_gen')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-        onOpenVault={() => handleOpenTool('password_vault')}
-      />
+      {isToolMounted('password_gen') && (
+        <PasswordGeneratorModal
+          isOpen={isToolOpen('password_gen')}
+          onClose={() => handleCloseTool('password_gen')}
+          onMinimize={() => handleMinimizeTool('password_gen')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          onOpenVault={() => handleOpenTool('password_vault')}
+        />
+      )}
 
       {/* 3. TCP Port Scanner Modal */}
-      <PortScannerModal
-        isOpen={isToolOpen('port_scanner')}
-        onClose={() => handleCloseTool('port_scanner')}
-        onMinimize={() => handleMinimizeTool('port_scanner')}
-        allDevices={devices}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('port_scanner') && (
+        <PortScannerModal
+          isOpen={isToolOpen('port_scanner')}
+          onClose={() => handleCloseTool('port_scanner')}
+          onMinimize={() => handleMinimizeTool('port_scanner')}
+          allDevices={devices}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 4. DNS & Ping Utilities Modal */}
-      <DnsUtilitiesModal
-        isOpen={isToolOpen('net_utils')}
-        onClose={() => handleCloseTool('net_utils')}
-        onMinimize={() => handleMinimizeTool('net_utils')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('net_utils') && (
+        <DnsUtilitiesModal
+          isOpen={isToolOpen('net_utils')}
+          onClose={() => handleCloseTool('net_utils')}
+          onMinimize={() => handleMinimizeTool('net_utils')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 5. Traceroute & Hop Analysis Modal */}
-      <TracerouteModal
-        isOpen={isToolOpen('trace_tools')}
-        onClose={() => handleCloseTool('trace_tools')}
-        onMinimize={() => handleMinimizeTool('trace_tools')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('trace_tools') && (
+        <TracerouteModal
+          isOpen={isToolOpen('trace_tools')}
+          onClose={() => handleCloseTool('trace_tools')}
+          onMinimize={() => handleMinimizeTool('trace_tools')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 6. SSL / TLS Certificate Inspector Modal */}
-      <CertLookupModal
-        isOpen={isToolOpen('cert_lookup')}
-        onClose={() => handleCloseTool('cert_lookup')}
-        onMinimize={() => handleMinimizeTool('cert_lookup')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('cert_lookup') && (
+        <CertLookupModal
+          isOpen={isToolOpen('cert_lookup')}
+          onClose={() => handleCloseTool('cert_lookup')}
+          onMinimize={() => handleMinimizeTool('cert_lookup')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 7. HTTP Header & Security Analyzer Modal */}
-      <HeaderAnalyzerModal
-        isOpen={isToolOpen('header_analyzer')}
-        onClose={() => handleCloseTool('header_analyzer')}
-        onMinimize={() => handleMinimizeTool('header_analyzer')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-      />
+      {isToolMounted('header_analyzer') && (
+        <HeaderAnalyzerModal
+          isOpen={isToolOpen('header_analyzer')}
+          onClose={() => handleCloseTool('header_analyzer')}
+          onMinimize={() => handleMinimizeTool('header_analyzer')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+        />
+      )}
 
       {/* 8. UPS Capacity & Battery Bank Sizing Modal */}
-      <UpsCalculatorModal
-        isOpen={isToolOpen('ups_calculator')}
-        onClose={() => handleCloseTool('ups_calculator')}
-        onMinimize={() => handleMinimizeTool('ups_calculator')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-        devices={devices}
-      />
+      {isToolMounted('ups_calculator') && (
+        <UpsCalculatorModal
+          isOpen={isToolOpen('ups_calculator')}
+          onClose={() => handleCloseTool('ups_calculator')}
+          onMinimize={() => handleMinimizeTool('ups_calculator')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          devices={devices}
+        />
+      )}
 
       {/* 9. Global Host Checker Modal */}
-      <HostCheckerModal
-        isOpen={isToolOpen('host_checker')}
-        onClose={() => handleCloseTool('host_checker')}
-        onMinimize={() => handleMinimizeTool('host_checker')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-        devices={devices}
-      />
+      {isToolMounted('host_checker') && (
+        <HostCheckerModal
+          isOpen={isToolOpen('host_checker')}
+          onClose={() => handleCloseTool('host_checker')}
+          onMinimize={() => handleMinimizeTool('host_checker')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          devices={devices}
+        />
+      )}
 
       {/* 10. Personal Encrypted Password Vault Modal */}
-      <PasswordVaultModal
-        isOpen={isToolOpen('password_vault')}
-        onClose={() => handleCloseTool('password_vault')}
-        onMinimize={() => handleMinimizeTool('password_vault')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-        devices={devices}
-      />
+      {isToolMounted('password_vault') && (
+        <PasswordVaultModal
+          isOpen={isToolOpen('password_vault')}
+          onClose={() => handleCloseTool('password_vault')}
+          onMinimize={() => handleMinimizeTool('password_vault')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          devices={devices}
+        />
+      )}
 
       {/* 11. Global MAC & IP Address Tracker Modal */}
-      <MacIpTrackerModal
-        isOpen={isToolOpen('mac_ip_tracker')}
-        onClose={() => handleCloseTool('mac_ip_tracker')}
-        onMinimize={() => handleMinimizeTool('mac_ip_tracker')}
-        isEn={isEn}
-        isLightMode={isLightMode}
-        allDevices={devices}
-        onOpenTerminal={(dev) => openTerminal(dev)}
-        onOpenPortInspector={(dev) => handleInspectPorts(dev)}
-      />
+      {isToolMounted('mac_ip_tracker') && (
+        <MacIpTrackerModal
+          isOpen={isToolOpen('mac_ip_tracker')}
+          onClose={() => handleCloseTool('mac_ip_tracker')}
+          onMinimize={() => handleMinimizeTool('mac_ip_tracker')}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          allDevices={devices}
+          onOpenTerminal={(dev) => openTerminal(dev)}
+          onOpenPortInspector={(dev) => handleInspectPorts(dev)}
+        />
+      )}
+      </Suspense>
 
       {/* 12. Global Policy-Driven Multi-Stage Approval Gate Host */}
       <ApprovalGateModal
@@ -3196,7 +3242,7 @@ export default function App() {
 
       {/* 13. Global Secret-Scrubbed Share-to-Chat & Shift Handover Modal Hosts */}
       {isAuthenticated && (
-        <>
+        <Suspense fallback={null}>
           <ShareToChatModal
             isEn={isEn}
             isLightMode={isLightMode}
@@ -3219,7 +3265,7 @@ export default function App() {
             isLightMode={isLightMode}
             isRtl={isRtl}
           />
-        </>
+        </Suspense>
       )}
     </div>
   );

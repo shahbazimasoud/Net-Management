@@ -768,7 +768,7 @@ export async function openAuthenticatedLdapSession(params: {
       try {
         client = ldap.createClient({
           url,
-          timeout: 15000,
+          timeout: 25000,
           connectTimeout: 8000,
           tlsOptions: attempt.useSsl ? { rejectUnauthorized: false } : undefined,
         });

@@ -803,12 +803,12 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                 <FieldInfoTooltip
                   isLightMode={isLightMode}
                   title={isEn ? 'AD Computer Lifecycle & OS Report' : 'گزارش جامع کامپیوترهای عضو دامین'}
-                  what={
+                  whatIsIt={
                     isEn
                       ? 'Audits all domain-joined computers via LDAP & AD Recycle Bin plus DC Security Event Logs (4741 created, 4742 modified, 4743 deleted).'
                       : 'تمام کامپیوترهای عضو دامین را از LDAP، مخزن اشیاء حذف‌شده (Recycle Bin) و رویدادهای Security (4741/4742/4743) استخراج می‌کند.'
                   }
-                  why={
+                  whyNeeded={
                     isEn
                       ? 'Instantly answers how many PCs are domain-joined, Windows 10 vs Windows 11 breakdown, long-inactive PCs, newly added PCs, and deleted systems.'
                       : 'بلافاصله مشخص می‌کند چند سیستم عضو دامین هستند، چند سیستم Windows 10 و Windows 11 دارید، کدام سیستم‌ها مدت زیادی متصل نشده‌اند و چه سیستم‌هایی اضافه یا حذف شده‌اند.'
@@ -886,7 +886,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <div
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
-                  savedAdCfg.enabled && savedAdCfg.serverUrl
+                  savedAdCfg.enabled && savedAdCfg.server
                     ? isLightMode
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                       : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
@@ -897,8 +897,8 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
               >
                 <Database className="w-3.5 h-3.5" />
                 <span>
-                  {savedAdCfg.enabled && savedAdCfg.serverUrl
-                    ? `${isEn ? 'Panel AD:' : 'تنظیمات AD پنل:'} ${savedAdCfg.domain || savedAdCfg.serverUrl}`
+                  {savedAdCfg.enabled && savedAdCfg.server
+                    ? `${isEn ? 'Panel AD:' : 'تنظیمات AD پنل:'} ${savedAdCfg.domain || savedAdCfg.server}`
                     : isEn
                     ? 'Panel AD not configured — use custom DC & Admin below'
                     : 'AD پنل تنظیم نشده — اطلاعات DC و ادمین را وارد کنید'}
