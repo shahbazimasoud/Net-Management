@@ -1,4 +1,8 @@
 import { getAllDevices, getAllRemoteServers } from './db';
+import {
+  collectHomeAdWidgetsSnapshot,
+  HomeAdWidgetsSnapshot,
+} from './helpdeskAdAuditService';
 
 export type HomeWidgetId =
   | 'devices_status'
@@ -163,6 +167,21 @@ export function buildStarterHomeLayout(perms: HomeDashboardPermissions): UserHom
       widgetId: 'servers_fleet',
       chartMode: 'bar',
       size: '1',
+    });
+  }
+  if (perms.canViewAdWidgets) {
+    widgets.push({
+      instanceId: 'w-ad-locked-default',
+      widgetId: 'ad_locked_users',
+      chartMode: 'donut',
+      size: '1',
+    });
+    widgets.push({
+      instanceId: 'w-ad-expiring-default',
+      widgetId: 'ad_password_expiring',
+      chartMode: 'bar',
+      size: '2',
+      expiryDays: 30,
     });
   }
   return {
@@ -422,6 +441,38 @@ export async function collectHomeDashboardTelemetry(params: {
     };
   }
 
+  const needsAdSnapshot =
+    permissions.canViewAdWidgets &&
+    (neededTypes.has('ad_locked_users') ||
+      neededTypes.has('ad_password_expiring') ||
+      neededTypes.has('ad_password_expired'));
+
+  let adSnapshot: HomeAdWidgetsSnapshot | null = null;
+  let adSnapshotError: { status: 'unconfigured' | 'error'; errorEn: string; errorFa: string } | null = null;
+
+  if (needsAdSnapshot) {
+    try {
+      adSnapshot = await collectHomeAdWidgetsSnapshot();
+    } catch (err: any) {
+      const isUnconfigured = err?.code === 'AD_UNCONFIGURED' || err?.statusCode === 400;
+      adSnapshotError = {
+        status: isUnconfigured ? 'unconfigured' : 'error',
+        errorEn: String(
+          err?.message ||
+            (isUnconfigured
+              ? 'Active Directory integration is not configured.'
+              : 'Failed to query Active Directory domain controller.')
+        ),
+        errorFa: String(
+          err?.reasonFa ||
+            (isUnconfigured
+              ? 'اتصال اکتیودایرکتوری در تنظیمات پنل پیکربندی نشده است.'
+              : 'خطا در برقراری ارتباط یا دریافت اطلاعات از دامین کنترلر Active Directory.')
+        ),
+      };
+    }
+  }
+
   for (const w of requestedWidgets) {
     if (!w || !VALID_WIDGET_IDS.has(w.widgetId)) continue;
     if (!isWidgetPermitted(w.widgetId, permissions)) {
@@ -452,6 +503,34 @@ export async function collectHomeDashboardTelemetry(params: {
         collectedAt,
         data: serversWidgetCache,
       };
+    } else if (
+      w.widgetId === 'ad_locked_users' ||
+      w.widgetId === 'ad_password_expiring' ||
+      w.widgetId === 'ad_password_expired'
+    ) {
+      if (adSnapshotError || !adSnapshot) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: adSnapshotError?.status || 'error',
+          collectedAt,
+          errorEn: adSnapshotError?.errorEn || 'Active Directory snapshot unavailable.',
+          errorFa: adSnapshotError?.errorFa || 'اطلاعات اکتیودایرکتوری در دسترس نیست.',
+        };
+      } else {
+        const dataMap = {
+          ad_locked_users: adSnapshot.lockedUsers,
+          ad_password_expiring: adSnapshot.passwordExpiring,
+          ad_password_expired: adSnapshot.passwordExpired,
+        };
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: dataMap[w.widgetId],
+        };
+      }
     } else {
       results[w.instanceId] = {
         instanceId: w.instanceId,

@@ -9398,6 +9398,74 @@ export interface ServersFleetWidgetData {
   }>;
 }
 
+export interface AdLockedUsersWidgetData {
+  domainName: string;
+  domainController: string;
+  totalUsersScanned: number;
+  enabledUsers: number;
+  lockedCount: number;
+  enabledLockedCount: number;
+  imminentRiskCount: number;
+  lockoutThreshold: number | null;
+  lockoutDurationMinutes: number | null;
+  byDepartment: Array<{ department: string; lockedCount: number }>;
+  users: Array<{
+    samAccountName: string;
+    displayName: string;
+    department: string;
+    ouPath: string;
+    accountEnabled: boolean;
+    lockoutTime: string | null;
+    badPwdCount: number;
+  }>;
+}
+
+export interface AdPasswordExpiringWidgetData {
+  domainName: string;
+  domainController: string;
+  totalEnabledUsers: number;
+  maxPwdAgeDays: number | null;
+  within3DaysCount: number;
+  within7DaysCount: number;
+  within30DaysCount: number;
+  bucket0To3Count: number;
+  bucket4To7Count: number;
+  bucket8To30Count: number;
+  users: Array<{
+    samAccountName: string;
+    displayName: string;
+    department: string;
+    mail: string;
+    daysRemaining: number;
+    expiresAt: string;
+    bucket: '3d' | '7d' | '30d';
+  }>;
+}
+
+export interface AdPasswordExpiredWidgetData {
+  domainName: string;
+  domainController: string;
+  totalEnabledUsers: number;
+  maxPwdAgeDays: number | null;
+  totalExpired: number;
+  mustChangeAtNextLogonCount: number;
+  agedOutCount: number;
+  humanCount: number;
+  serviceCount: number;
+  byDepartment: Array<{ department: string; expiredCount: number }>;
+  users: Array<{
+    samAccountName: string;
+    displayName: string;
+    department: string;
+    ouPath: string;
+    pwdLastSet: string | null;
+    expiredAt: string | null;
+    expiredDaysAgo: number | null;
+    reasonType: 'aged_out' | 'must_change_next_logon';
+    isServiceAccount: boolean;
+  }>;
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -9405,7 +9473,13 @@ export interface HomeWidgetTelemetryResult {
   collectedAt: string;
   errorEn?: string;
   errorFa?: string;
-  data?: DevicesStatusWidgetData | ServersFleetWidgetData | Record<string, any>;
+  data?:
+    | DevicesStatusWidgetData
+    | ServersFleetWidgetData
+    | AdLockedUsersWidgetData
+    | AdPasswordExpiringWidgetData
+    | AdPasswordExpiredWidgetData
+    | Record<string, any>;
 }
 
 export interface HomeDashboardTelemetryResponse {

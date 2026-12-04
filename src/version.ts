@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.545.0';
+export const APP_VERSION = '1.546.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.546.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن ویجت‌های زنده اکتیودایرکتوری به داشبورد خانه: کاربران قفل‌شده، انقضای ۳/۷/۳۰ روزه و لیست رمزهای منقضی‌شده (فاز ۲)',
+    title_en: 'Add Live Active Directory Widgets to Home Dashboard: Locked Users, 3/7/30-Day Expiry & Expired Passwords List (Phase 2)',
+    changes: [
+      'پیاده‌سازی جمع‌آوری زنده یک‌پاسه در **`collectHomeAdWidgetsSnapshot()`** متصل به نشست واقعی LDAP/LDAPS اکتیودایرکتوری پنل (بدون هیچ‌گونه داده شبیه‌سازی‌شده).',
+      'افزودن ویجت **کاربران قفل‌شده فعلی (`ad_locked_users`)** همراه با وضعیت آستانه قفل شدن، نمودار میله‌ای/دایره‌ای/عددی، جدول قابل جستجو و دکمه ارجاع مستقیم به ردیاب Event 4740.',
+      'افزودن ویجت **انقضای رمز عبور در ۳، ۷ و ۳۰ روز آینده (`ad_password_expiring`)** با فیلتر پویا روی پنجره‌های ۳/۷/۳۰ روزه و نمودارهای تفکیک‌شده یا تجمعی.',
+      'افزودن ویجت **لیست کاربران با رمز عبور منقضی‌شده فعلی (`ad_password_expired`)** شامل جستجوی زنده، تفکیک حساب کاربری/سرویس و مدت زمان گذشته از انقضا.'
+    ],
+    changes_en: [
+      'Added single-pass live LDAP/LDAPS **`collectHomeAdWidgetsSnapshot()`** collector powered by the Panel Active Directory integration with explicit unconfigured/error reporting and zero mock data.',
+      'Added **AD Currently Locked-Out Users (`ad_locked_users`)** widget with Numeric/Bar/Donut/Searchable Table modes and direct click-through to Event 4740 Lockout Investigator.',
+      'Added **AD Passwords Expiring (3 / 7 / 30 Days) (`ad_password_expiring`)** widget with interactive 3d/7d/30d window selectors across KPI tiles, bar/donut charts, and user lists.',
+      'Added **AD Currently Expired Passwords List (`ad_password_expired`)** widget with live search, aged-out vs. must-change-at-logon breakdown, and AD Audit navigation.'
+    ]
+  },
   {
     version: '1.545.0',
     releaseDate: '2026-12-04',

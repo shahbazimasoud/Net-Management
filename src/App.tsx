@@ -2062,6 +2062,14 @@ export default function App() {
               effectivePolicy={effectivePolicy}
               currentUser={user}
               onNavigateTab={(tab) => setActiveTab(tab)}
+              onInvestigateAdUser={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? (username) => {
+                      setActiveTab('helpdesk-ad-investigator');
+                      handoffAndInvestigateFromAdAudit(username);
+                    }
+                  : undefined
+              }
             />
           )}
 

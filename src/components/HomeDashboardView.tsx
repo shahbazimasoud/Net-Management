@@ -20,9 +20,16 @@ import {
   XCircle,
   Loader2,
   Save,
+  Lock,
+  CalendarClock,
+  KeyRound,
+  Search,
 } from 'lucide-react';
 import {
   AccessPolicy,
+  AdLockedUsersWidgetData,
+  AdPasswordExpiredWidgetData,
+  AdPasswordExpiringWidgetData,
   DevicesStatusWidgetData,
   HomeDashboardPermissions,
   HomeWidgetChartMode,
@@ -56,6 +63,7 @@ interface HomeDashboardViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateTab: (tab: ActiveTab) => void;
+  onInvestigateAdUser?: (username: string) => void;
 }
 
 const DEFAULT_PERMS: HomeDashboardPermissions = {
@@ -88,6 +96,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   effectivePolicy,
   currentUser,
   onNavigateTab,
+  onInvestigateAdUser,
 }) => {
   const { dockModal, undockModal } = useModalDock();
   const [layout, setLayout] = useState<UserHomeDashboardLayout | null>(null);
@@ -102,6 +111,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [deviceFilterText, setDeviceFilterText] = useState('');
   const [serverFilterText, setServerFilterText] = useState('');
+  const [widgetSearchMap, setWidgetSearchMap] = useState<Record<string, string>>({});
 
   const canAccessHome =
     !effectivePolicy || isTabAllowed('home', effectivePolicy, currentUser);
@@ -315,9 +325,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     }
 
     if (res.status !== 'ok' || !res.data) {
+      const isAdWidget =
+        w.widgetId === 'ad_locked_users' ||
+        w.widgetId === 'ad_password_expiring' ||
+        w.widgetId === 'ad_password_expired';
       return (
         <div
-          className={`rounded-lg border p-4 text-xs flex items-start gap-2.5 ${
+          className={`rounded-lg border p-4 text-xs space-y-2.5 ${
             res.status === 'forbidden'
               ? isLightMode
                 ? 'bg-rose-50 border-rose-200 text-rose-800'
@@ -327,8 +341,22 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
           }`}
         >
-          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{isEn ? res.errorEn : res.errorFa || res.errorEn}</span>
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{isEn ? res.errorEn : res.errorFa || res.errorEn}</span>
+          </div>
+          {isAdWidget &&
+            res.status === 'unconfigured' &&
+            isTabAllowed('settings', effectivePolicy, currentUser) && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('settings')}
+                className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-semibold cursor-pointer"
+              >
+                <span>{isEn ? 'Open AD Settings' : 'تنظیمات اکتیودایرکتوری'}</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            )}
         </div>
       );
     }
@@ -676,6 +704,746 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'ad_locked_users') {
+      const ad = res.data as AdLockedUsersWidgetData;
+      const healthyCount = Math.max(0, ad.enabledUsers - ad.enabledLockedCount - ad.imminentRiskCount);
+      const donutItems: HomeChartDatum[] = [
+        {
+          key: 'locked',
+          labelEn: 'Locked Out',
+          labelFa: 'قفل‌شده',
+          value: ad.lockedCount,
+          color: '#DC2626',
+        },
+        {
+          key: 'imminent',
+          labelEn: 'Pre-Lockout Risk',
+          labelFa: 'در آستانه قفل',
+          value: ad.imminentRiskCount,
+          color: '#D97706',
+        },
+        {
+          key: 'healthy',
+          labelEn: 'Normal Enabled',
+          labelFa: 'سالم و فعال',
+          value: healthyCount,
+          color: '#16A34A',
+        },
+      ];
+
+      const barItems: HomeChartDatum[] = [
+        {
+          key: 'locked',
+          labelEn: 'Locked Accounts',
+          labelFa: 'اکانت‌های قفل‌شده',
+          value: ad.lockedCount,
+          color: '#DC2626',
+        },
+        {
+          key: 'imminent',
+          labelEn: 'Imminent Risk',
+          labelFa: 'در آستانه قفل',
+          value: ad.imminentRiskCount,
+          color: '#D97706',
+        },
+        ...ad.byDepartment.slice(0, 4).map((dept, i) => ({
+          key: `dept-${i}`,
+          labelEn: dept.department,
+          labelFa: dept.department === 'Unassigned' ? 'بدون دپارتمان' : dept.department,
+          value: dept.lockedCount,
+          color: '#4F46E5',
+        })),
+      ];
+
+      const canJumpInvestigator = Boolean(onInvestigateAdUser);
+      const canJumpAudit = isTabAllowed('helpdesk-ad-audit', effectivePolicy, currentUser);
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-rose-500 font-medium">
+                  {isEn ? 'Locked Now' : 'قفل‌شده فعلی'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-rose-500">
+                  {ad.lockedCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-amber-500 font-medium">
+                  {isEn ? 'Imminent Risk' : 'آستانه قفل'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-amber-500">
+                  {ad.imminentRiskCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Enabled AD Users' : 'کاربران فعال AD'}
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {ad.enabledUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+            </div>
+            <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${textMuted}`}>
+              <span className="font-mono tabular-nums">
+                {ad.domainName || ad.domainController} · {isEn ? 'Threshold:' : 'آستانه:'}{' '}
+                {ad.lockoutThreshold ?? '—'}
+              </span>
+              {(canJumpInvestigator || canJumpAudit) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (ad.users[0] && onInvestigateAdUser) {
+                      onInvestigateAdUser(ad.users[0].samAccountName);
+                    } else if (canJumpAudit) {
+                      onNavigateTab('helpdesk-ad-audit');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Trace Lockouts (4740)' : 'ردیابی منشأ قفل (4740)'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={donutItems}
+              centerValue={ad.lockedCount}
+              centerLabelEn="Locked"
+              centerLabelFa="کاربر قفل"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={() => {
+                if (ad.users[0] && onInvestigateAdUser) {
+                  onInvestigateAdUser(ad.users[0].samAccountName);
+                } else if (canJumpAudit) {
+                  onNavigateTab('helpdesk-ad-audit');
+                }
+              }}
+            />
+            <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums ${isLightMode ? 'border-slate-200 text-slate-600' : 'border-slate-800 text-slate-400'}`}>
+              <span>DC: {ad.domainController}</span>
+              <span>
+                {isEn ? 'Scanned:' : 'اسکن‌شده:'} {ad.totalUsersScanned.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <HomeBarChart
+            items={barItems}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onItemClick={() => {
+              if (canJumpAudit) onNavigateTab('helpdesk-ad-audit');
+            }}
+          />
+        );
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredLocked = ad.users.filter(
+        (u) =>
+          !q ||
+          u.samAccountName.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.department.toLowerCase().includes(q) ||
+          u.ouPath.toLowerCase().includes(q)
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <div className="relative">
+            <Search
+              className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-3' : 'right-3'} ${
+                isLightMode ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            />
+            <input
+              type="text"
+              value={widgetSearchMap[w.instanceId] || ''}
+              onChange={(e) =>
+                setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+              }
+              placeholder={isEn ? 'Search locked AD user or department...' : 'جستجوی کاربر قفل‌شده یا دپارتمان...'}
+              className={`w-full ${isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'} py-1.5 rounded-lg border text-xs outline-none ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-900'
+                  : 'bg-slate-950 border-slate-700 text-slate-100'
+              }`}
+            />
+          </div>
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Department' : 'دپارتمان'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Bad Pwd' : 'تلاش ناموفق'}</th>
+                    {canJumpInvestigator && (
+                      <th className="py-2 px-3 font-semibold">{isEn ? 'Action' : 'ردیابی'}</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredLocked.slice(0, 30).map((u) => (
+                    <tr
+                      key={u.samAccountName}
+                      className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}
+                    >
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.displayName}</div>
+                        <div className={`text-[11px] font-mono ${textMuted}`}>{u.samAccountName}</div>
+                      </td>
+                      <td className={`py-2 px-3 ${textMuted}`}>{u.department || '—'}</td>
+                      <td className="py-2 px-3 font-mono tabular-nums text-rose-500 font-semibold">
+                        {u.badPwdCount}
+                      </td>
+                      {canJumpInvestigator && (
+                        <td className="py-2 px-3">
+                          <button
+                            type="button"
+                            onClick={() => onInvestigateAdUser?.(u.samAccountName)}
+                            className="text-indigo-500 hover:underline font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            {isEn ? 'Event 4740' : 'ردیابی ۴۷۴۰'}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                  {filteredLocked.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={canJumpInvestigator ? 4 : 3}
+                        className={`py-6 text-center ${textMuted}`}
+                      >
+                        {ad.lockedCount === 0
+                          ? isEn
+                            ? 'No accounts are currently locked out in Active Directory.'
+                            : 'هم‌اکنون هیچ کاربری در Active Directory قفل نیست.'
+                          : isEn
+                          ? 'No matching locked users.'
+                          : 'کاربر قفل‌شده‌ای با این فیلتر یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'ad_password_expiring') {
+      const exp = res.data as AdPasswordExpiringWidgetData;
+      const activeWindow: 3 | 7 | 30 = w.expiryDays || 30;
+      const canJumpAudit = isTabAllowed('helpdesk-ad-audit', effectivePolicy, currentUser);
+
+      const filteredUsersByWindow = exp.users.filter((u) => u.daysRemaining <= activeWindow);
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredUsers = filteredUsersByWindow.filter(
+        (u) =>
+          !q ||
+          u.samAccountName.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.department.toLowerCase().includes(q)
+      );
+
+      const cumulativeBarItems: HomeChartDatum[] = [
+        {
+          key: '3d',
+          labelEn: '≤ 3 Days',
+          labelFa: 'تا ۳ روز آینده',
+          value: exp.within3DaysCount,
+          color: '#DC2626',
+        },
+        {
+          key: '7d',
+          labelEn: '≤ 7 Days',
+          labelFa: 'تا ۷ روز آینده',
+          value: exp.within7DaysCount,
+          color: '#D97706',
+        },
+        {
+          key: '30d',
+          labelEn: '≤ 30 Days',
+          labelFa: 'تا ۳۰ روز آینده',
+          value: exp.within30DaysCount,
+          color: '#0891B2',
+        },
+      ];
+
+      const exclusiveDonutItems: HomeChartDatum[] = [
+        {
+          key: '0_3',
+          labelEn: '1–3 Days',
+          labelFa: '۱ تا ۳ روز',
+          value: exp.bucket0To3Count,
+          color: '#DC2626',
+        },
+        {
+          key: '4_7',
+          labelEn: '4–7 Days',
+          labelFa: '۴ تا ۷ روز',
+          value: exp.bucket4To7Count,
+          color: '#D97706',
+        },
+        {
+          key: '8_30',
+          labelEn: '8–30 Days',
+          labelFa: '۸ تا ۳۰ روز',
+          value: exp.bucket8To30Count,
+          color: '#0891B2',
+        },
+      ];
+
+      const windowPills = (
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-1">
+            {([3, 7, 30] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => handleUpdateWidget(w.instanceId, { expiryDays: days })}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono border cursor-pointer transition ${
+                  activeWindow === days
+                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                    : isLightMode
+                    ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {isEn ? `≤ ${days}d` : `≤ ${days} روز`}
+              </button>
+            ))}
+          </div>
+          <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+            {exp.maxPwdAgeDays
+              ? isEn
+                ? `Policy: ${exp.maxPwdAgeDays}d`
+                : `سیاست دامنه: ${exp.maxPwdAgeDays} روز`
+              : exp.domainName}
+          </span>
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => handleUpdateWidget(w.instanceId, { expiryDays: 3, chartMode: 'table' })}
+                className={`rounded-lg border p-3 text-start cursor-pointer transition ${subSurfaceBg} hover:border-rose-500/50`}
+              >
+                <div className="text-[11px] text-rose-500 font-medium">
+                  {isEn ? 'Within 3 Days' : 'در ۳ روز آینده'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-rose-500">
+                  {exp.within3DaysCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUpdateWidget(w.instanceId, { expiryDays: 7, chartMode: 'table' })}
+                className={`rounded-lg border p-3 text-start cursor-pointer transition ${subSurfaceBg} hover:border-amber-500/50`}
+              >
+                <div className="text-[11px] text-amber-500 font-medium">
+                  {isEn ? 'Within 7 Days' : 'در ۷ روز آینده'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-amber-500">
+                  {exp.within7DaysCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUpdateWidget(w.instanceId, { expiryDays: 30, chartMode: 'table' })}
+                className={`rounded-lg border p-3 text-start cursor-pointer transition ${subSurfaceBg} hover:border-cyan-500/50`}
+              >
+                <div className="text-[11px] text-cyan-500 font-medium">
+                  {isEn ? 'Within 30 Days' : 'در ۳۰ روز آینده'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-500">
+                  {exp.within30DaysCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </button>
+            </div>
+            <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${textMuted}`}>
+              <span className="font-mono tabular-nums">
+                {exp.domainName} · {isEn ? 'Click tile to view list' : 'برای مشاهده لیست روی کارت کلیک کنید'}
+              </span>
+              {canJumpAudit && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('helpdesk-ad-audit')}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Open AD Audit' : 'ممیزی کامل AD'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            {windowPills}
+            <HomeBarChart
+              items={cumulativeBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={(item) => {
+                const win = item.key === '3d' ? 3 : item.key === '7d' ? 7 : 30;
+                handleUpdateWidget(w.instanceId, { expiryDays: win, chartMode: 'table' });
+              }}
+            />
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            {windowPills}
+            <HomeDonutChart
+              items={exclusiveDonutItems}
+              centerValue={exp.within30DaysCount}
+              centerLabelEn="≤ 30 Days"
+              centerLabelFa="تا ۳۰ روز"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={(item) => {
+                const win = item.key === '0_3' ? 3 : item.key === '4_7' ? 7 : 30;
+                handleUpdateWidget(w.instanceId, { expiryDays: win, chartMode: 'table' });
+              }}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {windowPills}
+          <div className="relative">
+            <Search
+              className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-3' : 'right-3'} ${
+                isLightMode ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            />
+            <input
+              type="text"
+              value={widgetSearchMap[w.instanceId] || ''}
+              onChange={(e) =>
+                setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+              }
+              placeholder={isEn ? 'Search user or department...' : 'جستجوی نام کاربر یا دپارتمان...'}
+              className={`w-full ${isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'} py-1.5 rounded-lg border text-xs outline-none ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-900'
+                  : 'bg-slate-950 border-slate-700 text-slate-100'
+              }`}
+            />
+          </div>
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Department' : 'دپارتمان'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Expires In' : 'مانده تا انقضا'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredUsers.slice(0, 40).map((u) => (
+                    <tr
+                      key={u.samAccountName}
+                      onClick={() => onInvestigateAdUser && onInvestigateAdUser(u.samAccountName)}
+                      className={`${onInvestigateAdUser ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.displayName}</div>
+                        <div className={`text-[11px] font-mono ${textMuted}`}>{u.samAccountName}</div>
+                      </td>
+                      <td className={`py-2 px-3 ${textMuted}`}>{u.department || '—'}</td>
+                      <td className="py-2 px-3 font-mono tabular-nums font-semibold">
+                        <span
+                          className={
+                            u.daysRemaining <= 3
+                              ? 'text-rose-500'
+                              : u.daysRemaining <= 7
+                              ? 'text-amber-500'
+                              : 'text-cyan-500'
+                          }
+                        >
+                          {u.daysRemaining} {isEn ? 'days' : 'روز'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredUsers.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className={`py-6 text-center ${textMuted}`}>
+                        {isEn
+                          ? `No active user passwords expiring within ${activeWindow} days.`
+                          : `هیچ رمز عبوری ظرف ${activeWindow} روز آینده منقضی نمی‌شود.`}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'ad_password_expired') {
+      const ed = res.data as AdPasswordExpiredWidgetData;
+      const canJumpAudit = isTabAllowed('helpdesk-ad-audit', effectivePolicy, currentUser);
+
+      const chartItems: HomeChartDatum[] = [
+        {
+          key: 'aged_out',
+          labelEn: 'Aged Out (Policy)',
+          labelFa: 'انقضای دوره زمانی',
+          value: ed.agedOutCount,
+          color: '#DC2626',
+        },
+        {
+          key: 'must_change',
+          labelEn: 'Must Change Next Logon',
+          labelFa: 'تغییر اجباری در ورود بعدی',
+          value: ed.mustChangeAtNextLogonCount,
+          color: '#D97706',
+        },
+      ];
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-rose-500 font-medium">
+                  {isEn ? 'Expired Total' : 'کل منقضی‌شده'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-rose-500">
+                  {ed.totalExpired.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Aged Out' : 'گذشت مهلت'}
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {ed.agedOutCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-amber-500 font-medium">
+                  {isEn ? 'Force Change' : 'تغییر اجباری'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-amber-500">
+                  {ed.mustChangeAtNextLogonCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+            </div>
+            <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${textMuted}`}>
+              <span className="font-mono tabular-nums">
+                {isEn ? 'Human:' : 'کاربری:'} {ed.humanCount} · {isEn ? 'Service:' : 'سرویس:'} {ed.serviceCount}
+              </span>
+              {canJumpAudit && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('helpdesk-ad-audit')}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Open AD Audit' : 'ممیزی کامل AD'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <HomeDonutChart
+            items={chartItems}
+            centerValue={ed.totalExpired}
+            centerLabelEn="Expired"
+            centerLabelFa="رمز منقضی"
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onItemClick={() => {
+              if (canJumpAudit) onNavigateTab('helpdesk-ad-audit');
+            }}
+          />
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <HomeBarChart
+            items={[
+              ...chartItems,
+              {
+                key: 'human',
+                labelEn: 'Human Accounts',
+                labelFa: 'حساب‌های کاربری',
+                value: ed.humanCount,
+                color: '#4F46E5',
+              },
+              {
+                key: 'service',
+                labelEn: 'Service Accounts',
+                labelFa: 'حساب‌های سرویسی',
+                value: ed.serviceCount,
+                color: '#0891B2',
+              },
+            ]}
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+        );
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredExpired = ed.users.filter(
+        (u) =>
+          !q ||
+          u.samAccountName.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.department.toLowerCase().includes(q) ||
+          u.ouPath.toLowerCase().includes(q)
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+            <span className={textMuted}>
+              {isEn
+                ? `${ed.totalExpired} active account(s) with expired password`
+                : `${ed.totalExpired} کاربر فعال با رمز منقضی‌شده`}
+            </span>
+            {canJumpAudit && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('helpdesk-ad-audit')}
+                className="text-indigo-500 hover:underline font-sans font-medium cursor-pointer"
+              >
+                {isEn ? 'Full AD Audit' : 'ممیزی کامل AD'}
+              </button>
+            )}
+          </div>
+          <div className="relative">
+            <Search
+              className={`w-3.5 h-3.5 absolute top-2.5 ${isEn ? 'left-3' : 'right-3'} ${
+                isLightMode ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            />
+            <input
+              type="text"
+              value={widgetSearchMap[w.instanceId] || ''}
+              onChange={(e) =>
+                setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+              }
+              placeholder={isEn ? 'Search user, OU, or department...' : 'جستجوی کاربر، OU یا دپارتمان...'}
+              className={`w-full ${isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'} py-1.5 rounded-lg border text-xs outline-none ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-900'
+                  : 'bg-slate-950 border-slate-700 text-slate-100'
+              }`}
+            />
+          </div>
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Department' : 'دپارتمان'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Status / Age' : 'وضعیت انقضا'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredExpired.slice(0, 50).map((u) => (
+                    <tr
+                      key={u.samAccountName}
+                      onClick={() => onInvestigateAdUser && onInvestigateAdUser(u.samAccountName)}
+                      className={`${onInvestigateAdUser ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.displayName}</div>
+                        <div className={`text-[11px] font-mono ${textMuted}`}>{u.samAccountName}</div>
+                      </td>
+                      <td className={`py-2 px-3 ${textMuted}`}>{u.department || '—'}</td>
+                      <td className="py-2 px-3">
+                        <span
+                          className={`text-[11px] font-medium ${
+                            u.reasonType === 'aged_out' ? 'text-rose-500' : 'text-amber-500'
+                          }`}
+                        >
+                          {u.reasonType === 'must_change_next_logon'
+                            ? isEn
+                              ? 'Must change at logon'
+                              : 'تغییر اجباری در ورود'
+                            : u.expiredDaysAgo !== null
+                            ? isEn
+                              ? `Expired ${u.expiredDaysAgo}d ago`
+                              : `${u.expiredDaysAgo} روز پیش منقضی`
+                            : isEn
+                            ? 'Expired'
+                            : 'منقضی‌شده'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredExpired.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className={`py-6 text-center ${textMuted}`}>
+                        {ed.totalExpired === 0
+                          ? isEn
+                            ? 'No enabled users currently have an expired password.'
+                            : 'هیچ کاربر فعالی با رمز عبور منقضی‌شده وجود ندارد.'
+                          : isEn
+                          ? 'No matching users.'
+                          : 'کاربری با این عبارت یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -838,8 +1606,17 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
           {layout.widgets.map((w, idx) => {
             const def = HOME_WIDGET_CATALOG.find((c) => c.widgetId === w.widgetId);
-            const WidgetIcon =
-              def?.icon || (w.widgetId === 'servers_fleet' ? Server : Network);
+            const fallbackIcon =
+              w.widgetId === 'servers_fleet'
+                ? Server
+                : w.widgetId === 'ad_locked_users'
+                ? Lock
+                : w.widgetId === 'ad_password_expiring'
+                ? CalendarClock
+                : w.widgetId === 'ad_password_expired'
+                ? KeyRound
+                : Network;
+            const WidgetIcon = def?.icon || fallbackIcon;
             const title =
               w.titleOverride ||
               (def ? (isEn ? def.titleEn : def.titleFa) : w.widgetId);

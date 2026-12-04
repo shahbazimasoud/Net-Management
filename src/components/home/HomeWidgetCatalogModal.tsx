@@ -15,6 +15,9 @@ import {
   PieChart,
   Hash,
   Table2,
+  Lock,
+  CalendarClock,
+  KeyRound,
 } from 'lucide-react';
 import {
   HomeDashboardPermissions,
@@ -67,6 +70,48 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '1',
     icon: Server,
   },
+  {
+    widgetId: 'ad_locked_users',
+    category: 'ad',
+    titleEn: 'AD Currently Locked-Out Users',
+    titleFa: 'کاربران قفل‌شده (Locked-Out) اکتیودایرکتوری',
+    descriptionEn:
+      'Live count and list of Active Directory accounts currently locked out plus imminent pre-lockout risk, with direct jump to Event 4740 Investigator.',
+    descriptionFa:
+      'تعداد و لیست زنده اکانت‌های قفل‌شده در Active Directory همراه با هشدار آستانه قفل شدن و ارجاع مستقیم به ردیاب Event 4740.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '1',
+    icon: Lock,
+  },
+  {
+    widgetId: 'ad_password_expiring',
+    category: 'ad',
+    titleEn: 'AD Passwords Expiring (3 / 7 / 30 Days)',
+    titleFa: 'انقضای رمز عبور AD در ۳، ۷ و ۳۰ روز آینده',
+    descriptionEn:
+      'Tracks active domain users whose passwords will expire within the next 3, 7, and 30 days so HelpDesk can prevent lockouts proactively.',
+    descriptionFa:
+      'شمارش و فهرست کاربران فعالی که رمز عبورشان ظرف ۳، ۷ یا ۳۰ روز آینده منقضی می‌شود جهت پیشگیری از قطع دسترسی.',
+    supportedModes: ['bar', 'donut', 'number', 'table'],
+    defaultMode: 'bar',
+    defaultSize: '2',
+    icon: CalendarClock,
+  },
+  {
+    widgetId: 'ad_password_expired',
+    category: 'ad',
+    titleEn: 'AD Currently Expired Passwords List',
+    titleFa: 'لیست کاربران با رمز عبور منقضی‌شده فعلی',
+    descriptionEn:
+      'Real-time list of enabled Active Directory accounts whose password is currently expired or flagged to change at next logon.',
+    descriptionFa:
+      'فهرست آنلاین اکانت‌های فعالی که هم‌اکنون رمز عبورشان منقضی شده یا در وضعیت تغییر اجباری رمز قرار دارند.',
+    supportedModes: ['table', 'number', 'bar', 'donut'],
+    defaultMode: 'table',
+    defaultSize: '2',
+    icon: KeyRound,
+  },
 ];
 
 interface HomeWidgetCatalogModalProps {
@@ -101,6 +146,8 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
     return HOME_WIDGET_CATALOG.filter((item) => {
       if (item.widgetId === 'devices_status' && !permissions.canViewDevicesWidget) return false;
       if (item.widgetId === 'servers_fleet' && !permissions.canViewServersWidget) return false;
+      if (item.category === 'ad' && !permissions.canViewAdWidgets) return false;
+      if (item.category === 'fortigate' && !permissions.canViewFortigateWidgets) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -252,7 +299,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
               [
                 { id: 'all', en: 'All', fa: 'همه' },
                 { id: 'infra', en: 'Infrastructure', fa: 'زیرساخت و سرورها' },
-              ] as const
+                ...(permissions.canViewAdWidgets
+                  ? [{ id: 'ad' as const, en: 'Active Directory', fa: 'اکتیودایرکتوری' }]
+                  : []),
+              ] as Array<{ id: 'all' | HomeWidgetCategory; en: string; fa: string }>
             ).map((cat) => (
               <button
                 key={cat.id}
