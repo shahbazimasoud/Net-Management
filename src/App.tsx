@@ -94,7 +94,9 @@ import {
   fetchRemoteServerTags,
   fetchLicensesApi,
   fetchContractsApi,
-  writeMemory
+  writeMemory,
+  fetchUserSidebarPreferences,
+  saveUserSidebarPreferences,
 } from './services/api';
 import { appDataCache } from './services/dataCache';
 import { connectCommsWebSocket, fetchUnreadCommsCounts } from './services/commsApi';
@@ -881,24 +883,112 @@ export default function App() {
     };
   }, [isAuthenticated, generalSettings.sessionInactivityTimeoutMin, logout, isEn, showToast]);
 
-  // Collapsible sidebar state with local storage persistence
+  const sidebarUserScopeKey = useMemo(() => {
+    const rawId = String(user?.id || user?.username || 'default').trim().toLowerCase();
+    return rawId.replace(/[^a-z0-9_.:-]/g, '_') || 'default';
+  }, [user?.id, user?.username]);
+
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('sidebar_collapsed') === 'true';
-    } catch (e) {
+    } catch {
       return false;
     }
   });
+
+  const [sidebarWidthPx, setSidebarWidthPx] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem('sidebar_width_px'));
+      if (Number.isFinite(raw) && raw >= 160 && raw <= 600) {
+        return Math.round(raw);
+      }
+    } catch {}
+    return 256;
+  });
+
+  // Load & hydrate per-user sidebar width and collapse state from local cache + PostgreSQL
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
+    let active = true;
+    const widthKey = `sidebar_width_px:${sidebarUserScopeKey}`;
+    const collapseKey = `sidebar_collapsed:${sidebarUserScopeKey}`;
+    try {
+      const cachedWidth = Number(localStorage.getItem(widthKey));
+      if (Number.isFinite(cachedWidth) && cachedWidth >= 160 && cachedWidth <= 600) {
+        setSidebarWidthPx(Math.round(cachedWidth));
+      } else {
+        setSidebarWidthPx(256);
+      }
+      const cachedCollapsed = localStorage.getItem(collapseKey);
+      if (cachedCollapsed === 'true' || cachedCollapsed === 'false') {
+        setIsSidebarCollapsed(cachedCollapsed === 'true');
+      }
+    } catch {}
+
+    fetchUserSidebarPreferences()
+      .then((resp) => {
+        if (!active || !resp?.preferences) return;
+        const dbWidth = Number(resp.preferences.sidebarWidthPx);
+        if (Number.isFinite(dbWidth) && dbWidth >= 160 && dbWidth <= 600) {
+          const rounded = Math.round(dbWidth);
+          setSidebarWidthPx(rounded);
+          try {
+            localStorage.setItem(widthKey, String(rounded));
+          } catch {}
+        }
+        if (typeof resp.preferences.isCollapsed === 'boolean') {
+          setIsSidebarCollapsed(resp.preferences.isCollapsed);
+          try {
+            localStorage.setItem(collapseKey, String(resp.preferences.isCollapsed));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, user, sidebarUserScopeKey]);
 
   const toggleSidebarCollapse = () => {
     setIsSidebarCollapsed((prev) => {
       const next = !prev;
       try {
         localStorage.setItem('sidebar_collapsed', String(next));
-      } catch (e) {}
+        localStorage.setItem(`sidebar_collapsed:${sidebarUserScopeKey}`, String(next));
+      } catch {}
+      if (isAuthenticated && user) {
+        saveUserSidebarPreferences({ sidebarWidthPx, isCollapsed: next }).catch(() => {});
+      }
       return next;
     });
   };
+
+  const handleSidebarResizeCommit = useCallback(
+    (nextWidthPx: number, shouldExpand = false) => {
+      const clamped = Math.min(600, Math.max(160, Math.round(nextWidthPx)));
+      setSidebarWidthPx(clamped);
+      const nextCollapsed = shouldExpand ? false : isSidebarCollapsed;
+      if (shouldExpand && isSidebarCollapsed) {
+        setIsSidebarCollapsed(false);
+      }
+      try {
+        localStorage.setItem('sidebar_width_px', String(clamped));
+        localStorage.setItem(`sidebar_width_px:${sidebarUserScopeKey}`, String(clamped));
+        if (shouldExpand) {
+          localStorage.setItem('sidebar_collapsed', 'false');
+          localStorage.setItem(`sidebar_collapsed:${sidebarUserScopeKey}`, 'false');
+        }
+      } catch {}
+      if (isAuthenticated && user) {
+        saveUserSidebarPreferences({
+          sidebarWidthPx: clamped,
+          isCollapsed: nextCollapsed,
+        }).catch(() => {});
+      }
+    },
+    [isAuthenticated, user, isSidebarCollapsed, sidebarUserScopeKey]
+  );
 
   // Mobile & tablet (< lg) navigation drawer state (always starts closed so content fills screen)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
@@ -2054,6 +2144,8 @@ export default function App() {
             offlineCount={authorizedDevices.filter((d) => !d.is_online).length}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapse={toggleSidebarCollapse}
+            sidebarWidthPx={sidebarWidthPx}
+            onSidebarResizeCommit={handleSidebarResizeCommit}
             isMobileOpen={isMobileMenuOpen}
             onCloseMobile={() => setIsMobileMenuOpen(false)}
             onOpenReleaseNotes={handleOpenReleaseNotes}

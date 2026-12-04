@@ -113,6 +113,8 @@ interface SidebarProps {
   offlineCount: number;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
+  sidebarWidthPx?: number;
+  onSidebarResizeCommit?: (widthPx: number, shouldExpand?: boolean) => void;
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenReleaseNotes?: () => void;
@@ -145,6 +147,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   offlineCount,
   isCollapsed,
   onToggleCollapse,
+  sidebarWidthPx = 256,
+  onSidebarResizeCommit,
   isMobileOpen = false,
   onCloseMobile,
   onOpenReleaseNotes,
@@ -164,8 +168,90 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? isLightModeProp
       : typeof document !== 'undefined' && document.body.classList.contains('theme-light');
 
+  const [isDesktopLg, setIsDesktopLg] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
+  const [liveResizeWidth, setLiveResizeWidth] = useState<number | null>(null);
+  const liveResizeWidthRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent | MediaQueryList) => setIsDesktopLg(e.matches);
+    onChange(mq);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   // On mobile/tablet drawer, always render expanded navigation labels even if desktop rail was collapsed
-  const effectiveCollapsed = isMobileOpen ? false : isCollapsed;
+  const effectiveCollapsed = isMobileOpen
+    ? false
+    : liveResizeWidth !== null
+    ? false
+    : isCollapsed;
+
+  const clampedWidthPx = Math.min(600, Math.max(160, Math.round(sidebarWidthPx || 256)));
+  const activeDesktopWidthPx = effectiveCollapsed ? 74 : liveResizeWidth ?? clampedWidthPx;
+
+  const handleStartSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDesktopLg || isMobileOpen) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startWidth = isCollapsed ? 74 : clampedWidthPx;
+    const startCollapsed = isCollapsed;
+    const maxViewportCap =
+      typeof window !== 'undefined' ? Math.max(260, Math.min(600, Math.round(window.innerWidth * 0.48))) : 600;
+
+    liveResizeWidthRef.current = startCollapsed ? null : startWidth;
+    if (!startCollapsed) {
+      setLiveResizeWidth(startWidth);
+    }
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onPointerMove = (moveEv: PointerEvent) => {
+      // In RTL, sidebar sits on the right edge -> dragging left (-dx) expands width; in LTR, dragging right (+dx) expands width
+      const expandDx = isRtl ? startX - moveEv.clientX : moveEv.clientX - startX;
+      const rawProjected = startWidth + expandDx;
+      if (startCollapsed && rawProjected < 115) {
+        liveResizeWidthRef.current = null;
+        setLiveResizeWidth(null);
+        return;
+      }
+      const nextWidth = Math.min(maxViewportCap, Math.max(160, Math.round(rawProjected)));
+      liveResizeWidthRef.current = nextWidth;
+      setLiveResizeWidth(nextWidth);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      const finalWidth = liveResizeWidthRef.current;
+      liveResizeWidthRef.current = null;
+      setLiveResizeWidth(null);
+      if (finalWidth !== null && onSidebarResizeCommit) {
+        onSidebarResizeCommit(finalWidth, startCollapsed);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
 
   // Close mobile/tablet drawer on Escape
   useEffect(() => {
@@ -740,7 +826,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <aside
-        className={`spatial-glass text-slate-300 flex-col p-2.5 shrink-0 border-white/10 backdrop-blur-2xl transition-all duration-300 overflow-hidden ${
+        style={isDesktopLg && !isMobileOpen ? { width: `${activeDesktopWidthPx}px` } : undefined}
+        className={`relative spatial-glass text-slate-300 flex-col p-2.5 shrink-0 border-white/10 backdrop-blur-2xl ${
+          liveResizeWidth !== null ? 'transition-none' : 'transition-[width] duration-200'
+        } overflow-hidden ${
           isMobileOpen
             ? `flex fixed top-14 bottom-8 ${
                 isRtl ? 'right-0 border-l' : 'left-0 border-r'
@@ -748,9 +837,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : 'hidden'
         } lg:flex lg:static lg:top-auto lg:bottom-auto lg:left-auto lg:right-auto lg:z-20 lg:self-stretch lg:h-full lg:max-h-full lg:shadow-none ${
           isRtl ? 'lg:border-l' : 'lg:border-r'
-        } ${effectiveCollapsed ? 'lg:w-[74px]' : 'lg:w-64'}`}
+        }`}
         aria-label={t('sidebar_menu_title')}
       >
+        {/* Desktop Interactive Mouse Resize Handle along Inner Divider Edge */}
+        {onSidebarResizeCommit && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={isEn ? 'Drag to resize sidebar width' : 'بکشید تا عرض سایدبار تغییر کند'}
+            title={
+              isEn
+                ? 'Drag edge to resize sidebar (double-click to reset default width)'
+                : 'برای تغییر عرض سایدبار بکشید (دابل‌کلیک برای بازنشانی عرض پیش‌فرض)'
+            }
+            onPointerDown={handleStartSidebarResize}
+            onDoubleClick={() => {
+              if (!isDesktopLg || isMobileOpen) return;
+              onSidebarResizeCommit(256, isCollapsed);
+            }}
+            className={`hidden lg:flex items-center justify-center absolute top-0 bottom-0 w-2.5 ${
+              isRtl ? 'left-0' : 'right-0'
+            } cursor-col-resize z-30 group/sbresize`}
+          >
+            <span
+              className={`w-[3px] h-16 rounded-full transition-colors ${
+                liveResizeWidth !== null
+                  ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]'
+                  : isLightMode
+                  ? 'bg-transparent group-hover/sbresize:bg-indigo-500/75'
+                  : 'bg-transparent group-hover/sbresize:bg-cyan-400/75'
+              }`}
+            />
+            {liveResizeWidth !== null && (
+              <span
+                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${
+                  isRtl ? 'left-3.5' : 'right-3.5'
+                } px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-mono tabular-nums shadow-lg whitespace-nowrap`}
+              >
+                {liveResizeWidth}px
+              </span>
+            )}
+          </div>
+        )}
         {/* Collapse Toggle / Mobile Close Header */}
         <div
           className={`flex items-center ${

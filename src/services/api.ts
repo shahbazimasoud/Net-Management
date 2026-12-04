@@ -14794,4 +14794,51 @@ export async function fetchHomeFortigateConnectors(): Promise<{
   return res.json();
 }
 
+export async function fetchUserSidebarPreferences(): Promise<{
+  success: boolean;
+  preferences: {
+    sidebarWidthPx: number;
+    isCollapsed?: boolean;
+    updatedAt?: string | null;
+  };
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/user/sidebar-preferences`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch sidebar preferences');
+  }
+  return res.json();
+}
+
+export async function saveUserSidebarPreferences(prefs: {
+  sidebarWidthPx?: number;
+  isCollapsed?: boolean;
+}): Promise<{
+  success: boolean;
+  preferences: {
+    sidebarWidthPx: number;
+    isCollapsed: boolean;
+    updatedAt: string;
+  };
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/user/sidebar-preferences`,
+    {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(prefs),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to save sidebar preferences');
+  }
+  return res.json();
+}
+
+
 

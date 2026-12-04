@@ -32037,3 +32037,105 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
   }
 });
 
+// ============================================================================
+// PER-USER SIDEBAR WIDTH & COLLAPSE PREFERENCES (PostgreSQL Persistence)
+// ============================================================================
+
+apiRouter.get('/user/sidebar-preferences', async (req: Request, res: Response) => {
+  try {
+    const { user } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const baseKey = resolveHomeDashboardUserKey(user);
+    const prefKey = baseKey ? `sidebar_prefs:${baseKey}` : '';
+    const saved = prefKey ? await getUserDashboardLayoutFromDb(prefKey) : null;
+    const rawWidth = Number(saved?.sidebarWidthPx);
+    const sidebarWidthPx =
+      Number.isFinite(rawWidth) && rawWidth > 0
+        ? Math.min(600, Math.max(160, Math.round(rawWidth)))
+        : 256;
+    const isCollapsed =
+      typeof saved?.isCollapsed === 'boolean' ? saved.isCollapsed : undefined;
+
+    return res.json({
+      success: true,
+      preferences: {
+        sidebarWidthPx,
+        ...(isCollapsed !== undefined ? { isCollapsed } : {}),
+        updatedAt: saved?.updatedAt || null,
+      },
+    });
+  } catch (err: any) {
+    console.error('[API /user/sidebar-preferences GET error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در بازیابی تنظیمات سایدبار',
+      error_en: err?.message || 'Failed to load sidebar preferences',
+    });
+  }
+});
+
+apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) => {
+  try {
+    const { user } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const baseKey = resolveHomeDashboardUserKey(user);
+    const prefKey = baseKey ? `sidebar_prefs:${baseKey}` : '';
+    if (!prefKey) {
+      return res.status(400).json({
+        success: false,
+        error: 'شناسه کاربری معتبر یافت نشد.',
+        error_en: 'Unable to resolve authenticated user key.',
+      });
+    }
+
+    const existing = (await getUserDashboardLayoutFromDb(prefKey)) || {};
+    const rawWidth =
+      req.body?.sidebarWidthPx !== undefined
+        ? Number(req.body.sidebarWidthPx)
+        : Number(existing?.sidebarWidthPx);
+    const sidebarWidthPx =
+      Number.isFinite(rawWidth) && rawWidth > 0
+        ? Math.min(600, Math.max(160, Math.round(rawWidth)))
+        : 256;
+
+    const isCollapsed =
+      typeof req.body?.isCollapsed === 'boolean'
+        ? req.body.isCollapsed
+        : typeof existing?.isCollapsed === 'boolean'
+        ? existing.isCollapsed
+        : false;
+
+    const payload = {
+      sidebarWidthPx,
+      isCollapsed,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveUserDashboardLayoutInDb(prefKey, payload);
+
+    return res.json({
+      success: true,
+      preferences: payload,
+    });
+  } catch (err: any) {
+    console.error('[API /user/sidebar-preferences PUT error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در ذخیره تنظیمات سایدبار',
+      error_en: err?.message || 'Failed to save sidebar preferences',
+    });
+  }
+});
+
+

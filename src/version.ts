@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.549.1';
+export const APP_VERSION = '1.550.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.550.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن قابلیت تغییر عرض سایدبار با موس (Mouse Resize) و ذخیره دائمی اندازه برای هر کاربر در PostgreSQL',
+    title_en: 'Add Interactive Mouse-Resizable Sidebar with Permanent Per-User Width Persistence in PostgreSQL',
+    changes: [
+      'افزودن هندل کشیدنی در لبه داخلی **`Sidebar`** (`cursor-col-resize`) با پشتیبانی کامل از حالت راست‌به‌چپ (فارسی) و چپ‌به‌راست (انگلیسی)، تغییر اندازه روان در بازه `160px–600px`، باز شدن خودکار از حالت مینیمایز و دابل‌کلیک برای بازگشت به عرض پیش‌فرض.',
+      'افزودن مسیرهای اختصاصی `/api/user/sidebar-preferences` (GET/PUT) برای ذخیره دائمی عرض سایدبار و وضعیت جمع‌شدن به ازای هر کاربر در پایگاه‌داده PostgreSQL.'
+    ],
+    changes_en: [
+      'Added an interactive inner-edge resize divider to **`Sidebar`** (`cursor-col-resize`) supporting both RTL and LTR layouts (`160px–600px`), live pixel readout badge, smooth drag from collapsed state, and double-click reset to `256px`.',
+      'Added per-user PostgreSQL persistence via `/api/user/sidebar-preferences` (GET/PUT) so each user retains their personal sidebar width across logins and devices.'
+    ]
+  },
   {
     version: '1.549.1',
     releaseDate: '2026-12-04',
