@@ -245,6 +245,34 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             (initialPolicy.priority || 0) >= 100 ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
         ),
+      canViewHelpdeskAdAudit:
+        initialPolicy.canViewHelpdeskAdAudit ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+        ),
+      canViewHelpdeskAdInvestigator:
+        initialPolicy.canViewHelpdeskAdInvestigator ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskAdAudit ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+        ),
+      canViewHelpdeskAdGroupChanges:
+        initialPolicy.canViewHelpdeskAdGroupChanges ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskAdInvestigator ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups
+        ),
       canViewHelpdeskSwitchLocator:
         initialPolicy.canViewHelpdeskSwitchLocator ??
         Boolean(
@@ -821,6 +849,34 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
               (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdAudit:
+          initialPolicy.canViewHelpdeskAdAudit ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdInvestigator:
+          initialPolicy.canViewHelpdeskAdInvestigator ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskAdAudit ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdGroupChanges:
+          initialPolicy.canViewHelpdeskAdGroupChanges ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskAdInvestigator ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups
           ),
         canViewHelpdeskSwitchLocator:
           initialPolicy.canViewHelpdeskSwitchLocator ??
@@ -2005,6 +2061,9 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdesk: enabled,
         canViewHelpdeskUsers: enabled,
         canViewHelpdeskGroups: enabled,
+        canViewHelpdeskAdAudit: enabled,
+        canViewHelpdeskAdInvestigator: enabled,
+        canViewHelpdeskAdGroupChanges: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
@@ -2096,6 +2155,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canRunHelpdeskSystemRepair: enabled,
         canInspectHelpdeskDomainUsers: enabled,
         canUnlockHelpdeskDomainUsers: enabled,
+        canViewHelpdeskAdGroupChanges: enabled,
         canPowerControlHelpdeskEndpoints: enabled,
         canManageHelpdeskExceptions: enabled,
         canSendHelpdeskMessage: enabled,
@@ -2116,6 +2176,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdesk: enabled,
         canViewHelpdeskUsers: enabled,
         canViewHelpdeskGroups: enabled,
+        canViewHelpdeskAdAudit: enabled,
+        canViewHelpdeskAdInvestigator: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
@@ -4516,6 +4578,34 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به صورت مستقل از پشتیبانی ایستگاه‌های کاری کنترل می‌کند.',
                         practicalExampleEn: 'Enable for AD Support Engineers, Security Auditors, and Administrators',
                         practicalExampleFa: 'برای مهندسان AD، ممیزان امنیت و مدیران زیرساخت فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdAudit',
+                        labelEn: 'HelpDesk (AD Security & Hygiene Audit)',
+                        labelFa: 'هلپ‌دسک: ممیزی امنیت و بهداشت اکتیو دایرکتوری (AD Audit)',
+                        descEn: 'Nested privileged groups, multi-DC badPwd radar, expired/disabled groups, UAC password flags, password age & profile hygiene',
+                        descFa: 'ممیزی گروه‌های حساس تودرتو، پایش badPwd چند DC، انقضای اکانت‌ها، پرچم‌های خطرناک رمز، عمر رمز و بهداشت پروفایل',
+                        icon: ShieldCheck,
+                        whatIsItEn: 'Controls sidebar visibility and backend API access for the AD Security & Hygiene Audit workspace.',
+                        whatIsItFa: 'مجوز مشاهده و اجرای اسکن ممیزی امنیت و بهداشت کل دامین اکتیودایرکتوری در زیرمنوی هلپ‌دسک.',
+                        whyNeededEn: 'Isolates domain-wide AD security posture, password hygiene, and privileged group membership audits under explicit RBAC control.',
+                        whyNeededFa: 'ممیزی امنیتی کل دامین، اعضای گروه‌های حساس و نواقص پروفایل را تحت کنترل دسترسی صریح قرار می‌دهد.',
+                        practicalExampleEn: 'Enable for Security Auditors, AD Engineers, HelpDesk Leads, and Administrators',
+                        practicalExampleFa: 'برای ممیزان امنیت، مهندسان AD، سرپرستان هلپ‌دسک و مدیران سیستم فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdInvestigator',
+                        labelEn: 'HelpDesk (AD Lockout 4740 & Audit Investigator)',
+                        labelFa: 'هلپ‌دسک: ردیاب منشأ قفل اکانت (4740) و رویدادهای کاربر AD',
+                        descEn: 'Trace Event ID 4740 lockout caller computers from PDC, single-user logonHours/workstation locks, profile hygiene & group changes',
+                        descFa: 'ردیابی نام سیستم قفل‌کننده در Event 4740 روی PDC، بررسی محدودیت زمان/سیستم کاربر و تاریخچه تغییرات گروه',
+                        icon: ShieldCheck,
+                        whatIsItEn: 'Controls sidebar visibility and backend authorization for the AD Lockout Source & User Audit Investigator page.',
+                        whatIsItFa: 'مجوز استفاده از صفحه ردیاب منشأ قفل اکانت (Event 4740)، بررسی محدودیت‌های ورود کاربر و تاریخچه رویدادهای AD.',
+                        whyNeededEn: 'Empowers HelpDesk engineers to pinpoint why a user is locked out or blocked without granting full Domain Admin logins.',
+                        whyNeededFa: 'به کارشناسان هلپ‌دسک کمک می‌کند منشأ دقیق قفل مداوم یا مسدودشدن ورود کاربر را بدون لاگین ادمین DC پیدا کنند.',
+                        practicalExampleEn: 'Enable for HelpDesk Engineers, Service Desk Tier-2, Security Analysts, and Administrators',
+                        practicalExampleFa: 'برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲ و تحلیلگران امنیت فعال شود',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',
@@ -9893,6 +9983,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         exampleFa: 'فعال برای پشتیبانی سطح ۲ و مدیران اکتیو دایرکتوری',
                       },
                       {
+                        key: 'canViewHelpdeskAdGroupChanges',
+                        labelEn: 'HelpDesk: Sensitive Group Change History (Events 4728 / 4729 / 4732)',
+                        labelFa: 'هلپ‌دسک: مشاهده تاریخچه تغییرات عضویت گروه‌های حساس (4728 / 4729 / 4732)',
+                        descEn: 'View who added/removed users to Global, DomainLocal & Universal AD groups in Security Event Logs',
+                        descFa: 'مشاهده اینکه چه ادمینی، چه زمانی و کدام کاربر را به گروه‌های حساس اضافه یا از آن حذف کرده است',
+                        what: 'Authorizes reading Event IDs 4728/4729/4732/4733/4756/4757 group change audit entries inside AD Lockout & Event Investigator.',
+                        whatFa: 'مجوز مشاهده گزارش رویدادهای Security مربوط به اضافه و حذف اعضای گروه‌های AD در صفحه ردیاب قفل و رویدادها.',
+                        why: 'Allows HelpDesk agents to trace Event 4740 account lockouts while restricting admin change-audit logs when required.',
+                        whyFa: 'امکان تفکیک دسترسی ردیابی قفل کاربران عادی از مشاهده تاریخچه تغییرات ادمین‌ها روی گروه‌های حساس دامین را فراهم می‌کند.',
+                        example: 'Enabled for Security Auditors, HelpDesk Leads & AD Administrators',
+                        exampleFa: 'فعال برای ممیزان امنیت، سرپرستان هلپ‌دسک و مدیران اکتیو دایرکتوری',
+                      },
+                      {
                         key: 'canPowerControlHelpdeskEndpoints',
                         labelEn: 'HelpDesk: Remote Power Control (Shutdown / Restart / Abort)',
                         labelFa: 'هلپ‌دسک: کنترل پاور از راه دور (خاموش کردن و ری‌استارت سیستم)',
@@ -10142,6 +10245,32 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به‌صورت مجزا کنترل می‌کند.',
                         example: 'Enabled for AD Engineers, Security Auditors & Administrators',
                         exampleFa: 'فعال برای مهندسان AD، ممیزان امنیت و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdAudit',
+                        labelEn: 'HelpDesk: AD Security & Hygiene Audit',
+                        labelFa: 'هلپ‌دسک: ممیزی امنیت و بهداشت اکتیو دایرکتوری (AD Audit)',
+                        descEn: 'Nested privileged groups, multi-DC badPwd radar, contract expiry, UAC flags, password age & profile hygiene',
+                        descFa: 'گروه‌های حساس تودرتو، تلاش‌های ناموفق چند DC، انقضای اکانت، پرچم‌های رمز و بهداشت پروفایل کل دامین',
+                        what: 'Controls visibility and backend authorization for the AD Security & Hygiene Audit sub-page under HelpDesk.',
+                        whatFa: 'مجوز ورود و اجرای اسکن در صفحه ممیزی امنیت و بهداشت اکتیو دایرکتوری.',
+                        why: 'Allows Security Auditors and HelpDesk leads to audit the entire AD domain securely via RBAC.',
+                        whyFa: 'دسترسی ممیزی سراسری امنیت دامین و نواقص اطلاعات کاربران را از طریق RBAC کنترل می‌کند.',
+                        example: 'Enabled for Security Auditors, AD Engineers & HelpDesk Leads',
+                        exampleFa: 'فعال برای ممیزان امنیت، مهندسان AD و سرپرستان هلپ‌دسک',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdInvestigator',
+                        labelEn: 'HelpDesk: AD Lockout (4740) & Audit Investigator',
+                        labelFa: 'هلپ‌دسک: ردیاب منشأ قفل اکانت (4740) و رویدادهای کاربر AD',
+                        descEn: 'PDC Event 4740 lockout caller tracing, single-user logonHours & workstation locks, hygiene & 4728/4729/4732 history',
+                        descFa: 'ردیابی سیستم قفل‌کننده (4740) از PDC، محدودیت‌های ورود کاربر، بهداشت پروفایل و تغییرات عضویت گروه‌ها',
+                        what: 'Controls visibility and backend authorization for the AD Lockout & Event Investigator page.',
+                        whatFa: 'مجوز ورود و استعلام در صفحه ردیاب منشأ قفل و رویدادهای کاربر در زیرمنوی هلپ‌دسک.',
+                        why: 'Lets Service Desk technicians diagnose lockouts and login denials per user with full audit logging.',
+                        whyFa: 'به کارشناسان اجازه می‌دهد علت قفل یا خطای ورود تک‌تک کاربران را با ثبت کامل لاگ بررسی کنند.',
+                        example: 'Enabled for HelpDesk Technicians, Service Desk Tier-2 & Administrators',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲ و مدیران سیستم',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',

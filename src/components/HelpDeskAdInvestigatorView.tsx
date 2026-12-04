@@ -52,7 +52,8 @@ import {
   subscribeHelpdeskAdInvestigatorRam,
   wipeHelpdeskAdInvestigatorRamSession,
 } from '../services/helpdeskAdInvestigatorRamSession';
-import { loadActiveDirectoryConfig } from '../services/settingsStorage';
+import { loadActiveDirectoryConfig, isTabAllowed } from '../services/settingsStorage';
+import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 
 interface HelpDeskAdInvestigatorViewProps {
   isLightMode: boolean;
@@ -60,8 +61,8 @@ interface HelpDeskAdInvestigatorViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateToAdAudit?: () => void;
-  onNavigateToUserHelpdesk?: () => void;
-  onNavigateToGroupHelpdesk?: () => void;
+  onNavigateToUserHelpdesk?: (username?: string) => void;
+  onNavigateToGroupHelpdesk?: (groupName?: string) => void;
   onNavigateToEndpointHelpdesk?: () => void;
 }
 
@@ -148,11 +149,20 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
   const data = ram.result;
   const userDiag = data?.userDiagnostic || null;
 
+  const isSuper = isUserSuperAdmin(currentUser, effectivePolicy);
+  const isDomAdmin = isUserDomainAdmin(currentUser);
+  const canAccessAdInvestigator =
+    isSuper ||
+    isDomAdmin ||
+    !effectivePolicy ||
+    isTabAllowed('helpdesk-ad-investigator', effectivePolicy, currentUser);
+
   const canSeeGroupChanges = useMemo(() => {
-    const policyFlag = (effectivePolicy as any)?.canViewHelpdeskAdGroupChanges;
+    if (isSuper || isDomAdmin) return true;
+    const policyFlag = effectivePolicy?.canViewHelpdeskAdGroupChanges;
     if (policyFlag === false) return false;
     return ram.canViewGroupChangesFromServer;
-  }, [effectivePolicy, ram.canViewGroupChangesFromServer]);
+  }, [isSuper, isDomAdmin, effectivePolicy, ram.canViewGroupChangesFromServer]);
 
   // Filtered Lockout Events
   const filteredLockoutEvents = useMemo(() => {
@@ -411,10 +421,15 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
   table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 14px; }
   th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: start; }
   th { background: #f1f5f9; font-weight: 700; }
-  @media print { body { margin: 12px; } }
+  .toolbar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
+  .btn { border: 1px solid #3730a3; background: #3730a3; color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  @media print { body { margin: 12px; } .no-print { display: none !important; } }
 </style>
 </head>
 <body>
+  <div class="toolbar no-print">
+    <button class="btn" onclick="window.print()">${isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF'}</button>
+  </div>
   <h1>${escapeHtml(title)}</h1>
   <div class="meta">
     ${isEn ? 'Domain:' : 'دامین:'} ${escapeHtml(data.connectionInfo.domainName)}
@@ -424,6 +439,17 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
     &nbsp;|&nbsp; ${isEn ? 'Collected:' : 'زمان:'} ${escapeHtml(formatDateDisplay(data.collectedAt, isEn))}
   </div>
   ${rootCausesHtml}
+  ${
+    userDiag?.found
+      ? `<h2>${isEn ? 'User Restrictions & Profile Hygiene' : 'محدودیت‌های ورود و بهداشت اطلاعات کاربر'}</h2>
+      <table><tbody>
+        <tr><th>${isEn ? 'Logon Hours (UTC)' : 'ساعات مجاز ورود (UTC)'}</th><td>${escapeHtml(isEn ? userDiag.restrictions.logonHoursSummaryEn : userDiag.restrictions.logonHoursSummaryFa)}</td></tr>
+        <tr><th>${isEn ? 'Allowed Workstations' : 'سیستم‌های مجاز'}</th><td>${escapeHtml(userDiag.restrictions.allowedWorkstations.join(', ') || (isEn ? 'All Workstations' : 'همه سیستم‌ها'))}</td></tr>
+        <tr><th>${isEn ? 'Email / Phone' : 'ایمیل / تلفن'}</th><td>${escapeHtml(userDiag.hygiene.mail || 'MISSING')} / ${escapeHtml(userDiag.hygiene.telephoneNumber || userDiag.hygiene.mobile || 'MISSING')}</td></tr>
+        <tr><th>${isEn ? 'EmployeeID / Department' : 'کد پرسنلی / دپارتمان'}</th><td>${escapeHtml(userDiag.hygiene.employeeId || 'MISSING')} / ${escapeHtml(userDiag.hygiene.department || 'MISSING')}</td></tr>
+      </tbody></table>`
+      : ''
+  }
   <h2>${isEn ? 'Account Lockout & Failed Auth Events (4740 / 4767 / 4771 / 4625)' : 'رویدادهای قفل و احراز هویت ناموفق (۴۷۴۰ / ۴۷۶۷ / ۴۷۷۱ / ۴۶۲۵)'} (${data.lockoutEvents.length})</h2>
   <table><thead><tr><th>Time</th><th>EventID</th><th>User</th><th>Caller Computer</th><th>IP</th><th>DC</th><th>Reason</th></tr></thead><tbody>
   ${data.lockoutEvents
@@ -536,6 +562,28 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
   const currentUtcDay = nowUtc.getUTCDay();
   const currentUtcHour = nowUtc.getUTCHours();
 
+  if (!canAccessAdInvestigator) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-10" dir={isEn ? 'ltr' : 'rtl'}>
+        <div className={`rounded-2xl border p-8 text-center max-w-2xl mx-auto space-y-3 ${cardBg}`}>
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h2 className={`text-lg font-bold ${textPrimary}`}>
+            {isEn
+              ? 'Access Denied — AD Lockout & Event Investigator'
+              : 'عدم دسترسی — ردیاب قفل و رویدادهای کاربر AD'}
+          </h2>
+          <p className={`text-xs leading-relaxed ${textMuted}`}>
+            {isEn
+              ? 'Your PostgreSQL RBAC access policy does not grant permission to open AD Lockout & Event Investigator (canViewHelpdeskAdInvestigator).'
+              : 'پالیسی دسترسی فعلی شما فاقد مجوز مشاهده صفحه ردیاب منشأ قفل و رویدادهای کاربر AD (canViewHelpdeskAdInvestigator) است.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div dir={isEn ? 'ltr' : 'rtl'} className="space-y-4 pb-6">
       {/* Header & Target User Investigation Bar */}
@@ -602,7 +650,7 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
             {onNavigateToUserHelpdesk && (
               <button
                 type="button"
-                onClick={onNavigateToUserHelpdesk}
+                onClick={() => onNavigateToUserHelpdesk(userDiag?.found ? userDiag.samAccountName : ram.targetUsername || undefined)}
                 className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
                   isLightMode
                     ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
@@ -616,7 +664,7 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
             {onNavigateToGroupHelpdesk && (
               <button
                 type="button"
-                onClick={onNavigateToGroupHelpdesk}
+                onClick={() => onNavigateToGroupHelpdesk()}
                 className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
                   isLightMode
                     ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
@@ -2059,7 +2107,18 @@ export const HelpDeskAdInvestigatorView: React.FC<HelpDeskAdInvestigatorViewProp
                             </td>
                             <td className="p-2.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className={`font-semibold ${textPrimary}`}>{g.groupName}</span>
+                                {onNavigateToGroupHelpdesk ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateToGroupHelpdesk(g.groupName)}
+                                    title={isEn ? 'Inspect in Group HelpDesk' : 'بررسی در هلپ‌دسک گروه‌ها'}
+                                    className="font-semibold text-indigo-400 hover:underline cursor-pointer text-start"
+                                  >
+                                    {g.groupName}
+                                  </button>
+                                ) : (
+                                  <span className={`font-semibold ${textPrimary}`}>{g.groupName}</span>
+                                )}
                                 {g.isPrivilegedGroup && (
                                   <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 text-[10px] font-bold">
                                     {isEn ? 'PRIVILEGED' : 'حساس'}

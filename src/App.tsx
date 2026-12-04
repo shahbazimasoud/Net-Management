@@ -39,9 +39,15 @@ import { SslCertificatesView } from './components/licenses/SslCertificatesView';
 import { HelpDeskView } from './components/HelpDeskView';
 import { wipeHelpdeskRamOnLogout } from './services/helpdeskRamSession';
 import { HelpDeskUsersView } from './components/HelpDeskUsersView';
-import { wipeHelpdeskUserRamOnLogout } from './services/helpdeskUserRamSession';
+import {
+  patchHelpdeskUserRamSnapshot,
+  wipeHelpdeskUserRamOnLogout,
+} from './services/helpdeskUserRamSession';
 import { HelpDeskGroupsView } from './components/HelpDeskGroupsView';
-import { wipeHelpdeskGroupRamOnLogout } from './services/helpdeskGroupRamSession';
+import {
+  patchHelpdeskGroupRamSnapshot,
+  wipeHelpdeskGroupRamOnLogout,
+} from './services/helpdeskGroupRamSession';
 import { HelpDeskAdAuditView } from './components/HelpDeskAdAuditView';
 import { wipeHelpdeskAdAuditRamOnLogout } from './services/helpdeskAdAuditRamSession';
 import { HelpDeskAdInvestigatorView } from './components/HelpDeskAdInvestigatorView';
@@ -2303,14 +2309,31 @@ export default function App() {
               isEn={isEn}
               effectivePolicy={effectivePolicy}
               currentUser={user}
-              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
-              onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
-              onNavigateToAdInvestigator={(username) => {
-                setActiveTab('helpdesk-ad-investigator');
-                if (username !== undefined) {
-                  handoffAndInvestigateFromAdAudit(username);
-                }
-              }}
+              onNavigateToEndpointHelpdesk={
+                isTabAllowed('helpdesk', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
+              onNavigateToUserHelpdesk={
+                isTabAllowed('helpdesk-users', effectivePolicy, user)
+                  ? (username) => {
+                      if (username) {
+                        patchHelpdeskUserRamSnapshot({ targetUsername: username });
+                      }
+                      setActiveTab('helpdesk-users');
+                    }
+                  : undefined
+              }
+              onNavigateToAdInvestigator={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? (username) => {
+                      setActiveTab('helpdesk-ad-investigator');
+                      if (username !== undefined) {
+                        handoffAndInvestigateFromAdAudit(username);
+                      }
+                    }
+                  : undefined
+              }
             />
           )}
 
@@ -2320,10 +2343,36 @@ export default function App() {
               isEn={isEn}
               effectivePolicy={effectivePolicy}
               currentUser={user}
-              onNavigateToAdAudit={() => setActiveTab('helpdesk-ad-audit')}
-              onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
-              onNavigateToGroupHelpdesk={() => setActiveTab('helpdesk-groups')}
-              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
+              onNavigateToAdAudit={
+                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-audit')
+                  : undefined
+              }
+              onNavigateToUserHelpdesk={
+                isTabAllowed('helpdesk-users', effectivePolicy, user)
+                  ? (username) => {
+                      if (username) {
+                        patchHelpdeskUserRamSnapshot({ targetUsername: username });
+                      }
+                      setActiveTab('helpdesk-users');
+                    }
+                  : undefined
+              }
+              onNavigateToGroupHelpdesk={
+                isTabAllowed('helpdesk-groups', effectivePolicy, user)
+                  ? (groupName) => {
+                      if (groupName) {
+                        patchHelpdeskGroupRamSnapshot({ targetGroup: groupName });
+                      }
+                      setActiveTab('helpdesk-groups');
+                    }
+                  : undefined
+              }
+              onNavigateToEndpointHelpdesk={
+                isTabAllowed('helpdesk', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
             />
           )}
 

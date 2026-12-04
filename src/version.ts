@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.543.0';
+export const APP_VERSION = '1.544.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.544.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'تکمیل کنترل دسترسی RBAC در PostgreSQL، گزارش کامل چاپی/PDF و جابجایی هوشمند بین صفحات AD (فاز ۳)',
+    title_en: 'PostgreSQL RBAC Permissions, Full Print/PDF Reports & Cross-Page AD HelpDesk Handoffs (Phase 3)',
+    changes: [
+      'افزودن مجوزهای دقیق RBAC در پایگاه‌داده PostgreSQL شامل `canViewHelpdeskAdAudit` (دسترسی به ممیزی AD)، `canViewHelpdeskAdInvestigator` (دسترسی به ردیاب قفل ۴۷۴۰) و `canViewHelpdeskAdGroupChanges` (مشاهده تاریخچه تغییرات گروه‌های حساس ۴۷۲۸/۴۷۲۹/۴۷۳۲) همراه با اعمال سمت سرور.',
+      'به‌روزرسانی پنل مدیریت دسترسی‌ها (`AccessPolicyModal` و `AccessControlTab`) جهت تنظیم و نمایش بج‌های اختصاصی صفحات جدید AD در پالیسی‌ها با راهنمای سه‌بخشی `FieldInfoTooltip`.',
+      'ارتقای خروجی‌های گزارش HTML در هر دو صفحه به گزارش کامل ۷ بخشی ممیزی AD و گزارش جامع ردیاب قفل، محدودیت‌های ۲۴×۷ و بهداشت پروفایل همراه با نوار ابزار چاپ و ذخیره مستقیم به‌صورت PDF (`@media print`).',
+      'پیاده‌سازی جابجایی هوشمند با حفظ کانتکست بین صفحات: ارسال مستقیم نام کاربری یا نام گروه از ممیزی AD و ردیاب قفل به ردیاب ۴۷۴۰، هلپ‌دسک کاربران و هلپ‌دسک گروه‌ها بر اساس مجوزهای RBAC کاربر.'
+    ],
+    changes_en: [
+      'Added PostgreSQL-authoritative RBAC flags `canViewHelpdeskAdAudit`, `canViewHelpdeskAdInvestigator`, and `canViewHelpdeskAdGroupChanges` (with backend response enforcement stripping sensitive Event 4728/4729/4732 logs unless permitted).',
+      'Updated Policy Management (`AccessPolicyModal` and `AccessControlTab`) with granular toggles, 3-part `FieldInfoTooltip` guidance, and HelpDesk access badges.',
+      'Upgraded HTML exports across both pages into full print/PDF-ready reports covering all 7 AD Audit sections plus Lockout 4740, Logon Restrictions, Data Hygiene, and Sensitive Group Changes with embedded `@media print` controls.',
+      'Added RBAC-guarded cross-page AD HelpDesk handoffs enabling direct click-through from audit findings and event logs into Lockout Investigator (Event 4740), User HelpDesk, and Group HelpDesk with prefilled targets.'
+    ]
+  },
   {
     version: '1.543.0',
     releaseDate: '2026-12-04',

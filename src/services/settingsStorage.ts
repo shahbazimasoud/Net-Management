@@ -222,6 +222,9 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
+    canViewHelpdeskAdAudit: true,
+    canViewHelpdeskAdInvestigator: true,
+    canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
@@ -357,6 +360,9 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
+    canViewHelpdeskAdAudit: false,
+    canViewHelpdeskAdInvestigator: false,
+    canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
@@ -496,6 +502,9 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
+    canViewHelpdeskAdAudit: true,
+    canViewHelpdeskAdInvestigator: true,
+    canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
@@ -1527,6 +1536,9 @@ export function getEffectiveUserPolicy(
         canViewHelpdesk: true,
         canViewHelpdeskUsers: true,
         canViewHelpdeskGroups: true,
+        canViewHelpdeskAdAudit: true,
+        canViewHelpdeskAdInvestigator: true,
+        canViewHelpdeskAdGroupChanges: true,
         canViewHelpdeskSwitchLocator: true,
         canViewHelpdeskFortigate: true,
         canViewHelpdeskFortigateMonitor: true,
@@ -1618,6 +1630,9 @@ export function getEffectiveUserPolicy(
     canViewHelpdesk: false,
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
+    canViewHelpdeskAdAudit: false,
+    canViewHelpdeskAdInvestigator: false,
+    canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
@@ -1737,8 +1752,8 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
       );
     case 'helpdesk-ad-audit':
       return (
-        ((policy as any)?.canViewHelpdeskAdAudit !== undefined
-          ? Boolean((policy as any).canViewHelpdeskAdAudit)
+        (policy?.canViewHelpdeskAdAudit !== undefined
+          ? Boolean(policy.canViewHelpdeskAdAudit)
           : Boolean(policy?.canViewHelpdeskUsers) ||
             Boolean(policy?.canViewHelpdeskGroups) ||
             (Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canInspectHelpdeskDomainUsers))) ||
@@ -1746,9 +1761,9 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
       );
     case 'helpdesk-ad-investigator':
       return (
-        ((policy as any)?.canViewHelpdeskAdInvestigator !== undefined
-          ? Boolean((policy as any).canViewHelpdeskAdInvestigator)
-          : Boolean((policy as any)?.canViewHelpdeskAdAudit) ||
+        (policy?.canViewHelpdeskAdInvestigator !== undefined
+          ? Boolean(policy.canViewHelpdeskAdInvestigator)
+          : Boolean(policy?.canViewHelpdeskAdAudit) ||
             Boolean(policy?.canViewHelpdeskUsers) ||
             Boolean(policy?.canViewHelpdeskGroups) ||
             (Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canInspectHelpdeskDomainUsers))) ||

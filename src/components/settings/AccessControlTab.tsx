@@ -421,6 +421,9 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdesk: false,
       canViewHelpdeskUsers: false,
       canViewHelpdeskGroups: false,
+      canViewHelpdeskAdAudit: false,
+      canViewHelpdeskAdInvestigator: false,
+      canViewHelpdeskAdGroupChanges: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
       canViewHelpdeskFortigateMonitor: false,
@@ -862,6 +865,8 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdesk === true) count++;
     if (policy.canViewHelpdeskUsers === true) count++;
     if (policy.canViewHelpdeskGroups === true) count++;
+    if (policy.canViewHelpdeskAdAudit === true) count++;
+    if (policy.canViewHelpdeskAdInvestigator === true) count++;
     if (policy.canViewHelpdeskSwitchLocator === true) count++;
     if (policy.canViewHelpdeskFortigate === true) count++;
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
@@ -1141,11 +1146,14 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasEndpoint = isSuper || Boolean(policy.canViewHelpdesk);
     const hasAdUser = isSuper || Boolean(policy.canViewHelpdeskUsers);
     const hasAdGroup = isSuper || Boolean(policy.canViewHelpdeskGroups);
+    const hasAdAudit = isSuper || Boolean(policy.canViewHelpdeskAdAudit);
+    const hasAdInvestigator = isSuper || Boolean(policy.canViewHelpdeskAdInvestigator);
+    const hasAdGroupChanges = isSuper || (hasAdInvestigator && policy.canViewHelpdeskAdGroupChanges !== false);
     const hasSwitchLocator = isSuper || Boolean(policy.canViewHelpdeskSwitchLocator);
     const hasFortigate = isSuper || Boolean(policy.canViewHelpdeskFortigate);
     const hasFortigateMonitor = isSuper || Boolean(policy.canViewHelpdeskFortigateMonitor);
 
-    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
+    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
           {isEn ? 'Disabled' : 'غیرفعال'}
@@ -1217,6 +1225,20 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-indigo-100 text-indigo-800' : 'bg-indigo-500/20 text-indigo-300'
             }`}>
               AD-G
+            </span>
+          )}
+          {hasAdAudit && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
+            }`}>
+              AD-Aud
+            </span>
+          )}
+          {hasAdInvestigator && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-violet-100 text-violet-800' : 'bg-violet-500/20 text-violet-300'
+            }`}>
+              AD-4740{hasAdGroupChanges ? '+Grp' : ''}
             </span>
           )}
           {hasSwitchLocator && (

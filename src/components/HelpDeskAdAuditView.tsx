@@ -53,7 +53,8 @@ import {
   subscribeHelpdeskAdAuditRam,
   wipeHelpdeskAdAuditRamSession,
 } from '../services/helpdeskAdAuditRamSession';
-import { loadActiveDirectoryConfig } from '../services/settingsStorage';
+import { loadActiveDirectoryConfig, isTabAllowed } from '../services/settingsStorage';
+import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 
 interface HelpDeskAdAuditViewProps {
   isLightMode: boolean;
@@ -61,7 +62,7 @@ interface HelpDeskAdAuditViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateToEndpointHelpdesk?: () => void;
-  onNavigateToUserHelpdesk?: () => void;
+  onNavigateToUserHelpdesk?: (username?: string) => void;
   onNavigateToAdInvestigator?: (username?: string) => void;
 }
 
@@ -97,6 +98,7 @@ function formatDateDisplay(iso: string | null | undefined, isEn: boolean): strin
 export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
   isLightMode,
   isEn,
+  effectivePolicy,
   currentUser,
   onNavigateToEndpointHelpdesk,
   onNavigateToUserHelpdesk,
@@ -147,6 +149,19 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
   useEffect(() => {
     bindHelpdeskAdAuditRamOwner(currentUser?.id || currentUser?.username || null);
   }, [currentUser?.id, currentUser?.username]);
+
+  const isSuper = isUserSuperAdmin(currentUser, effectivePolicy);
+  const isDomAdmin = isUserDomainAdmin(currentUser);
+  const canAccessAdAudit =
+    isSuper ||
+    isDomAdmin ||
+    !effectivePolicy ||
+    isTabAllowed('helpdesk-ad-audit', effectivePolicy, currentUser);
+  const canAccessAdInvestigator =
+    isSuper ||
+    isDomAdmin ||
+    !effectivePolicy ||
+    isTabAllowed('helpdesk-ad-investigator', effectivePolicy, currentUser);
 
   const setSubTab = useCallback((tab: HelpdeskAdAuditSubTab) => {
     patchHelpdeskAdAuditRamSnapshot({ activeSubTab: tab });
@@ -463,10 +478,15 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
   table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 14px; }
   th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: start; }
   th { background: #f1f5f9; font-weight: 700; }
-  @media print { body { margin: 12px; } }
+  .toolbar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
+  .btn { border: 1px solid #0f766e; background: #0f766e; color: #fff; padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  @media print { body { margin: 12px; } .no-print { display: none !important; } }
 </style>
 </head>
 <body>
+  <div class="toolbar no-print">
+    <button class="btn" onclick="window.print()">${isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF'}</button>
+  </div>
   <h1>${escapeHtml(title)}</h1>
   <div class="meta">
     ${isEn ? 'DC:' : 'دامین کنترلر:'} ${escapeHtml(data.connectionInfo.domainController)} (${escapeHtml(data.connectionInfo.method.toUpperCase())}:${data.connectionInfo.port})
@@ -482,15 +502,31 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
   </div>
   <h2>${isEn ? '1. Nested Privileged Groups' : '۱. اعضای بازگشتی گروه‌های حساس'} (${data.nestedPrivilegedMembers.length})</h2>
   <table><thead><tr><th>Group</th><th>User</th><th>Membership</th><th>Chain</th><th>Enabled</th></tr></thead><tbody>
-  ${data.nestedPrivilegedMembers.slice(0, 60).map((m) => `<tr><td>${escapeHtml(m.privilegedGroupCn)}</td><td>${escapeHtml(m.samAccountName)}</td><td>${escapeHtml(m.membershipType)}</td><td>${escapeHtml(m.chainPaths.map((p) => p.join(' -> ')).join(' | '))}</td><td>${m.accountEnabled === false ? 'Disabled' : 'Enabled'}</td></tr>`).join('')}
+  ${data.nestedPrivilegedMembers.slice(0, 80).map((m) => `<tr><td>${escapeHtml(m.privilegedGroupCn)}</td><td>${escapeHtml(m.samAccountName)}</td><td>${escapeHtml(m.membershipType)}</td><td>${escapeHtml(m.chainPaths.map((p) => p.join(' -> ')).join(' | '))}</td><td>${m.accountEnabled === false ? 'Disabled' : 'Enabled'}</td></tr>`).join('')}
   </tbody></table>
   <h2>${isEn ? '2. Failed Logons (Multi-DC)' : '۲. پایش تلاش‌های ناموفق (چند-DC)'} (${data.failedLogons.length})</h2>
   <table><thead><tr><th>User</th><th>Risk</th><th>Locked</th><th>Total BadPwd</th><th>Max DC</th><th>DC Breakdown</th></tr></thead><tbody>
-  ${data.failedLogons.slice(0, 60).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${escapeHtml(u.riskLevel)}</td><td>${u.accountLocked ? 'Yes' : 'No'}</td><td>${u.totalBadPwdCount}</td><td>${u.maxDcBadPwdCount}</td><td>${escapeHtml(u.dcBreakdown.map((d) => `${d.dcHost}:${d.badPwdCount}`).join(', '))}</td></tr>`).join('')}
+  ${data.failedLogons.slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${escapeHtml(u.riskLevel)}</td><td>${u.accountLocked ? 'Yes' : 'No'}</td><td>${u.totalBadPwdCount}</td><td>${u.maxDcBadPwdCount}</td><td>${escapeHtml(u.dcBreakdown.map((d) => `${d.dcHost}:${d.badPwdCount}`).join(', '))}</td></tr>`).join('')}
   </tbody></table>
   <h2>${isEn ? '3. Expiring / Disabled with Groups' : '۳. انقضای قرارداد و اکانت‌های غیرفعال دارای گروه'} (${data.expiringAccounts.length})</h2>
   <table><thead><tr><th>User</th><th>Status</th><th>Enabled</th><th>Expires</th><th>Groups</th></tr></thead><tbody>
-  ${data.expiringAccounts.slice(0, 60).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${escapeHtml(u.expiryStatus)}</td><td>${u.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${escapeHtml(formatDateDisplay(u.accountExpires, isEn))}</td><td>${u.directGroupsCount} (${escapeHtml(u.privilegedGroupNames.join(', ') || '-')})</td></tr>`).join('')}
+  ${data.expiringAccounts.slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${escapeHtml(u.expiryStatus)}</td><td>${u.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${escapeHtml(formatDateDisplay(u.accountExpires, isEn))}</td><td>${u.directGroupsCount} (${escapeHtml(u.privilegedGroupNames.join(', ') || '-')})</td></tr>`).join('')}
+  </tbody></table>
+  <h2>${isEn ? '4. Dangerous Password Flags (UAC)' : '۴. پرچم‌های خطرناک رمز عبور (UAC)'} (${data.dangerousUacFlags.length})</h2>
+  <table><thead><tr><th>User</th><th>Severity</th><th>Enabled</th><th>Service</th><th>Flags</th><th>PwdLastSet</th></tr></thead><tbody>
+  ${data.dangerousUacFlags.slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${escapeHtml(u.severity)}</td><td>${u.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${u.isServiceAccount ? 'Service/SPN' : 'Human'}</td><td>${escapeHtml(u.uacFlags.join(', '))}</td><td>${escapeHtml(formatDateDisplay(u.pwdLastSet, isEn))}</td></tr>`).join('')}
+  </tbody></table>
+  <h2>${isEn ? '5. Stale Password Age (pwdLastSet)' : '۵. گزارش عمر رمز عبور کاربران'} (${data.passwordAge.filter((p) => p.ageCategory !== 'recent').length})</h2>
+  <table><thead><tr><th>User</th><th>Enabled</th><th>Type</th><th>Age (Days)</th><th>PwdLastSet</th><th>NeverExpires</th></tr></thead><tbody>
+  ${data.passwordAge.filter((p) => p.ageCategory !== 'recent').slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${u.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${u.isServiceAccount ? 'Service' : 'Human'}</td><td>${u.passwordAgeDays ?? 'Never Set'}</td><td>${escapeHtml(formatDateDisplay(u.pwdLastSet, isEn))}</td><td>${u.passwordNeverExpires ? 'Yes' : 'No'}</td></tr>`).join('')}
+  </tbody></table>
+  <h2>${isEn ? '6. Logon Hours & Workstation Restrictions' : '۶. کاربران دارای محدودیت ساعات و سیستم'} (${data.logonRestrictions.length})</h2>
+  <table><thead><tr><th>User</th><th>Enabled</th><th>Logon Hours</th><th>Allowed Workstations</th></tr></thead><tbody>
+  ${data.logonRestrictions.slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${u.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${escapeHtml(isEn ? u.logonHoursSummaryEn : u.logonHoursSummaryFa)}</td><td>${escapeHtml(u.allowedWorkstations.join(', ') || 'All')}</td></tr>`).join('')}
+  </tbody></table>
+  <h2>${isEn ? '7. AD Profile Data Hygiene Gaps' : '۷. ممیزی بهداشت اطلاعات پروفایل'} (${data.profileHygiene.length})</h2>
+  <table><thead><tr><th>User</th><th>Completeness</th><th>Email</th><th>Phone</th><th>EmployeeID</th><th>Department</th></tr></thead><tbody>
+  ${data.profileHygiene.slice(0, 80).map((u) => `<tr><td>${escapeHtml(u.samAccountName)}</td><td>${u.completenessPercent}%</td><td>${escapeHtml(u.mail || 'MISSING')}</td><td>${escapeHtml(u.telephoneNumber || u.mobile || 'MISSING')}</td><td>${escapeHtml(u.employeeId || 'MISSING')}</td><td>${escapeHtml(u.department || 'MISSING')}</td></tr>`).join('')}
   </tbody></table>
 </body>
 </html>`;
@@ -638,6 +674,28 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
     },
   ];
 
+  if (!canAccessAdAudit) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-10" dir={isEn ? 'ltr' : 'rtl'}>
+        <div className={`rounded-2xl border p-8 text-center max-w-2xl mx-auto space-y-3 ${cardBg}`}>
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h2 className={`text-lg font-bold ${textPrimary}`}>
+            {isEn
+              ? 'Access Denied — AD Security & Hygiene Audit'
+              : 'عدم دسترسی — ممیزی امنیت و بهداشت اکتیو دایرکتوری'}
+          </h2>
+          <p className={`text-xs leading-relaxed ${textMuted}`}>
+            {isEn
+              ? 'Your PostgreSQL RBAC access policy does not grant permission to open AD Security & Hygiene Audit (canViewHelpdeskAdAudit).'
+              : 'پالیسی دسترسی فعلی شما فاقد مجوز مشاهده صفحه ممیزی امنیت و بهداشت اکتیودایرکتوری (canViewHelpdeskAdAudit) است.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div dir={isEn ? 'ltr' : 'rtl'} className="space-y-4 pb-6">
       {/* Header & Connection / Scan Bar */}
@@ -680,7 +738,7 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
 
           {/* Quick Cross-Navigation & Export Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {onNavigateToAdInvestigator && (
+            {onNavigateToAdInvestigator && canAccessAdInvestigator && (
               <button
                 type="button"
                 onClick={() => onNavigateToAdInvestigator()}
@@ -698,7 +756,7 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
             {onNavigateToUserHelpdesk && (
               <button
                 type="button"
-                onClick={onNavigateToUserHelpdesk}
+                onClick={() => onNavigateToUserHelpdesk()}
                 className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
                   isLightMode
                     ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
@@ -1612,7 +1670,7 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3">
                               <div className="flex items-center gap-1.5">
-                                {onNavigateToAdInvestigator && (
+                                {onNavigateToAdInvestigator && canAccessAdInvestigator && (
                                   <button
                                     type="button"
                                     onClick={() => onNavigateToAdInvestigator(u.samAccountName)}
@@ -2241,7 +2299,7 @@ export const HelpDeskAdAuditView: React.FC<HelpDeskAdAuditViewProps> = ({
                               )}
                             </td>
                             <td className="py-2.5 px-3">
-                              {onNavigateToAdInvestigator && (
+                              {onNavigateToAdInvestigator && canAccessAdInvestigator && (
                                 <button
                                   type="button"
                                   onClick={() => onNavigateToAdInvestigator(u.samAccountName)}

@@ -1083,6 +1083,9 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
+    canViewHelpdeskAdAudit: true,
+    canViewHelpdeskAdInvestigator: true,
+    canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
@@ -2309,6 +2312,36 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
         pData.canViewHelpdeskGroups =
           isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskAdAudit === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskAdAudit =
+          isSuper ||
+          isHelpdesk ||
+          Boolean(pData.canViewHelpdeskUsers) ||
+          Boolean(pData.canViewHelpdeskGroups) ||
+          (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskAdInvestigator === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskAdInvestigator =
+          isSuper ||
+          isHelpdesk ||
+          Boolean(pData.canViewHelpdeskAdAudit) ||
+          Boolean(pData.canViewHelpdeskUsers) ||
+          Boolean(pData.canViewHelpdeskGroups) ||
+          (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskAdGroupChanges === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskAdGroupChanges =
+          isSuper || isHelpdesk || Boolean(pData.canViewHelpdeskAdInvestigator);
         changed = true;
       }
       if (pData.canViewHelpdeskSwitchLocator === undefined) {
@@ -5689,6 +5722,9 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdesk: false,
       canViewHelpdeskUsers: false,
       canViewHelpdeskGroups: false,
+      canViewHelpdeskAdAudit: false,
+      canViewHelpdeskAdInvestigator: false,
+      canViewHelpdeskAdGroupChanges: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
       canViewHelpdeskFortigateMonitor: false,
@@ -6103,6 +6139,9 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdesk: true,
       canViewHelpdeskUsers: true,
       canViewHelpdeskGroups: true,
+      canViewHelpdeskAdAudit: true,
+      canViewHelpdeskAdInvestigator: true,
+      canViewHelpdeskAdGroupChanges: true,
       canViewHelpdeskSwitchLocator: true,
       canViewHelpdeskFortigate: true,
       canViewHelpdeskFortigateMonitor: true,
@@ -6278,6 +6317,9 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdesk: false,
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
+    canViewHelpdeskAdAudit: false,
+    canViewHelpdeskAdInvestigator: false,
+    canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
