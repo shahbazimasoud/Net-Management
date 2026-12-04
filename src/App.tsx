@@ -44,6 +44,11 @@ import { HelpDeskGroupsView } from './components/HelpDeskGroupsView';
 import { wipeHelpdeskGroupRamOnLogout } from './services/helpdeskGroupRamSession';
 import { HelpDeskAdAuditView } from './components/HelpDeskAdAuditView';
 import { wipeHelpdeskAdAuditRamOnLogout } from './services/helpdeskAdAuditRamSession';
+import { HelpDeskAdInvestigatorView } from './components/HelpDeskAdInvestigatorView';
+import {
+  handoffAndInvestigateFromAdAudit,
+  wipeHelpdeskAdInvestigatorRamOnLogout,
+} from './services/helpdeskAdInvestigatorRamSession';
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
@@ -505,6 +510,7 @@ export default function App() {
         'helpdesk-users',
         'helpdesk-groups',
         'helpdesk-ad-audit',
+        'helpdesk-ad-investigator',
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
@@ -819,6 +825,7 @@ export default function App() {
       wipeHelpdeskUserRamOnLogout();
       wipeHelpdeskGroupRamOnLogout();
       wipeHelpdeskAdAuditRamOnLogout();
+      wipeHelpdeskAdInvestigatorRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
     }
@@ -2298,6 +2305,25 @@ export default function App() {
               currentUser={user}
               onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
               onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
+              onNavigateToAdInvestigator={(username) => {
+                setActiveTab('helpdesk-ad-investigator');
+                if (username !== undefined) {
+                  handoffAndInvestigateFromAdAudit(username);
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'helpdesk-ad-investigator' && (
+            <HelpDeskAdInvestigatorView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToAdAudit={() => setActiveTab('helpdesk-ad-audit')}
+              onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
+              onNavigateToGroupHelpdesk={() => setActiveTab('helpdesk-groups')}
+              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
             />
           )}
 

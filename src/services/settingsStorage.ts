@@ -1744,6 +1744,16 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
             (Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canInspectHelpdeskDomainUsers))) ||
         isUserDomainAdmin(user)
       );
+    case 'helpdesk-ad-investigator':
+      return (
+        ((policy as any)?.canViewHelpdeskAdInvestigator !== undefined
+          ? Boolean((policy as any).canViewHelpdeskAdInvestigator)
+          : Boolean((policy as any)?.canViewHelpdeskAdAudit) ||
+            Boolean(policy?.canViewHelpdeskUsers) ||
+            Boolean(policy?.canViewHelpdeskGroups) ||
+            (Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canInspectHelpdeskDomainUsers))) ||
+        isUserDomainAdmin(user)
+      );
     case 'helpdesk-switch-locator':
       return (
         (policy?.canViewHelpdeskSwitchLocator !== undefined

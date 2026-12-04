@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.542.0';
+export const APP_VERSION = '1.543.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.543.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن صفحه «ردیاب قفل و رویدادهای کاربر AD» (Event 4740، محدودیت‌های تکی و تغییرات گروه 4728/4729/4732) - فاز ۲',
+    title_en: 'Add AD Lockout Source & User Audit Investigator Page (Event 4740, Logon Restrictions & Group Changes) - Phase 2',
+    changes: [
+      'افزودن صفحه جدید **`ردیاب قفل و رویدادهای کاربر AD`** در زیرمنوی هلپ‌دسک با جستجوی لحظه‌ای کاربران دامین و تحلیل جامع رویدادهای Security دامین کنترلرها.',
+      'ایجاد سرویس سمت سرور **`helpdeskAdInvestigatorService.ts`** و مسیرهای `/api/helpdesk/ad-investigator/inspect` و `/api/helpdesk/ad-investigator/user-search` با پشتیبانی خودکار از WinRM و فالبک SMB/RPC (`wevtutil`) برای خواندن مستقیم Event Log از روی PDC Emulator و دامین کنترلرها.',
+      'ردیابی دقیق منشأ قفل شدن اکانت (**Event ID 4740**) به همراه رویدادهای مرتبط (**4767**، **4771** و **4625**)، خلاصه‌سازی سیستم‌ها و IPهای مسبب قفل و تشخیص خودکار علت‌های ریشه‌ای مسدودشدن ورود.',
+      'بررسی اختصاصی کاربر شامل ماتریس ۲۴×۷ ساعات مجاز ورود (`logonHours`) به همراه تشخیص مجازبودن در ساعت فعلی، لیست سیستم‌های مجاز (`userWorkstations`)، شمارنده `badPwdCount` روی تک‌تک DCها و امتیاز بهداشت اطلاعات پروفایل (`mail`، تلفن، `employeeID` و دپارتمان).',
+      'گزارش تاریخچه تغییرات عضویت گروه‌های حساس (**Event IDs 4728 / 4729 / 4732** و **4733 / 4756 / 4757**) با نمایش دقیق نام ادمین اجراکننده، نام گروه، عضو اضافه‌شده یا حذف‌شده، دامین کنترلر و خروجی CSV و HTML.'
+    ],
+    changes_en: [
+      'Added new **AD Lockout & Event Investigator** page under the HelpDesk submenu featuring live AD directory search and deep domain controller Security log correlation.',
+      'Created backend **`helpdeskAdInvestigatorService.ts`** and routes `/api/helpdesk/ad-investigator/inspect` & `/api/helpdesk/ad-investigator/user-search` querying PDC Emulator and DCs via WinRM with automatic SMB/RPC (`wevtutil`) fallback.',
+      'Added **Event ID 4740** Account Lockout Source tracing paired with **4767** unlocks and **4771/4625** failed auth logs, top caller computer/IP summaries, and automated login-blocker root-cause verdicts.',
+      'Added single-user diagnostics including a visual 7x24 UTC `logonHours` schedule grid with live time check, `userWorkstations` restrictions, per-DC `badPwdCount` breakdown, and AD profile hygiene completeness scoring.',
+      'Added Sensitive Group Membership Change History (**Event IDs 4728 / 4729 / 4732** & **4733 / 4756 / 4757**) showing exact admin actor, target group, affected member, scope, DC host, search/filter controls, and CSV/HTML exports.'
+    ]
+  },
   {
     version: '1.542.0',
     releaseDate: '2026-12-04',

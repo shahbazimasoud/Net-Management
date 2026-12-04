@@ -186,6 +186,11 @@ import {
   AdAuditConnectionInput,
 } from './helpdeskAdAuditService';
 import {
+  investigateAdUserAndSecurityEvents,
+  searchAdInvestigatorUsers,
+  AdInvestigatorRequestInput,
+} from './helpdeskAdInvestigatorService';
+import {
   checkFortigateMonitorRateLimit,
   collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
@@ -8052,6 +8057,7 @@ async function resolveHelpdeskAuth(
     | 'credentials_manage'
     | 'command_shell'
     | 'ad_audit'
+    | 'ad_investigator'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8160,6 +8166,17 @@ async function resolveHelpdeskAuth(
     ((effectivePolicy as any)?.canViewHelpdeskAdAudit !== undefined
       ? (effectivePolicy as any).canViewHelpdeskAdAudit === true
       : canAdUsers || canAdGroups);
+  const canAdInvestigator =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewHelpdeskAdInvestigator !== undefined
+      ? (effectivePolicy as any).canViewHelpdeskAdInvestigator === true
+      : canAdAudit || canAdUsers || canAdGroups);
+  const canViewAdGroupChanges =
+    hasFullHelpdeskAccess ||
+    (canAdInvestigator &&
+      ((effectivePolicy as any)?.canViewHelpdeskAdGroupChanges !== undefined
+        ? (effectivePolicy as any).canViewHelpdeskAdGroupChanges === true
+        : true));
   const canUnlockAdUsers =
     hasFullHelpdeskAccess ||
     (canAdUsers &&
@@ -8353,6 +8370,8 @@ async function resolveHelpdeskAuth(
       ? canExecuteCommands
       : requiredPerm === 'ad_audit'
       ? canAdAudit
+      : requiredPerm === 'ad_investigator'
+      ? canAdInvestigator
       : canPowerControl;
 
   if (!allowed) {
@@ -8633,6 +8652,10 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit accessing AD Security & Hygiene Audit (canViewHelpdeskAdAudit).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه ممیزی امنیت و بهداشت اکتیودایرکتوری (canViewHelpdeskAdAudit) است.',
       },
+      ad_investigator: {
+        en: 'Access denied: Your policy does not permit accessing AD Lockout & User Audit Investigator (canViewHelpdeskAdInvestigator).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه ردیاب قفل و رویدادهای کاربر AD (canViewHelpdeskAdInvestigator) است.',
+      },
     };
 
     return {
@@ -8773,6 +8796,9 @@ async function resolveHelpdeskAuth(
       canViewHelpdesk: canView,
       canViewHelpdeskUsers: canAdUsers,
       canViewHelpdeskGroups: canAdGroups,
+      canViewHelpdeskAdAudit: canAdAudit,
+      canViewHelpdeskAdInvestigator: canAdInvestigator,
+      canViewHelpdeskAdGroupChanges: canViewAdGroupChanges,
       canViewHelpdeskSwitchLocator: canSwitchLocator,
       canViewHelpdeskFortigate: canFortigate,
       canViewHelpdeskFortigateMonitor: canFortigateMonitor,
@@ -14244,6 +14270,138 @@ apiRouter.post('/helpdesk/ad-audit/user-groups', async (req: Request, res: Respo
   } catch (err: any) {
     const msg = String(err?.message || 'Failed to resolve AD user group memberships');
     return res.status(/not found/i.test(msg) ? 404 : /required|invalid|not configured/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// ============================================================================
+// AD LOCKOUT (EVENT 4740) & USER RESTRICTIONS / GROUP CHANGE HISTORY (4728/4729/4732)
+// ============================================================================
+
+function extractAdInvestigatorInput(body: any): AdInvestigatorRequestInput {
+  const rawLdap = String(body?.ldapProtocol || 'auto').trim().toLowerCase();
+  const ldapProtocol: 'auto' | 'ldaps' | 'ldap' =
+    rawLdap === 'ldaps' || rawLdap === 'ldap' ? rawLdap : 'auto';
+  const rawWinrm = String(body?.winrmProtocol || 'auto').trim().toLowerCase();
+  const winrmProtocol: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc' =
+    rawWinrm === 'winrm_https' || rawWinrm === 'winrm_http' || rawWinrm === 'smb_rpc'
+      ? rawWinrm
+      : 'auto';
+  return {
+    targetUsername: String(body?.targetUsername || '').trim(),
+    domainController: body?.domainController ? String(body.domainController).trim() : undefined,
+    ldapProtocol,
+    winrmProtocol,
+    adminUsername: body?.adminUsername ? String(body.adminUsername).trim() : '',
+    adminPassword: body?.adminPassword ? String(body.adminPassword) : '',
+    lookbackHours:
+      body?.lookbackHours !== undefined ? Number(body.lookbackHours) : 168,
+  };
+}
+
+// POST /helpdesk/ad-investigator/user-search - AD user quick search using Panel AD config or optional RAM admin
+apiRouter.post('/helpdesk/ad-investigator/user-search', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_investigator');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const conn = extractAdAuditConnectionInput(req.body);
+  try {
+    const data = await searchAdInvestigatorUsers({
+      query: String(req.body?.query || '').trim(),
+      domainController: conn.domainController,
+      ldapProtocol: conn.ldapProtocol,
+      adminUsername: conn.adminUsername,
+      adminPassword: conn.adminPassword,
+      limit: req.body?.limit !== undefined ? Number(req.body.limit) : 15,
+    });
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'AD user search failed');
+    return res.status(/not configured|required|invalid/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// POST /helpdesk/ad-investigator/inspect - Inspect Event 4740 lockouts, user logonHours/hygiene & 4728/4729/4732 group changes
+apiRouter.post('/helpdesk/ad-investigator/inspect', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_investigator');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const input = extractAdInvestigatorInput(req.body);
+  try {
+    const rawData = await investigateAdUserAndSecurityEvents(input);
+    const canSeeGroupChanges = Boolean((auth.permissions as any)?.canViewHelpdeskAdGroupChanges);
+    const data = canSeeGroupChanges
+      ? rawData
+      : {
+          ...rawData,
+          groupChangeEvents: [],
+        };
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_ad_investigator_inspect',
+      title: input.targetUsername
+        ? `ردیابی قفل و رویدادهای کاربر AD (${input.targetUsername})`
+        : `ردیابی رویدادهای قفل و تغییرات گروه AD (${data.connectionInfo.domainName})`,
+      title_en: input.targetUsername
+        ? `AD Lockout & Audit Investigation (${input.targetUsername})`
+        : `Domain-Wide AD Lockout & Group Change Investigation (${data.connectionInfo.domainName})`,
+      details: `بررسی ${input.targetUsername || 'کل دامین'} روی DC ${data.connectionInfo.domainController} / PDC ${data.connectionInfo.pdcHost}: ${data.lockoutEvents.length} رویداد قفل/احراز هویت، ${data.groupChangeEvents.length} تغییر عضویت گروه.`,
+      details_en: `Investigated ${input.targetUsername || 'domain-wide'} via DC ${data.connectionInfo.domainController} / PDC ${data.connectionInfo.pdcHost}: ${data.lockoutEvents.length} lockout/auth event(s), ${data.groupChangeEvents.length} group change event(s).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'ad_user',
+        name: input.targetUsername || data.connectionInfo.domainName,
+        metadata: {
+          pdcHost: data.connectionInfo.pdcHost,
+          eventLogTransport: data.connectionInfo.eventLogTransport,
+          lockoutEventsCount: data.lockoutEvents.length,
+          groupChangeEventsCount: data.groupChangeEvents.length,
+          canSeeGroupChanges,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      data,
+      permissions: {
+        canViewHelpdeskAdGroupChanges: canSeeGroupChanges,
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'AD Lockout & Audit investigation failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_ad_investigator_failed',
+      title: `خطا در ردیابی قفل و رویدادهای کاربر (${input.targetUsername || 'Domain'})`,
+      title_en: `AD Lockout & Event Investigation Failed (${input.targetUsername || 'Domain'})`,
+      targetIp: input.domainController || input.targetUsername || 'AD Domain',
+      errorMsg: msg,
+      metadata: { targetUsername: input.targetUsername || '' },
+    });
+    const statusCode =
+      typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : /not configured|required|invalid/i.test(msg)
+        ? 400
+        : 502;
+    return res.status(statusCode).json({
       success: false,
       error: msg,
       errorFa: err?.reasonFa || msg,

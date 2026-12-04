@@ -14,6 +14,7 @@ import {
   Activity,
   Settings,
   ShieldCheck,
+  ShieldAlert,
   FolderTree,
   Users,
   Server,
@@ -84,6 +85,7 @@ export type ActiveTab =
   | 'helpdesk-users'
   | 'helpdesk-groups'
   | 'helpdesk-ad-audit'
+  | 'helpdesk-ad-investigator'
   | 'helpdesk-switch-locator'
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
@@ -299,6 +301,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_ad_audit',
           icon: ShieldCheck,
           badge: 'Audit',
+        },
+        {
+          id: 'helpdesk-ad-investigator',
+          labelKey: 'tab_helpdesk_ad_investigator',
+          icon: ShieldAlert,
+          badge: '4740',
         },
         {
           id: 'helpdesk-switch-locator',

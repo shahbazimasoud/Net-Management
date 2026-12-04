@@ -14490,3 +14490,206 @@ export async function fetchAdAuditUserGroupDrilldown(
   }
   return res.json();
 }
+
+// ============================================================================
+// AD LOCKOUT (EVENT 4740) & USER AUDIT INVESTIGATOR APIs
+// ============================================================================
+
+export interface AdInvestigatorRequestPayload {
+  targetUsername?: string;
+  domainController?: string;
+  ldapProtocol?: 'auto' | 'ldaps' | 'ldap';
+  winrmProtocol?: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc';
+  adminUsername?: string;
+  adminPassword?: string;
+  lookbackHours?: number;
+}
+
+export interface AdInvestigatorLockoutEvent {
+  eventId: number;
+  eventType: 'locked_out' | 'unlocked' | 'kerberos_preauth_failed' | 'ntlm_failed';
+  timestamp: string;
+  dcHost: string;
+  targetUser: string;
+  callerComputer: string;
+  sourceIp: string;
+  actor: string;
+  logonType: string;
+  subStatus: string;
+  reasonEn: string;
+  reasonFa: string;
+}
+
+export interface AdInvestigatorCallerSummary {
+  callerComputer: string;
+  sourceIp: string;
+  lockoutCount: number;
+  failedAuthCount: number;
+  lastSeen: string;
+  affectedUsers: string[];
+}
+
+export interface AdInvestigatorGroupChangeEvent {
+  eventId: number;
+  action: 'added' | 'removed';
+  groupScope: 'Global' | 'DomainLocal' | 'Universal';
+  groupName: string;
+  isPrivilegedGroup: boolean;
+  memberName: string;
+  memberDn: string;
+  memberSid: string;
+  actorAdmin: string;
+  dcHost: string;
+  timestamp: string;
+  matchesTargetUser: boolean;
+}
+
+export interface AdInvestigatorUserDiagnostic {
+  found: boolean;
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  accountLocked: boolean;
+  lockoutTime: string | null;
+  accountExpired: boolean;
+  accountExpires: string | null;
+  passwordExpired: boolean;
+  passwordNeverExpires: boolean;
+  mustChangePassword: boolean;
+  pwdLastSet: string | null;
+  lastLogon: string | null;
+  totalBadPwdCount: number;
+  maxDcBadPwdCount: number;
+  latestBadPasswordTime: string | null;
+  lockoutThreshold: number | null;
+  dcBadPwdBreakdown: Array<{
+    dcHost: string;
+    badPwdCount: number;
+    badPasswordTime: string | null;
+    lockoutTime: string | null;
+  }>;
+  restrictions: {
+    hasHoursRestriction: boolean;
+    logonHoursMode: 'unrestricted_24_7' | 'restricted' | 'unknown';
+    allowedHoursCount: number | null;
+    currentlyAllowedByUtcSchedule: boolean | null;
+    logonHoursSummaryEn: string;
+    logonHoursSummaryFa: string;
+    logonHoursGridUtc: boolean[][];
+    hasWorkstationRestriction: boolean;
+    allowedWorkstations: string[];
+    userWorkstationsRaw: string;
+  };
+  hygiene: {
+    completenessPercent: number;
+    mail: string;
+    telephoneNumber: string;
+    mobile: string;
+    employeeId: string;
+    department: string;
+    title: string;
+    company: string;
+    managerCn: string;
+    missingMail: boolean;
+    missingPhone: boolean;
+    missingEmployeeId: boolean;
+    missingDepartment: boolean;
+  };
+  rootCauses: Array<{
+    code: string;
+    severity: 'critical' | 'warning' | 'info' | 'ok';
+    titleEn: string;
+    titleFa: string;
+    detailEn: string;
+    detailFa: string;
+  }>;
+}
+
+export interface AdInvestigatorResult {
+  collectedAt: string;
+  queryTargetUsername: string;
+  lookbackHours: number;
+  authSource: 'ram_admin' | 'panel_ad_config';
+  connectionInfo: {
+    domainName: string;
+    domainController: string;
+    pdcHost: string;
+    ldapMethod: 'ldaps' | 'ldap';
+    ldapPort: number;
+    eventLogTransport: 'winrm' | 'smb_rpc' | 'unavailable';
+    eventLogDcsQueried: string[];
+    eventLogNoteEn: string;
+    eventLogNoteFa: string;
+  };
+  userDiagnostic: AdInvestigatorUserDiagnostic | null;
+  lockoutEvents: AdInvestigatorLockoutEvent[];
+  callerSummaries: AdInvestigatorCallerSummary[];
+  groupChangeEvents: AdInvestigatorGroupChangeEvent[];
+}
+
+export interface AdInvestigatorUserSearchItem {
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  mail: string;
+  accountEnabled: boolean;
+  accountLocked: boolean;
+  ouPath: string;
+}
+
+export async function searchAdInvestigatorUsersApi(
+  payload: AdAuditConnectionPayload & { query: string; limit?: number }
+): Promise<{
+  success: boolean;
+  data: {
+    domainController: string;
+    domainName: string;
+    authSource: 'ram_admin' | 'panel_ad_config';
+    items: AdInvestigatorUserSearchItem[];
+  };
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-investigator/user-search`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to search Active Directory users');
+  }
+  return res.json();
+}
+
+export async function runAdLockoutInvestigator(
+  payload: AdInvestigatorRequestPayload
+): Promise<{
+  success: boolean;
+  data: AdInvestigatorResult;
+  permissions?: {
+    canViewHelpdeskAdGroupChanges?: boolean;
+  };
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-investigator/inspect`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Active Directory lockout & audit investigation failed');
+  }
+  return res.json();
+}
+
