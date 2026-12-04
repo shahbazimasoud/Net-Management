@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { AccessPolicy } from '../types';
+import { setRuntimeAuthToken } from '../services/api';
+import { setRuntimeBridgeAuthToken } from '../utils/approvalGateBridge';
 
 export interface AuthUser {
   id: string;
@@ -30,19 +32,59 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const TOKEN_STORAGE_KEY = 'nettopology_auth_token_v1';
 
+function syncClientAuthToken(nextToken: string | null): void {
+  setRuntimeAuthToken(nextToken);
+  setRuntimeBridgeAuthToken(nextToken);
+}
+
+function normalizeAuthToken(raw: string | null | undefined): string | null {
+  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  if (!cleaned || cleaned === 'null' || cleaned === 'undefined') {
+    return null;
+  }
+  return cleaned;
+}
+
+function readStoredToken(): string | null {
+  try {
+    return (
+      normalizeAuthToken(sessionStorage.getItem(TOKEN_STORAGE_KEY)) ||
+      normalizeAuthToken(localStorage.getItem(TOKEN_STORAGE_KEY)) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function clearStoredSession(): void {
+  try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem('nettopology_auth_user_v1');
+    sessionStorage.removeItem('nettopology_auth_user_v1');
+    localStorage.removeItem('nettopology_active_user_v1');
+    sessionStorage.removeItem('nettopology_active_user_v1');
+  } catch {}
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [effectivePolicy, setEffectivePolicy] = useState<AccessPolicy | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
+  useEffect(() => {
+    syncClientAuthToken(token);
+  }, [token]);
+
   // Authenticate session via backend PostgreSQL token verification
   const checkAuth = useCallback(async () => {
     try {
-      const storedToken =
-        sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY);
+      const storedToken = token || readStoredToken();
 
       if (!storedToken) {
+        syncClientAuthToken(null);
         setUser(null);
         setEffectivePolicy(null);
         setToken(null);
@@ -60,22 +102,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated && data.user) {
+          syncClientAuthToken(storedToken);
           setUser(data.user);
           setEffectivePolicy(data.effectivePolicy || null);
           setToken(storedToken);
 
           // Store light user identity reference for non-React audit loggers
-          const activeStorage = localStorage.getItem(TOKEN_STORAGE_KEY) ? localStorage : sessionStorage;
-          activeStorage.setItem(
-            'nettopology_active_user_v1',
-            JSON.stringify({
-              username: data.user.username,
-              fullName: data.user.fullName,
-              email: data.user.email,
-              role: data.effectivePolicy?.name || data.user.role,
-              userType: data.user.userType,
-            })
-          );
+          try {
+            const activeStorage = localStorage.getItem(TOKEN_STORAGE_KEY) ? localStorage : sessionStorage;
+            activeStorage.setItem(
+              'nettopology_active_user_v1',
+              JSON.stringify({
+                username: data.user.username,
+                fullName: data.user.fullName,
+                email: data.user.email,
+                role: data.effectivePolicy?.name || data.user.role,
+                userType: data.user.userType,
+              })
+            );
+          } catch {}
 
           setIsLoading(false);
           return;
@@ -83,12 +128,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       // If token verification was rejected by server, purge invalid session
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem('nettopology_auth_user_v1');
-      sessionStorage.removeItem('nettopology_auth_user_v1');
-      localStorage.removeItem('nettopology_active_user_v1');
-      sessionStorage.removeItem('nettopology_active_user_v1');
+      clearStoredSession();
+      syncClientAuthToken(null);
       setUser(null);
       setEffectivePolicy(null);
       setToken(null);
@@ -97,17 +138,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [token]);
 
   useEffect(() => {
     checkAuth();
   }, [checkAuth]);
 
   const refreshEffectivePolicy = useCallback(async (): Promise<AccessPolicy | null> => {
-    const currentToken =
-      token ||
-      sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-      localStorage.getItem(TOKEN_STORAGE_KEY);
+    const currentToken = token || readStoredToken();
 
     if (!currentToken) return null;
 
@@ -124,10 +162,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return data.effectivePolicy;
         }
       } else if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-        localStorage.removeItem('nettopology_active_user_v1');
-        sessionStorage.removeItem('nettopology_active_user_v1');
+        clearStoredSession();
+        syncClientAuthToken(null);
         setUser(null);
         setEffectivePolicy(null);
         setToken(null);
@@ -144,6 +180,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     rememberMe: boolean = false,
     policy?: AccessPolicy
   ) => {
+    syncClientAuthToken(newToken);
     setToken(newToken);
     setUser(newUser);
     if (policy) {
@@ -151,30 +188,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Persist only the cryptographic bearer token, never plain user or permissions
-    const storage = rememberMe ? localStorage : sessionStorage;
-    storage.setItem(TOKEN_STORAGE_KEY, newToken);
-    storage.setItem(
-      'nettopology_active_user_v1',
-      JSON.stringify({
-        username: newUser.username,
-        fullName: newUser.fullName,
-        email: newUser.email,
-        role: policy?.name || newUser.role,
-        userType: newUser.userType,
-      })
-    );
+    try {
+      const storage = rememberMe ? localStorage : sessionStorage;
+      storage.setItem(TOKEN_STORAGE_KEY, newToken);
+      storage.setItem(
+        'nettopology_active_user_v1',
+        JSON.stringify({
+          username: newUser.username,
+          fullName: newUser.fullName,
+          email: newUser.email,
+          role: policy?.name || newUser.role,
+          userType: newUser.userType,
+        })
+      );
 
-    // Remove obsolete unencrypted user objects if any existed from prior versions
-    localStorage.removeItem('nettopology_auth_user_v1');
-    sessionStorage.removeItem('nettopology_auth_user_v1');
+      // Remove obsolete unencrypted user objects if any existed from prior versions
+      localStorage.removeItem('nettopology_auth_user_v1');
+      sessionStorage.removeItem('nettopology_auth_user_v1');
 
-    if (rememberMe) {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      sessionStorage.removeItem('nettopology_active_user_v1');
-    } else {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem('nettopology_active_user_v1');
-    }
+      if (rememberMe) {
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        sessionStorage.removeItem('nettopology_active_user_v1');
+      } else {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        localStorage.removeItem('nettopology_active_user_v1');
+      }
+    } catch {}
 
     // Fetch authoritative database policy immediately if not provided
     if (!policy) {
@@ -185,16 +224,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .then((data) => {
           if (data.effectivePolicy) {
             setEffectivePolicy(data.effectivePolicy);
-            storage.setItem(
-              'nettopology_active_user_v1',
-              JSON.stringify({
-                username: newUser.username,
-                fullName: newUser.fullName,
-                email: newUser.email,
-                role: data.effectivePolicy.name || newUser.role,
-                userType: newUser.userType,
-              })
-            );
+            try {
+              const storage = rememberMe ? localStorage : sessionStorage;
+              storage.setItem(
+                'nettopology_active_user_v1',
+                JSON.stringify({
+                  username: newUser.username,
+                  fullName: newUser.fullName,
+                  email: newUser.email,
+                  role: data.effectivePolicy.name || newUser.role,
+                  userType: newUser.userType,
+                })
+              );
+            } catch {}
           }
         })
         .catch(() => {});
@@ -203,10 +245,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     try {
-      const currentToken =
-        token ||
-        sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-        localStorage.getItem(TOKEN_STORAGE_KEY);
+      const currentToken = token || readStoredToken();
 
       if (currentToken) {
         await fetch('/api/auth/logout', {
@@ -219,12 +258,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     } finally {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem('nettopology_auth_user_v1');
-      sessionStorage.removeItem('nettopology_auth_user_v1');
-      localStorage.removeItem('nettopology_active_user_v1');
-      sessionStorage.removeItem('nettopology_active_user_v1');
+      clearStoredSession();
+      syncClientAuthToken(null);
       setUser(null);
       setEffectivePolicy(null);
       setToken(null);

@@ -201,11 +201,56 @@ import {
 
 const API_BASE = '/api';
 
+let runtimeAuthToken: string | null = null;
+
+function normalizeStoredToken(raw: string | null | undefined): string | null {
+  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  if (!cleaned || cleaned === 'null' || cleaned === 'undefined') {
+    return null;
+  }
+  return cleaned;
+}
+
+export function setRuntimeAuthToken(token: string | null): void {
+  runtimeAuthToken = normalizeStoredToken(token);
+}
+
+function isUiEnglish(): boolean {
+  try {
+    if (typeof document !== 'undefined' && document.documentElement?.lang) {
+      return document.documentElement.lang.toLowerCase().startsWith('en');
+    }
+    const userCustomized = localStorage.getItem('user_customized_language') === 'true';
+    const saved = localStorage.getItem('app_language');
+    if (userCustomized && (saved === 'en' || saved === 'fa')) {
+      return saved === 'en';
+    }
+    const rawSettings = localStorage.getItem('nettopology_general_settings_v1');
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings);
+      if (parsed?.defaultLanguage === 'en' || parsed?.defaultLanguage === 'fa') {
+        return parsed.defaultLanguage === 'en';
+      }
+    }
+    return saved === 'en';
+  } catch {
+    return false;
+  }
+}
+
+function containsPersianChars(val: unknown): boolean {
+  return typeof val === 'string' && /[\u0600-\u06FF]/.test(val);
+}
+
 function getAuthToken(): string | null {
+  const mem = normalizeStoredToken(runtimeAuthToken);
+  if (mem) {
+    return mem;
+  }
   try {
     return (
-      sessionStorage.getItem('nettopology_auth_token_v1') ||
-      localStorage.getItem('nettopology_auth_token_v1') ||
+      normalizeStoredToken(sessionStorage.getItem('nettopology_auth_token_v1')) ||
+      normalizeStoredToken(localStorage.getItem('nettopology_auth_token_v1')) ||
       null
     );
   } catch {
@@ -251,6 +296,9 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
   if (token && !reqHeaders.has('Authorization')) {
     reqHeaders.set('Authorization', `Bearer ${token}`);
   }
+  if (!reqHeaders.has('Accept-Language')) {
+    reqHeaders.set('Accept-Language', isUiEnglish() ? 'en' : 'fa');
+  }
   const activeUser = getActiveUsername();
   if (activeUser) {
     if (!reqHeaders.has('x-user-name')) reqHeaders.set('x-user-name', activeUser);
@@ -283,7 +331,27 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
 
 async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promise<never> {
   const errData = await res.json().catch(() => ({} as any));
-  const err: any = new Error(errData?.error || errData?.message || fallbackMessage);
+  const isEn = isUiEnglish();
+  const explicitEn =
+    errData?.error_en ||
+    errData?.errorEn ||
+    errData?.message_en ||
+    errData?.messageEn ||
+    (!containsPersianChars(errData?.error) ? errData?.error : undefined) ||
+    (!containsPersianChars(errData?.message) ? errData?.message : undefined);
+  const explicitFa =
+    errData?.errorFa ||
+    errData?.error_fa ||
+    errData?.message_fa ||
+    errData?.messageFa ||
+    (containsPersianChars(errData?.error) ? errData?.error : undefined) ||
+    (containsPersianChars(errData?.message) ? errData?.message : undefined);
+
+  const chosenMessage = isEn
+    ? explicitEn || fallbackMessage
+    : explicitFa || errData?.error || errData?.message || fallbackMessage;
+
+  const err: any = new Error(chosenMessage);
   if (errData?.approvalHandled || res.headers.get('X-Approval-Handled') === 'true') {
     err.approvalHandled = true;
   }
@@ -296,8 +364,11 @@ async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promi
   if (errData?.code) {
     err.code = errData.code;
   }
-  if (errData?.errorFa) {
-    err.errorFa = errData.errorFa;
+  if (explicitFa) {
+    err.errorFa = explicitFa;
+  }
+  if (explicitEn) {
+    err.errorEn = explicitEn;
   }
   if (errData?.blockedByException) {
     err.blockedByException = true;
@@ -15033,10 +15104,10 @@ export async function fetchHomeDashboardLayout(): Promise<{
   const res = await fetchWithRetry(
     `${API_BASE}/dashboard/home/layout`,
     { method: 'GET', cache: 'no-store' },
-    1
+    2
   );
   if (!res.ok) {
-    await parseErrorAndThrow(res, 'Failed to load Home Dashboard layout');
+    await parseErrorAndThrow(res, 'Failed to load Dashboard layout');
   }
   return res.json();
 }
@@ -15057,7 +15128,7 @@ export async function saveHomeDashboardLayout(layout: UserHomeDashboardLayout): 
     1
   );
   if (!res.ok) {
-    await parseErrorAndThrow(res, 'Failed to save Home Dashboard layout');
+    await parseErrorAndThrow(res, 'Failed to save Dashboard layout');
   }
   return res.json();
 }
@@ -15073,7 +15144,7 @@ export async function resetHomeDashboardLayout(): Promise<{
     1
   );
   if (!res.ok) {
-    await parseErrorAndThrow(res, 'Failed to reset Home Dashboard layout');
+    await parseErrorAndThrow(res, 'Failed to reset Dashboard layout');
   }
   return res.json();
 }
@@ -15089,10 +15160,10 @@ export async function fetchHomeDashboardTelemetry(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ widgets }),
     },
-    1
+    2
   );
   if (!res.ok) {
-    await parseErrorAndThrow(res, 'Failed to fetch Home Dashboard telemetry');
+    await parseErrorAndThrow(res, 'Failed to fetch Dashboard telemetry');
   }
   return res.json();
 }
@@ -15110,7 +15181,7 @@ export async function fetchHomeFortigateConnectors(): Promise<{
   const res = await fetchWithRetry(
     `${API_BASE}/dashboard/home/fortigate-connectors`,
     { method: 'GET', cache: 'no-store' },
-    1
+    2
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to fetch FortiGate connectors');

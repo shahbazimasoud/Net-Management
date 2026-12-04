@@ -4273,8 +4273,15 @@ async function resolveRequestContextPolicy(req: Request): Promise<{
   allowedDeviceIds: string[] | null;
   allowedServerIds: string[] | null;
 }> {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const rawAuthHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const rawTokenHeader =
+    rawAuthHeader.replace(/^Bearer\s+/i, '').trim() ||
+    String(req.headers['x-auth-token'] || '').replace(/^Bearer\s+/i, '').trim() ||
+    String(req.headers['x-access-token'] || '').replace(/^Bearer\s+/i, '').trim();
+  const token =
+    rawTokenHeader && rawTokenHeader !== 'null' && rawTokenHeader !== 'undefined'
+      ? rawTokenHeader
+      : '';
 
   if (!token) {
     return { user: null, effectivePolicy: null, isSuperAdmin: false, allowedDeviceIds: null, allowedServerIds: null };
@@ -32052,16 +32059,18 @@ apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'پالیسی دسترسی شما مجوز مشاهده داشبورد خانه را ندارد.',
-        error_en: 'Your PostgreSQL RBAC policy does not permit viewing Home Dashboard.',
+        error: 'Your PostgreSQL RBAC policy does not permit viewing Dashboard.',
+        error_en: 'Your PostgreSQL RBAC policy does not permit viewing Dashboard.',
+        errorFa: 'پالیسی دسترسی شما مجوز مشاهده داشبورد را ندارد.',
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
@@ -32080,8 +32089,9 @@ apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
     console.error('[API /dashboard/home/layout GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در بازیابی چیدمان داشبورد خانه',
-      error_en: err?.message || 'Failed to load Home Dashboard layout',
+      error: err?.message || 'Failed to load Dashboard layout',
+      error_en: err?.message || 'Failed to load Dashboard layout',
+      errorFa: err?.message || 'خطا در بازیابی چیدمان داشبورد',
     });
   }
 });
@@ -32092,24 +32102,27 @@ apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'عدم دسترسی به ذخیره داشبورد خانه.',
-        error_en: 'Home Dashboard permission denied.',
+        error: 'Dashboard permission denied.',
+        error_en: 'Dashboard permission denied.',
+        errorFa: 'عدم دسترسی به ذخیره داشبورد.',
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
     if (!userKey) {
       return res.status(400).json({
         success: false,
-        error: 'شناسه کاربری معتبر یافت نشد.',
+        error: 'Unable to resolve authenticated user key.',
         error_en: 'Unable to resolve authenticated user key.',
+        errorFa: 'شناسه کاربری معتبر یافت نشد.',
       });
     }
 
@@ -32125,8 +32138,9 @@ apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
     console.error('[API /dashboard/home/layout PUT error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در ذخیره چیدمان داشبورد خانه',
-      error_en: err?.message || 'Failed to save Home Dashboard layout',
+      error: err?.message || 'Failed to save Dashboard layout',
+      error_en: err?.message || 'Failed to save Dashboard layout',
+      errorFa: err?.message || 'خطا در ذخیره چیدمان داشبورد',
     });
   }
 });
@@ -32137,16 +32151,18 @@ apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) =
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'عدم دسترسی به داشبورد خانه.',
-        error_en: 'Home Dashboard permission denied.',
+        error: 'Dashboard permission denied.',
+        error_en: 'Dashboard permission denied.',
+        errorFa: 'عدم دسترسی به داشبورد.',
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
@@ -32163,8 +32179,9 @@ apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) =
     console.error('[API /dashboard/home/layout DELETE error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در بازنشانی چیدمان داشبورد خانه',
-      error_en: err?.message || 'Failed to reset Home Dashboard layout',
+      error: err?.message || 'Failed to reset Dashboard layout',
+      error_en: err?.message || 'Failed to reset Dashboard layout',
+      errorFa: err?.message || 'خطا در بازنشانی چیدمان داشبورد',
     });
   }
 });
@@ -32176,16 +32193,18 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'عدم دسترسی به تلمتری داشبورد خانه.',
-        error_en: 'Home Dashboard permission denied.',
+        error: 'Dashboard permission denied.',
+        error_en: 'Dashboard permission denied.',
+        errorFa: 'عدم دسترسی به تلمتری داشبورد.',
       });
     }
 
@@ -32215,8 +32234,9 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
     console.error('[API /dashboard/home/telemetry POST error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در دریافت داده‌های زنده داشبورد خانه',
-      error_en: err?.message || 'Failed to collect Home Dashboard telemetry',
+      error: err?.message || 'Failed to collect Dashboard telemetry',
+      error_en: err?.message || 'Failed to collect Dashboard telemetry',
+      errorFa: err?.message || 'خطا در دریافت داده‌های زنده داشبورد',
     });
   }
 });
@@ -32227,16 +32247,18 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard || !permissions.canViewFortigateWidgets) {
       return res.status(403).json({
         success: false,
-        error: 'عدم دسترسی به ویجت‌های فورتی‌گیت.',
+        error: 'FortiGate widgets access denied by RBAC policy.',
         error_en: 'FortiGate widgets access denied by RBAC policy.',
+        errorFa: 'عدم دسترسی به ویجت‌های فورتی‌گیت.',
       });
     }
     const connectors = await listHomeFortigateConnectors();
@@ -32248,8 +32270,9 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
     console.error('[API /dashboard/home/fortigate-connectors GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در دریافت لیست کانکتورهای FortiGate',
+      error: err?.message || 'Failed to list FortiGate connectors',
       error_en: err?.message || 'Failed to list FortiGate connectors',
+      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای FortiGate',
     });
   }
 });
@@ -32264,8 +32287,9 @@ apiRouter.get('/user/sidebar-preferences', async (req: Request, res: Response) =
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const baseKey = resolveHomeDashboardUserKey(user);
@@ -32291,8 +32315,9 @@ apiRouter.get('/user/sidebar-preferences', async (req: Request, res: Response) =
     console.error('[API /user/sidebar-preferences GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در بازیابی تنظیمات سایدبار',
+      error: err?.message || 'Failed to load sidebar preferences',
       error_en: err?.message || 'Failed to load sidebar preferences',
+      errorFa: err?.message || 'خطا در بازیابی تنظیمات سایدبار',
     });
   }
 });
@@ -32303,8 +32328,9 @@ apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) =
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'احراز هویت الزامی است.',
+        error: 'Authentication is required.',
         error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
       });
     }
     const baseKey = resolveHomeDashboardUserKey(user);
@@ -32312,8 +32338,9 @@ apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) =
     if (!prefKey) {
       return res.status(400).json({
         success: false,
-        error: 'شناسه کاربری معتبر یافت نشد.',
+        error: 'Unable to resolve authenticated user key.',
         error_en: 'Unable to resolve authenticated user key.',
+        errorFa: 'شناسه کاربری معتبر یافت نشد.',
       });
     }
 
@@ -32349,8 +32376,9 @@ apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) =
     console.error('[API /user/sidebar-preferences PUT error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'خطا در ذخیره تنظیمات سایدبار',
+      error: err?.message || 'Failed to save sidebar preferences',
       error_en: err?.message || 'Failed to save sidebar preferences',
+      errorFa: err?.message || 'خطا در ذخیره تنظیمات سایدبار',
     });
   }
 });

@@ -124,11 +124,29 @@ export async function preflightActionApproval(params: {
   }
 }
 
+let runtimeBridgeAuthToken: string | null = null;
+
+function normalizeBridgeToken(raw: string | null | undefined): string | null {
+  const cleaned = typeof raw === 'string' ? raw.trim() : '';
+  if (!cleaned || cleaned === 'null' || cleaned === 'undefined') {
+    return null;
+  }
+  return cleaned;
+}
+
+export function setRuntimeBridgeAuthToken(token: string | null): void {
+  runtimeBridgeAuthToken = normalizeBridgeToken(token);
+}
+
 function readStoredAuthToken(): string | null {
+  const mem = normalizeBridgeToken(runtimeBridgeAuthToken);
+  if (mem) {
+    return mem;
+  }
   try {
     return (
-      sessionStorage.getItem('nettopology_auth_token_v1') ||
-      localStorage.getItem('nettopology_auth_token_v1') ||
+      normalizeBridgeToken(sessionStorage.getItem('nettopology_auth_token_v1')) ||
+      normalizeBridgeToken(localStorage.getItem('nettopology_auth_token_v1')) ||
       null
     );
   } catch {

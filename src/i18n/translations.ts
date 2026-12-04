@@ -108,7 +108,7 @@ export const translations = {
     parent_settings_tag: 'SETTINGS',
 
     // Sidebar Children Items
-    tab_home: 'Home / Dashboard',
+    tab_home: 'Dashboard',
     tab_dashboard: 'Network Dashboard',
     tab_schematic: 'Schematic Topology & Map',
     tab_devices: 'Network Equipment Inventory',
@@ -825,7 +825,7 @@ export const translations = {
     parent_settings_tag: 'SETTINGS',
 
     // Sidebar Children Items
-    tab_home: 'خانه / داشبورد',
+    tab_home: 'داشبورد',
     tab_dashboard: 'داشبورد وضعیت شبکه',
     tab_schematic: 'نقشه شماتیک و موقعیت',
     tab_devices: 'موجودی تجهیزات شبکه',

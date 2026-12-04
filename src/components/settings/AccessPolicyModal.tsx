@@ -4465,8 +4465,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                     {[
                       {
                         key: 'canViewHomeDashboard',
-                        labelEn: 'Home / Custom Dashboard',
-                        labelFa: 'خانه / داشبورد اختصاصی',
+                        labelEn: 'Dashboard',
+                        labelFa: 'داشبورد',
                         descEn: 'Customizable landing workspace with personal widgets & charts',
                         descFa: 'صفحه اصلی پس از ورود با چیدمان ویجت‌ها و نمودارهای شخصی کاربر',
                         icon: LayoutDashboard,

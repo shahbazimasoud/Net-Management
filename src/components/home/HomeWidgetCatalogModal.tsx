@@ -297,7 +297,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold truncate">
-                {isEn ? 'Add Dashboard Widget' : 'افزودن ویجت به داشبورد خانه'}
+                {isEn ? 'Add Dashboard Widget' : 'افزودن ویجت به داشبورد'}
               </h3>
               <p className={`text-xs truncate ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
                 {isEn
@@ -386,7 +386,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
               title={isEn ? 'Widget Catalog Filtering' : 'فیلتر و انتخاب ویجت‌ها'}
               infoWhatEn="Search and filter widgets permitted by your PostgreSQL RBAC policy."
               infoWhatFa="ابزار جستجو و انتخاب ویجت‌های مجاز بر اساس سطح دسترسی شما در سیستم."
-              infoWhyEn="Helps each operator tailor their personal Home Dashboard without unused metrics."
+              infoWhyEn="Helps each operator tailor their personal Dashboard without unused metrics."
               infoWhyFa="امکان ساخت داشبورد اختصاصی برای هر کاربر مطابق وظایف روزانه را فراهم می‌کند."
               infoExampleEn="Choose Donut Chart for Device Status and Bar Chart for Windows/Linux Servers."
               infoExampleFa="برای مثال نمودار دایره‌ای برای تجهیزات آنلاین و نمودار میله‌ای برای تفکیک سرورها."

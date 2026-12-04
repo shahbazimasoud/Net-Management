@@ -54,7 +54,7 @@ import {
   ServersFleetWidgetData,
   UserHomeDashboardLayout,
 } from '../types';
-import { AuthUser } from '../context/AuthContext';
+import { AuthUser, useAuth } from '../context/AuthContext';
 import { useModalDock } from '../context/ModalDockContext';
 import {
   fetchHomeDashboardLayout,
@@ -98,6 +98,45 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewAdWidgets: false,
   canViewFortigateWidgets: false,
 };
+
+function hasPersianChars(value: unknown): boolean {
+  return typeof value === 'string' && /[\u0600-\u06FF]/.test(value);
+}
+
+function buildDashboardError(
+  err: any,
+  fallbackEn: string,
+  fallbackFa: string
+): { en: string; fa: string; status?: number } {
+  const status = typeof err?.status === 'number' ? err.status : undefined;
+  if (status === 401) {
+    const rawEn =
+      typeof err?.errorEn === 'string' && err.errorEn.trim() && !hasPersianChars(err.errorEn)
+        ? err.errorEn.trim()
+        : typeof err?.message === 'string' && err.message.trim() && !hasPersianChars(err.message)
+        ? err.message.trim()
+        : 'Authentication is required.';
+    const rawFa =
+      typeof err?.errorFa === 'string' && err.errorFa.trim()
+        ? err.errorFa.trim()
+        : typeof err?.message === 'string' && hasPersianChars(err.message)
+        ? err.message.trim()
+        : 'احراز هویت الزامی است.';
+    return { en: rawEn, fa: rawFa, status };
+  }
+  const msg = typeof err?.message === 'string' ? err.message.trim() : '';
+  const enMsg =
+    (typeof err?.errorEn === 'string' && err.errorEn.trim() && !hasPersianChars(err.errorEn)
+      ? err.errorEn.trim()
+      : '') ||
+    (msg && !hasPersianChars(msg) ? msg : '') ||
+    fallbackEn;
+  const faMsg =
+    (typeof err?.errorFa === 'string' && err.errorFa.trim() ? err.errorFa.trim() : '') ||
+    (msg && hasPersianChars(msg) ? msg : '') ||
+    fallbackFa;
+  return { en: enMsg, fa: faMsg, status };
+}
 
 function formatDisplayTimestamp(iso: string | null | undefined, isEn: boolean): string {
   if (!iso) return '—';
@@ -337,7 +376,7 @@ function exportHomeDashboardHtmlReport(params: {
 <html lang="${lang}" dir="${dir}">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtmlStr(isEn ? 'Home Dashboard Summary Report' : 'گزارش جامع داشبورد خانه')}</title>
+<title>${escapeHtmlStr(isEn ? 'Dashboard Summary Report' : 'گزارش جامع داشبورد')}</title>
 <style>
   body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; margin: 24px; color: #0f172a; background: #f8fafc; }
   .toolbar { display:flex; justify-content:space-between; align-items:center; background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; margin-bottom:18px; }
@@ -357,7 +396,7 @@ function exportHomeDashboardHtmlReport(params: {
   <div class="toolbar">
     <div>
       <h1>${escapeHtmlStr(
-        isEn ? `Home Dashboard Report — ${greetingName}` : `گزارش داشبورد خانه — ${greetingName}`
+        isEn ? `Dashboard Report — ${greetingName}` : `گزارش داشبورد — ${greetingName}`
       )}</h1>
       <div class="muted">${escapeHtmlStr(
         isEn
@@ -394,6 +433,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   onInvestigateAdUser,
 }) => {
   const { dockModal, undockModal } = useModalDock();
+  const { token: authToken, checkAuth } = useAuth();
   const [layout, setLayout] = useState<UserHomeDashboardLayout | null>(null);
   const [permissions, setPermissions] = useState<HomeDashboardPermissions>(DEFAULT_PERMS);
   const [telemetry, setTelemetry] = useState<Record<string, HomeWidgetTelemetryResult>>({});
@@ -401,7 +441,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [loadingLayout, setLoadingLayout] = useState(true);
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<{ en: string; fa: string; status?: number } | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
@@ -421,6 +461,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   >({});
 
   const hasLoadedInitialRef = React.useRef(false);
+  const authRecoveryAttemptedRef = React.useRef(false);
   const telemetryInFlightRef = React.useRef(false);
   const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
   const lastFetchedMsRef = React.useRef<number>(0);
@@ -453,35 +494,98 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       if (resp.permissions) {
         setPermissions(resp.permissions);
       }
-      setErrorMsg(null);
+      authRecoveryAttemptedRef.current = false;
+      setErrorInfo(null);
     } catch (err: any) {
-      setErrorMsg(err?.message || (isEn ? 'Failed to fetch live telemetry.' : 'خطا در دریافت داده‌های زنده داشبورد.'));
+      if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
+        authRecoveryAttemptedRef.current = true;
+        await checkAuth().catch(() => {});
+        try {
+          const retryResp = await fetchHomeDashboardTelemetry(widgets);
+          setTelemetry(retryResp.results || {});
+          setLastCollectedAt(retryResp.collectedAt || new Date().toISOString());
+          lastFetchedMsRef.current = Date.now();
+          if (retryResp.permissions) {
+            setPermissions(retryResp.permissions);
+          }
+          setErrorInfo(null);
+          return;
+        } catch (retryErr: any) {
+          setErrorInfo(
+            buildDashboardError(
+              retryErr,
+              'Failed to fetch live telemetry.',
+              'خطا در دریافت داده‌های زنده داشبورد.'
+            )
+          );
+          return;
+        }
+      }
+      setErrorInfo(
+        buildDashboardError(
+          err,
+          'Failed to fetch live telemetry.',
+          'خطا در دریافت داده‌های زنده داشبورد.'
+        )
+      );
     } finally {
       telemetryInFlightRef.current = false;
       setLoadingTelemetry(false);
     }
-  }, [isEn]);
+  }, [checkAuth]);
 
   const loadInitial = useCallback(async () => {
     if (!canAccessHome) {
       setLoadingLayout(false);
       return;
     }
+    if (!authToken) {
+      await checkAuth().catch(() => {});
+    }
     setLoadingLayout(true);
-    setErrorMsg(null);
+    setErrorInfo(null);
     try {
       const resp = await fetchHomeDashboardLayout();
       setLayout(resp.layout);
       latestWidgetsRef.current = resp.layout.widgets || [];
       setPermissions(resp.permissions || DEFAULT_PERMS);
+      authRecoveryAttemptedRef.current = false;
       await loadTelemetry(resp.layout.widgets);
       hasLoadedInitialRef.current = true;
     } catch (err: any) {
-      setErrorMsg(err?.message || (isEn ? 'Failed to load custom dashboard.' : 'خطا در بارگذاری چیدمان داشبورد خانه.'));
+      if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
+        authRecoveryAttemptedRef.current = true;
+        await checkAuth().catch(() => {});
+        try {
+          const retryResp = await fetchHomeDashboardLayout();
+          setLayout(retryResp.layout);
+          latestWidgetsRef.current = retryResp.layout.widgets || [];
+          setPermissions(retryResp.permissions || DEFAULT_PERMS);
+          await loadTelemetry(retryResp.layout.widgets);
+          hasLoadedInitialRef.current = true;
+          return;
+        } catch (retryErr: any) {
+          setErrorInfo(
+            buildDashboardError(
+              retryErr,
+              'Failed to load dashboard.',
+              'خطا در بارگذاری چیدمان داشبورد.'
+            )
+          );
+          return;
+        }
+      }
+      setErrorInfo(
+        buildDashboardError(
+          err,
+          'Failed to load dashboard.',
+          'خطا در بارگذاری چیدمان داشبورد.'
+        )
+      );
     } finally {
       setLoadingLayout(false);
     }
-  }, [canAccessHome, isEn, loadTelemetry]);
+  }, [authToken, canAccessHome, checkAuth, loadTelemetry]);
 
   useEffect(() => {
     if (!canAccessHome) {
@@ -489,8 +593,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       return;
     }
     if (hasLoadedInitialRef.current) return;
+    if (!authToken) return;
+    authRecoveryAttemptedRef.current = false;
     void loadInitial();
-  }, [canAccessHome, loadInitial]);
+  }, [authToken, canAccessHome, loadInitial]);
 
   useEffect(() => {
     if (!canAccessHome || !permissions.canViewFortigateWidgets) return;
@@ -549,12 +655,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           await loadTelemetry(saved.layout.widgets);
         }
       } catch (err: any) {
-        setErrorMsg(err?.message || (isEn ? 'Failed to save layout.' : 'خطا در ذخیره چیدمان در پایگاه‌داده.'));
+        setErrorInfo(
+          buildDashboardError(
+            err,
+            'Failed to save layout.',
+            'خطا در ذخیره چیدمان در پایگاه‌داده.'
+          )
+        );
       } finally {
         setSavingLayout(false);
       }
     },
-    [isEn, loadTelemetry]
+    [loadTelemetry]
   );
 
   const handleAddWidget = (
@@ -746,7 +858,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       if (resp.permissions) setPermissions(resp.permissions);
       await loadTelemetry(resp.layout.widgets);
     } catch (err: any) {
-      setErrorMsg(err?.message || (isEn ? 'Failed to reset dashboard layout.' : 'خطا در بازنشانی چیدمان داشبورد.'));
+      setErrorInfo(
+        buildDashboardError(
+          err,
+          'Failed to reset dashboard layout.',
+          'خطا در بازنشانی چیدمان داشبورد.'
+        )
+      );
     } finally {
       setSavingLayout(false);
     }
@@ -762,7 +880,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     dockModal({
       id: 'home-widget-catalog',
       labelEn: 'Widget Catalog',
-      labelFa: 'کاتالوگ ویجت‌های خانه',
+      labelFa: 'کاتالوگ ویجت‌های داشبورد',
       badge: 'HOME',
       category: 'tools',
       onRestore: () => setIsCatalogOpen(true),
@@ -792,12 +910,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             <ShieldAlert className="w-6 h-6" />
           </div>
           <h2 className={`text-lg font-bold ${textPrimary}`}>
-            {isEn ? 'Access Denied — Home Dashboard' : 'عدم دسترسی — داشبورد خانه'}
+            {isEn ? 'Access Denied — Dashboard' : 'عدم دسترسی — داشبورد'}
           </h2>
           <p className={`text-xs leading-relaxed ${textMuted}`}>
             {isEn
-              ? 'Your PostgreSQL RBAC policy does not permit viewing Home Dashboard (canViewHomeDashboard).'
-              : 'پالیسی دسترسی شما در PostgreSQL مجوز مشاهده صفحه خانه (canViewHomeDashboard) را ندارد.'}
+              ? 'Your PostgreSQL RBAC policy does not permit viewing Dashboard (canViewHomeDashboard).'
+              : 'پالیسی دسترسی شما در PostgreSQL مجوز مشاهده داشبورد (canViewHomeDashboard) را ندارد.'}
           </p>
         </div>
       </div>
@@ -2497,7 +2615,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               <LayoutDashboard className="w-5 h-5" />
             </div>
             <h1 className={`text-lg sm:text-xl font-bold tracking-tight ${textPrimary}`}>
-              {isEn ? `Home Dashboard — ${greetingName}` : `داشبورد خانه — ${greetingName}`}
+              {isEn ? `Dashboard — ${greetingName}` : `داشبورد — ${greetingName}`}
             </h1>
             <FieldInfoTooltip
               isLightMode={isLightMode}
@@ -2576,7 +2694,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
           <button
             type="button"
-            onClick={() => layout && void loadTelemetry(layout.widgets)}
+            onClick={() => (layout ? void loadTelemetry(layout.widgets) : void loadInitial())}
             disabled={loadingTelemetry || loadingLayout}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
               isLightMode
@@ -2646,7 +2764,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       </div>
 
       {/* Error Banner */}
-      {errorMsg && (
+      {errorInfo && (
         <div
           className={`rounded-xl border px-4 py-3 text-xs flex items-center justify-between gap-2 ${
             isLightMode
@@ -2654,14 +2772,30 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               : 'bg-rose-500/10 border-rose-500/35 text-rose-200'
           }`}
         >
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMsg(null)}
-            className="text-xs underline cursor-pointer shrink-0"
-          >
-            {isEn ? 'Dismiss' : 'بستن'}
-          </button>
+          <span>{isEn ? errorInfo.en : errorInfo.fa}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                authRecoveryAttemptedRef.current = false;
+                if (layout) {
+                  void loadTelemetry(layout.widgets);
+                } else {
+                  void loadInitial();
+                }
+              }}
+              className="text-xs font-semibold underline cursor-pointer"
+            >
+              {isEn ? 'Retry' : 'تلاش مجدد'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setErrorInfo(null)}
+              className="text-xs underline cursor-pointer"
+            >
+              {isEn ? 'Dismiss' : 'بستن'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -2682,7 +2816,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           </div>
           <div className="space-y-1 max-w-md mx-auto">
             <h2 className={`text-base font-bold ${textPrimary}`}>
-              {isEn ? 'Your Custom Home Dashboard Is Empty' : 'داشبورد شخصی شما هنوز ویجتی ندارد'}
+              {isEn ? 'Your Dashboard Is Empty' : 'داشبورد شخصی شما هنوز ویجتی ندارد'}
             </h2>
             <p className={`text-xs ${textMuted}`}>
               {isEn
