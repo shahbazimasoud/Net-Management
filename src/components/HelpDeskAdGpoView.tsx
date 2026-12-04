@@ -43,6 +43,10 @@ import {
   AdGpoStatusType,
 } from '../services/api';
 import {
+  AdReportExportScope,
+  buildAdGpoHtmlReport,
+} from '../utils/adReportsHtmlExport';
+import {
   HelpdeskAdGpoSubTab,
   bindHelpdeskAdGpoRamOwner,
   getHelpdeskAdGpoRamSnapshot,
@@ -65,15 +69,6 @@ interface HelpDeskAdGpoViewProps {
 }
 
 const PAGE_SIZE = 25;
-
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function formatDateDisplay(iso: string | null | undefined, isEn: boolean): string {
   if (!iso) return '—';
@@ -166,6 +161,7 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [ouLinkFilter, setOuLinkFilter] = useState<'all' | 'enforced' | 'disabled_links' | 'block_inheritance' | 'orphaned'>('all');
   const [onlyUnlinkedAllTab, setOnlyUnlinkedAllTab] = useState(false);
+  const [exportScope, setExportScope] = useState<AdReportExportScope>('full');
   const [expandedGuid, setExpandedGuid] = useState<string | null>(null);
   const [page, setPage] = useState(1);
 
@@ -295,7 +291,38 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
     let headers: string[] = [];
     let rows: string[][] = [];
 
-    if (ram.activeSubTab === 'all' || ram.activeSubTab === 'new' || ram.activeSubTab === 'modified') {
+    if (exportScope === 'full') {
+      headers = [
+        'Display Name',
+        'GUID',
+        'Status',
+        'Computer Version',
+        'User Version',
+        'Linked OUs Count',
+        'Linked OUs List',
+        'Is New',
+        'Is Modified',
+        'When Created',
+        'When Changed',
+        'Owner',
+        'SYSVOL Path',
+      ];
+      rows = data.allGpos.map((g) => [
+        g.displayName,
+        g.guid,
+        g.gpoStatus,
+        String(g.computerVersion),
+        String(g.userVersion),
+        String(g.linkedOuCount),
+        g.linkedTargets.map((t) => t.ouBreadcrumb).join(' | '),
+        g.isNew ? 'Yes' : 'No',
+        g.isModified ? 'Yes' : 'No',
+        g.whenCreated || '',
+        g.whenChanged || '',
+        g.owner || '',
+        g.gpcFileSysPath || '',
+      ]);
+    } else if (ram.activeSubTab === 'all' || ram.activeSubTab === 'new' || ram.activeSubTab === 'modified') {
       const list =
         ram.activeSubTab === 'new'
           ? filteredNewGpos
@@ -309,6 +336,7 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
         'Computer Version',
         'User Version',
         'Linked OUs',
+        'Linked OUs List',
         'When Created',
         'When Changed',
         'Owner',
@@ -321,6 +349,7 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
         String(g.computerVersion),
         String(g.userVersion),
         String(g.linkedOuCount),
+        g.linkedTargets.map((t) => t.ouBreadcrumb).join(' | '),
         g.whenCreated || '',
         g.whenChanged || '',
         g.owner || '',
@@ -370,11 +399,14 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ad-gpo-${ram.activeSubTab}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `ad-gpo-${exportScope === 'full' ? 'full' : `${ram.activeSubTab}-filtered`}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }, [
     data,
+    exportScope,
     filteredAllGpos,
     filteredDeletedGpos,
     filteredModifiedGpos,
@@ -385,62 +417,64 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
 
   const handlePrintSummaryHtml = useCallback(() => {
     if (!data) return;
-    const html = `<!doctype html>
-<html dir="${isEn ? 'ltr' : 'rtl'}">
-<head>
-<meta charset="utf-8" />
-<title>AD Group Policy (GPO) Report - ${escapeHtml(data.connectionInfo.domainName)}</title>
-<style>
-  body { font-family: Tahoma, Arial, sans-serif; background: #fff; color: #0f172a; padding: 24px; }
-  h1 { font-size: 20px; margin: 0 0 6px; }
-  .meta { font-size: 12px; color: #475569; margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 20px; }
-  .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
-  .kpi .lbl { font-size: 11px; color: #64748b; }
-  .kpi .val { font-size: 18px; font-weight: bold; margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 11px; }
-  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: ${isEn ? 'left' : 'right'}; }
-  th { background: #f1f5f9; }
-</style>
-</head>
-<body>
-  <h1>${isEn ? 'Active Directory Group Policy (GPO) Report' : 'گزارش Group Policy (GPO) اکتیو دایرکتوری'}</h1>
-  <div class="meta">
-    ${isEn ? 'Domain' : 'دامین'}: ${escapeHtml(data.connectionInfo.domainName)} |
-    DC: ${escapeHtml(data.connectionInfo.domainController)} |
-    ${isEn ? 'Lookback Window' : 'بازه بررسی'}: ${data.lookbackDays} ${isEn ? 'days' : 'روز'} |
-    ${escapeHtml(formatDateDisplay(data.collectedAt, isEn))}
-  </div>
-  <div class="grid">
-    <div class="kpi"><div class="lbl">${isEn ? 'All GPOs' : 'کل GPOها'}</div><div class="val">${data.summary.totalGpos}</div></div>
-    <div class="kpi"><div class="lbl">${isEn ? 'New GPOs' : 'GPOهای جدید'}</div><div class="val">${data.summary.newGposCount}</div></div>
-    <div class="kpi"><div class="lbl">${isEn ? 'Modified GPOs' : 'تغییر داده‌شده'}</div><div class="val">${data.summary.modifiedGposCount}</div></div>
-    <div class="kpi"><div class="lbl">${isEn ? 'Deleted GPOs' : 'حذف‌شده'}</div><div class="val">${data.summary.deletedGposCount}</div></div>
-    <div class="kpi"><div class="lbl">${isEn ? 'OU Links' : 'لینک‌های OU'}</div><div class="val">${data.summary.totalLinksCount}</div></div>
-  </div>
-  <h2>${isEn ? 'GPO Inventory' : 'فهرست GPOها'}</h2>
-  <table>
-    <thead><tr><th>Display Name</th><th>GUID</th><th>Status</th><th>Linked OUs</th><th>Created</th><th>Changed</th></tr></thead>
-    <tbody>
-      ${data.allGpos
-        .slice(0, 200)
-        .map(
-          (g) =>
-            `<tr><td>${escapeHtml(g.displayName)}</td><td>${escapeHtml(g.guid)}</td><td>${escapeHtml(g.gpoStatus)}</td><td>${g.linkedOuCount}</td><td>${escapeHtml(formatDateDisplay(g.whenCreated, isEn))}</td><td>${escapeHtml(formatDateDisplay(g.whenChanged, isEn))}</td></tr>`
-        )
-        .join('')}
-    </tbody>
-  </table>
-</body>
-</html>`;
+    const filterParts: string[] = [];
+    if (exportScope === 'filtered') {
+      filterParts.push(isEn ? `Tab: ${ram.activeSubTab}` : `تب: ${ram.activeSubTab}`);
+      if (qLower) filterParts.push(isEn ? `Search: "${searchQuery.trim()}"` : `جستجو: «${searchQuery.trim()}»`);
+      if (statusFilter !== 'all') filterParts.push(`Status: ${statusFilter}`);
+      if (onlyUnlinkedAllTab && ram.activeSubTab === 'all') filterParts.push('Unlinked Only');
+      if (ouLinkFilter !== 'all' && ram.activeSubTab === 'ou_links') filterParts.push(`OU Filter: ${ouLinkFilter}`);
+    } else {
+      filterParts.push(
+        isEn
+          ? 'Includes all GPOs, New/Modified/Deleted policies, full OU link matrix & audit events'
+          : 'شامل تمام GPOها، سیاست‌های جدید/تغییریافته/حذف‌شده، ماتریس کامل لینک‌های OU و رویدادها'
+      );
+    }
+
+    const html = buildAdGpoHtmlReport({
+      data,
+      scope: exportScope,
+      activeSubTab: ram.activeSubTab,
+      filteredItems: {
+        all: filteredAllGpos,
+        new: filteredNewGpos,
+        modified: filteredModifiedGpos,
+        deleted: filteredDeletedGpos,
+        ouLinks: filteredOuLinks,
+        events: relevantAuditEvents,
+      },
+      filterSummaryText: filterParts.join(' • '),
+      isEn,
+      isLightMode,
+    });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ad-gpo-summary-${new Date().toISOString().slice(0, 10)}.html`;
+    a.download = `ad-gpo-${exportScope === 'full' ? 'full' : `${ram.activeSubTab}-filtered`}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.html`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [data, isEn]);
+  }, [
+    data,
+    exportScope,
+    filteredAllGpos,
+    filteredDeletedGpos,
+    filteredModifiedGpos,
+    filteredNewGpos,
+    filteredOuLinks,
+    isEn,
+    isLightMode,
+    onlyUnlinkedAllTab,
+    ouLinkFilter,
+    qLower,
+    ram.activeSubTab,
+    relevantAuditEvents,
+    searchQuery,
+    statusFilter,
+  ]);
 
   const subTabs: Array<{
     id: HelpdeskAdGpoSubTab;
@@ -973,6 +1007,19 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {data && (
                 <>
+                  <select
+                    value={exportScope}
+                    onChange={(e) => setExportScope(e.target.value as AdReportExportScope)}
+                    title={isEn ? 'Choose whether exports contain all data or current filtered view' : 'انتخاب محدوده خروجی: کل گزارش یا بر اساس فیلتر فعلی'}
+                    className={`px-2.5 py-2 rounded-xl border text-xs font-semibold outline-none cursor-pointer ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-700'
+                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <option value="full">{isEn ? 'Scope: Full Report' : 'خروجی: گزارش کلی (همه)'}</option>
+                    <option value="filtered">{isEn ? 'Scope: Active Filters' : 'خروجی: بر اساس فیلتر فعلی'}</option>
+                  </select>
                   <button
                     type="button"
                     onClick={handleExportActiveTabCsv}
@@ -983,7 +1030,15 @@ export const HelpDeskAdGpoView: React.FC<HelpDeskAdGpoViewProps> = ({
                     }`}
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'Export Tab CSV' : 'خروجی CSV تب'}</span>
+                    <span>
+                      {exportScope === 'full'
+                        ? isEn
+                          ? 'Export Full CSV'
+                          : 'خروجی CSV کلی'
+                        : isEn
+                        ? 'Export Filtered CSV'
+                        : 'خروجی CSV فیلتر'}
+                    </span>
                   </button>
                   <button
                     type="button"

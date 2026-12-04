@@ -14863,6 +14863,20 @@ export type AdComputerOsFamily =
 
 export type AdComputerRole = 'workstation' | 'server' | 'domain_controller';
 
+export type AdComputerUserSource =
+  | 'last_logon_event'
+  | 'managed_by'
+  | 'logon_to_restriction'
+  | 'description_match';
+
+export interface AdComputerUserAssociation {
+  samAccountName: string;
+  displayName: string;
+  source: AdComputerUserSource;
+  detail: string;
+  timestamp?: string | null;
+}
+
 export interface AdComputerItem {
   dn: string;
   name: string;
@@ -14893,6 +14907,12 @@ export interface AdComputerItem {
   location: string;
   managedByCn: string;
   spnCount: number;
+  primaryUser: string;
+  primaryUserSam: string;
+  primaryUserDisplayName: string;
+  primaryUserSource: AdComputerUserSource | 'none';
+  lastLogonUserTimestamp: string | null;
+  associatedUsers: AdComputerUserAssociation[];
 }
 
 export interface AdComputerDeletedItem {
@@ -14973,6 +14993,7 @@ export interface AdComputerReportResult {
     recentlyModifiedCount: number;
     recentlyDeletedCount: number;
     auditEventsCount: number;
+    computersWithIdentifiedUserCount?: number;
   };
   osBreakdown: AdComputerOsBreakdownItem[];
   allComputers: AdComputerItem[];

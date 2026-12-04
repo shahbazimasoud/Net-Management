@@ -35,6 +35,20 @@ export type AdComputerOsFamily =
 
 export type AdComputerRole = 'workstation' | 'server' | 'domain_controller';
 
+export type AdComputerUserSource =
+  | 'last_logon_event'
+  | 'managed_by'
+  | 'logon_to_restriction'
+  | 'description_match';
+
+export interface AdComputerUserAssociation {
+  samAccountName: string;
+  displayName: string;
+  source: AdComputerUserSource;
+  detail: string;
+  timestamp?: string | null;
+}
+
 export interface AdComputerItem {
   dn: string;
   name: string;
@@ -65,6 +79,12 @@ export interface AdComputerItem {
   location: string;
   managedByCn: string;
   spnCount: number;
+  primaryUser: string;
+  primaryUserSam: string;
+  primaryUserDisplayName: string;
+  primaryUserSource: AdComputerUserSource | 'none';
+  lastLogonUserTimestamp: string | null;
+  associatedUsers: AdComputerUserAssociation[];
 }
 
 export interface AdComputerDeletedItem {
@@ -138,6 +158,7 @@ export interface AdComputerReportResult {
     recentlyModifiedCount: number;
     recentlyDeletedCount: number;
     auditEventsCount: number;
+    computersWithIdentifiedUserCount: number;
   };
   osBreakdown: AdComputerOsBreakdownItem[];
   allComputers: AdComputerItem[];
@@ -311,6 +332,77 @@ function parseComputerSecurityEventsXml(xmlCombined: string, dcHost: string): Ad
   return events;
 }
 
+interface ParsedComputerUserLogon {
+  computerKey: string;
+  samAccountName: string;
+  timestamp: string;
+  eventId: number;
+  dcHost: string;
+}
+
+function isIgnoredSystemOrMachineAccount(rawUser: string): boolean {
+  const u = String(rawUser || '').trim();
+  if (!u || u === '-' || u.endsWith('$')) return true;
+  return /^(anonymous logon|system|local service|network service|dwm-\d+|umfd-\d+|krbtgt)$/i.test(u);
+}
+
+function parseComputerUserLogonEventsXml(xmlCombined: string, dcHost: string): ParsedComputerUserLogon[] {
+  if (!xmlCombined || !xmlCombined.trim()) return [];
+  const results: ParsedComputerUserLogon[] = [];
+  const eventRegex = /<Event\b[^>]*>([\s\S]*?)<\/Event>/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = eventRegex.exec(xmlCombined)) !== null) {
+    const block = m[1];
+    const idMatch = block.match(/<EventID(?:\s+[^>]*)?>(\d+)<\/EventID>/i);
+    const eventId = idMatch ? Number(idMatch[1]) : 0;
+    if (eventId !== 4776 && eventId !== 4624) continue;
+
+    const timeMatch = block.match(/<TimeCreated\s+SystemTime=["']([^"']+)["']/i);
+    const timestamp = timeMatch ? timeMatch[1] : new Date().toISOString();
+
+    const dataMap: Record<string, string> = {};
+    const dataRegex = /<Data\s+Name=["']([^"']+)["'](?:\s*\/>|>([\s\S]*?)<\/Data>)/gi;
+    let dm: RegExpExecArray | null;
+    while ((dm = dataRegex.exec(block)) !== null) {
+      dataMap[dm[1]] = decodeXmlEntities((dm[2] || '').trim());
+    }
+
+    if (eventId === 4776) {
+      const status = String(dataMap.Status || '').trim().toLowerCase();
+      if (status && status !== '0x0' && status !== '0') continue;
+    } else if (eventId === 4624) {
+      const logonType = String(dataMap.LogonType || '').trim();
+      if (!['2', '3', '10', '11'].includes(logonType)) continue;
+    }
+
+    const rawUser = String(dataMap.TargetUserName || '').trim();
+    const samAccountName = rawUser.includes('\\') ? rawUser.split('\\').pop()!.trim() : rawUser;
+    if (isIgnoredSystemOrMachineAccount(samAccountName)) continue;
+
+    const rawWs =
+      eventId === 4776 ? String(dataMap.Workstation || '') : String(dataMap.WorkstationName || '');
+    const cleanWs = rawWs.trim().replace(/^\\\\+/, '').split('.')[0].trim();
+    if (!cleanWs || cleanWs === '-' || cleanWs.startsWith('::') || /^\d{1,3}(\.\d{1,3}){3}$/.test(cleanWs)) {
+      continue;
+    }
+
+    results.push({
+      computerKey: cleanWs.toLowerCase(),
+      samAccountName,
+      timestamp,
+      eventId,
+      dcHost,
+    });
+  }
+
+  return results;
+}
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 async function queryComputerSecurityEvents(params: {
   orderedDcs: string[];
   winrmProtocol: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc';
@@ -321,6 +413,7 @@ async function queryComputerSecurityEvents(params: {
   eventLogTransport: 'winrm' | 'smb_rpc' | 'unavailable';
   dcsQueried: string[];
   events: AdComputerEventLogItem[];
+  userLogonsByComputer: Map<string, ParsedComputerUserLogon[]>;
   noteEn: string;
   noteFa: string;
 }> {
@@ -329,23 +422,33 @@ async function queryComputerSecurityEvents(params: {
       eventLogTransport: 'unavailable',
       dcsQueried: [],
       events: [],
-      noteEn: 'DC Security Event Log (4741/4742/4743) skipped without admin bind credentials.',
-      noteFa: 'استعلام رویدادهای Security کامپیوترها (4741/4742/4743) بدون اطلاعات ادمین انجام نشد.',
+      userLogonsByComputer: new Map(),
+      noteEn: 'DC Security Event Log (4741/4742/4743/4776) skipped without admin bind credentials.',
+      noteFa: 'استعلام رویدادهای Security کامپیوترها (4741/4742/4743/4776) بدون اطلاعات ادمین انجام نشد.',
     };
   }
 
   const lookbackMs = Math.max(1, Math.min(180, params.recentDays)) * 24 * 3600000;
+  const logonLookbackMs = Math.max(1, Math.min(14, params.recentDays)) * 24 * 3600000;
   const xpathComp = `*[System[(EventID=4741 or EventID=4742 or EventID=4743 or EventID=5141) and TimeCreated[timediff(@SystemTime) <= ${lookbackMs}]]]`;
+  const xpathLogon = `*[System[(EventID=4776 or EventID=4624) and TimeCreated[timediff(@SystemTime) <= ${logonLookbackMs}]]]`;
   const xpathB64 = Buffer.from(xpathComp, 'utf8').toString('base64');
+  const xpathLogonB64 = Buffer.from(xpathLogon, 'utf8').toString('base64');
 
   const psScript = `
 $ErrorActionPreference = 'Stop'
 $xpath = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${xpathB64}'))
+$xpathLogon = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${xpathLogonB64}'))
 $xmlList = New-Object System.Collections.ArrayList
+$logonXmlList = New-Object System.Collections.ArrayList
 try {
-  $evts = @(Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 250 -ErrorAction Stop)
+  $evts = @(Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 250 -ErrorAction SilentlyContinue)
   foreach ($e in $evts) { [void]$xmlList.Add($e.ToXml()) }
-  ConvertTo-Json -InputObject ([PSCustomObject]@{ ok = $true; eventsXml = ($xmlList.ToArray() -join "\n") }) -Depth 3 -Compress
+  try {
+    $levts = @(Get-WinEvent -LogName Security -FilterXPath $xpathLogon -MaxEvents 250 -ErrorAction SilentlyContinue)
+    foreach ($le in $levts) { [void]$logonXmlList.Add($le.ToXml()) }
+  } catch {}
+  ConvertTo-Json -InputObject ([PSCustomObject]@{ ok = $true; eventsXml = ($xmlList.ToArray() -join "\n"); logonEventsXml = ($logonXmlList.ToArray() -join "\n") }) -Depth 3 -Compress
 } catch {
   ConvertTo-Json -InputObject ([PSCustomObject]@{ ok = $false; error = [string]$_.Exception.Message }) -Depth 2 -Compress
 }
@@ -355,6 +458,7 @@ try {
 
   const runQuery = async () => {
     const allEvents: AdComputerEventLogItem[] = [];
+    const allLogonEvents: ParsedComputerUserLogon[] = [];
     const dcsQueried: string[] = [];
     const errors: string[] = [];
     let usedTransport: 'winrm' | 'smb_rpc' | null = null;
@@ -382,6 +486,7 @@ try {
 
       let ok = false;
       let xmlCombined = '';
+      let logonXmlCombined = '';
 
       const winrmAttempts: Array<'winrm_https' | 'winrm_http'> = [];
       if (params.winrmProtocol === 'winrm_https' && hasHttps) winrmAttempts.push('winrm_https');
@@ -413,6 +518,7 @@ try {
             if (parsed.ok) {
               ok = true;
               xmlCombined = String(parsed.eventsXml || '');
+              logonXmlCombined = String(parsed.logonEventsXml || '');
               if (!usedTransport) usedTransport = 'winrm';
             } else {
               errors.push(`${host} (${proto}): ${String(parsed.error || 'Error')}`);
@@ -438,6 +544,20 @@ try {
             ok = true;
             xmlCombined = smbRes.stdout;
             if (!usedTransport) usedTransport = 'smb_rpc';
+
+            if (Date.now() + 2800 < deadlineAt) {
+              try {
+                const smbLogonRes = await runDomainAdminSmbRpcNativeCmd({
+                  host,
+                  username: params.adminUsername,
+                  password: params.adminPassword,
+                  timeoutMs: Math.max(2000, deadlineAt - Date.now()),
+                  buildCmdArgs: ({ startedPath, outPath, errPath, donePath }) =>
+                    `%COMSPEC% /Q /C (echo 1>"${startedPath}" & "%SystemRoot%\\System32\\wevtutil.exe" qe Security "/q:${xpathLogon}" /rd:true /c:200 /f:xml >"${outPath}" 2>"${errPath}" & echo 0>"${donePath}") < NUL`,
+                });
+                logonXmlCombined = smbLogonRes.stdout || '';
+              } catch {}
+            }
           } else {
             errors.push(`${host} (SMB/RPC): ${smbRes.stderr.replace(/\u0000/g, '').trim().slice(0, 180)}`);
           }
@@ -449,6 +569,7 @@ try {
       if (ok) {
         dcsQueried.push(host);
         allEvents.push(...parseComputerSecurityEventsXml(xmlCombined, host));
+        allLogonEvents.push(...parseComputerUserLogonEventsXml(logonXmlCombined, host));
         break;
       }
     }
@@ -463,13 +584,28 @@ try {
       })
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
+    const userLogonsByComputer = new Map<string, ParsedComputerUserLogon[]>();
+    const sortedLogons = [...allLogonEvents].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    const seenUserPerComp = new Set<string>();
+    for (const lg of sortedLogons) {
+      const k = `${lg.computerKey}|${lg.samAccountName.toLowerCase()}`;
+      if (seenUserPerComp.has(k)) continue;
+      seenUserPerComp.add(k);
+      const list = userLogonsByComputer.get(lg.computerKey) || [];
+      list.push(lg);
+      userLogonsByComputer.set(lg.computerKey, list);
+    }
+
     if (dcsQueried.length === 0) {
       return {
         eventLogTransport: 'unavailable' as const,
         dcsQueried: [],
         events: [],
-        noteEn: `DC Security Event Log (4741/4742/4743) unavailable via WinRM/SMB (${errors.slice(0, 2).join(' | ') || 'no access'}). Showing live LDAP computer inventory, OS versions, lastLogon, and Recycle Bin deletions.`,
-        noteFa: `لاگ رویدادهای Security کامپیوترها (4741/4742/4743) از WinRM/SMB در دسترس نبود (${errors.slice(0, 2).join(' | ') || 'عدم دسترسی'}). گزارش کامل LDAP شامل فهرست سیستم‌ها، نسخه ویندوز، آخرین اتصال و حذف‌شده‌ها ارائه شد.`,
+        userLogonsByComputer,
+        noteEn: `DC Security Event Log (4741/4742/4743/4776) unavailable via WinRM/SMB (${errors.slice(0, 2).join(' | ') || 'no access'}). Showing live LDAP computer inventory, user links (managedBy / userWorkstations), OS versions, lastLogon, and Recycle Bin deletions.`,
+        noteFa: `لاگ رویدادهای Security کامپیوترها از WinRM/SMB در دسترس نبود (${errors.slice(0, 2).join(' | ') || 'عدم دسترسی'}). گزارش کامل LDAP شامل فهرست سیستم‌ها، کاربران مرتبط از LDAP (managedBy / LogonTo)، نسخه ویندوز و حذف‌شده‌ها ارائه شد.`,
       };
     }
 
@@ -477,8 +613,9 @@ try {
       eventLogTransport: (usedTransport || 'winrm') as 'winrm' | 'smb_rpc',
       dcsQueried,
       events: deduped,
-      noteEn: `Queried DC Security Event Logs (4741/4742/4743) on ${dcsQueried.join(', ')} via ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} (${params.recentDays}d window).`,
-      noteFa: `رویدادهای ایجاد/تغییر/حذف کامپیوتر (4741/4742/4743) از DCهای ${dcsQueried.join('، ')} با ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} در بازه ${params.recentDays} روز اخیر دریافت شد.`,
+      userLogonsByComputer,
+      noteEn: `Queried DC Security Event Logs (4741/4742/4743 & user logons 4776/4624) on ${dcsQueried.join(', ')} via ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} (${params.recentDays}d window).`,
+      noteFa: `رویدادهای ایجاد/تغییر/حذف کامپیوتر (4741/4742/4743) و تشخیص آخرین کاربر سیستم (4776/4624) از DCهای ${dcsQueried.join('، ')} با ${usedTransport === 'smb_rpc' ? 'SMB/RPC' : 'WinRM'} دریافت شد.`,
     };
   };
 
@@ -490,8 +627,9 @@ try {
           eventLogTransport: 'unavailable',
           dcsQueried: [],
           events: [],
-          noteEn: 'DC Security Event Log (4741/4742/4743) timed out within 10s budget; showing live LDAP computer inventory & Recycle Bin.',
-          noteFa: 'استعلام رویدادهای Security دامین کنترلر بیش از ۱۰ ثانیه طول کشید و متوقف شد؛ گزارش کامل LDAP و اشیاء حذف‌شده نمایش داده می‌شود.',
+          userLogonsByComputer: new Map(),
+          noteEn: 'DC Security Event Log query timed out within 10s budget; showing live LDAP computer & user inventory.',
+          noteFa: 'استعلام رویدادهای Security دامین کنترلر بیش از ۱۰ ثانیه طول کشید و متوقف شد؛ گزارش کامل LDAP و تطبیق کاربران از دایرکتوری نمایش داده می‌شود.',
         });
       }, EVENT_BUDGET_MS);
     });
@@ -624,8 +762,65 @@ export async function collectAdComputerReport(
       deletedObjectsNoteFa = `استعلام CN=Deleted Objects در LDAP در دسترس نبود (${errMsg}). در صورت دسترسی WinRM/SMB، کامپیوترهای حذف‌شده از Event ID 4743/5141 استخراج می‌شوند.`;
     }
 
+    // 2b. Fast AD LDAP User lookup for managedBy / userWorkstations / logon correlation (8s cap)
+    const userByDnLower = new Map<string, { sam: string; displayName: string; department: string }>();
+    const userBySamLower = new Map<string, { sam: string; displayName: string; department: string }>();
+    const usersByWorkstationLower = new Map<string, Array<{ sam: string; displayName: string }>>();
+    const userDescriptionCandidates: Array<{ sam: string; displayName: string; samRegex?: RegExp; displayRegex?: RegExp }> = [];
+
+    try {
+      const userRows = await ldapSearchPagedEntries(
+        session.client,
+        baseDn,
+        {
+          scope: 'sub',
+          filter: '(&(objectCategory=person)(objectClass=user))',
+          attributes: ['distinguishedName', 'sAMAccountName', 'displayName', 'cn', 'userWorkstations', 'department'],
+        },
+        undefined,
+        8000
+      );
+      for (const uRow of userRows) {
+        const sam = getFirstAttr(uRow.attrs, 'sAMAccountName');
+        if (!sam || isIgnoredSystemOrMachineAccount(sam)) continue;
+        const dn = uRow.dn || getFirstAttr(uRow.attrs, 'distinguishedName');
+        const displayName = getFirstAttr(uRow.attrs, 'displayName') || getFirstAttr(uRow.attrs, 'cn') || sam;
+        const department = getFirstAttr(uRow.attrs, 'department');
+        const info = { sam, displayName, department };
+        if (dn) userByDnLower.set(dn.toLowerCase(), info);
+        userBySamLower.set(sam.toLowerCase(), info);
+
+        const wsRaw = getFirstAttr(uRow.attrs, 'userWorkstations');
+        if (wsRaw) {
+          const tokens = wsRaw
+            .split(/[,;]+/)
+            .map((s) => s.trim().replace(/^\\\\+/, '').split('.')[0].toLowerCase())
+            .filter(Boolean);
+          for (const tk of tokens) {
+            const list = usersByWorkstationLower.get(tk) || [];
+            if (!list.some((x) => x.sam.toLowerCase() === sam.toLowerCase())) {
+              list.push({ sam, displayName });
+            }
+            usersByWorkstationLower.set(tk, list);
+          }
+        }
+
+        const samRegex = sam.length >= 3 ? new RegExp(`(^|[^a-z0-9._-])${escapeRegexLiteral(sam)}([^a-z0-9._-]|$)`, 'i') : undefined;
+        const displayRegex =
+          displayName.length >= 5 && displayName.toLowerCase() !== sam.toLowerCase()
+            ? new RegExp(`(^|[^a-z0-9])${escapeRegexLiteral(displayName)}([^a-z0-9]|$)`, 'i')
+            : undefined;
+        if (samRegex || displayRegex) {
+          userDescriptionCandidates.push({ sam, displayName, samRegex, displayRegex });
+        }
+      }
+    } catch {
+      // Non-fatal: computer inventory still succeeds without LDAP user cross-reference
+    }
+
     // Build computer inventory
     const allComputers: AdComputerItem[] = [];
+    const managedByDnMap = new Map<string, string>();
     const osGroupMap = new Map<string, AdComputerOsBreakdownItem>();
 
     for (const row of computerRows) {
@@ -687,6 +882,8 @@ export async function collectAdComputerReport(
       const modifiedAfterCreation = Boolean(createdMs && changedMs && changedMs - createdMs >= 60_000);
 
       const managedByDn = getFirstAttr(row.attrs, 'managedBy');
+      if (managedByDn) managedByDnMap.set(dn, managedByDn);
+
       const item: AdComputerItem = {
         dn,
         name,
@@ -717,6 +914,12 @@ export async function collectAdComputerReport(
         location: getFirstAttr(row.attrs, 'location'),
         managedByCn: managedByDn ? extractCnFromDn(managedByDn) : '',
         spnCount: getAllAttrs(row.attrs, 'servicePrincipalName').length,
+        primaryUser: '',
+        primaryUserSam: '',
+        primaryUserDisplayName: '',
+        primaryUserSource: 'none',
+        lastLogonUserTimestamp: null,
+        associatedUsers: [],
       };
       allComputers.push(item);
 
@@ -734,27 +937,12 @@ export async function collectAdComputerReport(
       osGroupMap.set(osKey, existingGroup);
     }
 
-    allComputers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-
-    const inactiveComputers = allComputers
-      .filter((c) => c.isInactive)
-      .sort((a, b) => (b.inactiveDays ?? -1) - (a.inactiveDays ?? -1));
-
-    const recentlyCreatedComputers = allComputers
-      .filter((c) => c.isRecentlyCreated)
-      .sort((a, b) => new Date(b.whenCreated || 0).getTime() - new Date(a.whenCreated || 0).getTime());
-
-    const recentlyModifiedComputers = allComputers
-      .filter((c) => c.isRecentlyModified)
-      .sort((a, b) => new Date(b.whenChanged || 0).getTime() - new Date(a.whenChanged || 0).getTime());
-
-    const workstationComputers = allComputers.filter((c) => c.role === 'workstation');
-
-    // 3. Optional DC Security Event Log (4741/4742/4743)
+    // 3. Optional DC Security Event Log (4741/4742/4743 + 4776/4624 user logon correlation)
     let eventLogResult: Awaited<ReturnType<typeof queryComputerSecurityEvents>> = {
       eventLogTransport: 'unavailable',
       dcsQueried: [],
       events: [],
+      userLogonsByComputer: new Map(),
       noteEn: 'Security event log query skipped by option.',
       noteFa: 'خواندن رویدادهای Security بنا به انتخاب کاربر رد شد.',
     };
@@ -774,11 +962,126 @@ export async function collectAdComputerReport(
           eventLogTransport: 'unavailable',
           dcsQueried: [],
           events: [],
+          userLogonsByComputer: new Map(),
           noteEn: `DC Security Event Log unavailable (${String(evtErr?.message || evtErr)}). Showing live LDAP inventory.`,
           noteFa: `لاگ رویدادهای Security دامین کنترلر در دسترس نبود (${String(evtErr?.message || evtErr)}). گزارش کامل LDAP نمایش داده می‌شود.`,
         };
       }
     }
+
+    // 4. Attribute AD users to each computer (Event 4776/4624 -> managedBy -> userWorkstations -> description)
+    for (const item of allComputers) {
+      const compKeys = dedupeStrings([
+        item.name.toLowerCase(),
+        item.samAccountName.toLowerCase().replace(/\$$/, ''),
+        item.dnsHostName ? item.dnsHostName.split('.')[0].toLowerCase() : '',
+      ]).filter(Boolean);
+
+      const associations: AdComputerUserAssociation[] = [];
+      const seenAssoc = new Set<string>();
+      const pushAssoc = (assoc: AdComputerUserAssociation) => {
+        const key = `${assoc.samAccountName.toLowerCase()}|${assoc.source}`;
+        if (seenAssoc.has(key)) return;
+        seenAssoc.add(key);
+        associations.push(assoc);
+      };
+
+      // Priority 1: Recent DC logon events (4776 / 4624)
+      for (const ck of compKeys) {
+        const evLogons = eventLogResult.userLogonsByComputer.get(ck) || [];
+        for (const lg of evLogons.slice(0, 5)) {
+          const ldapUser = userBySamLower.get(lg.samAccountName.toLowerCase());
+          pushAssoc({
+            samAccountName: ldapUser?.sam || lg.samAccountName,
+            displayName: ldapUser?.displayName || lg.samAccountName,
+            source: 'last_logon_event',
+            detail: `Event ${lg.eventId} on ${lg.dcHost}`,
+            timestamp: lg.timestamp,
+          });
+        }
+      }
+
+      // Priority 2: managedBy DN
+      const managedByDn = managedByDnMap.get(item.dn) || '';
+      if (managedByDn) {
+        const mbUser = userByDnLower.get(managedByDn.toLowerCase());
+        if (mbUser) {
+          pushAssoc({
+            samAccountName: mbUser.sam,
+            displayName: mbUser.displayName,
+            source: 'managed_by',
+            detail: mbUser.department ? `AD managedBy (${mbUser.department})` : 'AD managedBy attribute',
+          });
+        } else if (item.managedByCn) {
+          pushAssoc({
+            samAccountName: item.managedByCn,
+            displayName: item.managedByCn,
+            source: 'managed_by',
+            detail: 'AD managedBy CN',
+          });
+        }
+      }
+
+      // Priority 3: userWorkstations ("Log On To" assignment)
+      for (const ck of compKeys) {
+        const allowedUsers = usersByWorkstationLower.get(ck) || [];
+        for (const u of allowedUsers.slice(0, 5)) {
+          pushAssoc({
+            samAccountName: u.sam,
+            displayName: u.displayName,
+            source: 'logon_to_restriction',
+            detail: 'AD userWorkstations (Log On To)',
+          });
+        }
+      }
+
+      // Priority 4 (fallback only if nothing else matched): description match
+      if (associations.length === 0 && item.description.trim().length >= 3 && userDescriptionCandidates.length <= 2000) {
+        for (const cand of userDescriptionCandidates) {
+          if (
+            (cand.samRegex && cand.samRegex.test(item.description)) ||
+            (cand.displayRegex && cand.displayRegex.test(item.description))
+          ) {
+            pushAssoc({
+              samAccountName: cand.sam,
+              displayName: cand.displayName,
+              source: 'description_match',
+              detail: 'Matched in Computer Description',
+            });
+            if (associations.length >= 2) break;
+          }
+        }
+      }
+
+      item.associatedUsers = associations;
+      if (associations.length > 0) {
+        const top = associations[0];
+        item.primaryUserSam = top.samAccountName;
+        item.primaryUserDisplayName = top.displayName;
+        item.primaryUserSource = top.source;
+        item.lastLogonUserTimestamp = top.timestamp || null;
+        item.primaryUser =
+          top.displayName && top.displayName.toLowerCase() !== top.samAccountName.toLowerCase()
+            ? `${top.displayName} (${top.samAccountName})`
+            : top.samAccountName;
+      }
+    }
+
+    allComputers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+    const inactiveComputers = allComputers
+      .filter((c) => c.isInactive)
+      .sort((a, b) => (b.inactiveDays ?? -1) - (a.inactiveDays ?? -1));
+
+    const recentlyCreatedComputers = allComputers
+      .filter((c) => c.isRecentlyCreated)
+      .sort((a, b) => new Date(b.whenCreated || 0).getTime() - new Date(a.whenCreated || 0).getTime());
+
+    const recentlyModifiedComputers = allComputers
+      .filter((c) => c.isRecentlyModified)
+      .sort((a, b) => new Date(b.whenChanged || 0).getTime() - new Date(a.whenChanged || 0).getTime());
+
+    const workstationComputers = allComputers.filter((c) => c.role === 'workstation');
 
     // Merge Event 4743 / 5141 deletions with AD Deleted Objects
     const deletedMap = new Map<string, AdComputerDeletedItem>();
@@ -861,6 +1164,7 @@ export async function collectAdComputerReport(
         recentlyModifiedCount: recentlyModifiedComputers.length,
         recentlyDeletedCount: recentlyDeletedComputers.length,
         auditEventsCount: eventLogResult.events.length,
+        computersWithIdentifiedUserCount: allComputers.filter((c) => Boolean(c.primaryUserSam)).length,
       },
       osBreakdown,
       allComputers,

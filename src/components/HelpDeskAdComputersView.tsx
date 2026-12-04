@@ -30,6 +30,7 @@ import {
   Database,
   Cpu,
   HardDrive,
+  User,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -40,7 +41,12 @@ import {
   AdComputerItem,
   AdComputerOsFamily,
   AdComputerRole,
+  AdComputerUserSource,
 } from '../services/api';
+import {
+  AdReportExportScope,
+  buildAdComputersHtmlReport,
+} from '../utils/adReportsHtmlExport';
 import {
   HelpdeskAdComputersSubTab,
   bindHelpdeskAdComputersRamOwner,
@@ -65,13 +71,22 @@ interface HelpDeskAdComputersViewProps {
 
 const PAGE_SIZE = 25;
 
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+function userSourceBadge(source: AdComputerUserSource | 'none' | undefined, isEn: boolean): {
+  label: string;
+  tone: 'emerald' | 'blue' | 'violet' | 'amber' | 'slate';
+} {
+  switch (source) {
+    case 'last_logon_event':
+      return { label: isEn ? 'DC Logon' : 'آخرین لاگین DC', tone: 'emerald' };
+    case 'managed_by':
+      return { label: isEn ? 'Managed By' : 'مسئول (AD)', tone: 'blue' };
+    case 'logon_to_restriction':
+      return { label: isEn ? 'Log On To' : 'کاربر مجاز', tone: 'violet' };
+    case 'description_match':
+      return { label: isEn ? 'Description' : 'توضیحات', tone: 'amber' };
+    default:
+      return { label: isEn ? 'Unknown' : 'نامشخص', tone: 'slate' };
+  }
 }
 
 function formatDateDisplay(iso: string | null | undefined, isEn: boolean): string {
@@ -162,6 +177,8 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
   const [searchQuery, setSearchQuery] = useState('');
   const [osFilter, setOsFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [userFilter, setUserFilter] = useState<'all' | 'identified' | 'unknown'>('all');
+  const [exportScope, setExportScope] = useState<AdReportExportScope>('full');
   const [expandedDn, setExpandedDn] = useState<string | null>(null);
   const [page, setPage] = useState(1);
 
@@ -170,6 +187,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
     setSearchQuery('');
     setOsFilter('all');
     setStatusFilter('all');
+    setUserFilter('all');
     setExpandedDn(null);
   }, [ram.activeSubTab]);
 
@@ -191,6 +209,8 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
         if (osFilter !== 'all' && c.osFamily !== osFilter) return false;
         if (statusFilter === 'enabled' && !c.accountEnabled) return false;
         if (statusFilter === 'disabled' && c.accountEnabled) return false;
+        if (userFilter === 'identified' && !c.primaryUserSam) return false;
+        if (userFilter === 'unknown' && Boolean(c.primaryUserSam)) return false;
         if (!qLower) return true;
         return (
           c.name.toLowerCase().includes(qLower) ||
@@ -200,11 +220,19 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
           c.operatingSystemVersion.toLowerCase().includes(qLower) ||
           c.ouPath.toLowerCase().includes(qLower) ||
           c.description.toLowerCase().includes(qLower) ||
-          c.location.toLowerCase().includes(qLower)
+          c.location.toLowerCase().includes(qLower) ||
+          (c.primaryUser || '').toLowerCase().includes(qLower) ||
+          (c.primaryUserSam || '').toLowerCase().includes(qLower) ||
+          (c.primaryUserDisplayName || '').toLowerCase().includes(qLower) ||
+          (c.associatedUsers || []).some(
+            (u) =>
+              u.samAccountName.toLowerCase().includes(qLower) ||
+              u.displayName.toLowerCase().includes(qLower)
+          )
         );
       });
     },
-    [osFilter, qLower, statusFilter]
+    [osFilter, qLower, statusFilter, userFilter]
   );
 
   const filteredAll = useMemo(() => filterComputers(data?.allComputers || []), [data?.allComputers, filterComputers]);
@@ -281,7 +309,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows: string[] = [];
 
-    if (ram.activeSubTab === 'deleted') {
+    if (exportScope === 'filtered' && ram.activeSubTab === 'deleted') {
       rows.push(['Name', 'sAMAccountName', 'OS', 'Last Known Parent', 'Deleted At', 'Deleted By', 'Source', 'DN'].map(esc).join(','));
       filteredDeleted.forEach((d) => {
         rows.push(
@@ -301,7 +329,9 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
       });
     } else {
       const targetList =
-        ram.activeSubTab === 'inactive'
+        exportScope === 'full'
+          ? data.allComputers
+          : ram.activeSubTab === 'inactive'
           ? filteredInactive
           : ram.activeSubTab === 'created'
           ? filteredCreated
@@ -314,6 +344,9 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
         [
           'Computer Name',
           'DNS Hostname',
+          'Primary User',
+          'User sAMAccountName',
+          'User Attribution Source',
           'Role',
           'Enabled',
           'Operating System',
@@ -334,6 +367,9 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
           [
             c.name,
             c.dnsHostName || '—',
+            c.primaryUser || '—',
+            c.primaryUserSam || '',
+            c.primaryUserSource || 'none',
             c.role,
             c.accountEnabled ? 'Enabled' : 'Disabled',
             c.operatingSystem,
@@ -356,85 +392,55 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `AD_Computers_${ram.activeSubTab}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `AD_Computers_${exportScope === 'full' ? 'full' : `${ram.activeSubTab}_filtered`}_${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handlePrintSummary = () => {
     if (!data) return;
-    const html = `<!DOCTYPE html>
-<html lang="${isEn ? 'en' : 'fa'}" dir="${isEn ? 'ltr' : 'rtl'}">
-<head>
-<meta charset="utf-8" />
-<title>Active Directory Computer Report - ${escapeHtml(data.connectionInfo.domainName)}</title>
-<style>
-  body { font-family: Tahoma, Arial, sans-serif; margin: 24px; color: #0f172a; }
-  h1, h2 { margin: 0 0 10px 0; }
-  .meta { font-size: 12px; color: #475569; margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
-  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc; }
-  .card .lbl { font-size: 11px; color: #64748b; }
-  .card .val { font-size: 20px; font-weight: bold; margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 22px; }
-  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: ${isEn ? 'left' : 'right'}; }
-  th { background: #e2e8f0; }
-</style>
-</head>
-<body>
-  <h1>${isEn ? 'Active Directory Computer Report' : 'گزارش کامپیوترهای اکتیو دایرکتوری (Computer Reports)'}</h1>
-  <div class="meta">
-    ${isEn ? 'Domain' : 'دامین'}: <b>${escapeHtml(data.connectionInfo.domainName)}</b> |
-    DC: <b>${escapeHtml(data.connectionInfo.domainController)}</b> |
-    ${isEn ? 'Collected' : 'زمان گزارش'}: <b>${escapeHtml(formatDateDisplay(data.collectedAt, isEn))}</b> |
-    ${isEn ? 'Inactive' : 'عدم فعالیت'}: <b>&ge; ${data.inactiveDaysThreshold}d</b> |
-    ${isEn ? 'Recent Window' : 'بازه تغییرات'}: <b>${data.recentDaysThreshold}d</b>
-  </div>
-  <div class="grid">
-    <div class="card"><div class="lbl">${isEn ? 'Domain Computers' : 'کل سیستم‌های عضو دامین'}</div><div class="val">${data.summary.totalComputers}</div></div>
-    <div class="card"><div class="lbl">Windows 11</div><div class="val">${data.summary.windows11Count}</div></div>
-    <div class="card"><div class="lbl">Windows 10</div><div class="val">${data.summary.windows10Count}</div></div>
-    <div class="card"><div class="lbl">${isEn ? 'Inactive' : 'غیرفعال'} (&ge;${data.inactiveDaysThreshold}d)</div><div class="val">${data.summary.inactiveCount}</div></div>
-    <div class="card"><div class="lbl">${isEn ? 'Recently Created' : 'اخیراً اضافه‌شده'}</div><div class="val">${data.summary.recentlyCreatedCount}</div></div>
-    <div class="card"><div class="lbl">${isEn ? 'Recently Modified' : 'اخیراً تغییریافته'}</div><div class="val">${data.summary.recentlyModifiedCount}</div></div>
-    <div class="card"><div class="lbl">${isEn ? 'Recently Deleted' : 'اخیراً حذف‌شده'}</div><div class="val">${data.summary.recentlyDeletedCount}</div></div>
-    <div class="card"><div class="lbl">${isEn ? 'Workstations' : 'ورک‌استیشن‌ها'}</div><div class="val">${data.summary.workstationCount}</div></div>
-  </div>
-  <h2>${isEn ? 'OS Distribution' : 'توزیع سیستم‌عامل‌ها'}</h2>
-  <table>
-    <thead><tr><th>${isEn ? 'Operating System' : 'سیستم‌عامل'}</th><th>${isEn ? 'Count' : 'تعداد'}</th><th>${isEn ? 'Enabled' : 'فعال'}</th><th>${isEn ? 'Workstations' : 'ورک‌استیشن'}</th></tr></thead>
-    <tbody>
-      ${data.osBreakdown
-        .map(
-          (o) =>
-            `<tr><td>${escapeHtml(o.label)}</td><td>${o.count}</td><td>${o.enabledCount}</td><td>${o.workstationCount}</td></tr>`
-        )
-        .join('')}
-    </tbody>
-  </table>
-  <h2>${isEn ? 'Top Inactive Computers' : 'سیستم‌های غیرفعال (بدون اتصال طولانی)'}</h2>
-  <table>
-    <thead><tr><th>Computer</th><th>OS</th><th>Status</th><th>Last Logon</th><th>Inactive Days</th></tr></thead>
-    <tbody>
-      ${data.inactiveComputers
-        .slice(0, 60)
-        .map(
-          (c) =>
-            `<tr><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.operatingSystem)}</td><td>${c.accountEnabled ? 'Enabled' : 'Disabled'}</td><td>${escapeHtml(
-              c.lastLogon ? formatDateDisplay(c.lastLogon, isEn) : 'Never'
-            )}</td><td>${c.inactiveDays ?? '—'}</td></tr>`
-        )
-        .join('')}
-    </tbody>
-  </table>
-</body>
-</html>`;
+    const filterParts: string[] = [];
+    if (exportScope === 'filtered') {
+      filterParts.push(isEn ? `Tab: ${ram.activeSubTab}` : `تب: ${ram.activeSubTab}`);
+      if (qLower) filterParts.push(isEn ? `Search: "${searchQuery.trim()}"` : `جستجو: «${searchQuery.trim()}»`);
+      if (osFilter !== 'all') filterParts.push(`OS: ${osFilter}`);
+      if (statusFilter !== 'all') filterParts.push(`Status: ${statusFilter}`);
+      if (userFilter !== 'all') filterParts.push(`User: ${userFilter}`);
+    } else {
+      filterParts.push(
+        isEn
+          ? 'Includes all domain computers, OS stats, lifecycle tabs, deleted systems & audit events'
+          : 'شامل تمام سیستم‌های عضو دامین، آمار سیستم‌عامل، تب‌های وضعیت، حذف‌شده‌ها و رویدادها'
+      );
+    }
+
+    const html = buildAdComputersHtmlReport({
+      data,
+      scope: exportScope,
+      activeSubTab: ram.activeSubTab,
+      filteredItems: {
+        all: filteredAll,
+        inactive: filteredInactive,
+        created: filteredCreated,
+        modified: filteredModified,
+        deleted: filteredDeleted,
+        workstations: filteredWorkstations,
+        events: relevantEvents,
+      },
+      filterSummaryText: filterParts.join(' • '),
+      isEn,
+      isLightMode,
+    });
 
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `AD_Computer_Report_${new Date().toISOString().slice(0, 10)}.html`;
+    a.download = `AD_Computer_Report_${exportScope === 'full' ? 'full' : `${ram.activeSubTab}_filtered`}_${new Date()
+      .toISOString()
+      .slice(0, 10)}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -521,6 +527,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
           <thead className={isLightMode ? 'bg-slate-100 text-slate-700' : 'bg-slate-950/70 text-slate-300'}>
             <tr>
               <th className="px-3 py-2.5 text-start font-bold">{isEn ? 'Computer & DNS' : 'نام کامپیوتر و DNS'}</th>
+              <th className="px-3 py-2.5 text-start font-bold">{isEn ? 'Computer User' : 'کاربر سیستم'}</th>
               <th className="px-3 py-2.5 text-start font-bold">{isEn ? 'Operating System' : 'سیستم‌عامل'}</th>
               <th className="px-3 py-2.5 text-start font-bold">{isEn ? 'Role / Status' : 'نقش / وضعیت'}</th>
               <th className="px-3 py-2.5 text-start font-bold">{isEn ? 'OU Container' : 'مسیر OU'}</th>
@@ -534,6 +541,27 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
           <tbody className="divide-y divide-slate-700/25">
             {slice.map((c) => {
               const isOpen = expandedDn === c.dn;
+              const srcBadge = userSourceBadge(c.primaryUserSource, isEn);
+              const srcToneCls =
+                srcBadge.tone === 'emerald'
+                  ? isLightMode
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : srcBadge.tone === 'blue'
+                  ? isLightMode
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                  : srcBadge.tone === 'violet'
+                  ? isLightMode
+                    ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    : 'bg-violet-500/15 text-violet-300 border-violet-500/30'
+                  : srcBadge.tone === 'amber'
+                  ? isLightMode
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  : isLightMode
+                  ? 'bg-slate-100 text-slate-600 border-slate-300'
+                  : 'bg-slate-800 text-slate-400 border-slate-700';
               return (
                 <React.Fragment key={c.dn}>
                   <tr className={isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'}>
@@ -554,6 +582,35 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                       <div dir="ltr" className={`font-mono text-[10px] mt-0.5 ${textMuted}`}>
                         {c.dnsHostName || c.samAccountName}
                       </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {c.primaryUserSam ? (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <User className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className={`font-semibold ${textPrimary}`}>
+                              {c.primaryUserDisplayName || c.primaryUserSam}
+                            </span>
+                          </div>
+                          <div dir="ltr" className={`font-mono text-[10px] ${textMuted}`}>
+                            @{c.primaryUserSam}
+                          </div>
+                          <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                            <span className={`inline-flex items-center px-1.5 py-0.2 rounded-full border text-[9px] font-semibold ${srcToneCls}`}>
+                              {srcBadge.label}
+                            </span>
+                            {(c.associatedUsers?.length || 0) > 1 && (
+                              <span className={`px-1.5 py-0.2 rounded-full border text-[9px] font-mono ${isLightMode ? 'bg-slate-100 text-slate-700 border-slate-300' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>
+                                +{c.associatedUsers.length - 1}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className={`text-[11px] ${textMuted}`}>
+                          {isEn ? 'Not identified' : 'نامشخص'}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -648,7 +705,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                   </tr>
                   {isOpen && (
                     <tr className={isLightMode ? 'bg-slate-50/90' : 'bg-slate-950/70'}>
-                      <td colSpan={7} className="px-4 py-3">
+                      <td colSpan={8} className="px-4 py-3">
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px]">
                           <div className="md:col-span-2">
                             <span className={`font-semibold ${textMuted}`}>Distinguished Name: </span>
@@ -700,6 +757,37 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                             <div className="md:col-span-3">
                               <span className={`font-semibold ${textMuted}`}>{isEn ? 'Description: ' : 'توضیحات: '}</span>
                               <span className={textPrimary}>{c.description}</span>
+                            </div>
+                          )}
+                          {(c.associatedUsers?.length || 0) > 0 && (
+                            <div className="md:col-span-3 pt-1.5 border-t border-slate-700/20">
+                              <div className={`font-semibold mb-1.5 ${textMuted}`}>
+                                {isEn ? 'Attributed Computer Users:' : 'کاربران مرتبط با این سیستم:'}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {c.associatedUsers.map((u, uIdx) => (
+                                  <span
+                                    key={`${u.samAccountName}-${u.source}-${uIdx}`}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] ${
+                                      isLightMode
+                                        ? 'bg-white border-slate-300 text-slate-800'
+                                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    <User className="w-3 h-3 text-emerald-400" />
+                                    <span className="font-semibold">{u.displayName}</span>
+                                    <span dir="ltr" className="font-mono text-[10px] opacity-75">
+                                      (@{u.samAccountName})
+                                    </span>
+                                    <span className="text-[10px] opacity-70">• {u.detail}</span>
+                                    {u.timestamp && (
+                                      <span className="text-[10px] text-emerald-400">
+                                        ({formatDateDisplay(u.timestamp, isEn)})
+                                      </span>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1000,6 +1088,19 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
 
               {data && (
                 <>
+                  <select
+                    value={exportScope}
+                    onChange={(e) => setExportScope(e.target.value as AdReportExportScope)}
+                    title={isEn ? 'Choose whether exports contain all data or current filtered view' : 'انتخاب محدوده خروجی: کل گزارش یا بر اساس فیلتر فعلی'}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium outline-none cursor-pointer ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-700'
+                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <option value="full">{isEn ? 'Scope: Full Report' : 'خروجی: گزارش کلی (همه)'}</option>
+                    <option value="filtered">{isEn ? 'Scope: Active Filters' : 'خروجی: بر اساس فیلتر فعلی'}</option>
+                  </select>
                   <button
                     type="button"
                     onClick={handleExportCsv}
@@ -1010,7 +1111,7 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                     }`}
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
+                    <span>{exportScope === 'full' ? (isEn ? 'CSV (Full)' : 'CSV کلی') : isEn ? 'CSV (Filtered)' : 'CSV فیلتر'}</span>
                   </button>
                   <button
                     type="button"
@@ -1295,8 +1396,8 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                 title: isEn ? 'Workstations' : 'ورک‌استیشن‌ها',
                 value: data.summary.workstationCount,
                 sub: isEn
-                  ? `${data.summary.serverCount} servers / ${data.summary.domainControllerCount} DC`
-                  : `${data.summary.serverCount} سرور / ${data.summary.domainControllerCount} DC`,
+                  ? `${data.summary.computersWithIdentifiedUserCount ?? data.allComputers.filter((c) => c.primaryUserSam).length} users matched • ${data.summary.serverCount} srv`
+                  : `${data.summary.computersWithIdentifiedUserCount ?? data.allComputers.filter((c) => c.primaryUserSam).length} با کاربر مشخص • ${data.summary.serverCount} سرور`,
                 icon: HardDrive,
                 color: 'text-sky-400',
               },
@@ -1507,8 +1608,8 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                   }}
                   placeholder={
                     isEn
-                      ? 'Search computer name, DNS, OS, OU path...'
-                      : 'جستجو بر اساس نام کامپیوتر، DNS، سیستم‌عامل یا OU...'
+                      ? 'Search computer name, user, DNS, OS, OU path...'
+                      : 'جستجو بر اساس نام کامپیوتر، کاربر، DNS، سیستم‌عامل یا OU...'
                   }
                   className={`w-full ps-9 pe-3 py-1.5 rounded-xl border text-xs ${
                     isLightMode
@@ -1555,6 +1656,23 @@ export const HelpDeskAdComputersView: React.FC<HelpDeskAdComputersViewProps> = (
                     <option value="all">{isEn ? 'All States' : 'همه وضعیت‌ها'}</option>
                     <option value="enabled">{isEn ? 'Enabled Only' : 'فقط فعال (Enabled)'}</option>
                     <option value="disabled">{isEn ? 'Disabled Only' : 'فقط غیرفعال (Disabled)'}</option>
+                  </select>
+
+                  <select
+                    value={userFilter}
+                    onChange={(e) => {
+                      setUserFilter(e.target.value as 'all' | 'identified' | 'unknown');
+                      setPage(1);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl border text-xs ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-900'
+                        : 'bg-slate-950/70 border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <option value="all">{isEn ? 'All Users' : 'همه کاربران'}</option>
+                    <option value="identified">{isEn ? 'With Identified User' : 'دارای کاربر مشخص'}</option>
+                    <option value="unknown">{isEn ? 'Unknown User Only' : 'بدون کاربر مشخص'}</option>
                   </select>
                 </div>
               )}
