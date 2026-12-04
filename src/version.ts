@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.550.2';
+export const APP_VERSION = '1.551.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.551.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'بازطراحی کامل ویجت‌های داشبورد خانه به سبک نمای کلی آماری، گیج سلامت، نمودارهای ستونی/دایره‌ای و ماتریس رنگی وضعیت',
+    title_en: 'Redesign Home Dashboard Widgets into Clean Executive Telemetry Charts, Gauges, KPI Strips, and Status Matrices',
+    changes: [
+      'افزودن کامپوننت‌های جدید **`HomeRadialGauge`** (گیج حلقه‌ای سلامت و دسترس‌پذیری)، **`HomeKpiHero`** (نمای عددی کلیدی بدون کادرهای تو در تو)، **`HomeStackedBar`** (نوار نسبتی تفکیک‌گر)، **`HomeColumnChart`** (نمودار ستونی عمودی) و **`HomeStatusMatrix`** (شبکه نشانگرهای رنگی وضعیت تجهیزات و پورت‌ها) در **`HomeDashboardCharts.tsx`**.',
+      'حذف جدول‌های شلوغ، باکس‌های جستجوی داخلی، چیپ‌های متعدد پورت‌ها و متون اضافی از تمامی ۱۰ ویجت صفحه **`HomeDashboardView.tsx`** و جایگزینی کامل آن‌ها با نمودارها، ارقام رنگی و گیج‌های وضعیت کلی همراه با دکمه دسترسی سریع (`ExternalLink`) به صفحات جزئیات.',
+      'تغییر حالت پیش‌فرض ویجت رمزهای منقضی‌شده AD از جدول به نمودار دایره‌ای و به‌روزرسانی کاتالوگ ویجت‌ها در **`HomeWidgetCatalogModal.tsx`** و **`homeDashboardService.ts`**.'
+    ],
+    changes_en: [
+      'Added **`HomeRadialGauge`**, **`HomeKpiHero`**, **`HomeStackedBar`**, **`HomeColumnChart`**, and **`HomeStatusMatrix`** executive chart primitives in **`HomeDashboardCharts.tsx`**.',
+      'Removed verbose nested sub-cards, embedded search inputs, pill chip clutter, and sprawling detail tables across all 10 widgets in **`HomeDashboardView.tsx`**, replacing them with clean color-coded KPI numbers, gauges, bar/donut/column charts, and direct header drill-down links.',
+      'Updated the default chart mode of AD Expired Passwords from table to donut in **`HomeWidgetCatalogModal.tsx`** and **`server/homeDashboardService.ts`**.'
+    ]
+  },
   {
     version: '1.550.2',
     releaseDate: '2026-12-04',

@@ -254,7 +254,7 @@ export function sanitizeHomeDashboardLayout(
     const chartMode = VALID_CHART_MODES.has(item.chartMode)
       ? (item.chartMode as HomeWidgetChartMode)
       : widgetId === 'ad_password_expired'
-      ? 'table'
+      ? 'donut'
       : 'bar';
 
     const size = VALID_SIZES.has(String(item.size) as HomeWidgetSize)

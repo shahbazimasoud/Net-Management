@@ -14,7 +14,7 @@ import {
   BarChart3,
   PieChart,
   Hash,
-  Table2,
+  BarChart2,
   Lock,
   CalendarClock,
   KeyRound,
@@ -107,26 +107,26 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'ad_password_expired',
     category: 'ad',
-    titleEn: 'AD Currently Expired Passwords List',
-    titleFa: 'لیست کاربران با رمز عبور منقضی‌شده فعلی',
+    titleEn: 'AD Expired Passwords',
+    titleFa: 'رمزهای منقضی‌شده اکتیودایرکتوری',
     descriptionEn:
-      'Real-time list of enabled Active Directory accounts whose password is currently expired or flagged to change at next logon.',
+      'Visual breakdown and compliance gauge for active accounts with aged-out passwords or forced logon reset flags.',
     descriptionFa:
-      'فهرست آنلاین اکانت‌های فعالی که هم‌اکنون رمز عبورشان منقضی شده یا در وضعیت تغییر اجباری رمز قرار دارند.',
-    supportedModes: ['table', 'number', 'bar', 'donut'],
-    defaultMode: 'table',
-    defaultSize: '2',
+      'نمودار، شاخص سلامت و تفکیک عددی حساب‌های فعالی که رمز عبورشان منقضی یا نیازمند تغییر در ورود بعدی است.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '1',
     icon: KeyRound,
   },
   {
     widgetId: 'fortigate_ports',
     category: 'fortigate',
-    titleEn: 'FortiGate Port & Interface Monitor',
-    titleFa: 'مانیتورینگ پورت‌ها و اینترفیس‌های FortiGate',
+    titleEn: 'FortiGate Port & Link Health',
+    titleFa: 'وضعیت پورت‌ها و ترافیک FortiGate',
     descriptionEn:
-      'Pick any FortiGate firewall ports (WAN/LAN/VPN) to monitor live Link Up/Down status and Rx/Tx bandwidth as charts or counters.',
+      'Live link health gauge, port status matrix, and Rx/Tx throughput charts for monitored firewall interfaces.',
     descriptionFa:
-      'پایش لحظه‌ای پورت‌های انتخابی فایروال FortiGate شامل وضعیت لینک (Up/Down) و پهنای باند ارسال/دریافت به‌صورت نمودار یا عددی.',
+      'گیج سلامت لینک‌ها، ماتریس رنگی وضعیت پورت‌ها و نمودار پهنای باند دریافت/ارسال اینترفیس‌های فورتی‌گیت.',
     supportedModes: ['bar', 'donut', 'number', 'table'],
     defaultMode: 'bar',
     defaultSize: '2',
@@ -135,26 +135,26 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'fortigate_auth_users',
     category: 'fortigate',
-    titleEn: 'FortiGate Authenticated Firewall Users',
-    titleFa: 'کاربران احرازهویت‌شده در فایروال FortiGate',
+    titleEn: 'FortiGate Authenticated Users',
+    titleFa: 'کاربران احرازهویت‌شده فورتی‌گیت',
     descriptionEn:
-      'Live count and breakdown of users currently authenticated on FortiGate via Firewall Auth or FSSO (chart, KPI counter, or list).',
+      'KPI counter and visual breakdown of active Firewall Auth and FSSO sessions across groups.',
     descriptionFa:
-      'تعداد لحظه‌ای و تفکیک نفراتی که هم‌اکنون در FortiGate احراز هویت (Firewall/FSSO) شده‌اند در قالب نمودار، عددی یا جدول.',
+      'آمار لحظه‌ای و نمودار تفکیک کاربران احرازهویت‌شده در فایروال (Firewall Auth و FSSO) بر اساس گروه.',
     supportedModes: ['donut', 'bar', 'number', 'table'],
-    defaultMode: 'number',
+    defaultMode: 'donut',
     defaultSize: '1',
     icon: Users,
   },
   {
     widgetId: 'forticlient_vpn_users',
     category: 'fortigate',
-    titleEn: 'Connected FortiClient / VPN Users',
-    titleFa: 'کاربران متصل‌شده با FortiClient / VPN',
+    titleEn: 'Connected FortiClient VPN',
+    titleFa: 'کاربران متصل FortiClient / VPN',
     descriptionEn:
-      'Tracks currently connected FortiClient SSL-VPN and IPsec users with assigned tunnel IPs, public IPs, and tunnel distribution.',
+      'Active VPN tunnel count, SSL-VPN vs IPsec ratio split, and group distribution charts.',
     descriptionFa:
-      'نمایش تعداد و فهرست کاربران متصل با FortiClient (SSL-VPN / IPsec) همراه با آی‌پی تونل و تفکیک گروه‌ها.',
+      'آمار کلی متصلین VPN و نمودار نسبت تونل‌های SSL-VPN به IPsec و تفکیک گروه‌های کاربری.',
     supportedModes: ['donut', 'bar', 'number', 'table'],
     defaultMode: 'donut',
     defaultSize: '1',
@@ -163,12 +163,12 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'forticlient_top_durations',
     category: 'fortigate',
-    titleEn: 'Longest FortiClient VPN Session Durations',
-    titleFa: 'بیشترین زمان‌های اتصال FortiClient VPN',
+    titleEn: 'Longest VPN Session Durations',
+    titleFa: 'طولانی‌ترین زمان‌های اتصال VPN',
     descriptionEn:
-      'Ranks active FortiClient VPN users by longest continuous connection duration to spot stale or marathon remote sessions.',
+      'Ranked visual bar and column charts of longest active FortiClient VPN durations with longest/average KPIs.',
     descriptionFa:
-      'رتبه‌بندی کاربران متصل FortiClient بر اساس بیشترین مدت‌زمان اتصال مداوم به VPN جهت پایش نشست‌های طولانی.',
+      'نمودار رتبه‌بندی طولانی‌ترین نشست‌های فعال VPN به همراه آمار بیشترین و میانگین مدت اتصال.',
     supportedModes: ['bar', 'table', 'donut', 'number'],
     defaultMode: 'bar',
     defaultSize: '2',
@@ -177,12 +177,12 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'fortigate_top_bandwidth',
     category: 'fortigate',
-    titleEn: 'Top Bandwidth Consuming Users',
-    titleFa: 'بیشترین پهنای باند مصرفی توسط کاربران',
+    titleEn: 'Top Bandwidth Consumers',
+    titleFa: 'پر‌مصرف‌ترین کاربران پهنای باند',
     descriptionEn:
-      'Leaderboard of top bandwidth consumers on FortiGate showing live throughput rates and cumulative Download/Upload volume.',
+      'Visual charts and KPI totals of top firewall traffic consumers and real-time throughput.',
     descriptionFa:
-      'نمایش کاربرانی که بیشترین حجم ترافیک و پهنای باند (دانلود و آپلود) را روی فایروال FortiGate مصرف کرده‌اند.',
+      'نمودار ستونی، میله‌ای و دایره‌ای پرمصرف‌ترین کاربران ترافیک فایروال و سرعت لحظه‌ای کل.',
     supportedModes: ['bar', 'donut', 'table', 'number'],
     defaultMode: 'bar',
     defaultSize: '2',
@@ -246,10 +246,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   if (!isOpen || typeof document === 'undefined') return null;
 
   const modeMeta: Record<HomeWidgetChartMode, { labelEn: string; labelFa: string; icon: any }> = {
-    number: { labelEn: 'Numeric KPI', labelFa: 'عددی', icon: Hash },
+    number: { labelEn: 'KPI & Gauge', labelFa: 'عددی و گیج', icon: Hash },
     bar: { labelEn: 'Bar Chart', labelFa: 'میله‌ای', icon: BarChart3 },
     donut: { labelEn: 'Donut Chart', labelFa: 'دایره‌ای', icon: PieChart },
-    table: { labelEn: 'List / Table', labelFa: 'لیست', icon: Table2 },
+    table: { labelEn: 'Column / Matrix', labelFa: 'ستونی / ماتریس', icon: BarChart2 },
   };
 
   return createPortal(
