@@ -382,11 +382,21 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
+  const [resizePreview, setResizePreview] = useState<{
+    instanceId: string;
+    size: HomeWidgetSize;
+    minHeightPx?: number;
+  } | null>(null);
 
   const hasLoadedInitialRef = React.useRef(false);
   const telemetryInFlightRef = React.useRef(false);
   const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
   const lastFetchedMsRef = React.useRef<number>(0);
+  const gridContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const activeResizeSnapshotRef = React.useRef<{
+    size: HomeWidgetSize;
+    minHeightPx?: number;
+  } | null>(null);
 
   useEffect(() => {
     latestWidgetsRef.current = layout?.widgets || [];
@@ -594,6 +604,96 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       widgets: next,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleStartWidgetResize = (
+    e: React.PointerEvent<HTMLElement>,
+    w: HomeWidgetConfig,
+    direction: 'left' | 'right' | 'bottom' | 'corner'
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const cardEl = (e.currentTarget as HTMLElement).closest(
+      '[data-home-widget-card]'
+    ) as HTMLElement | null;
+    if (!cardEl) return;
+
+    const cardRect = cardEl.getBoundingClientRect();
+    const gridRect = gridContainerRef.current?.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startWidth = cardRect.width;
+    const startHeight = cardRect.height;
+    const gridWidth = gridRect?.width || startWidth * 3;
+    const singleColWidth = Math.max(200, (gridWidth - 32) / 3);
+    const horizontalEdge: 'left' | 'right' =
+      direction === 'corner' ? (isEn ? 'right' : 'left') : direction === 'left' ? 'left' : 'right';
+    const allowHorizontal = direction === 'left' || direction === 'right' || direction === 'corner';
+    const allowVertical = direction === 'bottom' || direction === 'corner';
+
+    const initialSnapshot = {
+      size: w.size,
+      minHeightPx: w.minHeightPx,
+    };
+    activeResizeSnapshotRef.current = { ...initialSnapshot };
+    setResizePreview({ instanceId: w.instanceId, ...initialSnapshot });
+
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (moveEv: PointerEvent) => {
+      const prev = activeResizeSnapshotRef.current || initialSnapshot;
+      let nextSize: HomeWidgetSize = prev.size;
+      let nextHeight = prev.minHeightPx;
+
+      if (allowHorizontal) {
+        const expandDx =
+          horizontalEdge === 'right'
+            ? moveEv.clientX - startX
+            : startX - moveEv.clientX;
+        const projectedWidth = Math.max(180, startWidth + expandDx);
+        const colRatio = projectedWidth / singleColWidth;
+        nextSize = colRatio >= 2.4 ? '3' : colRatio >= 1.42 ? '2' : '1';
+      }
+
+      if (allowVertical) {
+        const dy = moveEv.clientY - startY;
+        nextHeight = Math.min(960, Math.max(200, Math.round(startHeight + dy)));
+      }
+
+      activeResizeSnapshotRef.current = { size: nextSize, minHeightPx: nextHeight };
+      setResizePreview({ instanceId: w.instanceId, size: nextSize, minHeightPx: nextHeight });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      document.body.style.userSelect = prevUserSelect;
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      const finalSnap = activeResizeSnapshotRef.current;
+      activeResizeSnapshotRef.current = null;
+      setResizePreview(null);
+      if (!finalSnap) return;
+      if (finalSnap.size !== w.size || finalSnap.minHeightPx !== w.minHeightPx) {
+        handleUpdateWidget(
+          w.instanceId,
+          {
+            size: finalSnap.size,
+            minHeightPx: finalSnap.minHeightPx,
+          },
+          false
+        );
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
   };
 
   const handleRemoveWidget = (instanceId: string) => {
@@ -2896,7 +2996,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+        <div
+          ref={gridContainerRef}
+          className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
+        >
           {layout.widgets.map((w, idx) => {
             const def = HOME_WIDGET_CATALOG.find((c) => c.widgetId === w.widgetId);
             const fallbackIcon =
@@ -2931,10 +3034,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? (telemetry[w.instanceId]?.data as FortigatePortsWidgetData | undefined)
                 : undefined;
 
+            const isActivelyResizing = resizePreview?.instanceId === w.instanceId;
+            const activeSize: HomeWidgetSize = isActivelyResizing
+              ? resizePreview.size
+              : w.size;
+            const activeMinHeightPx = isActivelyResizing
+              ? resizePreview.minHeightPx
+              : w.minHeightPx;
+
             const colSpanClass =
-              w.size === '3'
+              activeSize === '3'
                 ? 'lg:col-span-3'
-                : w.size === '2'
+                : activeSize === '2'
                 ? 'lg:col-span-2'
                 : 'lg:col-span-1';
 
@@ -2955,6 +3066,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               <section
                 key={w.instanceId}
                 data-home-widget-card={w.instanceId}
+                style={activeMinHeightPx ? { minHeight: `${activeMinHeightPx}px` } : undefined}
                 onDragOver={(e) => {
                   if (!draggedWidgetId || draggedWidgetId === w.instanceId) return;
                   e.preventDefault();
@@ -2980,11 +3092,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     handleReorderWidgetById(sourceId, w.instanceId);
                   }
                 }}
-                className={`${colSpanClass} rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
+                className={`${colSpanClass} relative group/card rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
                   isBeingDragged ? 'opacity-45 scale-[0.98] ring-2 ring-indigo-500/50' : ''
                 } ${
                   isDropTarget
                     ? 'ring-2 ring-cyan-500 border-cyan-500 shadow-lg shadow-cyan-500/15 scale-[1.01]'
+                    : ''
+                } ${
+                  isActivelyResizing
+                    ? 'ring-2 ring-indigo-500 border-indigo-500 shadow-xl z-20 transition-none'
                     : ''
                 }`}
               >
@@ -3284,7 +3400,73 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 )}
 
                 {/* Live Telemetry Body */}
-                <div className="flex-1 min-h-0">{renderWidgetBody(w)}</div>
+                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">{renderWidgetBody(w)}</div>
+
+                {/* Live Mouse Resize Indicator */}
+                {isActivelyResizing && (
+                  <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-md bg-indigo-600 text-white text-[11px] font-mono tabular-nums shadow-md">
+                    {activeSize}x{activeMinHeightPx ? ` · ${activeMinHeightPx}px` : ''}
+                  </div>
+                )}
+
+                {/* Mouse Edge & Corner Resize Handles */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'right')}
+                  title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
+                  className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 right-0 w-2.5 cursor-ew-resize group/hrz z-10"
+                >
+                  <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hrz:bg-indigo-500/70 transition-colors" />
+                </div>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'left')}
+                  title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
+                  className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 left-0 w-2.5 cursor-ew-resize group/hlz z-10"
+                >
+                  <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hlz:bg-indigo-500/70 transition-colors" />
+                </div>
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'bottom')}
+                  onDoubleClick={() => {
+                    if (w.minHeightPx) {
+                      handleUpdateWidget(w.instanceId, { minHeightPx: undefined }, false);
+                    }
+                  }}
+                  title={
+                    isEn
+                      ? 'Drag bottom edge to resize height (double-click to reset)'
+                      : 'لبه پایینی را بکشید تا ارتفاع تغییر کند (دابل‌کلیک برای بازنشانی)'
+                  }
+                  className="flex items-center justify-center absolute bottom-0 left-4 right-4 h-2.5 cursor-ns-resize group/hbz z-10"
+                >
+                  <span className="h-1 w-12 rounded-sm bg-transparent group-hover/hbz:bg-indigo-500/70 transition-colors" />
+                </div>
+                <div
+                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'corner')}
+                  title={
+                    isEn
+                      ? 'Drag corner to resize width & height'
+                      : 'گوشه را بکشید تا عرض و ارتفاع تغییر کند'
+                  }
+                  className={`hidden lg:flex items-end justify-center absolute bottom-0.5 ${
+                    isEn ? 'right-0.5 cursor-nwse-resize' : 'left-0.5 cursor-nesw-resize'
+                  } w-4 h-4 z-20 opacity-40 group-hover/card:opacity-100 transition-opacity`}
+                >
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 10 10"
+                    className={`${isLightMode ? 'text-slate-500' : 'text-slate-400'} ${isEn ? '' : '-scale-x-100'}`}
+                    aria-hidden="true"
+                  >
+                    <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </div>
               </section>
             );
           })}

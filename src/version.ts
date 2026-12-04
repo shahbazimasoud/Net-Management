@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.548.0';
+export const APP_VERSION = '1.549.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.549.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن قابلیت تغییر اندازه ویجت‌های داشبورد خانه با کشیدن لبه‌ها و گوشه با موس (Mouse Resize) و ذخیره دائمی برای هر کاربر',
+    title_en: 'Add Mouse Edge & Corner Drag-to-Resize for Home Dashboard Widgets with Permanent Per-User Persistence',
+    changes: [
+      'افزودن هندل‌های تغییر اندازه با موس روی لبه‌های چپ، راست، پایین و گوشه پایینی تمام ویجت‌های **`HomeDashboardView`** با پیش‌نمایش زنده عرض (`1x / 2x / 3x`) و ارتفاع (`minHeightPx`).',
+      'پشتیبانی از ذخیره و بازیابی دائمی ابعاد اختصاصی هر ویجت (`size` و `minHeightPx`) برای هر کاربر در پایگاه‌داده PostgreSQL در **`homeDashboardService.ts`** و **`types.ts`**.'
+    ],
+    changes_en: [
+      'Added interactive mouse pointer resize handles across left, right, bottom edges and bottom corner of every widget in **`HomeDashboardView`** with live width (`1x / 2x / 3x`) and height (`minHeightPx`) feedback.',
+      'Persisted per-user custom widget width and height (`size` & `minHeightPx`) permanently in PostgreSQL via **`homeDashboardService.ts`** and **`types.ts`**.'
+    ]
+  },
   {
     version: '1.548.0',
     releaseDate: '2026-12-04',

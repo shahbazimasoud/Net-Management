@@ -29,6 +29,7 @@ export interface HomeWidgetConfig {
   widgetId: HomeWidgetId;
   chartMode: HomeWidgetChartMode;
   size: HomeWidgetSize;
+  minHeightPx?: number;
   connectorId?: string;
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
@@ -269,6 +270,9 @@ export function sanitizeHomeDashboardLayout(
 
     if (typeof item.connectorId === 'string' && item.connectorId.trim()) {
       cleaned.connectorId = item.connectorId.trim().slice(0, 128);
+    }
+    if (typeof item.minHeightPx === 'number' && Number.isFinite(item.minHeightPx) && item.minHeightPx > 0) {
+      cleaned.minHeightPx = Math.min(960, Math.max(180, Math.round(item.minHeightPx)));
     }
     if (Array.isArray(item.selectedInterfaces)) {
       cleaned.selectedInterfaces = item.selectedInterfaces

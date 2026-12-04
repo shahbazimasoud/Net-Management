@@ -9325,6 +9325,7 @@ export interface HomeWidgetConfig {
   widgetId: HomeWidgetId;
   chartMode: HomeWidgetChartMode;
   size: HomeWidgetSize;
+  minHeightPx?: number;
   connectorId?: string;
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
