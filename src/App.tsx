@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Navbar, ThemeType } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
+import { HomeDashboardView } from './components/HomeDashboardView';
 import { DeviceListView } from './components/DeviceListView';
 import { SchematicTopologyView } from './components/SchematicTopologyView';
 import { PortManagementView } from './components/PortManagementView';
@@ -160,7 +161,7 @@ export default function App() {
     setActiveTabContext,
     registerTabNavigator,
   } = useModalDock();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [hasVisitedRemoteServers, setHasVisitedRemoteServers] = useState(false);
   const [lastRemoteFilter, setLastRemoteFilter] = useState<'all' | 'linux' | 'windows' | 'tags'>('all');
 
@@ -505,6 +506,7 @@ export default function App() {
   useEffect(() => {
     if (effectivePolicy && !isTabAllowed(activeTab, effectivePolicy, user)) {
       const candidateTabs: ActiveTab[] = [
+        'home',
         'dashboard',
         'schematic',
         'devices',
@@ -2053,6 +2055,16 @@ export default function App() {
 
         {/* View Port */}
         <main className={`flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden'}`}>
+          {activeTab === 'home' && (
+            <HomeDashboardView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               devices={authorizedDevices}

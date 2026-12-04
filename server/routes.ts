@@ -197,6 +197,13 @@ import {
   FortigateMonitorWindow,
 } from './fortigateMonitorService';
 import { buildFortigateMonitorReportDocument } from './fortigateMonitorReportService';
+import {
+  buildStarterHomeLayout,
+  collectHomeDashboardTelemetry,
+  resolveHomeDashboardPermissions,
+  resolveHomeDashboardUserKey,
+  sanitizeHomeDashboardLayout,
+} from './homeDashboardService';
 import { ZipArchive } from 'archiver';
 import { runRetentionPurgeJob } from './logRetentionDaemon';
 import {
@@ -360,6 +367,9 @@ import {
   listHelpdeskNetworkDriveBackupsFromDb,
   markHelpdeskNetworkDriveBackupRestoredInDb,
   deleteHelpdeskNetworkDriveBackupFromDb,
+  getUserDashboardLayoutFromDb,
+  saveUserDashboardLayoutInDb,
+  deleteUserDashboardLayoutFromDb,
 } from './db';
 import { encryptVaultSecret, decryptVaultSecret, decryptVaultSecretWithMeta } from './vaultCrypto';
 import {
@@ -31813,3 +31823,183 @@ apiRouter.post('/tools/mac-ip-tracker/validate', (req: Request, res: Response) =
     vendor,
   });
 });
+
+// ============================================================================
+// CUSTOMIZABLE HOME / DASHBOARD ROUTES (PostgreSQL Per-User Layout + RBAC)
+// ============================================================================
+
+apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard) {
+      return res.status(403).json({
+        success: false,
+        error: 'پالیسی دسترسی شما مجوز مشاهده داشبورد خانه را ندارد.',
+        error_en: 'Your PostgreSQL RBAC policy does not permit viewing Home Dashboard.',
+      });
+    }
+    const userKey = resolveHomeDashboardUserKey(user);
+    const saved = userKey ? await getUserDashboardLayoutFromDb(userKey) : null;
+    const layout = saved
+      ? sanitizeHomeDashboardLayout(saved, permissions)
+      : buildStarterHomeLayout(permissions);
+
+    return res.json({
+      success: true,
+      layout,
+      isStarterDefault: !saved,
+      permissions,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/layout GET error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در بازیابی چیدمان داشبورد خانه',
+      error_en: err?.message || 'Failed to load Home Dashboard layout',
+    });
+  }
+});
+
+apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard) {
+      return res.status(403).json({
+        success: false,
+        error: 'عدم دسترسی به ذخیره داشبورد خانه.',
+        error_en: 'Home Dashboard permission denied.',
+      });
+    }
+    const userKey = resolveHomeDashboardUserKey(user);
+    if (!userKey) {
+      return res.status(400).json({
+        success: false,
+        error: 'شناسه کاربری معتبر یافت نشد.',
+        error_en: 'Unable to resolve authenticated user key.',
+      });
+    }
+
+    const sanitized = sanitizeHomeDashboardLayout(req.body?.layout ?? req.body, permissions);
+    await saveUserDashboardLayoutInDb(userKey, sanitized);
+
+    return res.json({
+      success: true,
+      layout: sanitized,
+      permissions,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/layout PUT error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در ذخیره چیدمان داشبورد خانه',
+      error_en: err?.message || 'Failed to save Home Dashboard layout',
+    });
+  }
+});
+
+apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard) {
+      return res.status(403).json({
+        success: false,
+        error: 'عدم دسترسی به داشبورد خانه.',
+        error_en: 'Home Dashboard permission denied.',
+      });
+    }
+    const userKey = resolveHomeDashboardUserKey(user);
+    if (userKey) {
+      await deleteUserDashboardLayoutFromDb(userKey);
+    }
+    const starter = buildStarterHomeLayout(permissions);
+    return res.json({
+      success: true,
+      layout: starter,
+      permissions,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/layout DELETE error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در بازنشانی چیدمان داشبورد خانه',
+      error_en: err?.message || 'Failed to reset Home Dashboard layout',
+    });
+  }
+});
+
+apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds, allowedServerIds } =
+      await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard) {
+      return res.status(403).json({
+        success: false,
+        error: 'عدم دسترسی به تلمتری داشبورد خانه.',
+        error_en: 'Home Dashboard permission denied.',
+      });
+    }
+
+    let requestedWidgets = Array.isArray(req.body?.widgets) ? req.body.widgets : null;
+    if (!requestedWidgets) {
+      const userKey = resolveHomeDashboardUserKey(user);
+      const saved = userKey ? await getUserDashboardLayoutFromDb(userKey) : null;
+      const layout = saved
+        ? sanitizeHomeDashboardLayout(saved, permissions)
+        : buildStarterHomeLayout(permissions);
+      requestedWidgets = layout.widgets;
+    }
+
+    const sanitizedList = sanitizeHomeDashboardLayout({ widgets: requestedWidgets }, permissions).widgets;
+    const telemetry = await collectHomeDashboardTelemetry({
+      requestedWidgets: sanitizedList,
+      allowedDeviceIds,
+      allowedServerIds,
+      permissions,
+    });
+
+    return res.json({
+      success: true,
+      ...telemetry,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/telemetry POST error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در دریافت داده‌های زنده داشبورد خانه',
+      error_en: err?.message || 'Failed to collect Home Dashboard telemetry',
+    });
+  }
+});
+

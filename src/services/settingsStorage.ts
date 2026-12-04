@@ -164,6 +164,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     targetGroupIds: ['group-helpdesk'],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -302,6 +303,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     targetGroupIds: [],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -440,6 +442,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     targetGroupIds: [],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -1414,6 +1417,7 @@ export function getEffectiveUserPolicy(
       targetScope: 'all',
       targetGroupIds: [],
       targetDeviceIds: [],
+      canViewHomeDashboard: false,
       canViewDashboard: false,
       canViewTopology: false,
       canViewDevices: false,
@@ -1512,6 +1516,7 @@ export function getEffectiveUserPolicy(
         targetScope: 'all',
         targetGroupIds: [],
         targetDeviceIds: [],
+        canViewHomeDashboard: true,
         canViewDashboard: true,
         canViewTopology: true,
         canViewDevices: true,
@@ -1606,6 +1611,7 @@ export function getEffectiveUserPolicy(
     targetScope: 'all',
     targetGroupIds: [],
     targetDeviceIds: [],
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -1705,6 +1711,8 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
   if (isSuperAdmin) return true;
 
   switch (tabId) {
+    case 'home':
+      return policy?.canViewHomeDashboard !== undefined ? Boolean(policy.canViewHomeDashboard) : true;
     case 'dashboard':
       return Boolean(policy?.canViewDashboard);
     case 'schematic':

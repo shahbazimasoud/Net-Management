@@ -323,6 +323,7 @@ export interface FallbackStore {
   helpdesk_network_drive_backups?: HelpdeskMappedShareRegistryBackupRecord[];
   helpdesk_exceptions?: HelpdeskExceptionRecord[];
   external_api_integrations?: ExternalApiIntegrationRecord[];
+  user_dashboard_layouts?: Record<string, any>;
 }
 
 export type ExternalApiProvider =
@@ -758,6 +759,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     targetGroupIds: ['devgroup-access'],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -901,6 +903,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     targetGroupIds: [],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -1044,6 +1047,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     targetGroupIds: [],
     targetDeviceIds: [],
     // Page Access
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -2312,6 +2316,10 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
         pData.canViewHelpdeskGroups =
           isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHomeDashboard === undefined) {
+        pData.canViewHomeDashboard = true;
         changed = true;
       }
       if (pData.canViewHelpdeskAdAudit === undefined) {
@@ -3712,6 +3720,15 @@ export async function initDatabase(): Promise<void> {
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_helpdesk_nd_backups_ts ON helpdesk_network_drive_backups(created_at DESC)"
       );
+
+      // 36d. Per-User Custom Home Dashboard Layouts (PostgreSQL-authoritative)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS user_dashboard_layouts (
+          user_key VARCHAR(160) PRIMARY KEY,
+          layout JSONB NOT NULL,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
 
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
       await client.query(`
@@ -5688,6 +5705,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       allowedServerIds: [],
       allowedContractIds: [],
       allowedLicenseIds: [],
+      canViewHomeDashboard: false,
       canViewDashboard: false,
       canViewTopology: false,
       canViewDevices: false,
@@ -6094,6 +6112,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       targetGroupIds: [],
       targetDeviceIds: [],
       targetServerIds: [],
+      canViewHomeDashboard: true,
       canViewDashboard: true,
       canViewTopology: true,
       canViewDevices: true,
@@ -6278,6 +6297,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     targetGroupIds: [],
     targetDeviceIds: [],
     targetServerIds: [],
+    canViewHomeDashboard: true,
     canViewDashboard: true,
     canViewTopology: true,
     canViewDevices: true,
@@ -18717,3 +18737,105 @@ export async function deleteHelpdeskNetworkDriveBackupFromDb(
   }
   return { deleted: deletedInPg || deletedInFallback };
 }
+
+// ============================================================================
+// PER-USER CUSTOM HOME DASHBOARD LAYOUTS (PostgreSQL-Authoritative)
+// ============================================================================
+
+async function ensureUserDashboardLayoutsTable(): Promise<void> {
+  if (!isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_dashboard_layouts (
+      user_key VARCHAR(160) PRIMARY KEY,
+      layout JSONB NOT NULL,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+export async function getUserDashboardLayoutFromDb(userKey: string): Promise<any | null> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) return null;
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureUserDashboardLayoutsTable();
+      const res = await pool.query(
+        `SELECT layout, updated_at FROM user_dashboard_layouts WHERE user_key = $1 LIMIT 1`,
+        [cleanKey]
+      );
+      if (res.rows.length > 0 && res.rows[0].layout) {
+        const parsed =
+          typeof res.rows[0].layout === 'string'
+            ? JSON.parse(res.rows[0].layout)
+            : res.rows[0].layout;
+        return parsed;
+      }
+      return null;
+    } catch (e: any) {
+      console.warn('[DB] getUserDashboardLayoutFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  return store.user_dashboard_layouts?.[cleanKey] || null;
+}
+
+export async function saveUserDashboardLayoutInDb(userKey: string, layout: any): Promise<any> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) {
+    throw new Error('User dashboard layout key is required.');
+  }
+
+  const store = loadFallbackStore();
+  if (!store.user_dashboard_layouts || typeof store.user_dashboard_layouts !== 'object') {
+    store.user_dashboard_layouts = {};
+  }
+  store.user_dashboard_layouts[cleanKey] = layout;
+  saveFallbackStore(store);
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureUserDashboardLayoutsTable();
+      await pool.query(
+        `INSERT INTO user_dashboard_layouts (user_key, layout, updated_at)
+         VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_key)
+         DO UPDATE SET layout = EXCLUDED.layout, updated_at = CURRENT_TIMESTAMP`,
+        [cleanKey, JSON.stringify(layout)]
+      );
+    } catch (e: any) {
+      console.warn('[DB] saveUserDashboardLayoutInDb pg error:', e?.message || e);
+    }
+  }
+  return layout;
+}
+
+export async function deleteUserDashboardLayoutFromDb(userKey: string): Promise<boolean> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) return false;
+
+  const store = loadFallbackStore();
+  let removedLocal = false;
+  if (store.user_dashboard_layouts && Object.prototype.hasOwnProperty.call(store.user_dashboard_layouts, cleanKey)) {
+    delete store.user_dashboard_layouts[cleanKey];
+    saveFallbackStore(store);
+    removedLocal = true;
+  }
+
+  await ensurePostgresConnection();
+  let removedPg = false;
+  if (isPostgresReady && pool) {
+    try {
+      await ensureUserDashboardLayoutsTable();
+      const res = await pool.query(`DELETE FROM user_dashboard_layouts WHERE user_key = $1`, [cleanKey]);
+      removedPg = (res.rowCount || 0) > 0;
+    } catch (e: any) {
+      console.warn('[DB] deleteUserDashboardLayoutFromDb pg error:', e?.message || e);
+    }
+  }
+  return removedPg || removedLocal;
+}
+

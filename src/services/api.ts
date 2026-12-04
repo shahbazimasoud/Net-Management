@@ -12,6 +12,10 @@ import {
   ActiveDirectoryConfig,
   AccessPolicy,
   RemoteServer,
+  UserHomeDashboardLayout,
+  HomeWidgetConfig,
+  HomeDashboardPermissions,
+  HomeDashboardTelemetryResponse,
   SslCertificateItem,
   SslCertificatesSummary,
   SslCertificateProbeResult,
@@ -14695,4 +14699,78 @@ export async function runAdLockoutInvestigator(
   }
   return res.json();
 }
+
+export async function fetchHomeDashboardLayout(): Promise<{
+  success: boolean;
+  layout: UserHomeDashboardLayout;
+  isStarterDefault: boolean;
+  permissions: HomeDashboardPermissions;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/layout`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load Home Dashboard layout');
+  }
+  return res.json();
+}
+
+export async function saveHomeDashboardLayout(layout: UserHomeDashboardLayout): Promise<{
+  success: boolean;
+  layout: UserHomeDashboardLayout;
+  permissions: HomeDashboardPermissions;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/layout`,
+    {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ layout }),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to save Home Dashboard layout');
+  }
+  return res.json();
+}
+
+export async function resetHomeDashboardLayout(): Promise<{
+  success: boolean;
+  layout: UserHomeDashboardLayout;
+  permissions: HomeDashboardPermissions;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/layout`,
+    { method: 'DELETE', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to reset Home Dashboard layout');
+  }
+  return res.json();
+}
+
+export async function fetchHomeDashboardTelemetry(
+  widgets: HomeWidgetConfig[]
+): Promise<{ success: boolean } & HomeDashboardTelemetryResponse> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/telemetry`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ widgets }),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch Home Dashboard telemetry');
+  }
+  return res.json();
+}
+
 

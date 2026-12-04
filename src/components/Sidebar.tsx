@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Home,
   LayoutDashboard,
   Network,
   Map,
@@ -65,6 +66,7 @@ const SystemSecurityTriangleIcon: React.FC<{ className?: string }> = ({ classNam
 );
 
 export type ActiveTab =
+  | 'home'
   | 'dashboard'
   | 'devices'
   | 'schematic'
@@ -805,6 +807,74 @@ export const Sidebar: React.FC<SidebarProps> = ({
             effectiveCollapsed ? 'flex flex-col items-center gap-2.5 pt-2' : 'space-y-2'
           }`}
         >
+          {/* Standalone Top-Pinned Home / Dashboard Item (Above All Categories) */}
+          {isTabAllowed('home', effectivePolicy, currentUser) && (
+            effectiveCollapsed ? (
+              <button
+                type="button"
+                onClick={() => {
+                  closeFlyout();
+                  setActiveTab('home');
+                  if (isMobileOpen && onCloseMobile) onCloseMobile();
+                }}
+                title={t('tab_home' as any)}
+                aria-label={t('tab_home' as any)}
+                className={`relative w-11 h-11 rounded-2xl flex items-center justify-center border transition-all duration-200 cursor-pointer shrink-0 group ${
+                  activeTab === 'home'
+                    ? isLightMode
+                      ? 'bg-indigo-50 border-indigo-300 text-indigo-700 shadow-xs'
+                      : 'bg-indigo-600/25 border-indigo-400/50 text-cyan-300 shadow-[0_0_16px_rgba(99,102,241,0.2)]'
+                    : isLightMode
+                    ? 'bg-slate-50/80 border-slate-200/80 text-slate-600 hover:bg-slate-100 hover:border-slate-300'
+                    : 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.09] hover:border-white/20'
+                }`}
+              >
+                {activeTab === 'home' && (
+                  <span
+                    className={`absolute top-2.5 bottom-2.5 w-[3px] rounded-full ${
+                      isRtl ? '-right-1.5' : '-left-1.5'
+                    } ${isLightMode ? 'bg-indigo-600' : 'bg-cyan-400'}`}
+                  />
+                )}
+                <Home className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('home');
+                  if (isMobileOpen && onCloseMobile) onCloseMobile();
+                }}
+                className={`w-full flex items-center justify-between p-2.5 rounded-2xl border text-xs font-bold transition-all cursor-pointer select-none shrink-0 ${
+                  activeTab === 'home'
+                    ? isLightMode
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-300 shadow-xs'
+                      : 'bg-indigo-600/25 text-white border-indigo-500/45 shadow-sm'
+                    : isLightMode
+                    ? 'bg-slate-50/70 text-slate-800 border-slate-200 hover:bg-white hover:border-slate-300'
+                    : 'bg-white/[0.03] text-slate-200 border-white/10 hover:bg-white/10'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`p-1.5 rounded-lg border ${
+                      activeTab === 'home'
+                        ? isLightMode
+                          ? 'bg-indigo-100 text-indigo-700 border-indigo-300'
+                          : 'bg-indigo-500/25 text-cyan-300 border-indigo-400/40'
+                        : isLightMode
+                        ? 'bg-white text-indigo-600 border-slate-200'
+                        : 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30'
+                    }`}
+                  >
+                    <Home className="w-3.5 h-3.5" />
+                  </div>
+                  <span className="truncate">{t('tab_home' as any)}</span>
+                </div>
+              </button>
+            )
+          )}
+
           {visibleNavGroups.map((group) => {
             const isExpanded = expandedGroupIds.includes(group.id);
             const GroupIcon = group.icon;

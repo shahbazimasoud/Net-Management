@@ -343,6 +343,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       targetGroupIds: firstDevGroup ? [firstDevGroup.id] : [],
       targetDeviceIds: [],
       // Page modules
+      canViewHomeDashboard: true,
       canViewDashboard: true,
       canViewTopology: true,
       canViewDevices: true,
@@ -844,11 +845,12 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
   // Helper renderers aligned with all 8 AccessPolicyModal tabs
   const getPermittedViewsSummary = (policy: AccessPolicy) => {
     const isSuper = policy.id === 'policy-super-admin' || (policy.priority || 0) >= 100;
-    const total = 22;
+    const total = 23;
     if (isSuper) {
       return { count: total, total, isSuper: true };
     }
     let count = 0;
+    if (policy.canViewHomeDashboard !== false) count++;
     if (policy.canViewDashboard !== false) count++;
     if (policy.canViewTopology !== false) count++;
     if (policy.canViewDevices !== false) count++;

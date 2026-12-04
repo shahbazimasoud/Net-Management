@@ -69,6 +69,7 @@ import {
   Headphones,
   ShieldBan,
   UserX,
+  LayoutDashboard,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -225,6 +226,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canManageNavigationGovernance:
         initialPolicy.canManageNavigationGovernance ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      canViewHomeDashboard: initialPolicy.canViewHomeDashboard ?? true,
       canViewContracts: initialPolicy.canViewContracts ?? true,
       canViewLicenses: initialPolicy.canViewLicenses ?? true,
       canViewSslCertificates: initialPolicy.canViewSslCertificates ?? true,
@@ -830,6 +832,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canManageNavigationGovernance:
           initialPolicy.canManageNavigationGovernance ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        canViewHomeDashboard: initialPolicy.canViewHomeDashboard ?? true,
         canViewContracts: initialPolicy.canViewContracts ?? true,
         canViewLicenses: initialPolicy.canViewLicenses ?? true,
         canViewSslCertificates: initialPolicy.canViewSslCertificates ?? true,
@@ -2043,6 +2046,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       if (!prev) return prev;
       return {
         ...prev,
+        canViewHomeDashboard: enabled,
         canViewDashboard: enabled,
         canViewTopology: enabled,
         canViewDevices: enabled,
@@ -4415,6 +4419,14 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     {[
+                      {
+                        key: 'canViewHomeDashboard',
+                        labelEn: 'Home / Custom Dashboard',
+                        labelFa: 'خانه / داشبورد اختصاصی',
+                        descEn: 'Customizable landing workspace with personal widgets & charts',
+                        descFa: 'صفحه اصلی پس از ورود با چیدمان ویجت‌ها و نمودارهای شخصی کاربر',
+                        icon: LayoutDashboard,
+                      },
                       {
                         key: 'canViewDashboard',
                         labelEn: 'Dashboard & Metrics',

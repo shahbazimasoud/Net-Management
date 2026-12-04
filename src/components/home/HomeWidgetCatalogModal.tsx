@@ -1,0 +1,440 @@
+import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  X,
+  Minus,
+  Maximize2,
+  Minimize2,
+  Search,
+  Plus,
+  Check,
+  Network,
+  Server,
+  LayoutGrid,
+  BarChart3,
+  PieChart,
+  Hash,
+  Table2,
+} from 'lucide-react';
+import {
+  HomeDashboardPermissions,
+  HomeWidgetCategory,
+  HomeWidgetChartMode,
+  HomeWidgetId,
+  HomeWidgetSize,
+} from '../../types';
+import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+
+export interface HomeWidgetDefinition {
+  widgetId: HomeWidgetId;
+  category: HomeWidgetCategory;
+  titleEn: string;
+  titleFa: string;
+  descriptionEn: string;
+  descriptionFa: string;
+  supportedModes: HomeWidgetChartMode[];
+  defaultMode: HomeWidgetChartMode;
+  defaultSize: HomeWidgetSize;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
+  {
+    widgetId: 'devices_status',
+    category: 'infra',
+    titleEn: 'Added Network Devices & Online Status',
+    titleFa: 'تجهیزات شبکه اضافه‌شده و وضعیت آنلاین',
+    descriptionEn:
+      'Live count of enrolled switches, routers, APs, and firewalls split by online/offline reachability.',
+    descriptionFa:
+      'نمایش تعداد کل سوییچ‌ها، روترها، اکسس‌پوینت‌ها و فایروال‌های ثبت‌شده به تفکیک برخط و آفلاین.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '1',
+    icon: Network,
+  },
+  {
+    widgetId: 'servers_fleet',
+    category: 'infra',
+    titleEn: 'Windows & Linux Servers Fleet',
+    titleFa: 'تعداد سرورهای ویندوزی و لینوکسی',
+    descriptionEn:
+      'Distribution of enrolled remote servers across Windows and Linux operating systems with service tags.',
+    descriptionFa:
+      'تفکیک سرورهای ریموت ثبت‌شده به تفکیک سیستم‌عامل ویندوز و لینوکس همراه با وضعیت و سرویس‌ها.',
+    supportedModes: ['bar', 'donut', 'number', 'table'],
+    defaultMode: 'bar',
+    defaultSize: '1',
+    icon: Server,
+  },
+];
+
+interface HomeWidgetCatalogModalProps {
+  isOpen: boolean;
+  isLightMode: boolean;
+  isEn: boolean;
+  permissions: HomeDashboardPermissions;
+  existingWidgetIds: HomeWidgetId[];
+  onAddWidget: (def: HomeWidgetDefinition, mode: HomeWidgetChartMode, size: HomeWidgetSize) => void;
+  onClose: () => void;
+  onMinimize: () => void;
+}
+
+export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
+  isOpen,
+  isLightMode,
+  isEn,
+  permissions,
+  existingWidgetIds,
+  onAddWidget,
+  onClose,
+  onMinimize,
+}) => {
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | HomeWidgetCategory>('all');
+  const [selectedModes, setSelectedModes] = useState<Record<string, HomeWidgetChartMode>>({});
+  const [selectedSizes, setSelectedSizes] = useState<Record<string, HomeWidgetSize>>({});
+
+  const visibleWidgets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return HOME_WIDGET_CATALOG.filter((item) => {
+      if (item.widgetId === 'devices_status' && !permissions.canViewDevicesWidget) return false;
+      if (item.widgetId === 'servers_fleet' && !permissions.canViewServersWidget) return false;
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        item.titleEn.toLowerCase().includes(q) ||
+        item.titleFa.toLowerCase().includes(q) ||
+        item.descriptionEn.toLowerCase().includes(q) ||
+        item.descriptionFa.toLowerCase().includes(q)
+      );
+    });
+  }, [searchQuery, categoryFilter, permissions]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  const modeMeta: Record<HomeWidgetChartMode, { labelEn: string; labelFa: string; icon: any }> = {
+    number: { labelEn: 'Numeric KPI', labelFa: 'عددی', icon: Hash },
+    bar: { labelEn: 'Bar Chart', labelFa: 'میله‌ای', icon: BarChart3 },
+    donut: { labelEn: 'Donut Chart', labelFa: 'دایره‌ای', icon: PieChart },
+    table: { labelEn: 'List / Table', labelFa: 'لیست', icon: Table2 },
+  };
+
+  return createPortal(
+    <div
+      dir={isEn ? 'ltr' : 'rtl'}
+      className="fixed top-0 left-0 right-0 bottom-8 z-[999990] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-2 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`flex flex-col border overflow-hidden transition-all ${
+          isMaximized
+            ? 'w-full h-full rounded-none'
+            : 'w-full max-w-4xl max-h-full rounded-2xl shadow-2xl'
+        } ${
+          isLightMode
+            ? 'bg-white border-slate-200 text-slate-900'
+            : 'bg-slate-900 border-slate-800 text-slate-100'
+        }`}
+      >
+        {/* Header with mandatory 3 controls (Minimize, Maximize/Restore, Close) */}
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 border-b shrink-0 ${
+            isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/80 border-slate-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-500 shrink-0">
+              <LayoutGrid className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold truncate">
+                {isEn ? 'Add Dashboard Widget' : 'افزودن ویجت به داشبورد خانه'}
+              </h3>
+              <p className={`text-xs truncate ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                {isEn
+                  ? 'Select live telemetry widgets and choose your preferred chart type.'
+                  : 'ویجت‌های زنده مورد نیاز را انتخاب کرده و نوع نمایش عددی یا نمودار را تنظیم کنید.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onMinimize}
+              title={isEn ? 'Minimize to Dock' : 'مینیمایز به نوار پایین'}
+              className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMaximized((prev) => !prev)}
+              title={
+                isMaximized
+                  ? isEn
+                    ? 'Exit Fullscreen'
+                    : 'خروج از تمام‌صفحه'
+                  : isEn
+                  ? 'Fullscreen'
+                  : 'تمام‌صفحه'
+              }
+              className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              title={isEn ? 'Close' : 'بستن'}
+              className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-600 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/40'
+              }`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Search & Filter Toolbar */}
+        <div
+          className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+            isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+            <div className="relative flex-1">
+              <Search
+                className={`w-4 h-4 absolute top-2.5 ${isEn ? 'left-3' : 'right-3'} ${
+                  isLightMode ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isEn ? 'Search widgets...' : 'جستجو در لیست ویجت‌ها...'}
+                className={`w-full ${isEn ? 'pl-9 pr-3' : 'pr-9 pl-3'} py-2 rounded-lg border text-xs outline-none ${
+                  isLightMode
+                    ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-500'
+                    : 'bg-slate-950 border-slate-700 text-slate-100 focus:border-indigo-500'
+                }`}
+              />
+            </div>
+            <FieldInfoTooltip
+              isLightMode={isLightMode}
+              isEn={isEn}
+              title={isEn ? 'Widget Catalog Filtering' : 'فیلتر و انتخاب ویجت‌ها'}
+              infoWhatEn="Search and filter widgets permitted by your PostgreSQL RBAC policy."
+              infoWhatFa="ابزار جستجو و انتخاب ویجت‌های مجاز بر اساس سطح دسترسی شما در سیستم."
+              infoWhyEn="Helps each operator tailor their personal Home Dashboard without unused metrics."
+              infoWhyFa="امکان ساخت داشبورد اختصاصی برای هر کاربر مطابق وظایف روزانه را فراهم می‌کند."
+              infoExampleEn="Choose Donut Chart for Device Status and Bar Chart for Windows/Linux Servers."
+              infoExampleFa="برای مثال نمودار دایره‌ای برای تجهیزات آنلاین و نمودار میله‌ای برای تفکیک سرورها."
+            />
+          </div>
+
+          <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950">
+            {(
+              [
+                { id: 'all', en: 'All', fa: 'همه' },
+                { id: 'infra', en: 'Infrastructure', fa: 'زیرساخت و سرورها' },
+              ] as const
+            ).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  categoryFilter === cat.id
+                    ? isLightMode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'bg-indigo-600 text-white'
+                    : isLightMode
+                    ? 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {isEn ? cat.en : cat.fa}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Widget Grid */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 custom-scrollbar">
+          {visibleWidgets.length === 0 ? (
+            <div
+              className={`rounded-xl border p-8 text-center text-xs ${
+                isLightMode ? 'bg-slate-50 border-slate-200 text-slate-600' : 'bg-slate-950/60 border-slate-800 text-slate-400'
+              }`}
+            >
+              {isEn
+                ? 'No widgets match your filter or RBAC permissions.'
+                : 'ویجتی متناسب با جستجو یا سطح دسترسی شما یافت نشد.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {visibleWidgets.map((def) => {
+                const Icon = def.icon;
+                const activeMode = selectedModes[def.widgetId] || def.defaultMode;
+                const activeSize = selectedSizes[def.widgetId] || def.defaultSize;
+                const instanceCount = existingWidgetIds.filter((id) => id === def.widgetId).length;
+
+                return (
+                  <div
+                    key={def.widgetId}
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-4 ${
+                      isLightMode
+                        ? 'bg-slate-50/70 border-slate-200'
+                        : 'bg-slate-950/70 border-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-bold truncate">
+                              {isEn ? def.titleEn : def.titleFa}
+                            </h4>
+                            <div
+                              className={`text-[11px] flex items-center gap-1.5 ${
+                                isLightMode ? 'text-slate-500' : 'text-slate-400'
+                              }`}
+                            >
+                              <span>
+                                {def.category === 'infra'
+                                  ? isEn
+                                    ? 'Infrastructure'
+                                    : 'زیرساخت'
+                                  : def.category === 'ad'
+                                  ? 'Active Directory'
+                                  : 'FortiGate'}
+                              </span>
+                              {instanceCount > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-emerald-500 font-medium">
+                                    {isEn ? `Added (${instanceCount})` : `افزوده‌شده (${instanceCount})`}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p
+                        className={`text-xs leading-relaxed ${
+                          isLightMode ? 'text-slate-600' : 'text-slate-400'
+                        }`}
+                      >
+                        {isEn ? def.descriptionEn : def.descriptionFa}
+                      </p>
+                    </div>
+
+                    <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {def.supportedModes.map((mode) => {
+                            const meta = modeMeta[mode];
+                            const ModeIcon = meta.icon;
+                            const isSel = activeMode === mode;
+                            return (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedModes((prev) => ({ ...prev, [def.widgetId]: mode }))
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                  isSel
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : isLightMode
+                                    ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                <ModeIcon className="w-3 h-3" />
+                                <span>{isEn ? meta.labelEn : meta.labelFa}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          {(['1', '2', '3'] as HomeWidgetSize[]).map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() =>
+                                setSelectedSizes((prev) => ({ ...prev, [def.widgetId]: sz }))
+                              }
+                              className={`px-2 py-1 rounded-md text-[11px] font-mono border cursor-pointer ${
+                                activeSize === sz
+                                  ? 'bg-cyan-600 border-cyan-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {sz === '1'
+                                ? isEn
+                                  ? '1/3'
+                                  : '۱ ستون'
+                                : sz === '2'
+                                ? isEn
+                                  ? '2/3'
+                                  : '۲ ستون'
+                                : isEn
+                                ? 'Full'
+                                : 'تمام‌عرض'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onAddWidget(def, activeMode, activeSize)}
+                        className="w-full py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        {instanceCount > 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                        <span>
+                          {instanceCount > 0
+                            ? isEn
+                              ? 'Add Another Instance'
+                              : 'افزودن یک نمونه دیگر به داشبورد'
+                            : isEn
+                            ? 'Add to My Dashboard'
+                            : 'افزودن به داشبورد من'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+};

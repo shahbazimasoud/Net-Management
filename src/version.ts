@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.544.0';
+export const APP_VERSION = '1.545.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.545.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن صفحه اصلی «خانه / داشبورد شخصی‌سازی‌شده» در بالای منو با ذخیره چیدمان در PostgreSQL و ویجت‌های زیرساخت (فاز ۱)',
+    title_en: 'Add Customizable Home / Dashboard Landing Page with PostgreSQL Per-User Persistence & Infrastructure Widgets (Phase 1)',
+    changes: [
+      'افزودن آیتم مستقل **`خانه / داشبورد`** در بالاترین بخش منوی کناری (بالاتر از همه دسته‌بندی‌ها) و تنظیم آن به‌عنوان صفحه ورود پیش‌فرض پس از لاگین با حفظ داشبورد وضعیت شبکه قبلی.',
+      'ایجاد جدول `user_dashboard_layouts` در PostgreSQL و سرویس **`homeDashboardService.ts`** به‌همراه APIهای `/api/dashboard/home/layout` و `/api/dashboard/home/telemetry` برای ذخیره اختصاصی چیدمان هر کاربر.',
+      'طراحی صفحه **`HomeDashboardView.tsx`** و کاتالوگ استاندارد **`HomeWidgetCatalogModal.tsx`** (با قابلیت مینیمایز، تمام‌صفحه و جستجو) برای افزودن، حذف، جابجایی، تغییر عرض و انتخاب حالت نمایش **عددی (KPI)**، **نمودار میله‌ای (Bar)**، **نمودار دایره‌ای (Donut)** یا **جدول**.',
+      'پیاده‌سازی ویجت‌های زنده فاز ۱ شامل **تعداد تجهیزات اضافه‌شده و وضعیت آنلاین/آفلاین** و **تعداد سرورهای ویندوزی و لینوکسی** منطبق با دامنه دسترسی کاربر در PostgreSQL (`canViewHomeDashboard`).'
+    ],
+    changes_en: [
+      'Added standalone top-pinned **Home / Dashboard** navigation item above all sidebar categories and set it as the post-login landing page while preserving the existing Network Dashboard view.',
+      'Added `user_dashboard_layouts` PostgreSQL persistence and **`homeDashboardService.ts`** backend with `/api/dashboard/home/layout` and `/api/dashboard/home/telemetry` endpoints.',
+      'Built **`HomeDashboardView.tsx`** and Universal Modal-compliant **`HomeWidgetCatalogModal.tsx`** supporting per-user widget add/remove, width resizing, reordering, and inline **Numeric KPI / Bar Chart / Donut Chart / Table** mode switching.',
+      'Implemented live Phase 1 infrastructure widgets (**Added Devices & Online Status** and **Windows & Linux Servers Fleet**) plus `canViewHomeDashboard` PostgreSQL RBAC policy controls.'
+    ]
+  },
   {
     version: '1.544.0',
     releaseDate: '2026-12-04',

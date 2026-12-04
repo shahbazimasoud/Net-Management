@@ -954,6 +954,7 @@ export interface AccessPolicy {
   allowedDeviceIds?: string[] | null;
   allowedServerIds?: string[] | null;
   // Page / Module Access: Where can they go?
+  canViewHomeDashboard?: boolean;
   canViewDashboard: boolean;
   canViewTopology: boolean;
   canViewDevices: boolean;
@@ -9298,3 +9299,118 @@ export interface ExternalApiTestResult {
   responsePreview?: string;
   testedAt: string;
 }
+
+// ============================================================================
+// CUSTOMIZABLE HOME / DASHBOARD WIDGETS & PER-USER LAYOUT TYPES
+// ============================================================================
+
+export type HomeWidgetId =
+  | 'devices_status'
+  | 'servers_fleet'
+  | 'ad_locked_users'
+  | 'ad_password_expiring'
+  | 'ad_password_expired'
+  | 'fortigate_ports'
+  | 'fortigate_auth_users'
+  | 'forticlient_vpn_users'
+  | 'forticlient_top_durations'
+  | 'fortigate_top_bandwidth';
+
+export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
+export type HomeWidgetSize = '1' | '2' | '3';
+export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate';
+
+export interface HomeWidgetConfig {
+  instanceId: string;
+  widgetId: HomeWidgetId;
+  chartMode: HomeWidgetChartMode;
+  size: HomeWidgetSize;
+  connectorId?: string;
+  selectedInterfaces?: string[];
+  expiryDays?: 3 | 7 | 30;
+  topLimit?: number;
+  titleOverride?: string;
+}
+
+export interface UserHomeDashboardLayout {
+  version: number;
+  autoRefreshSeconds: number;
+  widgets: HomeWidgetConfig[];
+  updatedAt: string;
+}
+
+export interface HomeDashboardPermissions {
+  canViewHomeDashboard: boolean;
+  canViewDevicesWidget: boolean;
+  canViewServersWidget: boolean;
+  canViewAdWidgets: boolean;
+  canViewFortigateWidgets: boolean;
+}
+
+export interface DevicesStatusWidgetData {
+  total: number;
+  online: number;
+  offline: number;
+  availabilityPct: number;
+  byType: {
+    switch: number;
+    router: number;
+    access_point: number;
+    firewall: number;
+    other: number;
+  };
+  onlineByType: {
+    switch: number;
+    router: number;
+    access_point: number;
+    firewall: number;
+    other: number;
+  };
+  devices: Array<{
+    id: string;
+    name: string;
+    ip: string;
+    type: string;
+    vendor: string;
+    isOnline: boolean;
+    latencyMs: number | null;
+    lastSeen: string | null;
+  }>;
+}
+
+export interface ServersFleetWidgetData {
+  total: number;
+  linuxCount: number;
+  windowsCount: number;
+  otherCount: number;
+  linuxOnlineCount: number;
+  windowsOnlineCount: number;
+  servers: Array<{
+    id: string;
+    name: string;
+    ip: string;
+    osType: 'linux' | 'windows' | 'other';
+    port: number;
+    isOnline: boolean | null;
+    hasWeb: boolean;
+    hasDb: boolean;
+    description: string;
+  }>;
+}
+
+export interface HomeWidgetTelemetryResult {
+  instanceId: string;
+  widgetId: HomeWidgetId;
+  status: 'ok' | 'unconfigured' | 'forbidden' | 'error';
+  collectedAt: string;
+  errorEn?: string;
+  errorFa?: string;
+  data?: DevicesStatusWidgetData | ServersFleetWidgetData | Record<string, any>;
+}
+
+export interface HomeDashboardTelemetryResponse {
+  collectedAt: string;
+  permissions: HomeDashboardPermissions;
+  results: Record<string, HomeWidgetTelemetryResult>;
+}
+
