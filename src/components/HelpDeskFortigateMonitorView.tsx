@@ -28,8 +28,6 @@ import {
 } from 'lucide-react';
 import {
   exportFortigateMonitorReport,
-  fetchFortigateMonitorConnectors,
-  fetchFortigateMonitorLive,
   FortigateMonitorAuthUser,
   FortigateMonitorSnapshot,
   FortigateMonitorTopUser,
@@ -38,7 +36,6 @@ import {
   FortigateMonitorVpnUser,
   FortigateMonitorWanLink,
   FortigateMonitorWindow,
-  HelpdeskFortigateConnectorOption,
   triggerFortigateMonitorDeauth,
 } from '../services/api';
 import { bindHelpdeskRamOwner, patchHelpdeskRamSnapshot } from '../services/helpdeskRamSession';
@@ -46,6 +43,17 @@ import {
   getHelpdeskFortigateRamSnapshot,
   patchHelpdeskFortigateRamSnapshot,
 } from '../services/helpdeskFortigateRamSession';
+import {
+  bindFortigateMonitorCacheOwner,
+  ensureFortigateMonitorConnectors,
+  fetchFortigateMonitorBucket,
+  FortigateLiveTrendPoint,
+  FortigateMonitorPollInterval,
+  getFortigateMonitorSessionSnapshot,
+  makeFortigateMonitorBucketKey,
+  setFortigateMonitorSelection,
+  subscribeFortigateMonitorCache,
+} from '../services/fortigateMonitorSessionCache';
 import { isTabAllowed } from '../services/settingsStorage';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -68,17 +76,12 @@ interface HelpDeskFortigateMonitorViewProps {
 }
 
 type TimeRangeMode = FortigateMonitorWindow;
-type LivePollInterval = 0 | 5000 | 10000 | 30000;
+type LivePollInterval = FortigateMonitorPollInterval;
+type LiveTrendPoint = FortigateLiveTrendPoint;
 
-interface LiveTrendPoint {
-  timestamp: string;
-  txBps: number | null;
-  rxBps: number | null;
-  authUsers: number;
-  vpnUsers: number;
-  activeSessions: number;
-  focusedUserBytes?: number;
-}
+const EMPTY_TREND: LiveTrendPoint[] = [];
+const EMPTY_USER_SERIES: Record<string, LiveTrendPoint[]> = {};
+const EMPTY_IFACE_SERIES: Record<string, FortigateMonitorTrafficHistoryPoint[]> = {};
 
 const IPV4_REGEX =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
@@ -159,20 +162,56 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
       : effectivePolicy?.canViewHelpdeskFortigate === true) ||
     isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy || undefined, currentUser);
 
-  const [connectors, setConnectors] = useState<HelpdeskFortigateConnectorOption[]>([]);
-  const [selectedConnectorId, setSelectedConnectorId] = useState<string>('');
-  const [selectedVdom, setSelectedVdom] = useState<string>('');
-  const [timeRange, setTimeRange] = useState<TimeRangeMode>('live');
-  const [pollIntervalMs, setPollIntervalMs] = useState<LivePollInterval>(10000);
+  const ownerUserKey = currentUser?.id || currentUser?.username || null;
+  const [sessionState, setSessionState] = useState(() => {
+    bindFortigateMonitorCacheOwner(ownerUserKey);
+    return getFortigateMonitorSessionSnapshot();
+  });
+
+  useEffect(() => {
+    bindFortigateMonitorCacheOwner(ownerUserKey);
+    setSessionState(getFortigateMonitorSessionSnapshot());
+    return subscribeFortigateMonitorCache(() => {
+      setSessionState(getFortigateMonitorSessionSnapshot());
+    });
+  }, [ownerUserKey]);
+
+  const connectors = sessionState.connectors;
+  const selectedConnectorId = sessionState.selectedConnectorId;
+  const selectedVdom = sessionState.selectedVdom;
+  const timeRange = sessionState.timeRange;
+  const pollIntervalMs = sessionState.pollIntervalMs;
+  const focusUser = sessionState.focusUser;
+  const serverCanExportReports = sessionState.canExportReports;
+
+  const setSelectedConnectorId = useCallback((id: string) => {
+    setFortigateMonitorSelection({ selectedConnectorId: id });
+  }, []);
+  const setSelectedVdom = useCallback((vdom: string) => {
+    setFortigateMonitorSelection({ selectedVdom: vdom });
+  }, []);
+  const setTimeRange = useCallback((mode: TimeRangeMode) => {
+    setFortigateMonitorSelection({ timeRange: mode });
+  }, []);
+  const setPollIntervalMs = useCallback((ms: LivePollInterval) => {
+    setFortigateMonitorSelection({ pollIntervalMs: ms });
+  }, []);
+  const setFocusUser = useCallback((usr: string) => {
+    setFortigateMonitorSelection({ focusUser: usr });
+  }, []);
+
+  const activeBucketKey = useMemo(
+    () => makeFortigateMonitorBucketKey(selectedConnectorId, selectedVdom, timeRange),
+    [selectedConnectorId, selectedVdom, timeRange]
+  );
+  const activeBucket = activeBucketKey ? sessionState.buckets[activeBucketKey] : undefined;
+
+  const liveSnapshot = activeBucket?.snapshot ?? null;
+  const liveSeries = activeBucket?.liveSeries ?? EMPTY_TREND;
+  const perUserLiveSeries = activeBucket?.perUserLiveSeries ?? EMPTY_USER_SERIES;
+  const perInterfaceLiveSeries = activeBucket?.perInterfaceLiveSeries ?? EMPTY_IFACE_SERIES;
 
   const { dockModal } = useModalDock();
-
-  const [liveSnapshot, setLiveSnapshot] = useState<FortigateMonitorSnapshot | null>(null);
-  const [liveSeries, setLiveSeries] = useState<LiveTrendPoint[]>([]);
-  const [perUserLiveSeries, setPerUserLiveSeries] = useState<Record<string, LiveTrendPoint[]>>({});
-  const [perInterfaceLiveSeries, setPerInterfaceLiveSeries] = useState<
-    Record<string, FortigateMonitorTrafficHistoryPoint[]>
-  >({});
 
   // Per-Interface Bandwidth Modal state
   const [interfaceChartTarget, setInterfaceChartTarget] = useState<FortigateMonitorWanLink | null>(null);
@@ -194,12 +233,16 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [deauthBusyKey, setDeauthBusyKey] = useState<string | null>(null);
   const [deauthNotice, setDeauthNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [loading, setLoading] = useState<boolean>(false);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Single-user focus mode
-  const [focusUser, setFocusUser] = useState<string>('');
+  const loading = Boolean(
+    (sessionState.connectorsLoading && connectors.length === 0) ||
+      (activeBucketKey && sessionState.initialLoadKeys.includes(activeBucketKey) && !liveSnapshot)
+  );
+  const refreshing = Boolean(
+    activeBucketKey && sessionState.inFlightKeys.includes(activeBucketKey) && Boolean(liveSnapshot)
+  );
+  const errorMsg = isEn
+    ? activeBucket?.errorEn || sessionState.connectorsErrorEn
+    : activeBucket?.errorFa || sessionState.connectorsErrorFa;
 
   // Filters inside tables
   const [authSearch, setAuthSearch] = useState<string>('');
@@ -212,12 +255,12 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
 
   // RBAC-gated HTML & PDF export states
-  const [serverCanExportReports, setServerCanExportReports] = useState<boolean | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'html' | 'pdf' | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Chart hover index
+  // Chart hover index & document visibility trigger
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [visibilityTick, setVisibilityTick] = useState<number>(0);
 
   const canExportReports = useMemo(() => {
     if (!canAccessMonitor) return false;
@@ -261,156 +304,113 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     [currentUser?.id, currentUser?.username, onNavigateToEndpointHelpdesk]
   );
 
-  // Load connectors on mount
+  // Ensure connectors are loaded (instant no-op if already prefetched at login)
   useEffect(() => {
     if (!canAccessMonitor) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const connRes = await fetchFortigateMonitorConnectors();
-        if (cancelled) return;
-        const list = Array.isArray(connRes.connectors) ? connRes.connectors : [];
-        setConnectors(list);
-        if (typeof connRes.canExportReports === 'boolean') {
-          setServerCanExportReports(connRes.canExportReports);
-        }
-        if (list.length > 0) {
-          setSelectedConnectorId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0].id));
-        }
-      } catch (err: any) {
-        if (!cancelled) setErrorMsg(err?.message || 'Failed to load FortiGate connectors');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [canAccessMonitor]);
+    if (sessionState.connectorsLoaded && sessionState.connectors.length > 0) return;
+    if (sessionState.connectorsLoading) return;
+    void ensureFortigateMonitorConnectors(false);
+  }, [canAccessMonitor, sessionState.connectorsLoaded, sessionState.connectors.length, sessionState.connectorsLoading]);
 
   // Restore minimized Interface Chart Modal if user returns via ToolsDock
   useEffect(() => {
     const restored = consumePendingInterfaceChartRestore();
     if (restored) {
-      if (restored.connectorId) setSelectedConnectorId(restored.connectorId);
-      if (restored.vdom) setSelectedVdom(restored.vdom);
+      if (restored.connectorId || restored.vdom) {
+        setFortigateMonitorSelection({
+          ...(restored.connectorId ? { selectedConnectorId: restored.connectorId } : {}),
+          ...(restored.vdom ? { selectedVdom: restored.vdom } : {}),
+        });
+      }
       setInterfaceChartInitWindow(restored.windowMode);
       setInterfaceChartInitSeries(restored.liveSeries);
       setInterfaceChartTarget(restored.iface);
     }
   }, []);
 
-  // FortiGate-native telemetry runner (Live or FortiGate native 1h / 24h / 7d window)
-  const runMonitorFetch = useCallback(
-    async (opts?: { isInitial?: boolean }) => {
-      if (!canAccessMonitor || !selectedConnectorId) return;
-      if (opts?.isInitial) setLoading(true);
-      else setRefreshing(true);
-      setErrorMsg(null);
-      try {
-        const res = await fetchFortigateMonitorLive({
-          connectorId: selectedConnectorId,
-          vdom: selectedVdom || undefined,
-          window: timeRange,
-        });
-        const snap = res.data;
-        setLiveSnapshot(snap);
-        if (timeRange === 'live') {
-          setLiveSeries((prev) => {
-            const nextPt: LiveTrendPoint = {
-              timestamp: snap.collectedAt,
-              txBps: snap.wanSummary?.totalTxBps ?? null,
-              rxBps: snap.wanSummary?.totalRxBps ?? null,
-              authUsers: snap.counts?.authenticatedUsers ?? 0,
-              vpnUsers: snap.counts?.vpnUsers ?? 0,
-              activeSessions: snap.counts?.activeSessions ?? 0,
-            };
-            const merged = [...prev, nextPt];
-            return merged.slice(-45);
-          });
-
-          // Track genuine per-user Live sample history so Focus mode Bandwidth Timeline draws real curves
-          setPerUserLiveSeries((prev) => {
-            const nextMap = { ...prev };
-            for (const u of snap.topUsers || []) {
-              const pt: LiveTrendPoint = {
-                timestamp: snap.collectedAt,
-                txBps: u.txBps ?? null,
-                rxBps: u.rxBps ?? null,
-                authUsers: u.isAuthenticated ? 1 : 0,
-                vpnUsers: u.isVpnConnected ? 1 : 0,
-                activeSessions: u.sessionCount ?? 0,
-                focusedUserBytes: u.totalBytes,
-              };
-              const keys = new Set<string>(
-                [u.key, normalizeUserKey(u.username), u.primaryIp].filter(Boolean)
-              );
-              for (const k of keys) {
-                const existing = nextMap[k] || [];
-                nextMap[k] = [...existing, pt].slice(-45);
-              }
-            }
-            return nextMap;
-          });
-
-          // Track genuine per-interface Live sample history for the Interface Chart modal
-          setPerInterfaceLiveSeries((prev) => {
-            const nextMap = { ...prev };
-            for (const iface of snap.interfaces || []) {
-              const existing = nextMap[iface.name] || [];
-              nextMap[iface.name] = [
-                ...existing,
-                {
-                  timestamp: snap.collectedAt,
-                  txBps: iface.txBps ?? null,
-                  rxBps: iface.rxBps ?? null,
-                },
-              ].slice(-45);
-            }
-            return nextMap;
-          });
-        }
-      } catch (err: any) {
-        setErrorMsg(
-          isEn
-            ? err?.message || 'Failed to collect FortiGate telemetry.'
-            : err?.errorFa || err?.message || 'خطا در دریافت تلمتری فورتی‌گیت.'
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+  // Resume timer smoothly if browser tab was hidden and returns to foreground
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setVisibilityTick((n) => n + 1);
       }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
+  // FortiGate-native telemetry runner (writes directly into persistent RAM cache)
+  const runMonitorFetch = useCallback(
+    async (opts?: { isInitial?: boolean; force?: boolean }) => {
+      if (!canAccessMonitor || !selectedConnectorId) return;
+      await fetchFortigateMonitorBucket({
+        connectorId: selectedConnectorId,
+        vdom: selectedVdom,
+        window: timeRange,
+        isInitial: opts?.isInitial,
+        force: opts?.force ?? !opts?.isInitial,
+      });
     },
-    [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, isEn]
+    [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange]
   );
 
-  // Trigger fetch on connector / VDOM / FortiGate window changes
+  // Trigger initial fetch ONLY when the selected bucket has no cached snapshot yet
+  // (returning from another tab renders cached data immediately without reloading from scratch)
+  const hasCachedSnapshotForSelection = Boolean(activeBucket?.snapshot);
   useEffect(() => {
     if (!canAccessMonitor || !selectedConnectorId) return;
-    if (timeRange === 'live') {
-      setLiveSeries([]);
-      setPerUserLiveSeries({});
-      setPerInterfaceLiveSeries({});
-    }
-    void runMonitorFetch({ isInitial: true });
-  }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, runMonitorFetch]);
+    if (hasCachedSnapshotForSelection) return;
+    void fetchFortigateMonitorBucket({
+      connectorId: selectedConnectorId,
+      vdom: selectedVdom,
+      window: timeRange,
+      isInitial: true,
+      force: false,
+    });
+  }, [canAccessMonitor, selectedConnectorId, selectedVdom, timeRange, hasCachedSnapshotForSelection]);
 
-  // Auto-poll interval in Live mode (+ rapid baseline 2nd sample so delta Mbps populates immediately)
+  // Auto-poll interval in Live mode anchored to lastFetchedAtMs
+  // Strictly honors the interval configured on this page (5s / 10s / 30s / Manual Only)
   const needsBaselineDelta = useMemo(() => {
     if (!liveSnapshot || timeRange !== 'live') return false;
     return liveSnapshot.wanSummary.totalTxBps === null && liveSeries.length <= 1;
   }, [liveSnapshot, liveSeries.length, timeRange]);
 
+  const lastFetchedAtMs = activeBucket?.lastFetchedAtMs ?? 0;
   useEffect(() => {
     if (!canAccessMonitor || !selectedConnectorId || timeRange !== 'live') return;
+    if (!hasCachedSnapshotForSelection) return;
     if (!pollIntervalMs && !needsBaselineDelta) return;
 
-    const delay = needsBaselineDelta ? 1600 : pollIntervalMs;
-    if (!delay) return;
+    const targetInterval = needsBaselineDelta ? 1600 : pollIntervalMs;
+    if (!targetInterval) return;
+
+    const elapsedMs = lastFetchedAtMs ? Math.max(0, Date.now() - lastFetchedAtMs) : 0;
+    const delay = Math.max(0, targetInterval - elapsedMs);
+
     const timer = window.setTimeout(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void runMonitorFetch({ isInitial: false });
+      void fetchFortigateMonitorBucket({
+        connectorId: selectedConnectorId,
+        vdom: selectedVdom,
+        window: 'live',
+        isInitial: false,
+        force: false,
+      });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [canAccessMonitor, selectedConnectorId, timeRange, pollIntervalMs, needsBaselineDelta, liveSeries.length, runMonitorFetch]);
+  }, [
+    canAccessMonitor,
+    selectedConnectorId,
+    selectedVdom,
+    timeRange,
+    pollIntervalMs,
+    needsBaselineDelta,
+    hasCachedSnapshotForSelection,
+    lastFetchedAtMs,
+    visibilityTick,
+  ]);
 
   // RBAC-gated HTML & PDF export runner (hidden print iframe avoids window.open blockers)
   const handleExportReport = async (format: 'html' | 'pdf') => {

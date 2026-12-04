@@ -61,6 +61,10 @@ import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchL
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
 import { HelpDeskFortigateMonitorView } from './components/HelpDeskFortigateMonitorView';
 import { wipeHelpdeskFortigateRamOnLogout } from './services/helpdeskFortigateRamSession';
+import {
+  warmupFortigateMonitorOnLogin,
+  wipeFortigateMonitorCacheOnLogout,
+} from './services/fortigateMonitorSessionCache';
 import { NetworkToolsMenu } from './components/tools/NetworkToolsMenu';
 import { ToolsDock, StandardModalId, MinimizedStandardModal } from './components/tools/ToolsDock';
 import { NetworkToolId, ActiveToolState } from './components/tools/types';
@@ -136,6 +140,7 @@ import { AccessPolicy, LocalGroup, DeviceGroup, ActiveDirectoryConfig, PanelGene
 import {
   isDeviceActionPermitted,
   evaluateDeviceActionDecision,
+  isUserDomainAdmin,
   isUserSuperAdmin,
   isTemplateApplyPermitted,
   canUserManageSessionRecordingSettings,
@@ -839,9 +844,9 @@ export default function App() {
     };
   }, [isAuthenticated]);
 
-  // Wipe volatile HelpDesk RAM sessions on logout
+  // Wipe volatile HelpDesk RAM sessions on logout & prefetch FortiGate Live Monitor on login
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !user) {
       wipeHelpdeskRamOnLogout();
       wipeHelpdeskUserRamOnLogout();
       wipeHelpdeskGroupRamOnLogout();
@@ -849,8 +854,26 @@ export default function App() {
       wipeHelpdeskAdInvestigatorRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
+      wipeFortigateMonitorCacheOnLogout();
+      return;
     }
-  }, [isAuthenticated]);
+
+    const canMonitor =
+      isUserSuperAdmin(user, effectivePolicy) ||
+      isUserDomainAdmin(user) ||
+      (Boolean(effectivePolicy) &&
+        ((effectivePolicy.canViewHelpdeskFortigateMonitor !== undefined
+          ? effectivePolicy.canViewHelpdeskFortigateMonitor === true
+          : effectivePolicy.canViewHelpdeskFortigate === true) ||
+          isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, user)));
+
+    if (canMonitor) {
+      void warmupFortigateMonitorOnLogin(
+        String(user.id || user.username || ''),
+        true
+      );
+    }
+  }, [isAuthenticated, user, effectivePolicy]);
 
   // Session Inactivity Auto-Logout across entire panel
   useEffect(() => {

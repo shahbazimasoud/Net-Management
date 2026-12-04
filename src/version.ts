@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.551.0';
+export const APP_VERSION = '1.552.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.552.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'پیش‌بارگذاری داده‌های مانیتور زنده فورتی‌گیت در زمان لاگین و حفظ وضعیت کش در تغییر صفحات',
+    title_en: 'Prefetch FortiGate Live Monitor Telemetry at Login and Persist Cached State Across Tab Switches',
+    changes: [
+      'ایجاد سرویس **`fortigateMonitorSessionCache.ts`** برای نگهداری ایزوله داده‌های مانیتور زنده فورتی‌گیت در حافظه RAM اختصاصی هر کاربر (`bindFortigateMonitorCacheOwner` و پاک‌سازی کامل در خروج `wipeFortigateMonitorCacheOnLogout`) بدون بازتولید یا نشت اطلاعات بین حساب‌ها.',
+      'افزودن پیش‌بارگذاری خودکار در پس‌زمینه هنگام ورود کاربر مجاز (**`warmupFortigateMonitorOnLogin`** در **`App.tsx`**) برای دریافت لیست کانکتورها و اولین اسنپ‌شات ترافیک/کاربران فورتی‌گیت پیش از باز کردن صفحه.',
+      'به‌روزرسانی **`HelpDeskFortigateMonitorView.tsx`** برای نمایش فوری داده‌ها و نمودارهای کش‌شده هنگام بازگشت از صفحات دیگر بدون بارگذاری مجدد از ابتدا، همراه با زمان‌بندی دقیق بروزرسانی‌های بعدی بر اساس بازه زمانی انتخاب‌شده در همان صفحه (`5s`، `10s`، `30s` یا `دستی`).'
+    ],
+    changes_en: [
+      'Added **`fortigateMonitorSessionCache.ts`** as a per-user in-memory session cache (`bindFortigateMonitorCacheOwner`, cleared completely on logout via `wipeFortigateMonitorCacheOnLogout`) with in-flight request deduplication.',
+      'Triggered silent background prefetching at login (**`warmupFortigateMonitorOnLogin`** in **`App.tsx`**) for authorized users so FortiGate connectors and initial telemetry snapshot are already warmed up before opening the page.',
+      'Updated **`HelpDeskFortigateMonitorView.tsx`** to hydrate immediately from cached snapshot, selections, and trend series on tab re-entry without reloading from scratch, while honoring the page-configured polling interval (`5s`, `10s`, `30s`, or `Manual Only`).'
+    ]
+  },
   {
     version: '1.551.0',
     releaseDate: '2026-12-04',
