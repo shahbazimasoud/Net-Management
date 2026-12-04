@@ -132,7 +132,7 @@ interface NavItem {
 }
 
 interface NavParentGroup {
-  id: 'infra' | 'servers' | 'helpdesk' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
+  id: 'infra' | 'servers' | 'helpdesk' | 'active_directory' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
   titleKey: string;
   tagKey: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -385,18 +385,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge: 'Group',
         },
         {
-          id: 'helpdesk-ad-audit',
-          labelKey: 'tab_helpdesk_ad_audit',
-          icon: ShieldCheck,
-          badge: 'Audit',
-        },
-        {
-          id: 'helpdesk-ad-investigator',
-          labelKey: 'tab_helpdesk_ad_investigator',
-          icon: ShieldAlert,
-          badge: '4740',
-        },
-        {
           id: 'helpdesk-switch-locator',
           labelKey: 'tab_helpdesk_switch_locator',
           icon: Waypoints,
@@ -413,6 +401,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_fortigate_monitor',
           icon: Activity,
           badge: 'Live',
+        },
+      ],
+    },
+    {
+      id: 'active_directory',
+      titleKey: 'parent_active_directory_title',
+      tagKey: 'parent_active_directory_tag',
+      icon: FolderTree,
+      colorClass: 'text-blue-400 border-blue-500/30 bg-blue-500/10',
+      items: [
+        {
+          id: 'helpdesk-ad-audit',
+          labelKey: 'tab_helpdesk_ad_audit',
+          icon: ShieldCheck,
+          badge: 'Audit',
+        },
+        {
+          id: 'helpdesk-ad-investigator',
+          labelKey: 'tab_helpdesk_ad_investigator',
+          icon: ShieldAlert,
+          badge: '4740',
         },
       ],
     },
@@ -574,7 +583,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [navGroups, effectivePolicy, currentUser, isSuper]);
 
   // Which parent accordions are currently expanded
-  const [expandedGroupIds, setExpandedGroupIds] = useState<string[]>(['infra', 'helpdesk', 'contracts_licenses']);
+  const [expandedGroupIds, setExpandedGroupIds] = useState<string[]>(['infra', 'helpdesk', 'active_directory', 'contracts_licenses']);
 
   // Desktop collapsed rail floating flyout state (keeps sidebar collapsed when navigating)
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
