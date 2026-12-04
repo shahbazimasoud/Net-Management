@@ -73,6 +73,7 @@ import {
 } from './home/HomeWidgetCatalogModal';
 
 interface HomeDashboardViewProps {
+  isActive?: boolean;
   isLightMode: boolean;
   isEn: boolean;
   effectivePolicy?: AccessPolicy | null;
@@ -354,6 +355,7 @@ function exportHomeDashboardHtmlReport(params: {
 }
 
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
+  isActive = true,
   isLightMode,
   isEn,
   effectivePolicy,
@@ -378,6 +380,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
   const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
 
+  const hasLoadedInitialRef = React.useRef(false);
+  const telemetryInFlightRef = React.useRef(false);
+  const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
+  const lastFetchedMsRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    latestWidgetsRef.current = layout?.widgets || [];
+  }, [layout?.widgets]);
+
   const canAccessHome =
     !effectivePolicy || isTabAllowed('home', effectivePolicy, currentUser);
 
@@ -386,11 +397,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       setTelemetry({});
       return;
     }
+    if (telemetryInFlightRef.current) return;
+    telemetryInFlightRef.current = true;
     setLoadingTelemetry(true);
     try {
       const resp = await fetchHomeDashboardTelemetry(widgets);
       setTelemetry(resp.results || {});
       setLastCollectedAt(resp.collectedAt || new Date().toISOString());
+      lastFetchedMsRef.current = Date.now();
       if (resp.permissions) {
         setPermissions(resp.permissions);
       }
@@ -398,6 +412,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     } catch (err: any) {
       setErrorMsg(err?.message || (isEn ? 'Failed to fetch live telemetry.' : 'خطا در دریافت داده‌های زنده داشبورد.'));
     } finally {
+      telemetryInFlightRef.current = false;
       setLoadingTelemetry(false);
     }
   }, [isEn]);
@@ -412,8 +427,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     try {
       const resp = await fetchHomeDashboardLayout();
       setLayout(resp.layout);
+      latestWidgetsRef.current = resp.layout.widgets || [];
       setPermissions(resp.permissions || DEFAULT_PERMS);
       await loadTelemetry(resp.layout.widgets);
+      hasLoadedInitialRef.current = true;
     } catch (err: any) {
       setErrorMsg(err?.message || (isEn ? 'Failed to load custom dashboard.' : 'خطا در بارگذاری چیدمان داشبورد خانه.'));
     } finally {
@@ -422,8 +439,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   }, [canAccessHome, isEn, loadTelemetry]);
 
   useEffect(() => {
+    if (!canAccessHome) {
+      setLoadingLayout(false);
+      return;
+    }
+    if (hasLoadedInitialRef.current) return;
     void loadInitial();
-  }, [loadInitial]);
+  }, [canAccessHome, loadInitial]);
 
   useEffect(() => {
     if (!canAccessHome || !permissions.canViewFortigateWidgets) return;
@@ -440,25 +462,35 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     };
   }, [canAccessHome, permissions.canViewFortigateWidgets]);
 
+  const autoRefreshSeconds = layout?.autoRefreshSeconds ?? 0;
+  const widgetCount = layout?.widgets?.length ?? 0;
+
   useEffect(() => {
     if (
       !canAccessHome ||
-      !layout ||
-      !layout.autoRefreshSeconds ||
-      layout.autoRefreshSeconds <= 0 ||
-      layout.widgets.length === 0 ||
+      !autoRefreshSeconds ||
+      autoRefreshSeconds <= 0 ||
+      widgetCount === 0 ||
       isEditMode ||
       isCatalogOpen
     ) {
       return;
     }
+    const intervalMs = autoRefreshSeconds * 1000;
     const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void loadTelemetry(layout.widgets);
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
       }
-    }, layout.autoRefreshSeconds * 1000);
+      const elapsed = Date.now() - lastFetchedMsRef.current;
+      if (elapsed + 500 < intervalMs) {
+        return;
+      }
+      if (latestWidgetsRef.current.length > 0) {
+        void loadTelemetry(latestWidgetsRef.current);
+      }
+    }, Math.min(intervalMs, 5000));
     return () => window.clearInterval(timer);
-  }, [canAccessHome, layout, isEditMode, isCatalogOpen, loadTelemetry]);
+  }, [canAccessHome, isActive, autoRefreshSeconds, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
 
   const persistUpdatedLayout = useCallback(
     async (nextLayout: UserHomeDashboardLayout, shouldFetchTelemetry = false) => {

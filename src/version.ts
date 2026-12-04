@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.547.0';
+export const APP_VERSION = '1.547.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.547.1',
+    releaseDate: '2026-12-04',
+    type: 'patch',
+    title: 'رفع رفرش ناخواسته داشبورد خانه هنگام جابجایی بین صفحات و حفظ داده‌ها مطابق زمان‌بندی انتخابی',
+    title_en: 'Fix Unwanted Home Dashboard Reload on Tab Switch & Preserve Telemetry Per Configured Interval',
+    changes: [
+      'حفظ وضعیت و داده‌های زنده ویجت‌های **`HomeDashboardView`** هنگام جابجایی بین صفحات دیگر پنل (جلوگیری از آن‌مانت شدن کامپوننت و بارگذاری مجدد ناخواسته در زمان بازگشت به خانه).',
+      'تنظیم دقیق مکانیزم بروزرسانی خودکار جهت تبعیت کامل از بازه انتخابی کاربر (`autoRefreshSeconds`) بدون ریست شدن تایمر بر اثر تغییرات ظاهری ویجت‌ها.'
+    ],
+    changes_en: [
+      'Preserved live widget state and telemetry in **`HomeDashboardView`** across page/tab transitions by keeping the per-user view mounted cleanly instead of wiping and reloading on return.',
+      'Enforced strict adherence to the user-configured **`autoRefreshSeconds`** interval schedule without resetting polling timers during chart mode or layout edits.'
+    ]
+  },
   {
     version: '1.547.0',
     releaseDate: '2026-12-04',
