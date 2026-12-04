@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.547.1';
+export const APP_VERSION = '1.548.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.548.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن قابلیت جابجایی ویجت‌های داشبورد خانه با درگ و دراپ (Drag & Drop) و ذخیره فوری در PostgreSQL',
+    title_en: 'Add Drag-and-Drop Widget Reordering with Instant PostgreSQL Persistence on Home Dashboard',
+    changes: [
+      'افزودن دستگیره جابجایی (`GripVertical`) در هدر تمام ویجت‌های **`HomeDashboardView`** با امکان کشیدن و رها کردن (Drag & Drop) مستقیم و هایلایت زنده مقصد.',
+      'ذخیره آنی ترتیب جدید ویجت‌ها برای هر کاربر در پایگاه‌داده PostgreSQL بدون نیاز به بروزرسانی مجدد تلمتری یا از دست رفتن داده‌ها.'
+    ],
+    changes_en: [
+      'Added interactive header drag handles (`GripVertical`) and visual drop-target highlights across all widgets in **`HomeDashboardView`** for direct Drag & Drop reordering.',
+      'Persisted updated per-user widget order immediately to PostgreSQL without resetting or re-fetching live widget telemetry.'
+    ]
+  },
   {
     version: '1.547.1',
     releaseDate: '2026-12-04',

@@ -32,6 +32,7 @@ import {
   Download,
   Settings2,
   Timer,
+  GripVertical,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -379,6 +380,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [widgetSearchMap, setWidgetSearchMap] = useState<Record<string, string>>({});
   const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
   const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
+  const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
+  const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
 
   const hasLoadedInitialRef = React.useRef(false);
   const telemetryInFlightRef = React.useRef(false);
@@ -569,6 +572,23 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const next = [...layout.widgets];
     const [removed] = next.splice(index, 1);
     next.splice(target, 0, removed);
+    void persistUpdatedLayout({
+      ...layout,
+      widgets: next,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleReorderWidgetById = (sourceInstanceId: string, targetInstanceId: string) => {
+    if (!layout || !sourceInstanceId || !targetInstanceId || sourceInstanceId === targetInstanceId) {
+      return;
+    }
+    const fromIdx = layout.widgets.findIndex((item) => item.instanceId === sourceInstanceId);
+    const toIdx = layout.widgets.findIndex((item) => item.instanceId === targetInstanceId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = [...layout.widgets];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
     void persistUpdatedLayout({
       ...layout,
       widgets: next,
@@ -2925,14 +2945,82 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               { mode: 'table', icon: Table2, titleEn: 'List / Table', titleFa: 'جدول' },
             ];
 
+            const isBeingDragged = draggedWidgetId === w.instanceId;
+            const isDropTarget =
+              draggedWidgetId !== null &&
+              draggedWidgetId !== w.instanceId &&
+              dragOverWidgetId === w.instanceId;
+
             return (
               <section
                 key={w.instanceId}
-                className={`${colSpanClass} rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 ${surfaceBg}`}
+                data-home-widget-card={w.instanceId}
+                onDragOver={(e) => {
+                  if (!draggedWidgetId || draggedWidgetId === w.instanceId) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverWidgetId !== w.instanceId) {
+                    setDragOverWidgetId(w.instanceId);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  const related = e.relatedTarget as Node | null;
+                  if (related && e.currentTarget.contains(related)) return;
+                  if (dragOverWidgetId === w.instanceId) {
+                    setDragOverWidgetId(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sourceId =
+                    e.dataTransfer.getData('text/plain') || draggedWidgetId || '';
+                  setDraggedWidgetId(null);
+                  setDragOverWidgetId(null);
+                  if (sourceId && sourceId !== w.instanceId) {
+                    handleReorderWidgetById(sourceId, w.instanceId);
+                  }
+                }}
+                className={`${colSpanClass} rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
+                  isBeingDragged ? 'opacity-45 scale-[0.98] ring-2 ring-indigo-500/50' : ''
+                } ${
+                  isDropTarget
+                    ? 'ring-2 ring-cyan-500 border-cyan-500 shadow-lg shadow-cyan-500/15 scale-[1.01]'
+                    : ''
+                }`}
               >
-                {/* Card Header */}
+                {/* Card Header (Drag Handle + Title + Controls) */}
                 <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedWidgetId(w.instanceId);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', w.instanceId);
+                      const cardEl = e.currentTarget.closest('[data-home-widget-card]');
+                      if (cardEl && e.dataTransfer.setDragImage) {
+                        e.dataTransfer.setDragImage(cardEl, 24, 24);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggedWidgetId(null);
+                      setDragOverWidgetId(null);
+                    }}
+                    title={isEn ? 'Drag & drop to reorder widget' : 'برای تغییر مکان، بکشید و رها کنید'}
+                    className="flex items-center gap-2 min-w-0 cursor-grab active:cursor-grabbing select-none group/drag"
+                  >
+                    <span
+                      className={`p-1 rounded-md transition-colors ${
+                        isEditMode
+                          ? isLightMode
+                            ? 'bg-indigo-50 text-indigo-600'
+                            : 'bg-indigo-500/15 text-indigo-300'
+                          : isLightMode
+                          ? 'text-slate-400 group-hover/drag:text-slate-700 group-hover/drag:bg-slate-100'
+                          : 'text-slate-500 group-hover/drag:text-slate-200 group-hover/drag:bg-slate-800'
+                      }`}
+                    >
+                      <GripVertical className="w-4 h-4" />
+                    </span>
                     <div className="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center text-indigo-500 shrink-0">
                       <WidgetIcon className="w-4 h-4" />
                     </div>
