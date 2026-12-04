@@ -89,6 +89,7 @@ export type ActiveTab =
   | 'helpdesk-ad-audit'
   | 'helpdesk-ad-investigator'
   | 'helpdesk-ad-gpo'
+  | 'helpdesk-ad-computers'
   | 'helpdesk-switch-locator'
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
@@ -429,6 +430,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_ad_gpo',
           icon: FileCode2,
           badge: 'GPO',
+        },
+        {
+          id: 'helpdesk-ad-computers',
+          labelKey: 'tab_helpdesk_ad_computers',
+          icon: Monitor,
+          badge: 'PC',
         },
       ],
     },

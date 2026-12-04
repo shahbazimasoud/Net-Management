@@ -1067,6 +1067,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskAdAudit?: boolean;
     canViewHelpdeskAdInvestigator?: boolean;
     canViewHelpdeskAdGpo?: boolean;
+    canViewHelpdeskAdComputers?: boolean;
     canViewHelpdeskAdGroupChanges?: boolean;
     canViewHelpdeskSwitchLocator?: boolean;
     canViewHelpdeskFortigate?: boolean;
@@ -14848,6 +14849,156 @@ export async function runAdGpoReport(
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Active Directory Group Policy (GPO) report failed');
+  }
+  return res.json();
+}
+
+export type AdComputerOsFamily =
+  | 'windows_11'
+  | 'windows_10'
+  | 'windows_server'
+  | 'windows_legacy'
+  | 'other_os'
+  | 'unknown';
+
+export type AdComputerRole = 'workstation' | 'server' | 'domain_controller';
+
+export interface AdComputerItem {
+  dn: string;
+  name: string;
+  samAccountName: string;
+  dnsHostName: string;
+  ouPath: string;
+  operatingSystem: string;
+  operatingSystemVersion: string;
+  operatingSystemServicePack: string;
+  osFamily: AdComputerOsFamily;
+  osDisplayGroup: string;
+  role: AdComputerRole;
+  accountEnabled: boolean;
+  uacRaw: number;
+  whenCreated: string | null;
+  whenChanged: string | null;
+  lastLogon: string | null;
+  pwdLastSet: string | null;
+  createdDaysAgo: number | null;
+  changedDaysAgo: number | null;
+  inactiveDays: number | null;
+  neverLoggedOn: boolean;
+  isInactive: boolean;
+  isRecentlyCreated: boolean;
+  isRecentlyModified: boolean;
+  modifiedAfterCreation: boolean;
+  description: string;
+  location: string;
+  managedByCn: string;
+  spnCount: number;
+}
+
+export interface AdComputerDeletedItem {
+  name: string;
+  samAccountName: string;
+  dn: string;
+  lastKnownParent: string;
+  lastKnownRdn: string;
+  operatingSystem: string;
+  whenCreated: string | null;
+  whenChanged: string | null;
+  deletedAt: string | null;
+  deletedBy: string;
+  source: 'ad_recycle_bin' | 'security_event_4743' | 'both';
+}
+
+export interface AdComputerEventLogItem {
+  eventId: number;
+  action: 'created' | 'modified' | 'deleted';
+  timestamp: string;
+  dcHost: string;
+  actor: string;
+  targetComputer: string;
+  targetSam: string;
+  targetDn: string;
+  detail: string;
+}
+
+export interface AdComputerOsBreakdownItem {
+  family: AdComputerOsFamily;
+  label: string;
+  count: number;
+  enabledCount: number;
+  workstationCount: number;
+}
+
+export interface AdComputersConnectionPayload extends AdAuditConnectionPayload {
+  winrmProtocol?: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc';
+  inactiveDays?: number;
+  recentDays?: number;
+  includeSecurityEvents?: boolean;
+}
+
+export interface AdComputerReportResult {
+  collectedAt: string;
+  inactiveDaysThreshold: number;
+  recentDaysThreshold: number;
+  authSource: 'ram_admin' | 'panel_ad_config';
+  connectionInfo: {
+    domainName: string;
+    domainController: string;
+    pdcHost: string;
+    ldapMethod: 'ldaps' | 'ldap';
+    ldapPort: number;
+    deletedObjectsSupported: boolean;
+    deletedObjectsNoteEn: string;
+    deletedObjectsNoteFa: string;
+    eventLogTransport: 'winrm' | 'smb_rpc' | 'skipped' | 'unavailable';
+    eventLogDcsQueried: string[];
+    eventLogNoteEn: string;
+    eventLogNoteFa: string;
+  };
+  summary: {
+    totalComputers: number;
+    enabledComputers: number;
+    disabledComputers: number;
+    workstationCount: number;
+    serverCount: number;
+    domainControllerCount: number;
+    windows11Count: number;
+    windows10Count: number;
+    windowsServerCount: number;
+    legacyWindowsCount: number;
+    otherOsCount: number;
+    inactiveCount: number;
+    neverLoggedOnCount: number;
+    recentlyCreatedCount: number;
+    recentlyModifiedCount: number;
+    recentlyDeletedCount: number;
+    auditEventsCount: number;
+  };
+  osBreakdown: AdComputerOsBreakdownItem[];
+  allComputers: AdComputerItem[];
+  inactiveComputers: AdComputerItem[];
+  recentlyCreatedComputers: AdComputerItem[];
+  recentlyModifiedComputers: AdComputerItem[];
+  recentlyDeletedComputers: AdComputerDeletedItem[];
+  workstationComputers: AdComputerItem[];
+  computerAuditEvents: AdComputerEventLogItem[];
+}
+
+export async function runAdComputersReport(
+  payload: AdComputersConnectionPayload
+): Promise<{ success: boolean; data: AdComputerReportResult }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-computers/report`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Active Directory Computer report failed');
   }
   return res.json();
 }

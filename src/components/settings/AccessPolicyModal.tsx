@@ -276,6 +276,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.canViewHelpdeskGroups ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
         ),
+      canViewHelpdeskAdComputers:
+        initialPolicy.canViewHelpdeskAdComputers ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskAdAudit ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+        ),
       canViewHelpdeskAdGroupChanges:
         initialPolicy.canViewHelpdeskAdGroupChanges ??
         Boolean(
@@ -884,6 +894,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           ),
         canViewHelpdeskAdGpo:
           initialPolicy.canViewHelpdeskAdGpo ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskAdAudit ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdComputers:
+          initialPolicy.canViewHelpdeskAdComputers ??
           Boolean(
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
@@ -2088,6 +2108,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
         canViewHelpdeskAdGpo: enabled,
+        canViewHelpdeskAdComputers: enabled,
         canViewHelpdeskAdGroupChanges: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
@@ -2204,6 +2225,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
         canViewHelpdeskAdGpo: enabled,
+        canViewHelpdeskAdComputers: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
@@ -4654,6 +4676,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'نمای کاملی از وضعیت GPOهای دامین، تغییرات اخیر، حذف‌شده‌ها و پیوند به OUها را در اختیار مهندسان قرار می‌دهد.',
                         practicalExampleEn: 'Enable for AD Engineers, Security Auditors, and Administrators',
                         practicalExampleFa: 'برای مهندسان AD، ممیزان امنیت و مدیران سیستم فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdComputers',
+                        labelEn: 'Active Directory: Computer Reports',
+                        labelFa: 'اکتیو دایرکتوری: گزارش کامپیوترها (Computer Reports)',
+                        descEn: 'All domain computers, Windows 10/11 OS breakdown, inactive, recently created/modified/deleted & workstation systems',
+                        descFa: 'فهرست تمام کامپیوترهای دامین، تفکیک Windows 10/11، سیستم‌های غیرفعال، جدید، تغییر داده‌شده، حذف‌شده و ورک‌استیشن‌ها',
+                        icon: ShieldCheck,
+                        whatIsItEn: 'Controls sidebar visibility and backend API authorization for the Active Directory Computer Reports page.',
+                        whatIsItFa: 'مجوز مشاهده صفحه گزارش کامپیوترهای دامین و آمار نسخه‌های ویندوز و سیستم‌های غیرفعال.',
+                        whyNeededEn: 'Gives IT operations and auditors full visibility into domain-joined computers, stale endpoints, and OS lifecycle.',
+                        whyNeededFa: 'دید کاملی از تعداد سیستم‌های عضو دامین، ویندوز ۱۰/۱۱، سیستم‌های غیرفعال و کامپیوترهای حذف‌شده ارائه می‌دهد.',
+                        practicalExampleEn: 'Enable for AD Engineers, HelpDesk Team, Security Auditors, and Administrators',
+                        practicalExampleFa: 'برای مهندسان AD، تیم هلپ‌دسک، ممیزان امنیت و مدیران سیستم فعال شود',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',
@@ -10332,6 +10368,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'امکان بررسی تمام GPOهای دامین، تغییرات و اتصال به OUها را با کنترل دسترسی RBAC فراهم می‌کند.',
                         example: 'Enabled for AD Engineers, Security Auditors & Administrators',
                         exampleFa: 'فعال برای مهندسان AD، ممیزان امنیت و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdComputers',
+                        labelEn: 'Active Directory: Computer Reports',
+                        labelFa: 'اکتیو دایرکتوری: گزارش کامپیوترها (Computer Reports)',
+                        descEn: 'All computers, Windows 10/11 counts, inactive, recently created/modified/deleted & workstations',
+                        descFa: 'تمام کامپیوترها، آمار Windows 10/11، غیرفعال، ایجاد/تغییر/حذف‌شده و ورک‌استیشن‌ها',
+                        what: 'Controls visibility and backend authorization for the Computer Reports page under Active Directory.',
+                        whatFa: 'مجوز ورود و اجرای گزارش کامپیوترهای دامین در منوی Active Directory.',
+                        why: 'Lets IT engineers and auditors inspect domain-joined PCs, Windows 10 vs 11 distribution, stale systems, and deletions.',
+                        whyFa: 'امکان بررسی تعداد سیستم‌های عضو دامین، تفکیک Windows 10/11 و سیستم‌های غیرفعال یا حذف‌شده را فراهم می‌کند.',
+                        example: 'Enabled for AD Engineers, HelpDesk Team & Administrators',
+                        exampleFa: 'فعال برای مهندسان AD، تیم هلپ‌دسک و مدیران سیستم',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',

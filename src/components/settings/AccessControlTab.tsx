@@ -425,6 +425,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskAdAudit: false,
       canViewHelpdeskAdInvestigator: false,
       canViewHelpdeskAdGpo: false,
+      canViewHelpdeskAdComputers: false,
       canViewHelpdeskAdGroupChanges: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
@@ -846,7 +847,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
   // Helper renderers aligned with all 8 AccessPolicyModal tabs
   const getPermittedViewsSummary = (policy: AccessPolicy) => {
     const isSuper = policy.id === 'policy-super-admin' || (policy.priority || 0) >= 100;
-    const total = 23;
+    const total = 24;
     if (isSuper) {
       return { count: total, total, isSuper: true };
     }
@@ -871,6 +872,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskAdAudit === true) count++;
     if (policy.canViewHelpdeskAdInvestigator === true) count++;
     if (policy.canViewHelpdeskAdGpo === true) count++;
+    if (policy.canViewHelpdeskAdComputers === true) count++;
     if (policy.canViewHelpdeskSwitchLocator === true) count++;
     if (policy.canViewHelpdeskFortigate === true) count++;
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
@@ -1153,12 +1155,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasAdAudit = isSuper || Boolean(policy.canViewHelpdeskAdAudit);
     const hasAdInvestigator = isSuper || Boolean(policy.canViewHelpdeskAdInvestigator);
     const hasAdGpo = isSuper || Boolean(policy.canViewHelpdeskAdGpo);
+    const hasAdComputers = isSuper || Boolean(policy.canViewHelpdeskAdComputers);
     const hasAdGroupChanges = isSuper || (hasAdInvestigator && policy.canViewHelpdeskAdGroupChanges !== false);
     const hasSwitchLocator = isSuper || Boolean(policy.canViewHelpdeskSwitchLocator);
     const hasFortigate = isSuper || Boolean(policy.canViewHelpdeskFortigate);
     const hasFortigateMonitor = isSuper || Boolean(policy.canViewHelpdeskFortigateMonitor);
 
-    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasAdGpo && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
+    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasAdGpo && !hasAdComputers && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
           {isEn ? 'Disabled' : 'غیرفعال'}
@@ -1244,6 +1247,20 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-violet-100 text-violet-800' : 'bg-violet-500/20 text-violet-300'
             }`}>
               AD-4740{hasAdGroupChanges ? '+Grp' : ''}
+            </span>
+          )}
+          {hasAdGpo && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-amber-100 text-amber-800' : 'bg-amber-500/20 text-amber-300'
+            }`}>
+              AD-GPO
+            </span>
+          )}
+          {hasAdComputers && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-blue-100 text-blue-800' : 'bg-blue-500/20 text-blue-300'
+            }`}>
+              AD-PC
             </span>
           )}
           {hasSwitchLocator && (

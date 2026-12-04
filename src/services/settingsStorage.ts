@@ -226,6 +226,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskAdAudit: true,
     canViewHelpdeskAdInvestigator: true,
     canViewHelpdeskAdGpo: true,
+    canViewHelpdeskAdComputers: true,
     canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
@@ -366,6 +367,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskAdAudit: false,
     canViewHelpdeskAdInvestigator: false,
     canViewHelpdeskAdGpo: false,
+    canViewHelpdeskAdComputers: false,
     canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
@@ -510,6 +512,7 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewHelpdeskAdAudit: true,
     canViewHelpdeskAdInvestigator: true,
     canViewHelpdeskAdGpo: true,
+    canViewHelpdeskAdComputers: true,
     canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
@@ -1547,6 +1550,7 @@ export function getEffectiveUserPolicy(
         canViewHelpdeskAdAudit: true,
         canViewHelpdeskAdInvestigator: true,
         canViewHelpdeskAdGpo: true,
+        canViewHelpdeskAdComputers: true,
         canViewHelpdeskAdGroupChanges: true,
         canViewHelpdeskSwitchLocator: true,
         canViewHelpdeskFortigate: true,
@@ -1643,6 +1647,7 @@ export function getEffectiveUserPolicy(
     canViewHelpdeskAdAudit: false,
     canViewHelpdeskAdInvestigator: false,
     canViewHelpdeskAdGpo: false,
+    canViewHelpdeskAdComputers: false,
     canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
@@ -1786,6 +1791,16 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
       return (
         (policy?.canViewHelpdeskAdGpo !== undefined
           ? Boolean(policy.canViewHelpdeskAdGpo)
+          : Boolean(policy?.canViewHelpdeskAdAudit) ||
+            Boolean(policy?.canViewHelpdeskUsers) ||
+            Boolean(policy?.canViewHelpdeskGroups) ||
+            (Boolean(policy?.canViewHelpdesk) && Boolean(policy?.canInspectHelpdeskDomainUsers))) ||
+        isUserDomainAdmin(user)
+      );
+    case 'helpdesk-ad-computers':
+      return (
+        (policy?.canViewHelpdeskAdComputers !== undefined
+          ? Boolean(policy.canViewHelpdeskAdComputers)
           : Boolean(policy?.canViewHelpdeskAdAudit) ||
             Boolean(policy?.canViewHelpdeskUsers) ||
             Boolean(policy?.canViewHelpdeskGroups) ||

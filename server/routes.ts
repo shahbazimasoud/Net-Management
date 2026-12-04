@@ -195,6 +195,10 @@ import {
   AdGpoConnectionInput,
 } from './helpdeskAdGpoService';
 import {
+  collectAdComputerReport,
+  AdComputersConnectionInput,
+} from './helpdeskAdComputersService';
+import {
   checkFortigateMonitorRateLimit,
   collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
@@ -8074,6 +8078,7 @@ async function resolveHelpdeskAuth(
     | 'ad_audit'
     | 'ad_investigator'
     | 'ad_gpo'
+    | 'ad_computers'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8191,6 +8196,11 @@ async function resolveHelpdeskAuth(
     hasFullHelpdeskAccess ||
     ((effectivePolicy as any)?.canViewHelpdeskAdGpo !== undefined
       ? (effectivePolicy as any).canViewHelpdeskAdGpo === true
+      : canAdAudit || canAdUsers || canAdGroups);
+  const canAdComputers =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewHelpdeskAdComputers !== undefined
+      ? (effectivePolicy as any).canViewHelpdeskAdComputers === true
       : canAdAudit || canAdUsers || canAdGroups);
   const canViewAdGroupChanges =
     hasFullHelpdeskAccess ||
@@ -8395,6 +8405,8 @@ async function resolveHelpdeskAuth(
       ? canAdInvestigator
       : requiredPerm === 'ad_gpo'
       ? canAdGpo
+      : requiredPerm === 'ad_computers'
+      ? canAdComputers
       : canPowerControl;
 
   if (!allowed) {
@@ -8683,6 +8695,10 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit accessing Active Directory Group Policy (GPO) Reports (canViewHelpdeskAdGpo).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش Group Policy (GPO) (canViewHelpdeskAdGpo) است.',
       },
+      ad_computers: {
+        en: 'Access denied: Your policy does not permit accessing Active Directory Computer Reports (canViewHelpdeskAdComputers).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش کامپیوترهای اکتیو دایرکتوری (canViewHelpdeskAdComputers) است.',
+      },
     };
 
     return {
@@ -8826,6 +8842,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskAdAudit: canAdAudit,
       canViewHelpdeskAdInvestigator: canAdInvestigator,
       canViewHelpdeskAdGpo: canAdGpo,
+      canViewHelpdeskAdComputers: canAdComputers,
       canViewHelpdeskAdGroupChanges: canViewAdGroupChanges,
       canViewHelpdeskSwitchLocator: canSwitchLocator,
       canViewHelpdeskFortigate: canFortigate,
@@ -14503,6 +14520,94 @@ apiRouter.post('/helpdesk/ad-gpo/report', async (req: Request, res: Response) =>
       action: 'helpdesk_ad_gpo_report_failed',
       title: 'خطا در تهیه گزارش Group Policy (GPO)',
       title_en: 'AD Group Policy (GPO) Report Failed',
+      targetIp: input.domainController || 'AD Domain',
+      errorMsg: msg,
+      metadata: { domainController: input.domainController || '' },
+    });
+    const statusCode =
+      typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : /not configured|required|invalid/i.test(msg)
+        ? 400
+        : 502;
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// ============================================================================
+// ON-DEMAND ACTIVE DIRECTORY COMPUTER REPORTS (INVENTORY / OS / INACTIVE / LIFECYCLE)
+// ============================================================================
+
+function extractAdComputersInput(body: any): AdComputersConnectionInput {
+  const rawLdap = String(body?.ldapProtocol || 'auto').trim().toLowerCase();
+  const ldapProtocol: LdapTransportProtocol =
+    rawLdap === 'ldaps' || rawLdap === 'ldap' ? rawLdap : 'auto';
+  const rawWinrm = String(body?.winrmProtocol || 'auto').trim().toLowerCase();
+  const winrmProtocol: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc' =
+    rawWinrm === 'winrm_https' || rawWinrm === 'winrm_http' || rawWinrm === 'smb_rpc'
+      ? rawWinrm
+      : 'auto';
+
+  return {
+    domainController: body?.domainController ? String(body.domainController).trim() : '',
+    ldapProtocol,
+    winrmProtocol,
+    adminUsername: body?.adminUsername ? String(body.adminUsername).trim() : '',
+    adminPassword: body?.adminPassword ? String(body.adminPassword) : '',
+    inactiveDays: body?.inactiveDays !== undefined ? Number(body.inactiveDays) : 90,
+    recentDays: body?.recentDays !== undefined ? Number(body.recentDays) : 30,
+    includeSecurityEvents: body?.includeSecurityEvents !== false,
+  };
+}
+
+// POST /helpdesk/ad-computers/report - Domain computer inventory, OS versions, inactive & created/modified/deleted computers
+apiRouter.post('/helpdesk/ad-computers/report', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_computers');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const input = extractAdComputersInput(req.body);
+  try {
+    const data = await collectAdComputerReport(input);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_ad_computers_report',
+      title: `گزارش کامپیوترهای اکتیو دایرکتوری (${data.connectionInfo.domainName})`,
+      title_en: `AD Computer Report (${data.connectionInfo.domainName})`,
+      details: `کل سیستم‌ها: ${data.summary.totalComputers} (Win11: ${data.summary.windows11Count}، Win10: ${data.summary.windows10Count})، غیرفعال: ${data.summary.inactiveCount}، جدید: ${data.summary.recentlyCreatedCount}، تغییر داده‌شده: ${data.summary.recentlyModifiedCount}، حذف‌شده: ${data.summary.recentlyDeletedCount}.`,
+      details_en: `Collected ${data.summary.totalComputers} AD computers via ${data.connectionInfo.domainController} (Win11: ${data.summary.windows11Count}, Win10: ${data.summary.windows10Count}, Inactive: ${data.summary.inactiveCount}, Created: ${data.summary.recentlyCreatedCount}, Modified: ${data.summary.recentlyModifiedCount}, Deleted: ${data.summary.recentlyDeletedCount}).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'ad_domain',
+        name: data.connectionInfo.domainName || data.connectionInfo.domainController,
+        metadata: {
+          domainController: data.connectionInfo.domainController,
+          authSource: data.authSource,
+          totalComputers: data.summary.totalComputers,
+          windows11Count: data.summary.windows11Count,
+          windows10Count: data.summary.windows10Count,
+          inactiveCount: data.summary.inactiveCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'AD Computer Report failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_ad_computers_report_failed',
+      title: 'خطا در تهیه گزارش کامپیوترهای AD',
+      title_en: 'AD Computer Report Failed',
       targetIp: input.domainController || 'AD Domain',
       errorMsg: msg,
       metadata: { domainController: input.domainController || '' },

@@ -58,6 +58,8 @@ import {
 } from './services/helpdeskAdInvestigatorRamSession';
 import { HelpDeskAdGpoView } from './components/HelpDeskAdGpoView';
 import { wipeHelpdeskAdGpoRamOnLogout } from './services/helpdeskAdGpoRamSession';
+import { HelpDeskAdComputersView } from './components/HelpDeskAdComputersView';
+import { wipeHelpdeskAdComputersRamOnLogout } from './services/helpdeskAdComputersRamSession';
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
@@ -540,6 +542,7 @@ export default function App() {
         'helpdesk-ad-audit',
         'helpdesk-ad-investigator',
         'helpdesk-ad-gpo',
+        'helpdesk-ad-computers',
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
@@ -856,6 +859,7 @@ export default function App() {
       wipeHelpdeskAdAuditRamOnLogout();
       wipeHelpdeskAdInvestigatorRamOnLogout();
       wipeHelpdeskAdGpoRamOnLogout();
+      wipeHelpdeskAdComputersRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
       wipeFortigateMonitorCacheOnLogout();
@@ -2542,6 +2546,35 @@ export default function App() {
               onNavigateToAdInvestigator={
                 isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
                   ? () => setActiveTab('helpdesk-ad-investigator')
+                  : undefined
+              }
+              onNavigateToAdComputers={
+                isTabAllowed('helpdesk-ad-computers', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-computers')
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'helpdesk-ad-computers' && (
+            <HelpDeskAdComputersView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToAdAudit={
+                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-audit')
+                  : undefined
+              }
+              onNavigateToAdInvestigator={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-investigator')
+                  : undefined
+              }
+              onNavigateToAdGpo={
+                isTabAllowed('helpdesk-ad-gpo', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-gpo')
                   : undefined
               }
             />
