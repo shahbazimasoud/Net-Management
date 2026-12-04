@@ -30,6 +30,7 @@ import {
   Settings2,
   Timer,
   GripVertical,
+  Filter,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -389,6 +390,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     size: HomeWidgetSize;
     minHeightPx?: number;
   } | null>(null);
+  const [expiring3DaysOnlyByInstance, setExpiring3DaysOnlyByInstance] = useState<
+    Record<string, boolean>
+  >({});
 
   const hasLoadedInitialRef = React.useRef(false);
   const telemetryInFlightRef = React.useRef(false);
@@ -1245,6 +1249,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const jumpAudit = () => {
         if (canJumpAudit) onNavigateTab('helpdesk-ad-audit');
       };
+      const show3DaysOnly = Boolean(expiring3DaysOnlyByInstance[w.instanceId]);
+      const toggle3DaysOnly = () => {
+        setExpiring3DaysOnlyByInstance((prev) => ({
+          ...prev,
+          [w.instanceId]: !prev[w.instanceId],
+        }));
+      };
+      const users3DaysOrLess = (exp.users || []).filter((u) => u.daysRemaining <= 3);
 
       const cumulativeBarItems: HomeChartDatum[] = [
         { key: '3d', labelEn: '≤ 3 Days', labelFa: 'تا ۳ روز', value: exp.within3DaysCount, color: '#DC2626' },
@@ -1258,91 +1270,248 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         { key: '8_30', labelEn: '8–30d', labelFa: '۸–۳۰ روز', value: exp.bucket8To30Count, color: '#0891B2' },
       ];
 
-      if (w.chartMode === 'number') {
-        const expiringPct =
-          exp.totalEnabledUsers > 0
-            ? Math.min(100, Math.round((exp.within30DaysCount / exp.totalEnabledUsers) * 100))
-            : 0;
-        return (
-          <HomeKpiHero
-            gauge={{
-              value: expiringPct,
-              displayValue: String(exp.within30DaysCount),
-              labelEn: '≤ 30 Days',
-              labelFa: 'تا ۳۰ روز',
-              color:
-                exp.within3DaysCount > 0
-                  ? '#DC2626'
-                  : exp.within7DaysCount > 0
-                  ? '#D97706'
-                  : '#0891B2',
-            }}
-            stats={[
-              {
-                key: '3d',
-                labelEn: '≤ 3 Days',
-                labelFa: 'تا ۳ روز',
-                value: exp.within3DaysCount,
-                color: '#DC2626',
-                onClick: jumpAudit,
-              },
-              {
-                key: '7d',
-                labelEn: '≤ 7 Days',
-                labelFa: 'تا ۷ روز',
-                value: exp.within7DaysCount,
-                color: '#D97706',
-                onClick: jumpAudit,
-              },
-              {
-                key: '30d',
+      const expiringPct =
+        exp.totalEnabledUsers > 0
+          ? Math.min(100, Math.round((exp.within30DaysCount / exp.totalEnabledUsers) * 100))
+          : 0;
+
+      const chartContent = (() => {
+        if (w.chartMode === 'number') {
+          return (
+            <HomeKpiHero
+              gauge={{
+                value: expiringPct,
+                displayValue: String(exp.within30DaysCount),
                 labelEn: '≤ 30 Days',
                 labelFa: 'تا ۳۰ روز',
-                value: exp.within30DaysCount,
-                color: '#0891B2',
-                onClick: jumpAudit,
-              },
-            ]}
-            stackedItems={exclusiveItems}
-            isLightMode={isLightMode}
-            isEn={isEn}
-            onSegmentClick={jumpAudit}
-          />
-        );
-      }
+                color:
+                  exp.within3DaysCount > 0
+                    ? '#DC2626'
+                    : exp.within7DaysCount > 0
+                    ? '#D97706'
+                    : '#0891B2',
+              }}
+              stats={[
+                {
+                  key: '3d',
+                  labelEn: '≤ 3 Days',
+                  labelFa: 'تا ۳ روز',
+                  value: exp.within3DaysCount,
+                  color: '#DC2626',
+                  onClick: toggle3DaysOnly,
+                },
+                {
+                  key: '7d',
+                  labelEn: '≤ 7 Days',
+                  labelFa: 'تا ۷ روز',
+                  value: exp.within7DaysCount,
+                  color: '#D97706',
+                  onClick: jumpAudit,
+                },
+                {
+                  key: '30d',
+                  labelEn: '≤ 30 Days',
+                  labelFa: 'تا ۳۰ روز',
+                  value: exp.within30DaysCount,
+                  color: '#0891B2',
+                  onClick: jumpAudit,
+                },
+              ]}
+              stackedItems={exclusiveItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={(seg) => {
+                if (seg.key === '0_3') toggle3DaysOnly();
+                else jumpAudit();
+              }}
+            />
+          );
+        }
 
-      if (w.chartMode === 'bar') {
-        return (
-          <HomeBarChart
-            items={cumulativeBarItems}
-            isLightMode={isLightMode}
-            isEn={isEn}
-            onItemClick={jumpAudit}
-          />
-        );
-      }
+        if (w.chartMode === 'bar') {
+          return (
+            <HomeBarChart
+              items={cumulativeBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={(item) => {
+                if (item.key === '3d') toggle3DaysOnly();
+                else jumpAudit();
+              }}
+            />
+          );
+        }
 
-      if (w.chartMode === 'donut') {
+        if (w.chartMode === 'donut') {
+          return (
+            <HomeDonutChart
+              items={exclusiveItems}
+              centerValue={exp.within30DaysCount}
+              centerLabelEn="≤ 30 Days"
+              centerLabelFa="تا ۳۰ روز"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={(item) => {
+                if (item.key === '0_3') toggle3DaysOnly();
+                else jumpAudit();
+              }}
+            />
+          );
+        }
+
         return (
-          <HomeDonutChart
+          <HomeColumnChart
             items={exclusiveItems}
-            centerValue={exp.within30DaysCount}
-            centerLabelEn="≤ 30 Days"
-            centerLabelFa="تا ۳۰ روز"
             isLightMode={isLightMode}
             isEn={isEn}
-            onItemClick={jumpAudit}
+            onItemClick={(item) => {
+              if (item.key === '0_3') toggle3DaysOnly();
+              else jumpAudit();
+            }}
           />
         );
-      }
+      })();
 
       return (
-        <HomeColumnChart
-          items={exclusiveItems}
-          isLightMode={isLightMode}
-          isEn={isEn}
-          onItemClick={jumpAudit}
-        />
+        <div className="space-y-3">
+          {/* Quick Filter Toolbar: Toggle ≤ 3 Days Users */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={toggle3DaysOnly}
+              aria-pressed={show3DaysOnly}
+              title={
+                isEn
+                  ? 'Show users whose password expires in 3 days or less'
+                  : 'نمایش کاربرانی که رمز عبورشان کمتر یا مساوی ۳ روز منقضی می‌شود'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                show3DaysOnly
+                  ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                  : isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700'
+                  : 'bg-slate-950/70 border-slate-700 text-slate-300 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-300'
+              }`}
+            >
+              <Filter className="w-3 h-3 shrink-0" />
+              <span>{isEn ? '≤ 3 Days Users' : 'کاربران ≤ ۳ روز'}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded font-mono tabular-nums text-[10px] ${
+                  show3DaysOnly
+                    ? 'bg-white/20 text-white'
+                    : exp.within3DaysCount > 0
+                    ? isLightMode
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-rose-500/20 text-rose-300'
+                    : isLightMode
+                    ? 'bg-slate-200 text-slate-600'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {exp.within3DaysCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+              </span>
+            </button>
+
+            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+              {show3DaysOnly
+                ? isEn
+                  ? `${users3DaysOrLess.length} listed (≤ 3d)`
+                  : `${users3DaysOrLess.length.toLocaleString('fa-IR')} کاربر (≤ ۳ روز)`
+                : exp.maxPwdAgeDays !== null
+                ? isEn
+                  ? `Policy max: ${exp.maxPwdAgeDays}d`
+                  : `سقف عمر رمز: ${exp.maxPwdAgeDays.toLocaleString('fa-IR')} روز`
+                : ''}
+            </span>
+          </div>
+
+          {show3DaysOnly ? (
+            users3DaysOrLess.length === 0 ? (
+              <div
+                className={`rounded-lg border px-3 py-5 text-center text-xs flex flex-col items-center gap-1.5 ${
+                  isLightMode
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                }`}
+              >
+                <ShieldCheck className="w-5 h-5" />
+                <span className="font-medium">
+                  {isEn
+                    ? 'No active users have passwords expiring in ≤ 3 days.'
+                    : 'هیچ کاربر فعالی با انقضای رمز کمتر یا مساوی ۳ روز وجود ندارد.'}
+                </span>
+              </div>
+            ) : (
+              <div className="max-h-60 overflow-y-auto custom-scrollbar space-y-1.5 pe-0.5">
+                {users3DaysOrLess.map((u) => {
+                  const canClickUser = Boolean(onInvestigateAdUser) || canJumpAudit;
+                  return (
+                    <button
+                      key={u.samAccountName}
+                      type="button"
+                      onClick={() => {
+                        if (onInvestigateAdUser) onInvestigateAdUser(u.samAccountName);
+                        else if (canJumpAudit) onNavigateTab('helpdesk-ad-audit');
+                      }}
+                      disabled={!canClickUser}
+                      className={`w-full text-start rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 transition ${
+                        canClickUser ? 'cursor-pointer' : 'cursor-default'
+                      } ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 hover:bg-rose-50/70 hover:border-rose-200'
+                          : 'bg-slate-950/75 border-slate-800 hover:bg-rose-500/10 hover:border-rose-500/30'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-xs font-mono font-semibold truncate ${
+                              isLightMode ? 'text-slate-900' : 'text-slate-100'
+                            }`}
+                          >
+                            {u.samAccountName}
+                          </span>
+                          {u.department && (
+                            <span
+                              className={`text-[10px] truncate ${
+                                isLightMode ? 'text-slate-500' : 'text-slate-400'
+                              }`}
+                            >
+                              · {u.department}
+                            </span>
+                          )}
+                        </div>
+                        {u.displayName && u.displayName !== u.samAccountName && (
+                          <div className={`text-[11px] truncate ${textMuted}`}>
+                            {u.displayName}
+                          </div>
+                        )}
+                      </div>
+
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-md font-mono tabular-nums text-[11px] font-bold border ${
+                          u.daysRemaining <= 1
+                            ? isLightMode
+                              ? 'bg-rose-100 border-rose-200 text-rose-700'
+                              : 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                            : isLightMode
+                            ? 'bg-amber-100 border-amber-200 text-amber-800'
+                            : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                        }`}
+                      >
+                        {isEn
+                          ? `${u.daysRemaining}d left`
+                          : `${u.daysRemaining.toLocaleString('fa-IR')} روز`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            chartContent
+          )}
+        </div>
       );
     }
 

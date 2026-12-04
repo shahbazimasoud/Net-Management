@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.552.0';
+export const APP_VERSION = '1.553.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.553.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن دکمه فیلتر کاربران با انقضای رمز عبور کمتر یا مساوی ۳ روز در ویجت AD Passwords Expiring',
+    title_en: 'Add ≤ 3 Days Urgent User Filter Toggle to AD Passwords Expiring Widget',
+    changes: [
+      'افزودن دکمه وضعیت‌دار **«کاربران ≤ ۳ روز»** با شمارنده لحظه‌ای در ویجت انقضای رمز عبور اکتیودایرکتوری (**`HomeDashboardView.tsx`**) با قابلیت روشن و خاموش کردن نمایش لیست کاربران.',
+      'نمایش نام کاربری (`sAMAccountName`)، نام کامل، دپارتمان و روزهای باقیمانده تا انقضای رمز عبور برای تمام کاربرانی که رمزشان کمتر یا مساوی ۳ روز آینده منقضی می‌شود، همراه با قابلیت کلیک برای باز کردن ردیابی کاربر در هلپ‌دسک و انطباق کامل با تم تیره و روشن.'
+    ],
+    changes_en: [
+      'Added a toggleable **≤ 3 Days Users** filter button with live badge count inside the AD Passwords Expiring widget in **`HomeDashboardView.tsx`**.',
+      'When active, lists all active domain users whose passwords expire in 3 days or less (`samAccountName`, display name, department, and remaining days badge) with click-to-inspect drill-down and full light/dark contrast.'
+    ]
+  },
   {
     version: '1.552.0',
     releaseDate: '2026-12-04',
