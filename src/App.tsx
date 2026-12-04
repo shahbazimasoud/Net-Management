@@ -501,9 +501,20 @@ export default function App() {
   }, [topology, authorizedDevices, effectivePolicy]);
 
   const isSuperAdmin = isUserSuperAdmin(user, effectivePolicy);
+  const wasAuthenticatedRef = useRef<boolean>(isAuthenticated);
 
-  // Enforce access control: Automatically route user to an accessible tab if current tab is denied
+  // Ensure every fresh login and logout cleanly initializes on the Home Dashboard landing page
   useEffect(() => {
+    const wasAuth = wasAuthenticatedRef.current;
+    wasAuthenticatedRef.current = isAuthenticated;
+    if (isAuthenticated !== wasAuth) {
+      setActiveTab('home');
+    }
+  }, [isAuthenticated]);
+
+  // Enforce access control: Automatically route authenticated user to an accessible tab only if current tab is denied
+  useEffect(() => {
+    if (!isAuthenticated || !user) return;
     if (effectivePolicy && !isTabAllowed(activeTab, effectivePolicy, user)) {
       const candidateTabs: ActiveTab[] = [
         'home',
@@ -529,12 +540,12 @@ export default function App() {
         'communications',
         'profile-security',
       ];
-      const firstAllowed = candidateTabs.find((t) => isTabAllowed(t, effectivePolicy, user)) || 'dashboard';
+      const firstAllowed = candidateTabs.find((t) => isTabAllowed(t, effectivePolicy, user)) || 'home';
       if (firstAllowed !== activeTab) {
         setActiveTab(firstAllowed);
       }
     }
-  }, [effectivePolicy, activeTab, user]);
+  }, [isAuthenticated, effectivePolicy, activeTab, user]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -2483,8 +2494,8 @@ export default function App() {
                     ? 'Only a Super Administrator can access System Settings and global configuration.'
                     : 'منوی تنظیمات و پیکربندی سراسری سیستم منحصراً برای مدیر ارشد (Super Admin) قابل دسترسی است.'
                 }
-                onGoHome={() => setActiveTab('dashboard')}
-                onGoBack={() => setActiveTab('dashboard')}
+                onGoHome={() => setActiveTab('home')}
+                onGoBack={() => setActiveTab('home')}
               />
             )}
 

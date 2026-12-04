@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.549.0';
+export const APP_VERSION = '1.549.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.549.1',
+    releaseDate: '2026-12-04',
+    type: 'patch',
+    title: 'رفع باگ ریدایرکت پالیسی مهمان پیش از لاگین و هدایت قطعی کاربر به صفحه «خانه / داشبورد» بلافاصله پس از ورود',
+    title_en: 'Fix Pre-Login Guest Policy Redirect & Ensure Immediate Post-Login Landing on Home Dashboard',
+    changes: [
+      'رفع ریشه باگ تغییر ناخواسته `activeTab` به `dashboard` در زمان حضور کاربر در صفحه لاگین (توقف اجرای ریدایرکت RBAC تا پیش از تکمیل احراز هویت در **`App.tsx`**).',
+      'تنظیم انتقال قطعی کاربر به صفحه **`خانه / داشبورد (`home`)`** بلافاصله پس از لاگین موفق یا ورود با نشست جدید.'
+    ],
+    changes_en: [
+      'Fixed root cause where unauthenticated guest policy triggered a pre-login fallback to `dashboard` before user credentials were verified in **`App.tsx`**.',
+      'Enforced deterministic navigation to the **`Home / Dashboard (`home`)`** landing view immediately upon successful login or session switch.'
+    ]
+  },
   {
     version: '1.549.0',
     releaseDate: '2026-12-04',
