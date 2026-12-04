@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.550.0';
+export const APP_VERSION = '1.550.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.550.1',
+    releaseDate: '2026-12-04',
+    type: 'patch',
+    title: 'ظریف‌سازی و یکپارچه‌سازی اسکرول‌بارها در سایدبار، ویجت‌ها و کل پنل متناسب با تمامی تم‌ها',
+    title_en: 'Refine Ultra-Slim Theme-Matched Scrollbars Across Sidebar, Widgets, and Global UI',
+    changes: [
+      'بازطراحی کامل سیستم اسکرول‌بارها در **`src/index.css`** با ضخامت بسیار ظریف (`4px` برای سایدبار، ویجت‌های داشبورد، پاپ‌آپ‌ها و ترمینال‌ها و `5px` عمومی)، حذف ترک‌های تیره و گوشه‌های مربعی مزاحم (`background: transparent`) و استایل کپسولی ملایم.',
+      'هماهنگ‌سازی رنگ اسکرول‌بار و افکت هاور بر اساس تم فعال (`Obsidian`، `Light`، `Emerald`، `Rose`، `Amber`، `Cobalt` و `Google Dark`) همراه با پشتیبانی استاندارد در فایرفاکس (`@supports not selector(::-webkit-scrollbar)`), پیاده‌سازی واقعی `.scrollbar-thin` / `.no-scrollbar` و افزودن `custom-scrollbar` به کانتینر اصلی **`App.tsx`**.'
+    ],
+    changes_en: [
+      'Unified scrollbar styling in **`src/index.css`** with ultra-slim pill geometry (`4px` for sidebar, dashboard widgets, popovers, and terminals; `5px` global), transparent tracks/corners, and hidden stepper buttons.',
+      'Added theme-synchronized scrollbar CSS tokens for all 7 themes (`Obsidian`, `Light`, `Emerald`, `Rose`, `Amber`, `Cobalt`, `Google Dark`), safe Firefox thin-scrollbar fallback (`@supports not selector(::-webkit-scrollbar)`), real `.scrollbar-thin` / `.no-scrollbar` implementations, and `custom-scrollbar` on the main viewport in **`App.tsx`**.'
+    ]
+  },
   {
     version: '1.550.0',
     releaseDate: '2026-12-04',

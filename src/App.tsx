@@ -2157,7 +2157,7 @@ export default function App() {
         )}
 
         {/* View Port */}
-        <main className={`flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden'}`}>
+        <main className={`flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
           <div className={activeTab === 'home' ? 'contents' : 'hidden'}>
             <HomeDashboardView
               key={`home-view-${user?.id || user?.username || 'anon'}`}

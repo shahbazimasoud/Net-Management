@@ -864,27 +864,6 @@
   color: #0f172a !important;
 }
 
-/* Sleek subtle scrollbar for sidebar */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 4px;
-}
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-  border-radius: 4px;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
-}
-.theme-light .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.14);
-}
-.theme-light .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.25);
-}
-
 .theme-light .spatial-glass {
   background: #ffffff !important;
   border-color: #cbd5e1 !important;
@@ -2635,24 +2614,183 @@
     #020617;
 }
 
-/* Custom Scrollbar for Monospace Terminal */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* =========================================================================
+   Unified Ultra-Slim Theme-Matched Scrollbars (Sidebar, Widgets, Modals & App)
+   ========================================================================= */
+:root,
+:root.theme-obsidian,
+.theme-obsidian {
+  --sb-track: transparent;
+  --sb-thumb: rgba(148, 163, 184, 0.20);
+  --sb-thumb-hover-parent: rgba(148, 163, 184, 0.34);
+  --sb-thumb-hover: rgba(129, 140, 248, 0.62);
+  --sb-thumb-active: rgba(99, 102, 241, 0.82);
 }
 
-::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.2);
-  border-radius: 4px;
+:root.theme-light,
+.theme-light {
+  --sb-track: transparent;
+  --sb-thumb: rgba(100, 116, 139, 0.20);
+  --sb-thumb-hover-parent: rgba(100, 116, 139, 0.34);
+  --sb-thumb-hover: rgba(79, 70, 229, 0.56);
+  --sb-thumb-active: rgba(67, 56, 202, 0.78);
+}
+
+:root.theme-emerald,
+.theme-emerald {
+  --sb-track: transparent;
+  --sb-thumb: rgba(52, 211, 153, 0.22);
+  --sb-thumb-hover-parent: rgba(52, 211, 153, 0.36);
+  --sb-thumb-hover: rgba(16, 185, 129, 0.62);
+  --sb-thumb-active: rgba(52, 211, 153, 0.82);
+}
+
+:root.theme-rose,
+.theme-rose {
+  --sb-track: transparent;
+  --sb-thumb: rgba(251, 113, 133, 0.22);
+  --sb-thumb-hover-parent: rgba(251, 113, 133, 0.36);
+  --sb-thumb-hover: rgba(244, 63, 94, 0.62);
+  --sb-thumb-active: rgba(251, 113, 133, 0.82);
+}
+
+:root.theme-amber,
+.theme-amber {
+  --sb-track: transparent;
+  --sb-thumb: rgba(251, 191, 36, 0.22);
+  --sb-thumb-hover-parent: rgba(251, 191, 36, 0.36);
+  --sb-thumb-hover: rgba(245, 158, 11, 0.62);
+  --sb-thumb-active: rgba(251, 191, 36, 0.82);
+}
+
+:root.theme-cobalt,
+.theme-cobalt {
+  --sb-track: transparent;
+  --sb-thumb: rgba(56, 189, 248, 0.22);
+  --sb-thumb-hover-parent: rgba(56, 189, 248, 0.36);
+  --sb-thumb-hover: rgba(14, 165, 233, 0.62);
+  --sb-thumb-active: rgba(56, 189, 248, 0.82);
+}
+
+:root.theme-google-dark,
+.theme-google-dark {
+  --sb-track: transparent;
+  --sb-thumb: rgba(154, 160, 166, 0.24);
+  --sb-thumb-hover-parent: rgba(154, 160, 166, 0.38);
+  --sb-thumb-hover: rgba(138, 180, 248, 0.62);
+  --sb-thumb-active: rgba(138, 180, 248, 0.84);
+}
+
+/* Global Sleek Scrollbar (Chromium / Safari / Edge) */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-track-piece {
+  background: var(--sb-track, transparent);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 4px;
+  background-color: var(--sb-thumb);
+  border-radius: 9999px;
+  transition: background-color 0.2s ease;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb-hover-parent);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background-color: var(--sb-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--sb-thumb-active);
+}
+
+/* Ultra-Slim 4px Scrollbar for Sidebar, Dashboard Widgets, Popovers & Terminals */
+.custom-scrollbar::-webkit-scrollbar,
+.scrollbar-thin::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track,
+.custom-scrollbar::-webkit-scrollbar-track-piece,
+.scrollbar-thin::-webkit-scrollbar-track,
+.scrollbar-thin::-webkit-scrollbar-track-piece {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-button,
+.scrollbar-thin::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.custom-scrollbar::-webkit-scrollbar-corner,
+.scrollbar-thin::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb,
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+  border-radius: 9999px;
+}
+
+.custom-scrollbar:hover::-webkit-scrollbar-thumb,
+.scrollbar-thin:hover::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb-hover-parent);
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover,
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background-color: var(--sb-thumb-hover);
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:active,
+.scrollbar-thin::-webkit-scrollbar-thumb:active {
+  background-color: var(--sb-thumb-active);
+}
+
+/* Firefox fallback (scoped with @supports so Chromium >= 121 never overrides 4px webkit scrollbars) */
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  body,
+  *,
+  .custom-scrollbar,
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb) transparent;
+  }
+}
+
+/* Explicit Scrollbar Suppression Utilities */
+.no-scrollbar,
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Shimmer Loading Animations - Very Pale Grey Base + Crisp Luminous Fast Light Sweep */
