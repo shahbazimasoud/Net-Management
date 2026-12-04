@@ -266,6 +266,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.canViewHelpdeskGroups ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
         ),
+      canViewHelpdeskAdGpo:
+        initialPolicy.canViewHelpdeskAdGpo ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskAdAudit ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+        ),
       canViewHelpdeskAdGroupChanges:
         initialPolicy.canViewHelpdeskAdGroupChanges ??
         Boolean(
@@ -864,6 +874,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           ),
         canViewHelpdeskAdInvestigator:
           initialPolicy.canViewHelpdeskAdInvestigator ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskAdAudit ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdGpo:
+          initialPolicy.canViewHelpdeskAdGpo ??
           Boolean(
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
@@ -2067,6 +2087,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskGroups: enabled,
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
+        canViewHelpdeskAdGpo: enabled,
         canViewHelpdeskAdGroupChanges: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
@@ -2182,6 +2203,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskGroups: enabled,
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
+        canViewHelpdeskAdGpo: enabled,
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
@@ -4618,6 +4640,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'به کارشناسان هلپ‌دسک کمک می‌کند منشأ دقیق قفل مداوم یا مسدودشدن ورود کاربر را بدون لاگین ادمین DC پیدا کنند.',
                         practicalExampleEn: 'Enable for HelpDesk Engineers, Service Desk Tier-2, Security Analysts, and Administrators',
                         practicalExampleFa: 'برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲ و تحلیلگران امنیت فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdGpo',
+                        labelEn: 'Active Directory: Group Policy (GPO) Reports',
+                        labelFa: 'اکتیو دایرکتوری: گزارش Group Policy (GPO)',
+                        descEn: 'All GPOs inventory, newly created, modified, deleted (Recycle Bin / Event 5141) & OU/Domain/Site link matrix',
+                        descFa: 'فهرست تمام GPOها، GPOهای جدید، تغییر داده‌شده، حذف‌شده و ماتریس اتصال GPO به OUها',
+                        icon: ShieldCheck,
+                        whatIsItEn: 'Controls sidebar visibility and backend API authorization for the Group Policy (GPO) Reports page.',
+                        whatIsItFa: 'مجوز مشاهده صفحه گزارش وضعیت سیاست‌های دامین (GPO) و بررسی لینک‌های OU.',
+                        whyNeededEn: 'Gives AD engineers and auditors complete visibility into GPO lifecycle changes and OU policy enforcement.',
+                        whyNeededFa: 'نمای کاملی از وضعیت GPOهای دامین، تغییرات اخیر، حذف‌شده‌ها و پیوند به OUها را در اختیار مهندسان قرار می‌دهد.',
+                        practicalExampleEn: 'Enable for AD Engineers, Security Auditors, and Administrators',
+                        practicalExampleFa: 'برای مهندسان AD، ممیزان امنیت و مدیران سیستم فعال شود',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',
@@ -10283,6 +10319,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'به کارشناسان اجازه می‌دهد علت قفل یا خطای ورود تک‌تک کاربران را با ثبت کامل لاگ بررسی کنند.',
                         example: 'Enabled for HelpDesk Technicians, Service Desk Tier-2 & Administrators',
                         exampleFa: 'فعال برای کارشناسان هلپ‌دسک، پشتیبانی سطح ۲ و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdGpo',
+                        labelEn: 'Active Directory: Group Policy (GPO) Reports',
+                        labelFa: 'اکتیو دایرکتوری: گزارش Group Policy (GPO)',
+                        descEn: 'All GPOs, newly created, modified, deleted (Recycle Bin / Event 5141) & OU links',
+                        descFa: 'فهرست تمام GPOها، جدید، تغییر داده‌شده، حذف‌شده و GPOهای متصل به OUها',
+                        what: 'Controls visibility and backend authorization for the Group Policy (GPO) Reports page under Active Directory.',
+                        whatFa: 'مجوز ورود و اجرای گزارش Group Policy (GPO) در منوی Active Directory.',
+                        why: 'Allows AD engineers and security reviewers to audit GPOs, changes, deletions, and OU links.',
+                        whyFa: 'امکان بررسی تمام GPOهای دامین، تغییرات و اتصال به OUها را با کنترل دسترسی RBAC فراهم می‌کند.',
+                        example: 'Enabled for AD Engineers, Security Auditors & Administrators',
+                        exampleFa: 'فعال برای مهندسان AD، ممیزان امنیت و مدیران سیستم',
                       },
                       {
                         key: 'canViewHelpdeskSwitchLocator',

@@ -424,6 +424,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskGroups: false,
       canViewHelpdeskAdAudit: false,
       canViewHelpdeskAdInvestigator: false,
+      canViewHelpdeskAdGpo: false,
       canViewHelpdeskAdGroupChanges: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
@@ -869,6 +870,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskGroups === true) count++;
     if (policy.canViewHelpdeskAdAudit === true) count++;
     if (policy.canViewHelpdeskAdInvestigator === true) count++;
+    if (policy.canViewHelpdeskAdGpo === true) count++;
     if (policy.canViewHelpdeskSwitchLocator === true) count++;
     if (policy.canViewHelpdeskFortigate === true) count++;
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
@@ -1150,12 +1152,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasAdGroup = isSuper || Boolean(policy.canViewHelpdeskGroups);
     const hasAdAudit = isSuper || Boolean(policy.canViewHelpdeskAdAudit);
     const hasAdInvestigator = isSuper || Boolean(policy.canViewHelpdeskAdInvestigator);
+    const hasAdGpo = isSuper || Boolean(policy.canViewHelpdeskAdGpo);
     const hasAdGroupChanges = isSuper || (hasAdInvestigator && policy.canViewHelpdeskAdGroupChanges !== false);
     const hasSwitchLocator = isSuper || Boolean(policy.canViewHelpdeskSwitchLocator);
     const hasFortigate = isSuper || Boolean(policy.canViewHelpdeskFortigate);
     const hasFortigateMonitor = isSuper || Boolean(policy.canViewHelpdeskFortigateMonitor);
 
-    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
+    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasAdGpo && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
           {isEn ? 'Disabled' : 'غیرفعال'}

@@ -1089,6 +1089,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskGroups: true,
     canViewHelpdeskAdAudit: true,
     canViewHelpdeskAdInvestigator: true,
+    canViewHelpdeskAdGpo: true,
     canViewHelpdeskAdGroupChanges: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
@@ -2337,6 +2338,18 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
         const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
         pData.canViewHelpdeskAdInvestigator =
+          isSuper ||
+          isHelpdesk ||
+          Boolean(pData.canViewHelpdeskAdAudit) ||
+          Boolean(pData.canViewHelpdeskUsers) ||
+          Boolean(pData.canViewHelpdeskGroups) ||
+          (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskAdGpo === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskAdGpo =
           isSuper ||
           isHelpdesk ||
           Boolean(pData.canViewHelpdeskAdAudit) ||
@@ -5742,6 +5755,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskGroups: false,
       canViewHelpdeskAdAudit: false,
       canViewHelpdeskAdInvestigator: false,
+      canViewHelpdeskAdGpo: false,
       canViewHelpdeskAdGroupChanges: false,
       canViewHelpdeskSwitchLocator: false,
       canViewHelpdeskFortigate: false,
@@ -6160,6 +6174,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskGroups: true,
       canViewHelpdeskAdAudit: true,
       canViewHelpdeskAdInvestigator: true,
+      canViewHelpdeskAdGpo: true,
       canViewHelpdeskAdGroupChanges: true,
       canViewHelpdeskSwitchLocator: true,
       canViewHelpdeskFortigate: true,
@@ -6339,6 +6354,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskGroups: false,
     canViewHelpdeskAdAudit: false,
     canViewHelpdeskAdInvestigator: false,
+    canViewHelpdeskAdGpo: false,
     canViewHelpdeskAdGroupChanges: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,

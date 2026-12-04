@@ -56,6 +56,8 @@ import {
   handoffAndInvestigateFromAdAudit,
   wipeHelpdeskAdInvestigatorRamOnLogout,
 } from './services/helpdeskAdInvestigatorRamSession';
+import { HelpDeskAdGpoView } from './components/HelpDeskAdGpoView';
+import { wipeHelpdeskAdGpoRamOnLogout } from './services/helpdeskAdGpoRamSession';
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
@@ -537,6 +539,7 @@ export default function App() {
         'helpdesk-groups',
         'helpdesk-ad-audit',
         'helpdesk-ad-investigator',
+        'helpdesk-ad-gpo',
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
@@ -852,6 +855,7 @@ export default function App() {
       wipeHelpdeskGroupRamOnLogout();
       wipeHelpdeskAdAuditRamOnLogout();
       wipeHelpdeskAdInvestigatorRamOnLogout();
+      wipeHelpdeskAdGpoRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
       wipeFortigateMonitorCacheOnLogout();
@@ -2519,6 +2523,25 @@ export default function App() {
               onNavigateToEndpointHelpdesk={
                 isTabAllowed('helpdesk', effectivePolicy, user)
                   ? () => setActiveTab('helpdesk')
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'helpdesk-ad-gpo' && (
+            <HelpDeskAdGpoView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToAdAudit={
+                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-audit')
+                  : undefined
+              }
+              onNavigateToAdInvestigator={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-ad-investigator')
                   : undefined
               }
             />

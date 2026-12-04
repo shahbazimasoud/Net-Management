@@ -1066,6 +1066,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskGroups?: boolean;
     canViewHelpdeskAdAudit?: boolean;
     canViewHelpdeskAdInvestigator?: boolean;
+    canViewHelpdeskAdGpo?: boolean;
     canViewHelpdeskAdGroupChanges?: boolean;
     canViewHelpdeskSwitchLocator?: boolean;
     canViewHelpdeskFortigate?: boolean;
@@ -14696,6 +14697,157 @@ export async function runAdLockoutInvestigator(
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Active Directory lockout & audit investigation failed');
+  }
+  return res.json();
+}
+
+export type AdGpoStatusType = 'enabled' | 'user_disabled' | 'computer_disabled' | 'all_disabled';
+
+export interface AdGpoLinkTargetRef {
+  containerDn: string;
+  containerName: string;
+  containerType: 'domain' | 'ou' | 'site';
+  ouBreadcrumb: string;
+  linkOrder: number;
+  linkEnabled: boolean;
+  enforced: boolean;
+  blockInheritance: boolean;
+}
+
+export interface AdGpoItem {
+  guid: string;
+  displayName: string;
+  dn: string;
+  whenCreated: string | null;
+  whenChanged: string | null;
+  createdDaysAgo: number | null;
+  changedDaysAgo: number | null;
+  isNew: boolean;
+  isModified: boolean;
+  modifiedAfterCreation: boolean;
+  versionNumber: number;
+  userVersion: number;
+  computerVersion: number;
+  flags: number;
+  gpoStatus: AdGpoStatusType;
+  gpcFileSysPath: string;
+  description: string;
+  hasComputerSettings: boolean;
+  hasUserSettings: boolean;
+  linkedOuCount: number;
+  linkedTargets: AdGpoLinkTargetRef[];
+  owner: string;
+  wmiFilter: string;
+}
+
+export interface AdGpoDeletedItem {
+  guid: string;
+  displayName: string;
+  dn: string;
+  lastKnownParent: string;
+  lastKnownRdn: string;
+  whenCreated: string | null;
+  whenChanged: string | null;
+  deletedAt: string | null;
+  deletedBy: string;
+  source: 'ad_recycle_bin' | 'security_event_5141' | 'both';
+}
+
+export interface AdGpoOuLinkItem {
+  id: string;
+  containerType: 'domain' | 'ou' | 'site';
+  containerName: string;
+  containerDn: string;
+  ouBreadcrumb: string;
+  blockInheritance: boolean;
+  gpoGuid: string;
+  gpoDisplayName: string;
+  gpoStatus: AdGpoStatusType | 'missing_or_deleted';
+  linkOrder: number;
+  linkEnabled: boolean;
+  enforced: boolean;
+  gpoWhenChanged: string | null;
+  isOrphanedLink: boolean;
+}
+
+export interface AdGpoEventLogItem {
+  eventId: number;
+  action: 'created' | 'modified' | 'deleted' | 'moved_or_restored';
+  timestamp: string;
+  dcHost: string;
+  actor: string;
+  objectDn: string;
+  gpoGuid: string;
+  gpoDisplayName: string;
+  attributeName: string;
+  attributeValue: string;
+  operationType: string;
+}
+
+export interface AdGpoReportConnectionPayload extends AdAuditConnectionPayload {
+  winrmProtocol?: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc';
+  lookbackDays?: number;
+  includeSecurityEvents?: boolean;
+}
+
+export interface AdGpoReportResult {
+  collectedAt: string;
+  lookbackDays: number;
+  authSource: 'ram_admin' | 'panel_ad_config';
+  connectionInfo: {
+    domainName: string;
+    domainController: string;
+    pdcHost: string;
+    ldapMethod: 'ldaps' | 'ldap';
+    ldapPort: number;
+    deletedObjectsSupported: boolean;
+    deletedObjectsNoteEn: string;
+    deletedObjectsNoteFa: string;
+    psGpoEnriched: boolean;
+    eventLogTransport: 'winrm' | 'smb_rpc' | 'skipped' | 'unavailable';
+    eventLogDcsQueried: string[];
+    eventLogNoteEn: string;
+    eventLogNoteFa: string;
+  };
+  summary: {
+    totalGpos: number;
+    enabledGpos: number;
+    disabledGpos: number;
+    partialDisabledGpos: number;
+    unlinkedGpos: number;
+    newGposCount: number;
+    modifiedGposCount: number;
+    deletedGposCount: number;
+    linkedOuCount: number;
+    totalLinksCount: number;
+    blockInheritanceOuCount: number;
+    enforcedLinksCount: number;
+    orphanedLinksCount: number;
+    auditEventsCount: number;
+  };
+  allGpos: AdGpoItem[];
+  newGpos: AdGpoItem[];
+  modifiedGpos: AdGpoItem[];
+  deletedGpos: AdGpoDeletedItem[];
+  ouLinks: AdGpoOuLinkItem[];
+  gpoAuditEvents: AdGpoEventLogItem[];
+}
+
+export async function runAdGpoReport(
+  payload: AdGpoReportConnectionPayload
+): Promise<{ success: boolean; data: AdGpoReportResult }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-gpo/report`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Active Directory Group Policy (GPO) report failed');
   }
   return res.json();
 }

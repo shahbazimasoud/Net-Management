@@ -191,6 +191,10 @@ import {
   AdInvestigatorRequestInput,
 } from './helpdeskAdInvestigatorService';
 import {
+  collectAdGpoReport,
+  AdGpoConnectionInput,
+} from './helpdeskAdGpoService';
+import {
   checkFortigateMonitorRateLimit,
   collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
@@ -8069,6 +8073,7 @@ async function resolveHelpdeskAuth(
     | 'command_shell'
     | 'ad_audit'
     | 'ad_investigator'
+    | 'ad_gpo'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8181,6 +8186,11 @@ async function resolveHelpdeskAuth(
     hasFullHelpdeskAccess ||
     ((effectivePolicy as any)?.canViewHelpdeskAdInvestigator !== undefined
       ? (effectivePolicy as any).canViewHelpdeskAdInvestigator === true
+      : canAdAudit || canAdUsers || canAdGroups);
+  const canAdGpo =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewHelpdeskAdGpo !== undefined
+      ? (effectivePolicy as any).canViewHelpdeskAdGpo === true
       : canAdAudit || canAdUsers || canAdGroups);
   const canViewAdGroupChanges =
     hasFullHelpdeskAccess ||
@@ -8383,6 +8393,8 @@ async function resolveHelpdeskAuth(
       ? canAdAudit
       : requiredPerm === 'ad_investigator'
       ? canAdInvestigator
+      : requiredPerm === 'ad_gpo'
+      ? canAdGpo
       : canPowerControl;
 
   if (!allowed) {
@@ -8667,6 +8679,10 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit accessing AD Lockout & User Audit Investigator (canViewHelpdeskAdInvestigator).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه ردیاب قفل و رویدادهای کاربر AD (canViewHelpdeskAdInvestigator) است.',
       },
+      ad_gpo: {
+        en: 'Access denied: Your policy does not permit accessing Active Directory Group Policy (GPO) Reports (canViewHelpdeskAdGpo).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش Group Policy (GPO) (canViewHelpdeskAdGpo) است.',
+      },
     };
 
     return {
@@ -8809,6 +8825,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskGroups: canAdGroups,
       canViewHelpdeskAdAudit: canAdAudit,
       canViewHelpdeskAdInvestigator: canAdInvestigator,
+      canViewHelpdeskAdGpo: canAdGpo,
       canViewHelpdeskAdGroupChanges: canViewAdGroupChanges,
       canViewHelpdeskSwitchLocator: canSwitchLocator,
       canViewHelpdeskFortigate: canFortigate,
@@ -14405,6 +14422,90 @@ apiRouter.post('/helpdesk/ad-investigator/inspect', async (req: Request, res: Re
       targetIp: input.domainController || input.targetUsername || 'AD Domain',
       errorMsg: msg,
       metadata: { targetUsername: input.targetUsername || '' },
+    });
+    const statusCode =
+      typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : /not configured|required|invalid/i.test(msg)
+        ? 400
+        : 502;
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// ============================================================================
+// ACTIVE DIRECTORY GROUP POLICY (GPO) REPORTS
+// ============================================================================
+
+function extractAdGpoInput(body: any): AdGpoConnectionInput {
+  const rawLdap = String(body?.ldapProtocol || 'auto').trim().toLowerCase();
+  const ldapProtocol: 'auto' | 'ldaps' | 'ldap' =
+    rawLdap === 'ldaps' || rawLdap === 'ldap' ? rawLdap : 'auto';
+  const rawWinrm = String(body?.winrmProtocol || 'auto').trim().toLowerCase();
+  const winrmProtocol: 'auto' | 'winrm_https' | 'winrm_http' | 'smb_rpc' =
+    rawWinrm === 'winrm_https' || rawWinrm === 'winrm_http' || rawWinrm === 'smb_rpc'
+      ? rawWinrm
+      : 'auto';
+  return {
+    domainController: body?.domainController ? String(body.domainController).trim() : undefined,
+    ldapProtocol,
+    winrmProtocol,
+    adminUsername: body?.adminUsername ? String(body.adminUsername).trim() : '',
+    adminPassword: body?.adminPassword ? String(body.adminPassword) : '',
+    lookbackDays: body?.lookbackDays !== undefined ? Number(body.lookbackDays) : 30,
+    includeSecurityEvents: body?.includeSecurityEvents !== false,
+  };
+}
+
+// POST /helpdesk/ad-gpo/report - Domain-wide GPO inventory, new/modified/deleted GPOs & OU links
+apiRouter.post('/helpdesk/ad-gpo/report', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_gpo');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const input = extractAdGpoInput(req.body);
+  try {
+    const data = await collectAdGpoReport(input);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_ad_gpo_report',
+      title: `گزارش Group Policy (GPO) دامین (${data.connectionInfo.domainName})`,
+      title_en: `AD Group Policy (GPO) Report (${data.connectionInfo.domainName})`,
+      details: `کل GPOها: ${data.summary.totalGpos}، جدید: ${data.summary.newGposCount}، تغییر داده‌شده: ${data.summary.modifiedGposCount}، حذف‌شده: ${data.summary.deletedGposCount}، لینک OUها: ${data.summary.totalLinksCount}.`,
+      details_en: `Collected ${data.summary.totalGpos} GPO(s) via ${data.connectionInfo.domainController} (New: ${data.summary.newGposCount}, Modified: ${data.summary.modifiedGposCount}, Deleted: ${data.summary.deletedGposCount}, OU Links: ${data.summary.totalLinksCount}).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'ad_domain',
+        name: data.connectionInfo.domainName || data.connectionInfo.domainController,
+        metadata: {
+          domainController: data.connectionInfo.domainController,
+          authSource: data.authSource,
+          totalGpos: data.summary.totalGpos,
+          totalLinksCount: data.summary.totalLinksCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'AD Group Policy (GPO) report failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_ad_gpo_report_failed',
+      title: 'خطا در تهیه گزارش Group Policy (GPO)',
+      title_en: 'AD Group Policy (GPO) Report Failed',
+      targetIp: input.domainController || 'AD Domain',
+      errorMsg: msg,
+      metadata: { domainController: input.domainController || '' },
     });
     const statusCode =
       typeof err?.statusCode === 'number'
