@@ -8,6 +8,10 @@ import {
   FortigateMonitorSnapshot,
   listAvailableFortigateConnectors,
 } from './fortigateMonitorService';
+import {
+  collectHomeExchangeOver5GbWidget,
+  ExchangeMailboxOver5GbWidgetData,
+} from './helpdeskExchangeMonitorService';
 
 export type HomeWidgetId =
   | 'devices_status'
@@ -15,6 +19,7 @@ export type HomeWidgetId =
   | 'ad_locked_users'
   | 'ad_password_expiring'
   | 'ad_password_expired'
+  | 'exchange_mailboxes_over_5gb'
   | 'fortigate_ports'
   | 'fortigate_auth_users'
   | 'forticlient_vpn_users'
@@ -34,6 +39,7 @@ export interface HomeWidgetConfig {
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
   topLimit?: number;
+  exchangeServer?: string;
   titleOverride?: string;
 }
 
@@ -58,6 +64,7 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'ad_locked_users',
   'ad_password_expiring',
   'ad_password_expired',
+  'exchange_mailboxes_over_5gb',
   'fortigate_ports',
   'fortigate_auth_users',
   'forticlient_vpn_users',
@@ -145,6 +152,7 @@ export function isWidgetPermitted(
     case 'ad_locked_users':
     case 'ad_password_expiring':
     case 'ad_password_expired':
+    case 'exchange_mailboxes_over_5gb':
       return perms.canViewAdWidgets;
     case 'fortigate_ports':
     case 'fortigate_auth_users':
@@ -285,6 +293,10 @@ export function sanitizeHomeDashboardLayout(
     }
     if (typeof item.topLimit === 'number' && Number.isFinite(item.topLimit)) {
       cleaned.topLimit = Math.min(25, Math.max(3, Math.round(item.topLimit)));
+    }
+    if (typeof item.exchangeServer === 'string' && item.exchangeServer.trim()) {
+      const safeExch = item.exchangeServer.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 128);
+      if (safeExch) cleaned.exchangeServer = safeExch;
     }
     if (typeof item.titleOverride === 'string' && item.titleOverride.trim()) {
       cleaned.titleOverride = item.titleOverride.trim().slice(0, 80);
@@ -507,6 +519,56 @@ export async function collectHomeDashboardTelemetry(params: {
     }
   }
 
+  const requestedExchangeWidgets =
+    permissions.canViewAdWidgets && neededTypes.has('exchange_mailboxes_over_5gb')
+      ? requestedWidgets.filter((w) => w && w.widgetId === 'exchange_mailboxes_over_5gb')
+      : [];
+
+  const exchangeSnapshotsByKey = new Map<
+    string,
+    {
+      data?: ExchangeMailboxOver5GbWidgetData;
+      status?: 'unconfigured' | 'error';
+      errorEn?: string;
+      errorFa?: string;
+    }
+  >();
+
+  if (requestedExchangeWidgets.length > 0) {
+    const distinctHosts = Array.from(
+      new Set(
+        requestedExchangeWidgets.map((w) => String(w.exchangeServer || '').trim().toLowerCase())
+      )
+    );
+    await Promise.all(
+      distinctHosts.map(async (hostKey) => {
+        try {
+          const data = await collectHomeExchangeOver5GbWidget({
+            exchangeServer: hostKey || undefined,
+          });
+          exchangeSnapshotsByKey.set(hostKey, { data });
+        } catch (err: any) {
+          const isUnconfigured = err?.code === 'AD_UNCONFIGURED' || err?.statusCode === 400;
+          exchangeSnapshotsByKey.set(hostKey, {
+            status: isUnconfigured ? 'unconfigured' : 'error',
+            errorEn: String(
+              err?.message ||
+                (isUnconfigured
+                  ? 'Active Directory / Exchange integration is not configured.'
+                  : 'Failed to collect Exchange mailbox usage statistics.')
+            ),
+            errorFa: String(
+              err?.reasonFa ||
+                (isUnconfigured
+                  ? 'اتصال اکتیودایرکتوری یا سرور Exchange پیکربندی نشده است.'
+                  : 'خطا در دریافت آمار مصرف فضای میل‌باکس‌های Exchange.')
+            ),
+          });
+        }
+      })
+    );
+  }
+
   const fortigateWidgetIds = new Set<HomeWidgetId>([
     'fortigate_ports',
     'fortigate_auth_users',
@@ -626,6 +688,27 @@ export async function collectHomeDashboardTelemetry(params: {
           status: 'ok',
           collectedAt,
           data: dataMap[w.widgetId],
+        };
+      }
+    } else if (w.widgetId === 'exchange_mailboxes_over_5gb') {
+      const hostKey = String(w.exchangeServer || '').trim().toLowerCase();
+      const exEntry = exchangeSnapshotsByKey.get(hostKey);
+      if (!exEntry || !exEntry.data) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: exEntry?.status || 'error',
+          collectedAt,
+          errorEn: exEntry?.errorEn || 'Exchange mailbox telemetry unavailable.',
+          errorFa: exEntry?.errorFa || 'اطلاعات حجم میل‌باکس‌های Exchange در دسترس نیست.',
+        };
+      } else {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: exEntry.data,
         };
       }
     } else if (fortigateWidgetIds.has(w.widgetId)) {

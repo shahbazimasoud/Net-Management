@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.553.0';
+export const APP_VERSION = '1.554.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.554.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن ویجت میل‌باکس‌های بالای ۵ گیگابایت Exchange به داشبورد خانه با نمایش تعداد کل و ۷ کاربر آخر',
+    title_en: 'Add Exchange Mailboxes Over 5 GB Widget to Home Dashboard with Total Count and Last 7 Users',
+    changes: [
+      'پیاده‌سازی سرویس زنده **`helpdeskExchangeMonitorService.ts`** برای شناسایی خودکار سرورهای Microsoft Exchange از طریق اکتیودایرکتوری (`msExchExchangeServer` و `msExchOwningServer`) و دریافت آمار واقعی حجم میل‌باکس‌ها (`Get-MailboxStatistics`) با کش ۹۰ ثانیه‌ای و جلوگیری از درخواست‌های همزمان تکراری.',
+      'ثبت ویجت جدید **`exchange_mailboxes_over_5gb`** در سرویس تلمتری داشبورد (**`homeDashboardService.ts`**) و کاتالوگ ویجت‌ها (**`HomeWidgetCatalogModal.tsx`**) همراه با کنترل دسترسی RBAC.',
+      'نمایش تعداد کل کاربران بالای ۵ گیگابایت به همراه فهرست رتبه‌بندی‌شده **۷ کاربر آخر** (شامل `sAMAccountName`، نام نمایشی و حجم دقیق به گیگابایت) در **`HomeDashboardView.tsx`** با پشتیبانی کامل از حالت‌های عددی/گیج، میله‌ای، دایره‌ای، ستونی، خروجی HTML، تنظیم آدرس دستی سرور Exchange با راهنمای سه‌بخشی و لینک مستقیم به بررسی کاربر.'
+    ],
+    changes_en: [
+      'Created live collector **`helpdeskExchangeMonitorService.ts`** to auto-discover Microsoft Exchange servers via Active Directory (`msExchExchangeServer` and `msExchOwningServer`), query authentic `TotalItemSize` mailbox statistics via WinRM/Exchange PowerShell, and coalesce/cache results cleanly for 90s.',
+      'Registered **`exchange_mailboxes_over_5gb`** in **`homeDashboardService.ts`** and **`HomeWidgetCatalogModal.tsx`** with PostgreSQL RBAC policy gating and optional Exchange host override.',
+      'Implemented widget visualizations in **`HomeDashboardView.tsx`** displaying the total count of mailboxes exceeding 5 GB and the **7 heaviest/last users** (`samAccountName`, display name, and exact GB usage) across KPI/gauge, bar, donut, column, and HTML export modes with click-to-inspect drill-down.'
+    ]
+  },
   {
     version: '1.553.0',
     releaseDate: '2026-12-04',

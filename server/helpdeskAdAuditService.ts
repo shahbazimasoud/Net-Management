@@ -404,7 +404,7 @@ function extractEntryFields(entry: any): RawLdapEntry {
   return { attrs, buffers, dn };
 }
 
-async function ldapSearchPagedEntries(
+export async function ldapSearchPagedEntries(
   client: ldap.Client,
   searchBase: string,
   options: ldap.SearchOptions

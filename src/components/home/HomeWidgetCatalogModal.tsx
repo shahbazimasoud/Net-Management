@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Clock,
   Gauge,
+  Mail,
 } from 'lucide-react';
 import {
   HomeDashboardPermissions,
@@ -117,6 +118,20 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultMode: 'donut',
     defaultSize: '1',
     icon: KeyRound,
+  },
+  {
+    widgetId: 'exchange_mailboxes_over_5gb',
+    category: 'ad',
+    titleEn: 'Exchange Mailboxes > 5 GB',
+    titleFa: 'میل‌باکس‌های بالای ۵ گیگابایت (Exchange)',
+    descriptionEn:
+      'Displays total count of Exchange users whose mailbox usage exceeds 5 GB along with the last 7 heaviest mailbox usernames.',
+    descriptionFa:
+      'نمایش تعداد کل کاربران با مصرف میل‌باکس بالای ۵ گیگابایت در سرور Exchange همراه با نام کاربری و حجم ۷ کاربر آخر.',
+    supportedModes: ['number', 'bar', 'donut', 'table'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Mail,
   },
   {
     widgetId: 'fortigate_ports',

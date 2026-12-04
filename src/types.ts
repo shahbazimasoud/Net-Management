@@ -9310,6 +9310,7 @@ export type HomeWidgetId =
   | 'ad_locked_users'
   | 'ad_password_expiring'
   | 'ad_password_expired'
+  | 'exchange_mailboxes_over_5gb'
   | 'fortigate_ports'
   | 'fortigate_auth_users'
   | 'forticlient_vpn_users'
@@ -9330,6 +9331,7 @@ export interface HomeWidgetConfig {
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
   topLimit?: number;
+  exchangeServer?: string;
   titleOverride?: string;
 }
 
@@ -9464,6 +9466,27 @@ export interface AdPasswordExpiredWidgetData {
     expiredDaysAgo: number | null;
     reasonType: 'aged_out' | 'must_change_next_logon';
     isServiceAccount: boolean;
+  }>;
+}
+
+export interface ExchangeMailboxOver5GbWidgetData {
+  domainName: string;
+  domainController: string;
+  exchangeHostUsed: string;
+  thresholdGb: number;
+  totalMailboxesScanned: number;
+  over5GbCount: number;
+  users: Array<{
+    samAccountName: string;
+    displayName: string;
+    primarySmtpAddress: string;
+    department: string;
+    databaseName: string;
+    serverName: string;
+    usedBytes: number;
+    usedGb: number;
+    itemCount: number | null;
+    lastLogonTime: string | null;
   }>;
 }
 
@@ -9613,6 +9636,7 @@ export interface HomeWidgetTelemetryResult {
     | AdLockedUsersWidgetData
     | AdPasswordExpiringWidgetData
     | AdPasswordExpiredWidgetData
+    | ExchangeMailboxOver5GbWidgetData
     | FortigatePortsWidgetData
     | FortigateAuthUsersWidgetData
     | ForticlientVpnUsersWidgetData

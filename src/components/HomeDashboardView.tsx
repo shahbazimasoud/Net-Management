@@ -31,6 +31,7 @@ import {
   Timer,
   GripVertical,
   Filter,
+  Mail,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -38,6 +39,7 @@ import {
   AdPasswordExpiredWidgetData,
   AdPasswordExpiringWidgetData,
   DevicesStatusWidgetData,
+  ExchangeMailboxOver5GbWidgetData,
   ForticlientTopDurationsWidgetData,
   ForticlientVpnUsersWidgetData,
   FortigateAuthUsersWidgetData,
@@ -234,6 +236,27 @@ function exportHomeDashboardHtmlReport(params: {
                 }</th><th>${isEn ? 'Status' : 'وضعیت'}</th></tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
+        } else if (w.widgetId === 'exchange_mailboxes_over_5gb') {
+          const rows = (d.users || [])
+            .slice(0, 7)
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.samAccountName)}</td><td>${escapeHtmlStr(
+                  u.displayName
+                )}</td><td>${escapeHtmlStr(u.databaseName || '—')}</td><td><strong>${escapeHtmlStr(
+                  `${u.usedGb} GB`
+                )}</strong></td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Mailboxes > 5 GB' : 'میل‌باکس‌های بالای ۵ گیگ'}: <strong>${
+            d.over5GbCount
+          }</strong> / ${d.totalMailboxesScanned} (${escapeHtmlStr(d.exchangeHostUsed || '')})</p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Username' : 'نام کاربری'}</th><th>${
+                  isEn ? 'Name' : 'نام'
+                }</th><th>DB</th><th>${isEn ? 'Used' : 'مصرف'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
         } else if (w.widgetId === 'fortigate_ports') {
           const rows = (d.interfaces || [])
             .slice(0, 20)
@@ -392,6 +415,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   } | null>(null);
   const [expiring3DaysOnlyByInstance, setExpiring3DaysOnlyByInstance] = useState<
     Record<string, boolean>
+  >({});
+  const [exchangeServerDraftByInstance, setExchangeServerDraftByInstance] = useState<
+    Record<string, string>
   >({});
 
   const hasLoadedInitialRef = React.useRef(false);
@@ -804,7 +830,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const isAdWidget =
         w.widgetId === 'ad_locked_users' ||
         w.widgetId === 'ad_password_expiring' ||
-        w.widgetId === 'ad_password_expired';
+        w.widgetId === 'ad_password_expired' ||
+        w.widgetId === 'exchange_mailboxes_over_5gb';
       const isFgWidget = w.widgetId.startsWith('forti');
       return (
         <div
@@ -1640,6 +1667,275 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'exchange_mailboxes_over_5gb') {
+      const ex = res.data as ExchangeMailboxOver5GbWidgetData;
+      const canJumpUsers = isTabAllowed('helpdesk-users', effectivePolicy, currentUser);
+      const canJumpInvestigator = Boolean(onInvestigateAdUser);
+      const jumpMailboxUser = (username?: string) => {
+        if (username && onInvestigateAdUser) {
+          onInvestigateAdUser(username);
+        } else if (canJumpUsers) {
+          onNavigateTab('helpdesk-users');
+        }
+      };
+
+      const last7Users = (ex.users || []).slice(0, 7);
+      const withinQuotaCount = Math.max(0, ex.totalMailboxesScanned - ex.over5GbCount);
+      const overPct =
+        ex.totalMailboxesScanned > 0
+          ? Math.min(100, Math.round((ex.over5GbCount / ex.totalMailboxesScanned) * 1000) / 10)
+          : 0;
+      const palette = ['#DC2626', '#EA580C', '#D97706', '#0891B2', '#4F46E5', '#7C3AED', '#2563EB'];
+
+      const ratioItems: HomeChartDatum[] = [
+        {
+          key: 'over5',
+          labelEn: '> 5 GB',
+          labelFa: 'بالای ۵ گیگ',
+          value: ex.over5GbCount,
+          color: '#DC2626',
+        },
+        {
+          key: 'under5',
+          labelEn: '≤ 5 GB',
+          labelFa: 'زیر ۵ گیگ',
+          value: withinQuotaCount,
+          color: '#16A34A',
+        },
+      ];
+
+      const userBarItems: HomeChartDatum[] = last7Users.map((u, i) => ({
+        key: `${u.samAccountName}-${i}`,
+        labelEn: u.samAccountName,
+        labelFa: u.samAccountName,
+        value: Number(u.usedGb.toFixed(2)),
+        displayValue: `${u.usedGb.toFixed(2)} GB`,
+        color: palette[i % palette.length],
+        subLabelEn: u.displayName !== u.samAccountName ? u.displayName : undefined,
+        subLabelFa: u.displayName !== u.samAccountName ? u.displayName : undefined,
+      }));
+
+      const maxUsedGb = last7Users.reduce((acc, u) => Math.max(acc, u.usedGb), 5);
+
+      const renderLast7UsersList = () => {
+        if (last7Users.length === 0) {
+          return (
+            <div
+              className={`rounded-lg border px-3 py-4 text-center text-xs flex flex-col items-center gap-1.5 ${
+                isLightMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              }`}
+            >
+              <ShieldCheck className="w-5 h-5" />
+              <span className="font-medium">
+                {isEn
+                  ? `0 mailboxes exceed 5 GB across ${ex.totalMailboxesScanned} scanned accounts.`
+                  : `هیچ کاربری با فضای ایمیل بالای ۵ گیگابایت از میان ${ex.totalMailboxesScanned.toLocaleString('fa-IR')} میل‌باکس یافت نشد.`}
+              </span>
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className={`font-semibold ${textPrimary}`}>
+                {isEn ? 'Last 7 Users (> 5 GB)' : '۷ کاربر آخر (بالای ۵ گیگابایت)'}
+              </span>
+              <span className={`font-mono tabular-nums ${textMuted}`}>
+                {isEn
+                  ? `${last7Users.length} of ${ex.over5GbCount}`
+                  : `${last7Users.length.toLocaleString('fa-IR')} از ${ex.over5GbCount.toLocaleString('fa-IR')}`}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              {last7Users.map((u, idx) => {
+                const canClick = canJumpInvestigator || canJumpUsers;
+                const fillPct = Math.min(100, Math.max(8, Math.round((u.usedGb / Math.max(maxUsedGb, 1)) * 100)));
+                const barColor = u.usedGb >= 25 ? '#DC2626' : u.usedGb >= 10 ? '#EA580C' : '#D97706';
+                return (
+                  <button
+                    key={`${u.samAccountName}-${idx}`}
+                    type="button"
+                    onClick={() => jumpMailboxUser(u.samAccountName)}
+                    disabled={!canClick}
+                    className={`w-full text-start rounded-lg border px-2.5 py-1.5 transition space-y-1 ${
+                      canClick ? 'cursor-pointer' : 'cursor-default'
+                    } ${
+                      isLightMode
+                        ? 'bg-slate-50 border-slate-200 hover:bg-amber-50/70 hover:border-amber-300'
+                        : 'bg-slate-950/75 border-slate-800 hover:bg-amber-500/10 hover:border-amber-500/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-5 h-5 rounded text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                            isLightMode
+                              ? 'bg-slate-200 text-slate-700'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span
+                          className={`text-xs font-mono font-semibold truncate ${
+                            isLightMode ? 'text-slate-900' : 'text-slate-100'
+                          }`}
+                        >
+                          {u.samAccountName}
+                        </span>
+                        {u.displayName && u.displayName !== u.samAccountName && (
+                          <span className={`text-[11px] truncate hidden sm:inline ${textMuted}`}>
+                            · {u.displayName}
+                          </span>
+                        )}
+                      </div>
+
+                      <span
+                        className="shrink-0 font-mono tabular-nums text-xs font-bold"
+                        style={{ color: barColor }}
+                      >
+                        {u.usedGb.toFixed(2)} GB
+                      </span>
+                    </div>
+
+                    <div
+                      className={`h-1 w-full rounded-full overflow-hidden ${
+                        isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                      }`}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{ width: `${fillPct}%`, backgroundColor: barColor }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      };
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <HomeKpiHero
+              gauge={{
+                value: overPct,
+                displayValue: String(ex.over5GbCount),
+                labelEn: '> 5 GB',
+                labelFa: 'بالای ۵ گیگ',
+                color: ex.over5GbCount > 0 ? '#D97706' : '#16A34A',
+              }}
+              stats={[
+                {
+                  key: 'over5',
+                  labelEn: 'Users > 5 GB',
+                  labelFa: 'بالای ۵ گیگ',
+                  value: ex.over5GbCount,
+                  color: ex.over5GbCount > 0 ? '#DC2626' : '#16A34A',
+                  onClick: () => jumpMailboxUser(last7Users[0]?.samAccountName),
+                },
+                {
+                  key: 'scanned',
+                  labelEn: 'Mailboxes',
+                  labelFa: 'کل میل‌باکس‌ها',
+                  value: ex.totalMailboxesScanned,
+                },
+                {
+                  key: 'ratio',
+                  labelEn: 'Share',
+                  labelFa: 'درصد',
+                  value: `${overPct}%`,
+                },
+              ]}
+              stackedItems={ratioItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={() => jumpMailboxUser(last7Users[0]?.samAccountName)}
+            />
+            {renderLast7UsersList()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className={textMuted}>
+                {isEn ? 'Users > 5 GB:' : 'تعداد کاربران بالای ۵ گیگ:'}{' '}
+                <strong className="font-mono tabular-nums text-rose-500">
+                  {ex.over5GbCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </strong>
+              </span>
+              <span className={`font-mono tabular-nums text-[11px] ${textMuted}`}>
+                {isEn
+                  ? `${ex.totalMailboxesScanned} scanned`
+                  : `${ex.totalMailboxesScanned.toLocaleString('fa-IR')} میل‌باکس`}
+              </span>
+            </div>
+            {userBarItems.length > 0 ? (
+              <HomeBarChart
+                items={userBarItems}
+                isLightMode={isLightMode}
+                isEn={isEn}
+                onItemClick={(item) => jumpMailboxUser(item.labelEn)}
+              />
+            ) : (
+              renderLast7UsersList()
+            )}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-4">
+            <HomeDonutChart
+              items={ratioItems}
+              centerValue={ex.over5GbCount}
+              centerLabelEn="> 5 GB"
+              centerLabelFa="بالای ۵ گیگ"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={() => jumpMailboxUser(last7Users[0]?.samAccountName)}
+            />
+            {renderLast7UsersList()}
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className={textMuted}>
+              {isEn ? 'Total Users > 5 GB:' : 'تعداد کل بالای ۵ گیگ:'}{' '}
+              <strong className="font-mono tabular-nums text-rose-500">
+                {ex.over5GbCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+              </strong>
+            </span>
+            <span className={`font-mono tabular-nums text-[11px] ${textMuted}`}>
+              {isEn ? `Exchange: ${ex.exchangeHostUsed}` : `سرور: ${ex.exchangeHostUsed}`}
+            </span>
+          </div>
+          {userBarItems.length > 0 && (
+            <HomeColumnChart
+              items={userBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={(item) => jumpMailboxUser(item.labelEn)}
+            />
+          )}
+          {renderLast7UsersList()}
+        </div>
+      );
+    }
+
     if (w.widgetId === 'fortigate_ports') {
       const fg = res.data as FortigatePortsWidgetData;
       const canJumpFg = isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, currentUser);
@@ -2419,6 +2715,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? CalendarClock
                 : w.widgetId === 'ad_password_expired'
                 ? KeyRound
+                : w.widgetId === 'exchange_mailboxes_over_5gb'
+                ? Mail
                 : w.widgetId === 'fortigate_ports'
                 ? Activity
                 : w.widgetId === 'fortigate_auth_users'
@@ -2436,6 +2734,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               (def ? (isEn ? def.titleEn : def.titleFa) : w.widgetId);
             const supportedModes = def?.supportedModes || ['number', 'bar', 'donut', 'table'];
             const isFortiWidget = w.widgetId.startsWith('forti');
+            const isExchangeWidget = w.widgetId === 'exchange_mailboxes_over_5gb';
+            const isConfigurableWidget = isFortiWidget || isExchangeWidget;
             const isConfigOpen = openConfigInstanceId === w.instanceId;
             const portsData =
               w.widgetId === 'fortigate_ports'
@@ -2469,6 +2769,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? 'devices'
                 : w.widgetId === 'servers_fleet' && isTabAllowed('remote-servers', effectivePolicy, currentUser)
                 ? 'remote-linux'
+                : isExchangeWidget && isTabAllowed('helpdesk-users', effectivePolicy, currentUser)
+                ? 'helpdesk-users'
                 : (w.widgetId === 'ad_locked_users' ||
                     w.widgetId === 'ad_password_expiring' ||
                     w.widgetId === 'ad_password_expired') &&
@@ -2481,6 +2783,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             const hostSubtitle =
               isFortiWidget && (telemetry[w.instanceId]?.data as any)?.hostname
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
+                : isExchangeWidget && (telemetry[w.instanceId]?.data as any)?.exchangeHostUsed
+                ? String((telemetry[w.instanceId]?.data as any).exchangeHostUsed)
                 : def?.category === 'ad' && (telemetry[w.instanceId]?.data as any)?.domainName
                 ? String((telemetry[w.instanceId]?.data as any).domainName)
                 : '';
@@ -2630,7 +2934,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       </button>
                     )}
 
-                    {isFortiWidget && (
+                    {isConfigurableWidget && (
                       <button
                         type="button"
                         onClick={() =>
@@ -2639,7 +2943,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           )
                         }
                         title={
-                          isEn
+                          isExchangeWidget
+                            ? isEn
+                              ? 'Configure Exchange Server override'
+                              : 'تنظیم دستی آدرس سرور Exchange'
+                            : isEn
                             ? 'Configure connector, ports, or limit'
                             : 'تنظیم کانکتور، پورت‌ها یا تعداد نمایش'
                         }
@@ -2711,6 +3019,93 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Per-Widget Exchange Server Host Drawer */}
+                {isExchangeWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2 text-xs ${subSurfaceBg}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className={textMuted}>
+                          {isEn ? 'Exchange Server Host:' : 'آدرس سرور Exchange:'}
+                        </span>
+                        <FieldInfoTooltip
+                          isLightMode={isLightMode}
+                          isEn={isEn}
+                          fieldName={isEn ? 'Exchange Server Host' : 'آدرس سرور Exchange'}
+                          infoWhatEn="Optional FQDN or IP address of your Microsoft Exchange Server (leave blank for automatic discovery from Active Directory)."
+                          infoWhatFa="نام کامل (FQDN) یا IP سرور مایکروسافت Exchange به صورت اختیاری (در صورت خالی بودن به صورت خودکار از Active Directory شناسایی می‌شود)."
+                          infoWhyEn="Allows targeting a specific Exchange Client Access / Mailbox server directly via WinRM PowerShell when auto-discovery cannot reach the default host."
+                          infoWhyFa="در صورت محدودیت DNS یا چندسروره بودن Exchange، اتصال دقیق PowerShell به سرور مورد نظر را برقرار می‌کند."
+                          infoExampleEn="exch01.corp.local or 192.168.10.25"
+                          infoExampleFa="exch01.corp.local یا 192.168.10.25"
+                        />
+                      </div>
+                      {w.exchangeServer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExchangeServerDraftByInstance((prev) => ({
+                              ...prev,
+                              [w.instanceId]: '',
+                            }));
+                            handleUpdateWidget(
+                              w.instanceId,
+                              { exchangeServer: undefined },
+                              true
+                            );
+                          }}
+                          className="text-[11px] text-indigo-500 hover:underline cursor-pointer"
+                        >
+                          {isEn ? 'Auto-discover' : 'شناسایی خودکار'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={
+                          exchangeServerDraftByInstance[w.instanceId] ??
+                          w.exchangeServer ??
+                          ''
+                        }
+                        onChange={(e) =>
+                          setExchangeServerDraftByInstance((prev) => ({
+                            ...prev,
+                            [w.instanceId]: e.target.value,
+                          }))
+                        }
+                        placeholder={
+                          isEn
+                            ? 'Auto (from AD) or enter mail.domain.com / IP'
+                            : 'خودکار از AD یا وارد کردن mail.domain.com / IP'
+                        }
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 rounded border text-xs font-mono outline-none ${
+                          isLightMode
+                            ? 'bg-white border-slate-300 text-slate-800'
+                            : 'bg-slate-900 border-slate-700 text-slate-200'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const raw =
+                            exchangeServerDraftByInstance[w.instanceId] ??
+                            w.exchangeServer ??
+                            '';
+                          const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                          handleUpdateWidget(
+                            w.instanceId,
+                            { exchangeServer: cleaned || undefined },
+                            true
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer shrink-0"
+                      >
+                        {isEn ? 'Apply' : 'اعمال'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Per-Widget FortiGate Connector / Port / Limit Drawer */}
                 {isFortiWidget && isConfigOpen && (
