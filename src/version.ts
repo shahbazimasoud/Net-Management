@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.550.1';
+export const APP_VERSION = '1.550.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.550.2',
+    releaseDate: '2026-12-04',
+    type: 'patch',
+    title: 'رفع مشکل ضخامت اسکرول‌بار در مرورگر فایرفاکس و جداسازی قوانین WebKit از Gecko',
+    title_en: 'Fix Thick Scrollbars in Firefox by Isolating WebKit Rules and Enforcing Gecko Thin Scrollbar Rules',
+    changes: [
+      'محدودسازی قوانین `::-webkit-scrollbar` درون شرط `@supports not (-moz-appearance: none)` در **`src/index.css`** تا حالت سازگاری `fake-webkit-scrollbar` فایرفاکس فعال نشود و اسکرول‌بارهای شناور ظریف غیرفعال نگردند.',
+      'اعمال مستقیم و قطعی `scrollbar-width: thin` و `scrollbar-color` هماهنگ با تم فعال از طریق `@supports (-moz-appearance: none)` برای سایدبار، ویجت‌های داشبورد و کل المان‌ها در فایرفاکس بدون هیچ‌گونه تداخل با مرورگرهای کرومیوم و سافاری.'
+    ],
+    changes_en: [
+      'Scoped all `::-webkit-scrollbar` rules inside `@supports not (-moz-appearance: none)` in **`src/index.css`** so Firefox never triggers its `fake-webkit-scrollbar` compatibility mode that disables thin overlay scrollbars.',
+      'Applied dedicated theme-matched `scrollbar-width: thin` and `scrollbar-color` rules via `@supports (-moz-appearance: none)` across sidebar, dashboard widgets, and global containers in Firefox without affecting Chromium or Safari.'
+    ]
+  },
   {
     version: '1.550.1',
     releaseDate: '2026-12-04',

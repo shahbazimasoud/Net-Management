@@ -2681,94 +2681,121 @@
   --sb-thumb-active: rgba(138, 180, 248, 0.84);
 }
 
-/* Global Sleek Scrollbar (Chromium / Safari / Edge) */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+/* Global & Slim Scrollbars (Chromium / Safari / Edge ONLY — hidden from Firefox so fake-webkit-scrollbar never disables overlay thin bars) */
+@supports not (-moz-appearance: none) {
+  ::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-track-piece {
+    background: var(--sb-track, transparent);
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb);
+    border-radius: 9999px;
+    transition: background-color 0.2s ease;
+  }
+
+  *:hover::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb-hover-parent);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--sb-thumb-hover);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--sb-thumb-active);
+  }
+
+  /* Ultra-Slim 4px Scrollbar for Sidebar, Dashboard Widgets, Popovers & Terminals */
+  .custom-scrollbar::-webkit-scrollbar,
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track,
+  .custom-scrollbar::-webkit-scrollbar-track-piece,
+  .scrollbar-thin::-webkit-scrollbar-track,
+  .scrollbar-thin::-webkit-scrollbar-track-piece {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-button,
+  .scrollbar-thin::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-corner,
+  .scrollbar-thin::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb,
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb);
+    border-radius: 9999px;
+  }
+
+  .custom-scrollbar:hover::-webkit-scrollbar-thumb,
+  .scrollbar-thin:hover::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb-hover-parent);
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover,
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background-color: var(--sb-thumb-hover);
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:active,
+  .scrollbar-thin::-webkit-scrollbar-thumb:active {
+    background-color: var(--sb-thumb-active);
+  }
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-track-piece {
-  background: var(--sb-track, transparent);
+/* Firefox (Gecko) Dedicated Slim Theme-Matched Scrollbars */
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb) transparent;
+  }
+
+  *:hover {
+    scrollbar-color: var(--sb-thumb-hover-parent) transparent;
+  }
+
+  html,
+  body,
+  .custom-scrollbar,
+  .scrollbar-thin {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--sb-thumb) transparent !important;
+  }
+
+  .custom-scrollbar:hover,
+  .scrollbar-thin:hover {
+    scrollbar-color: var(--sb-thumb-hover-parent) transparent !important;
+  }
 }
 
-::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb);
-  border-radius: 9999px;
-  transition: background-color 0.2s ease;
-}
-
-*:hover::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb-hover-parent);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background-color: var(--sb-thumb-hover);
-}
-
-::-webkit-scrollbar-thumb:active {
-  background-color: var(--sb-thumb-active);
-}
-
-/* Ultra-Slim 4px Scrollbar for Sidebar, Dashboard Widgets, Popovers & Terminals */
-.custom-scrollbar::-webkit-scrollbar,
-.scrollbar-thin::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track,
-.custom-scrollbar::-webkit-scrollbar-track-piece,
-.scrollbar-thin::-webkit-scrollbar-track,
-.scrollbar-thin::-webkit-scrollbar-track-piece {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-button,
-.scrollbar-thin::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.custom-scrollbar::-webkit-scrollbar-corner,
-.scrollbar-thin::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb,
-.scrollbar-thin::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb);
-  border-radius: 9999px;
-}
-
-.custom-scrollbar:hover::-webkit-scrollbar-thumb,
-.scrollbar-thin:hover::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb-hover-parent);
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover,
-.scrollbar-thin::-webkit-scrollbar-thumb:hover {
-  background-color: var(--sb-thumb-hover);
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:active,
-.scrollbar-thin::-webkit-scrollbar-thumb:active {
-  background-color: var(--sb-thumb-active);
-}
-
-/* Firefox fallback (scoped with @supports so Chromium >= 121 never overrides 4px webkit scrollbars) */
-@supports not selector(::-webkit-scrollbar) {
+/* Fallback for any other non-WebKit, non-Gecko browsers */
+@supports (not (-moz-appearance: none)) and (not (selector(::-webkit-scrollbar))) {
   html,
   body,
   *,
@@ -2783,7 +2810,7 @@
 .no-scrollbar,
 .scrollbar-none {
   -ms-overflow-style: none;
-  scrollbar-width: none;
+  scrollbar-width: none !important;
 }
 
 .no-scrollbar::-webkit-scrollbar,
