@@ -365,7 +365,7 @@ export function escapeLdapFilterValue(input: string): string {
   });
 }
 
-function filetimeToIso(raw: string | number | bigint | undefined | null): {
+export function filetimeToIso(raw: string | number | bigint | undefined | null): {
   iso: string | null;
   isNever: boolean;
   isZero: boolean;
@@ -392,7 +392,7 @@ function filetimeToIso(raw: string | number | bigint | undefined | null): {
   }
 }
 
-function adDurationToMinutes(raw: string | number | bigint | undefined | null): number | null {
+export function adDurationToMinutes(raw: string | number | bigint | undefined | null): number | null {
   if (raw === undefined || raw === null || raw === '') return null;
   try {
     let bi = BigInt(String(raw).trim());
@@ -2931,7 +2931,7 @@ try {
   };
 }
 
-function parseUserWorkstations(raw: string): {
+export function parseUserWorkstations(raw: string): {
   userWorkstationsRaw: string;
   allowedWorkstations: string[];
   workstationRestrictionMode: 'unrestricted' | 'restricted';
@@ -2950,7 +2950,7 @@ function parseUserWorkstations(raw: string): {
   };
 }
 
-function decodeLogonHoursBuffer(buf?: Buffer | null): {
+export function decodeLogonHoursBuffer(buf?: Buffer | null): {
   mode: 'unrestricted_24_7' | 'restricted' | 'unknown';
   allowedHoursCount: number | null;
   summaryEn: string;

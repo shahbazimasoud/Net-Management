@@ -42,6 +42,8 @@ import { HelpDeskUsersView } from './components/HelpDeskUsersView';
 import { wipeHelpdeskUserRamOnLogout } from './services/helpdeskUserRamSession';
 import { HelpDeskGroupsView } from './components/HelpDeskGroupsView';
 import { wipeHelpdeskGroupRamOnLogout } from './services/helpdeskGroupRamSession';
+import { HelpDeskAdAuditView } from './components/HelpDeskAdAuditView';
+import { wipeHelpdeskAdAuditRamOnLogout } from './services/helpdeskAdAuditRamSession';
 import { HelpDeskSwitchLocatorView } from './components/HelpDeskSwitchLocatorView';
 import { wipeHelpdeskSwitchLocatorRamOnLogout } from './services/helpdeskSwitchLocatorRamSession';
 import { HelpDeskFortigateView } from './components/HelpDeskFortigateView';
@@ -502,6 +504,7 @@ export default function App() {
         'helpdesk',
         'helpdesk-users',
         'helpdesk-groups',
+        'helpdesk-ad-audit',
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
@@ -815,6 +818,7 @@ export default function App() {
       wipeHelpdeskRamOnLogout();
       wipeHelpdeskUserRamOnLogout();
       wipeHelpdeskGroupRamOnLogout();
+      wipeHelpdeskAdAuditRamOnLogout();
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
     }
@@ -2277,6 +2281,17 @@ export default function App() {
 
           {activeTab === 'helpdesk-groups' && (
             <HelpDeskGroupsView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
+              onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
+            />
+          )}
+
+          {activeTab === 'helpdesk-ad-audit' && (
+            <HelpDeskAdAuditView
               isLightMode={isLightMode}
               isEn={isEn}
               effectivePolicy={effectivePolicy}

@@ -14163,8 +14163,330 @@ export async function triggerFortigateMonitorDeauth(payload: {
   return res.json();
 }
 
+// ============================================================================
+// ACTIVE DIRECTORY SECURITY & HYGIENE AUDIT API
+// ============================================================================
 
+export interface AdAuditConnectionPayload {
+  domainController?: string;
+  ldapProtocol?: 'auto' | 'ldaps' | 'ldap';
+  adminUsername?: string;
+  adminPassword?: string;
+  expiringWithinDays?: number;
+  stalePasswordMonths?: number;
+  multiDcEnabled?: boolean;
+}
 
+export interface AdAuditDcStatus {
+  host: string;
+  role: 'pdc' | 'dc';
+  reachable: boolean;
+  portUsed: number | null;
+  protocolUsed: 'ldaps' | 'ldap' | null;
+  badPwdUsersFound: number;
+  error?: string;
+}
 
+export interface AdAuditPrivilegedGroupSummary {
+  key: 'domain_admins' | 'enterprise_admins' | 'schema_admins' | 'account_operators';
+  cn: string;
+  dn: string;
+  rid: string;
+  foundInAd: boolean;
+  directCount: number;
+  nestedOnlyCount: number;
+  totalUniqueMembers: number;
+  disabledMemberCount: number;
+  passwordNeverExpiresCount: number;
+}
 
+export interface AdAuditNestedMemberItem {
+  id: string;
+  privilegedGroupKey: 'domain_admins' | 'enterprise_admins' | 'schema_admins' | 'account_operators';
+  privilegedGroupCn: string;
+  memberType: 'user' | 'computer' | 'group' | 'foreign_security_principal' | 'other';
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  dn: string;
+  ouPath: string;
+  department: string;
+  title: string;
+  mail: string;
+  accountEnabled: boolean | null;
+  accountLocked: boolean | null;
+  passwordNeverExpires: boolean | null;
+  lastLogon: string | null;
+  pwdLastSet: string | null;
+  membershipType: 'direct' | 'nested';
+  nestingDepth: number;
+  chainPaths: string[][];
+}
 
+export interface AdAuditFailedLogonItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  title: string;
+  mail: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  accountLocked: boolean;
+  lockoutTime: string | null;
+  totalBadPwdCount: number;
+  maxDcBadPwdCount: number;
+  latestBadPasswordTime: string | null;
+  lockoutThreshold: number | null;
+  attemptsRemaining: number | null;
+  riskLevel: 'locked' | 'imminent' | 'elevated' | 'low';
+  dcBreakdown: Array<{
+    dcHost: string;
+    badPwdCount: number;
+    badPasswordTime: string | null;
+  }>;
+  directGroupsCount: number;
+}
+
+export interface AdAuditExpiringAccountItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  title: string;
+  mail: string;
+  ouPath: string;
+  description: string;
+  accountEnabled: boolean;
+  accountLocked: boolean;
+  accountExpires: string | null;
+  daysUntilExpiry: number | null;
+  expiryStatus: 'expired' | 'expiring_soon' | 'scheduled_future' | 'disabled_with_groups';
+  lastLogon: string | null;
+  whenCreated: string | null;
+  directGroupsCount: number;
+  privilegedGroupNames: string[];
+  directGroupNames: string[];
+}
+
+export interface AdAuditDangerousFlagItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  title: string;
+  mail: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  isServiceAccount: boolean;
+  spnCount: number;
+  passwordNeverExpires: boolean;
+  passwdNotReqd: boolean;
+  desKeyOnly: boolean;
+  uacRaw: number;
+  uacFlags: string[];
+  severity: 'critical' | 'high' | 'medium';
+  pwdLastSet: string | null;
+  lastLogon: string | null;
+}
+
+export interface AdAuditPasswordAgeItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  title: string;
+  mail: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  passwordNeverExpires: boolean;
+  isServiceAccount: boolean;
+  spns: string[];
+  pwdLastSet: string | null;
+  passwordAgeDays: number | null;
+  passwordAgeMonths: number | null;
+  ageCategory: 'never_changed' | 'over_365d' | 'over_180d' | 'over_90d' | 'recent';
+  lastLogon: string | null;
+}
+
+export interface AdAuditLogonRestrictionItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  department: string;
+  title: string;
+  mail: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  hasHoursRestriction: boolean;
+  hasWorkstationRestriction: boolean;
+  logonHoursMode: 'unrestricted_24_7' | 'restricted' | 'unknown';
+  allowedHoursCount: number | null;
+  logonHoursSummaryEn: string;
+  logonHoursSummaryFa: string;
+  allowedWorkstations: string[];
+  userWorkstationsRaw: string;
+  lastLogon: string | null;
+}
+
+export interface AdAuditProfileHygieneItem {
+  dn: string;
+  samAccountName: string;
+  displayName: string;
+  userPrincipalName: string;
+  ouPath: string;
+  accountEnabled: boolean;
+  mail: string;
+  telephoneNumber: string;
+  mobile: string;
+  employeeId: string;
+  department: string;
+  title: string;
+  missingMail: boolean;
+  missingPhone: boolean;
+  missingEmployeeId: boolean;
+  missingDepartment: boolean;
+  missingCount: number;
+  completenessPercent: number;
+  lastLogon: string | null;
+}
+
+export interface AdUserGroupMembershipDetail {
+  dn: string;
+  cn: string;
+  samAccountName: string;
+  description: string;
+  ouPath: string;
+  membershipType: 'primary' | 'direct' | 'nested';
+  isPrivileged: boolean;
+  privilegedTag: string | null;
+  groupScope: 'Global' | 'DomainLocal' | 'Universal' | 'BuiltinLocal' | 'Unknown';
+  groupCategory: 'Security' | 'Distribution';
+}
+
+export interface AdUserGroupDrilldownResult {
+  found: boolean;
+  collectedAt: string;
+  domainController: string;
+  domainName: string;
+  user: {
+    dn: string;
+    samAccountName: string;
+    displayName: string;
+    userPrincipalName: string;
+    department: string;
+    title: string;
+    mail: string;
+    ouPath: string;
+    accountEnabled: boolean;
+    accountLocked: boolean;
+    accountExpires: string | null;
+  };
+  summary: {
+    totalGroups: number;
+    directCount: number;
+    nestedCount: number;
+    primaryCount: number;
+    privilegedCount: number;
+  };
+  groups: AdUserGroupMembershipDetail[];
+}
+
+export interface AdSecurityAndHygieneAuditResult {
+  collectedAt: string;
+  authSource: 'ram_admin' | 'panel_ad_config';
+  connectionInfo: {
+    domainName: string;
+    domainController: string;
+    port: number;
+    method: 'ldaps' | 'ldap';
+    pdcHost: string;
+    defaultNamingContext: string;
+    multiDcQueriedCount: number;
+    multiDcReachableCount: number;
+    adSearchLimitNote?: string;
+  };
+  domainPolicy: {
+    lockoutThreshold: number | null;
+    lockoutDurationMinutes: number | null;
+    lockoutObservationMinutes: number | null;
+    maxPwdAgeDays: number | null;
+  };
+  dcStatuses: AdAuditDcStatus[];
+  summary: {
+    totalUsersScanned: number;
+    enabledUsers: number;
+    disabledUsers: number;
+    totalGroupsScanned: number;
+    privilegedTotalUniqueMembers: number;
+    failedLogonAccountsCount: number;
+    imminentLockoutCount: number;
+    currentlyLockedCount: number;
+    expiringOrExpiredCount: number;
+    disabledWithGroupsCount: number;
+    dangerousFlagsCount: number;
+    stalePasswordsCount: number;
+    restrictedLogonUsersCount: number;
+    hygieneGapUsersCount: number;
+  };
+  privilegedGroupSummaries: AdAuditPrivilegedGroupSummary[];
+  nestedPrivilegedMembers: AdAuditNestedMemberItem[];
+  failedLogons: AdAuditFailedLogonItem[];
+  expiringAccounts: AdAuditExpiringAccountItem[];
+  dangerousUacFlags: AdAuditDangerousFlagItem[];
+  passwordAge: AdAuditPasswordAgeItem[];
+  logonRestrictions: AdAuditLogonRestrictionItem[];
+  profileHygiene: AdAuditProfileHygieneItem[];
+}
+
+export async function runAdSecurityAndHygieneAudit(
+  payload: AdAuditConnectionPayload
+): Promise<{
+  success: boolean;
+  data: AdSecurityAndHygieneAuditResult;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-audit/scan`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Active Directory security & hygiene audit scan failed');
+  }
+  return res.json();
+}
+
+export async function fetchAdAuditUserGroupDrilldown(
+  payload: AdAuditConnectionPayload & {
+    distinguishedName?: string;
+    samAccountName?: string;
+  }
+): Promise<{
+  success: boolean;
+  data: AdUserGroupDrilldownResult;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-audit/user-groups`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load Active Directory user group memberships');
+  }
+  return res.json();
+}

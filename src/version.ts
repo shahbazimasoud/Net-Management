@@ -10,9 +10,32 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.541.3';
+export const APP_VERSION = '1.542.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.542.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن صفحه جدید «ممیزی امنیت و بهداشت Active Directory» در زیرمنوی هلپ‌دسک (فاز ۱)',
+    title_en: 'Add Active Directory Security & Hygiene Audit Page under HelpDesk Submenu (Phase 1)',
+    changes: [
+      'ایجاد صفحه جدید **`ممیزی امنیت و بهداشت AD`** با طراحی یکپارچه مطابق HelpDesk، شامل ۶ کارت KPI تعاملی، جستجو و فیلتر زنده در تمامی جداول و خروجی CSV و HTML.',
+      'پیاده‌سازی موتور سمت سرور **`helpdeskAdAuditService.ts`** با اتصال خودکار به پیکربندی AD پنل (و پشتیبانی از احراز هویت ادمین موقت در RAM) به همراه اسکن صفحه‌بندی‌شده LDAP/LDAPS و تجمیع چند دامین کنترلر.',
+      'استخراج بازگشتی و تودرتوی اعضای گروه‌های حساس (`Domain Admins`، `Enterprise Admins`، `Schema Admins` و `Account Operators`) همراه با نمایش مسیر زنجیره عضویت.',
+      'پایش تلاش‌های ناموفق ورود (`badPwdCount` و `badPasswordTime`) روی تمامی دامین کنترلرها قبل از قفل شدن اکانت‌ها (شناسایی حملات Password Spraying و Brute-Force).',
+      'گزارش اکانت‌های منقضی یا در آستانه انقضا (`accountExpires`) و حساب‌های غیرفعال دارای عضویت گروه به همراه پنجره تعاملی لیست کامل گروه‌های کاربر با کلیک روی هر ردیف.',
+      'گزارش پرچم‌های خطرناک رمز عبور (`PasswordNeverExpires`، `PASSWD_NOTREQD`، `USE_DES_KEY_ONLY`)، گزارش عمر رمز عبور (`pwdLastSet`)، لیست کاربران دارای محدودیت `logonHours`/`userWorkstations` و ممیزی بهداشت اطلاعات پروفایل (ایمیل، تلفن، کد پرسنلی و دپارتمان).'
+    ],
+    changes_en: [
+      'Added new **AD Security & Hygiene Audit** page under the HelpDesk submenu featuring 6 interactive KPI cards, live search and filtering across every user table, and CSV + HTML summary exports.',
+      'Built server-side **`helpdeskAdAuditService.ts`** reusing Panel AD settings automatically (with optional RAM-only Domain Admin override), paged LDAP/LDAPS directory scanning, and multi-DC `badPwdCount` aggregation.',
+      'Implemented recursive nested membership traversal for `Domain Admins`, `Enterprise Admins`, `Schema Admins`, and `Account Operators` showing exact intermediate group chain paths.',
+      'Added multi-DC `badPwdCount` & `badPasswordTime` attack radar paired with domain lockout policy thresholds to detect Password Spraying / Brute-Force prior to account lockout.',
+      'Added Expired / Expiring Contracts (`accountExpires`) & Disabled-with-Groups monitoring plus a clickable Universal-Modal-compliant user group drill-down displaying direct, primary, and nested AD groups.',
+      'Added Dangerous `userAccountControl` Password Flags, `pwdLastSet` Password Age brackets (human vs service accounts), Domain-Wide `logonHours` / `userWorkstations` restrictions, and AD Data Hygiene completeness audits.'
+    ]
+  },
   {
     version: '1.541.3',
     releaseDate: '2026-12-02',

@@ -83,6 +83,7 @@ export type ActiveTab =
   | 'helpdesk'
   | 'helpdesk-users'
   | 'helpdesk-groups'
+  | 'helpdesk-ad-audit'
   | 'helpdesk-switch-locator'
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
@@ -292,6 +293,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_groups',
           icon: Users,
           badge: 'Group',
+        },
+        {
+          id: 'helpdesk-ad-audit',
+          labelKey: 'tab_helpdesk_ad_audit',
+          icon: ShieldCheck,
+          badge: 'Audit',
         },
         {
           id: 'helpdesk-switch-locator',

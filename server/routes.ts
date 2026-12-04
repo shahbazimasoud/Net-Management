@@ -181,6 +181,11 @@ import {
   HelpdeskGroupSearchInput,
 } from './helpdeskGroupService';
 import {
+  collectAdSecurityAndHygieneAudit,
+  fetchAdUserGroupMemberships,
+  AdAuditConnectionInput,
+} from './helpdeskAdAuditService';
+import {
   checkFortigateMonitorRateLimit,
   collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
@@ -8046,6 +8051,7 @@ async function resolveHelpdeskAuth(
     | 'credentials_view'
     | 'credentials_manage'
     | 'command_shell'
+    | 'ad_audit'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8149,6 +8155,11 @@ async function resolveHelpdeskAuth(
     (effectivePolicy?.canViewHelpdeskGroups !== undefined
       ? effectivePolicy.canViewHelpdeskGroups === true
       : canView && effectivePolicy?.canInspectHelpdeskDomainUsers === true);
+  const canAdAudit =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewHelpdeskAdAudit !== undefined
+      ? (effectivePolicy as any).canViewHelpdeskAdAudit === true
+      : canAdUsers || canAdGroups);
   const canUnlockAdUsers =
     hasFullHelpdeskAccess ||
     (canAdUsers &&
@@ -8340,6 +8351,8 @@ async function resolveHelpdeskAuth(
       ? canManageCredentials
       : requiredPerm === 'command_shell'
       ? canExecuteCommands
+      : requiredPerm === 'ad_audit'
+      ? canAdAudit
       : canPowerControl;
 
   if (!allowed) {
@@ -8615,6 +8628,10 @@ async function resolveHelpdeskAuth(
       command_shell: {
         en: 'Access denied: Executing remote Command Prompt (CMD) or PowerShell commands requires Super Admin, Domain Admin, or explicit RBAC permission (canExecuteHelpdeskCommands).',
         fa: 'عدم دسترسی: اجرای مستقیم دستورات Command Prompt و PowerShell نیازمند نقش سوپرادمین، دامین ادمین یا مجوز صریح RBAC (canExecuteHelpdeskCommands) است.',
+      },
+      ad_audit: {
+        en: 'Access denied: Your policy does not permit accessing AD Security & Hygiene Audit (canViewHelpdeskAdAudit).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه ممیزی امنیت و بهداشت اکتیودایرکتوری (canViewHelpdeskAdAudit) است.',
       },
     };
 
@@ -14116,6 +14133,120 @@ apiRouter.delete('/helpdesk/user/history', async (req: Request, res: Response) =
     return res.status(500).json({
       success: false,
       error: err?.message || 'Failed to clear HelpDesk user check history',
+    });
+  }
+});
+
+// ============================================================================
+// ACTIVE DIRECTORY SECURITY & HYGIENE AUDIT (NESTED PRIVILEGED, BADPWD, EXPIRY, UAC, PWD AGE, RESTRICTIONS, HYGIENE)
+// ============================================================================
+
+function extractAdAuditConnectionInput(body: any): AdAuditConnectionInput {
+  const rawProto = String(body?.ldapProtocol || 'auto').trim().toLowerCase();
+  const ldapProtocol: 'auto' | 'ldaps' | 'ldap' =
+    rawProto === 'ldaps' || rawProto === 'ldap' ? rawProto : 'auto';
+  return {
+    domainController: body?.domainController ? String(body.domainController).trim() : undefined,
+    ldapProtocol,
+    adminUsername: body?.adminUsername ? String(body.adminUsername).trim() : '',
+    adminPassword: body?.adminPassword ? String(body.adminPassword) : '',
+    expiringWithinDays:
+      body?.expiringWithinDays !== undefined ? Number(body.expiringWithinDays) : 30,
+    stalePasswordMonths:
+      body?.stalePasswordMonths !== undefined ? Number(body.stalePasswordMonths) : 6,
+    multiDcEnabled: body?.multiDcEnabled !== false,
+  };
+}
+
+// POST /helpdesk/ad-audit/scan - Full domain-wide AD security & hygiene audit
+apiRouter.post('/helpdesk/ad-audit/scan', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_audit');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const input = extractAdAuditConnectionInput(req.body);
+  try {
+    const data = await collectAdSecurityAndHygieneAudit(input);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_ad_audit_scan',
+      title: `ممیزی امنیت و بهداشت اکتیودایرکتوری (${data.connectionInfo.domainName})`,
+      title_en: `AD Security & Hygiene Audit Scan (${data.connectionInfo.domainName})`,
+      details: `تعداد ${data.summary.totalUsersScanned} کاربر و ${data.summary.totalGroupsScanned} گروه از ${data.connectionInfo.domainController} بررسی شد (تلاش ناموفق: ${data.summary.failedLogonAccountsCount}، انقضا/غیرفعال دارای گروه: ${data.summary.expiringOrExpiredCount + data.summary.disabledWithGroupsCount}).`,
+      details_en: `Audited ${data.summary.totalUsersScanned} AD user(s) and ${data.summary.totalGroupsScanned} group(s) via ${data.connectionInfo.domainController} (Failed logons: ${data.summary.failedLogonAccountsCount}, Privileged unique: ${data.summary.privilegedTotalUniqueMembers}).`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'ad_domain',
+        name: data.connectionInfo.domainName || data.connectionInfo.domainController,
+        metadata: {
+          domainController: data.connectionInfo.domainController,
+          authSource: data.authSource,
+          totalUsersScanned: data.summary.totalUsersScanned,
+          multiDcReachableCount: data.connectionInfo.multiDcReachableCount,
+        },
+      },
+      clientIp: auth.clientIp,
+    }).catch(() => {});
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Active Directory audit scan failed');
+    await logHelpdeskErrorAudit({
+      actorName: auth.actorName,
+      actorRole: auth.actorRole,
+      clientIp: auth.clientIp,
+      action: 'helpdesk_ad_audit_scan_failed',
+      title: 'خطا در اجرای ممیزی امنیت و بهداشت اکتیودایرکتوری',
+      title_en: 'AD Security & Hygiene Audit Scan Failed',
+      targetIp: input.domainController || 'AD Domain',
+      errorMsg: msg,
+      metadata: { domainController: input.domainController || '' },
+    });
+    const statusCode =
+      typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : /not configured|required|invalid/i.test(msg)
+        ? 400
+        : 502;
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// POST /helpdesk/ad-audit/user-groups - On-demand full AD group membership lookup for clicked user row
+apiRouter.post('/helpdesk/ad-audit/user-groups', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'ad_audit');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const conn = extractAdAuditConnectionInput(req.body);
+  const distinguishedName = String(req.body?.distinguishedName || '').trim();
+  const samAccountName = String(req.body?.samAccountName || '').trim();
+  if (!distinguishedName && !samAccountName) {
+    return res.status(400).json({
+      success: false,
+      error: 'distinguishedName or samAccountName is required.',
+      errorFa: 'شناسه کاربر (distinguishedName یا samAccountName) الزامی است.',
+    });
+  }
+  try {
+    const data = await fetchAdUserGroupMemberships({
+      ...conn,
+      distinguishedName,
+      samAccountName,
+    });
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to resolve AD user group memberships');
+    return res.status(/not found/i.test(msg) ? 404 : /required|invalid|not configured/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
     });
   }
 });
