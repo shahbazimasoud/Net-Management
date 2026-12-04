@@ -15,6 +15,7 @@ interface HomeBarChartProps {
   items: HomeChartDatum[];
   isLightMode: boolean;
   isEn: boolean;
+  unitLabel?: string;
   emptyLabelEn?: string;
   emptyLabelFa?: string;
   onItemClick?: (item: HomeChartDatum) => void;
@@ -24,10 +25,12 @@ export const HomeBarChart: React.FC<HomeBarChartProps> = ({
   items,
   isLightMode,
   isEn,
+  unitLabel = '',
   emptyLabelEn = 'No live metrics available',
   emptyLabelFa = 'داده‌ای برای نمایش موجود نیست',
   onItemClick,
 }) => {
+  const normalizedUnit = unitLabel ? (unitLabel.startsWith(' ') ? unitLabel : ` ${unitLabel}`) : '';
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const maxVal = Math.max(1, ...items.map((i) => i.value));
 
@@ -91,7 +94,7 @@ export const HomeBarChart: React.FC<HomeBarChartProps> = ({
                   isLightMode ? 'text-slate-900' : 'text-slate-100'
                 }`}
               >
-                {item.displayValue ?? item.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                {item.displayValue ?? `${item.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}${normalizedUnit}`}
               </span>
             </div>
 
@@ -133,6 +136,7 @@ interface HomeDonutChartProps {
   centerLabelFa: string;
   isLightMode: boolean;
   isEn: boolean;
+  unitLabel?: string;
   onItemClick?: (item: HomeChartDatum) => void;
 }
 
@@ -143,8 +147,10 @@ export const HomeDonutChart: React.FC<HomeDonutChartProps> = ({
   centerLabelFa,
   isLightMode,
   isEn,
+  unitLabel = '',
   onItemClick,
 }) => {
+  const normalizedUnit = unitLabel ? (unitLabel.startsWith(' ') ? unitLabel : ` ${unitLabel}`) : '';
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const total = items.reduce((acc, item) => acc + Math.max(0, item.value), 0);
 
@@ -216,7 +222,7 @@ export const HomeDonutChart: React.FC<HomeDonutChartProps> = ({
             }`}
           >
             {activeHovered
-              ? activeHovered.displayValue ?? activeHovered.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')
+              ? activeHovered.displayValue ?? `${activeHovered.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}${normalizedUnit}`
               : typeof centerValue === 'number'
               ? centerValue.toLocaleString(isEn ? 'en-US' : 'fa-IR')
               : centerValue}
@@ -273,7 +279,7 @@ export const HomeDonutChart: React.FC<HomeDonutChartProps> = ({
               </div>
               <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
                 <span className={isLightMode ? 'text-slate-900 font-semibold' : 'text-slate-100 font-semibold'}>
-                  {item.displayValue ?? item.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                  {item.displayValue ?? `${item.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}${normalizedUnit}`}
                 </span>
                 <span className={`text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
                   · {pct}%

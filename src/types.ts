@@ -9466,6 +9466,139 @@ export interface AdPasswordExpiredWidgetData {
   }>;
 }
 
+export interface HomeFortigateConnectorOption {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  lastTestStatus?: string;
+}
+
+export interface FortigatePortsWidgetData {
+  connectorId: string;
+  connectorName: string;
+  hostname: string;
+  model: string;
+  totalInterfacesCount: number;
+  monitoredCount: number;
+  upCount: number;
+  downCount: number;
+  totalRxMbps: number | null;
+  totalTxMbps: number | null;
+  selectedInterfaces: string[];
+  availableInterfaces: Array<{
+    name: string;
+    alias: string;
+    role: 'wan' | 'lan' | 'dmz' | 'vpn' | 'other';
+    status: 'up' | 'down';
+  }>;
+  interfaces: Array<{
+    name: string;
+    alias: string;
+    role: 'wan' | 'lan' | 'dmz' | 'vpn' | 'other';
+    status: 'up' | 'down';
+    ip: string;
+    speedMbps: number | null;
+    rxMbps: number | null;
+    txMbps: number | null;
+    totalMbps: number | null;
+    rxBytes: number;
+    txBytes: number;
+    totalBytes: number;
+  }>;
+}
+
+export interface FortigateAuthUsersWidgetData {
+  connectorId: string;
+  connectorName: string;
+  hostname: string;
+  totalAuthenticated: number;
+  firewallAuthCount: number;
+  fssoCount: number;
+  byMethod: Array<{ method: string; count: number }>;
+  byGroup: Array<{ group: string; count: number }>;
+  users: Array<{
+    key: string;
+    username: string;
+    ipAddress: string;
+    method: string;
+    sourceInterface: string;
+    groups: string[];
+    durationSec: number | null;
+    totalBytes: number;
+  }>;
+}
+
+export interface ForticlientVpnUsersWidgetData {
+  connectorId: string;
+  connectorName: string;
+  hostname: string;
+  totalVpnUsers: number;
+  sslVpnUsers: number;
+  ipsecVpnUsers: number;
+  byGroup: Array<{ group: string; count: number }>;
+  users: Array<{
+    key: string;
+    username: string;
+    vpnType: string;
+    tunnelName: string;
+    userGroup: string;
+    assignedTunnelIp: string;
+    remotePublicIp: string;
+    status: string;
+    durationSec: number | null;
+    rxBytes: number;
+    txBytes: number;
+    totalBytes: number;
+  }>;
+}
+
+export interface ForticlientTopDurationsWidgetData {
+  connectorId: string;
+  connectorName: string;
+  hostname: string;
+  totalActiveVpnUsers: number;
+  topLimit: number;
+  longestDurationSec: number | null;
+  averageDurationSec: number | null;
+  users: Array<{
+    key: string;
+    username: string;
+    vpnType: string;
+    tunnelName: string;
+    userGroup: string;
+    assignedTunnelIp: string;
+    remotePublicIp: string;
+    durationSec: number | null;
+    totalBytes: number;
+  }>;
+}
+
+export interface FortigateTopBandwidthWidgetData {
+  connectorId: string;
+  connectorName: string;
+  hostname: string;
+  totalTrackedUsers: number;
+  topLimit: number;
+  totalTopBytes: number;
+  totalTopMbps: number | null;
+  users: Array<{
+    key: string;
+    username: string;
+    displayName: string;
+    primaryIp: string;
+    groups: string[];
+    isVpnConnected: boolean;
+    sessionCount: number;
+    rxBytes: number;
+    txBytes: number;
+    totalBytes: number;
+    rxMbps: number | null;
+    txMbps: number | null;
+    totalMbps: number | null;
+  }>;
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -9479,6 +9612,11 @@ export interface HomeWidgetTelemetryResult {
     | AdLockedUsersWidgetData
     | AdPasswordExpiringWidgetData
     | AdPasswordExpiredWidgetData
+    | FortigatePortsWidgetData
+    | FortigateAuthUsersWidgetData
+    | ForticlientVpnUsersWidgetData
+    | ForticlientTopDurationsWidgetData
+    | FortigateTopBandwidthWidgetData
     | Record<string, any>;
 }
 

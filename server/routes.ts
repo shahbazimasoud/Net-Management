@@ -200,6 +200,7 @@ import { buildFortigateMonitorReportDocument } from './fortigateMonitorReportSer
 import {
   buildStarterHomeLayout,
   collectHomeDashboardTelemetry,
+  listHomeFortigateConnectors,
   resolveHomeDashboardPermissions,
   resolveHomeDashboardUserKey,
   sanitizeHomeDashboardLayout,
@@ -31999,6 +32000,39 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
       success: false,
       error: err?.message || 'خطا در دریافت داده‌های زنده داشبورد خانه',
       error_en: err?.message || 'Failed to collect Home Dashboard telemetry',
+    });
+  }
+});
+
+apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'احراز هویت الزامی است.',
+        error_en: 'Authentication is required.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard || !permissions.canViewFortigateWidgets) {
+      return res.status(403).json({
+        success: false,
+        error: 'عدم دسترسی به ویجت‌های فورتی‌گیت.',
+        error_en: 'FortiGate widgets access denied by RBAC policy.',
+      });
+    }
+    const connectors = await listHomeFortigateConnectors();
+    return res.json({
+      success: true,
+      connectors,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/fortigate-connectors GET error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'خطا در دریافت لیست کانکتورهای FortiGate',
+      error_en: err?.message || 'Failed to list FortiGate connectors',
     });
   }
 });

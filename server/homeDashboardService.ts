@@ -3,6 +3,11 @@ import {
   collectHomeAdWidgetsSnapshot,
   HomeAdWidgetsSnapshot,
 } from './helpdeskAdAuditService';
+import {
+  collectFortigateMonitorSnapshot,
+  FortigateMonitorSnapshot,
+  listAvailableFortigateConnectors,
+} from './fortigateMonitorService';
 
 export type HomeWidgetId =
   | 'devices_status'
@@ -184,12 +189,37 @@ export function buildStarterHomeLayout(perms: HomeDashboardPermissions): UserHom
       expiryDays: 30,
     });
   }
+  if (perms.canViewFortigateWidgets) {
+    widgets.push({
+      instanceId: 'w-fg-ports-default',
+      widgetId: 'fortigate_ports',
+      chartMode: 'bar',
+      size: '1',
+    });
+    widgets.push({
+      instanceId: 'w-fg-vpn-default',
+      widgetId: 'forticlient_vpn_users',
+      chartMode: 'donut',
+      size: '1',
+    });
+  }
   return {
     version: 1,
     autoRefreshSeconds: 60,
     widgets,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export async function listHomeFortigateConnectors() {
+  const list = await listAvailableFortigateConnectors();
+  return list.map((c) => ({
+    id: c.id,
+    name: c.name,
+    slug: c.slug,
+    baseUrl: c.baseUrl,
+    lastTestStatus: c.lastTestStatus,
+  }));
 }
 
 export function sanitizeHomeDashboardLayout(
@@ -473,6 +503,69 @@ export async function collectHomeDashboardTelemetry(params: {
     }
   }
 
+  const fortigateWidgetIds = new Set<HomeWidgetId>([
+    'fortigate_ports',
+    'fortigate_auth_users',
+    'forticlient_vpn_users',
+    'forticlient_top_durations',
+    'fortigate_top_bandwidth',
+  ]);
+
+  const requestedFortigateWidgets = permissions.canViewFortigateWidgets
+    ? requestedWidgets.filter((w) => w && fortigateWidgetIds.has(w.widgetId))
+    : [];
+
+  let fgConnectors: Awaited<ReturnType<typeof listAvailableFortigateConnectors>> = [];
+  const fgSnapshotsByConnectorId = new Map<
+    string,
+    { snapshot: FortigateMonitorSnapshot | null; errorEn?: string; errorFa?: string }
+  >();
+
+  if (requestedFortigateWidgets.length > 0) {
+    try {
+      fgConnectors = await listAvailableFortigateConnectors();
+    } catch {
+      fgConnectors = [];
+    }
+
+    if (fgConnectors.length > 0) {
+      const connectorIdsToFetch = new Set<string>();
+      for (const w of requestedFortigateWidgets) {
+        const matched =
+          (w.connectorId &&
+            fgConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+          fgConnectors[0];
+        if (matched) {
+          connectorIdsToFetch.add(matched.id);
+        }
+      }
+
+      await Promise.all(
+        Array.from(connectorIdsToFetch).map(async (cid) => {
+          try {
+            const snap = await collectFortigateMonitorSnapshot({
+              connectorId: cid,
+              window: 'live',
+            });
+            fgSnapshotsByConnectorId.set(cid, { snapshot: snap });
+          } catch (err: any) {
+            fgSnapshotsByConnectorId.set(cid, {
+              snapshot: null,
+              errorEn: String(
+                err?.message || 'Failed to retrieve live telemetry from FortiGate firewall.'
+              ),
+              errorFa: String(
+                err?.reasonFa ||
+                  err?.message ||
+                  'خطا در دریافت داده‌های زنده از فایروال FortiGate.'
+              ),
+            });
+          }
+        })
+      );
+    }
+  }
+
   for (const w of requestedWidgets) {
     if (!w || !VALID_WIDGET_IDS.has(w.widgetId)) continue;
     if (!isWidgetPermitted(w.widgetId, permissions)) {
@@ -531,15 +624,323 @@ export async function collectHomeDashboardTelemetry(params: {
           data: dataMap[w.widgetId],
         };
       }
-    } else {
-      results[w.instanceId] = {
-        instanceId: w.instanceId,
-        widgetId: w.widgetId,
-        status: 'unconfigured',
-        collectedAt,
-        errorEn: 'Widget telemetry collector not yet enabled in this build phase.',
-        errorFa: 'ماژول جمع‌آوری داده این ویجت در فاز بعدی فعال می‌شود.',
-      };
+    } else if (fortigateWidgetIds.has(w.widgetId)) {
+      if (fgConnectors.length === 0) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'unconfigured',
+          collectedAt,
+          errorEn: 'No enabled FortiGate API connector found in Settings -> External APIs.',
+          errorFa: 'هیچ کانکتور فعال FortiGate در تنظیمات -> APIهای خارجی ثبت نشده است.',
+        };
+        continue;
+      }
+
+      const matchedConnector =
+        (w.connectorId &&
+          fgConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+        fgConnectors[0];
+
+      const snapEntry = matchedConnector
+        ? fgSnapshotsByConnectorId.get(matchedConnector.id)
+        : undefined;
+
+      if (!snapEntry || !snapEntry.snapshot) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: snapEntry?.errorEn || 'FortiGate live telemetry unavailable.',
+          errorFa: snapEntry?.errorFa || 'داده‌های زنده فورتی‌گیت در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const snap = snapEntry.snapshot;
+      const topLimit = Math.min(25, Math.max(3, Number(w.topLimit) || 10));
+
+      if (w.widgetId === 'fortigate_ports') {
+        const selectedSet = new Set(
+          (w.selectedInterfaces || []).map((n) => n.trim().toLowerCase()).filter(Boolean)
+        );
+        const allAvailable = snap.interfaces.map((iface) => ({
+          name: iface.name,
+          alias: iface.alias || '',
+          role: iface.role,
+          status: iface.status,
+        }));
+
+        const filteredIfaces =
+          selectedSet.size > 0
+            ? snap.interfaces.filter((i) => selectedSet.has(i.name.trim().toLowerCase()))
+            : [...snap.interfaces]
+                .sort((a, b) => {
+                  if (a.isWan !== b.isWan) return a.isWan ? -1 : 1;
+                  if (a.status !== b.status) return a.status === 'up' ? -1 : 1;
+                  const aRate = (a.rxBps ?? 0) + (a.txBps ?? 0);
+                  const bRate = (b.rxBps ?? 0) + (b.txBps ?? 0);
+                  if (bRate !== aRate) return bRate - aRate;
+                  return b.totalBytes - a.totalBytes;
+                })
+                .slice(0, 12);
+
+        let rxMbpsSum = 0;
+        let txMbpsSum = 0;
+        let hasAnyRate = false;
+        let upCount = 0;
+        let downCount = 0;
+
+        const mappedIfaces = filteredIfaces.map((iface) => {
+          if (iface.status === 'up') upCount++;
+          else downCount++;
+          const rxM =
+            typeof iface.rxBps === 'number' && Number.isFinite(iface.rxBps)
+              ? Math.round((iface.rxBps / 1_000_000) * 100) / 100
+              : null;
+          const txM =
+            typeof iface.txBps === 'number' && Number.isFinite(iface.txBps)
+              ? Math.round((iface.txBps / 1_000_000) * 100) / 100
+              : null;
+          if (rxM !== null) {
+            rxMbpsSum += rxM;
+            hasAnyRate = true;
+          }
+          if (txM !== null) {
+            txMbpsSum += txM;
+            hasAnyRate = true;
+          }
+          const totalM =
+            rxM !== null || txM !== null
+              ? Math.round(((rxM ?? 0) + (txM ?? 0)) * 100) / 100
+              : null;
+          return {
+            name: iface.name,
+            alias: iface.alias || '',
+            role: iface.role,
+            status: iface.status,
+            ip: iface.ip || '',
+            speedMbps: iface.speedMbps,
+            rxMbps: rxM,
+            txMbps: txM,
+            totalMbps: totalM,
+            rxBytes: iface.rxBytes,
+            txBytes: iface.txBytes,
+            totalBytes: iface.totalBytes,
+          };
+        });
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: snap.connector.id,
+            connectorName: snap.connector.name,
+            hostname: snap.system.hostname || snap.connector.name,
+            model: snap.system.model || '',
+            totalInterfacesCount: snap.interfaces.length,
+            monitoredCount: mappedIfaces.length,
+            upCount,
+            downCount,
+            totalRxMbps: hasAnyRate ? Math.round(rxMbpsSum * 100) / 100 : null,
+            totalTxMbps: hasAnyRate ? Math.round(txMbpsSum * 100) / 100 : null,
+            selectedInterfaces: w.selectedInterfaces || [],
+            availableInterfaces: allAvailable,
+            interfaces: mappedIfaces,
+          },
+        };
+      } else if (w.widgetId === 'fortigate_auth_users') {
+        const methodCounts = new Map<string, number>();
+        const groupCounts = new Map<string, number>();
+
+        for (const u of snap.authenticatedUsers) {
+          const m = String(u.method || 'Firewall').trim() || 'Firewall';
+          methodCounts.set(m, (methodCounts.get(m) || 0) + 1);
+          const groups = u.groups && u.groups.length > 0 ? u.groups : ['Ungrouped'];
+          for (const g of groups.slice(0, 2)) {
+            groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+          }
+        }
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: snap.connector.id,
+            connectorName: snap.connector.name,
+            hostname: snap.system.hostname || snap.connector.name,
+            totalAuthenticated: snap.counts.authenticatedUsers,
+            firewallAuthCount: snap.counts.firewallAuthUsers,
+            fssoCount: snap.counts.fssoUsers,
+            byMethod: Array.from(methodCounts.entries())
+              .map(([method, count]) => ({ method, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 8),
+            byGroup: Array.from(groupCounts.entries())
+              .map(([group, count]) => ({ group, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 10),
+            users: snap.authenticatedUsers.slice(0, 150).map((u) => ({
+              key: u.key,
+              username: u.username,
+              ipAddress: u.ipAddress,
+              method: u.method,
+              sourceInterface: u.sourceInterface,
+              groups: u.groups,
+              durationSec: u.durationSec,
+              totalBytes: u.totalBytes,
+            })),
+          },
+        };
+      } else if (w.widgetId === 'forticlient_vpn_users') {
+        const groupCounts = new Map<string, number>();
+        for (const v of snap.vpnUsers) {
+          const g = String(v.userGroup || 'Default').trim() || 'Default';
+          groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+        }
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: snap.connector.id,
+            connectorName: snap.connector.name,
+            hostname: snap.system.hostname || snap.connector.name,
+            totalVpnUsers: snap.counts.vpnUsers,
+            sslVpnUsers: snap.counts.sslVpnUsers,
+            ipsecVpnUsers: snap.counts.ipsecVpnUsers,
+            byGroup: Array.from(groupCounts.entries())
+              .map(([group, count]) => ({ group, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 10),
+            users: snap.vpnUsers.slice(0, 150).map((v) => ({
+              key: v.key,
+              username: v.username,
+              vpnType: v.vpnType,
+              tunnelName: v.tunnelName,
+              userGroup: v.userGroup,
+              assignedTunnelIp: v.assignedTunnelIp,
+              remotePublicIp: v.remotePublicIp,
+              status: v.status,
+              durationSec: v.durationSec,
+              rxBytes: v.rxBytes,
+              txBytes: v.txBytes,
+              totalBytes: v.totalBytes,
+            })),
+          },
+        };
+      } else if (w.widgetId === 'forticlient_top_durations') {
+        const sortedVpn = [...snap.vpnUsers].sort((a, b) => {
+          const ad = a.durationSec ?? -1;
+          const bd = b.durationSec ?? -1;
+          if (bd !== ad) return bd - ad;
+          return b.totalBytes - a.totalBytes;
+        });
+        const topList = sortedVpn.slice(0, topLimit);
+        const validDurations = sortedVpn
+          .map((u) => u.durationSec)
+          .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 0);
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: snap.connector.id,
+            connectorName: snap.connector.name,
+            hostname: snap.system.hostname || snap.connector.name,
+            totalActiveVpnUsers: snap.vpnUsers.length,
+            topLimit,
+            longestDurationSec: validDurations.length > 0 ? Math.max(...validDurations) : null,
+            averageDurationSec:
+              validDurations.length > 0
+                ? Math.round(validDurations.reduce((a, b) => a + b, 0) / validDurations.length)
+                : null,
+            users: topList.map((v) => ({
+              key: v.key,
+              username: v.username,
+              vpnType: v.vpnType,
+              tunnelName: v.tunnelName,
+              userGroup: v.userGroup,
+              assignedTunnelIp: v.assignedTunnelIp,
+              remotePublicIp: v.remotePublicIp,
+              durationSec: v.durationSec,
+              totalBytes: v.totalBytes,
+            })),
+          },
+        };
+      } else if (w.widgetId === 'fortigate_top_bandwidth') {
+        const sortedUsers = [...snap.topUsers].sort((a, b) => {
+          if (b.totalBytes !== a.totalBytes) return b.totalBytes - a.totalBytes;
+          const aBps = (a.rxBps ?? 0) + (a.txBps ?? 0);
+          const bBps = (b.rxBps ?? 0) + (b.txBps ?? 0);
+          return bBps - aBps;
+        });
+        const topList = sortedUsers.slice(0, topLimit);
+        let totalTopBytes = 0;
+        let totalMbpsAcc = 0;
+        let hasLiveRate = false;
+
+        const mappedTop = topList.map((u) => {
+          totalTopBytes += u.totalBytes;
+          const rxM =
+            typeof u.rxBps === 'number' && Number.isFinite(u.rxBps)
+              ? Math.round((u.rxBps / 1_000_000) * 100) / 100
+              : null;
+          const txM =
+            typeof u.txBps === 'number' && Number.isFinite(u.txBps)
+              ? Math.round((u.txBps / 1_000_000) * 100) / 100
+              : null;
+          const totalM =
+            rxM !== null || txM !== null
+              ? Math.round(((rxM ?? 0) + (txM ?? 0)) * 100) / 100
+              : null;
+          if (totalM !== null) {
+            totalMbpsAcc += totalM;
+            hasLiveRate = true;
+          }
+          return {
+            key: u.key,
+            username: u.username,
+            displayName: u.displayName || u.username,
+            primaryIp: u.primaryIp || '',
+            groups: u.groups || [],
+            isVpnConnected: Boolean(u.isVpnConnected),
+            sessionCount: u.sessionCount || 0,
+            rxBytes: u.rxBytes,
+            txBytes: u.txBytes,
+            totalBytes: u.totalBytes,
+            rxMbps: rxM,
+            txMbps: txM,
+            totalMbps: totalM,
+          };
+        });
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: snap.connector.id,
+            connectorName: snap.connector.name,
+            hostname: snap.system.hostname || snap.connector.name,
+            totalTrackedUsers: snap.topUsers.length,
+            topLimit,
+            totalTopBytes,
+            totalTopMbps: hasLiveRate ? Math.round(totalMbpsAcc * 100) / 100 : null,
+            users: mappedTop,
+          },
+        };
+      }
     }
   }
 

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.546.0';
+export const APP_VERSION = '1.547.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.547.0',
+    releaseDate: '2026-12-04',
+    type: 'minor',
+    title: 'افزودن ویجت‌های زنده فورتی‌گیت و فورتی‌کلاینت، رفرش خودکار و خروجی گزارش به داشبورد خانه (فاز ۳)',
+    title_en: 'Add Live FortiGate & FortiClient Widgets, Auto-Refresh Interval & Report Export to Home Dashboard (Phase 3)',
+    changes: [
+      'افزودن ۵ ویجت زنده فورتی‌گیت و فورتی‌کلاینت شامل **پورت‌ها/اینترفیس‌های فورتی‌گیت (`fortigate_ports`)** با انتخاب پورت‌های دلخواه، **کاربران احراز هویت‌شده (`fortigate_auth_users`)**، **کاربران متصل FortiClient VPN (`forticlient_vpn_users`)**، **بیشترین مدت اتصال VPN (`forticlient_top_durations`)** و **بیشترین پهنای باند مصرفی کاربران (`fortigate_top_bandwidth`)** با پشتیبانی کامل از حالت‌های عددی، نمودار میله‌ای، نمودار دایره‌ای و جدول قابل جستجو.',
+      'افزودن مسیر `/api/dashboard/home/fortigate-connectors` و انتخابگر چندفایروالی به همراه پنل تنظیمات اختصاصی هر ویجت (انتخاب فایروال، فیلتر پورت‌های خاص و سقف رده‌بندی Top 5/10/15/20).',
+      'افزودن **انتخابگر بازه رفرش خودکار (`Off / 15s / 30s / 60s / 2m / 5m`)** با ذخیره دائمی در PostgreSQL به‌همراه قابلیت **خروجی گزارش دوزبانه HTML آماده چاپ/PDF** از ویجت‌های فعال داشبورد.'
+    ],
+    changes_en: [
+      'Added 5 live FortiGate & FortiClient Home widgets: **FortiGate Ports/Interfaces (`fortigate_ports`)** with per-port selection, **Authenticated Users (`fortigate_auth_users`)**, **FortiClient VPN Users (`forticlient_vpn_users`)**, **Longest VPN Sessions (`forticlient_top_durations`)**, and **Top Bandwidth Users (`fortigate_top_bandwidth`)** across Numeric, Bar, Donut, and Searchable Table modes.',
+      'Added `GET /api/dashboard/home/fortigate-connectors` and multi-firewall connector selector alongside per-widget customization drawers (firewall selector, custom port toggles, and Top 5/10/15/20 limits).',
+      'Added persistent PostgreSQL **Auto-Refresh interval selector (`Off / 15s / 30s / 60s / 2m / 5m`)** and bilingual print/PDF-ready **HTML Dashboard Report Export**.'
+    ]
+  },
   {
     version: '1.546.0',
     releaseDate: '2026-12-04',

@@ -24,6 +24,14 @@ import {
   CalendarClock,
   KeyRound,
   Search,
+  Activity,
+  Users,
+  ShieldCheck,
+  Clock,
+  Gauge,
+  Download,
+  Settings2,
+  Timer,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -31,7 +39,13 @@ import {
   AdPasswordExpiredWidgetData,
   AdPasswordExpiringWidgetData,
   DevicesStatusWidgetData,
+  ForticlientTopDurationsWidgetData,
+  ForticlientVpnUsersWidgetData,
+  FortigateAuthUsersWidgetData,
+  FortigatePortsWidgetData,
+  FortigateTopBandwidthWidgetData,
   HomeDashboardPermissions,
+  HomeFortigateConnectorOption,
   HomeWidgetChartMode,
   HomeWidgetConfig,
   HomeWidgetSize,
@@ -44,6 +58,7 @@ import { useModalDock } from '../context/ModalDockContext';
 import {
   fetchHomeDashboardLayout,
   fetchHomeDashboardTelemetry,
+  fetchHomeFortigateConnectors,
   resetHomeDashboardLayout,
   saveHomeDashboardLayout,
 } from '../services/api';
@@ -90,6 +105,254 @@ function formatDisplayTimestamp(iso: string | null | undefined, isEn: boolean): 
   }
 }
 
+function formatBytesCompact(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function formatDurationCompact(sec: number | null | undefined, isEn: boolean): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return '—';
+  const s = Math.floor(sec);
+  const days = Math.floor(s / 86400);
+  const hrs = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) {
+    return isEn ? `${days}d ${hrs}h` : `${days} روز ${hrs} ساعت`;
+  }
+  if (hrs > 0) {
+    return isEn ? `${hrs}h ${mins}m` : `${hrs} ساعت ${mins} دقیقه`;
+  }
+  return isEn ? `${Math.max(1, mins)}m` : `${Math.max(1, mins)} دقیقه`;
+}
+
+function escapeHtmlStr(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function exportHomeDashboardHtmlReport(params: {
+  isEn: boolean;
+  greetingName: string;
+  lastCollectedAt: string | null;
+  layout: UserHomeDashboardLayout;
+  telemetry: Record<string, HomeWidgetTelemetryResult>;
+}) {
+  const { isEn, greetingName, lastCollectedAt, layout, telemetry } = params;
+  const dir = isEn ? 'ltr' : 'rtl';
+  const lang = isEn ? 'en' : 'fa';
+
+  const widgetSections = layout.widgets
+    .map((w) => {
+      const def = HOME_WIDGET_CATALOG.find((c) => c.widgetId === w.widgetId);
+      const title = w.titleOverride || (def ? (isEn ? def.titleEn : def.titleFa) : w.widgetId);
+      const res = telemetry[w.instanceId];
+
+      let bodyHtml = `<p class="muted">${escapeHtmlStr(
+        isEn ? 'Telemetry unavailable.' : 'داده‌ای دریافت نشده است.'
+      )}</p>`;
+
+      if (res && res.status !== 'ok') {
+        bodyHtml = `<p class="warn">${escapeHtmlStr(isEn ? res.errorEn : res.errorFa || res.errorEn)}</p>`;
+      } else if (res && res.data) {
+        const d: any = res.data;
+        if (w.widgetId === 'devices_status') {
+          bodyHtml = `<p>${isEn ? 'Total' : 'کل'}: <strong>${d.total}</strong> · ${
+            isEn ? 'Online' : 'آنلاین'
+          }: <strong style="color:#16a34a">${d.online}</strong> · ${
+            isEn ? 'Offline' : 'آفلاین'
+          }: <strong style="color:#dc2626">${d.offline}</strong> (${d.availabilityPct}%)</p>`;
+        } else if (w.widgetId === 'servers_fleet') {
+          bodyHtml = `<p>${isEn ? 'Total Servers' : 'کل سرورها'}: <strong>${
+            d.total
+          }</strong> · Windows: <strong>${d.windowsCount}</strong> · Linux: <strong>${
+            d.linuxCount
+          }</strong></p>`;
+        } else if (w.widgetId === 'ad_locked_users') {
+          const rows = (d.users || [])
+            .slice(0, 20)
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.samAccountName)}</td><td>${escapeHtmlStr(
+                  u.displayName
+                )}</td><td>${escapeHtmlStr(u.department || '—')}</td><td>${u.badPwdCount}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Locked Out' : 'قفل‌شده فعلی'}: <strong>${
+            d.lockedCount
+          }</strong> · ${isEn ? 'Imminent Risk' : 'آستانه قفل'}: <strong>${
+            d.imminentRiskCount
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>SAM</th><th>${isEn ? 'Name' : 'نام'}</th><th>${
+                  isEn ? 'Dept' : 'دپارتمان'
+                }</th><th>Bad Pwd</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'ad_password_expiring') {
+          bodyHtml = `<p>${isEn ? '≤ 3 Days' : '≤ ۳ روز'}: <strong>${
+            d.within3DaysCount
+          }</strong> · ${isEn ? '≤ 7 Days' : '≤ ۷ روز'}: <strong>${
+            d.within7DaysCount
+          }</strong> · ${isEn ? '≤ 30 Days' : '≤ ۳۰ روز'}: <strong>${d.within30DaysCount}</strong></p>`;
+        } else if (w.widgetId === 'ad_password_expired') {
+          const rows = (d.users || [])
+            .slice(0, 25)
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.samAccountName)}</td><td>${escapeHtmlStr(
+                  u.displayName
+                )}</td><td>${escapeHtmlStr(u.department || '—')}</td><td>${escapeHtmlStr(
+                  u.reasonType === 'must_change_next_logon'
+                    ? isEn
+                      ? 'Must change'
+                      : 'تغییر اجباری'
+                    : `${u.expiredDaysAgo ?? '—'}d`
+                )}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Total Expired' : 'کل منقضی‌شده'}: <strong>${
+            d.totalExpired
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>SAM</th><th>${isEn ? 'Name' : 'نام'}</th><th>${
+                  isEn ? 'Dept' : 'دپارتمان'
+                }</th><th>${isEn ? 'Status' : 'وضعیت'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'fortigate_ports') {
+          const rows = (d.interfaces || [])
+            .slice(0, 20)
+            .map(
+              (i: any) =>
+                `<tr><td>${escapeHtmlStr(i.name)}</td><td>${escapeHtmlStr(
+                  i.status.toUpperCase()
+                )}</td><td>${
+                  i.rxMbps !== null ? `${i.rxMbps} Mbps` : formatBytesCompact(i.rxBytes)
+                }</td><td>${
+                  i.txMbps !== null ? `${i.txMbps} Mbps` : formatBytesCompact(i.txBytes)
+                }</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.hostname)} · Up: <strong>${d.upCount}</strong> / ${
+            d.monitoredCount
+          }</p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Port' : 'پورت'}</th><th>${
+                  isEn ? 'Link' : 'لینک'
+                }</th><th>Rx</th><th>Tx</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'fortigate_auth_users') {
+          bodyHtml = `<p>${escapeHtmlStr(d.hostname)} · ${
+            isEn ? 'Authenticated Users' : 'کاربران احرازهویت‌شده'
+          }: <strong>${d.totalAuthenticated}</strong> (Firewall: ${
+            d.firewallAuthCount
+          } · FSSO: ${d.fssoCount})</p>`;
+        } else if (w.widgetId === 'forticlient_vpn_users') {
+          bodyHtml = `<p>${escapeHtmlStr(d.hostname)} · ${
+            isEn ? 'Connected VPN' : 'کاربران متصل VPN'
+          }: <strong>${d.totalVpnUsers}</strong> (SSL: ${d.sslVpnUsers} · IPsec: ${
+            d.ipsecVpnUsers
+          })</p>`;
+        } else if (w.widgetId === 'forticlient_top_durations') {
+          const rows = (d.users || [])
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.username)}</td><td>${escapeHtmlStr(
+                  u.vpnType
+                )}</td><td>${escapeHtmlStr(
+                  formatDurationCompact(u.durationSec, isEn)
+                )}</td><td>${escapeHtmlStr(formatBytesCompact(u.totalBytes))}</td></tr>`
+            )
+            .join('');
+          bodyHtml = rows
+            ? `<table><thead><tr><th>${isEn ? 'User' : 'کاربر'}</th><th>VPN</th><th>${
+                isEn ? 'Duration' : 'مدت اتصال'
+              }</th><th>${isEn ? 'Volume' : 'حجم'}</th></tr></thead><tbody>${rows}</tbody></table>`
+            : `<p class="muted">${isEn ? 'No active VPN sessions.' : 'نشست فعالی ثبت نشده است.'}</p>`;
+        } else if (w.widgetId === 'fortigate_top_bandwidth') {
+          const rows = (d.users || [])
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.username)}</td><td>${escapeHtmlStr(
+                  u.primaryIp || '—'
+                )}</td><td>${escapeHtmlStr(formatBytesCompact(u.rxBytes))}</td><td>${escapeHtmlStr(
+                  formatBytesCompact(u.txBytes)
+                )}</td><td><strong>${escapeHtmlStr(
+                  formatBytesCompact(u.totalBytes)
+                )}</strong></td></tr>`
+            )
+            .join('');
+          bodyHtml = rows
+            ? `<table><thead><tr><th>${isEn ? 'User' : 'کاربر'}</th><th>IP</th><th>Rx</th><th>Tx</th><th>${
+                isEn ? 'Total' : 'کل'
+              }</th></tr></thead><tbody>${rows}</tbody></table>`
+            : `<p class="muted">${isEn ? 'No active user traffic recorded.' : 'مصرف ترافیکی ثبت نشده است.'}</p>`;
+        }
+      }
+
+      return `<section class="card"><h2>${escapeHtmlStr(title)}</h2>${bodyHtml}</section>`;
+    })
+    .join('\n');
+
+  const html = `<!doctype html>
+<html lang="${lang}" dir="${dir}">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtmlStr(isEn ? 'Home Dashboard Summary Report' : 'گزارش جامع داشبورد خانه')}</title>
+<style>
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; margin: 24px; color: #0f172a; background: #f8fafc; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px 16px; margin-bottom:18px; }
+  .btn { background:#4f46e5; color:#fff; border:none; border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  .card { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin-bottom:14px; page-break-inside: avoid; }
+  h1 { margin:0; font-size:20px; }
+  h2 { margin:0 0 10px 0; font-size:15px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; }
+  .muted { color:#475569; font-size:12px; }
+  .warn { color:#b45309; font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
+  th, td { border:1px solid #e2e8f0; padding:6px 8px; text-align:start; }
+  th { background:#f1f5f9; font-weight:600; }
+  @media print { .toolbar { display:none; } body { margin:0; background:#fff; } }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <h1>${escapeHtmlStr(
+        isEn ? `Home Dashboard Report — ${greetingName}` : `گزارش داشبورد خانه — ${greetingName}`
+      )}</h1>
+      <div class="muted">${escapeHtmlStr(
+        isEn
+          ? `Collected: ${lastCollectedAt || new Date().toISOString()}`
+          : `زمان جمع‌آوری: ${lastCollectedAt || new Date().toISOString()}`
+      )}</div>
+    </div>
+    <button class="btn" onclick="window.print()">${escapeHtmlStr(
+      isEn ? 'Print / Save PDF' : 'چاپ / ذخیره PDF'
+    )}</button>
+  </div>
+  ${widgetSections}
+</body>
+</html>`;
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `home-dashboard-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   isLightMode,
   isEn,
@@ -112,6 +375,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [deviceFilterText, setDeviceFilterText] = useState('');
   const [serverFilterText, setServerFilterText] = useState('');
   const [widgetSearchMap, setWidgetSearchMap] = useState<Record<string, string>>({});
+  const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
+  const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
 
   const canAccessHome =
     !effectivePolicy || isTabAllowed('home', effectivePolicy, currentUser);
@@ -160,6 +425,41 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     void loadInitial();
   }, [loadInitial]);
 
+  useEffect(() => {
+    if (!canAccessHome || !permissions.canViewFortigateWidgets) return;
+    let active = true;
+    fetchHomeFortigateConnectors()
+      .then((resp) => {
+        if (active) setFortigateConnectors(resp.connectors || []);
+      })
+      .catch(() => {
+        if (active) setFortigateConnectors([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canAccessHome, permissions.canViewFortigateWidgets]);
+
+  useEffect(() => {
+    if (
+      !canAccessHome ||
+      !layout ||
+      !layout.autoRefreshSeconds ||
+      layout.autoRefreshSeconds <= 0 ||
+      layout.widgets.length === 0 ||
+      isEditMode ||
+      isCatalogOpen
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadTelemetry(layout.widgets);
+      }
+    }, layout.autoRefreshSeconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [canAccessHome, layout, isEditMode, isCatalogOpen, loadTelemetry]);
+
   const persistUpdatedLayout = useCallback(
     async (nextLayout: UserHomeDashboardLayout, shouldFetchTelemetry = false) => {
       setLayout(nextLayout);
@@ -183,7 +483,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const handleAddWidget = (
     def: HomeWidgetDefinition,
     chartMode: HomeWidgetChartMode,
-    size: HomeWidgetSize
+    size: HomeWidgetSize,
+    extras?: { connectorId?: string }
   ) => {
     if (!layout) return;
     const newWidget: HomeWidgetConfig = {
@@ -191,6 +492,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       widgetId: def.widgetId,
       chartMode,
       size,
+      ...(extras?.connectorId ? { connectorId: extras.connectorId } : {}),
     };
     const nextLayout: UserHomeDashboardLayout = {
       ...layout,
@@ -200,14 +502,30 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     void persistUpdatedLayout(nextLayout, true);
   };
 
-  const handleUpdateWidget = (instanceId: string, patch: Partial<HomeWidgetConfig>) => {
+  const handleUpdateWidget = (
+    instanceId: string,
+    patch: Partial<HomeWidgetConfig>,
+    refetchTelemetry = false
+  ) => {
     if (!layout) return;
     const nextWidgets = layout.widgets.map((w) =>
       w.instanceId === instanceId ? { ...w, ...patch } : w
     );
+    void persistUpdatedLayout(
+      {
+        ...layout,
+        widgets: nextWidgets,
+        updatedAt: new Date().toISOString(),
+      },
+      refetchTelemetry
+    );
+  };
+
+  const handleAutoRefreshChange = (seconds: number) => {
+    if (!layout) return;
     void persistUpdatedLayout({
       ...layout,
-      widgets: nextWidgets,
+      autoRefreshSeconds: seconds,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -329,6 +647,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         w.widgetId === 'ad_locked_users' ||
         w.widgetId === 'ad_password_expiring' ||
         w.widgetId === 'ad_password_expired';
+      const isFgWidget = w.widgetId.startsWith('forti');
       return (
         <div
           className={`rounded-lg border p-4 text-xs space-y-2.5 ${
@@ -345,7 +664,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{isEn ? res.errorEn : res.errorFa || res.errorEn}</span>
           </div>
-          {isAdWidget &&
+          {(isAdWidget || isFgWidget) &&
             res.status === 'unconfigured' &&
             isTabAllowed('settings', effectivePolicy, currentUser) && (
               <button
@@ -353,7 +672,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 onClick={() => onNavigateTab('settings')}
                 className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-semibold cursor-pointer"
               >
-                <span>{isEn ? 'Open AD Settings' : 'تنظیمات اکتیودایرکتوری'}</span>
+                <span>
+                  {isFgWidget
+                    ? isEn
+                      ? 'Open External API Settings'
+                      : 'تنظیمات کانکتور FortiGate'
+                    : isEn
+                    ? 'Open AD Settings'
+                    : 'تنظیمات اکتیودایرکتوری'}
+                </span>
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
@@ -1444,6 +1771,859 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'fortigate_ports') {
+      const fg = res.data as FortigatePortsWidgetData;
+      const canJumpFg = isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, currentUser);
+      const hasRate = fg.totalRxMbps !== null || fg.totalTxMbps !== null;
+      const palette = ['#4F46E5', '#0891B2', '#16A34A', '#D97706', '#DC2626', '#7C3AED'];
+
+      const barItems: HomeChartDatum[] = fg.interfaces.slice(0, 10).map((iface, i) => ({
+        key: iface.name,
+        labelEn: `${iface.name}${iface.status === 'down' ? ' (DOWN)' : ''}`,
+        labelFa: `${iface.name}${iface.status === 'down' ? ' (قطع)' : ''}`,
+        value: hasRate
+          ? Number((iface.totalMbps ?? 0).toFixed(2))
+          : Math.round((iface.totalBytes / 1048576) * 10) / 10,
+        color: iface.status === 'down' ? '#DC2626' : palette[i % palette.length],
+      }));
+
+      const donutItems: HomeChartDatum[] = hasRate
+        ? fg.interfaces.slice(0, 6).map((iface, i) => ({
+            key: iface.name,
+            labelEn: iface.name,
+            labelFa: iface.name,
+            value: Number((iface.totalMbps ?? 0).toFixed(2)),
+            color: palette[i % palette.length],
+          }))
+        : [
+            {
+              key: 'up',
+              labelEn: 'Links Up',
+              labelFa: 'پورت‌های متصل (Up)',
+              value: fg.upCount,
+              color: '#16A34A',
+            },
+            {
+              key: 'down',
+              labelEn: 'Links Down',
+              labelFa: 'پورت‌های قطع (Down)',
+              value: fg.downCount,
+              color: '#DC2626',
+            },
+          ];
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-emerald-500 font-medium">
+                  {isEn ? 'Links Up' : 'پورت‌های فعال'}
+                </div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-emerald-500">
+                  {fg.upCount}/{fg.monitoredCount}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>Rx {hasRate ? '(Mbps)' : '(GB)'}</div>
+                <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {hasRate
+                    ? (fg.totalRxMbps ?? 0).toFixed(2)
+                    : (
+                        fg.interfaces.reduce((a, b) => a + b.rxBytes, 0) /
+                        1024 ** 3
+                      ).toFixed(2)}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>Tx {hasRate ? '(Mbps)' : '(GB)'}</div>
+                <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {hasRate
+                    ? (fg.totalTxMbps ?? 0).toFixed(2)
+                    : (
+                        fg.interfaces.reduce((a, b) => a + b.txBytes, 0) /
+                        1024 ** 3
+                      ).toFixed(2)}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {fg.interfaces.slice(0, 8).map((iface) => (
+                <span
+                  key={iface.name}
+                  className={`px-2 py-0.5 rounded border text-[11px] font-mono tabular-nums ${
+                    iface.status === 'up'
+                      ? isLightMode
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : isLightMode
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                  }`}
+                >
+                  {iface.name} · {iface.totalMbps !== null ? `${iface.totalMbps}M` : iface.status.toUpperCase()}
+                </span>
+              ))}
+            </div>
+            <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${textMuted}`}>
+              <span className="font-mono tabular-nums">
+                {fg.hostname} ({fg.connectorName})
+              </span>
+              {canJumpFg && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('helpdesk-fortigate-monitor')}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Live Monitor' : 'مانیتور کامل فورتی'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={donutItems}
+              centerValue={
+                hasRate
+                  ? `${((fg.totalRxMbps ?? 0) + (fg.totalTxMbps ?? 0)).toFixed(1)}`
+                  : `${fg.upCount}/${fg.monitoredCount}`
+              }
+              centerLabelEn={hasRate ? 'Mbps Total' : 'Links Up'}
+              centerLabelFa={hasRate ? 'مگابیت/ثانیه' : 'پورت متصل'}
+              unitLabel={hasRate ? 'Mbps' : ''}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+            <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums ${isLightMode ? 'border-slate-200 text-slate-600' : 'border-slate-800 text-slate-400'}`}>
+              <span>{fg.hostname}</span>
+              <span>
+                {fg.selectedInterfaces.length > 0
+                  ? `${fg.selectedInterfaces.length} ${isEn ? 'selected' : 'انتخابی'}`
+                  : `${fg.monitoredCount}/${fg.totalInterfacesCount} ${isEn ? 'ports' : 'پورت'}`}
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-2.5">
+            <div className={`flex items-center justify-between text-[11px] font-mono tabular-nums ${textMuted}`}>
+              <span>{fg.hostname}</span>
+              <span>
+                {hasRate
+                  ? isEn
+                    ? 'Unit: Live Mbps'
+                    : 'واحد: پهنای باند لحظه‌ای (Mbps)'
+                  : isEn
+                  ? 'Unit: Transferred MB (refresh for live Mbps)'
+                  : 'واحد: حجم تبادل (MB)'}
+              </span>
+            </div>
+            <HomeBarChart
+              items={barItems}
+              unitLabel={hasRate ? ' Mbps' : ' MB'}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+          </div>
+        );
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredPorts = fg.interfaces.filter(
+        (p) =>
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          p.alias.toLowerCase().includes(q) ||
+          p.ip.toLowerCase().includes(q)
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <input
+            type="text"
+            value={widgetSearchMap[w.instanceId] || ''}
+            onChange={(e) =>
+              setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+            }
+            placeholder={isEn ? 'Search port name, alias, or IP...' : 'جستجوی پورت، نام مستعار یا IP...'}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+              isLightMode ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          />
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Port' : 'پورت'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Link' : 'لینک'}</th>
+                    <th className="py-2 px-3 font-semibold">Rx / Tx</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Volume' : 'حجم'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredPorts.map((p) => (
+                    <tr key={p.name} className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}>
+                      <td className="py-2 px-3">
+                        <div className={`font-mono font-semibold ${textPrimary}`}>{p.name}</div>
+                        {p.alias && <div className={`text-[11px] ${textMuted}`}>{p.alias}</div>}
+                      </td>
+                      <td className="py-2 px-3">
+                        <span className={`font-semibold ${p.status === 'up' ? 'text-emerald-500' : 'text-rose-500'}`}>
+                          {p.status === 'up' ? (isEn ? 'UP' : 'متصل') : isEn ? 'DOWN' : 'قطع'}
+                        </span>
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        {p.rxMbps !== null || p.txMbps !== null
+                          ? `${p.rxMbps ?? 0} / ${p.txMbps ?? 0} Mbps`
+                          : '—'}
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textPrimary}`}>
+                        {formatBytesCompact(p.totalBytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredPorts.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className={`py-6 text-center ${textMuted}`}>
+                        {isEn ? 'No ports match filter.' : 'پورتی یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'fortigate_auth_users') {
+      const au = res.data as FortigateAuthUsersWidgetData;
+      const canJumpFg = isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, currentUser);
+      const palette = ['#4F46E5', '#0891B2', '#16A34A', '#D97706', '#7C3AED'];
+
+      const methodItems: HomeChartDatum[] =
+        au.byMethod.length > 0
+          ? au.byMethod.map((m, i) => ({
+              key: m.method,
+              labelEn: m.method,
+              labelFa: m.method,
+              value: m.count,
+              color: palette[i % palette.length],
+            }))
+          : [
+              {
+                key: 'fw',
+                labelEn: 'Firewall Auth',
+                labelFa: 'احراز فایروال',
+                value: au.firewallAuthCount,
+                color: '#4F46E5',
+              },
+              {
+                key: 'fsso',
+                labelEn: 'FSSO',
+                labelFa: 'FSSO دایرکتوری',
+                value: au.fssoCount,
+                color: '#0891B2',
+              },
+            ];
+
+      const groupItems: HomeChartDatum[] =
+        au.byGroup.length > 0
+          ? au.byGroup.slice(0, 7).map((g, i) => ({
+              key: g.group,
+              labelEn: g.group,
+              labelFa: g.group === 'Ungrouped' ? 'بدون گروه' : g.group,
+              value: g.count,
+              color: palette[i % palette.length],
+            }))
+          : methodItems;
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Total Authenticated' : 'کل کاربران فعال'}
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {au.totalAuthenticated.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-indigo-500 font-medium">Firewall Auth</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-indigo-500">
+                  {au.firewallAuthCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-cyan-500 font-medium">FSSO</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-500">
+                  {au.fssoCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+            </div>
+            <div className={`flex items-center justify-between text-xs ${textMuted}`}>
+              <span className="font-mono">{au.hostname}</span>
+              {canJumpFg && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('helpdesk-fortigate-monitor')}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Open FortiGate Monitor' : 'مانیتور کامل FortiGate'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <HomeDonutChart
+            items={methodItems}
+            centerValue={au.totalAuthenticated}
+            centerLabelEn="Authenticated"
+            centerLabelFa="کاربر متصل"
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return <HomeBarChart items={groupItems} isLightMode={isLightMode} isEn={isEn} />;
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredUsers = au.users.filter(
+        (u) =>
+          !q ||
+          u.username.toLowerCase().includes(q) ||
+          u.ipAddress.toLowerCase().includes(q) ||
+          u.groups.some((g) => g.toLowerCase().includes(q))
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <input
+            type="text"
+            value={widgetSearchMap[w.instanceId] || ''}
+            onChange={(e) =>
+              setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+            }
+            placeholder={isEn ? 'Search user, IP, or group...' : 'جستجوی کاربر، IP یا گروه...'}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+              isLightMode ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          />
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">IP</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Method' : 'روش'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Group' : 'گروه'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredUsers.slice(0, 40).map((u) => (
+                    <tr key={u.key} className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}>
+                      <td className={`py-2 px-3 font-medium ${textPrimary}`}>{u.username}</td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>{u.ipAddress || '—'}</td>
+                      <td className={`py-2 px-3 ${textMuted}`}>{u.method || '—'}</td>
+                      <td className={`py-2 px-3 ${textMuted}`}>{u.groups[0] || '—'}</td>
+                    </tr>
+                  ))}
+                  {filteredUsers.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className={`py-6 text-center ${textMuted}`}>
+                        {isEn ? 'No authenticated users found.' : 'کاربر احرازهویت‌شده‌ای یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'forticlient_vpn_users') {
+      const vpn = res.data as ForticlientVpnUsersWidgetData;
+      const canJumpFg = isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, currentUser);
+      const donutItems: HomeChartDatum[] = [
+        {
+          key: 'ssl',
+          labelEn: 'SSL-VPN (FortiClient)',
+          labelFa: 'تونل SSL-VPN',
+          value: vpn.sslVpnUsers,
+          color: '#0891B2',
+        },
+        {
+          key: 'ipsec',
+          labelEn: 'IPsec VPN',
+          labelFa: 'تونل IPsec',
+          value: vpn.ipsecVpnUsers,
+          color: '#4F46E5',
+        },
+      ];
+
+      const barItems: HomeChartDatum[] = [
+        ...donutItems,
+        ...vpn.byGroup.slice(0, 4).map((g) => ({
+          key: `g-${g.group}`,
+          labelEn: g.group,
+          labelFa: g.group === 'Default' ? 'پیش‌فرض' : g.group,
+          value: g.count,
+          color: '#16A34A',
+        })),
+      ];
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Total VPN Connected' : 'کل متصلین VPN'}
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {vpn.totalVpnUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-cyan-500 font-medium">SSL-VPN</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-cyan-500">
+                  {vpn.sslVpnUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-indigo-500 font-medium">IPsec</div>
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-indigo-500">
+                  {vpn.ipsecVpnUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+            </div>
+            <div className={`flex items-center justify-between text-xs ${textMuted}`}>
+              <span className="font-mono">{vpn.hostname}</span>
+              {canJumpFg && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('helpdesk-fortigate-monitor')}
+                  className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium cursor-pointer"
+                >
+                  <span>{isEn ? 'Inspect Tunnels' : 'مدیریت تونل‌ها'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <HomeDonutChart
+            items={donutItems}
+            centerValue={vpn.totalVpnUsers}
+            centerLabelEn="VPN Active"
+            centerLabelFa="کاربر VPN"
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return <HomeBarChart items={barItems} isLightMode={isLightMode} isEn={isEn} />;
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredVpn = vpn.users.filter(
+        (u) =>
+          !q ||
+          u.username.toLowerCase().includes(q) ||
+          u.assignedTunnelIp.toLowerCase().includes(q) ||
+          u.remotePublicIp.toLowerCase().includes(q) ||
+          u.userGroup.toLowerCase().includes(q)
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <input
+            type="text"
+            value={widgetSearchMap[w.instanceId] || ''}
+            onChange={(e) =>
+              setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+            }
+            placeholder={isEn ? 'Search VPN user, tunnel IP, or public IP...' : 'جستجوی کاربر، IP تونل یا IP عمومی...'}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+              isLightMode ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          />
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Tunnel IP' : 'آی‌پی تونل'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Duration' : 'مدت اتصال'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Volume' : 'حجم'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredVpn.slice(0, 40).map((u) => (
+                    <tr key={u.key} className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}>
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.username}</div>
+                        <div className={`text-[11px] ${textMuted}`}>{u.vpnType}</div>
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        <div>{u.assignedTunnelIp || '—'}</div>
+                        {u.remotePublicIp && <div className="text-[10px]">{u.remotePublicIp}</div>}
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textPrimary}`}>
+                        {formatDurationCompact(u.durationSec, isEn)}
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        {formatBytesCompact(u.totalBytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredVpn.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className={`py-6 text-center ${textMuted}`}>
+                        {isEn ? 'No connected FortiClient VPN users.' : 'کاربر متصلی در VPN یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'forticlient_top_durations') {
+      const td = res.data as ForticlientTopDurationsWidgetData;
+      const palette = ['#DC2626', '#D97706', '#4F46E5', '#0891B2', '#16A34A', '#7C3AED'];
+
+      const barItems: HomeChartDatum[] = td.users.map((u, i) => ({
+        key: u.key,
+        labelEn: `${u.username} (${formatDurationCompact(u.durationSec, true)})`,
+        labelFa: `${u.username} (${formatDurationCompact(u.durationSec, false)})`,
+        value: u.durationSec ? Math.max(1, Math.round(u.durationSec / 60)) : 0,
+        color: palette[i % palette.length],
+      }));
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Active Sessions' : 'نشست‌های فعال'}
+                </div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {td.totalActiveVpnUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-rose-500 font-medium">
+                  {isEn ? 'Longest Session' : 'طولانی‌ترین اتصال'}
+                </div>
+                <div className="text-lg font-bold font-mono tabular-nums mt-1 text-rose-500">
+                  {formatDurationCompact(td.longestDurationSec, isEn)}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Average Time' : 'میانگین زمان'}
+                </div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {formatDurationCompact(td.averageDurationSec, isEn)}
+                </div>
+              </div>
+            </div>
+            {td.users.length > 0 && (
+              <div className={`rounded-lg border divide-y divide-slate-200 dark:divide-slate-800 ${subSurfaceBg}`}>
+                {td.users.slice(0, 3).map((u, idx) => (
+                  <div key={u.key} className="px-3 py-2 flex items-center justify-between text-xs">
+                    <span className={`font-medium ${textPrimary}`}>
+                      #{idx + 1} {u.username}
+                    </span>
+                    <span className="font-mono tabular-nums text-amber-500 font-semibold">
+                      {formatDurationCompact(u.durationSec, isEn)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <HomeDonutChart
+            items={barItems.slice(0, 6)}
+            centerValue={formatDurationCompact(td.longestDurationSec, isEn)}
+            centerLabelEn="Longest"
+            centerLabelFa="طولانی‌ترین"
+            unitLabel={isEn ? 'min' : 'دقیقه'}
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-2.5">
+            <div className={`flex items-center justify-between text-[11px] font-mono tabular-nums ${textMuted}`}>
+              <span>{td.hostname}</span>
+              <span>{isEn ? 'Duration (minutes)' : 'مدت اتصال (دقیقه)'}</span>
+            </div>
+            <HomeBarChart
+              items={barItems}
+              unitLabel={isEn ? 'm' : ' دقیقه'}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+          </div>
+        );
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredDur = td.users.filter(
+        (u) => !q || u.username.toLowerCase().includes(q) || u.userGroup.toLowerCase().includes(q)
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <input
+            type="text"
+            value={widgetSearchMap[w.instanceId] || ''}
+            onChange={(e) =>
+              setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+            }
+            placeholder={isEn ? 'Search user or group...' : 'جستجوی نام کاربر یا گروه...'}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+              isLightMode ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          />
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">#</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Duration' : 'مدت اتصال'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Volume' : 'حجم'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredDur.map((u, idx) => (
+                    <tr key={u.key} className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>{idx + 1}</td>
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.username}</div>
+                        <div className={`text-[11px] ${textMuted}`}>{u.userGroup || u.vpnType}</div>
+                      </td>
+                      <td className="py-2 px-3 font-mono tabular-nums font-semibold text-amber-500">
+                        {formatDurationCompact(u.durationSec, isEn)}
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        {formatBytesCompact(u.totalBytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredDur.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className={`py-6 text-center ${textMuted}`}>
+                        {isEn ? 'No active FortiClient VPN sessions.' : 'هیچ نشست فعال FortiClient وجود ندارد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'fortigate_top_bandwidth') {
+      const bw = res.data as FortigateTopBandwidthWidgetData;
+      const palette = ['#4F46E5', '#0891B2', '#DC2626', '#D97706', '#16A34A', '#7C3AED'];
+
+      const barItems: HomeChartDatum[] = bw.users.map((u, i) => ({
+        key: u.key,
+        labelEn: `${u.username} (${formatBytesCompact(u.totalBytes)})`,
+        labelFa: `${u.username} (${formatBytesCompact(u.totalBytes)})`,
+        value: Math.round((u.totalBytes / 1048576) * 10) / 10,
+        color: palette[i % palette.length],
+      }));
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? `Top ${bw.topLimit} Volume` : `حجم ${bw.topLimit} کاربر برتر`}
+                </div>
+                <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {formatBytesCompact(bw.totalTopBytes)}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className="text-[11px] text-cyan-500 font-medium">
+                  {isEn ? 'Live Rate' : 'سرعت لحظه‌ای'}
+                </div>
+                <div className="text-xl font-bold font-mono tabular-nums mt-1 text-cyan-500">
+                  {bw.totalTopMbps !== null ? `${bw.totalTopMbps} Mbps` : '—'}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-3 ${subSurfaceBg}`}>
+                <div className={`text-[11px] ${textMuted}`}>
+                  {isEn ? 'Tracked Users' : 'کاربران رصدشده'}
+                </div>
+                <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
+                  {bw.totalTrackedUsers.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+              </div>
+            </div>
+            {bw.users.length > 0 && (
+              <div className={`rounded-lg border divide-y divide-slate-200 dark:divide-slate-800 ${subSurfaceBg}`}>
+                {bw.users.slice(0, 3).map((u, idx) => (
+                  <div key={u.key} className="px-3 py-2 flex items-center justify-between text-xs">
+                    <span className={`font-medium ${textPrimary}`}>
+                      #{idx + 1} {u.username}
+                    </span>
+                    <span className="font-mono tabular-nums text-indigo-500 font-semibold">
+                      {formatBytesCompact(u.totalBytes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <HomeDonutChart
+            items={barItems.slice(0, 6)}
+            centerValue={formatBytesCompact(bw.totalTopBytes)}
+            centerLabelEn="Top Traffic"
+            centerLabelFa="مجموع ترافیک"
+            unitLabel="MB"
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-2.5">
+            <div className={`flex items-center justify-between text-[11px] font-mono tabular-nums ${textMuted}`}>
+              <span>{bw.hostname}</span>
+              <span>{isEn ? 'Total Traffic (MB)' : 'حجم ترافیک (MB)'}</span>
+            </div>
+            <HomeBarChart items={barItems} unitLabel=" MB" isLightMode={isLightMode} isEn={isEn} />
+          </div>
+        );
+      }
+
+      const q = (widgetSearchMap[w.instanceId] || '').trim().toLowerCase();
+      const filteredBw = bw.users.filter(
+        (u) =>
+          !q ||
+          u.username.toLowerCase().includes(q) ||
+          u.primaryIp.toLowerCase().includes(q) ||
+          u.groups.some((g) => g.toLowerCase().includes(q))
+      );
+
+      return (
+        <div className="space-y-2.5">
+          <input
+            type="text"
+            value={widgetSearchMap[w.instanceId] || ''}
+            onChange={(e) =>
+              setWidgetSearchMap((prev) => ({ ...prev, [w.instanceId]: e.target.value }))
+            }
+            placeholder={isEn ? 'Search user or IP...' : 'جستجوی کاربر یا IP...'}
+            className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+              isLightMode ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-950 border-slate-700 text-slate-100'
+            }`}
+          />
+          <div className={`rounded-lg border overflow-hidden ${subSurfaceBg}`}>
+            <div className="max-h-56 overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b text-start ${isLightMode ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-900 border-slate-800 text-slate-300'}`}>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 px-3 font-semibold">Rx / Tx</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Rate' : 'نرخ لحظه‌ای'}</th>
+                    <th className="py-2 px-3 font-semibold">{isEn ? 'Total' : 'مجموع'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredBw.map((u) => (
+                    <tr key={u.key} className={isLightMode ? 'hover:bg-slate-100/70' : 'hover:bg-slate-800/40'}>
+                      <td className="py-2 px-3">
+                        <div className={`font-medium ${textPrimary}`}>{u.username}</div>
+                        <div className={`text-[11px] font-mono ${textMuted}`}>{u.primaryIp || '—'}</div>
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        {formatBytesCompact(u.rxBytes)} / {formatBytesCompact(u.txBytes)}
+                      </td>
+                      <td className={`py-2 px-3 font-mono tabular-nums ${textMuted}`}>
+                        {u.totalMbps !== null ? `${u.totalMbps} Mbps` : '—'}
+                      </td>
+                      <td className="py-2 px-3 font-mono tabular-nums font-semibold text-indigo-500">
+                        {formatBytesCompact(u.totalBytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredBw.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className={`py-6 text-center ${textMuted}`}>
+                        {isEn ? 'No bandwidth data available.' : 'اطلاعات مصرف پهنای باندی ثبت نشده است.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -1492,6 +2672,43 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {layout && (
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-700'
+                  : 'bg-slate-950 border-slate-700 text-slate-300'
+              }`}
+              title={isEn ? 'Auto-refresh interval saved in PostgreSQL' : 'بازه بروزرسانی خودکار ذخیره‌شده در PostgreSQL'}
+            >
+              <Timer className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+              <select
+                value={layout.autoRefreshSeconds}
+                onChange={(e) => handleAutoRefreshChange(Number(e.target.value))}
+                className="bg-transparent outline-none text-xs font-mono cursor-pointer"
+              >
+                <option value={0} className="text-slate-900">
+                  {isEn ? 'Auto: Off' : 'خودکار: خاموش'}
+                </option>
+                <option value={15} className="text-slate-900">
+                  15s
+                </option>
+                <option value={30} className="text-slate-900">
+                  30s
+                </option>
+                <option value={60} className="text-slate-900">
+                  60s
+                </option>
+                <option value={120} className="text-slate-900">
+                  2m
+                </option>
+                <option value={300} className="text-slate-900">
+                  5m
+                </option>
+              </select>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleOpenCatalog}
@@ -1514,6 +2731,30 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loadingTelemetry ? 'animate-spin text-indigo-400' : ''}`} />
             <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
           </button>
+
+          {layout && layout.widgets.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                exportHomeDashboardHtmlReport({
+                  isEn,
+                  greetingName,
+                  lastCollectedAt,
+                  layout,
+                  telemetry,
+                })
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+              }`}
+              title={isEn ? 'Download HTML / Print PDF summary' : 'خروجی HTML / چاپ PDF داشبورد'}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Export Report' : 'خروجی گزارش'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1615,12 +2856,29 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? CalendarClock
                 : w.widgetId === 'ad_password_expired'
                 ? KeyRound
+                : w.widgetId === 'fortigate_ports'
+                ? Activity
+                : w.widgetId === 'fortigate_auth_users'
+                ? Users
+                : w.widgetId === 'forticlient_vpn_users'
+                ? ShieldCheck
+                : w.widgetId === 'forticlient_top_durations'
+                ? Clock
+                : w.widgetId === 'fortigate_top_bandwidth'
+                ? Gauge
                 : Network;
             const WidgetIcon = def?.icon || fallbackIcon;
             const title =
               w.titleOverride ||
               (def ? (isEn ? def.titleEn : def.titleFa) : w.widgetId);
             const supportedModes = def?.supportedModes || ['number', 'bar', 'donut', 'table'];
+            const isFortiWidget = w.widgetId.startsWith('forti');
+            const isConfigOpen = openConfigInstanceId === w.instanceId;
+            const portsData =
+              w.widgetId === 'fortigate_ports'
+                ? (telemetry[w.instanceId]?.data as FortigatePortsWidgetData | undefined)
+                : undefined;
+
             const colSpanClass =
               w.size === '3'
                 ? 'lg:col-span-3'
@@ -1666,7 +2924,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Inline Chart Mode Switcher + Edit Controls */}
+                  {/* Inline Chart Mode Switcher + Settings + Edit Controls */}
                   <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                     <div
                       className={`flex items-center gap-0.5 p-0.5 rounded-lg border ${
@@ -1701,6 +2959,31 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           );
                         })}
                     </div>
+
+                    {isFortiWidget && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenConfigInstanceId((prev) =>
+                            prev === w.instanceId ? null : w.instanceId
+                          )
+                        }
+                        title={
+                          isEn
+                            ? 'Configure connector, ports, or limit'
+                            : 'تنظیم کانکتور، پورت‌ها یا تعداد نمایش'
+                        }
+                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                          isConfigOpen
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : isLightMode
+                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        <Settings2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
 
                     {isEditMode && (
                       <div className="flex items-center gap-1">
@@ -1759,6 +3042,127 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 </div>
 
+                {/* Per-Widget FortiGate Connector / Port / Limit Drawer */}
+                {isFortiWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs ${subSurfaceBg}`}>
+                    {fortigateConnectors.length > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={textMuted}>
+                          {isEn ? 'FortiGate Firewall:' : 'فایروال FortiGate:'}
+                        </span>
+                        <select
+                          value={w.connectorId || fortigateConnectors[0]?.id || ''}
+                          onChange={(e) =>
+                            handleUpdateWidget(
+                              w.instanceId,
+                              { connectorId: e.target.value, selectedInterfaces: [] },
+                              true
+                            )
+                          }
+                          className={`px-2 py-1 rounded border text-xs outline-none ${
+                            isLightMode
+                              ? 'bg-white border-slate-300 text-slate-800'
+                              : 'bg-slate-900 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {fortigateConnectors.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {(w.widgetId === 'forticlient_top_durations' ||
+                      w.widgetId === 'fortigate_top_bandwidth') && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={textMuted}>
+                          {isEn ? 'Show Top Users:' : 'تعداد نفرات برتر:'}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {[5, 10, 15, 20].map((lim) => (
+                            <button
+                              key={lim}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(w.instanceId, { topLimit: lim }, true)
+                              }
+                              className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
+                                (w.topLimit || 10) === lim
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-700'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              Top {lim}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {w.widgetId === 'fortigate_ports' &&
+                      portsData?.availableInterfaces &&
+                      portsData.availableInterfaces.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={textMuted}>
+                              {isEn ? 'Select Ports to Monitor:' : 'پورت‌های انتخابی برای مانیتور:'}
+                            </span>
+                            {(w.selectedInterfaces || []).length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWidget(w.instanceId, { selectedInterfaces: [] }, true)
+                                }
+                                className="text-[11px] text-indigo-500 hover:underline cursor-pointer"
+                              >
+                                {isEn ? 'Auto Top 12' : 'پورت‌های خودکار'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto custom-scrollbar pt-1">
+                            {portsData.availableInterfaces.map((iface) => {
+                              const currentSel = w.selectedInterfaces || [];
+                              const checked = currentSel.some(
+                                (n) => n.toLowerCase() === iface.name.toLowerCase()
+                              );
+                              return (
+                                <button
+                                  key={iface.name}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextSel = checked
+                                      ? currentSel.filter(
+                                          (n) => n.toLowerCase() !== iface.name.toLowerCase()
+                                        )
+                                      : [...currentSel, iface.name];
+                                    handleUpdateWidget(
+                                      w.instanceId,
+                                      { selectedInterfaces: nextSel },
+                                      true
+                                    );
+                                  }}
+                                  className={`px-2 py-1 rounded border text-[11px] font-mono cursor-pointer transition ${
+                                    checked
+                                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                                      : isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {iface.name} ({iface.status})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
+
                 {/* Live Telemetry Body */}
                 <div className="flex-1 min-h-0">{renderWidgetBody(w)}</div>
               </section>
@@ -1774,6 +3178,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         isEn={isEn}
         permissions={permissions}
         existingWidgetIds={widgetIdsInUse}
+        fortigateConnectors={fortigateConnectors}
         onAddWidget={handleAddWidget}
         onClose={() => setIsCatalogOpen(false)}
         onMinimize={handleMinimizeCatalog}

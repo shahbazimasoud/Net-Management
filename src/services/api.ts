@@ -14773,4 +14773,25 @@ export async function fetchHomeDashboardTelemetry(
   return res.json();
 }
 
+export async function fetchHomeFortigateConnectors(): Promise<{
+  success: boolean;
+  connectors: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+    lastTestStatus?: string;
+  }>;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/fortigate-connectors`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch FortiGate connectors');
+  }
+  return res.json();
+}
+
 

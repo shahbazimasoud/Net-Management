@@ -18,9 +18,15 @@ import {
   Lock,
   CalendarClock,
   KeyRound,
+  Activity,
+  Users,
+  ShieldCheck,
+  Clock,
+  Gauge,
 } from 'lucide-react';
 import {
   HomeDashboardPermissions,
+  HomeFortigateConnectorOption,
   HomeWidgetCategory,
   HomeWidgetChartMode,
   HomeWidgetId,
@@ -112,6 +118,76 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '2',
     icon: KeyRound,
   },
+  {
+    widgetId: 'fortigate_ports',
+    category: 'fortigate',
+    titleEn: 'FortiGate Port & Interface Monitor',
+    titleFa: 'مانیتورینگ پورت‌ها و اینترفیس‌های FortiGate',
+    descriptionEn:
+      'Pick any FortiGate firewall ports (WAN/LAN/VPN) to monitor live Link Up/Down status and Rx/Tx bandwidth as charts or counters.',
+    descriptionFa:
+      'پایش لحظه‌ای پورت‌های انتخابی فایروال FortiGate شامل وضعیت لینک (Up/Down) و پهنای باند ارسال/دریافت به‌صورت نمودار یا عددی.',
+    supportedModes: ['bar', 'donut', 'number', 'table'],
+    defaultMode: 'bar',
+    defaultSize: '2',
+    icon: Activity,
+  },
+  {
+    widgetId: 'fortigate_auth_users',
+    category: 'fortigate',
+    titleEn: 'FortiGate Authenticated Firewall Users',
+    titleFa: 'کاربران احرازهویت‌شده در فایروال FortiGate',
+    descriptionEn:
+      'Live count and breakdown of users currently authenticated on FortiGate via Firewall Auth or FSSO (chart, KPI counter, or list).',
+    descriptionFa:
+      'تعداد لحظه‌ای و تفکیک نفراتی که هم‌اکنون در FortiGate احراز هویت (Firewall/FSSO) شده‌اند در قالب نمودار، عددی یا جدول.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'number',
+    defaultSize: '1',
+    icon: Users,
+  },
+  {
+    widgetId: 'forticlient_vpn_users',
+    category: 'fortigate',
+    titleEn: 'Connected FortiClient / VPN Users',
+    titleFa: 'کاربران متصل‌شده با FortiClient / VPN',
+    descriptionEn:
+      'Tracks currently connected FortiClient SSL-VPN and IPsec users with assigned tunnel IPs, public IPs, and tunnel distribution.',
+    descriptionFa:
+      'نمایش تعداد و فهرست کاربران متصل با FortiClient (SSL-VPN / IPsec) همراه با آی‌پی تونل و تفکیک گروه‌ها.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '1',
+    icon: ShieldCheck,
+  },
+  {
+    widgetId: 'forticlient_top_durations',
+    category: 'fortigate',
+    titleEn: 'Longest FortiClient VPN Session Durations',
+    titleFa: 'بیشترین زمان‌های اتصال FortiClient VPN',
+    descriptionEn:
+      'Ranks active FortiClient VPN users by longest continuous connection duration to spot stale or marathon remote sessions.',
+    descriptionFa:
+      'رتبه‌بندی کاربران متصل FortiClient بر اساس بیشترین مدت‌زمان اتصال مداوم به VPN جهت پایش نشست‌های طولانی.',
+    supportedModes: ['bar', 'table', 'donut', 'number'],
+    defaultMode: 'bar',
+    defaultSize: '2',
+    icon: Clock,
+  },
+  {
+    widgetId: 'fortigate_top_bandwidth',
+    category: 'fortigate',
+    titleEn: 'Top Bandwidth Consuming Users',
+    titleFa: 'بیشترین پهنای باند مصرفی توسط کاربران',
+    descriptionEn:
+      'Leaderboard of top bandwidth consumers on FortiGate showing live throughput rates and cumulative Download/Upload volume.',
+    descriptionFa:
+      'نمایش کاربرانی که بیشترین حجم ترافیک و پهنای باند (دانلود و آپلود) را روی فایروال FortiGate مصرف کرده‌اند.',
+    supportedModes: ['bar', 'donut', 'table', 'number'],
+    defaultMode: 'bar',
+    defaultSize: '2',
+    icon: Gauge,
+  },
 ];
 
 interface HomeWidgetCatalogModalProps {
@@ -120,7 +196,13 @@ interface HomeWidgetCatalogModalProps {
   isEn: boolean;
   permissions: HomeDashboardPermissions;
   existingWidgetIds: HomeWidgetId[];
-  onAddWidget: (def: HomeWidgetDefinition, mode: HomeWidgetChartMode, size: HomeWidgetSize) => void;
+  fortigateConnectors?: HomeFortigateConnectorOption[];
+  onAddWidget: (
+    def: HomeWidgetDefinition,
+    mode: HomeWidgetChartMode,
+    size: HomeWidgetSize,
+    extras?: { connectorId?: string }
+  ) => void;
   onClose: () => void;
   onMinimize: () => void;
 }
@@ -131,6 +213,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   isEn,
   permissions,
   existingWidgetIds,
+  fortigateConnectors = [],
   onAddWidget,
   onClose,
   onMinimize,
@@ -140,6 +223,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | HomeWidgetCategory>('all');
   const [selectedModes, setSelectedModes] = useState<Record<string, HomeWidgetChartMode>>({});
   const [selectedSizes, setSelectedSizes] = useState<Record<string, HomeWidgetSize>>({});
+  const [selectedConnectors, setSelectedConnectors] = useState<Record<string, string>>({});
 
   const visibleWidgets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -302,6 +386,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                 ...(permissions.canViewAdWidgets
                   ? [{ id: 'ad' as const, en: 'Active Directory', fa: 'اکتیودایرکتوری' }]
                   : []),
+                ...(permissions.canViewFortigateWidgets
+                  ? [{ id: 'fortigate' as const, en: 'FortiGate & VPN', fa: 'فورتی‌گیت و VPN' }]
+                  : []),
               ] as Array<{ id: 'all' | HomeWidgetCategory; en: string; fa: string }>
             ).map((cat) => (
               <button
@@ -460,9 +547,47 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         </div>
                       </div>
 
+                      {def.category === 'fortigate' && fortigateConnectors.length > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                            {isEn ? 'Firewall Connector:' : 'فایروال هدف:'}
+                          </span>
+                          <select
+                            value={selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id || ''}
+                            onChange={(e) =>
+                              setSelectedConnectors((prev) => ({
+                                ...prev,
+                                [def.widgetId]: e.target.value,
+                              }))
+                            }
+                            className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[200px] ${
+                              isLightMode
+                                ? 'bg-white border-slate-300 text-slate-800'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {fortigateConnectors.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => onAddWidget(def, activeMode, activeSize)}
+                        onClick={() =>
+                          onAddWidget(def, activeMode, activeSize, {
+                            ...(def.category === 'fortigate' &&
+                            (selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id)
+                              ? {
+                                  connectorId:
+                                    selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id,
+                                }
+                              : {}),
+                          })
+                        }
                         className="w-full py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
                       >
                         {instanceCount > 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
