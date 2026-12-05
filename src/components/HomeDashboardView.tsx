@@ -32,6 +32,7 @@ import {
   GripVertical,
   Filter,
   Mail,
+  Cpu,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -51,6 +52,7 @@ import {
   HomeWidgetConfig,
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
+  PanelHostResourcesWidgetData,
   ServersFleetWidgetData,
   UserHomeDashboardLayout,
 } from '../types';
@@ -211,7 +213,36 @@ function exportHomeDashboardHtmlReport(params: {
         bodyHtml = `<p class="warn">${escapeHtmlStr(isEn ? res.errorEn : res.errorFa || res.errorEn)}</p>`;
       } else if (res && res.data) {
         const d: any = res.data;
-        if (w.widgetId === 'devices_status') {
+        if (w.widgetId === 'panel_host_resources') {
+          const ifacesRows = (d.network?.interfaces || [])
+            .slice(0, 6)
+            .map(
+              (n: any) =>
+                `<tr><td>${escapeHtmlStr(n.name)}</td><td>${n.rxMbps} Mbps</td><td>${n.txMbps} Mbps</td><td>${escapeHtmlStr(
+                  formatBytesCompact((n.rxBytes || 0) + (n.txBytes || 0))
+                )}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.hostname)} (${escapeHtmlStr(d.distro)}) · CPU: <strong>${
+            d.cpu?.usagePct
+          }%</strong> · RAM: <strong>${d.memory?.usagePct}%</strong> (${escapeHtmlStr(
+            formatBytesCompact(d.memory?.usedBytes)
+          )} / ${escapeHtmlStr(formatBytesCompact(d.memory?.totalBytes))}) · ${
+            isEn ? 'DB Disk' : 'دیسک دیتابیس'
+          } (<code>${escapeHtmlStr(d.dbDisk?.mount)}</code>): <strong>${
+            d.dbDisk?.usagePct
+          }%</strong> (${escapeHtmlStr(formatBytesCompact(d.dbDisk?.usedBytes))} / ${escapeHtmlStr(
+            formatBytesCompact(d.dbDisk?.totalBytes)
+          )}) · Net: <strong>↓ ${d.network?.totalRxMbps ?? 0} / ↑ ${
+            d.network?.totalTxMbps ?? 0
+          } Mbps</strong></p>${
+            ifacesRows
+              ? `<table><thead><tr><th>NIC</th><th>Rx</th><th>Tx</th><th>${
+                  isEn ? 'Total Traffic' : 'حجم کل'
+                }</th></tr></thead><tbody>${ifacesRows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'devices_status') {
           bodyHtml = `<p>${isEn ? 'Total' : 'کل'}: <strong>${d.total}</strong> · ${
             isEn ? 'Online' : 'آنلاین'
           }: <strong style="color:#16a34a">${d.online}</strong> · ${
@@ -423,35 +454,26 @@ function exportHomeDashboardHtmlReport(params: {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function buildProgressiveWidgetBatches(widgets: HomeWidgetConfig[]): HomeWidgetConfig[][] {
-  const groups = new Map<string, HomeWidgetConfig[]>();
+const INSTANT_LOCAL_WIDGET_IDS = new Set<string>([
+  'panel_host_resources',
+  'devices_status',
+  'servers_fleet',
+]);
+
+function splitWidgetTiers(widgets: HomeWidgetConfig[]): {
+  instantWidgets: HomeWidgetConfig[];
+  externalWidgets: HomeWidgetConfig[];
+} {
+  const instantWidgets: HomeWidgetConfig[] = [];
+  const externalWidgets: HomeWidgetConfig[] = [];
   for (const w of widgets) {
-    let key: string;
-    if (w.widgetId === 'devices_status') {
-      key = 'source:devices';
-    } else if (w.widgetId === 'servers_fleet') {
-      key = 'source:servers';
-    } else if (
-      w.widgetId === 'ad_locked_users' ||
-      w.widgetId === 'ad_password_expiring' ||
-      w.widgetId === 'ad_password_expired'
-    ) {
-      key = 'source:ad';
-    } else if (w.widgetId === 'exchange_mailboxes_over_5gb') {
-      key = `source:exchange:${w.exchangeServer || 'auto'}`;
-    } else if (w.widgetId.startsWith('forti')) {
-      key = `source:forti:${w.connectorId || 'default'}`;
+    if (INSTANT_LOCAL_WIDGET_IDS.has(w.widgetId)) {
+      instantWidgets.push(w);
     } else {
-      key = `widget:${w.instanceId}`;
-    }
-    const bucket = groups.get(key);
-    if (bucket) {
-      bucket.push(w);
-    } else {
-      groups.set(key, [w]);
+      externalWidgets.push(w);
     }
   }
-  return Array.from(groups.values());
+  return { instantWidgets, externalWidgets };
 }
 
 const DashboardWidgetShimmerBody: React.FC<{
@@ -538,12 +560,13 @@ const DashboardWidgetShimmerBody: React.FC<{
 };
 
 const PRE_LAYOUT_SHIMMER_CARDS: Array<{ span: string; mode: HomeWidgetChartMode }> = [
-  { span: 'lg:col-span-1', mode: 'number' },
+  { span: 'lg:col-span-2', mode: 'number' },
   { span: 'lg:col-span-1', mode: 'donut' },
   { span: 'lg:col-span-1', mode: 'bar' },
-  { span: 'lg:col-span-2', mode: 'table' },
+  { span: 'lg:col-span-1', mode: 'donut' },
   { span: 'lg:col-span-1', mode: 'number' },
-  { span: 'lg:col-span-3', mode: 'bar' },
+  { span: 'lg:col-span-2', mode: 'table' },
+  { span: 'lg:col-span-1', mode: 'bar' },
 ];
 
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
@@ -584,9 +607,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     Record<string, string>
   >({});
 
+  const isMountedRef = React.useRef(true);
   const hasLoadedInitialRef = React.useRef(false);
+  const inFlightInitialRef = React.useRef(false);
   const authRecoveryAttemptedRef = React.useRef(false);
+  const checkAuthRef = React.useRef(checkAuth);
+  checkAuthRef.current = checkAuth;
   const telemetryBatchEpochRef = React.useRef(0);
+  const telemetryAbortControllerRef = React.useRef<AbortController | null>(null);
   const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
   const lastFetchedMsRef = React.useRef<number>(0);
   const gridContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -594,6 +622,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     size: HomeWidgetSize;
     minHeightPx?: number;
   } | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      telemetryAbortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     latestWidgetsRef.current = layout?.widgets || [];
@@ -613,8 +649,16 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         return;
       }
 
+      if (options?.replaceAll) {
+        telemetryAbortControllerRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (options?.replaceAll || !telemetryAbortControllerRef.current) {
+        telemetryAbortControllerRef.current = controller;
+      }
+
       const epoch = ++telemetryBatchEpochRef.current;
-      const batches = buildProgressiveWidgetBatches(widgets);
+      const { instantWidgets, externalWidgets } = splitWidgetTiers(widgets);
       const targetIds = widgets.map((w) => w.instanceId);
 
       setLoadingTelemetry(true);
@@ -627,84 +671,111 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         return next;
       });
 
-      const fetchBatchWithRetry = async (batch: HomeWidgetConfig[]) => {
+      const fetchSingleWidgetWithRetry = async (
+        widget: HomeWidgetConfig,
+        timeoutMs: number
+      ) => {
         try {
-          return await fetchHomeDashboardTelemetry(batch);
+          return await fetchHomeDashboardTelemetry([widget], {
+            timeoutMs,
+            maxRetries: 1,
+            signal: controller.signal,
+          });
         } catch (err: any) {
-          if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
+          if (err?.status === 401 && !authRecoveryAttemptedRef.current && !controller.signal.aborted) {
             authRecoveryAttemptedRef.current = true;
-            await checkAuth().catch(() => {});
-            return await fetchHomeDashboardTelemetry(batch);
+            await checkAuthRef.current().catch(() => {});
+            return await fetchHomeDashboardTelemetry([widget], {
+              timeoutMs,
+              maxRetries: 1,
+              signal: controller.signal,
+            });
           }
           throw err;
         }
       };
 
-      try {
-        await Promise.all(
-          batches.map(async (batch) => {
-            const batchIds = batch.map((w) => w.instanceId);
-            try {
-              const resp = await fetchBatchWithRetry(batch);
-              if (telemetryBatchEpochRef.current !== epoch) return;
+      const runOneWidget = async (w: HomeWidgetConfig, timeoutMs: number) => {
+        try {
+          const resp = await fetchSingleWidgetWithRetry(w, timeoutMs);
+          if (!isMountedRef.current || controller.signal.aborted) return;
 
-              if (resp.results) {
-                setTelemetry((prev) => ({
-                  ...prev,
-                  ...resp.results,
-                }));
-              }
-              if (resp.collectedAt) {
-                setLastCollectedAt(resp.collectedAt);
-              }
-              lastFetchedMsRef.current = Date.now();
-              if (resp.permissions) {
-                setPermissions(resp.permissions);
-              }
-              authRecoveryAttemptedRef.current = false;
-            } catch (err: any) {
-              if (telemetryBatchEpochRef.current !== epoch) return;
-              const parsed = buildDashboardError(
-                err,
-                'Failed to fetch live telemetry.',
-                'خطا در دریافت داده‌های زنده ویجت.'
-              );
-              if (parsed.status === 401) {
-                setErrorInfo(parsed);
-              }
-              const failedAt = new Date().toISOString();
-              setTelemetry((prev) => {
-                const next = { ...prev };
-                for (const w of batch) {
-                  next[w.instanceId] = {
-                    instanceId: w.instanceId,
-                    widgetId: w.widgetId,
-                    status: 'error',
-                    collectedAt: failedAt,
-                    errorEn: parsed.en,
-                    errorFa: parsed.fa,
-                  };
-                }
-                return next;
-              });
-            } finally {
-              setLoadingWidgetIds((prev) => {
-                const next = { ...prev };
-                for (const id of batchIds) {
-                  delete next[id];
-                }
-                return next;
-              });
-            }
-          })
-        );
+          if (resp.results) {
+            setTelemetry((prev) => ({
+              ...prev,
+              ...resp.results,
+            }));
+          }
+          if (resp.collectedAt) {
+            setLastCollectedAt(resp.collectedAt);
+          }
+          lastFetchedMsRef.current = Date.now();
+          if (resp.permissions) {
+            setPermissions(resp.permissions);
+          }
+          authRecoveryAttemptedRef.current = false;
+        } catch (err: any) {
+          if (!isMountedRef.current || controller.signal.aborted || err?.name === 'AbortError') {
+            return;
+          }
+          const parsed = buildDashboardError(
+            err,
+            'Failed to fetch live telemetry.',
+            'خطا در دریافت داده‌های زنده ویجت.'
+          );
+          if (parsed.status === 401) {
+            setErrorInfo(parsed);
+          }
+          const failedAt = new Date().toISOString();
+          setTelemetry((prev) => ({
+            ...prev,
+            [w.instanceId]: {
+              instanceId: w.instanceId,
+              widgetId: w.widgetId,
+              status: 'error',
+              collectedAt: failedAt,
+              errorEn: parsed.en,
+              errorFa: parsed.fa,
+            },
+          }));
+        } finally {
+          if (isMountedRef.current) {
+            setLoadingWidgetIds((prev) => {
+              if (!prev[w.instanceId]) return prev;
+              const next = { ...prev };
+              delete next[w.instanceId];
+              return next;
+            });
+          }
+        }
+      };
+
+      const runExternalPool = async () => {
+        if (externalWidgets.length === 0) return;
+        const CONCURRENCY = Math.min(4, externalWidgets.length);
+        let cursor = 0;
+        const workers = Array.from({ length: CONCURRENCY }, async () => {
+          while (!controller.signal.aborted && isMountedRef.current) {
+            const idx = cursor++;
+            if (idx >= externalWidgets.length) break;
+            await runOneWidget(externalWidgets[idx], 26_000);
+          }
+        });
+        await Promise.all(workers);
+      };
+
+      try {
+        await Promise.all([
+          Promise.all(instantWidgets.map((w) => runOneWidget(w, 12_000))),
+          runExternalPool(),
+        ]);
       } finally {
-        if (telemetryBatchEpochRef.current === epoch) {
+        if (isMountedRef.current && telemetryBatchEpochRef.current === epoch) {
           setLoadingTelemetry(false);
         }
       }
     },
-    [checkAuth]
+    []
   );
 
   const loadInitial = useCallback(async () => {
@@ -712,13 +783,20 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       setLoadingLayout(false);
       return;
     }
+    if (inFlightInitialRef.current) return;
+    inFlightInitialRef.current = true;
     if (!authToken) {
-      await checkAuth().catch(() => {});
+      await checkAuthRef.current().catch(() => {});
+    }
+    if (!isMountedRef.current) {
+      inFlightInitialRef.current = false;
+      return;
     }
     setLoadingLayout(true);
     setErrorInfo(null);
     try {
       const resp = await fetchHomeDashboardLayout();
+      if (!isMountedRef.current) return;
       setLayout(resp.layout);
       latestWidgetsRef.current = resp.layout.widgets || [];
       setPermissions(resp.permissions || DEFAULT_PERMS);
@@ -727,11 +805,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       setLoadingLayout(false);
       void loadTelemetry(resp.layout.widgets, { replaceAll: true });
     } catch (err: any) {
+      if (!isMountedRef.current) return;
       if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
         authRecoveryAttemptedRef.current = true;
-        await checkAuth().catch(() => {});
+        await checkAuthRef.current().catch(() => {});
+        if (!isMountedRef.current) return;
         try {
           const retryResp = await fetchHomeDashboardLayout();
+          if (!isMountedRef.current) return;
           setLayout(retryResp.layout);
           latestWidgetsRef.current = retryResp.layout.widgets || [];
           setPermissions(retryResp.permissions || DEFAULT_PERMS);
@@ -740,6 +821,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           void loadTelemetry(retryResp.layout.widgets, { replaceAll: true });
           return;
         } catch (retryErr: any) {
+          if (!isMountedRef.current) return;
           setErrorInfo(
             buildDashboardError(
               retryErr,
@@ -758,16 +840,19 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         )
       );
     } finally {
-      setLoadingLayout(false);
+      inFlightInitialRef.current = false;
+      if (isMountedRef.current) {
+        setLoadingLayout(false);
+      }
     }
-  }, [authToken, canAccessHome, checkAuth, loadTelemetry]);
+  }, [authToken, canAccessHome, loadTelemetry]);
 
   useEffect(() => {
     if (!canAccessHome) {
       setLoadingLayout(false);
       return;
     }
-    if (hasLoadedInitialRef.current) return;
+    if (hasLoadedInitialRef.current || inFlightInitialRef.current) return;
     if (!authToken) return;
     authRecoveryAttemptedRef.current = false;
     void loadInitial();
@@ -1115,7 +1200,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const res = telemetry[w.instanceId];
     const isWidgetLoading = Boolean(loadingWidgetIds[w.instanceId]);
 
-    if ((isWidgetLoading || loadingTelemetry) && !res) {
+    if (isWidgetLoading && !res) {
       return (
         <DashboardWidgetShimmerBody
           isLightMode={isLightMode}
@@ -1175,6 +1260,263 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'panel_host_resources') {
+      const h = res.data as PanelHostResourcesWidgetData;
+      const usageTone = (pct: number) =>
+        pct >= 85 ? '#DC2626' : pct >= 65 ? '#D97706' : '#16A34A';
+
+      const cpuColor = usageTone(h.cpu.usagePct);
+      const memColor = usageTone(h.memory.usagePct);
+      const diskColor = usageTone(h.dbDisk.usagePct);
+
+      const utilizationBars: HomeChartDatum[] = [
+        {
+          key: 'cpu',
+          labelEn: `CPU (${h.cpu.cores}c · Load ${h.cpu.loadAvg1m})`,
+          labelFa: `پردازنده (${h.cpu.cores} هسته · لود ${h.cpu.loadAvg1m})`,
+          value: h.cpu.usagePct,
+          displayValue: `${h.cpu.usagePct}%`,
+          color: cpuColor,
+        },
+        {
+          key: 'ram',
+          labelEn: `RAM (${formatBytesCompact(h.memory.usedBytes)} / ${formatBytesCompact(h.memory.totalBytes)})`,
+          labelFa: `حافظه رم (${formatBytesCompact(h.memory.usedBytes)} / ${formatBytesCompact(h.memory.totalBytes)})`,
+          value: h.memory.usagePct,
+          displayValue: `${h.memory.usagePct}%`,
+          color: '#4F46E5',
+        },
+        {
+          key: 'dbdisk',
+          labelEn: `DB Disk (${h.dbDisk.mount}: ${formatBytesCompact(h.dbDisk.usedBytes)} / ${formatBytesCompact(h.dbDisk.totalBytes)})`,
+          labelFa: `دیسک دیتابیس (${h.dbDisk.mount}: ${formatBytesCompact(h.dbDisk.usedBytes)} / ${formatBytesCompact(h.dbDisk.totalBytes)})`,
+          value: h.dbDisk.usagePct,
+          displayValue: `${h.dbDisk.usagePct}%`,
+          color: diskColor,
+        },
+      ];
+
+      if (h.memory.swapTotalBytes > 0) {
+        utilizationBars.push({
+          key: 'swap',
+          labelEn: `Swap (${formatBytesCompact(h.memory.swapUsedBytes)} / ${formatBytesCompact(h.memory.swapTotalBytes)})`,
+          labelFa: `Swap (${formatBytesCompact(h.memory.swapUsedBytes)} / ${formatBytesCompact(h.memory.swapTotalBytes)})`,
+          value: h.memory.swapUsagePct,
+          displayValue: `${h.memory.swapUsagePct}%`,
+          color: '#0891B2',
+        });
+      }
+
+      for (const dsk of (h.disks || []).filter((x) => !x.isDbDisk).slice(0, 3)) {
+        utilizationBars.push({
+          key: `disk-${dsk.mount}`,
+          labelEn: `Disk ${dsk.mount} (${formatBytesCompact(dsk.usedBytes)} / ${formatBytesCompact(dsk.totalBytes)})`,
+          labelFa: `پارتیشن ${dsk.mount} (${formatBytesCompact(dsk.usedBytes)} / ${formatBytesCompact(dsk.totalBytes)})`,
+          value: dsk.usagePct,
+          displayValue: `${dsk.usagePct}%`,
+          color: '#64748B',
+        });
+      }
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-4">
+            <HomeKpiHero
+              gauge={{
+                value: h.cpu.usagePct,
+                displayValue: `${h.cpu.usagePct}%`,
+                labelEn: 'CPU Load',
+                labelFa: 'پردازنده',
+                color: cpuColor,
+              }}
+              stats={[
+                {
+                  key: 'ram',
+                  labelEn: 'RAM Used',
+                  labelFa: 'مصرف رم',
+                  value: `${h.memory.usagePct}%`,
+                  color: memColor,
+                  subLabelEn: `${formatBytesCompact(h.memory.usedBytes)} / ${formatBytesCompact(h.memory.totalBytes)}`,
+                  subLabelFa: `${formatBytesCompact(h.memory.usedBytes)} از ${formatBytesCompact(h.memory.totalBytes)}`,
+                },
+                {
+                  key: 'dbdisk',
+                  labelEn: `DB Disk (${h.dbDisk.mount})`,
+                  labelFa: `دیسک DB (${h.dbDisk.mount})`,
+                  value: `${h.dbDisk.usagePct}%`,
+                  color: diskColor,
+                  subLabelEn: `${formatBytesCompact(h.dbDisk.usedBytes)} / ${formatBytesCompact(h.dbDisk.totalBytes)}`,
+                  subLabelFa: `${formatBytesCompact(h.dbDisk.usedBytes)} از ${formatBytesCompact(h.dbDisk.totalBytes)}`,
+                },
+                {
+                  key: 'net',
+                  labelEn: 'Net Bandwidth',
+                  labelFa: 'پهنای باند',
+                  value: `${h.network.totalMbps}M`,
+                  color: '#0891B2',
+                  subLabelEn: `↓${h.network.totalRxMbps} / ↑${h.network.totalTxMbps} Mbps`,
+                  subLabelFa: `↓${h.network.totalRxMbps} / ↑${h.network.totalTxMbps} Mbps`,
+                },
+              ]}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+
+            <div className={`pt-3 border-t space-y-2 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+              <HomeBarChart
+                items={utilizationBars.slice(0, 3)}
+                isLightMode={isLightMode}
+                isEn={isEn}
+              />
+              <div className={`flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 ${textMuted}`}>
+                <span className="font-mono tabular-nums truncate">
+                  {h.distro} · {isEn ? 'Uptime:' : 'آپتایم:'} {formatDurationCompact(h.uptimeSec, isEn)}
+                </span>
+                <span className="font-mono tabular-nums">
+                  {h.network.interfaces[0]
+                    ? `${h.network.interfaces[0].name}: Rx ${formatBytesCompact(h.network.totalRxBytes)} · Tx ${formatBytesCompact(h.network.totalTxBytes)}`
+                    : `Rx ${formatBytesCompact(h.network.totalRxBytes)} · Tx ${formatBytesCompact(h.network.totalTxBytes)}`}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        const memFreeBytes = Math.max(0, h.memory.totalBytes - h.memory.usedBytes);
+        const ramDonutItems: HomeChartDatum[] = [
+          {
+            key: 'ram_used',
+            labelEn: 'RAM Used',
+            labelFa: 'رم اشغال‌شده',
+            value: Math.round((h.memory.usedBytes / 1024 ** 3) * 100) / 100,
+            displayValue: formatBytesCompact(h.memory.usedBytes),
+            color: memColor,
+          },
+          {
+            key: 'ram_avail',
+            labelEn: 'RAM Available',
+            labelFa: 'رم آزاد',
+            value: Math.round((memFreeBytes / 1024 ** 3) * 100) / 100,
+            displayValue: formatBytesCompact(memFreeBytes),
+            color: '#16A34A',
+          },
+        ];
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={ramDonutItems}
+              centerValue={`${h.memory.usagePct}%`}
+              centerLabelEn="RAM"
+              centerLabelFa="مصرف رم"
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+            <div
+              className={`grid grid-cols-3 gap-2 pt-2 border-t text-[11px] font-mono tabular-nums ${
+                isLightMode ? 'border-slate-200 text-slate-700' : 'border-slate-800 text-slate-300'
+              }`}
+            >
+              <div className="truncate">
+                CPU: <strong>{h.cpu.usagePct}%</strong>
+              </div>
+              <div className="truncate">
+                DB ({h.dbDisk.mount}): <strong>{h.dbDisk.usagePct}%</strong>
+              </div>
+              <div className="truncate">
+                Net: <strong>↓{h.network.totalRxMbps}/↑{h.network.totalTxMbps}M</strong>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            <HomeBarChart
+              items={utilizationBars}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-[11px] font-mono tabular-nums ${
+                isLightMode ? 'border-slate-200 text-slate-600' : 'border-slate-800 text-slate-400'
+              }`}
+            >
+              <span>
+                {isEn ? 'Network Bandwidth:' : 'پهنای باند شبکه:'} ↓ {h.network.totalRxMbps} Mbps · ↑ {h.network.totalTxMbps} Mbps
+              </span>
+              <span>
+                {isEn ? 'DB Data:' : 'مسیر دیتابیس:'} {h.dbDisk.mount}
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-4">
+          <HomeColumnChart
+            items={utilizationBars.slice(0, 5)}
+            isLightMode={isLightMode}
+            isEn={isEn}
+          />
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-slate-800 text-slate-400'}`}>
+                  <th className="text-start py-1.5 font-medium">{isEn ? 'Resource / Mount / NIC' : 'منبع / پارتیشن / کارت شبکه'}</th>
+                  <th className="text-start py-1.5 font-medium">{isEn ? 'Detail' : 'جزئیات'}</th>
+                  <th className="text-end py-1.5 font-medium">{isEn ? 'Usage / Rate' : 'مصرف / سرعت'}</th>
+                </tr>
+              </thead>
+              <tbody className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/80'}`}>
+                <tr>
+                  <td className="py-1.5 font-medium">CPU ({h.cpu.cores} cores)</td>
+                  <td className={`py-1.5 font-mono truncate max-w-[180px] ${textMuted}`}>Load {h.cpu.loadAvg1m}, {h.cpu.loadAvg5m}</td>
+                  <td className="py-1.5 text-end font-mono font-semibold tabular-nums">{h.cpu.usagePct}%</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 font-medium">RAM</td>
+                  <td className={`py-1.5 font-mono ${textMuted}`}>{formatBytesCompact(h.memory.usedBytes)} / {formatBytesCompact(h.memory.totalBytes)}</td>
+                  <td className="py-1.5 text-end font-mono font-semibold tabular-nums">{h.memory.usagePct}%</td>
+                </tr>
+                {(h.disks || []).slice(0, 4).map((dsk) => (
+                  <tr key={dsk.mount}>
+                    <td className="py-1.5 font-mono">
+                      {dsk.mount}
+                      {dsk.isDbDisk && (
+                        <span className="ms-1.5 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-500 text-[10px] font-semibold">
+                          DB
+                        </span>
+                      )}
+                    </td>
+                    <td className={`py-1.5 font-mono ${textMuted}`}>
+                      {formatBytesCompact(dsk.usedBytes)} / {formatBytesCompact(dsk.totalBytes)}
+                    </td>
+                    <td className="py-1.5 text-end font-mono font-semibold tabular-nums">{dsk.usagePct}%</td>
+                  </tr>
+                ))}
+                {(h.network.interfaces || []).slice(0, 3).map((nic) => (
+                  <tr key={nic.name}>
+                    <td className="py-1.5 font-mono">{nic.name}</td>
+                    <td className={`py-1.5 font-mono ${textMuted}`}>
+                      Rx {formatBytesCompact(nic.rxBytes)} · Tx {formatBytesCompact(nic.txBytes)}
+                    </td>
+                    <td className="py-1.5 text-end font-mono font-semibold tabular-nums text-cyan-500">
+                      ↓{nic.rxMbps} / ↑{nic.txMbps} Mbps
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       );
     }
@@ -3058,7 +3400,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           {layout.widgets.map((w, idx) => {
             const def = HOME_WIDGET_CATALOG.find((c) => c.widgetId === w.widgetId);
             const fallbackIcon =
-              w.widgetId === 'servers_fleet'
+              w.widgetId === 'panel_host_resources'
+                ? Cpu
+                : w.widgetId === 'servers_fleet'
                 ? Server
                 : w.widgetId === 'ad_locked_users'
                 ? Lock
@@ -3132,7 +3476,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 : null;
 
             const hostSubtitle =
-              isFortiWidget && (telemetry[w.instanceId]?.data as any)?.hostname
+              w.widgetId === 'panel_host_resources' && (telemetry[w.instanceId]?.data as any)?.hostname
+                ? String((telemetry[w.instanceId]?.data as any).hostname)
+                : isFortiWidget && (telemetry[w.instanceId]?.data as any)?.hostname
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
                 : isExchangeWidget && (telemetry[w.instanceId]?.data as any)?.exchangeHostUsed
                 ? String((telemetry[w.instanceId]?.data as any).exchangeHostUsed)

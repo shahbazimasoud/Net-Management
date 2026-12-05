@@ -24,6 +24,7 @@ import {
   Clock,
   Gauge,
   Mail,
+  Cpu,
 } from 'lucide-react';
 import {
   HomeDashboardPermissions,
@@ -49,6 +50,20 @@ export interface HomeWidgetDefinition {
 }
 
 export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
+  {
+    widgetId: 'panel_host_resources',
+    category: 'infra',
+    titleEn: 'Panel Server Resources (CPU, RAM, DB Disk & Network)',
+    titleFa: 'منابع سرور میزبان پنل (CPU، رم، دیسک دیتابیس و شبکه)',
+    descriptionEn:
+      'Live CPU utilization, RAM consumption, storage usage on the database disk partition, and real-time Rx/Tx network bandwidth of the server hosting this panel.',
+    descriptionFa:
+      'نمایش لحظه‌ای مصرف پردازنده (CPU)، حافظه رم (RAM)، فضای پارتیشن میزبان دیتابیس و پهنای باند دریافت و ارسال شبکه سرور نصب‌شده.',
+    supportedModes: ['number', 'bar', 'donut', 'table'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Cpu,
+  },
   {
     widgetId: 'devices_status',
     category: 'infra',

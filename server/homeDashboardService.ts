@@ -1,4 +1,9 @@
-import { getAllDevices, getAllRemoteServers } from './db';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { getAllDevices, getAllRemoteServers, getPgPool, isPostgresConnected } from './db';
 import {
   collectHomeAdWidgetsSnapshot,
   HomeAdWidgetsSnapshot,
@@ -12,8 +17,12 @@ import {
   collectHomeExchangeOver5GbWidget,
   ExchangeMailboxOver5GbWidgetData,
 } from './helpdeskExchangeMonitorService';
+import type { PanelHostResourcesWidgetData } from '../src/types';
+
+const execFileAsync = promisify(execFile);
 
 export type HomeWidgetId =
+  | 'panel_host_resources'
   | 'devices_status'
   | 'servers_fleet'
   | 'ad_locked_users'
@@ -59,6 +68,7 @@ export interface HomeDashboardPermissions {
 }
 
 const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
+  'panel_host_resources',
   'devices_status',
   'servers_fleet',
   'ad_locked_users',
@@ -145,6 +155,8 @@ export function isWidgetPermitted(
 ): boolean {
   if (!perms.canViewHomeDashboard) return false;
   switch (widgetId) {
+    case 'panel_host_resources':
+      return true;
     case 'devices_status':
       return perms.canViewDevicesWidget;
     case 'servers_fleet':
@@ -167,6 +179,14 @@ export function isWidgetPermitted(
 
 export function buildStarterHomeLayout(perms: HomeDashboardPermissions): UserHomeDashboardLayout {
   const widgets: HomeWidgetConfig[] = [];
+  if (perms.canViewHomeDashboard) {
+    widgets.push({
+      instanceId: 'w-panel-host-default',
+      widgetId: 'panel_host_resources',
+      chartMode: 'number',
+      size: '2',
+    });
+  }
   if (perms.canViewDevicesWidget) {
     widgets.push({
       instanceId: 'w-devices-status-default',
@@ -345,6 +365,468 @@ function classifyServerOs(rawServer: any): 'linux' | 'windows' | 'other' {
   return 'linux'; // Default schema default for remote_servers when unset is linux
 }
 
+// ============================================================================
+// Panel Host Server Live Resource Telemetry (CPU, RAM, DB Disk & Bandwidth)
+// ============================================================================
+
+const HOST_RESOURCES_TTL_MS = 2000;
+let hostResourcesCache: { data: PanelHostResourcesWidgetData; cachedAt: number } | null = null;
+let hostResourcesInFlight: Promise<PanelHostResourcesWidgetData> | null = null;
+let cachedDistroLabel: string | null = null;
+let cachedPgDataDir: { dir: string; checkedAt: number } | null = null;
+let prevHostCpuSample: { idle: number; total: number; ts: number } | null = null;
+let prevHostNetSample: {
+  ts: number;
+  byIface: Map<string, { rxBytes: number; txBytes: number }>;
+} | null = null;
+
+function withCollectorTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMsgEn: string,
+  timeoutMsgFa: string
+): Promise<T> {
+  let handle: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      handle = setTimeout(() => {
+        const err: any = new Error(timeoutMsgEn);
+        err.reasonFa = timeoutMsgFa;
+        err.statusCode = 504;
+        reject(err);
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (handle) clearTimeout(handle);
+  });
+}
+
+async function readHostDistroLabel(): Promise<string> {
+  if (cachedDistroLabel) return cachedDistroLabel;
+  try {
+    const raw = await fs.promises.readFile('/etc/os-release', 'utf8');
+    for (const line of raw.split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('PRETTY_NAME=')) {
+        cachedDistroLabel = t.replace(/^PRETTY_NAME=["']?/, '').replace(/["']?$/, '');
+        return cachedDistroLabel;
+      }
+    }
+  } catch {}
+  cachedDistroLabel = `${os.type()} ${os.release()}`;
+  return cachedDistroLabel;
+}
+
+async function readProcStatCpu(): Promise<{ idle: number; total: number } | null> {
+  try {
+    const raw = await fs.promises.readFile('/proc/stat', 'utf8');
+    const firstLine = raw.split('\n')[0] || '';
+    if (!firstLine.startsWith('cpu')) return null;
+    const nums = firstLine
+      .trim()
+      .split(/\s+/)
+      .slice(1)
+      .map((n) => Number(n) || 0);
+    if (nums.length < 4) return null;
+    const idle = (nums[3] || 0) + (nums[4] || 0);
+    const total = nums.reduce((acc, v) => acc + v, 0);
+    return { idle, total };
+  } catch {
+    return null;
+  }
+}
+
+async function readProcNetDev(): Promise<Map<string, { rxBytes: number; txBytes: number }> | null> {
+  try {
+    const raw = await fs.promises.readFile('/proc/net/dev', 'utf8');
+    const out = new Map<string, { rxBytes: number; txBytes: number }>();
+    const lines = raw.split('\n');
+    for (let i = 2; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || !line.includes(':')) continue;
+      const colonIdx = line.indexOf(':');
+      const iface = line.slice(0, colonIdx).trim();
+      if (!iface || iface === 'lo') continue;
+      const fields = line
+        .slice(colonIdx + 1)
+        .trim()
+        .split(/\s+/);
+      if (fields.length < 9) continue;
+      const rxBytes = Number(fields[0]) || 0;
+      const txBytes = Number(fields[8]) || 0;
+      out.set(iface, { rxBytes, txBytes });
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveExistingDirPath(candidate: string): Promise<string> {
+  let curr = path.resolve(candidate || '/');
+  for (let i = 0; i < 8; i++) {
+    try {
+      await fs.promises.access(curr, fs.constants.R_OK);
+      return curr;
+    } catch {
+      const parent = path.dirname(curr);
+      if (!parent || parent === curr) break;
+      curr = parent;
+    }
+  }
+  return '/';
+}
+
+async function resolveDbStorageLocation(): Promise<{
+  dataDirectory: string;
+  probePath: string;
+  dbEngine: 'postgresql' | 'fallback_json';
+}> {
+  const pgPool = getPgPool();
+  if (isPostgresConnected() && pgPool) {
+    const now = Date.now();
+    if (cachedPgDataDir && now - cachedPgDataDir.checkedAt < 60_000) {
+      return {
+        dataDirectory: cachedPgDataDir.dir,
+        probePath: await resolveExistingDirPath(cachedPgDataDir.dir),
+        dbEngine: 'postgresql',
+      };
+    }
+    try {
+      const res = await Promise.race([
+        pgPool.query('SHOW data_directory'),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+      ]);
+      const dir = String(res?.rows?.[0]?.data_directory || '').trim();
+      if (dir) {
+        cachedPgDataDir = { dir, checkedAt: now };
+        return {
+          dataDirectory: dir,
+          probePath: await resolveExistingDirPath(dir),
+          dbEngine: 'postgresql',
+        };
+      }
+    } catch {}
+  }
+
+  const fallbackDir = process.env.PGDATA
+    ? String(process.env.PGDATA).trim()
+    : fs.existsSync('/var/lib/postgresql')
+    ? '/var/lib/postgresql'
+    : path.join(process.cwd(), 'backend');
+
+  return {
+    dataDirectory: fallbackDir,
+    probePath: await resolveExistingDirPath(fallbackDir),
+    dbEngine: isPostgresConnected() ? 'postgresql' : 'fallback_json',
+  };
+}
+
+interface ParsedDfRow {
+  filesystem: string;
+  mount: string;
+  totalBytes: number;
+  usedBytes: number;
+  availBytes: number;
+  usagePct: number;
+}
+
+function parseDfPosixOutput(stdout: string): ParsedDfRow[] {
+  const rows: ParsedDfRow[] = [];
+  const lines = stdout.split('\n');
+  for (let i = 1; i < lines.length; i++) {
+    const row = lines[i].trim();
+    if (!row) continue;
+    const parts = row.split(/\s+/);
+    if (parts.length < 6) continue;
+    const filesystem = parts[0];
+    const totalKb = parseInt(parts[1], 10);
+    const usedKb = parseInt(parts[2], 10);
+    const availKb = parseInt(parts[3], 10);
+    if (!Number.isFinite(totalKb) || totalKb <= 0) continue;
+    const pctRaw = parseFloat(parts[4].replace('%', ''));
+    const mount = parts.slice(5).join(' ');
+    const totalBytes = totalKb * 1024;
+    const usedBytes = Math.max(0, (Number.isFinite(usedKb) ? usedKb : 0) * 1024);
+    const availBytes = Math.max(0, (Number.isFinite(availKb) ? availKb : 0) * 1024);
+    const usagePct = Number.isFinite(pctRaw)
+      ? Math.round(pctRaw * 10) / 10
+      : totalBytes > 0
+      ? Math.round((usedBytes / totalBytes) * 1000) / 10
+      : 0;
+    rows.push({
+      filesystem,
+      mount,
+      totalBytes,
+      usedBytes,
+      availBytes,
+      usagePct,
+    });
+  }
+  return rows;
+}
+
+export async function collectPanelHostResources(): Promise<PanelHostResourcesWidgetData> {
+  if (hostResourcesCache && Date.now() - hostResourcesCache.cachedAt < HOST_RESOURCES_TTL_MS) {
+    return hostResourcesCache.data;
+  }
+  if (hostResourcesInFlight) {
+    return hostResourcesInFlight;
+  }
+
+  const runPromise = (async (): Promise<PanelHostResourcesWidgetData> => {
+    const now = Date.now();
+    const needFreshBaseline =
+      (!prevHostCpuSample || now - prevHostCpuSample.ts > 60_000) ||
+      (!prevHostNetSample || now - prevHostNetSample.ts > 60_000);
+
+    let baselineCpu: { idle: number; total: number; ts: number } | null = prevHostCpuSample;
+    let baselineNet: {
+      ts: number;
+      byIface: Map<string, { rxBytes: number; txBytes: number }>;
+    } | null = prevHostNetSample;
+
+    if (needFreshBaseline) {
+      const [c1, n1] = await Promise.all([readProcStatCpu(), readProcNetDev()]);
+      const t1 = Date.now();
+      if (c1) baselineCpu = { ...c1, ts: t1 };
+      if (n1) baselineNet = { ts: t1, byIface: n1 };
+      await new Promise((r) => setTimeout(r, 180));
+    }
+
+    const [distro, meminfoRaw, cpu2, net2, dbLoc, allDfRes] = await Promise.all([
+      readHostDistroLabel(),
+      fs.promises.readFile('/proc/meminfo', 'utf8').catch(() => ''),
+      readProcStatCpu(),
+      readProcNetDev(),
+      resolveDbStorageLocation(),
+      execFileAsync('df', ['-k', '-P', '-x', 'tmpfs', '-x', 'devtmpfs', '-x', 'squashfs', '-x', 'overlay'], {
+        timeout: 2500,
+      }).catch(() =>
+        execFileAsync('df', ['-k', '-P'], { timeout: 2500 }).catch(() => ({ stdout: '' }))
+      ),
+    ]);
+
+    const t2 = Date.now();
+    const cpus = os.cpus() || [];
+    const cores = Math.max(1, cpus.length);
+    const model = String(cpus[0]?.model || 'Host CPU').trim();
+    const load = os.loadavg();
+    const loadAvg1m = Math.round((load[0] || 0) * 100) / 100;
+    const loadAvg5m = Math.round((load[1] || 0) * 100) / 100;
+    const loadAvg15m = Math.round((load[2] || 0) * 100) / 100;
+
+    let cpuUsagePct = Math.max(0, Math.min(100, Math.round((loadAvg1m / cores) * 1000) / 10));
+    if (cpu2 && baselineCpu) {
+      const totalDelta = cpu2.total - baselineCpu.total;
+      const idleDelta = cpu2.idle - baselineCpu.idle;
+      if (totalDelta > 0) {
+        cpuUsagePct = Math.max(
+          0,
+          Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 1000) / 10)
+        );
+      }
+    }
+    if (cpu2) {
+      prevHostCpuSample = { ...cpu2, ts: t2 };
+    }
+
+    // Memory & Swap
+    let memTotalBytes = os.totalmem();
+    let memAvailableBytes = os.freemem();
+    let swapTotalBytes = 0;
+    let swapUsedBytes = 0;
+    if (meminfoRaw) {
+      let memTotalKb = 0;
+      let memFreeKb = 0;
+      let memAvailKb = 0;
+      let swapTotalKb = 0;
+      let swapFreeKb = 0;
+      for (const line of meminfoRaw.split('\n')) {
+        const m = line.match(/^([A-Za-z0-9_()]+):\s+(\d+)\s+kB/);
+        if (!m) continue;
+        const val = parseInt(m[2], 10);
+        if (m[1] === 'MemTotal') memTotalKb = val;
+        else if (m[1] === 'MemFree') memFreeKb = val;
+        else if (m[1] === 'MemAvailable') memAvailKb = val;
+        else if (m[1] === 'SwapTotal') swapTotalKb = val;
+        else if (m[1] === 'SwapFree') swapFreeKb = val;
+      }
+      if (memTotalKb > 0) {
+        memTotalBytes = memTotalKb * 1024;
+        memAvailableBytes = (memAvailKb > 0 ? memAvailKb : memFreeKb) * 1024;
+      }
+      swapTotalBytes = swapTotalKb * 1024;
+      swapUsedBytes = Math.max(0, (swapTotalKb - swapFreeKb) * 1024);
+    }
+    const memUsedBytes = Math.max(0, memTotalBytes - memAvailableBytes);
+    const memUsagePct =
+      memTotalBytes > 0 ? Math.round((memUsedBytes / memTotalBytes) * 1000) / 10 : 0;
+    const swapUsagePct =
+      swapTotalBytes > 0 ? Math.round((swapUsedBytes / swapTotalBytes) * 1000) / 10 : 0;
+
+    // DB Disk Partition + Mounted Filesystems
+    let dbDiskRow: ParsedDfRow | null = null;
+    try {
+      const dbDf = await execFileAsync('df', ['-k', '-P', dbLoc.probePath], { timeout: 2500 });
+      const parsedDb = parseDfPosixOutput(dbDf.stdout || '');
+      if (parsedDb[0]) {
+        dbDiskRow = parsedDb[0];
+      }
+    } catch {}
+
+    if (!dbDiskRow) {
+      try {
+        const st = await fs.promises.statfs(dbLoc.probePath);
+        const bSize = Number(st.bsize) || 4096;
+        const totalBytes = Number(st.blocks) * bSize;
+        const availBytes = Number(st.bavail) * bSize;
+        const usedBytes = Math.max(0, totalBytes - Number(st.bfree) * bSize);
+        dbDiskRow = {
+          filesystem: 'local',
+          mount: dbLoc.probePath,
+          totalBytes,
+          usedBytes,
+          availBytes,
+          usagePct: totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 1000) / 10 : 0,
+        };
+      } catch {}
+    }
+
+    const parsedAllDf = parseDfPosixOutput(allDfRes.stdout || '');
+    const seenMounts = new Set<string>();
+    const disks: PanelHostResourcesWidgetData['disks'] = [];
+    if (dbDiskRow) {
+      seenMounts.add(dbDiskRow.mount);
+      disks.push({ ...dbDiskRow, isDbDisk: true });
+    }
+    for (const row of parsedAllDf) {
+      if (
+        row.filesystem === 'tmpfs' ||
+        row.filesystem === 'devtmpfs' ||
+        row.filesystem === 'udev' ||
+        row.mount.startsWith('/snap/')
+      ) {
+        continue;
+      }
+      if (seenMounts.has(row.mount)) continue;
+      seenMounts.add(row.mount);
+      disks.push({
+        ...row,
+        isDbDisk: dbDiskRow ? row.mount === dbDiskRow.mount : false,
+      });
+    }
+
+    // Network Bandwidth
+    const netInterfaces: PanelHostResourcesWidgetData['network']['interfaces'] = [];
+    let totalRxMbps = 0;
+    let totalTxMbps = 0;
+    let totalRxBytes = 0;
+    let totalTxBytes = 0;
+
+    if (net2 && net2.size > 0) {
+      const elapsedSec =
+        baselineNet && t2 > baselineNet.ts ? Math.max(0.05, (t2 - baselineNet.ts) / 1000) : 0;
+
+      const entries = Array.from(net2.entries());
+      const hasNonVirtual = entries.some(
+        ([name]) => !/^(veth|docker|br-|virbr|cni|flannel|tunl|dummy)/i.test(name)
+      );
+
+      for (const [name, curr] of entries) {
+        if (hasNonVirtual && /^(veth|docker|br-|virbr|cni|flannel|tunl|dummy)/i.test(name)) {
+          continue;
+        }
+        const prev = baselineNet?.byIface.get(name);
+        const deltaRx = prev && curr.rxBytes >= prev.rxBytes ? curr.rxBytes - prev.rxBytes : 0;
+        const deltaTx = prev && curr.txBytes >= prev.txBytes ? curr.txBytes - prev.txBytes : 0;
+        const rxMbps =
+          elapsedSec > 0 ? Math.round(((deltaRx * 8) / elapsedSec / 1_000_000) * 1000) / 1000 : 0;
+        const txMbps =
+          elapsedSec > 0 ? Math.round(((deltaTx * 8) / elapsedSec / 1_000_000) * 1000) / 1000 : 0;
+        const totalMbps = Math.round((rxMbps + txMbps) * 1000) / 1000;
+
+        totalRxMbps += rxMbps;
+        totalTxMbps += txMbps;
+        totalRxBytes += curr.rxBytes;
+        totalTxBytes += curr.txBytes;
+
+        netInterfaces.push({
+          name,
+          rxMbps,
+          txMbps,
+          totalMbps,
+          rxBytes: curr.rxBytes,
+          txBytes: curr.txBytes,
+        });
+      }
+
+      netInterfaces.sort((a, b) => {
+        if (b.totalMbps !== a.totalMbps) return b.totalMbps - a.totalMbps;
+        return b.rxBytes + b.txBytes - (a.rxBytes + a.txBytes);
+      });
+
+      prevHostNetSample = { ts: t2, byIface: net2 };
+    }
+
+    const result: PanelHostResourcesWidgetData = {
+      hostname: os.hostname(),
+      platform: os.platform(),
+      distro,
+      uptimeSec: Math.max(0, Math.floor(os.uptime())),
+      cpu: {
+        usagePct: cpuUsagePct,
+        cores,
+        model,
+        loadAvg1m,
+        loadAvg5m,
+        loadAvg15m,
+      },
+      memory: {
+        totalBytes: memTotalBytes,
+        usedBytes: memUsedBytes,
+        availableBytes: memAvailableBytes,
+        usagePct: memUsagePct,
+        swapTotalBytes,
+        swapUsedBytes,
+        swapUsagePct,
+      },
+      dbDisk: {
+        mount: dbDiskRow?.mount || '/',
+        filesystem: dbDiskRow?.filesystem || 'local',
+        dataDirectory: dbLoc.dataDirectory,
+        dbEngine: dbLoc.dbEngine,
+        totalBytes: dbDiskRow?.totalBytes || 0,
+        usedBytes: dbDiskRow?.usedBytes || 0,
+        availBytes: dbDiskRow?.availBytes || 0,
+        usagePct: dbDiskRow?.usagePct || 0,
+      },
+      disks: disks.slice(0, 8),
+      network: {
+        totalRxMbps: Math.round(totalRxMbps * 1000) / 1000,
+        totalTxMbps: Math.round(totalTxMbps * 1000) / 1000,
+        totalMbps: Math.round((totalRxMbps + totalTxMbps) * 1000) / 1000,
+        totalRxBytes,
+        totalTxBytes,
+        interfaces: netInterfaces.slice(0, 8),
+      },
+    };
+
+    hostResourcesCache = { data: result, cachedAt: Date.now() };
+    return result;
+  })();
+
+  hostResourcesInFlight = runPromise;
+  try {
+    return await runPromise;
+  } finally {
+    if (hostResourcesInFlight === runPromise) {
+      hostResourcesInFlight = null;
+    }
+  }
+}
+
 export async function collectHomeDashboardTelemetry(params: {
   requestedWidgets: HomeWidgetConfig[];
   allowedDeviceIds: string[] | null;
@@ -363,6 +845,19 @@ export async function collectHomeDashboardTelemetry(params: {
   for (const w of requestedWidgets) {
     if (w && VALID_WIDGET_IDS.has(w.widgetId)) {
       neededTypes.add(w.widgetId);
+    }
+  }
+
+  let panelHostCache: PanelHostResourcesWidgetData | null = null;
+  let panelHostError: { errorEn: string; errorFa: string } | null = null;
+  if (neededTypes.has('panel_host_resources') && permissions.canViewHomeDashboard) {
+    try {
+      panelHostCache = await collectPanelHostResources();
+    } catch (err: any) {
+      panelHostError = {
+        errorEn: String(err?.message || 'Failed to collect panel host resource metrics.'),
+        errorFa: 'خطا در دریافت وضعیت منابع سرور میزبان پنل.',
+      };
     }
   }
 
@@ -498,7 +993,12 @@ export async function collectHomeDashboardTelemetry(params: {
 
   if (needsAdSnapshot) {
     try {
-      adSnapshot = await collectHomeAdWidgetsSnapshot();
+      adSnapshot = await withCollectorTimeout(
+        collectHomeAdWidgetsSnapshot(),
+        22_000,
+        'Active Directory query timed out.',
+        'زمان پاسخ‌گویی دامین کنترلر Active Directory به پایان رسید.'
+      );
     } catch (err: any) {
       const isUnconfigured = err?.code === 'AD_UNCONFIGURED' || err?.statusCode === 400;
       adSnapshotError = {
@@ -543,9 +1043,14 @@ export async function collectHomeDashboardTelemetry(params: {
     await Promise.all(
       distinctHosts.map(async (hostKey) => {
         try {
-          const data = await collectHomeExchangeOver5GbWidget({
-            exchangeServer: hostKey || undefined,
-          });
+          const data = await withCollectorTimeout(
+            collectHomeExchangeOver5GbWidget({
+              exchangeServer: hostKey || undefined,
+            }),
+            22_000,
+            'Exchange mailbox telemetry timed out.',
+            'زمان دریافت آمار میل‌باکس‌های Exchange به پایان رسید.'
+          );
           exchangeSnapshotsByKey.set(hostKey, { data });
         } catch (err: any) {
           const isUnconfigured = err?.code === 'AD_UNCONFIGURED' || err?.statusCode === 400;
@@ -609,10 +1114,16 @@ export async function collectHomeDashboardTelemetry(params: {
       await Promise.all(
         Array.from(connectorIdsToFetch).map(async (cid) => {
           try {
-            const snap = await collectFortigateMonitorSnapshot({
-              connectorId: cid,
-              window: 'live',
-            });
+            const snap = await withCollectorTimeout(
+              collectFortigateMonitorSnapshot({
+                connectorId: cid,
+                window: 'live',
+                allowShortCache: true,
+              }),
+              22_000,
+              'FortiGate telemetry request timed out.',
+              'زمان دریافت اطلاعات از فایروال FortiGate به پایان رسید.'
+            );
             fgSnapshotsByConnectorId.set(cid, { snapshot: snap });
           } catch (err: any) {
             fgSnapshotsByConnectorId.set(cid, {
@@ -646,7 +1157,26 @@ export async function collectHomeDashboardTelemetry(params: {
       continue;
     }
 
-    if (w.widgetId === 'devices_status') {
+    if (w.widgetId === 'panel_host_resources') {
+      if (panelHostError || !panelHostCache) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: panelHostError?.errorEn || 'Panel host resource telemetry unavailable.',
+          errorFa: panelHostError?.errorFa || 'اطلاعات منابع سرور میزبان پنل در دسترس نیست.',
+        };
+      } else {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: panelHostCache,
+        };
+      }
+    } else if (w.widgetId === 'devices_status') {
       results[w.instanceId] = {
         instanceId: w.instanceId,
         widgetId: w.widgetId,

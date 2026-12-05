@@ -1836,315 +1836,353 @@ export interface HomeAdWidgetsSnapshot {
   };
 }
 
+const HOME_AD_SNAPSHOT_TTL_MS = 20_000;
+const HOME_AD_SNAPSHOT_TIMEOUT_MS = 20_000;
+let homeAdSnapshotCache: { data: HomeAdWidgetsSnapshot; cachedAt: number } | null = null;
+let homeAdSnapshotInFlight: Promise<HomeAdWidgetsSnapshot> | null = null;
+
 export async function collectHomeAdWidgetsSnapshot(): Promise<HomeAdWidgetsSnapshot> {
-  const adCfg = await getActiveDirectoryConfig().catch(() => null);
-  if (
-    !adCfg ||
-    adCfg.enabled === false ||
-    !String(adCfg.bindUser || '').trim() ||
-    !String(adCfg.bindPassword || '') ||
-    (!String(adCfg.server || '').trim() && !String(adCfg.domain || '').trim())
-  ) {
-    const err: any = new Error(
-      'Active Directory integration is not enabled or bind credentials are not configured in Panel Settings.'
-    );
-    err.reasonFa =
-      'اتصال اکتیودایرکتوری در تنظیمات پنل فعال نشده یا اطلاعات حساب Bind در تنظیمات ذخیره نشده است.';
-    err.statusCode = 400;
-    err.code = 'AD_UNCONFIGURED';
-    throw err;
+  if (homeAdSnapshotCache && Date.now() - homeAdSnapshotCache.cachedAt < HOME_AD_SNAPSHOT_TTL_MS) {
+    return homeAdSnapshotCache.data;
+  }
+  if (homeAdSnapshotInFlight) {
+    return homeAdSnapshotInFlight;
   }
 
-  const ctx = await openAdAuditSession({});
-  const { session, adConfig } = ctx;
-
-  try {
-    const baseDn = session.defaultNamingContext || adConfig?.baseDn || '';
-    if (!baseDn) {
-      throw new Error('Could not resolve Active Directory Default Naming Context (Base DN).');
+  const runPromise = (async (): Promise<HomeAdWidgetsSnapshot> => {
+    const adCfg = await getActiveDirectoryConfig().catch(() => null);
+    if (
+      !adCfg ||
+      adCfg.enabled === false ||
+      !String(adCfg.bindUser || '').trim() ||
+      !String(adCfg.bindPassword || '') ||
+      (!String(adCfg.server || '').trim() && !String(adCfg.domain || '').trim())
+    ) {
+      const err: any = new Error(
+        'Active Directory integration is not enabled or bind credentials are not configured in Panel Settings.'
+      );
+      err.reasonFa =
+        'اتصال اکتیودایرکتوری در تنظیمات پنل فعال نشده یا اطلاعات حساب Bind در تنظیمات ذخیره نشده است.';
+      err.statusCode = 400;
+      err.code = 'AD_UNCONFIGURED';
+      throw err;
     }
 
-    let lockoutThreshold: number | null = null;
-    let lockoutDurationMinutes: number | null = null;
-    let maxPwdAgeMinutes: number | null = null;
-    let maxPwdAgeDays: number | null = null;
+    const ctx = await openAdAuditSession({});
+    const { session, adConfig } = ctx;
 
     try {
-      const domainRootRows = await ldapSearchEntries(session.client, baseDn, {
-        scope: 'base',
-        filter: '(objectClass=domainDNS)',
-        attributes: ['lockoutThreshold', 'lockoutDuration', 'maxPwdAge'],
-      });
-      if (domainRootRows[0]) {
-        const a = domainRootRows[0].attrs;
-        const rawThresh = getFirstAttr(a, 'lockoutThreshold');
-        if (rawThresh !== '' && Number.isFinite(Number(rawThresh))) {
-          lockoutThreshold = Number(rawThresh);
-        }
-        lockoutDurationMinutes = adDurationToMinutes(getFirstAttr(a, 'lockoutDuration'));
-        const maxMin = adDurationToMinutes(getFirstAttr(a, 'maxPwdAge'));
-        if (maxMin && maxMin > 0) {
-          maxPwdAgeMinutes = maxMin;
-          maxPwdAgeDays = Math.round(maxMin / 1440);
-        }
-      }
-    } catch {}
-
-    const userRows = await ldapSearchPagedEntries(session.client, baseDn, {
-      scope: 'sub',
-      filter: '(&(objectCategory=person)(objectClass=user))',
-      attributes: [
-        'distinguishedName',
-        'sAMAccountName',
-        'displayName',
-        'cn',
-        'department',
-        'mail',
-        'userAccountControl',
-        'msDS-User-Account-Control-Computed',
-        'msDS-UserPasswordExpiryTimeComputed',
-        'pwdLastSet',
-        'lockoutTime',
-        'badPwdCount',
-        'servicePrincipalName',
-      ],
-    });
-
-    const nowMs = Date.now();
-    const lockDurMs =
-      lockoutDurationMinutes && lockoutDurationMinutes > 0 ? lockoutDurationMinutes * 60000 : null;
-
-    let totalUsersScanned = 0;
-    let enabledUsers = 0;
-    let lockedCount = 0;
-    let enabledLockedCount = 0;
-    let imminentRiskCount = 0;
-    const lockedDeptMap = new Map<string, number>();
-    const lockedUserList: HomeAdWidgetsSnapshot['lockedUsers']['users'] = [];
-
-    let within3DaysCount = 0;
-    let within7DaysCount = 0;
-    let within30DaysCount = 0;
-    let bucket0To3Count = 0;
-    let bucket4To7Count = 0;
-    let bucket8To30Count = 0;
-    const expiringList: HomeAdWidgetsSnapshot['passwordExpiring']['users'] = [];
-
-    let mustChangeAtNextLogonCount = 0;
-    let agedOutCount = 0;
-    let expiredHumanCount = 0;
-    let expiredServiceCount = 0;
-    const expiredDeptMap = new Map<string, number>();
-    const expiredList: HomeAdWidgetsSnapshot['passwordExpired']['users'] = [];
-
-    for (const row of userRows) {
-      const dn = row.dn || getFirstAttr(row.attrs, 'distinguishedName');
-      const sam = getFirstAttr(row.attrs, 'sAMAccountName');
-      if (!dn || !sam || sam.endsWith('$')) continue;
-
-      totalUsersScanned++;
-      const uacRaw = Number(getFirstAttr(row.attrs, 'userAccountControl') || 0);
-      const uacCompRaw = Number(getFirstAttr(row.attrs, 'msDS-User-Account-Control-Computed') || 0);
-      const accountEnabled = (uacRaw & 0x0002) === 0;
-      if (accountEnabled) enabledUsers++;
-
-      const displayName = getFirstAttr(row.attrs, 'displayName') || getFirstAttr(row.attrs, 'cn') || sam;
-      const department = getFirstAttr(row.attrs, 'department') || '';
-      const mail = getFirstAttr(row.attrs, 'mail') || '';
-      const ouPath = extractOuBreadcrumb(dn);
-      const badPwdCount = Math.max(0, Number(getFirstAttr(row.attrs, 'badPwdCount') || 0) || 0);
-
-      // 1. Lockout Status Evaluation
-      const lockoutFt = filetimeToIso(getFirstAttr(row.attrs, 'lockoutTime'));
-      let accountLocked = (uacCompRaw & 0x0010) !== 0 || (uacRaw & 0x0010) !== 0;
-      if (!accountLocked && lockoutFt.iso) {
-        const lockMs = new Date(lockoutFt.iso).getTime();
-        if (lockDurMs === null || nowMs - lockMs < lockDurMs) {
-          accountLocked = true;
-        }
+      const baseDn = session.defaultNamingContext || adConfig?.baseDn || '';
+      if (!baseDn) {
+        throw new Error('Could not resolve Active Directory Default Naming Context (Base DN).');
       }
 
-      if (accountLocked) {
-        lockedCount++;
-        if (accountEnabled) enabledLockedCount++;
-        const deptKey = department || 'Unassigned';
-        lockedDeptMap.set(deptKey, (lockedDeptMap.get(deptKey) || 0) + 1);
-        lockedUserList.push({
-          samAccountName: sam,
-          displayName,
-          department,
-          ouPath,
-          accountEnabled,
-          lockoutTime: lockoutFt.iso,
-          badPwdCount,
+      let lockoutThreshold: number | null = null;
+      let lockoutDurationMinutes: number | null = null;
+      let maxPwdAgeMinutes: number | null = null;
+      let maxPwdAgeDays: number | null = null;
+
+      try {
+        const domainRootRows = await ldapSearchEntries(session.client, baseDn, {
+          scope: 'base',
+          filter: '(objectClass=domainDNS)',
+          attributes: ['lockoutThreshold', 'lockoutDuration', 'maxPwdAge'],
         });
-      } else if (
-        accountEnabled &&
-        lockoutThreshold &&
-        lockoutThreshold > 0 &&
-        badPwdCount >= Math.max(1, lockoutThreshold - 2)
-      ) {
-        imminentRiskCount++;
-      }
-
-      // 2. Password Expiry & Expired Evaluation (enabled accounts without DONT_EXPIRE_PASSWORD)
-      const passwordNeverExpires = (uacRaw & 0x10000) !== 0;
-      if (!accountEnabled || passwordNeverExpires) continue;
-
-      const pwdLastFt = filetimeToIso(getFirstAttr(row.attrs, 'pwdLastSet'));
-      const expiryCompFt = filetimeToIso(getFirstAttr(row.attrs, 'msDS-UserPasswordExpiryTimeComputed'));
-
-      let computedExpiryIso: string | null = null;
-      if (!expiryCompFt.isZero && !expiryCompFt.isNever && expiryCompFt.iso) {
-        computedExpiryIso = expiryCompFt.iso;
-      } else if (!pwdLastFt.isZero && pwdLastFt.iso && maxPwdAgeMinutes && maxPwdAgeMinutes > 0) {
-        computedExpiryIso = new Date(
-          new Date(pwdLastFt.iso).getTime() + maxPwdAgeMinutes * 60000
-        ).toISOString();
-      }
-
-      const spns = getAllAttrs(row.attrs, 'servicePrincipalName');
-      const isServiceAccount =
-        spns.length > 0 ||
-        /^(svc[_-]|service[_-]|msa_|gmsa_)/i.test(sam) ||
-        /\bservice\s*accounts?\b/i.test(ouPath);
-
-      const uacPasswordExpiredFlag = (uacCompRaw & 0x800000) !== 0 || (uacRaw & 0x800000) !== 0;
-      const computedExpMs = computedExpiryIso ? new Date(computedExpiryIso).getTime() : null;
-      const isTimeExpired = computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs <= nowMs;
-
-      if (uacPasswordExpiredFlag || pwdLastFt.isZero || isTimeExpired) {
-        const reasonType: 'aged_out' | 'must_change_next_logon' = pwdLastFt.isZero
-          ? 'must_change_next_logon'
-          : 'aged_out';
-        if (reasonType === 'must_change_next_logon') mustChangeAtNextLogonCount++;
-        else agedOutCount++;
-
-        if (isServiceAccount) expiredServiceCount++;
-        else expiredHumanCount++;
-
-        const deptKey = department || 'Unassigned';
-        expiredDeptMap.set(deptKey, (expiredDeptMap.get(deptKey) || 0) + 1);
-
-        let expiredDaysAgo: number | null = null;
-        if (computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs <= nowMs) {
-          expiredDaysAgo = Math.max(0, Math.floor((nowMs - computedExpMs) / 86400000));
-        }
-
-        expiredList.push({
-          samAccountName: sam,
-          displayName,
-          department,
-          ouPath,
-          pwdLastSet: pwdLastFt.iso,
-          expiredAt: computedExpiryIso,
-          expiredDaysAgo,
-          reasonType,
-          isServiceAccount,
-        });
-        continue;
-      }
-
-      if (computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs > nowMs && computedExpiryIso) {
-        const daysRemaining = Math.max(1, Math.ceil((computedExpMs - nowMs) / 86400000));
-        if (daysRemaining <= 30) {
-          within30DaysCount++;
-          if (daysRemaining <= 7) within7DaysCount++;
-          if (daysRemaining <= 3) within3DaysCount++;
-
-          let bucket: '3d' | '7d' | '30d' = '30d';
-          if (daysRemaining <= 3) {
-            bucket = '3d';
-            bucket0To3Count++;
-          } else if (daysRemaining <= 7) {
-            bucket = '7d';
-            bucket4To7Count++;
-          } else {
-            bucket = '30d';
-            bucket8To30Count++;
+        if (domainRootRows[0]) {
+          const a = domainRootRows[0].attrs;
+          const rawThresh = getFirstAttr(a, 'lockoutThreshold');
+          if (rawThresh !== '' && Number.isFinite(Number(rawThresh))) {
+            lockoutThreshold = Number(rawThresh);
           }
+          lockoutDurationMinutes = adDurationToMinutes(getFirstAttr(a, 'lockoutDuration'));
+          const maxMin = adDurationToMinutes(getFirstAttr(a, 'maxPwdAge'));
+          if (maxMin && maxMin > 0) {
+            maxPwdAgeMinutes = maxMin;
+            maxPwdAgeDays = Math.round(maxMin / 1440);
+          }
+        }
+      } catch {}
 
-          expiringList.push({
+      const userRows = await ldapSearchPagedEntries(session.client, baseDn, {
+        scope: 'sub',
+        filter: '(&(objectCategory=person)(objectClass=user))',
+        attributes: [
+          'distinguishedName',
+          'sAMAccountName',
+          'displayName',
+          'cn',
+          'department',
+          'mail',
+          'userAccountControl',
+          'msDS-User-Account-Control-Computed',
+          'msDS-UserPasswordExpiryTimeComputed',
+          'pwdLastSet',
+          'lockoutTime',
+          'badPwdCount',
+          'servicePrincipalName',
+        ],
+      });
+
+      const nowMs = Date.now();
+      const lockDurMs =
+        lockoutDurationMinutes && lockoutDurationMinutes > 0 ? lockoutDurationMinutes * 60000 : null;
+
+      let totalUsersScanned = 0;
+      let enabledUsers = 0;
+      let lockedCount = 0;
+      let enabledLockedCount = 0;
+      let imminentRiskCount = 0;
+      const lockedDeptMap = new Map<string, number>();
+      const lockedUserList: HomeAdWidgetsSnapshot['lockedUsers']['users'] = [];
+
+      let within3DaysCount = 0;
+      let within7DaysCount = 0;
+      let within30DaysCount = 0;
+      let bucket0To3Count = 0;
+      let bucket4To7Count = 0;
+      let bucket8To30Count = 0;
+      const expiringList: HomeAdWidgetsSnapshot['passwordExpiring']['users'] = [];
+
+      let mustChangeAtNextLogonCount = 0;
+      let agedOutCount = 0;
+      let expiredHumanCount = 0;
+      let expiredServiceCount = 0;
+      const expiredDeptMap = new Map<string, number>();
+      const expiredList: HomeAdWidgetsSnapshot['passwordExpired']['users'] = [];
+
+      for (const row of userRows) {
+        const dn = row.dn || getFirstAttr(row.attrs, 'distinguishedName');
+        const sam = getFirstAttr(row.attrs, 'sAMAccountName');
+        if (!dn || !sam || sam.endsWith('$')) continue;
+
+        totalUsersScanned++;
+        const uacRaw = Number(getFirstAttr(row.attrs, 'userAccountControl') || 0);
+        const uacCompRaw = Number(getFirstAttr(row.attrs, 'msDS-User-Account-Control-Computed') || 0);
+        const accountEnabled = (uacRaw & 0x0002) === 0;
+        if (accountEnabled) enabledUsers++;
+
+        const displayName = getFirstAttr(row.attrs, 'displayName') || getFirstAttr(row.attrs, 'cn') || sam;
+        const department = getFirstAttr(row.attrs, 'department') || '';
+        const mail = getFirstAttr(row.attrs, 'mail') || '';
+        const ouPath = extractOuBreadcrumb(dn);
+        const badPwdCount = Math.max(0, Number(getFirstAttr(row.attrs, 'badPwdCount') || 0) || 0);
+
+        // 1. Lockout Status Evaluation
+        const lockoutFt = filetimeToIso(getFirstAttr(row.attrs, 'lockoutTime'));
+        let accountLocked = (uacCompRaw & 0x0010) !== 0 || (uacRaw & 0x0010) !== 0;
+        if (!accountLocked && lockoutFt.iso) {
+          const lockMs = new Date(lockoutFt.iso).getTime();
+          if (lockDurMs === null || nowMs - lockMs < lockDurMs) {
+            accountLocked = true;
+          }
+        }
+
+        if (accountLocked) {
+          lockedCount++;
+          if (accountEnabled) enabledLockedCount++;
+          const deptKey = department || 'Unassigned';
+          lockedDeptMap.set(deptKey, (lockedDeptMap.get(deptKey) || 0) + 1);
+          lockedUserList.push({
             samAccountName: sam,
             displayName,
             department,
-            mail,
-            daysRemaining,
-            expiresAt: computedExpiryIso,
-            bucket,
+            ouPath,
+            accountEnabled,
+            lockoutTime: lockoutFt.iso,
+            badPwdCount,
           });
+        } else if (
+          accountEnabled &&
+          lockoutThreshold &&
+          lockoutThreshold > 0 &&
+          badPwdCount >= Math.max(1, lockoutThreshold - 2)
+        ) {
+          imminentRiskCount++;
+        }
+
+        // 2. Password Expiry & Expired Evaluation (enabled accounts without DONT_EXPIRE_PASSWORD)
+        const passwordNeverExpires = (uacRaw & 0x10000) !== 0;
+        if (!accountEnabled || passwordNeverExpires) continue;
+
+        const pwdLastFt = filetimeToIso(getFirstAttr(row.attrs, 'pwdLastSet'));
+        const expiryCompFt = filetimeToIso(getFirstAttr(row.attrs, 'msDS-UserPasswordExpiryTimeComputed'));
+
+        let computedExpiryIso: string | null = null;
+        if (!expiryCompFt.isZero && !expiryCompFt.isNever && expiryCompFt.iso) {
+          computedExpiryIso = expiryCompFt.iso;
+        } else if (!pwdLastFt.isZero && pwdLastFt.iso && maxPwdAgeMinutes && maxPwdAgeMinutes > 0) {
+          computedExpiryIso = new Date(
+            new Date(pwdLastFt.iso).getTime() + maxPwdAgeMinutes * 60000
+          ).toISOString();
+        }
+
+        const spns = getAllAttrs(row.attrs, 'servicePrincipalName');
+        const isServiceAccount =
+          spns.length > 0 ||
+          /^(svc[_-]|service[_-]|msa_|gmsa_)/i.test(sam) ||
+          /\bservice\s*accounts?\b/i.test(ouPath);
+
+        const uacPasswordExpiredFlag = (uacCompRaw & 0x800000) !== 0 || (uacRaw & 0x800000) !== 0;
+        const computedExpMs = computedExpiryIso ? new Date(computedExpiryIso).getTime() : null;
+        const isTimeExpired = computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs <= nowMs;
+
+        if (uacPasswordExpiredFlag || pwdLastFt.isZero || isTimeExpired) {
+          const reasonType: 'aged_out' | 'must_change_next_logon' = pwdLastFt.isZero
+            ? 'must_change_next_logon'
+            : 'aged_out';
+          if (reasonType === 'must_change_next_logon') mustChangeAtNextLogonCount++;
+          else agedOutCount++;
+
+          if (isServiceAccount) expiredServiceCount++;
+          else expiredHumanCount++;
+
+          const deptKey = department || 'Unassigned';
+          expiredDeptMap.set(deptKey, (expiredDeptMap.get(deptKey) || 0) + 1);
+
+          let expiredDaysAgo: number | null = null;
+          if (computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs <= nowMs) {
+            expiredDaysAgo = Math.max(0, Math.floor((nowMs - computedExpMs) / 86400000));
+          }
+
+          expiredList.push({
+            samAccountName: sam,
+            displayName,
+            department,
+            ouPath,
+            pwdLastSet: pwdLastFt.iso,
+            expiredAt: computedExpiryIso,
+            expiredDaysAgo,
+            reasonType,
+            isServiceAccount,
+          });
+          continue;
+        }
+
+        if (computedExpMs !== null && Number.isFinite(computedExpMs) && computedExpMs > nowMs && computedExpiryIso) {
+          const daysRemaining = Math.max(1, Math.ceil((computedExpMs - nowMs) / 86400000));
+          if (daysRemaining <= 30) {
+            within30DaysCount++;
+            if (daysRemaining <= 7) within7DaysCount++;
+            if (daysRemaining <= 3) within3DaysCount++;
+
+            let bucket: '3d' | '7d' | '30d' = '30d';
+            if (daysRemaining <= 3) {
+              bucket = '3d';
+              bucket0To3Count++;
+            } else if (daysRemaining <= 7) {
+              bucket = '7d';
+              bucket4To7Count++;
+            } else {
+              bucket = '30d';
+              bucket8To30Count++;
+            }
+
+            expiringList.push({
+              samAccountName: sam,
+              displayName,
+              department,
+              mail,
+              daysRemaining,
+              expiresAt: computedExpiryIso,
+              bucket,
+            });
+          }
         }
       }
+
+      lockedUserList.sort((a, b) => {
+        const ta = a.lockoutTime ? new Date(a.lockoutTime).getTime() : 0;
+        const tb = b.lockoutTime ? new Date(b.lockoutTime).getTime() : 0;
+        if (tb !== ta) return tb - ta;
+        return b.badPwdCount - a.badPwdCount;
+      });
+
+      expiringList.sort((a, b) => a.daysRemaining - b.daysRemaining || a.samAccountName.localeCompare(b.samAccountName));
+
+      expiredList.sort((a, b) => {
+        if ((b.expiredDaysAgo ?? -1) !== (a.expiredDaysAgo ?? -1)) {
+          return (b.expiredDaysAgo ?? -1) - (a.expiredDaysAgo ?? -1);
+        }
+        return a.samAccountName.localeCompare(b.samAccountName);
+      });
+
+      const lockedByDept = Array.from(lockedDeptMap.entries())
+        .map(([department, count]) => ({ department, lockedCount: count }))
+        .sort((a, b) => b.lockedCount - a.lockedCount)
+        .slice(0, 12);
+
+      const expiredByDept = Array.from(expiredDeptMap.entries())
+        .map(([department, count]) => ({ department, expiredCount: count }))
+        .sort((a, b) => b.expiredCount - a.expiredCount)
+        .slice(0, 12);
+
+      const snapshot: HomeAdWidgetsSnapshot = {
+        lockedUsers: {
+          domainName: session.domainName,
+          domainController: session.host,
+          totalUsersScanned,
+          enabledUsers,
+          lockedCount,
+          enabledLockedCount,
+          imminentRiskCount,
+          lockoutThreshold,
+          lockoutDurationMinutes,
+          byDepartment: lockedByDept,
+          users: lockedUserList.slice(0, 150),
+        },
+        passwordExpiring: {
+          domainName: session.domainName,
+          domainController: session.host,
+          totalEnabledUsers: enabledUsers,
+          maxPwdAgeDays,
+          within3DaysCount,
+          within7DaysCount,
+          within30DaysCount,
+          bucket0To3Count,
+          bucket4To7Count,
+          bucket8To30Count,
+          users: expiringList.slice(0, 200),
+        },
+        passwordExpired: {
+          domainName: session.domainName,
+          domainController: session.host,
+          totalEnabledUsers: enabledUsers,
+          maxPwdAgeDays,
+          totalExpired: expiredList.length,
+          mustChangeAtNextLogonCount,
+          agedOutCount,
+          humanCount: expiredHumanCount,
+          serviceCount: expiredServiceCount,
+          byDepartment: expiredByDept,
+          users: expiredList.slice(0, 200),
+        },
+      };
+
+      homeAdSnapshotCache = { data: snapshot, cachedAt: Date.now() };
+      return snapshot;
+    } finally {
+      session.close();
     }
+  })();
 
-    lockedUserList.sort((a, b) => {
-      const ta = a.lockoutTime ? new Date(a.lockoutTime).getTime() : 0;
-      const tb = b.lockoutTime ? new Date(b.lockoutTime).getTime() : 0;
-      if (tb !== ta) return tb - ta;
-      return b.badPwdCount - a.badPwdCount;
-    });
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  const timedPromise = Promise.race([
+    runPromise,
+    new Promise<HomeAdWidgetsSnapshot>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        const err: any = new Error('Active Directory query timed out after 20 seconds.');
+        err.reasonFa = 'زمان پاسخ‌گویی دامین کنترلر Active Directory به پایان رسید (بیش از ۲۰ ثانیه).';
+        err.statusCode = 504;
+        reject(err);
+      }, HOME_AD_SNAPSHOT_TIMEOUT_MS);
+    }),
+  ]).finally(() => {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    if (homeAdSnapshotInFlight === timedPromise) {
+      homeAdSnapshotInFlight = null;
+    }
+  });
 
-    expiringList.sort((a, b) => a.daysRemaining - b.daysRemaining || a.samAccountName.localeCompare(b.samAccountName));
-
-    expiredList.sort((a, b) => {
-      if ((b.expiredDaysAgo ?? -1) !== (a.expiredDaysAgo ?? -1)) {
-        return (b.expiredDaysAgo ?? -1) - (a.expiredDaysAgo ?? -1);
-      }
-      return a.samAccountName.localeCompare(b.samAccountName);
-    });
-
-    const lockedByDept = Array.from(lockedDeptMap.entries())
-      .map(([department, count]) => ({ department, lockedCount: count }))
-      .sort((a, b) => b.lockedCount - a.lockedCount)
-      .slice(0, 12);
-
-    const expiredByDept = Array.from(expiredDeptMap.entries())
-      .map(([department, count]) => ({ department, expiredCount: count }))
-      .sort((a, b) => b.expiredCount - a.expiredCount)
-      .slice(0, 12);
-
-    return {
-      lockedUsers: {
-        domainName: session.domainName,
-        domainController: session.host,
-        totalUsersScanned,
-        enabledUsers,
-        lockedCount,
-        enabledLockedCount,
-        imminentRiskCount,
-        lockoutThreshold,
-        lockoutDurationMinutes,
-        byDepartment: lockedByDept,
-        users: lockedUserList.slice(0, 150),
-      },
-      passwordExpiring: {
-        domainName: session.domainName,
-        domainController: session.host,
-        totalEnabledUsers: enabledUsers,
-        maxPwdAgeDays,
-        within3DaysCount,
-        within7DaysCount,
-        within30DaysCount,
-        bucket0To3Count,
-        bucket4To7Count,
-        bucket8To30Count,
-        users: expiringList.slice(0, 200),
-      },
-      passwordExpired: {
-        domainName: session.domainName,
-        domainController: session.host,
-        totalEnabledUsers: enabledUsers,
-        maxPwdAgeDays,
-        totalExpired: expiredList.length,
-        mustChangeAtNextLogonCount,
-        agedOutCount,
-        humanCount: expiredHumanCount,
-        serviceCount: expiredServiceCount,
-        byDepartment: expiredByDept,
-        users: expiredList.slice(0, 200),
-      },
-    };
-  } finally {
-    session.close();
-  }
+  homeAdSnapshotInFlight = timedPromise;
+  return timedPromise;
 }

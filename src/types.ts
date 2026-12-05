@@ -9308,6 +9308,7 @@ export interface ExternalApiTestResult {
 // ============================================================================
 
 export type HomeWidgetId =
+  | 'panel_host_resources'
   | 'devices_status'
   | 'servers_fleet'
   | 'ad_locked_users'
@@ -9626,6 +9627,64 @@ export interface FortigateTopBandwidthWidgetData {
   }>;
 }
 
+export interface PanelHostResourcesWidgetData {
+  hostname: string;
+  platform: string;
+  distro: string;
+  uptimeSec: number;
+  cpu: {
+    usagePct: number;
+    cores: number;
+    model: string;
+    loadAvg1m: number;
+    loadAvg5m: number;
+    loadAvg15m: number;
+  };
+  memory: {
+    totalBytes: number;
+    usedBytes: number;
+    availableBytes: number;
+    usagePct: number;
+    swapTotalBytes: number;
+    swapUsedBytes: number;
+    swapUsagePct: number;
+  };
+  dbDisk: {
+    mount: string;
+    filesystem: string;
+    dataDirectory: string;
+    dbEngine: 'postgresql' | 'fallback_json';
+    totalBytes: number;
+    usedBytes: number;
+    availBytes: number;
+    usagePct: number;
+  };
+  disks: Array<{
+    filesystem: string;
+    mount: string;
+    totalBytes: number;
+    usedBytes: number;
+    availBytes: number;
+    usagePct: number;
+    isDbDisk: boolean;
+  }>;
+  network: {
+    totalRxMbps: number;
+    totalTxMbps: number;
+    totalMbps: number;
+    totalRxBytes: number;
+    totalTxBytes: number;
+    interfaces: Array<{
+      name: string;
+      rxMbps: number;
+      txMbps: number;
+      totalMbps: number;
+      rxBytes: number;
+      txBytes: number;
+    }>;
+  };
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -9634,6 +9693,7 @@ export interface HomeWidgetTelemetryResult {
   errorEn?: string;
   errorFa?: string;
   data?:
+    | PanelHostResourcesWidgetData
     | DevicesStatusWidgetData
     | ServersFleetWidgetData
     | AdLockedUsersWidgetData

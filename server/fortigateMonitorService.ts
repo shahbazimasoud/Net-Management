@@ -377,6 +377,11 @@ const PREV_IFACE_COUNTERS = new Map<string, CounterSample>();
 const PREV_USER_COUNTERS = new Map<string, CounterSample>();
 const PREV_SESSION_COUNTERS = new Map<string, CounterSample>();
 const INFLIGHT_MONITOR_RUNS = new Map<string, Promise<FortigateMonitorSnapshot>>();
+const SHORT_LIVE_SNAPSHOT_CACHE = new Map<
+  string,
+  { cachedAt: number; snapshot: FortigateMonitorSnapshot }
+>();
+const SHORT_LIVE_SNAPSHOT_TTL_MS = 15_000;
 
 // ============================================================================
 // Pure Parsing Helpers
@@ -929,6 +934,7 @@ export async function collectFortigateMonitorSnapshot(params: {
   connectorId: string;
   vdom?: string;
   window?: FortigateMonitorWindow;
+  allowShortCache?: boolean;
   rateGuardMeta?: {
     limit: number;
     remaining: number;
@@ -944,6 +950,18 @@ export async function collectFortigateMonitorSnapshot(params: {
   }
 
   const flightKey = `${connectorId}|${vdom || 'default'}|${windowMode}`;
+  if (params.allowShortCache) {
+    const cached = SHORT_LIVE_SNAPSHOT_CACHE.get(flightKey);
+    if (cached && Date.now() - cached.cachedAt < SHORT_LIVE_SNAPSHOT_TTL_MS) {
+      return {
+        ...cached.snapshot,
+        rateGuard: params.rateGuardMeta
+          ? { ...params.rateGuardMeta, coalesced: true }
+          : cached.snapshot.rateGuard,
+      };
+    }
+  }
+
   const existing = INFLIGHT_MONITOR_RUNS.get(flightKey);
   if (existing) {
     const shared = await existing;
@@ -2976,6 +2994,11 @@ export async function collectFortigateMonitorSnapshot(params: {
           }
         : {}),
     };
+
+    SHORT_LIVE_SNAPSHOT_CACHE.set(flightKey, {
+      cachedAt: Date.now(),
+      snapshot,
+    });
 
     return snapshot;
   })();

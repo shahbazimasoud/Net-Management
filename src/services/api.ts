@@ -312,6 +312,9 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
   let lastError: any = null;
   const totalAttempts = Math.max(1, Number.isFinite(Number(maxRetries)) ? Math.floor(Number(maxRetries)) : 1);
   for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     try {
       const res = await fetch(url, updatedOptions);
       if (res.status === 503 && attempt < totalAttempts) {
@@ -319,8 +322,11 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
         continue;
       }
       return res;
-    } catch (err) {
+    } catch (err: any) {
       lastError = err;
+      if (err?.name === 'AbortError' || options?.signal?.aborted) {
+        throw err;
+      }
       if (attempt < totalAttempts) {
         await new Promise((r) => setTimeout(r, attempt * 500));
       }
@@ -15150,22 +15156,68 @@ export async function resetHomeDashboardLayout(): Promise<{
 }
 
 export async function fetchHomeDashboardTelemetry(
-  widgets: HomeWidgetConfig[]
-): Promise<{ success: boolean } & HomeDashboardTelemetryResponse> {
-  const res = await fetchWithRetry(
-    `${API_BASE}/dashboard/home/telemetry`,
-    {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ widgets }),
-    },
-    2
-  );
-  if (!res.ok) {
-    await parseErrorAndThrow(res, 'Failed to fetch Dashboard telemetry');
+  widgets: HomeWidgetConfig[],
+  options?: {
+    timeoutMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
   }
-  return res.json();
+): Promise<{ success: boolean } & HomeDashboardTelemetryResponse> {
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 26_000;
+  const maxRetries =
+    typeof options?.maxRetries === 'number' && options.maxRetries >= 1 ? options.maxRetries : 1;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const res = await fetchWithRetry(
+      `${API_BASE}/dashboard/home/telemetry`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ widgets }),
+      },
+      maxRetries
+    );
+    if (!res.ok) {
+      await parseErrorAndThrow(res, 'Failed to fetch Dashboard telemetry');
+    }
+    return res.json();
+  } catch (err: any) {
+    if (timedOut) {
+      const timeoutErr: any = new Error(
+        `Widget telemetry request timed out after ${Math.round(timeoutMs / 1000)}s.`
+      );
+      timeoutErr.errorEn = `Widget telemetry request timed out after ${Math.round(timeoutMs / 1000)}s.`;
+      timeoutErr.errorFa = `زمان دریافت اطلاعات این ویجت به پایان رسید (${Math.round(timeoutMs / 1000)} ثانیه).`;
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 export async function fetchHomeFortigateConnectors(): Promise<{
