@@ -93,6 +93,7 @@ export type ActiveTab =
   | 'helpdesk-switch-locator'
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
+  | 'manageengine-sdp'
   | 'settings'
   | 'settings-groups'
   | 'settings-users'
@@ -134,7 +135,7 @@ interface NavItem {
 }
 
 interface NavParentGroup {
-  id: 'infra' | 'servers' | 'helpdesk' | 'active_directory' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
+  id: 'infra' | 'servers' | 'helpdesk' | 'active_directory' | 'manageengine' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
   titleKey: string;
   tagKey: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -440,6 +441,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
+      id: 'manageengine',
+      titleKey: 'parent_manageengine_title',
+      tagKey: 'parent_manageengine_tag',
+      icon: Headphones,
+      colorClass: 'text-teal-400 border-teal-500/30 bg-teal-500/10',
+      items: [
+        {
+          id: 'manageengine-sdp',
+          labelKey: 'tab_manageengine_sdp',
+          icon: Layers,
+          badge: 'SDP',
+        },
+      ],
+    },
+    {
       id: 'monitor',
       titleKey: 'parent_monitor_title',
       tagKey: 'parent_monitor_tag',
@@ -597,7 +613,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [navGroups, effectivePolicy, currentUser, isSuper]);
 
   // Which parent accordions are currently expanded
-  const [expandedGroupIds, setExpandedGroupIds] = useState<string[]>(['infra', 'helpdesk', 'active_directory', 'contracts_licenses']);
+  const [expandedGroupIds, setExpandedGroupIds] = useState<string[]>([
+    'infra',
+    'helpdesk',
+    'active_directory',
+    'manageengine',
+    'contracts_licenses',
+  ]);
 
   // Desktop collapsed rail floating flyout state (keeps sidebar collapsed when navigating)
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);

@@ -804,6 +804,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
     canExportHelpdeskFortigateReports: false,
+    canViewManageEngineSdp: true,
+    canManageManageEngineSdpTickets: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -948,6 +950,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
     canExportHelpdeskFortigateReports: false,
+    canViewManageEngineSdp: false,
+    canManageManageEngineSdpTickets: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: true,
@@ -1097,6 +1101,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
     canExportHelpdeskFortigateReports: true,
+    canViewManageEngineSdp: true,
+    canManageManageEngineSdpTickets: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -2403,6 +2409,22 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
       if (pData.canExportHelpdeskFortigateReports === undefined) {
         const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
         pData.canExportHelpdeskFortigateReports = isSuper;
+        changed = true;
+      }
+      if (pData.canViewManageEngineSdp === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewManageEngineSdp =
+          isSuper || isHelpdesk || Boolean(pData.canViewHelpdesk);
+        changed = true;
+      }
+      if (pData.canManageManageEngineSdpTickets === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canManageManageEngineSdpTickets =
+          isSuper ||
+          isHelpdesk ||
+          (Boolean(pData.canViewManageEngineSdp) && Boolean(pData.canExecuteHelpdeskActions));
         changed = true;
       }
       if (pData.canUnlockHelpdeskDomainUsers === undefined) {
@@ -5776,6 +5798,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskFortigate: false,
       canViewHelpdeskFortigateMonitor: false,
       canExportHelpdeskFortigateReports: false,
+      canViewManageEngineSdp: false,
+      canManageManageEngineSdpTickets: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -6196,6 +6220,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdeskFortigate: true,
       canViewHelpdeskFortigateMonitor: true,
       canExportHelpdeskFortigateReports: true,
+      canViewManageEngineSdp: true,
+      canManageManageEngineSdpTickets: true,
       canRunHelpdeskDiagnostics: true,
       canExecuteHelpdeskActions: true,
       canViewHelpdeskEventViewer: true,
@@ -6377,6 +6403,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
     canExportHelpdeskFortigateReports: false,
+    canViewManageEngineSdp: false,
+    canManageManageEngineSdpTickets: false,
     canRunHelpdeskDiagnostics: false,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: false,

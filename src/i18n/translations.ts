@@ -104,6 +104,8 @@ export const translations = {
     parent_helpdesk_tag: 'SUPPORT',
     parent_active_directory_title: 'Active Directory',
     parent_active_directory_tag: 'AD',
+    parent_manageengine_title: 'Manage Engine',
+    parent_manageengine_tag: 'ITSM',
     parent_settings_title: 'Settings',
     parent_settings_tag: 'SETTINGS',
 
@@ -147,6 +149,7 @@ export const translations = {
     tab_helpdesk_switch_locator: 'Switch Port & Path Locator',
     tab_helpdesk_fortigate: 'FortiGate User & Traffic',
     tab_helpdesk_fortigate_monitor: 'FortiGate Monitor',
+    tab_manageengine_sdp: 'Service Desk Plus',
     tab_logs: 'Audit & Command Logs',
     tab_communications: 'Inbox & Notifications',
     tab_profile_security: 'Profile & 2FA Security',
@@ -821,6 +824,8 @@ export const translations = {
     parent_helpdesk_tag: 'SUPPORT',
     parent_active_directory_title: 'Active Directory',
     parent_active_directory_tag: 'AD',
+    parent_manageengine_title: 'Manage Engine',
+    parent_manageengine_tag: 'ITSM',
     parent_settings_title: 'تنظیمات (Settings)',
     parent_settings_tag: 'SETTINGS',
 
@@ -864,6 +869,7 @@ export const translations = {
     tab_helpdesk_switch_locator: 'ردیاب پورت سوئیچ و مسیر شبکه',
     tab_helpdesk_fortigate: 'پایش فورتی‌گیت (کاربر، ترافیک و VPN)',
     tab_helpdesk_fortigate_monitor: 'فورتی‌گیت مانیتور',
+    tab_manageengine_sdp: 'Service Desk Plus',
     tab_logs: 'لاگ',
     tab_communications: 'مرکز پیام‌ها و اعلانات',
     tab_profile_security: 'پروفایل و امنیت حساب',

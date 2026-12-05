@@ -768,6 +768,15 @@ import {
   triggerFortigateFirewallAuth,
 } from './fortigateHelpdeskService';
 import {
+  listAvailableSdpConnectors,
+  fetchSdpOverview,
+  fetchSdpTicketDetail,
+  updateSdpTicket,
+  replyOrNoteSdpTicket,
+  createSdpTicket,
+  SdpApiServiceError,
+} from './manageEngineSdpService';
+import {
   MAX_SCAN_IPS,
   DEFAULT_CONCURRENCY,
   DEFAULT_TIMEOUT_MS,
@@ -8086,6 +8095,8 @@ async function resolveHelpdeskAuth(
     | 'ad_investigator'
     | 'ad_gpo'
     | 'ad_computers'
+    | 'manageengine_sdp'
+    | 'manageengine_sdp_manage'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8248,8 +8259,26 @@ async function resolveHelpdeskAuth(
   const canExportFortigateReports =
     hasFullHelpdeskAccess ||
     (canFortigateMonitor && effectivePolicy?.canExportHelpdeskFortigateReports === true);
+  const canManageEngineSdp =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewManageEngineSdp !== undefined
+      ? (effectivePolicy as any).canViewManageEngineSdp === true
+      : canView || canFortigate || canFortigateMonitor || canAdUsers || canAdGroups);
+  const canManageEngineSdpManage =
+    hasFullHelpdeskAccess ||
+    (canManageEngineSdp &&
+      ((effectivePolicy as any)?.canManageManageEngineSdpTickets !== undefined
+        ? (effectivePolicy as any).canManageManageEngineSdpTickets === true
+        : canRawActions));
   const canStatus =
-    hasFullHelpdeskAccess || canView || canAdUsers || canAdGroups || canSwitchLocator || canFortigate || canFortigateMonitor;
+    hasFullHelpdeskAccess ||
+    canView ||
+    canAdUsers ||
+    canAdGroups ||
+    canSwitchLocator ||
+    canFortigate ||
+    canFortigateMonitor ||
+    canManageEngineSdp;
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
     hasFullHelpdeskAccess ||
@@ -8414,6 +8443,10 @@ async function resolveHelpdeskAuth(
       ? canAdGpo
       : requiredPerm === 'ad_computers'
       ? canAdComputers
+      : requiredPerm === 'manageengine_sdp'
+      ? canManageEngineSdp
+      : requiredPerm === 'manageengine_sdp_manage'
+      ? canManageEngineSdpManage
       : canPowerControl;
 
   if (!allowed) {
@@ -8706,6 +8739,14 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit accessing Active Directory Computer Reports (canViewHelpdeskAdComputers).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش کامپیوترهای اکتیو دایرکتوری (canViewHelpdeskAdComputers) است.',
       },
+      manageengine_sdp: {
+        en: 'Access denied: Your policy does not permit accessing ManageEngine ServiceDesk Plus (canViewManageEngineSdp).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش ManageEngine ServiceDesk Plus (canViewManageEngineSdp) است.',
+      },
+      manageengine_sdp_manage: {
+        en: 'Access denied: Your policy does not permit updating, replying to, or creating ServiceDesk Plus tickets (canManageManageEngineSdpTickets).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز ویرایش، پاسخ یا ثبت تیکت در ServiceDesk Plus (canManageManageEngineSdpTickets) است.',
+      },
     };
 
     return {
@@ -8855,6 +8896,8 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskFortigate: canFortigate,
       canViewHelpdeskFortigateMonitor: canFortigateMonitor,
       canExportHelpdeskFortigateReports: canExportFortigateReports,
+      canViewManageEngineSdp: canManageEngineSdp,
+      canManageManageEngineSdpTickets: canManageEngineSdpManage,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
       canViewHelpdeskEventViewer: canEventViewer,
@@ -32382,5 +32425,378 @@ apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) =
     });
   }
 });
+
+// ============================================================================
+// MANAGEENGINE SERVICEDESK PLUS (ITSM Ticketing, Technician Analytics & Persisted Filters)
+// ============================================================================
+
+apiRouter.get('/manageengine-sdp/connectors', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectors = await listAvailableSdpConnectors();
+    return res.json({
+      success: true,
+      connectors,
+      canManageTickets: Boolean(auth.permissions.canManageManageEngineSdpTickets),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load ManageEngine ServiceDesk Plus connectors',
+      errorFa: 'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    const maxTicketsRaw = Number(req.query.maxTickets || 300);
+    const maxTickets = Number.isFinite(maxTicketsRaw)
+      ? Math.min(1000, Math.max(50, Math.round(maxTicketsRaw)))
+      : 300;
+    const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: 'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.',
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const overview = await fetchSdpOverview({
+      connectorId,
+      maxTickets,
+      forceRefresh,
+    });
+    return res.json({
+      success: true,
+      overview,
+      canManageTickets: Boolean(auth.permissions.canManageManageEngineSdpTickets),
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to fetch ServiceDesk Plus tickets',
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : err?.message || 'خطا در دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/tickets/:id', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: 'No enabled ManageEngine ServiceDesk Plus API connector found.',
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const detail = await fetchSdpTicketDetail({
+      connectorId,
+      requestId: String(req.params.id || '').trim(),
+    });
+    return res.json({
+      success: true,
+      detail,
+      canManageTickets: Boolean(auth.permissions.canManageManageEngineSdpTickets),
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to load ServiceDesk Plus ticket details',
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : err?.message || 'خطا در دریافت جزئیات تیکت از ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.put('/manageengine-sdp/tickets/:id', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp_manage');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectorId = String(req.body?.connectorId || req.query.connectorId || '').trim();
+    if (!connectorId) {
+      return res.status(400).json({
+        success: false,
+        error: 'connectorId is required.',
+        errorFa: 'شناسه کانکتور الزامی است.',
+      });
+    }
+    const requestId = String(req.params.id || '').trim();
+    const updated = await updateSdpTicket({
+      connectorId,
+      requestId,
+      statusName: req.body?.statusName ? String(req.body.statusName) : undefined,
+      statusId: req.body?.statusId ? String(req.body.statusId) : undefined,
+      technicianName: req.body?.technicianName ? String(req.body.technicianName) : undefined,
+      technicianId: req.body?.technicianId ? String(req.body.technicianId) : undefined,
+      unassign: Boolean(req.body?.unassign),
+      priorityName: req.body?.priorityName ? String(req.body.priorityName) : undefined,
+      priorityId: req.body?.priorityId ? String(req.body.priorityId) : undefined,
+      groupName: req.body?.groupName ? String(req.body.groupName) : undefined,
+      groupId: req.body?.groupId ? String(req.body.groupId) : undefined,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'manageengine_sdp_ticket_updated',
+      title: `بروزرسانی تیکت #${updated.displayId} در ServiceDesk Plus`,
+      title_en: `Updated ServiceDesk Plus Ticket #${updated.displayId}`,
+      description: `اپراتور ${auth.actorName} وضعیت/کارشناس تیکت #${updated.displayId} را به ${updated.status.name} (${updated.technician.name}) تغییر داد.`,
+      description_en: `Operator ${auth.actorName} updated ticket #${updated.displayId} -> Status: ${updated.status.name}, Tech: ${updated.technician.name}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: `#${updated.displayId}`,
+      clientIp: auth.clientIp,
+      metadata: { connectorId, requestId, status: updated.status.name, technician: updated.technician.name },
+    }).catch(() => {});
+
+    return res.json({ success: true, ticket: updated });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to update ServiceDesk Plus ticket',
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : err?.message || 'خطا در بروزرسانی تیکت ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/tickets/:id/reply', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp_manage');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectorId = String(req.body?.connectorId || '').trim();
+    if (!connectorId) {
+      return res.status(400).json({
+        success: false,
+        error: 'connectorId is required.',
+        errorFa: 'شناسه کانکتور الزامی است.',
+      });
+    }
+    const requestId = String(req.params.id || '').trim();
+    const mode = req.body?.mode === 'note' ? 'note' : 'reply';
+    const content = String(req.body?.content || '').trim();
+    const toEmails = Array.isArray(req.body?.toEmails) ? req.body.toEmails : undefined;
+    const showToRequester = Boolean(req.body?.showToRequester);
+
+    await replyOrNoteSdpTicket({
+      connectorId,
+      requestId,
+      mode,
+      content,
+      toEmails,
+      showToRequester,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: mode === 'note' ? 'manageengine_sdp_note_added' : 'manageengine_sdp_reply_sent',
+      title:
+        mode === 'note'
+          ? `ثبت یادداشت در تیکت #${requestId} (ServiceDesk Plus)`
+          : `ارسال پاسخ به تیکت #${requestId} (ServiceDesk Plus)`,
+      title_en:
+        mode === 'note'
+          ? `Added Note to SDP Ticket #${requestId}`
+          : `Sent Reply to SDP Ticket #${requestId}`,
+      description: `اپراتور ${auth.actorName} یک ${mode === 'note' ? 'یادداشت' : 'پاسخ'} روی تیکت #${requestId} ثبت کرد.`,
+      description_en: `Operator ${auth.actorName} posted a ${mode} on ticket #${requestId}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: `#${requestId}`,
+      clientIp: auth.clientIp,
+      metadata: { connectorId, requestId, mode },
+    }).catch(() => {});
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to post response to ServiceDesk Plus ticket',
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : err?.message || 'خطا در ارسال پاسخ یا یادداشت به ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/tickets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp_manage');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectorId = String(req.body?.connectorId || '').trim();
+    if (!connectorId) {
+      return res.status(400).json({
+        success: false,
+        error: 'connectorId is required.',
+        errorFa: 'شناسه کانکتور الزامی است.',
+      });
+    }
+    const created = await createSdpTicket({
+      connectorId,
+      subject: String(req.body?.subject || ''),
+      description: String(req.body?.description || ''),
+      requesterName: req.body?.requesterName ? String(req.body.requesterName) : undefined,
+      requesterEmail: req.body?.requesterEmail ? String(req.body.requesterEmail) : undefined,
+      technicianName: req.body?.technicianName ? String(req.body.technicianName) : undefined,
+      technicianId: req.body?.technicianId ? String(req.body.technicianId) : undefined,
+      statusName: req.body?.statusName ? String(req.body.statusName) : undefined,
+      priorityName: req.body?.priorityName ? String(req.body.priorityName) : undefined,
+      groupName: req.body?.groupName ? String(req.body.groupName) : undefined,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'manageengine_sdp_ticket_created',
+      title: `ایجاد تیکت جدید #${created.displayId} در ServiceDesk Plus`,
+      title_en: `Created ServiceDesk Plus Ticket #${created.displayId}`,
+      description: `اپراتور ${auth.actorName} تیکت جدید «${created.subject}» را در ServiceDesk Plus ثبت کرد.`,
+      description_en: `Operator ${auth.actorName} created ticket #${created.displayId}: ${created.subject}`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: `#${created.displayId}`,
+      clientIp: auth.clientIp,
+      metadata: { connectorId, requestId: created.id, displayId: created.displayId },
+    }).catch(() => {});
+
+    return res.status(201).json({ success: true, ticket: created });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to create ServiceDesk Plus ticket',
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : err?.message || 'خطا در ایجاد تیکت جدید در ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/preferences', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const baseKey = resolveHomeDashboardUserKey(auth.user);
+    const prefKey = baseKey ? `sdp_prefs:${baseKey}` : '';
+    const saved = prefKey ? await getUserDashboardLayoutFromDb(prefKey) : null;
+    return res.json({
+      success: true,
+      preferences: saved && typeof saved === 'object' ? saved : null,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load ServiceDesk Plus filter preferences',
+      errorFa: 'خطا در بازیابی تنظیمات و فیلترهای ذخیره‌شده ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const baseKey = resolveHomeDashboardUserKey(auth.user);
+    const prefKey = baseKey ? `sdp_prefs:${baseKey}` : '';
+    if (!prefKey) {
+      return res.status(400).json({
+        success: false,
+        error: 'Unable to resolve authenticated user key.',
+        errorFa: 'شناسه کاربری معتبر یافت نشد.',
+      });
+    }
+    const rawPrefs = req.body?.preferences && typeof req.body.preferences === 'object' ? req.body.preferences : req.body;
+    if (!rawPrefs || typeof rawPrefs !== 'object') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid preferences payload.',
+        errorFa: 'ساختار تنظیمات فیلتر نامعتبر است.',
+      });
+    }
+
+    const sanitizedPayload = {
+      selectedConnectorId: String(rawPrefs.selectedConnectorId || '').slice(0, 120),
+      maxTickets: Math.min(1000, Math.max(50, Number(rawPrefs.maxTickets) || 300)),
+      refreshIntervalSec: [0, 30, 60, 120].includes(Number(rawPrefs.refreshIntervalSec))
+        ? Number(rawPrefs.refreshIntervalSec)
+        : 0,
+      rememberFilters: rawPrefs.rememberFilters !== false,
+      activeFilters:
+        rawPrefs.activeFilters && typeof rawPrefs.activeFilters === 'object'
+          ? rawPrefs.activeFilters
+          : null,
+      savedPresets: Array.isArray(rawPrefs.savedPresets)
+        ? rawPrefs.savedPresets.slice(0, 24)
+        : [],
+      activePresetId: rawPrefs.activePresetId ? String(rawPrefs.activePresetId).slice(0, 120) : null,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await saveUserDashboardLayoutInDb(prefKey, sanitizedPayload);
+    return res.json({ success: true, preferences: sanitizedPayload });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to save ServiceDesk Plus filter preferences',
+      errorFa: 'خطا در ذخیره فیلترها و تنظیمات ServiceDesk Plus',
+    });
+  }
+});
+
 
 

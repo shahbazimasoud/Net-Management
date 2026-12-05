@@ -1077,6 +1077,8 @@ export interface AccessPolicy {
   canViewHelpdeskFortigate?: boolean;
   canViewHelpdeskFortigateMonitor?: boolean;
   canExportHelpdeskFortigateReports?: boolean;
+  canViewManageEngineSdp?: boolean;
+  canManageManageEngineSdpTickets?: boolean;
   canRunHelpdeskDiagnostics?: boolean;
   canExecuteHelpdeskActions?: boolean;
   canViewHelpdeskEventViewer?: boolean;
@@ -9713,4 +9715,232 @@ export interface HomeDashboardTelemetryResponse {
   permissions: HomeDashboardPermissions;
   results: Record<string, HomeWidgetTelemetryResult>;
 }
+
+// ============================================================================
+// ManageEngine ServiceDesk Plus (ITSM Ticketing & Persisted Filters)
+// ============================================================================
+
+export type SdpStatusBucket =
+  | 'open'
+  | 'in_progress'
+  | 'on_hold'
+  | 'resolved'
+  | 'closed'
+  | 'other';
+
+export interface SdpConnectorSummary {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  authType: string;
+  username: string;
+  verifySsl: boolean;
+  lastTestStatus: string;
+  lastTestedAt: string | null;
+  tags: string[];
+  description: string;
+}
+
+export interface SdpNamedOption {
+  id: string;
+  name: string;
+  color?: string;
+  email?: string;
+  isClosed?: boolean;
+  bucket?: SdpStatusBucket;
+}
+
+export interface SdpTicketItem {
+  id: string;
+  displayId: string;
+  subject: string;
+  shortDescription: string;
+  status: {
+    id: string;
+    name: string;
+    color?: string;
+    isClosed: boolean;
+    bucket: SdpStatusBucket;
+  };
+  technician: {
+    id: string;
+    name: string;
+    email?: string;
+    isUnassigned: boolean;
+  };
+  requester: {
+    id: string;
+    name: string;
+    email?: string;
+    department?: string;
+  };
+  group: {
+    id: string;
+    name: string;
+  };
+  priority: {
+    id: string;
+    name: string;
+    color?: string;
+  };
+  category: string;
+  subcategory: string;
+  requestType: string;
+  site: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  lastResponseAt: string | null;
+  lastResponseAtMs: number | null;
+  lastResponseDisplay: string;
+  lastResponseSource: 'responded_time' | 'last_updated_time' | 'created_time' | 'none';
+  lastUpdatedAt: string | null;
+  lastUpdatedAtMs: number | null;
+  dueByAt: string | null;
+  dueByAtMs: number | null;
+  isOverdue: boolean;
+  isFirstResponseOverdue: boolean;
+  hasNotes: boolean;
+  hasConversation: boolean;
+  hasUnrepliedResponse: boolean;
+}
+
+export interface SdpTechnicianStatusCount {
+  name: string;
+  count: number;
+  color?: string;
+  bucket: SdpStatusBucket;
+}
+
+export interface SdpTechnicianStat {
+  technicianId: string;
+  technicianName: string;
+  email: string;
+  isUnassigned: boolean;
+  total: number;
+  activeCount: number;
+  openCount: number;
+  inProgressCount: number;
+  onHoldCount: number;
+  resolvedClosedCount: number;
+  overdueCount: number;
+  unansweredCount: number;
+  latestTicketAt: string | null;
+  statusBreakdown: SdpTechnicianStatusCount[];
+}
+
+export interface SdpOverviewPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  fetchedAt: string;
+  latencyMs: number;
+  totalAvailableInSdp: number;
+  loadedCount: number;
+  truncated: boolean;
+  tickets: SdpTicketItem[];
+  technicianStats: SdpTechnicianStat[];
+  summary: {
+    total: number;
+    active: number;
+    open: number;
+    inProgress: number;
+    onHold: number;
+    resolvedClosed: number;
+    unassigned: number;
+    overdue: number;
+    unanswered: number;
+    activeTechnicians: number;
+  };
+  facets: {
+    statuses: SdpNamedOption[];
+    technicians: SdpNamedOption[];
+    priorities: SdpNamedOption[];
+    groups: SdpNamedOption[];
+  };
+  warnings: string[];
+}
+
+export interface SdpConversationEntry {
+  id: string;
+  type: 'reply' | 'notification' | 'conversation';
+  senderName: string;
+  senderEmail: string;
+  toEmails: string[];
+  subject: string;
+  content: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  isTechnician: boolean;
+}
+
+export interface SdpNoteEntry {
+  id: string;
+  addedBy: string;
+  content: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  showToRequester: boolean;
+}
+
+export interface SdpTicketDetailPayload {
+  ticket: SdpTicketItem;
+  description: string;
+  resolution: {
+    content: string;
+    submittedOn: string | null;
+    submittedBy: string;
+  } | null;
+  conversations: SdpConversationEntry[];
+  notes: SdpNoteEntry[];
+  warnings: string[];
+}
+
+export interface ManageEngineSdpFilterState {
+  search: string;
+  statuses: string[];
+  technicians: string[];
+  priorities: string[];
+  groups: string[];
+  overdueOnly: boolean;
+  unassignedOnly: boolean;
+  unansweredOnly: boolean;
+  hideClosed: boolean;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: 'all' | 'today' | '7d' | '30d' | 'custom';
+  dateFrom: string;
+  dateTo: string;
+  sortBy:
+    | 'created_desc'
+    | 'created_asc'
+    | 'last_response_desc'
+    | 'last_response_asc'
+    | 'id_desc';
+}
+
+export interface ManageEngineSdpSavedPreset {
+  id: string;
+  name: string;
+  filters: ManageEngineSdpFilterState;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export interface ManageEngineSdpUserPreferences {
+  selectedConnectorId: string;
+  maxTickets: number;
+  refreshIntervalSec: 0 | 30 | 60 | 120;
+  rememberFilters: boolean;
+  activeFilters: ManageEngineSdpFilterState;
+  savedPresets: ManageEngineSdpSavedPreset[];
+  activePresetId: string | null;
+  updatedAt?: string | null;
+}
+
 

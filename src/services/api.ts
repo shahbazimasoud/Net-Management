@@ -16,6 +16,11 @@ import {
   HomeWidgetConfig,
   HomeDashboardPermissions,
   HomeDashboardTelemetryResponse,
+  SdpConnectorSummary,
+  SdpOverviewPayload,
+  SdpTicketDetailPayload,
+  SdpTicketItem,
+  ManageEngineSdpUserPreferences,
   SslCertificateItem,
   SslCertificatesSummary,
   SslCertificateProbeResult,
@@ -15286,6 +15291,191 @@ export async function saveUserSidebarPreferences(prefs: {
   }
   return res.json();
 }
+
+// ============================================================================
+// ManageEngine ServiceDesk Plus (ITSM Ticketing & Persistent Filter Presets)
+// ============================================================================
+
+export async function fetchManageEngineSdpConnectors(): Promise<{
+  success: boolean;
+  connectors: SdpConnectorSummary[];
+  canManageTickets: boolean;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/connectors`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ManageEngine ServiceDesk Plus connectors');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpOverview(params?: {
+  connectorId?: string;
+  maxTickets?: number;
+  force?: boolean;
+}): Promise<{
+  success: boolean;
+  overview: SdpOverviewPayload;
+  canManageTickets: boolean;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.connectorId) qs.set('connectorId', params.connectorId);
+  if (params?.maxTickets) qs.set('maxTickets', String(params.maxTickets));
+  if (params?.force) qs.set('force', '1');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets${suffix}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch ServiceDesk Plus tickets');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpTicketDetail(
+  ticketId: string,
+  connectorId?: string
+): Promise<{
+  success: boolean;
+  detail: SdpTicketDetailPayload;
+  canManageTickets: boolean;
+}> {
+  const qs = connectorId ? `?connectorId=${encodeURIComponent(connectorId)}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/${encodeURIComponent(ticketId)}${qs}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus ticket details');
+  }
+  return res.json();
+}
+
+export async function updateManageEngineSdpTicket(
+  ticketId: string,
+  payload: {
+    connectorId: string;
+    statusName?: string;
+    statusId?: string;
+    technicianName?: string;
+    technicianId?: string;
+    unassign?: boolean;
+    priorityName?: string;
+    priorityId?: string;
+    groupName?: string;
+    groupId?: string;
+  }
+): Promise<{ success: boolean; ticket: SdpTicketItem }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/${encodeURIComponent(ticketId)}`,
+    {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to update ServiceDesk Plus ticket');
+  }
+  return res.json();
+}
+
+export async function replyManageEngineSdpTicket(
+  ticketId: string,
+  payload: {
+    connectorId: string;
+    mode: 'reply' | 'note';
+    content: string;
+    toEmails?: string[];
+    showToRequester?: boolean;
+  }
+): Promise<{ success: boolean }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/${encodeURIComponent(ticketId)}/reply`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to post response to ServiceDesk Plus ticket');
+  }
+  return res.json();
+}
+
+export async function createManageEngineSdpTicket(payload: {
+  connectorId: string;
+  subject: string;
+  description: string;
+  requesterName?: string;
+  requesterEmail?: string;
+  technicianName?: string;
+  technicianId?: string;
+  statusName?: string;
+  priorityName?: string;
+  groupName?: string;
+}): Promise<{ success: boolean; ticket: SdpTicketItem }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to create ServiceDesk Plus ticket');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpPreferences(): Promise<{
+  success: boolean;
+  preferences: Partial<ManageEngineSdpUserPreferences> | null;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/preferences`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus preferences');
+  }
+  return res.json();
+}
+
+export async function saveManageEngineSdpPreferences(
+  preferences: ManageEngineSdpUserPreferences
+): Promise<{ success: boolean; preferences: ManageEngineSdpUserPreferences }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/preferences`,
+    {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preferences }),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to save ServiceDesk Plus preferences');
+  }
+  return res.json();
+}
+
 
 
 

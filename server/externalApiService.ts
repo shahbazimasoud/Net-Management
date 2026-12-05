@@ -121,6 +121,11 @@ export function buildTargetUrlWithPath(baseUrl: string, relativePath?: string): 
     baseParsed.pathname = baseParsed.pathname.replace(/\/api\/v2(?:\/.*)?$/i, '') || '/';
     baseParsed.search = '';
   }
+  // Guard against accidental /api/v3 duplication (e.g. ManageEngine ServiceDesk Plus API v3 URLs)
+  if (/^\/api\/v3(?:\/|$)/i.test(cleanRel) && /\/api\/v3(?:\/.*)?$/i.test(baseParsed.pathname)) {
+    baseParsed.pathname = baseParsed.pathname.replace(/\/api\/v3(?:\/.*)?$/i, '') || '/';
+    baseParsed.search = '';
+  }
   const cleanBase = baseParsed.toString().replace(/\/+$/, '');
   return validateExternalApiUrl(`${cleanBase}${cleanRel}`);
 }

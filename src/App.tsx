@@ -70,6 +70,7 @@ const HelpDeskAdComputersView = lazy(() => import('./components/HelpDeskAdComput
 const HelpDeskSwitchLocatorView = lazy(() => import('./components/HelpDeskSwitchLocatorView').then((m) => ({ default: m.HelpDeskSwitchLocatorView })));
 const HelpDeskFortigateView = lazy(() => import('./components/HelpDeskFortigateView').then((m) => ({ default: m.HelpDeskFortigateView })));
 const HelpDeskFortigateMonitorView = lazy(() => import('./components/HelpDeskFortigateMonitorView').then((m) => ({ default: m.HelpDeskFortigateMonitorView })));
+const ManageEngineSdpView = lazy(() => import('./components/ManageEngineSdpView').then((m) => ({ default: m.ManageEngineSdpView })));
 const IpSubnetModal = lazy(() => import('./components/tools/IpSubnetModal').then((m) => ({ default: m.IpSubnetModal })));
 const PasswordGeneratorModal = lazy(() => import('./components/tools/PasswordGeneratorModal').then((m) => ({ default: m.PasswordGeneratorModal })));
 const PortScannerModal = lazy(() => import('./components/tools/PortScannerModal').then((m) => ({ default: m.PortScannerModal })));
@@ -544,6 +545,7 @@ export default function App() {
         'helpdesk-switch-locator',
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
+        'manageengine-sdp',
         'ports',
         'scanner',
         'templates',
@@ -2652,6 +2654,31 @@ export default function App() {
               onNavigateToFortigateInspector={
                 isTabAllowed('helpdesk-fortigate', effectivePolicy, user)
                   ? () => setActiveTab('helpdesk-fortigate')
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'manageengine-sdp' && (
+            <ManageEngineSdpView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToApiSettings={
+                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+              }
+              onNavigateToHelpdeskUsers={
+                isTabAllowed('helpdesk-users', effectivePolicy, user)
+                  ? () => setActiveTab('helpdesk-users')
+                  : undefined
+              }
+              onInvestigateAdUser={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? (username) => {
+                      setActiveTab('helpdesk-ad-investigator');
+                      handoffAndInvestigateFromAdAudit(username);
+                    }
                   : undefined
               }
             />

@@ -320,6 +320,21 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
       canExportHelpdeskFortigateReports:
         initialPolicy.canExportHelpdeskFortigateReports ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      canViewManageEngineSdp:
+        initialPolicy.canViewManageEngineSdp ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdesk ||
+            initialPolicy.canViewHelpdeskFortigate
+        ),
+      canManageManageEngineSdpTickets:
+        initialPolicy.canManageManageEngineSdpTickets ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canExecuteHelpdeskActions)
+        ),
       canRunHelpdeskDiagnostics:
         initialPolicy.canRunHelpdeskDiagnostics ??
         Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -4732,6 +4747,34 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'دسترسی به آمار کلی فایروال، لیست کاربران آنلاین/VPN و سایت‌های پربازدید را منحصراً در اختیار کارشناسان مجاز هلپ‌دسک و NOC قرار می‌دهد.',
                         practicalExampleEn: 'Enable for HelpDesk Leads, NOC Operators, Security Analysts, and Administrators',
                         practicalExampleFa: 'برای سرپرستان هلپ‌دسک، اپراتورهای NOC، تیم امنیت و مدیران شبکه فعال شود',
+                      },
+                      {
+                        key: 'canViewManageEngineSdp',
+                        labelEn: 'ManageEngine (ServiceDesk Plus Ticketing)',
+                        labelFa: 'ManageEngine: مشاهده تیکت‌ها و وضعیت کارشناسان (ServiceDesk Plus)',
+                        descEn: 'Access ManageEngine ServiceDesk Plus workspace, technician ticket workload breakdown, and persistent ticket filters',
+                        descFa: 'دسترسی به صفحه ManageEngine ServiceDesk Plus برای مشاهده تیکت‌ها، آمار هر کارشناس، فیلترهای دائمی و سوابق پاسخ',
+                        icon: Headphones,
+                        whatIsItEn: 'Controls sidebar visibility and read access for the ManageEngine ServiceDesk Plus ITSM dashboard.',
+                        whatIsItFa: 'مجوز مشاهده منوی ManageEngine -> Service Desk Plus و دریافت لیست تیکت‌ها، آمار کارشناسان و فیلترهای ذخیره‌شده.',
+                        whyNeededEn: 'Allows HelpDesk and operations staff to monitor SDP ticket queues and technician workload directly inside the portal without needing raw SDP API credentials.',
+                        whyNeededFa: 'به تیم پشتیبانی امکان می‌دهد صف تیکت‌ها، وضعیت هر کارشناس و تاریخچه پاسخ‌ها را مستقیماً در پنل بررسی کنند بدون آنکه کلید API افشا شود.',
+                        practicalExampleEn: 'Enable for HelpDesk Engineers, Team Leads, NOC Staff, and Administrators',
+                        practicalExampleFa: 'برای کارشناسان هلپ‌دسک، سرپرستان تیم پشتیبانی، NOC و مدیران سیستم فعال شود',
+                      },
+                      {
+                        key: 'canManageManageEngineSdpTickets',
+                        labelEn: 'ManageEngine (Edit, Reply & Create SDP Tickets)',
+                        labelFa: 'ManageEngine: ویرایش وضعیت، ارجاع، پاسخ و ثبت تیکت (ServiceDesk Plus)',
+                        descEn: 'Update ticket status/technician/priority, send replies or private notes, and create new ServiceDesk Plus requests',
+                        descFa: 'مجوز تغییر وضعیت یا کارشناس تیکت، ارسال پاسخ یا یادداشت داخلی و ایجاد تیکت جدید در ManageEngine ServiceDesk Plus',
+                        icon: Headphones,
+                        whatIsItEn: 'Controls write operations (assign technician, change status/priority, post replies/notes, create requests) via the SDP REST API connector.',
+                        whatIsItFa: 'مجوز اجرای عملیات تغییری روی تیکت‌های ServiceDesk Plus از جمله ارجاع به کارشناس، تغییر وضعیت/اولویت، ارسال پاسخ و ثبت تیکت جدید.',
+                        whyNeededEn: 'Separates read-only ticket visibility from live ITSM ticket mutations so observers cannot alter ticket states or reply to requesters.',
+                        whyNeededFa: 'دسترسی صرفاً مشاهده را از عملیات تغییر تیکت و ارسال پاسخ به درخواست‌کنندگان جدا می‌کند تا ناظران نتوانند تیکتی را تغییر دهند.',
+                        practicalExampleEn: 'Enable for active HelpDesk Technicians and Support Leads; leave disabled for read-only auditors',
+                        practicalExampleFa: 'برای کارشناسان فعال هلپ‌دسک و سرپرستان پشتیبانی فعال شود و برای نقش‌های فقط خواندنی غیرفعال بماند',
                       },
                       {
                         key: 'canBulkConfigureDevices',

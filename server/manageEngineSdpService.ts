@@ -1,0 +1,1325 @@
+import { invokeExternalApiConnector } from './externalApiService';
+import { listExternalApiIntegrationsRawFromDb } from './db';
+
+export interface SdpConnectorSummary {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  authType: string;
+  username: string;
+  verifySsl: boolean;
+  lastTestStatus: string;
+  lastTestedAt: string | null;
+  tags: string[];
+  description: string;
+}
+
+export type SdpStatusBucket =
+  | 'open'
+  | 'in_progress'
+  | 'on_hold'
+  | 'resolved'
+  | 'closed'
+  | 'other';
+
+export interface SdpNamedOption {
+  id: string;
+  name: string;
+  color?: string;
+  email?: string;
+  isClosed?: boolean;
+  bucket?: SdpStatusBucket;
+}
+
+export interface SdpTicketItem {
+  id: string;
+  displayId: string;
+  subject: string;
+  shortDescription: string;
+  status: {
+    id: string;
+    name: string;
+    color?: string;
+    isClosed: boolean;
+    bucket: SdpStatusBucket;
+  };
+  technician: {
+    id: string;
+    name: string;
+    email?: string;
+    isUnassigned: boolean;
+  };
+  requester: {
+    id: string;
+    name: string;
+    email?: string;
+    department?: string;
+  };
+  group: {
+    id: string;
+    name: string;
+  };
+  priority: {
+    id: string;
+    name: string;
+    color?: string;
+  };
+  category: string;
+  subcategory: string;
+  requestType: string;
+  site: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  lastResponseAt: string | null;
+  lastResponseAtMs: number | null;
+  lastResponseDisplay: string;
+  lastResponseSource: 'responded_time' | 'last_updated_time' | 'created_time' | 'none';
+  lastUpdatedAt: string | null;
+  lastUpdatedAtMs: number | null;
+  dueByAt: string | null;
+  dueByAtMs: number | null;
+  isOverdue: boolean;
+  isFirstResponseOverdue: boolean;
+  hasNotes: boolean;
+  hasConversation: boolean;
+  hasUnrepliedResponse: boolean;
+}
+
+export interface SdpTechnicianStatusCount {
+  name: string;
+  count: number;
+  color?: string;
+  bucket: SdpStatusBucket;
+}
+
+export interface SdpTechnicianStat {
+  technicianId: string;
+  technicianName: string;
+  email: string;
+  isUnassigned: boolean;
+  total: number;
+  activeCount: number;
+  openCount: number;
+  inProgressCount: number;
+  onHoldCount: number;
+  resolvedClosedCount: number;
+  overdueCount: number;
+  unansweredCount: number;
+  latestTicketAt: string | null;
+  statusBreakdown: SdpTechnicianStatusCount[];
+}
+
+export interface SdpOverviewPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  fetchedAt: string;
+  latencyMs: number;
+  totalAvailableInSdp: number;
+  loadedCount: number;
+  truncated: boolean;
+  tickets: SdpTicketItem[];
+  technicianStats: SdpTechnicianStat[];
+  summary: {
+    total: number;
+    active: number;
+    open: number;
+    inProgress: number;
+    onHold: number;
+    resolvedClosed: number;
+    unassigned: number;
+    overdue: number;
+    unanswered: number;
+    activeTechnicians: number;
+  };
+  facets: {
+    statuses: SdpNamedOption[];
+    technicians: SdpNamedOption[];
+    priorities: SdpNamedOption[];
+    groups: SdpNamedOption[];
+  };
+  warnings: string[];
+}
+
+export interface SdpConversationEntry {
+  id: string;
+  type: 'reply' | 'notification' | 'conversation';
+  senderName: string;
+  senderEmail: string;
+  toEmails: string[];
+  subject: string;
+  content: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  isTechnician: boolean;
+}
+
+export interface SdpNoteEntry {
+  id: string;
+  addedBy: string;
+  content: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  showToRequester: boolean;
+}
+
+export interface SdpTicketDetailPayload {
+  ticket: SdpTicketItem;
+  description: string;
+  resolution: {
+    content: string;
+    submittedOn: string | null;
+    submittedBy: string;
+  } | null;
+  conversations: SdpConversationEntry[];
+  notes: SdpNoteEntry[];
+  warnings: string[];
+}
+
+export class SdpApiServiceError extends Error {
+  status: number;
+  errorFa: string;
+
+  constructor(message: string, status = 502, errorFa?: string) {
+    super(message);
+    this.name = 'SdpApiServiceError';
+    this.status = status;
+    this.errorFa = errorFa || message;
+  }
+}
+
+const OVERVIEW_CACHE_TTL_MS = 20_000;
+const overviewCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    payload: SdpOverviewPayload;
+  }
+>();
+
+export function invalidateSdpOverviewCache(connectorId?: string): void {
+  if (!connectorId) {
+    overviewCache.clear();
+    return;
+  }
+  for (const key of overviewCache.keys()) {
+    if (key.startsWith(`${connectorId}::`)) {
+      overviewCache.delete(key);
+    }
+  }
+}
+
+export async function listAvailableSdpConnectors(): Promise<SdpConnectorSummary[]> {
+  const all = await listExternalApiIntegrationsRawFromDb();
+  return all
+    .filter((rec) => rec.enabled && rec.provider === 'manageengine_sdp')
+    .map((rec) => ({
+      id: rec.id,
+      name: rec.name,
+      slug: rec.slug,
+      baseUrl: rec.baseUrl,
+      authType: rec.authType,
+      username: rec.username || '',
+      verifySsl: rec.verifySsl,
+      lastTestStatus: rec.lastTestStatus,
+      lastTestedAt: rec.lastTestedAt,
+      tags: Array.isArray(rec.tags) ? rec.tags : [],
+      description: rec.description || '',
+    }));
+}
+
+function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    nbsp: ' ',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    '#39': "'",
+    ndash: '-',
+    mdash: '—',
+    hellip: '...',
+    zwnj: '\u200c',
+  };
+  return input.replace(/&([a-zA-Z0-9#]+);/g, (full, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const cp = Number.parseInt(entity.slice(2), 16);
+      return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : ' ';
+    }
+    if (entity.startsWith('#')) {
+      const cp = Number.parseInt(entity.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : ' ';
+    }
+    const lower = entity.toLowerCase();
+    return named[lower] !== undefined ? named[lower] : full;
+  });
+}
+
+export function htmlToSafePlainText(raw: unknown, maxLen = 8000): string {
+  if (raw === null || raw === undefined) return '';
+  let text = String(raw);
+  if (!text.trim()) return '';
+
+  // Remove script/style blocks completely before stripping tags
+  text = text
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, ' ');
+
+  text = decodeHtmlEntities(text);
+  text = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  if (text.length > maxLen) {
+    return `${text.slice(0, maxLen).trim()}...`;
+  }
+  return text;
+}
+
+function parseSdpTimestamp(raw: any): {
+  iso: string | null;
+  ms: number | null;
+  display: string;
+} {
+  if (!raw) return { iso: null, ms: null, display: '' };
+
+  let rawVal: any = raw;
+  let displayVal = '';
+
+  if (typeof raw === 'object') {
+    displayVal = String(raw.display_value ?? raw.displayValue ?? '').trim();
+    rawVal = raw.value ?? raw.epoch ?? raw.time ?? null;
+  }
+
+  let ms: number | null = null;
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+    ms = rawVal < 1e12 ? rawVal * 1000 : rawVal;
+  } else if (typeof rawVal === 'string' && rawVal.trim()) {
+    const trimmed = rawVal.trim();
+    if (/^\d{10,16}$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        ms = n < 1e12 ? n * 1000 : n;
+      }
+    } else {
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        ms = parsed;
+      }
+    }
+  }
+
+  if (ms === null && displayVal) {
+    const parsed = Date.parse(displayVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      ms = parsed;
+    }
+  }
+
+  const iso = ms !== null ? new Date(ms).toISOString() : null;
+  return {
+    iso,
+    ms,
+    display: displayVal || (iso ? iso.slice(0, 16).replace('T', ' ') : ''),
+  };
+}
+
+function classifyStatusBucket(statusName: string, stopTimer?: boolean): SdpStatusBucket {
+  const s = statusName.trim().toLowerCase();
+  if (!s) return 'other';
+  if (/(close|closed|cancel|cancelled|canceled|reject|rejected|بسته|لغو)/i.test(s)) {
+    return 'closed';
+  }
+  if (/(resolv|resolved|complete|completed|done|حل شده|رفع شده)/i.test(s)) {
+    return 'resolved';
+  }
+  if (/(hold|pending|wait|waiting|paused|تعلیق|انتظار|توقف)/i.test(s) || stopTimer) {
+    return 'on_hold';
+  }
+  if (/(progress|working|assigned|investigat|reopen|در حال بررسی|در دست اقدام|بازگشایی)/i.test(s)) {
+    return 'in_progress';
+  }
+  if (/(open|new|submit|created|باز|جدید|ثبت)/i.test(s)) {
+    return 'open';
+  }
+  return 'other';
+}
+
+function extractSdpResponseError(json: any, httpCode: number, rawText?: string): string | null {
+  if (json && typeof json === 'object') {
+    const respStatus = json.response_status;
+    if (respStatus && typeof respStatus === 'object') {
+      const st = String(respStatus.status || '').toLowerCase();
+      const code = Number(respStatus.status_code || 0);
+      if (st === 'failed' || (Number.isFinite(code) && code >= 4000)) {
+        const msgs = Array.isArray(respStatus.messages)
+          ? respStatus.messages
+              .map((m: any) => {
+                const msgText = String(m?.message || '').trim();
+                const field = Array.isArray(m?.fields) && m.fields.length > 0 ? ` (${m.fields.join(', ')})` : '';
+                return msgText ? `${msgText}${field}` : '';
+              })
+              .filter(Boolean)
+          : [];
+        return msgs.join('; ') || `ManageEngine SDP returned status_code ${code || 'error'}`;
+      }
+    }
+  }
+  if (httpCode >= 400) {
+    const snippet = htmlToSafePlainText(rawText || '', 260);
+    return `HTTP ${httpCode}${snippet ? `: ${snippet}` : ''}`;
+  }
+  return null;
+}
+
+function normalizeSdpTicket(raw: any): SdpTicketItem {
+  const id = String(raw?.id ?? raw?.workorderid ?? '').trim();
+  const displayId = String(raw?.display_id ?? raw?.displayId ?? id).trim() || id;
+  const subject = htmlToSafePlainText(raw?.subject || raw?.title || `#${displayId}`, 320) || `#${displayId}`;
+  const shortDescription = htmlToSafePlainText(
+    raw?.short_description ?? raw?.description ?? '',
+    280
+  );
+
+  const statusObj = raw?.status && typeof raw.status === 'object' ? raw.status : null;
+  const statusName = String(statusObj?.name ?? raw?.status ?? 'Open').trim() || 'Open';
+  const statusId = String(statusObj?.id ?? statusName).trim();
+  const statusColor = statusObj?.color ? String(statusObj.color).trim() : undefined;
+  const stopTimer = Boolean(statusObj?.stop_timer);
+  const bucket = classifyStatusBucket(statusName, stopTimer);
+  const isClosed =
+    bucket === 'closed' ||
+    bucket === 'resolved' ||
+    Boolean(raw?.completed_time) ||
+    Boolean(raw?.resolved_time);
+
+  const techObj = raw?.technician && typeof raw.technician === 'object' ? raw.technician : null;
+  const techNameRaw = String(techObj?.name ?? (typeof raw?.technician === 'string' ? raw.technician : '')).trim();
+  const techIdRaw = String(techObj?.id ?? '').trim();
+  const isUnassigned = !techNameRaw || /^(unassigned|none|-|null)$/i.test(techNameRaw);
+  const technician = {
+    id: isUnassigned ? '__unassigned__' : techIdRaw || techNameRaw.toLowerCase(),
+    name: isUnassigned ? 'Unassigned' : techNameRaw,
+    email: techObj?.email_id ? String(techObj.email_id).trim() : undefined,
+    isUnassigned,
+  };
+
+  const reqObj = raw?.requester && typeof raw.requester === 'object' ? raw.requester : null;
+  const requester = {
+    id: String(reqObj?.id ?? reqObj?.email_id ?? reqObj?.name ?? '').trim(),
+    name: String(reqObj?.name ?? raw?.requester ?? '-').trim() || '-',
+    email: reqObj?.email_id ? String(reqObj.email_id).trim() : undefined,
+    department: reqObj?.department?.name ? String(reqObj.department.name).trim() : undefined,
+  };
+
+  const groupObj = raw?.group && typeof raw.group === 'object' ? raw.group : null;
+  const groupName = String(groupObj?.name ?? (typeof raw?.group === 'string' ? raw.group : '')).trim();
+  const group = {
+    id: String(groupObj?.id ?? groupName).trim(),
+    name: groupName || '-',
+  };
+
+  const prioObj = raw?.priority && typeof raw.priority === 'object' ? raw.priority : null;
+  const prioName = String(prioObj?.name ?? (typeof raw?.priority === 'string' ? raw.priority : '')).trim() || '-';
+  const priority = {
+    id: String(prioObj?.id ?? prioName).trim(),
+    name: prioName,
+    color: prioObj?.color ? String(prioObj.color).trim() : undefined,
+  };
+
+  const category = String(raw?.category?.name ?? raw?.category ?? '').trim();
+  const subcategory = String(raw?.subcategory?.name ?? raw?.subcategory ?? '').trim();
+  const requestType = String(raw?.request_type?.name ?? raw?.request_type ?? '').trim();
+  const site = String(raw?.site?.name ?? raw?.site ?? '').trim();
+
+  const created = parseSdpTimestamp(raw?.created_time);
+  const responded = parseSdpTimestamp(raw?.responded_time);
+  const lastUpdated = parseSdpTimestamp(raw?.last_updated_time ?? raw?.updated_time);
+  const dueBy = parseSdpTimestamp(raw?.due_by_time);
+
+  // Last Response resolution order:
+  // 1) responded_time (first/latest response timestamp in SDP)
+  // 2) last_updated_time (updated when requester/tech replies or ticket updates)
+  // 3) none (explicitly show "No response yet" if neither differs or responded_time missing)
+  let lastResponseAt: string | null = null;
+  let lastResponseAtMs: number | null = null;
+  let lastResponseDisplay = '';
+  let lastResponseSource: SdpTicketItem['lastResponseSource'] = 'none';
+
+  if (responded.ms && lastUpdated.ms) {
+    if (lastUpdated.ms >= responded.ms) {
+      lastResponseAt = lastUpdated.iso;
+      lastResponseAtMs = lastUpdated.ms;
+      lastResponseDisplay = lastUpdated.display;
+      lastResponseSource = lastUpdated.ms === responded.ms ? 'responded_time' : 'last_updated_time';
+    } else {
+      lastResponseAt = responded.iso;
+      lastResponseAtMs = responded.ms;
+      lastResponseDisplay = responded.display;
+      lastResponseSource = 'responded_time';
+    }
+  } else if (responded.ms) {
+    lastResponseAt = responded.iso;
+    lastResponseAtMs = responded.ms;
+    lastResponseDisplay = responded.display;
+    lastResponseSource = 'responded_time';
+  } else if (lastUpdated.ms && (!created.ms || lastUpdated.ms > created.ms)) {
+    lastResponseAt = lastUpdated.iso;
+    lastResponseAtMs = lastUpdated.ms;
+    lastResponseDisplay = lastUpdated.display;
+    lastResponseSource = 'last_updated_time';
+  }
+
+  const isOverdue = Boolean(raw?.is_overdue);
+  const isFirstResponseOverdue = Boolean(raw?.is_first_response_overdue);
+  const hasNotes = Boolean(raw?.has_notes);
+  const hasConversation = Boolean(raw?.has_conversation);
+  const hasUnrepliedResponse = !responded.ms && !isClosed;
+
+  return {
+    id,
+    displayId,
+    subject,
+    shortDescription,
+    status: {
+      id: statusId,
+      name: statusName,
+      color: statusColor,
+      isClosed,
+      bucket,
+    },
+    technician,
+    requester,
+    group,
+    priority,
+    category,
+    subcategory,
+    requestType,
+    site,
+    createdAt: created.iso,
+    createdAtMs: created.ms,
+    createdDisplay: created.display,
+    lastResponseAt,
+    lastResponseAtMs,
+    lastResponseDisplay,
+    lastResponseSource,
+    lastUpdatedAt: lastUpdated.iso,
+    lastUpdatedAtMs: lastUpdated.ms,
+    dueByAt: dueBy.iso,
+    dueByAtMs: dueBy.ms,
+    isOverdue,
+    isFirstResponseOverdue,
+    hasNotes,
+    hasConversation,
+    hasUnrepliedResponse,
+  };
+}
+
+function buildSdpInputQuery(listInfo: Record<string, any>): Record<string, string> {
+  return {
+    input_data: JSON.stringify({ list_info: listInfo }),
+  };
+}
+
+async function fetchSdpLookupList(
+  connectorId: string,
+  relativePath: string,
+  collectionKey: string,
+  rowCount = 200
+): Promise<any[]> {
+  try {
+    const resp = await invokeExternalApiConnector<any>(connectorId, {
+      method: 'GET',
+      relativePath,
+      query: buildSdpInputQuery({
+        row_count: rowCount,
+        start_index: 1,
+      }),
+      headers: {
+        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+      },
+      timeoutMs: 12000,
+    });
+    if (!resp.ok || !resp.data) return [];
+    const list = resp.data[collectionKey];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+async function sendSdpMutation(
+  connectorId: string,
+  method: 'POST' | 'PUT',
+  relativePath: string,
+  inputDataPayload: Record<string, any>
+): Promise<any> {
+  const formBody = `input_data=${encodeURIComponent(JSON.stringify(inputDataPayload))}`;
+  let resp = await invokeExternalApiConnector<any>(connectorId, {
+    method,
+    relativePath,
+    headers: {
+      Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    },
+    body: formBody,
+    timeoutMs: 20000,
+  });
+
+  // Fallback: some proxies / API gateways expect JSON body instead of form-urlencoded
+  if (!resp.ok && (resp.httpCode === 400 || resp.httpCode === 415)) {
+    const jsonResp = await invokeExternalApiConnector<any>(connectorId, {
+      method,
+      relativePath,
+      headers: {
+        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+        'Content-Type': 'application/json',
+      },
+      body: inputDataPayload,
+      timeoutMs: 20000,
+    });
+    if (jsonResp.ok) {
+      resp = jsonResp;
+    }
+  }
+
+  const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+  if (!resp.ok || errMsg) {
+    throw new SdpApiServiceError(
+      errMsg || `ManageEngine SDP returned HTTP ${resp.httpCode}`,
+      resp.httpCode === 401 || resp.httpCode === 403 ? 502 : resp.httpCode || 502,
+      errMsg
+        ? `خطا از سمت ManageEngine ServiceDesk Plus: ${errMsg}`
+        : `درخواست به ManageEngine ServiceDesk Plus با کد ${resp.httpCode} ناموفق بود.`
+    );
+  }
+  return resp.data;
+}
+
+export async function fetchSdpOverview(params: {
+  connectorId: string;
+  maxTickets?: number;
+  forceRefresh?: boolean;
+}): Promise<SdpOverviewPayload> {
+  const startedAt = Date.now();
+  const maxTickets = Math.min(1000, Math.max(50, Number(params.maxTickets) || 300));
+  const cacheKey = `${params.connectorId}::${maxTickets}`;
+
+  if (!params.forceRefresh) {
+    const cached = overviewCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.payload;
+    }
+  }
+
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const warnings: string[] = [];
+  const pageSize = 100;
+  const maxPages = Math.ceil(maxTickets / pageSize);
+  const rawRequests: any[] = [];
+  const seenIds = new Set<string>();
+  let totalAvailableInSdp = 0;
+  let truncated = false;
+
+  // Fetch lookup catalogs & first page of tickets concurrently
+  const [firstPageResp, rawTechs, rawStatuses, rawPriorities, rawGroups] = await Promise.all([
+    invokeExternalApiConnector<any>(connector.id, {
+      method: 'GET',
+      relativePath: '/api/v3/requests',
+      query: buildSdpInputQuery({
+        row_count: pageSize,
+        start_index: 1,
+        sort_field: 'created_time',
+        sort_order: 'desc',
+        get_total_count: true,
+      }),
+      headers: {
+        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+      },
+      timeoutMs: 25000,
+    }).catch((err: any) => {
+      throw new SdpApiServiceError(
+        err?.message || 'Failed to connect to ManageEngine ServiceDesk Plus API',
+        502,
+        `خطا در برقراری ارتباط با API سرویس‌دسک‌پلاس: ${err?.message || 'خطای شبکه'}`
+      );
+    }),
+    fetchSdpLookupList(connector.id, '/api/v3/technicians', 'technicians', 300),
+    fetchSdpLookupList(connector.id, '/api/v3/statuses', 'statuses', 100),
+    fetchSdpLookupList(connector.id, '/api/v3/priorities', 'priorities', 100),
+    fetchSdpLookupList(connector.id, '/api/v3/groups', 'groups', 150),
+  ]);
+
+  const firstErr = extractSdpResponseError(
+    firstPageResp.data,
+    firstPageResp.httpCode,
+    firstPageResp.rawText
+  );
+  if (!firstPageResp.ok || firstErr || !firstPageResp.data) {
+    throw new SdpApiServiceError(
+      firstErr || `ServiceDesk Plus API error (HTTP ${firstPageResp.httpCode})`,
+      firstPageResp.httpCode === 401 || firstPageResp.httpCode === 403 ? 502 : firstPageResp.httpCode || 502,
+      firstErr
+        ? `خطای دریافت تیکت‌ها از ManageEngine SDP: ${firstErr}`
+        : `خطای HTTP ${firstPageResp.httpCode} هنگام دریافت لیست تیکت‌ها از ManageEngine SDP`
+    );
+  }
+
+  const firstList: any[] = Array.isArray(firstPageResp.data.requests)
+    ? firstPageResp.data.requests
+    : [];
+  const firstListInfo = firstPageResp.data.list_info || {};
+  totalAvailableInSdp = Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
+
+  for (const r of firstList) {
+    const rid = String(r?.id ?? '').trim();
+    if (!rid || seenIds.has(rid)) continue;
+    seenIds.add(rid);
+    rawRequests.push(r);
+  }
+
+  let hasMore =
+    Boolean(firstListInfo.has_more_rows) ||
+    (firstList.length >= pageSize && rawRequests.length < maxTickets);
+
+  for (let page = 2; page <= maxPages && hasMore && rawRequests.length < maxTickets; page++) {
+    const startIndex = (page - 1) * pageSize + 1;
+    try {
+      const pageResp = await invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        query: buildSdpInputQuery({
+          row_count: pageSize,
+          start_index: startIndex,
+          sort_field: 'created_time',
+          sort_order: 'desc',
+        }),
+        headers: {
+          Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+        },
+        timeoutMs: 20000,
+      });
+      if (!pageResp.ok || !Array.isArray(pageResp.data?.requests)) {
+        warnings.push(`Stopped pagination cleanly at page ${page} (HTTP ${pageResp.httpCode}).`);
+        break;
+      }
+      const rows = pageResp.data.requests;
+      let addedOnPage = 0;
+      for (const r of rows) {
+        const rid = String(r?.id ?? '').trim();
+        if (!rid || seenIds.has(rid)) continue;
+        seenIds.add(rid);
+        rawRequests.push(r);
+        addedOnPage++;
+        if (rawRequests.length >= maxTickets) break;
+      }
+      const pInfo = pageResp.data.list_info || {};
+      hasMore = addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+    } catch (pageErr: any) {
+      warnings.push(`Pagination warning on page ${page}: ${pageErr?.message || 'timeout'}`);
+      break;
+    }
+  }
+
+  if (totalAvailableInSdp > rawRequests.length) {
+    truncated = true;
+  }
+
+  const tickets = rawRequests.slice(0, maxTickets).map(normalizeSdpTicket);
+
+  // Build Per-Technician Statistics
+  const techMap = new Map<
+    string,
+    {
+      stat: SdpTechnicianStat;
+      statusMap: Map<string, SdpTechnicianStatusCount>;
+      latestMs: number;
+    }
+  >();
+
+  // Seed technicians from catalog so even 0-ticket technicians show up in assignment dropdown (stats only keep techs with tickets or catalog? Keep techs with >=1 ticket + Unassigned cleanly, and put full catalog in facets)
+  const techEmailLookup = new Map<string, string>();
+  for (const rt of rawTechs) {
+    const tName = String(rt?.name || '').trim();
+    const tId = String(rt?.id || '').trim();
+    const tEmail = String(rt?.email_id || '').trim();
+    if (tName && tEmail) techEmailLookup.set(tName.toLowerCase(), tEmail);
+    if (tId && tEmail) techEmailLookup.set(tId, tEmail);
+  }
+
+  let totalOpen = 0;
+  let totalInProgress = 0;
+  let totalOnHold = 0;
+  let totalResolvedClosed = 0;
+  let totalUnassigned = 0;
+  let totalOverdue = 0;
+  let totalUnanswered = 0;
+
+  for (const tk of tickets) {
+    if (tk.status.bucket === 'open') totalOpen++;
+    else if (tk.status.bucket === 'in_progress') totalInProgress++;
+    else if (tk.status.bucket === 'on_hold') totalOnHold++;
+    else if (tk.status.bucket === 'resolved' || tk.status.bucket === 'closed') totalResolvedClosed++;
+
+    if (tk.technician.isUnassigned) totalUnassigned++;
+    if (tk.isOverdue && !tk.status.isClosed) totalOverdue++;
+    if (tk.hasUnrepliedResponse) totalUnanswered++;
+
+    const mapKey = tk.technician.isUnassigned
+      ? '__unassigned__'
+      : tk.technician.name.toLowerCase();
+    let entry = techMap.get(mapKey);
+    if (!entry) {
+      const resolvedEmail =
+        tk.technician.email ||
+        techEmailLookup.get(tk.technician.id) ||
+        techEmailLookup.get(tk.technician.name.toLowerCase()) ||
+        '';
+      entry = {
+        stat: {
+          technicianId: tk.technician.id,
+          technicianName: tk.technician.name,
+          email: resolvedEmail,
+          isUnassigned: tk.technician.isUnassigned,
+          total: 0,
+          activeCount: 0,
+          openCount: 0,
+          inProgressCount: 0,
+          onHoldCount: 0,
+          resolvedClosedCount: 0,
+          overdueCount: 0,
+          unansweredCount: 0,
+          latestTicketAt: null,
+          statusBreakdown: [],
+        },
+        statusMap: new Map(),
+        latestMs: 0,
+      };
+      techMap.set(mapKey, entry);
+    }
+
+    entry.stat.total++;
+    if (!tk.status.isClosed) entry.stat.activeCount++;
+    if (tk.status.bucket === 'open') entry.stat.openCount++;
+    else if (tk.status.bucket === 'in_progress') entry.stat.inProgressCount++;
+    else if (tk.status.bucket === 'on_hold') entry.stat.onHoldCount++;
+    else if (tk.status.bucket === 'resolved' || tk.status.bucket === 'closed') {
+      entry.stat.resolvedClosedCount++;
+    }
+    if (tk.isOverdue && !tk.status.isClosed) entry.stat.overdueCount++;
+    if (tk.hasUnrepliedResponse) entry.stat.unansweredCount++;
+
+    const refMs = tk.lastResponseAtMs || tk.createdAtMs || 0;
+    if (refMs > entry.latestMs) {
+      entry.latestMs = refMs;
+      entry.stat.latestTicketAt = new Date(refMs).toISOString();
+    }
+
+    const existingStatus = entry.statusMap.get(tk.status.name);
+    if (existingStatus) {
+      existingStatus.count++;
+    } else {
+      entry.statusMap.set(tk.status.name, {
+        name: tk.status.name,
+        count: 1,
+        color: tk.status.color,
+        bucket: tk.status.bucket,
+      });
+    }
+  }
+
+  const technicianStats: SdpTechnicianStat[] = Array.from(techMap.values())
+    .map((entry) => ({
+      ...entry.stat,
+      statusBreakdown: Array.from(entry.statusMap.values()).sort((a, b) => b.count - a.count),
+    }))
+    .sort((a, b) => {
+      if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      if (b.activeCount !== a.activeCount) return b.activeCount - a.activeCount;
+      return b.total - a.total;
+    });
+
+  // Merge catalog facets + observed ticket facets cleanly
+  const statusMap = new Map<string, SdpNamedOption>();
+  for (const rs of rawStatuses) {
+    const name = String(rs?.name || '').trim();
+    if (!name) continue;
+    const bucket = classifyStatusBucket(name, Boolean(rs?.stop_timer));
+    statusMap.set(name.toLowerCase(), {
+      id: String(rs?.id ?? name).trim(),
+      name,
+      color: rs?.color ? String(rs.color).trim() : undefined,
+      isClosed: bucket === 'closed' || bucket === 'resolved',
+      bucket,
+    });
+  }
+  for (const tk of tickets) {
+    const key = tk.status.name.toLowerCase();
+    if (!statusMap.has(key)) {
+      statusMap.set(key, {
+        id: tk.status.id,
+        name: tk.status.name,
+        color: tk.status.color,
+        isClosed: tk.status.isClosed,
+        bucket: tk.status.bucket,
+      });
+    }
+  }
+
+  const techFacetMap = new Map<string, SdpNamedOption>();
+  for (const rt of rawTechs) {
+    const name = String(rt?.name || '').trim();
+    if (!name) continue;
+    techFacetMap.set(name.toLowerCase(), {
+      id: String(rt?.id ?? name).trim(),
+      name,
+      email: rt?.email_id ? String(rt.email_id).trim() : undefined,
+    });
+  }
+  for (const tk of tickets) {
+    if (tk.technician.isUnassigned) continue;
+    const key = tk.technician.name.toLowerCase();
+    if (!techFacetMap.has(key)) {
+      techFacetMap.set(key, {
+        id: tk.technician.id,
+        name: tk.technician.name,
+        email: tk.technician.email,
+      });
+    }
+  }
+
+  const prioFacetMap = new Map<string, SdpNamedOption>();
+  for (const rp of rawPriorities) {
+    const name = String(rp?.name || '').trim();
+    if (!name) continue;
+    prioFacetMap.set(name.toLowerCase(), {
+      id: String(rp?.id ?? name).trim(),
+      name,
+      color: rp?.color ? String(rp.color).trim() : undefined,
+    });
+  }
+  for (const tk of tickets) {
+    if (!tk.priority.name || tk.priority.name === '-') continue;
+    const key = tk.priority.name.toLowerCase();
+    if (!prioFacetMap.has(key)) {
+      prioFacetMap.set(key, {
+        id: tk.priority.id,
+        name: tk.priority.name,
+        color: tk.priority.color,
+      });
+    }
+  }
+
+  const groupFacetMap = new Map<string, SdpNamedOption>();
+  for (const rg of rawGroups) {
+    const name = String(rg?.name || '').trim();
+    if (!name) continue;
+    groupFacetMap.set(name.toLowerCase(), {
+      id: String(rg?.id ?? name).trim(),
+      name,
+    });
+  }
+  for (const tk of tickets) {
+    if (!tk.group.name || tk.group.name === '-') continue;
+    const key = tk.group.name.toLowerCase();
+    if (!groupFacetMap.has(key)) {
+      groupFacetMap.set(key, {
+        id: tk.group.id,
+        name: tk.group.name,
+      });
+    }
+  }
+
+  const payload: SdpOverviewPayload = {
+    connector: {
+      id: connector.id,
+      name: connector.name,
+      slug: connector.slug,
+      baseUrl: connector.baseUrl,
+    },
+    fetchedAt: new Date().toISOString(),
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    totalAvailableInSdp,
+    loadedCount: tickets.length,
+    truncated,
+    tickets,
+    technicianStats,
+    summary: {
+      total: tickets.length,
+      active: totalOpen + totalInProgress + totalOnHold + (tickets.length - totalOpen - totalInProgress - totalOnHold - totalResolvedClosed),
+      open: totalOpen,
+      inProgress: totalInProgress,
+      onHold: totalOnHold,
+      resolvedClosed: totalResolvedClosed,
+      unassigned: totalUnassigned,
+      overdue: totalOverdue,
+      unanswered: totalUnanswered,
+      activeTechnicians: technicianStats.filter((t) => !t.isUnassigned).length,
+    },
+    facets: {
+      statuses: Array.from(statusMap.values()),
+      technicians: Array.from(techFacetMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      priorities: Array.from(prioFacetMap.values()),
+      groups: Array.from(groupFacetMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    },
+    warnings,
+  };
+
+  overviewCache.set(cacheKey, {
+    expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+    payload,
+  });
+
+  return payload;
+}
+
+export async function fetchSdpTicketDetail(params: {
+  connectorId: string;
+  requestId: string;
+}): Promise<SdpTicketDetailPayload> {
+  const cleanId = String(params.requestId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) {
+    throw new SdpApiServiceError('Invalid ServiceDesk Plus ticket ID.', 400, 'شناسه تیکت معتبر نیست.');
+  }
+
+  const warnings: string[] = [];
+  const [reqResp, convResp, notesResp] = await Promise.all([
+    invokeExternalApiConnector<any>(params.connectorId, {
+      method: 'GET',
+      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}`,
+      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
+      timeoutMs: 15000,
+    }),
+    invokeExternalApiConnector<any>(params.connectorId, {
+      method: 'GET',
+      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/conversations`,
+      query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
+      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
+      timeoutMs: 15000,
+    }).catch(() => null),
+    invokeExternalApiConnector<any>(params.connectorId, {
+      method: 'GET',
+      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
+      query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
+      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
+      timeoutMs: 15000,
+    }).catch(() => null),
+  ]);
+
+  const errMsg = extractSdpResponseError(reqResp.data, reqResp.httpCode, reqResp.rawText);
+  if (!reqResp.ok || errMsg || !reqResp.data?.request) {
+    throw new SdpApiServiceError(
+      errMsg || `Failed to load ticket #${cleanId} (HTTP ${reqResp.httpCode})`,
+      reqResp.httpCode === 404 ? 404 : 502,
+      errMsg
+        ? `خطا در دریافت جزئیات تیکت #${cleanId}: ${errMsg}`
+        : `دریافت جزئیات تیکت #${cleanId} ناموفق بود.`
+    );
+  }
+
+  const rawReq = reqResp.data.request;
+  const ticket = normalizeSdpTicket(rawReq);
+  const description = htmlToSafePlainText(rawReq.description ?? rawReq.short_description ?? '', 12000);
+
+  let resolution: SdpTicketDetailPayload['resolution'] = null;
+  if (rawReq.resolution && typeof rawReq.resolution === 'object' && rawReq.resolution.content) {
+    const subOn = parseSdpTimestamp(rawReq.resolution.submitted_on);
+    resolution = {
+      content: htmlToSafePlainText(rawReq.resolution.content, 6000),
+      submittedOn: subOn.display || subOn.iso,
+      submittedBy: String(rawReq.resolution.submitted_by?.name || '').trim(),
+    };
+  }
+
+  const conversations: SdpConversationEntry[] = [];
+  if (convResp && convResp.ok && Array.isArray(convResp.data?.conversations)) {
+    for (const c of convResp.data.conversations) {
+      const ts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+      const fromObj = c?.from && typeof c.from === 'object' ? c.from : c?.sender || {};
+      const senderName = String(
+        fromObj?.name || c?.sender_name || fromObj?.email_id || 'System'
+      ).trim();
+      const senderEmail = String(fromObj?.email_id || '').trim();
+      const toRaw = Array.isArray(c?.to) ? c.to : [];
+      const toEmails = toRaw
+        .map((x: any) => String(typeof x === 'string' ? x : x?.email_id || x?.name || '').trim())
+        .filter(Boolean);
+
+      conversations.push({
+        id: String(c?.id || `${ts.ms || conversations.length}`),
+        type: String(c?.type || '').toLowerCase().includes('notification') ? 'notification' : 'reply',
+        senderName,
+        senderEmail,
+        toEmails,
+        subject: htmlToSafePlainText(c?.subject || '', 240),
+        content: htmlToSafePlainText(c?.description ?? c?.content ?? '', 8000),
+        createdAt: ts.iso,
+        createdAtMs: ts.ms,
+        createdDisplay: ts.display,
+        isTechnician: Boolean(fromObj?.is_technician ?? c?.is_technician),
+      });
+    }
+  } else if (convResp && !convResp.ok) {
+    warnings.push(`Conversations endpoint returned HTTP ${convResp.httpCode}`);
+  }
+
+  const notes: SdpNoteEntry[] = [];
+  if (notesResp && notesResp.ok && Array.isArray(notesResp.data?.notes)) {
+    for (const n of notesResp.data.notes) {
+      const ts = parseSdpTimestamp(n?.added_time ?? n?.created_time);
+      notes.push({
+        id: String(n?.id || `${ts.ms || notes.length}`),
+        addedBy: String(n?.added_by?.name || n?.created_by?.name || 'Technician').trim(),
+        content: htmlToSafePlainText(n?.description ?? n?.content ?? '', 8000),
+        createdAt: ts.iso,
+        createdAtMs: ts.ms,
+        createdDisplay: ts.display,
+        showToRequester: Boolean(n?.show_to_requester),
+      });
+    }
+  } else if (notesResp && !notesResp.ok) {
+    warnings.push(`Notes endpoint returned HTTP ${notesResp.httpCode}`);
+  }
+
+  // Refine lastResponseAt if conversation/note is newer than summary metadata
+  const latestConvMs = conversations.reduce(
+    (max, item) => (item.createdAtMs && item.createdAtMs > max ? item.createdAtMs : max),
+    0
+  );
+  if (latestConvMs > (ticket.lastResponseAtMs || 0)) {
+    ticket.lastResponseAtMs = latestConvMs;
+    ticket.lastResponseAt = new Date(latestConvMs).toISOString();
+    ticket.lastResponseDisplay =
+      conversations.find((c) => c.createdAtMs === latestConvMs)?.createdDisplay ||
+      ticket.lastResponseAt.slice(0, 16).replace('T', ' ');
+    ticket.hasUnrepliedResponse = false;
+  }
+
+  conversations.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  notes.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+
+  return {
+    ticket,
+    description,
+    resolution,
+    conversations,
+    notes,
+    warnings,
+  };
+}
+
+export async function updateSdpTicket(params: {
+  connectorId: string;
+  requestId: string;
+  statusName?: string;
+  statusId?: string;
+  technicianName?: string;
+  technicianId?: string;
+  unassign?: boolean;
+  priorityName?: string;
+  priorityId?: string;
+  groupName?: string;
+  groupId?: string;
+}): Promise<SdpTicketItem> {
+  const cleanId = String(params.requestId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) {
+    throw new SdpApiServiceError('Invalid ServiceDesk Plus ticket ID.', 400, 'شناسه تیکت معتبر نیست.');
+  }
+
+  const requestPatch: Record<string, any> = {};
+  if (params.statusId || params.statusName) {
+    requestPatch.status = params.statusId
+      ? { id: params.statusId }
+      : { name: params.statusName };
+  }
+  if (params.unassign) {
+    requestPatch.technician = null;
+  } else if (params.technicianId && params.technicianId !== '__unassigned__') {
+    requestPatch.technician = { id: params.technicianId };
+  } else if (params.technicianName && params.technicianName !== 'Unassigned') {
+    requestPatch.technician = { name: params.technicianName };
+  }
+  if (params.priorityId || params.priorityName) {
+    requestPatch.priority = params.priorityId
+      ? { id: params.priorityId }
+      : { name: params.priorityName };
+  }
+  if (params.groupId || params.groupName) {
+    requestPatch.group = params.groupId ? { id: params.groupId } : { name: params.groupName };
+  }
+
+  if (Object.keys(requestPatch).length === 0) {
+    throw new SdpApiServiceError('No ticket update fields were provided.', 400, 'هیچ فیلدی برای ویرایش تیکت ارسال نشده است.');
+  }
+
+  const data = await sendSdpMutation(
+    params.connectorId,
+    'PUT',
+    `/api/v3/requests/${encodeURIComponent(cleanId)}`,
+    { request: requestPatch }
+  );
+
+  invalidateSdpOverviewCache(params.connectorId);
+
+  if (data?.request) {
+    return normalizeSdpTicket(data.request);
+  }
+  const detail = await fetchSdpTicketDetail({
+    connectorId: params.connectorId,
+    requestId: cleanId,
+  });
+  return detail.ticket;
+}
+
+export async function replyOrNoteSdpTicket(params: {
+  connectorId: string;
+  requestId: string;
+  mode: 'reply' | 'note';
+  content: string;
+  toEmails?: string[];
+  showToRequester?: boolean;
+}): Promise<{ ok: true }> {
+  const cleanId = String(params.requestId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) {
+    throw new SdpApiServiceError('Invalid ServiceDesk Plus ticket ID.', 400, 'شناسه تیکت معتبر نیست.');
+  }
+  const content = String(params.content || '').trim();
+  if (!content) {
+    throw new SdpApiServiceError('Message content is required.', 400, 'متن پاسخ یا یادداشت الزامی است.');
+  }
+
+  if (params.mode === 'note') {
+    await sendSdpMutation(
+      params.connectorId,
+      'POST',
+      `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
+      {
+        note: {
+          description: content,
+          show_to_requester: Boolean(params.showToRequester),
+        },
+      }
+    );
+  } else {
+    const cleanTo = Array.isArray(params.toEmails)
+      ? params.toEmails.map((e) => String(e || '').trim()).filter(Boolean)
+      : [];
+    const replyPayload: Record<string, any> = {
+      description: content,
+    };
+    if (cleanTo.length > 0) {
+      replyPayload.to = cleanTo;
+    }
+    try {
+      await sendSdpMutation(
+        params.connectorId,
+        'POST',
+        `/api/v3/requests/${encodeURIComponent(cleanId)}/replies`,
+        { reply: replyPayload }
+      );
+    } catch (replyErr: any) {
+      // Fallback for SDP builds that expect /conversations or public note
+      if (replyErr instanceof SdpApiServiceError && replyErr.status === 404) {
+        await sendSdpMutation(
+          params.connectorId,
+          'POST',
+          `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
+          {
+            note: {
+              description: content,
+              show_to_requester: true,
+            },
+          }
+        );
+      } else {
+        throw replyErr;
+      }
+    }
+  }
+
+  invalidateSdpOverviewCache(params.connectorId);
+  return { ok: true };
+}
+
+export async function createSdpTicket(params: {
+  connectorId: string;
+  subject: string;
+  description: string;
+  requesterName?: string;
+  requesterEmail?: string;
+  technicianName?: string;
+  technicianId?: string;
+  statusName?: string;
+  priorityName?: string;
+  groupName?: string;
+}): Promise<SdpTicketItem> {
+  const subject = String(params.subject || '').trim();
+  if (!subject) {
+    throw new SdpApiServiceError('Ticket subject is required.', 400, 'موضوع تیکت الزامی است.');
+  }
+
+  const reqPayload: Record<string, any> = {
+    subject,
+    description: String(params.description || '').trim() || subject,
+  };
+
+  if (params.requesterEmail || params.requesterName) {
+    reqPayload.requester = {
+      ...(params.requesterName ? { name: params.requesterName.trim() } : {}),
+      ...(params.requesterEmail ? { email_id: params.requesterEmail.trim() } : {}),
+    };
+  }
+  if (params.technicianId && params.technicianId !== '__unassigned__') {
+    reqPayload.technician = { id: params.technicianId };
+  } else if (params.technicianName && params.technicianName !== 'Unassigned') {
+    reqPayload.technician = { name: params.technicianName };
+  }
+  if (params.statusName) {
+    reqPayload.status = { name: params.statusName };
+  }
+  if (params.priorityName) {
+    reqPayload.priority = { name: params.priorityName };
+  }
+  if (params.groupName) {
+    reqPayload.group = { name: params.groupName };
+  }
+
+  const data = await sendSdpMutation(params.connectorId, 'POST', '/api/v3/requests', {
+    request: reqPayload,
+  });
+
+  invalidateSdpOverviewCache(params.connectorId);
+
+  if (!data?.request) {
+    throw new SdpApiServiceError(
+      'ServiceDesk Plus did not return the created ticket record.',
+      502,
+      'سرویس‌دسک‌پلاس رکورد تیکت جدید را بازنگرداند.'
+    );
+  }
+  return normalizeSdpTicket(data.request);
+}

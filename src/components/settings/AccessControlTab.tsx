@@ -847,7 +847,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
   // Helper renderers aligned with all 8 AccessPolicyModal tabs
   const getPermittedViewsSummary = (policy: AccessPolicy) => {
     const isSuper = policy.id === 'policy-super-admin' || (policy.priority || 0) >= 100;
-    const total = 24;
+    const total = 25;
     if (isSuper) {
       return { count: total, total, isSuper: true };
     }
@@ -876,6 +876,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskSwitchLocator === true) count++;
     if (policy.canViewHelpdeskFortigate === true) count++;
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
+    if (policy.canViewManageEngineSdp === true) count++;
     if (policy.canViewCommunications === true) count++;
     if (policy.canViewSessionRecordings === true) count++;
     if (policy.canViewSettings === true) count++;
@@ -1535,6 +1536,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
           }`}>
             FGT-Exp
+          </span>
+        )}
+        {(isSuper || policy.canViewManageEngineSdp) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
+          }`}>
+            SDP
           </span>
         )}
         {(isSuper || policy.canViewHelpdeskSwitchLocator) && (
