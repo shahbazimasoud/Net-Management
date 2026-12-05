@@ -423,6 +423,129 @@ function exportHomeDashboardHtmlReport(params: {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+function buildProgressiveWidgetBatches(widgets: HomeWidgetConfig[]): HomeWidgetConfig[][] {
+  const groups = new Map<string, HomeWidgetConfig[]>();
+  for (const w of widgets) {
+    let key: string;
+    if (w.widgetId === 'devices_status') {
+      key = 'source:devices';
+    } else if (w.widgetId === 'servers_fleet') {
+      key = 'source:servers';
+    } else if (
+      w.widgetId === 'ad_locked_users' ||
+      w.widgetId === 'ad_password_expiring' ||
+      w.widgetId === 'ad_password_expired'
+    ) {
+      key = 'source:ad';
+    } else if (w.widgetId === 'exchange_mailboxes_over_5gb') {
+      key = `source:exchange:${w.exchangeServer || 'auto'}`;
+    } else if (w.widgetId.startsWith('forti')) {
+      key = `source:forti:${w.connectorId || 'default'}`;
+    } else {
+      key = `widget:${w.instanceId}`;
+    }
+    const bucket = groups.get(key);
+    if (bucket) {
+      bucket.push(w);
+    } else {
+      groups.set(key, [w]);
+    }
+  }
+  return Array.from(groups.values());
+}
+
+const DashboardWidgetShimmerBody: React.FC<{
+  isLightMode: boolean;
+  chartMode: HomeWidgetChartMode;
+}> = ({ isLightMode, chartMode }) => {
+  const blockBg = isLightMode ? 'bg-slate-200/85' : 'bg-slate-800/85';
+  const softBg = isLightMode ? 'bg-slate-100' : 'bg-slate-800/50';
+  const borderCls = isLightMode ? 'border-slate-200/80' : 'border-slate-800';
+
+  return (
+    <div className="relative overflow-hidden rounded-lg p-1.5 space-y-3 select-none" aria-busy="true">
+      <div className="shimmer-light-beam opacity-65 z-10" />
+
+      {chartMode === 'donut' ? (
+        <div className="flex flex-col sm:flex-row items-center gap-4 py-2">
+          <div className={`w-28 h-28 rounded-full border-[14px] ${borderCls} ${softBg} shrink-0`} />
+          <div className="flex-1 w-full space-y-2.5">
+            <div className={`h-3.5 w-3/4 rounded ${blockBg}`} />
+            <div className={`h-3 w-1/2 rounded ${softBg}`} />
+            <div className={`h-3 w-2/3 rounded ${blockBg}`} />
+            <div className={`h-3 w-5/12 rounded ${softBg}`} />
+          </div>
+        </div>
+      ) : chartMode === 'bar' ? (
+        <div className="space-y-3 py-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className={`h-3 w-24 rounded ${blockBg}`} />
+            <div className={`h-3 w-12 rounded ${softBg}`} />
+          </div>
+          {[82, 64, 48, 35].map((pct, i) => (
+            <div key={i} className="space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <div className={`h-2.5 w-28 rounded ${softBg}`} />
+                <div className={`h-2.5 w-10 rounded ${softBg}`} />
+              </div>
+              <div className={`h-2.5 w-full rounded-full ${softBg}`}>
+                <div className={`h-2.5 rounded-full ${blockBg}`} style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : chartMode === 'table' ? (
+        <div className="space-y-2 py-1">
+          <div className="grid grid-cols-4 gap-2 pb-1">
+            <div className={`h-3 rounded ${blockBg}`} />
+            <div className={`h-3 rounded ${blockBg}`} />
+            <div className={`h-3 rounded ${blockBg}`} />
+            <div className={`h-3 rounded ${blockBg}`} />
+          </div>
+          {[1, 2, 3, 4].map((row) => (
+            <div
+              key={row}
+              className={`grid grid-cols-4 gap-2 py-2 px-2 rounded-md border ${borderCls} ${softBg}`}
+            >
+              <div className={`h-2.5 rounded ${blockBg}`} />
+              <div className={`h-2.5 rounded ${softBg}`} />
+              <div className={`h-2.5 rounded ${blockBg}`} />
+              <div className={`h-2.5 rounded ${softBg}`} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-3 py-1">
+          <div className="flex items-end justify-between gap-4">
+            <div className="space-y-2 flex-1">
+              <div className={`h-8 w-24 rounded-md ${blockBg}`} />
+              <div className={`h-3 w-36 rounded ${softBg}`} />
+            </div>
+            <div className={`w-16 h-16 rounded-full border-4 ${borderCls} ${softBg} shrink-0`} />
+          </div>
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            {[1, 2, 3].map((k) => (
+              <div key={k} className={`rounded-lg border p-2.5 space-y-1.5 ${borderCls} ${softBg}`}>
+                <div className={`h-2.5 w-12 rounded ${softBg}`} />
+                <div className={`h-4 w-10 rounded ${blockBg}`} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const PRE_LAYOUT_SHIMMER_CARDS: Array<{ span: string; mode: HomeWidgetChartMode }> = [
+  { span: 'lg:col-span-1', mode: 'number' },
+  { span: 'lg:col-span-1', mode: 'donut' },
+  { span: 'lg:col-span-1', mode: 'bar' },
+  { span: 'lg:col-span-2', mode: 'table' },
+  { span: 'lg:col-span-1', mode: 'number' },
+  { span: 'lg:col-span-3', mode: 'bar' },
+];
+
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   isActive = true,
   isLightMode,
@@ -440,6 +563,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [lastCollectedAt, setLastCollectedAt] = useState<string | null>(null);
   const [loadingLayout, setLoadingLayout] = useState(true);
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
+  const [loadingWidgetIds, setLoadingWidgetIds] = useState<Record<string, boolean>>({});
   const [savingLayout, setSavingLayout] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{ en: string; fa: string; status?: number } | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -462,7 +586,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
   const hasLoadedInitialRef = React.useRef(false);
   const authRecoveryAttemptedRef = React.useRef(false);
-  const telemetryInFlightRef = React.useRef(false);
+  const telemetryBatchEpochRef = React.useRef(0);
   const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
   const lastFetchedMsRef = React.useRef<number>(0);
   const gridContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -478,61 +602,110 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const canAccessHome =
     !effectivePolicy || isTabAllowed('home', effectivePolicy, currentUser);
 
-  const loadTelemetry = useCallback(async (widgets: HomeWidgetConfig[]) => {
-    if (!widgets || widgets.length === 0) {
-      setTelemetry({});
-      return;
-    }
-    if (telemetryInFlightRef.current) return;
-    telemetryInFlightRef.current = true;
-    setLoadingTelemetry(true);
-    try {
-      const resp = await fetchHomeDashboardTelemetry(widgets);
-      setTelemetry(resp.results || {});
-      setLastCollectedAt(resp.collectedAt || new Date().toISOString());
-      lastFetchedMsRef.current = Date.now();
-      if (resp.permissions) {
-        setPermissions(resp.permissions);
+  const loadTelemetry = useCallback(
+    async (widgets: HomeWidgetConfig[], options?: { replaceAll?: boolean }) => {
+      if (!widgets || widgets.length === 0) {
+        if (options?.replaceAll) {
+          setTelemetry({});
+        }
+        setLoadingWidgetIds({});
+        setLoadingTelemetry(false);
+        return;
       }
-      authRecoveryAttemptedRef.current = false;
+
+      const epoch = ++telemetryBatchEpochRef.current;
+      const batches = buildProgressiveWidgetBatches(widgets);
+      const targetIds = widgets.map((w) => w.instanceId);
+
+      setLoadingTelemetry(true);
       setErrorInfo(null);
-    } catch (err: any) {
-      if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
-        authRecoveryAttemptedRef.current = true;
-        await checkAuth().catch(() => {});
+      setLoadingWidgetIds((prev) => {
+        const next = options?.replaceAll ? {} : { ...prev };
+        for (const id of targetIds) {
+          next[id] = true;
+        }
+        return next;
+      });
+
+      const fetchBatchWithRetry = async (batch: HomeWidgetConfig[]) => {
         try {
-          const retryResp = await fetchHomeDashboardTelemetry(widgets);
-          setTelemetry(retryResp.results || {});
-          setLastCollectedAt(retryResp.collectedAt || new Date().toISOString());
-          lastFetchedMsRef.current = Date.now();
-          if (retryResp.permissions) {
-            setPermissions(retryResp.permissions);
+          return await fetchHomeDashboardTelemetry(batch);
+        } catch (err: any) {
+          if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
+            authRecoveryAttemptedRef.current = true;
+            await checkAuth().catch(() => {});
+            return await fetchHomeDashboardTelemetry(batch);
           }
-          setErrorInfo(null);
-          return;
-        } catch (retryErr: any) {
-          setErrorInfo(
-            buildDashboardError(
-              retryErr,
-              'Failed to fetch live telemetry.',
-              'خطا در دریافت داده‌های زنده داشبورد.'
-            )
-          );
-          return;
+          throw err;
+        }
+      };
+
+      try {
+        await Promise.all(
+          batches.map(async (batch) => {
+            const batchIds = batch.map((w) => w.instanceId);
+            try {
+              const resp = await fetchBatchWithRetry(batch);
+              if (telemetryBatchEpochRef.current !== epoch) return;
+
+              if (resp.results) {
+                setTelemetry((prev) => ({
+                  ...prev,
+                  ...resp.results,
+                }));
+              }
+              if (resp.collectedAt) {
+                setLastCollectedAt(resp.collectedAt);
+              }
+              lastFetchedMsRef.current = Date.now();
+              if (resp.permissions) {
+                setPermissions(resp.permissions);
+              }
+              authRecoveryAttemptedRef.current = false;
+            } catch (err: any) {
+              if (telemetryBatchEpochRef.current !== epoch) return;
+              const parsed = buildDashboardError(
+                err,
+                'Failed to fetch live telemetry.',
+                'خطا در دریافت داده‌های زنده ویجت.'
+              );
+              if (parsed.status === 401) {
+                setErrorInfo(parsed);
+              }
+              const failedAt = new Date().toISOString();
+              setTelemetry((prev) => {
+                const next = { ...prev };
+                for (const w of batch) {
+                  next[w.instanceId] = {
+                    instanceId: w.instanceId,
+                    widgetId: w.widgetId,
+                    status: 'error',
+                    collectedAt: failedAt,
+                    errorEn: parsed.en,
+                    errorFa: parsed.fa,
+                  };
+                }
+                return next;
+              });
+            } finally {
+              setLoadingWidgetIds((prev) => {
+                const next = { ...prev };
+                for (const id of batchIds) {
+                  delete next[id];
+                }
+                return next;
+              });
+            }
+          })
+        );
+      } finally {
+        if (telemetryBatchEpochRef.current === epoch) {
+          setLoadingTelemetry(false);
         }
       }
-      setErrorInfo(
-        buildDashboardError(
-          err,
-          'Failed to fetch live telemetry.',
-          'خطا در دریافت داده‌های زنده داشبورد.'
-        )
-      );
-    } finally {
-      telemetryInFlightRef.current = false;
-      setLoadingTelemetry(false);
-    }
-  }, [checkAuth]);
+    },
+    [checkAuth]
+  );
 
   const loadInitial = useCallback(async () => {
     if (!canAccessHome) {
@@ -550,8 +723,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       latestWidgetsRef.current = resp.layout.widgets || [];
       setPermissions(resp.permissions || DEFAULT_PERMS);
       authRecoveryAttemptedRef.current = false;
-      await loadTelemetry(resp.layout.widgets);
       hasLoadedInitialRef.current = true;
+      setLoadingLayout(false);
+      void loadTelemetry(resp.layout.widgets, { replaceAll: true });
     } catch (err: any) {
       if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
         authRecoveryAttemptedRef.current = true;
@@ -561,8 +735,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           setLayout(retryResp.layout);
           latestWidgetsRef.current = retryResp.layout.widgets || [];
           setPermissions(retryResp.permissions || DEFAULT_PERMS);
-          await loadTelemetry(retryResp.layout.widgets);
           hasLoadedInitialRef.current = true;
+          setLoadingLayout(false);
+          void loadTelemetry(retryResp.layout.widgets, { replaceAll: true });
           return;
         } catch (retryErr: any) {
           setErrorInfo(
@@ -644,7 +819,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   }, [canAccessHome, isActive, autoRefreshSeconds, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
 
   const persistUpdatedLayout = useCallback(
-    async (nextLayout: UserHomeDashboardLayout, shouldFetchTelemetry = false) => {
+    async (
+      nextLayout: UserHomeDashboardLayout,
+      shouldFetchTelemetry = false,
+      targetWidgets?: HomeWidgetConfig[]
+    ) => {
       setLayout(nextLayout);
       setSavingLayout(true);
       try {
@@ -652,7 +831,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         setLayout(saved.layout);
         if (saved.permissions) setPermissions(saved.permissions);
         if (shouldFetchTelemetry) {
-          await loadTelemetry(saved.layout.widgets);
+          const toFetch =
+            targetWidgets && targetWidgets.length > 0 ? targetWidgets : saved.layout.widgets;
+          void loadTelemetry(toFetch);
         }
       } catch (err: any) {
         setErrorInfo(
@@ -688,7 +869,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       widgets: [...layout.widgets, newWidget],
       updatedAt: new Date().toISOString(),
     };
-    void persistUpdatedLayout(nextLayout, true);
+    void persistUpdatedLayout(nextLayout, true, [newWidget]);
   };
 
   const handleUpdateWidget = (
@@ -697,16 +878,22 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     refetchTelemetry = false
   ) => {
     if (!layout) return;
-    const nextWidgets = layout.widgets.map((w) =>
-      w.instanceId === instanceId ? { ...w, ...patch } : w
-    );
+    let updatedTarget: HomeWidgetConfig | undefined;
+    const nextWidgets = layout.widgets.map((w) => {
+      if (w.instanceId === instanceId) {
+        updatedTarget = { ...w, ...patch };
+        return updatedTarget;
+      }
+      return w;
+    });
     void persistUpdatedLayout(
       {
         ...layout,
         widgets: nextWidgets,
         updatedAt: new Date().toISOString(),
       },
-      refetchTelemetry
+      refetchTelemetry,
+      updatedTarget ? [updatedTarget] : undefined
     );
   };
 
@@ -856,7 +1043,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const resp = await resetHomeDashboardLayout();
       setLayout(resp.layout);
       if (resp.permissions) setPermissions(resp.permissions);
-      await loadTelemetry(resp.layout.widgets);
+      void loadTelemetry(resp.layout.widgets, { replaceAll: true });
     } catch (err: any) {
       setErrorInfo(
         buildDashboardError(
@@ -926,13 +1113,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
   const renderWidgetBody = (w: HomeWidgetConfig) => {
     const res = telemetry[w.instanceId];
+    const isWidgetLoading = Boolean(loadingWidgetIds[w.instanceId]);
 
-    if (loadingTelemetry && !res) {
+    if ((isWidgetLoading || loadingTelemetry) && !res) {
       return (
-        <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-          <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>{isEn ? 'Loading live telemetry...' : 'در حال دریافت داده‌های زنده...'}</span>
-        </div>
+        <DashboardWidgetShimmerBody
+          isLightMode={isLightMode}
+          chartMode={w.chartMode}
+        />
       );
     }
 
@@ -2799,14 +2987,43 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         </div>
       )}
 
-      {/* Initial Loading Skeleton */}
+      {/* Initial Pre-Layout Shimmer Skeleton Grid (6 cards) */}
       {loadingLayout ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {[1, 2].map((idx) => (
+          {PRE_LAYOUT_SHIMMER_CARDS.map((card, idx) => (
             <div
               key={idx}
-              className={`rounded-xl border p-5 h-56 animate-pulse ${surfaceBg}`}
-            />
+              className={`${card.span} relative overflow-hidden rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 ${surfaceBg}`}
+            >
+              <div className="shimmer-light-beam opacity-50 z-10" />
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                  <div
+                    className={`w-7 h-7 rounded-lg shrink-0 ${
+                      isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                    }`}
+                  />
+                  <div className="space-y-1.5 flex-1">
+                    <div
+                      className={`h-3.5 w-36 rounded ${
+                        isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                      }`}
+                    />
+                    <div
+                      className={`h-2.5 w-20 rounded ${
+                        isLightMode ? 'bg-slate-100' : 'bg-slate-800/60'
+                      }`}
+                    />
+                  </div>
+                </div>
+                <div
+                  className={`h-6 w-20 rounded-lg shrink-0 ${
+                    isLightMode ? 'bg-slate-100' : 'bg-slate-800/70'
+                  }`}
+                />
+              </div>
+              <DashboardWidgetShimmerBody isLightMode={isLightMode} chartMode={card.mode} />
+            </div>
           ))}
         </div>
       ) : !layout || layout.widgets.length === 0 ? (
@@ -2928,6 +3145,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               draggedWidgetId !== null &&
               draggedWidgetId !== w.instanceId &&
               dragOverWidgetId === w.instanceId;
+            const isWidgetRefreshingWithData =
+              Boolean(loadingWidgetIds[w.instanceId]) && Boolean(telemetry[w.instanceId]);
 
             return (
               <section
@@ -2971,6 +3190,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     : ''
                 }`}
               >
+                {isWidgetRefreshingWithData && (
+                  <div className="pointer-events-none absolute inset-0 rounded-xl overflow-hidden z-10 opacity-45">
+                    <div className="shimmer-light-beam" />
+                  </div>
+                )}
+
                 {/* Card Header (Drag Handle + Title + Controls) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
                   <div

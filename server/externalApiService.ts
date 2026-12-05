@@ -694,6 +694,62 @@ function extractFortiOsSummary(bodyText: string): {
   }
 }
 
+function extractServiceDeskSummary(bodyText: string): {
+  detectedError: boolean;
+  errorDetail?: string;
+  summaryEn?: string;
+  summaryFa?: string;
+} {
+  if (!bodyText) return { detectedError: false };
+  try {
+    const json = JSON.parse(bodyText);
+    if (!json || typeof json !== 'object') return { detectedError: false };
+
+    const respStatus =
+      json.response_status && typeof json.response_status === 'object'
+        ? json.response_status
+        : null;
+    const statusText = String(respStatus?.status || '').toLowerCase();
+    const statusCode = Number(respStatus?.status_code || 0);
+    const messagesList = Array.isArray(respStatus?.messages) ? respStatus.messages : [];
+    const firstMsg = messagesList
+      .map((m: any) => String(m?.message || m?.type || '').trim())
+      .filter(Boolean)
+      .join('; ');
+
+    const detectedError = statusText === 'failed' || (Number.isFinite(statusCode) && statusCode >= 4000);
+    if (detectedError) {
+      return {
+        detectedError: true,
+        errorDetail: firstMsg || (statusCode ? `SDP status_code ${statusCode}` : 'ServiceDesk Plus API failed'),
+      };
+    }
+
+    const parts: string[] = [];
+    if (statusText === 'success' || statusCode === 2000) {
+      parts.push('API v3 OK');
+    }
+    if (Array.isArray(json.requests)) {
+      parts.push(`Requests returned: ${json.requests.length}`);
+    } else if (Array.isArray(json.technicians)) {
+      parts.push(`Technicians returned: ${json.technicians.length}`);
+    } else if (json.list_info?.total_count !== undefined) {
+      parts.push(`Total: ${json.list_info.total_count}`);
+    }
+
+    if (parts.length > 0) {
+      return {
+        detectedError: false,
+        summaryEn: parts.join(' • '),
+        summaryFa: parts.join(' • '),
+      };
+    }
+    return { detectedError: false };
+  } catch {
+    return { detectedError: false };
+  }
+}
+
 export interface TestExternalApiResult {
   success: boolean;
   status: 'ok' | 'error';
@@ -747,7 +803,12 @@ export async function testExternalApiConnector(params: {
   const timeoutMs = Math.min(25000, Math.max(1000, configuredTimeoutMs));
   const rawHealthPath = params.draft?.healthPath ?? existing?.healthPath ?? '';
   const healthPath =
-    rawHealthPath || (provider === 'fortigate' ? '/api/v2/monitor/system/status' : '');
+    rawHealthPath ||
+    (provider === 'fortigate'
+      ? '/api/v2/monitor/system/status'
+      : provider === 'manageengine_sdp'
+      ? '/api/v3/requests'
+      : '');
   const rawDefaultHeaders = params.draft?.defaultHeaders ?? existing?.defaultHeaders ?? [];
 
   let targetUrl: URL;
@@ -876,7 +937,15 @@ export async function testExternalApiConnector(params: {
 
     const fortiInfo =
       provider === 'fortigate' ? extractFortiOsSummary(res.bodyText) : { detectedError: false };
-    const isOk = res.httpCode >= 200 && res.httpCode < 400 && !fortiInfo.detectedError;
+    const sdpInfo =
+      provider === 'manageengine_sdp'
+        ? extractServiceDeskSummary(res.bodyText)
+        : { detectedError: false };
+    const isOk =
+      res.httpCode >= 200 &&
+      res.httpCode < 400 &&
+      !fortiInfo.detectedError &&
+      !sdpInfo.detectedError;
     const preview = res.bodyText
       ? res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 260)
       : '';
@@ -891,12 +960,22 @@ export async function testExternalApiConnector(params: {
       const legacyTagFa = usedLegacyFortiQueryFallback
         ? ' [با سازگاری خودکار FortiOS زیر 7]'
         : '';
-      message = fortiInfo.summaryEn
-        ? `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.${legacyTagEn}`
-        : `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${legacyTagEn}`;
-      messageFa = fortiInfo.summaryFa
-        ? `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${legacyTagFa}`
-        : `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${legacyTagFa}`;
+      if (fortiInfo.summaryEn) {
+        message = `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.${legacyTagEn}`;
+        messageFa = `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${legacyTagFa}`;
+      } else if (sdpInfo.summaryEn) {
+        message = `Connected to ManageEngine ServiceDesk Plus (${sdpInfo.summaryEn}) in ${res.latencyMs} ms.`;
+        messageFa = `اتصال موفق به ManageEngine ServiceDesk Plus (${sdpInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.`;
+      } else {
+        message = `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${legacyTagEn}`;
+        messageFa = `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${legacyTagFa}`;
+      }
+    } else if (provider === 'manageengine_sdp' && sdpInfo.detectedError) {
+      message = `ManageEngine ServiceDesk Plus returned an API error (${res.latencyMs} ms): ${sdpInfo.errorDetail || 'Check Technician authtoken and API permissions.'}`;
+      messageFa = `سرویس ManageEngine ServiceDesk Plus خطای API برگرداند (${res.latencyMs} میلی‌ثانیه): ${sdpInfo.errorDetail || 'کلید authtoken تکنسین و مجوزهای API v3 را بررسی کنید.'}`;
+    } else if (provider === 'manageengine_sdp' && (res.httpCode === 401 || res.httpCode === 403 || res.httpCode === 412)) {
+      message = `ManageEngine ServiceDesk Plus returned HTTP ${res.httpCode} (${res.latencyMs} ms). Verify Header Name "authtoken" (Technician API Key) or OAuth token and ensure REST API v3 permissions are enabled for this technician.`;
+      messageFa = `سرویس ManageEngine ServiceDesk Plus خطای احراز هویت/دسترسی HTTP ${res.httpCode} برگرداند (${res.latencyMs} میلی‌ثانیه). هدر authtoken (کلید API تکنسین) و مجوز دسترسی REST API v3 را بررسی کنید.`;
     } else if (provider === 'fortigate' && res.httpCode === 401) {
       const triedNoteEn = triedLegacyFortiQueryFallback
         ? ' (Tried both Bearer header for FortiOS 7+ and ?access_token= for FortiOS 6.x)'

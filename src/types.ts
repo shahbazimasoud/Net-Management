@@ -9225,6 +9225,7 @@ export type ExternalApiProvider =
   | 'zabbix'
   | 'prtg'
   | 'vmware_vcenter'
+  | 'manageengine_sdp'
   | 'jira_itsm'
   | 'custom_rest';
 

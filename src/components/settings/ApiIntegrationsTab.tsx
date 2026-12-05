@@ -32,6 +32,7 @@ import {
   EyeOff,
   Loader2,
   Power,
+  Ticket,
 } from 'lucide-react';
 import {
   ExternalApiAuthType,
@@ -129,6 +130,16 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     badgeColor: 'cyan',
   },
   {
+    id: 'manageengine_sdp',
+    labelEn: 'ManageEngine ServiceDesk Plus (REST API v3)',
+    labelFa: 'تیکتینگ ManageEngine ServiceDesk Plus (API v3)',
+    defaultAuthType: 'api_key_header',
+    defaultHeaderName: 'authtoken',
+    defaultHealthPath: '/api/v3/requests',
+    placeholderUrl: 'https://servicedesk.company.local:8080',
+    badgeColor: 'teal',
+  },
+  {
     id: 'jira_itsm',
     labelEn: 'Jira / HelpDesk ITSM',
     labelFa: 'سیستم تیکتینگ Jira / ITSM',
@@ -166,6 +177,8 @@ function renderProviderIcon(provider: ExternalApiProvider, className = 'w-4 h-4'
       return <Activity className={className} />;
     case 'vmware_vcenter':
       return <Server className={className} />;
+    case 'manageengine_sdp':
+      return <Ticket className={className} />;
     case 'jira_itsm':
       return <Sliders className={className} />;
     default:
@@ -762,7 +775,10 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
               {isEn ? `All (${items.length})` : `همه (${items.length})`}
             </button>
             {PROVIDER_PRESETS.filter(
-              (p) => p.id === 'fortigate' || items.some((i) => i.provider === p.id)
+              (p) =>
+                p.id === 'fortigate' ||
+                p.id === 'manageengine_sdp' ||
+                items.some((i) => i.provider === p.id)
             ).map((p) => {
               const count = items.filter((i) => i.provider === p.id).length;
               const active = providerFilter === p.id;
@@ -895,6 +911,10 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                               ? isLightMode
                                 ? 'bg-rose-50 text-rose-800 border-rose-200'
                                 : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                              : item.provider === 'manageengine_sdp'
+                              ? isLightMode
+                                ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                : 'bg-teal-500/15 text-teal-300 border-teal-500/30'
                               : isLightMode
                               ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
                               : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
@@ -1393,6 +1413,43 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                   </div>
                 )}
 
+                {/* ManageEngine ServiceDesk Plus (API v3) Guidance Banner */}
+                {draft.provider === 'manageengine_sdp' && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-[11px] space-y-2 ${
+                      isLightMode
+                        ? 'bg-teal-50/80 border-teal-200 text-teal-950'
+                        : 'bg-teal-950/25 border-teal-500/30 text-teal-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold text-xs">
+                      <Ticket className="w-4 h-4 text-teal-500 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'ManageEngine ServiceDesk Plus (REST API v3) Setup'
+                          : 'راهنمای اتصال به ManageEngine ServiceDesk Plus (API v3)'}
+                      </span>
+                    </div>
+                    <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
+                      <li>
+                        {isEn
+                          ? 'On-Premise SDP: keep Auth Method = API Key (Header) with Header Name "authtoken" and paste your Technician API Key. (For SDP Cloud OAuth, use Bearer Token).'
+                          : 'در نسخه On-Premise: روش احراز هویت را روی «کلید در هدر (API Key)» با نام هدر authtoken بگذارید و کلید Technician Key را وارد کنید. (در نسخه Cloud از Bearer Token استفاده کنید).'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'Enter only the server root in Base URL (e.g. https://servicedesk.company.local:8080) without appending /api/v3.'
+                          : 'در فیلد آدرس پایه فقط آدرس اصلی سرور (مثل https://servicedesk.company.local:8080) را بدون /api/v3 وارد نمایید.'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'Turn OFF "Verify SSL/TLS Certificate" if your internal ServiceDesk server uses a self-signed or internal CA certificate.'
+                          : 'اگر سرور ServiceDesk دارای گواهی Self-Signed یا داخلی است، تیک «بررسی اعتبار گواهی SSL/TLS» را بردارید.'}
+                      </li>
+                    </ul>
+                  </div>
+                )}
+
                 {/* Row 3: Auth Type & Header/Param & Username/Secret */}
                 <div className={`p-4 rounded-xl border space-y-4 ${subCardBg}`}>
                   <div className="flex items-center gap-2 font-bold text-xs">
@@ -1424,7 +1481,9 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                             authType: e.target.value as ExternalApiAuthType,
                             headerName:
                               e.target.value === 'api_key_header'
-                                ? 'X-API-Key'
+                                ? draft.provider === 'manageengine_sdp'
+                                  ? 'authtoken'
+                                  : 'X-API-Key'
                                 : e.target.value === 'api_key_query'
                                 ? draft.provider === 'prtg'
                                   ? 'apitoken'
@@ -1457,7 +1516,13 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           type="text"
                           value={draft.headerName}
                           onChange={(e) => setDraft({ ...draft, headerName: e.target.value })}
-                          placeholder={draft.authType === 'api_key_header' ? 'X-API-Key' : 'access_token'}
+                          placeholder={
+                            draft.authType === 'api_key_header'
+                              ? draft.provider === 'manageengine_sdp'
+                                ? 'authtoken'
+                                : 'X-API-Key'
+                              : 'access_token'
+                          }
                           dir="ltr"
                           className={`${inputCls} font-mono`}
                         />
@@ -1611,6 +1676,34 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                             className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
                               draft.healthPath === opt.path
                                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-400 font-semibold'
+                                : isLightMode
+                                ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {draft.provider === 'manageengine_sdp' && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className={`text-[10px] ${textMuted}`}>
+                          {isEn ? 'ServiceDesk Plus v3 Presets:' : 'مسیرهای پیشنهادی SDP API v3:'}
+                        </span>
+                        {[
+                          { path: '/api/v3/requests', label: 'Requests' },
+                          { path: '/api/v3/technicians', label: 'Technicians' },
+                          { path: '/api/v3/departments', label: 'Departments' },
+                          { path: '/api/v3/categories', label: 'Categories' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.path}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, healthPath: opt.path })}
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
+                              draft.healthPath === opt.path
+                                ? 'bg-teal-500/20 border-teal-500/40 text-teal-400 font-semibold'
                                 : isLightMode
                                 ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
                                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
