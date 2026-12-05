@@ -9232,17 +9232,60 @@ export type ExternalApiProvider =
   | 'custom_rest';
 
 export type ExternalApiAuthType =
-  | 'bearer'
+  | 'none'
+  | 'basic'
   | 'api_key_header'
   | 'api_key_query'
-  | 'basic'
-  | 'none';
+  | 'bearer'
+  | 'oauth2';
+
+export type ExternalApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
 
 export type ExternalApiTestStatus = 'untested' | 'ok' | 'error';
+
+export type ExternalApiErrorCategory =
+  | 'none'
+  | 'auth_failed'
+  | 'forbidden'
+  | 'not_found'
+  | 'timeout'
+  | 'rate_limited'
+  | 'server_error'
+  | 'ssl_error'
+  | 'connection_refused'
+  | 'dns_error'
+  | 'missing_credentials'
+  | 'invalid_url'
+  | 'api_error'
+  | 'http_error';
 
 export interface ExternalApiHeaderPair {
   key: string;
   value: string;
+}
+
+export interface ExternalApiOAuthClientView {
+  clientId: string;
+  tokenUrl: string;
+  scope: string;
+  hasClientSecret: boolean;
+  clientSecretMasked: string;
+  hasAccessToken: boolean;
+  accessTokenMasked: string;
+  hasRefreshToken: boolean;
+  refreshTokenMasked: string;
+}
+
+export interface ExternalApiOAuthPayload {
+  clientId?: string;
+  tokenUrl?: string;
+  scope?: string;
+  clientSecret?: string;
+  clearClientSecret?: boolean;
+  accessToken?: string;
+  clearAccessToken?: boolean;
+  refreshToken?: string;
+  clearRefreshToken?: boolean;
 }
 
 export interface ExternalApiIntegration {
@@ -9253,20 +9296,24 @@ export interface ExternalApiIntegration {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName: string;
+  queryParamName: string;
   username: string;
   hasSecret: boolean;
   secretMasked: string;
+  oauthConfig: ExternalApiOAuthClientView;
   verifySsl: boolean;
   timeoutMs: number;
   enabled: boolean;
   defaultHeaders: ExternalApiHeaderPair[];
   healthPath: string;
+  healthMethod: ExternalApiHttpMethod;
   tags: string[];
   description: string;
   lastTestStatus: ExternalApiTestStatus;
   lastTestHttpCode: number | null;
   lastTestLatencyMs: number | null;
   lastTestMessage: string;
+  lastTestErrorCategory?: string;
   lastTestedAt: string | null;
   createdBy: string;
   updatedBy: string;
@@ -9281,14 +9328,17 @@ export interface ExternalApiIntegrationPayload {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName?: string;
+  queryParamName?: string;
   username?: string;
   secret?: string;
   clearSecret?: boolean;
+  oauthConfig?: ExternalApiOAuthPayload;
   verifySsl?: boolean;
   timeoutMs?: number;
   enabled?: boolean;
   defaultHeaders?: ExternalApiHeaderPair[];
   healthPath?: string;
+  healthMethod?: ExternalApiHttpMethod;
   tags?: string[];
   description?: string;
 }
@@ -9299,8 +9349,20 @@ export interface ExternalApiTestResult {
   httpCode: number | null;
   latencyMs: number;
   testedUrl: string;
+  authMethod: ExternalApiAuthType;
+  httpMethod: ExternalApiHttpMethod;
+  errorCategory?: ExternalApiErrorCategory;
+  errorDetail?: string;
   message: string;
   messageFa: string;
+  parsedSummary?: string;
+  paginationInfo?: {
+    rowCount?: number;
+    startIndex?: number;
+    hasMoreRows?: boolean;
+    totalCount?: number;
+    returnedItems?: number;
+  };
   responsePreview?: string;
   testedAt: string;
 }

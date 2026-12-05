@@ -201,7 +201,7 @@ export class SdpApiServiceError extends Error {
   }
 }
 
-const SDP_ACCEPT_HEADER = 'application/json, text/plain, */*';
+const SDP_ACCEPT_HEADER = 'application/vnd.manageengine.sdp.v3+json, application/json;q=0.9, text/plain;q=0.8, */*;q=0.5';
 const OVERVIEW_CACHE_TTL_MS = 20_000;
 const CATALOG_CACHE_TTL_MS = 5 * 60_000;
 

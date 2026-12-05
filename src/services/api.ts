@@ -13290,11 +13290,13 @@ export async function deleteExternalApiApi(
 }
 
 export async function testExternalApiApi(
-  id: string
+  id: string,
+  options?: { healthPath?: string; healthMethod?: string }
 ): Promise<{ success: boolean; result: ExternalApiTestResult }> {
   const res = await fetchWithRetry(`${API_BASE}/settings/external-apis/${encodeURIComponent(id)}/test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    ...(options ? { body: JSON.stringify(options) } : {}),
   }, 1);
   if (!res.ok) {
     if (res.status === 504 || res.status === 502) {

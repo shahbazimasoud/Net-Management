@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.554.0';
+export const APP_VERSION = '1.555.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.555.0',
+    releaseDate: '2026-12-05',
+    type: 'minor',
+    title: 'بازطراحی معماری احراز هویت کانکتورهای API، پشتیبانی کامل از API v3 سرویس ManageEngine SDP، تست پیشرفته اتصال و زیرساخت OAuth 2.0',
+    title_en: 'Modular API Connector Authentication Architecture, ManageEngine ServiceDesk Plus API v3, OAuth 2.0 Suite & Enhanced Connection Diagnostics',
+    changes: [
+      'طراحی سرویس توسعه‌پذیر **`apiAuthProvider.ts`** و سازنده متمرکز درخواست **`apiRequestBuilder.ts`** با پشتیبانی مستقل از ۶ روش احراز هویت (`No Auth`، `Basic`، `API Key Header`، `API Key Query`، `Bearer Token` و `OAuth 2.0` شامل تبادل خودکار توکن `client_credentials` / `refresh_token`) و پاک‌سازی حافظه پس از اجرا.',
+      'افزودن پشتیبانی کامل و استاندارد از **ManageEngine ServiceDesk Plus REST API v3** با احراز هویت `API Key (Header)` (نام هدر پیش‌فرض `authtoken`)، هدر `Accept: application/vnd.manageengine.sdp.v3+json`، حفظ Base URL بدون الحاق `/api/v3`، پیش‌تنظیم‌های آماده (`Requests`، `Technicians`، `Departments`، `Categories` + مسیر سفارشی) و تجزیه متادیتای صفحه‌بندی (`list_info` / `response_status`).',
+      'ارتقای جداول و مهاجرت امن دیتابیس PostgreSQL در **`server/db.ts`** با افزودن ستون‌های `query_param_name`، `health_method`، `oauth_config`، `encrypted_oauth_secrets` و `last_test_error_category` همراه با رمزنگاری AES-256-GCM برای تمام کلیدها و حفظ کامل سازگاری با کانکتورهای قبلی.',
+      'بازطراحی پنجره تنظیمات کانکتور API در **`ApiIntegrationsTab.tsx`** با انتخابگر پویا برای روش احراز هویت (نمایش منحصراً فیلدهای مرتبط بدون اجبار نام کاربری/رمز برای API Key یا Bearer)، پنل جامع نمایش نتیجه تست (کد HTTP، زمان پاسخ، متد تست‌شده، نوع خطای تفکیک‌شده `401/403/404/408/429/500/SSL` و پیش‌نمایش بدون افشای کلیدها).'
+    ],
+    changes_en: [
+      'Architected pluggable **`apiAuthProvider.ts`** registry and centralized **`apiRequestBuilder.ts`** supporting 6 isolated authentication methods (`none`, `basic`, `api_key_header`, `api_key_query`, `bearer`, and `oauth2` with `client_credentials` / `refresh_token` exchange), server-side AES-256-GCM credential resolution, in-memory secret scrubbing, and strict redaction across URLs, previews, and error traces.',
+      'Added full **ManageEngine ServiceDesk Plus REST API v3** integration (`api_key_header` using `authtoken`, default `Accept: application/vnd.manageengine.sdp.v3+json`, clean `baseUrl` without `/api/v3`, endpoint presets for Requests/Technicians/Departments/Categories plus custom endpoints, and `list_info`/`response_status` pagination parsing).',
+      'Applied idempotent PostgreSQL schema migrations in **`server/db.ts`** (`query_param_name`, `health_method`, `oauth_config`, `encrypted_oauth_secrets`, `last_test_error_category`), encrypting all OAuth secrets at rest while maintaining 100% backward compatibility with legacy Basic/Bearer/Query API keys and existing FortiGate/SDP modules.',
+      'Upgraded **`ApiIntegrationsTab.tsx`** with a dynamic Authentication Method selector showing only relevant fields per method, ManageEngine v3 preset switcher, selectable HTTP test method, and structured Connection Test diagnostics separating HTTP `401`, `403`, `404`, `408`/timeout, `429`, `500`, missing credentials, and SSL/TLS certificate validation errors without exposing any secret.'
+    ]
+  },
   {
     version: '1.554.0',
     releaseDate: '2026-12-04',

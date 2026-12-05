@@ -36,7 +36,9 @@ import {
 } from 'lucide-react';
 import {
   ExternalApiAuthType,
+  ExternalApiErrorCategory,
   ExternalApiHeaderPair,
+  ExternalApiHttpMethod,
   ExternalApiIntegration,
   ExternalApiIntegrationPayload,
   ExternalApiProvider,
@@ -63,10 +65,28 @@ interface ProviderPresetMeta {
   labelFa: string;
   defaultAuthType: ExternalApiAuthType;
   defaultHeaderName: string;
+  defaultQueryParamName: string;
   defaultHealthPath: string;
+  defaultHttpMethod: ExternalApiHttpMethod;
+  defaultHeaders: ExternalApiHeaderPair[];
   placeholderUrl: string;
   badgeColor: string;
 }
+
+const MANAGEENGINE_SDP_ACCEPT_HEADER = 'application/vnd.manageengine.sdp.v3+json';
+
+const MANAGEENGINE_SDP_ENDPOINT_PRESETS: Array<{
+  id: string;
+  path: string;
+  labelEn: string;
+  labelFa: string;
+  method: ExternalApiHttpMethod;
+}> = [
+  { id: 'requests', path: '/api/v3/requests', labelEn: 'Requests', labelFa: 'درخواست‌ها (Requests)', method: 'GET' },
+  { id: 'technicians', path: '/api/v3/technicians', labelEn: 'Technicians', labelFa: 'تکنسین‌ها (Technicians)', method: 'GET' },
+  { id: 'departments', path: '/api/v3/departments', labelEn: 'Departments', labelFa: 'دپارتمان‌ها (Departments)', method: 'GET' },
+  { id: 'categories', path: '/api/v3/categories', labelEn: 'Categories', labelFa: 'دسته‌بندی‌ها (Categories)', method: 'GET' },
+];
 
 const PROVIDER_PRESETS: ProviderPresetMeta[] = [
   {
@@ -75,7 +95,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'فایروال فورتی‌گیت (FortiOS 6.x و 7.x)',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/api/v2/monitor/system/status',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://192.168.1.99:8443',
     badgeColor: 'rose',
   },
@@ -85,7 +108,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'فورتی‌منیجر (FortiManager)',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/jsonrpc',
+    defaultHttpMethod: 'POST',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://192.168.1.98',
     badgeColor: 'orange',
   },
@@ -95,7 +121,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'میکروتیک REST API',
     defaultAuthType: 'basic',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/rest/system/resource',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://10.0.0.1',
     badgeColor: 'sky',
   },
@@ -105,7 +134,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'مانیتورینگ Zabbix',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/api_jsonrpc.php',
+    defaultHttpMethod: 'POST',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://zabbix.company.local',
     badgeColor: 'red',
   },
@@ -115,7 +147,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'مانیتورینگ PRTG',
     defaultAuthType: 'api_key_query',
     defaultHeaderName: 'apitoken',
+    defaultQueryParamName: 'apitoken',
     defaultHealthPath: '/api/table.json?content=sensors&count=1',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://prtg.company.local',
     badgeColor: 'indigo',
   },
@@ -125,7 +160,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'مجازی‌ساز VMware vCenter',
     defaultAuthType: 'api_key_header',
     defaultHeaderName: 'vmware-api-session-id',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/api/appliance/health/system',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://vcenter.company.local',
     badgeColor: 'cyan',
   },
@@ -135,8 +173,11 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'تیکتینگ ManageEngine ServiceDesk Plus (API v3)',
     defaultAuthType: 'api_key_header',
     defaultHeaderName: 'authtoken',
+    defaultQueryParamName: 'authtoken',
     defaultHealthPath: '/api/v3/requests',
-    placeholderUrl: 'https://servicedesk.company.local:8080',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: MANAGEENGINE_SDP_ACCEPT_HEADER }],
+    placeholderUrl: 'https://ticket.yourdomain.com',
     badgeColor: 'teal',
   },
   {
@@ -145,7 +186,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'سیستم تیکتینگ Jira / ITSM',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/rest/api/2/serverInfo',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://jira.company.local',
     badgeColor: 'blue',
   },
@@ -155,7 +199,10 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     labelFa: 'سرویس REST / HTTPS سفارشی',
     defaultAuthType: 'bearer',
     defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
     defaultHealthPath: '/',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
     placeholderUrl: 'https://api.internal.local',
     badgeColor: 'slate',
   },
@@ -188,18 +235,50 @@ function renderProviderIcon(provider: ExternalApiProvider, className = 'w-4 h-4'
 
 function getAuthLabel(authType: ExternalApiAuthType, isEn: boolean): string {
   switch (authType) {
+    case 'none':
+      return isEn ? 'No Authentication' : 'بدون احراز هویت (No Auth)';
+    case 'basic':
+      return isEn ? 'Basic Authentication' : 'احراز هویت Basic';
+    case 'api_key_header':
+      return isEn ? 'API Key (Header)' : 'کلید API در هدر (Header)';
+    case 'api_key_query':
+      return isEn ? 'API Key (Query Parameter)' : 'کلید API در پارامتر URL (Query)';
     case 'bearer':
       return isEn ? 'Bearer Token' : 'توکن Bearer';
-    case 'api_key_header':
-      return isEn ? 'API Key (Header)' : 'کلید در هدر (API Key)';
-    case 'api_key_query':
-      return isEn ? 'API Key (Query Param)' : 'کلید در پارامتر URL';
-    case 'basic':
-      return isEn ? 'Basic Auth (User/Pass)' : 'احراز هویت Basic';
-    case 'none':
-      return isEn ? 'No Auth' : 'بدون احراز هویت';
+    case 'oauth2':
+      return isEn ? 'OAuth 2.0' : 'احراز هویت OAuth 2.0';
     default:
       return authType;
+  }
+}
+
+function getErrorCategoryLabel(cat: ExternalApiErrorCategory | undefined, httpCode: number | null, isEn: boolean): string {
+  if (!cat || cat === 'none') return '';
+  switch (cat) {
+    case 'auth_failed':
+      return isEn ? 'Authentication Failed (401)' : 'خطای احراز هویت (401)';
+    case 'forbidden':
+      return isEn ? 'Insufficient Permissions (403)' : 'عدم دسترسی مجاز (403)';
+    case 'not_found':
+      return isEn ? 'Endpoint Not Found (404)' : 'اندپوینت یافت نشد (404)';
+    case 'timeout':
+      return isEn ? 'Request Timeout (408 / Network)' : 'اتمام مهلت پاسخگویی (Timeout)';
+    case 'rate_limited':
+      return isEn ? 'Rate Limit Exceeded (429)' : 'سقف مجاز درخواست (429)';
+    case 'server_error':
+      return isEn ? `Remote Server Error (${httpCode || '5xx'})` : `خطای سرور مقصد (${httpCode || '5xx'})`;
+    case 'ssl_error':
+      return isEn ? 'SSL/TLS Certificate Validation Failure' : 'خطای اعتبارسنجی گواهی SSL/TLS';
+    case 'missing_credentials':
+      return isEn ? 'Missing Credentials' : 'نقص اطلاعات احراز هویت';
+    case 'connection_refused':
+      return isEn ? 'Connection Refused' : 'رد اتصال توسط سرور';
+    case 'dns_error':
+      return isEn ? 'DNS Resolution Failed' : 'خطای ترجمه DNS';
+    case 'invalid_url':
+      return isEn ? 'Invalid URL' : 'نشانی نامعتبر';
+    default:
+      return isEn ? 'Connection / API Error' : 'خطای ارتباطی یا API';
   }
 }
 
@@ -211,14 +290,28 @@ interface FormDraftState {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName: string;
+  queryParamName: string;
   username: string;
   secret: string;
   hasExistingSecret: boolean;
   clearSecret: boolean;
+  oauthClientId: string;
+  oauthTokenUrl: string;
+  oauthScope: string;
+  oauthClientSecret: string;
+  hasExistingOauthClientSecret: boolean;
+  clearOauthClientSecret: boolean;
+  oauthAccessToken: string;
+  hasExistingOauthAccessToken: boolean;
+  clearOauthAccessToken: boolean;
+  oauthRefreshToken: string;
+  hasExistingOauthRefreshToken: boolean;
+  clearOauthRefreshToken: boolean;
   verifySsl: boolean;
   timeoutMs: number;
   enabled: boolean;
   healthPath: string;
+  healthMethod: ExternalApiHttpMethod;
   defaultHeaders: ExternalApiHeaderPair[];
   tagsText: string;
   description: string;
@@ -233,15 +326,29 @@ function createEmptyDraft(provider: ExternalApiProvider = 'fortigate'): FormDraf
     baseUrl: '',
     authType: preset.defaultAuthType,
     headerName: preset.defaultHeaderName,
+    queryParamName: preset.defaultQueryParamName,
     username: '',
     secret: '',
     hasExistingSecret: false,
     clearSecret: false,
+    oauthClientId: '',
+    oauthTokenUrl: '',
+    oauthScope: '',
+    oauthClientSecret: '',
+    hasExistingOauthClientSecret: false,
+    clearOauthClientSecret: false,
+    oauthAccessToken: '',
+    hasExistingOauthAccessToken: false,
+    clearOauthAccessToken: false,
+    oauthRefreshToken: '',
+    hasExistingOauthRefreshToken: false,
+    clearOauthRefreshToken: false,
     verifySsl: provider === 'fortigate' || provider === 'fortimanager' || provider === 'vmware_vcenter' ? false : true,
     timeoutMs: 15000,
     enabled: true,
     healthPath: preset.defaultHealthPath,
-    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
+    healthMethod: preset.defaultHttpMethod,
+    defaultHeaders: preset.defaultHeaders.map((h) => ({ ...h })),
     tagsText: '',
     description: '',
   };
@@ -284,6 +391,9 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [draft, setDraft] = useState<FormDraftState>(() => createEmptyDraft('fortigate'));
   const [showSecretInput, setShowSecretInput] = useState(false);
+  const [showOauthClientSecret, setShowOauthClientSecret] = useState(false);
+  const [showOauthAccessToken, setShowOauthAccessToken] = useState(false);
+  const [showOauthRefreshToken, setShowOauthRefreshToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [testingDraft, setTestingDraft] = useState(false);
@@ -369,6 +479,9 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const openCreateModal = (initialProvider: ExternalApiProvider = 'fortigate') => {
     setDraft(createEmptyDraft(initialProvider));
     setShowSecretInput(false);
+    setShowOauthClientSecret(false);
+    setShowOauthAccessToken(false);
+    setShowOauthRefreshToken(false);
     setModalError(null);
     setDraftTestResult(null);
     setIsModalMinimized(false);
@@ -383,20 +496,44 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       provider: item.provider,
       baseUrl: item.baseUrl,
       authType: item.authType,
-      headerName: item.headerName || 'Authorization',
+      headerName:
+        item.headerName ||
+        (item.authType === 'api_key_header'
+          ? item.provider === 'manageengine_sdp'
+            ? 'authtoken'
+            : 'X-API-Key'
+          : 'Authorization'),
+      queryParamName:
+        item.queryParamName || (item.authType === 'api_key_query' ? item.headerName || 'access_token' : 'access_token'),
       username: item.username || '',
       secret: '',
       hasExistingSecret: item.hasSecret,
       clearSecret: false,
+      oauthClientId: item.oauthConfig?.clientId || '',
+      oauthTokenUrl: item.oauthConfig?.tokenUrl || '',
+      oauthScope: item.oauthConfig?.scope || '',
+      oauthClientSecret: '',
+      hasExistingOauthClientSecret: Boolean(item.oauthConfig?.hasClientSecret),
+      clearOauthClientSecret: false,
+      oauthAccessToken: '',
+      hasExistingOauthAccessToken: Boolean(item.oauthConfig?.hasAccessToken),
+      clearOauthAccessToken: false,
+      oauthRefreshToken: '',
+      hasExistingOauthRefreshToken: Boolean(item.oauthConfig?.hasRefreshToken),
+      clearOauthRefreshToken: false,
       verifySsl: item.verifySsl,
       timeoutMs: item.timeoutMs || 15000,
       enabled: item.enabled,
       healthPath: item.healthPath || '',
+      healthMethod: item.healthMethod || 'GET',
       defaultHeaders: Array.isArray(item.defaultHeaders) ? item.defaultHeaders : [],
       tagsText: (item.tags || []).join(', '),
       description: item.description || '',
     });
     setShowSecretInput(false);
+    setShowOauthClientSecret(false);
+    setShowOauthAccessToken(false);
+    setShowOauthRefreshToken(false);
     setModalError(null);
     setDraftTestResult(null);
     setIsModalMinimized(false);
@@ -406,7 +543,6 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const handleProviderChange = (nextProvider: ExternalApiProvider) => {
     const preset = getProviderMeta(nextProvider);
     setDraft((prev) => {
-      // Only auto-apply preset defaults when creating a new record and fields are still empty or unchanged
       if (prev.id) {
         return { ...prev, provider: nextProvider };
       }
@@ -415,7 +551,10 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
         provider: nextProvider,
         authType: preset.defaultAuthType,
         headerName: preset.defaultHeaderName,
+        queryParamName: preset.defaultQueryParamName,
         healthPath: preset.defaultHealthPath,
+        healthMethod: preset.defaultHttpMethod,
+        defaultHeaders: preset.defaultHeaders.map((h) => ({ ...h })),
         verifySsl:
           nextProvider === 'fortigate' ||
           nextProvider === 'fortimanager' ||
@@ -426,12 +565,120 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
     });
   };
 
+  const applyManageEngineSdpDefaults = () => {
+    setDraft((prev) => {
+      const cleanedBase = prev.baseUrl.replace(/\/api\/v3(?:\/.*)?$/i, '').replace(/\/+$/, '');
+      const hasSdpAccept = prev.defaultHeaders.some(
+        (h) => h.key.toLowerCase() === 'accept' && h.value.includes('vnd.manageengine.sdp.v3')
+      );
+      const nextHeaders = hasSdpAccept
+        ? prev.defaultHeaders
+        : [
+            { key: 'Accept', value: MANAGEENGINE_SDP_ACCEPT_HEADER },
+            ...prev.defaultHeaders.filter((h) => h.key.toLowerCase() !== 'accept'),
+          ];
+      return {
+        ...prev,
+        provider: 'manageengine_sdp',
+        baseUrl: cleanedBase || prev.baseUrl,
+        authType: 'api_key_header',
+        headerName: 'authtoken',
+        healthPath: prev.healthPath && prev.healthPath !== '/' ? prev.healthPath : '/api/v3/requests',
+        healthMethod: 'GET',
+        defaultHeaders: nextHeaders,
+      };
+    });
+  };
+
   const normalizeDraftUrl = (raw: string): string => {
     const trimmed = raw.trim();
     if (!trimmed) return '';
     if (/^https?:\/\//i.test(trimmed)) return trimmed;
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
     return `https://${trimmed}`;
+  };
+
+  const buildDraftOAuthPayload = () => {
+    if (draft.authType !== 'oauth2') return undefined;
+    return {
+      clientId: draft.oauthClientId.trim(),
+      tokenUrl: draft.oauthTokenUrl.trim(),
+      scope: draft.oauthScope.trim(),
+      ...(draft.oauthClientSecret.trim() ? { clientSecret: draft.oauthClientSecret.trim() } : {}),
+      ...(draft.clearOauthClientSecret ? { clearClientSecret: true } : {}),
+      ...(draft.oauthAccessToken.trim() ? { accessToken: draft.oauthAccessToken.trim() } : {}),
+      ...(draft.clearOauthAccessToken ? { clearAccessToken: true } : {}),
+      ...(draft.oauthRefreshToken.trim() ? { refreshToken: draft.oauthRefreshToken.trim() } : {}),
+      ...(draft.clearOauthRefreshToken ? { clearRefreshToken: true } : {}),
+    };
+  };
+
+  const validateAuthFieldsForDraft = (): string | null => {
+    if (draft.authType === 'none') return null;
+    if (draft.authType === 'basic') {
+      const hasPass = Boolean(draft.secret.trim()) || (draft.hasExistingSecret && !draft.clearSecret);
+      if (!draft.username.trim() || !hasPass) {
+        return isEn
+          ? 'Both Username and Password are required for Basic Authentication.'
+          : 'برای احراز هویت Basic، وارد کردن نام کاربری و رمز عبور الزامی است.';
+      }
+      return null;
+    }
+    if (draft.authType === 'api_key_header') {
+      if (!draft.headerName.trim()) {
+        return isEn
+          ? 'HTTP Header Name is required (e.g., authtoken or X-API-Key).'
+          : 'نام هدر HTTP الزامی است (مانند authtoken یا X-API-Key).';
+      }
+      const hasKey = Boolean(draft.secret.trim()) || (draft.hasExistingSecret && !draft.clearSecret);
+      if (!hasKey) {
+        return isEn
+          ? `API Key Value is required for header "${draft.headerName.trim()}".`
+          : `مقدار کلید API برای هدر «${draft.headerName.trim()}» الزامی است.`;
+      }
+      return null;
+    }
+    if (draft.authType === 'api_key_query') {
+      if (!draft.queryParamName.trim()) {
+        return isEn
+          ? 'Query Parameter Name is required (e.g., access_token or apitoken).'
+          : 'نام پارامتر Query الزامی است.';
+      }
+      const hasKey = Boolean(draft.secret.trim()) || (draft.hasExistingSecret && !draft.clearSecret);
+      if (!hasKey) {
+        return isEn
+          ? `API Key Value is required for query parameter "${draft.queryParamName.trim()}".`
+          : `مقدار کلید API برای پارامتر «${draft.queryParamName.trim()}» الزامی است.`;
+      }
+      return null;
+    }
+    if (draft.authType === 'bearer') {
+      const hasTok = Boolean(draft.secret.trim()) || (draft.hasExistingSecret && !draft.clearSecret);
+      if (!hasTok) {
+        return isEn
+          ? 'Bearer Token is required for Bearer Token authentication.'
+          : 'وارد کردن Bearer Token الزامی است.';
+      }
+      return null;
+    }
+    if (draft.authType === 'oauth2') {
+      const hasAccess =
+        Boolean(draft.oauthAccessToken.trim()) ||
+        (draft.hasExistingOauthAccessToken && !draft.clearOauthAccessToken);
+      const hasClientSecret =
+        Boolean(draft.oauthClientSecret.trim()) ||
+        (draft.hasExistingOauthClientSecret && !draft.clearOauthClientSecret);
+      const hasRefresh =
+        Boolean(draft.oauthRefreshToken.trim()) ||
+        (draft.hasExistingOauthRefreshToken && !draft.clearOauthRefreshToken);
+      const hasFlow = Boolean(draft.oauthTokenUrl.trim()) && Boolean(draft.oauthClientId.trim()) && (hasClientSecret || hasRefresh);
+      if (!hasAccess && !hasFlow) {
+        return isEn
+          ? 'OAuth 2.0 requires either an Access Token, or Client ID + Client Secret/Refresh Token + Token URL.'
+          : 'برای OAuth 2.0 وارد کردن Access Token یا تکمیل Client ID + Client Secret/Refresh Token + Token URL الزامی است.';
+      }
+    }
+    return null;
   };
 
   const handleTestDraft = async () => {
@@ -454,13 +701,16 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
         baseUrl: normalizedUrl,
         authType: draft.authType,
         headerName: draft.headerName.trim(),
-        username: draft.username.trim(),
+        queryParamName: draft.queryParamName.trim(),
+        username: draft.authType === 'basic' ? draft.username.trim() : '',
         secret: draft.secret || undefined,
         clearSecret: draft.clearSecret,
+        oauthConfig: buildDraftOAuthPayload(),
         verifySsl: draft.verifySsl,
         timeoutMs: Number(draft.timeoutMs) || 15000,
         defaultHeaders: draft.defaultHeaders.filter((h) => h.key.trim()),
         healthPath: draft.healthPath.trim(),
+        healthMethod: draft.healthMethod,
       });
       setDraftTestResult(res.result);
     } catch (err: any) {
@@ -484,6 +734,12 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       return;
     }
 
+    const authValidationError = validateAuthFieldsForDraft();
+    if (authValidationError) {
+      setModalError(authValidationError);
+      return;
+    }
+
     const tags = draft.tagsText
       .split(',')
       .map((s) => s.trim())
@@ -495,15 +751,24 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       provider: draft.provider,
       baseUrl: normalizedBaseUrl,
       authType: draft.authType,
-      headerName: draft.headerName.trim() || 'Authorization',
-      username: draft.username.trim(),
+      headerName:
+        draft.headerName.trim() ||
+        (draft.authType === 'api_key_header'
+          ? draft.provider === 'manageengine_sdp'
+            ? 'authtoken'
+            : 'X-API-Key'
+          : 'Authorization'),
+      queryParamName: draft.queryParamName.trim() || 'access_token',
+      username: draft.authType === 'basic' ? draft.username.trim() : '',
       ...(draft.secret ? { secret: draft.secret } : {}),
       ...(draft.clearSecret ? { clearSecret: true } : {}),
+      ...(draft.authType === 'oauth2' ? { oauthConfig: buildDraftOAuthPayload() } : {}),
       verifySsl: draft.verifySsl,
       timeoutMs: Math.min(60000, Math.max(1000, Number(draft.timeoutMs) || 15000)),
       enabled: draft.enabled,
       defaultHeaders: draft.defaultHeaders.filter((h) => h.key.trim()),
       healthPath: draft.healthPath.trim(),
+      healthMethod: draft.healthMethod,
       tags,
       description: draft.description.trim(),
     };
@@ -938,6 +1203,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       {/* Endpoint & Security Meta Row */}
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
                         <span className={`font-mono break-all ${isLightMode ? 'text-slate-700' : 'text-sky-300'}`}>
+                          <span className="opacity-70 me-1">{item.healthMethod || 'GET'}</span>
                           {item.baseUrl}
                           {item.healthPath ? (
                             <span className={textMuted}>{item.healthPath}</span>
@@ -947,12 +1213,23 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         <span className={`inline-flex items-center gap-1 ${textMuted}`}>
                           <KeyRound className="w-3 h-3 text-amber-500" />
                           {getAuthLabel(item.authType, isEn)}
-                          {item.username ? (
+                          {item.authType === 'api_key_header' && item.headerName && (
+                            <span className="font-mono text-[10px] opacity-85">({item.headerName})</span>
+                          )}
+                          {item.authType === 'api_key_query' && (item.queryParamName || item.headerName) && (
                             <span className="font-mono text-[10px] opacity-85">
-                              • {item.username}
+                              (?{item.queryParamName || item.headerName})
                             </span>
+                          )}
+                          {item.authType === 'basic' && item.username ? (
+                            <span className="font-mono text-[10px] opacity-85">• {item.username}</span>
                           ) : null}
-                          {item.hasSecret && (
+                          {item.authType === 'oauth2' && item.oauthConfig?.clientId ? (
+                            <span className="font-mono text-[10px] opacity-85">• {item.oauthConfig.clientId}</span>
+                          ) : null}
+                          {(item.hasSecret ||
+                            item.oauthConfig?.hasAccessToken ||
+                            item.oauthConfig?.hasClientSecret) && (
                             <span className="text-[10px] text-emerald-500 font-semibold">
                               ({isEn ? 'Encrypted' : 'رمزنگاری‌شده'})
                             </span>
@@ -1240,27 +1517,112 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
 
                 {draftTestResult && (
                   <div
-                    className={`p-3.5 rounded-xl border space-y-1 ${
+                    className={`p-3.5 rounded-xl border space-y-2.5 ${
                       draftTestResult.success
                         ? isLightMode
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                          : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-100'
                         : isLightMode
-                        ? 'bg-amber-50 border-amber-200 text-amber-900'
-                        : 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+                        ? 'bg-rose-50 border-rose-200 text-rose-950'
+                        : 'bg-rose-950/35 border-rose-500/40 text-rose-100'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold">
-                      {draftTestResult.success ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      ) : (
-                        <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold">
+                        {draftTestResult.success ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                        ) : (
+                          <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
+                        )}
+                        <span>{isEn ? draftTestResult.message : draftTestResult.messageFa}</span>
+                      </div>
+                      {draftTestResult.errorCategory && draftTestResult.errorCategory !== 'none' && (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            isLightMode
+                              ? 'bg-rose-100 border-rose-300 text-rose-800'
+                              : 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                          }`}
+                        >
+                          {getErrorCategoryLabel(
+                            draftTestResult.errorCategory,
+                            draftTestResult.httpCode,
+                            isEn
+                          )}
+                        </span>
                       )}
-                      <span>{isEn ? draftTestResult.message : draftTestResult.messageFa}</span>
                     </div>
+
+                    {/* Structured Test Telemetry Grid */}
+                    <div
+                      className={`grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-lg border text-[11px] ${
+                        isLightMode ? 'bg-white/90 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>{isEn ? 'Status' : 'وضعیت اتصال'}</div>
+                        <div className="font-bold">
+                          {draftTestResult.success
+                            ? isEn
+                              ? 'Connected'
+                              : 'متصل (OK)'
+                            : isEn
+                            ? 'Failed'
+                            : 'ناموفق'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>{isEn ? 'HTTP Status' : 'کد HTTP'}</div>
+                        <div className="font-mono font-bold">
+                          {draftTestResult.httpMethod} •{' '}
+                          {draftTestResult.httpCode !== null ? `HTTP ${draftTestResult.httpCode}` : 'N/A'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>{isEn ? 'Response Time' : 'زمان پاسخ'}</div>
+                        <div className="font-mono font-bold">{draftTestResult.latencyMs} ms</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>{isEn ? 'Auth Method' : 'روش احراز هویت'}</div>
+                        <div className="font-semibold truncate">
+                          {getAuthLabel(draftTestResult.authMethod, isEn)}
+                        </div>
+                      </div>
+                    </div>
+
                     <div className={`text-[11px] font-mono break-all ${textMuted}`}>
-                      URL: {draftTestResult.testedUrl}
+                      {isEn ? 'Endpoint Tested:' : 'نشانی تست‌شده:'} {draftTestResult.testedUrl}
                     </div>
+
+                    {draftTestResult.paginationInfo && (
+                      <div className={`text-[11px] flex flex-wrap items-center gap-3 ${textMuted}`}>
+                        {draftTestResult.paginationInfo.returnedItems !== undefined && (
+                          <span>
+                            {isEn ? 'Returned Items:' : 'تعداد آیتم بازگشتی:'}{' '}
+                            <strong>{draftTestResult.paginationInfo.returnedItems}</strong>
+                          </span>
+                        )}
+                        {draftTestResult.paginationInfo.rowCount !== undefined && (
+                          <span>
+                            {isEn ? 'Page Size:' : 'اندازه صفحه:'}{' '}
+                            <strong>{draftTestResult.paginationInfo.rowCount}</strong>
+                          </span>
+                        )}
+                        {draftTestResult.paginationInfo.totalCount !== undefined && (
+                          <span>
+                            {isEn ? 'Total Count:' : 'تعداد کل:'}{' '}
+                            <strong>{draftTestResult.paginationInfo.totalCount}</strong>
+                          </span>
+                        )}
+                        {draftTestResult.paginationInfo.hasMoreRows !== undefined && (
+                          <span>
+                            {isEn ? 'More Rows:' : 'صفحات بعدی:'}{' '}
+                            <strong>{draftTestResult.paginationInfo.hasMoreRows ? 'Yes' : 'No'}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {draftTestResult.responsePreview && (
                       <div
                         className={`mt-1 p-2 rounded-lg font-mono text-[10px] break-all border ${
@@ -1273,7 +1635,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                   </div>
                 )}
 
-                {/* Row 1: Provider & Name & Slug */}
+                {/* Row 1: Provider & Name */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label className="font-semibold flex items-center gap-1.5">
@@ -1282,12 +1644,12 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         isEn={isEn}
                         isLightMode={isLightMode}
                         title={isEn ? 'API Provider' : 'نوع سرویس API'}
-                        infoWhatEn="Identifies the target platform type (e.g., FortiGate FortiOS REST API, FortiManager, MikroTik REST, Zabbix, or Custom REST)."
-                        infoWhatFa="نوع پلتفرم یا تجهیز مقصد (مانند فایروال FortiGate، فورتی‌منیجر، میکروتیک، زبیکس یا REST سفارشی) را مشخص می‌کند."
-                        infoWhyEn="Future pages (such as a dedicated FortiGate page) filter connectors by Provider and apply provider-specific endpoint schemas."
-                        infoWhyFa="ماژول‌های بعدی پنل (مانند صفحه اختصاصی فورتی‌گیت) بر اساس این نوع، کانکتورهای مرتبط را به‌صورت خودکار شناسایی می‌کنند."
-                        infoExampleEn="FortiGate (FortiOS REST)"
-                        infoExampleFa="FortiGate (فایروال فورتی‌گیت)"
+                        infoWhatEn="Identifies the target platform type (e.g., ManageEngine ServiceDesk Plus, FortiGate REST API, MikroTik REST, or Custom REST)."
+                        infoWhatFa="نوع پلتفرم یا تجهیز مقصد (مانند تیکتینگ ManageEngine ServiceDesk Plus، فایروال FortiGate، میکروتیک یا REST سفارشی) را مشخص می‌کند."
+                        infoWhyEn="Panel modules filter connectors by Provider and apply provider-specific endpoint presets cleanly without hardcoding auth."
+                        infoWhyFa="ماژول‌های پنل بر اساس نوع سرویس، کانکتور مرتبط را انتخاب و پیش‌تنظیم‌های اندپوینت آن را بارگذاری می‌کنند."
+                        infoExampleEn="ManageEngine ServiceDesk Plus (REST API v3)"
+                        infoExampleFa="ManageEngine ServiceDesk Plus (API v3)"
                       />
                     </label>
                     <select
@@ -1311,7 +1673,15 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       type="text"
                       value={draft.name}
                       onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                      placeholder={isEn ? 'e.g. Core FortiGate 200F HQ' : 'مثال: فایروال مرکزی FortiGate HQ'}
+                      placeholder={
+                        draft.provider === 'manageengine_sdp'
+                          ? isEn
+                            ? 'e.g. Corporate ServiceDesk Plus'
+                            : 'مثال: تیکتینگ مرکزی ManageEngine'
+                          : isEn
+                          ? 'e.g. Core FortiGate 200F HQ'
+                          : 'مثال: فایروال مرکزی FortiGate HQ'
+                      }
                       className={inputCls}
                       required
                     />
@@ -1330,16 +1700,16 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         infoWhatEn="A clean machine-readable identifier (letters, numbers, hyphens) used internally by backend modules."
                         infoWhatFa="شناسه فنی کوتاه و یکتا (شامل حروف انگلیسی، عدد و خط تیره) جهت فراخوانی مستقیم توسط ماژول‌های سرور."
                         infoWhyEn="Avoids breaking integrations if the display name is renamed later."
-                        infoWhyFa="حتی در صورت تغییر نام فارسی یا نمایشی سرویس در آینده، ارتباط صفحات با این شناسه ثابت و پایدار باقی می‌ماند."
-                        infoExampleEn="fortigate-hq (leave blank to auto-generate)"
-                        infoExampleFa="fortigate-hq (در صورت خالی بودن خودکار ساخته می‌شود)"
+                        infoWhyFa="حتی در صورت تغییر نام نمایشی سرویس در آینده، ارتباط صفحات با این شناسه ثابت و پایدار باقی می‌ماند."
+                        infoExampleEn="sdp-helpdesk (leave blank to auto-generate)"
+                        infoExampleFa="sdp-helpdesk (در صورت خالی بودن خودکار ساخته می‌شود)"
                       />
                     </label>
                     <input
                       type="text"
                       value={draft.slug}
                       onChange={(e) => setDraft({ ...draft, slug: e.target.value })}
-                      placeholder="fortigate-hq"
+                      placeholder={draft.provider === 'manageengine_sdp' ? 'sdp-helpdesk' : 'fortigate-hq'}
                       dir="ltr"
                       className={`${inputCls} font-mono`}
                     />
@@ -1352,10 +1722,10 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         isEn={isEn}
                         isLightMode={isLightMode}
                         title={isEn ? 'Base URL / IP' : 'آدرس پایه یا IP'}
-                        infoWhatEn="IP address (with optional port) or full http/https URL of the target appliance without API paths."
-                        infoWhatFa="آدرس IP (به‌همراه پورت در صورت نیاز) یا نشانی کامل http/https فایروال یا سرور مقصد بدون مسیر اندپوینت."
-                        infoWhyEn="If you enter only an IP (e.g. 192.168.10.1 or 192.168.10.1:8443), the panel automatically connects via HTTPS."
-                        infoWhyFa="اگر فقط IP وارد کنید (مثلاً 192.168.10.1 یا 192.168.10.1:8443)، پنل به‌صورت خودکار پروتکل https:// را به ابتدای آن اضافه می‌کند."
+                        infoWhatEn="Root host URL or IP[:Port] of the server without appending endpoint paths such as /api/v3."
+                        infoWhatFa="نشانی ریشه سرور یا IP (به‌همراه پورت در صورت نیاز) بدون اضافه کردن مسیرهای اندپوینت مانند /api/v3."
+                        infoWhyEn="Keeping Base URL clean lets presets and modules target any endpoint path reliably."
+                        infoWhyFa="تمیز نگه داشتن Base URL باعث می‌شود پیش‌تنظیم‌ها و ماژول‌ها بدون تکرار مسیر به تمام اندپوینت‌ها متصل شوند."
                         infoExampleEn={presetMeta.placeholderUrl}
                         infoExampleFa={presetMeta.placeholderUrl}
                       />
@@ -1396,18 +1766,13 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                     <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
                       <li>
                         {isEn
-                          ? 'Keep Auth Method = Bearer Token: the panel tries modern Bearer header (FortiOS 7.x) first and automatically falls back to ?access_token= for FortiOS < 7.0 (e.g. 6.4.15).'
-                          : 'روش احراز هویت را روی Bearer Token بگذارید: پنل ابتدا Bearer (مخصوص FortiOS 7.x) را می‌زند و برای نسخه‌های زیر ۷ (مثل 6.4.15) به‌صورت خودکار به ?access_token= سوئیچ می‌کند.'}
+                          ? 'Keep Auth Method = Bearer Token: the panel tries Bearer header (FortiOS 7.x) first and falls back to ?access_token= for FortiOS < 7.0.'
+                          : 'روش احراز هویت را روی Bearer Token بگذارید: پنل ابتدا Bearer (مخصوص FortiOS 7.x) و سپس برای نسخه‌های زیر ۷ ?access_token= را امتحان می‌کند.'}
                       </li>
                       <li>
                         {isEn
-                          ? 'Self-Signed SSL certs are accepted when "Verify SSL/TLS Certificate" is OFF (with automatic legacy TLS fallback for older FortiOS).'
-                          : 'گواهی‌های Self-Signed با خاموش بودن گزینه «بررسی گواهی SSL» به‌صورت خودکار (حتی با TLS نسخه‌های قدیمی‌تر) پذیرفته می‌شوند.'}
-                      </li>
-                      <li>
-                        {isEn
-                          ? 'Verify this panel server IP is permitted in Trusted Hosts on the FortiGate REST API Admin user.'
-                          : 'مطمئن شوید IP همین سرور پنل در بخش Trusted Hosts کاربر REST API Admin روی فورتی‌گیت مجاز شده باشد.'}
+                          ? 'Self-Signed SSL certs are accepted when "Verify SSL/TLS Certificate" is OFF.'
+                          : 'گواهی‌های Self-Signed با خاموش بودن گزینه «بررسی گواهی SSL» پذیرفته می‌شوند.'}
                       </li>
                     </ul>
                   </div>
@@ -1422,39 +1787,53 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         : 'bg-teal-950/25 border-teal-500/30 text-teal-100'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold text-xs">
-                      <Ticket className="w-4 h-4 text-teal-500 shrink-0" />
-                      <span>
-                        {isEn
-                          ? 'ManageEngine ServiceDesk Plus (REST API v3) Setup'
-                          : 'راهنمای اتصال به ManageEngine ServiceDesk Plus (API v3)'}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold text-xs">
+                        <Ticket className="w-4 h-4 text-teal-500 shrink-0" />
+                        <span>
+                          {isEn
+                            ? 'ManageEngine ServiceDesk Plus (REST API v3) Configuration'
+                            : 'راهنمای اتصال به ManageEngine ServiceDesk Plus (REST API v3)'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={applyManageEngineSdpDefaults}
+                        className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold cursor-pointer transition ${
+                          isLightMode
+                            ? 'bg-white border-teal-300 text-teal-800 hover:bg-teal-100'
+                            : 'bg-teal-500/20 border-teal-500/40 text-teal-200 hover:bg-teal-500/30'
+                        }`}
+                      >
+                        {isEn ? 'Apply Recommended v3 Settings' : 'اعمال تنظیمات استاندارد API v3'}
+                      </button>
                     </div>
                     <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
                       <li>
                         {isEn
-                          ? 'On-Premise SDP: keep Auth Method = API Key (Header) with Header Name "authtoken" and paste your Technician API Key. (For SDP Cloud OAuth, use Bearer Token).'
-                          : 'در نسخه On-Premise: روش احراز هویت را روی «کلید در هدر (API Key)» با نام هدر authtoken بگذارید و کلید Technician Key را وارد کنید. (در نسخه Cloud از Bearer Token استفاده کنید).'}
+                          ? 'On-Premises SDP uses Authentication Method: API Key (Header) with Header Name "authtoken" and Technician API Token (do not use Basic Auth).'
+                          : 'در نسخه On-Premise از روش «کلید API در هدر (Header)» با نام هدر authtoken و توکن تکنسین استفاده کنید (از Basic Auth استفاده نشود).'}
                       </li>
                       <li>
                         {isEn
-                          ? 'Enter only the server root in Base URL (e.g. https://servicedesk.company.local:8080) without appending /api/v3.'
-                          : 'در فیلد آدرس پایه فقط آدرس اصلی سرور (مثل https://servicedesk.company.local:8080) را بدون /api/v3 وارد نمایید.'}
-                      </li>
-                      <li>
-                        {isEn
-                          ? 'Turn OFF "Verify SSL/TLS Certificate" if your internal ServiceDesk server uses a self-signed or internal CA certificate.'
-                          : 'اگر سرور ServiceDesk دارای گواهی Self-Signed یا داخلی است، تیک «بررسی اعتبار گواهی SSL/TLS» را بردارید.'}
+                          ? 'Include header Accept: application/vnd.manageengine.sdp.v3+json and keep Base URL clean (e.g. https://ticket.yourdomain.com without /api/v3).'
+                          : 'هدر پیش‌فرض Accept: application/vnd.manageengine.sdp.v3+json را تنظیم کرده و Base URL را بدون /api/v3 وارد نمایید.'}
                       </li>
                     </ul>
                   </div>
                 )}
 
-                {/* Row 3: Auth Type & Header/Param & Username/Secret */}
+                {/* Row 3: Dynamic Authentication Selector & Method-Specific Fields */}
                 <div className={`p-4 rounded-xl border space-y-4 ${subCardBg}`}>
-                  <div className="flex items-center gap-2 font-bold text-xs">
-                    <KeyRound className="w-4 h-4 text-amber-500" />
-                    <span>{isEn ? 'Authentication & Encrypted Credentials' : 'تنظیمات احراز هویت و توکن امنیتی'}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-xs">
+                      <KeyRound className="w-4 h-4 text-amber-500" />
+                      <span>
+                        {isEn
+                          ? 'Authentication Method & Encrypted Credentials'
+                          : 'روش احراز هویت و اطلاعات محرمانه (رمزنگاری AES-256-GCM)'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1464,102 +1843,127 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         <FieldInfoTooltip
                           isEn={isEn}
                           isLightMode={isLightMode}
-                          title={isEn ? 'Auth Method' : 'روش احراز هویت'}
-                          infoWhatEn="How the panel attaches credentials when calling this API (Bearer header, custom API-Key header, URL query param, Basic Auth, or None)."
-                          infoWhatFa="نحوه ارسال توکن یا رمز عبور در هر درخواست (هدر Bearer، هدر اختصاصی API Key، پارامتر Query، احراز هویت Basic یا بدون احراز هویت)."
-                          infoWhyEn="FortiGate REST API Admins typically use Bearer Token in the Authorization header (or ?access_token= query parameter on older FortiOS)."
-                          infoWhyFa="برای FortiGate مدرن معمولاً از Bearer Token و در برخی سرویس‌های دیگر از هدر X-API-Key یا Basic استفاده می‌شود."
-                          infoExampleEn="Bearer Token for FortiOS v7+"
-                          infoExampleFa="Bearer Token برای FortiOS 7+"
+                          title={isEn ? 'Authentication Method' : 'روش احراز هویت'}
+                          infoWhatEn="Selects how this connector authenticates: No Auth, Basic, API Key (Header), API Key (Query Param), Bearer Token, or OAuth 2.0."
+                          infoWhatFa="روش احراز هویت درخواست‌ها (بدون احراز هویت، Basic، کلید در هدر، کلید در Query، توکن Bearer یا OAuth 2.0) را مشخص می‌کند."
+                          infoWhyEn="Only the credential fields required for the chosen method are shown and stored encrypted server-side."
+                          infoWhyFa="تنها فیلدهای مرتبط با روش انتخاب‌شده نمایش داده می‌شوند و تمام مقادیر حساس روی سرور رمزنگاری می‌شوند."
+                          infoExampleEn="API Key (Header) with authtoken for ManageEngine SDP"
+                          infoExampleFa="کلید در هدر (authtoken) برای ManageEngine SDP"
                         />
                       </label>
                       <select
                         value={draft.authType}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            authType: e.target.value as ExternalApiAuthType,
+                        onChange={(e) => {
+                          const nextAuth = e.target.value as ExternalApiAuthType;
+                          setDraft((prev) => ({
+                            ...prev,
+                            authType: nextAuth,
                             headerName:
-                              e.target.value === 'api_key_header'
-                                ? draft.provider === 'manageengine_sdp'
+                              nextAuth === 'api_key_header'
+                                ? prev.headerName && prev.headerName !== 'Authorization'
+                                  ? prev.headerName
+                                  : prev.provider === 'manageengine_sdp'
                                   ? 'authtoken'
                                   : 'X-API-Key'
-                                : e.target.value === 'api_key_query'
-                                ? draft.provider === 'prtg'
-                                  ? 'apitoken'
-                                  : 'access_token'
-                                : 'Authorization',
-                          })
-                        }
+                                : nextAuth === 'bearer' || nextAuth === 'basic'
+                                ? 'Authorization'
+                                : prev.headerName,
+                            queryParamName:
+                              nextAuth === 'api_key_query'
+                                ? prev.queryParamName || (prev.provider === 'prtg' ? 'apitoken' : 'access_token')
+                                : prev.queryParamName,
+                          }));
+                        }}
                         className={inputCls}
                       >
-                        <option value="bearer">{getAuthLabel('bearer', isEn)}</option>
+                        <option value="none">{getAuthLabel('none', isEn)}</option>
+                        <option value="basic">{getAuthLabel('basic', isEn)}</option>
                         <option value="api_key_header">{getAuthLabel('api_key_header', isEn)}</option>
                         <option value="api_key_query">{getAuthLabel('api_key_query', isEn)}</option>
-                        <option value="basic">{getAuthLabel('basic', isEn)}</option>
-                        <option value="none">{getAuthLabel('none', isEn)}</option>
+                        <option value="bearer">{getAuthLabel('bearer', isEn)}</option>
+                        <option value="oauth2">{getAuthLabel('oauth2', isEn)}</option>
                       </select>
                     </div>
 
-                    {(draft.authType === 'api_key_header' || draft.authType === 'api_key_query') && (
+                    {/* API Key (Header) -> Header Name */}
+                    {draft.authType === 'api_key_header' && (
                       <div className="space-y-1.5">
-                        <label className="font-semibold">
-                          {draft.authType === 'api_key_header'
-                            ? isEn
-                              ? 'Header Name'
-                              : 'نام هدر HTTP'
-                            : isEn
-                            ? 'Query Parameter Name'
-                            : 'نام پارامتر Query'}
+                        <label className="font-semibold flex items-center gap-1.5">
+                          <span>{isEn ? 'Header Name *' : 'نام هدر HTTP *'}</span>
+                          <FieldInfoTooltip
+                            isEn={isEn}
+                            isLightMode={isLightMode}
+                            title={isEn ? 'API Key Header Name' : 'نام هدر کلید API'}
+                            infoWhatEn="Exact HTTP header name expected by the target server."
+                            infoWhatFa="نام دقیق هدر HTTP که سرور مقصد برای دریافت کلید API انتظار دارد."
+                            infoWhyEn="ManageEngine ServiceDesk Plus expects 'authtoken'; many APIs use 'X-API-Key'."
+                            infoWhyFa="سرویس ManageEngine SDP نام هدر authtoken را نیاز دارد."
+                            infoExampleEn="authtoken"
+                            infoExampleFa="authtoken"
+                          />
                         </label>
                         <input
                           type="text"
                           value={draft.headerName}
                           onChange={(e) => setDraft({ ...draft, headerName: e.target.value })}
-                          placeholder={
-                            draft.authType === 'api_key_header'
-                              ? draft.provider === 'manageengine_sdp'
-                                ? 'authtoken'
-                                : 'X-API-Key'
-                              : 'access_token'
-                          }
+                          placeholder={draft.provider === 'manageengine_sdp' ? 'authtoken' : 'X-API-Key'}
                           dir="ltr"
                           className={`${inputCls} font-mono`}
                         />
                       </div>
                     )}
 
-                    {(draft.authType === 'basic' ||
-                      draft.provider === 'fortigate' ||
-                      draft.provider === 'fortimanager') && (
+                    {/* API Key (Query Parameter) -> Parameter Name */}
+                    {draft.authType === 'api_key_query' && (
                       <div className="space-y-1.5">
                         <label className="font-semibold flex items-center gap-1.5">
-                          <span>
-                            {draft.provider === 'fortigate' || draft.provider === 'fortimanager'
-                              ? isEn
-                                ? 'REST API Admin Username'
-                                : 'نام کاربری ادمین API'
-                              : isEn
-                              ? 'API Username'
-                              : 'نام کاربری API'}
-                          </span>
+                          <span>{isEn ? 'Parameter Name *' : 'نام پارامتر Query *'}</span>
                           <FieldInfoTooltip
                             isEn={isEn}
                             isLightMode={isLightMode}
-                            title={isEn ? 'API Username' : 'نام کاربری API'}
-                            infoWhatEn="The REST API Admin account name configured on FortiGate (or username for Basic Authentication)."
-                            infoWhatFa="نام کاربری ادمین REST API تعریف‌شده روی فورتی‌گیت (یا نام کاربری در حالت Basic Auth)."
-                            infoWhyEn="Stored alongside the encrypted API Key for audit traceability and FortiOS administrator identification."
-                            infoWhyFa="برای شناسایی دقیق کاربر API در فورتی‌گیت، مستندسازی و ممیزی در کنار توکن رمزنگاری‌شده ذخیره می‌شود."
-                            infoExampleEn="nettopology-api"
-                            infoExampleFa="nettopology-api"
+                            title={isEn ? 'Query Parameter Name' : 'نام پارامتر URL'}
+                            infoWhatEn="The URL query parameter key appended when sending API Key requests (value is masked in logs and test results)."
+                            infoWhatFa="نام پارامتر Query در نشانی URL که کلید API در آن قرار می‌گیرد (مقدار در لاگ‌ها و خروجی تست ماسک می‌شود)."
+                            infoWhyEn="Used by services like PRTG (?apitoken=...) or legacy FortiOS (?access_token=...)."
+                            infoWhyFa="برای سرویس‌هایی مثل PRTG یا سامانه‌هایی که کلید را در Query String می‌گیرند."
+                            infoExampleEn="access_token"
+                            infoExampleFa="access_token"
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          value={draft.queryParamName}
+                          onChange={(e) => setDraft({ ...draft, queryParamName: e.target.value })}
+                          placeholder={draft.provider === 'prtg' ? 'apitoken' : 'access_token'}
+                          dir="ltr"
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+                    )}
+
+                    {/* Basic Authentication -> Username */}
+                    {draft.authType === 'basic' && (
+                      <div className="space-y-1.5">
+                        <label className="font-semibold flex items-center gap-1.5">
+                          <span>{isEn ? 'Username *' : 'نام کاربری *'}</span>
+                          <FieldInfoTooltip
+                            isEn={isEn}
+                            isLightMode={isLightMode}
+                            title={isEn ? 'Basic Auth Username' : 'نام کاربری Basic Auth'}
+                            infoWhatEn="Account username combined with Password in HTTP Basic Authorization header."
+                            infoWhatFa="نام کاربری که همراه با رمز عبور در هدر Basic Authorization ارسال می‌شود."
+                            infoWhyEn="Required solely when Basic Authentication is selected."
+                            infoWhyFa="تنها زمانی که روش Basic انتخاب شده باشد کاربرد دارد."
+                            infoExampleEn="api-user"
+                            infoExampleFa="api-user"
                           />
                         </label>
                         <input
                           type="text"
                           value={draft.username}
                           onChange={(e) => setDraft({ ...draft, username: e.target.value })}
-                          placeholder="nettopology-api"
+                          placeholder="api-user"
                           dir="ltr"
                           className={`${inputCls} font-mono`}
                         />
@@ -1567,22 +1971,48 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                     )}
                   </div>
 
-                  {draft.authType !== 'none' && (
+                  {/* No Authentication Notice */}
+                  {draft.authType === 'none' && (
+                    <div
+                      className={`p-3 rounded-xl border text-[11px] flex items-center gap-2 ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-600'
+                          : 'bg-slate-950/60 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <Unlock className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'No Authentication selected — no credential headers or query parameters will be attached.'
+                          : 'حالت بدون احراز هویت انتخاب شده است — هیچ هدر یا پارامتر امنیتی به درخواست‌ها اضافه نخواهد شد.'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Single-Secret Field for Basic Password / API Key Header / API Key Query / Bearer Token */}
+                  {(draft.authType === 'basic' ||
+                    draft.authType === 'api_key_header' ||
+                    draft.authType === 'api_key_query' ||
+                    draft.authType === 'bearer') && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="font-semibold flex items-center gap-1.5">
                           <span>
                             {draft.authType === 'basic'
                               ? isEn
-                                ? 'Password / Secret'
-                                : 'رمز عبور'
+                                ? 'Password *'
+                                : 'رمز عبور *'
+                              : draft.authType === 'bearer'
+                              ? isEn
+                                ? 'Bearer Token *'
+                                : 'مقدار Bearer Token *'
                               : isEn
-                              ? 'API Token / Secret Key'
-                              : 'توکن یا کلید API'}
+                              ? 'API Key Value *'
+                              : 'مقدار کلید API *'}
                           </span>
                           {draft.id && draft.hasExistingSecret && !draft.clearSecret && (
                             <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[10px] font-bold">
-                              {isEn ? 'Stored Encrypted (AES-256-GCM)' : 'ذخیره شده با رمزنگاری'}
+                              {isEn ? 'Stored Encrypted (AES-256-GCM)' : 'ذخیره‌شده با AES-256-GCM'}
                             </span>
                           )}
                         </label>
@@ -1599,7 +2029,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                                 })
                               }
                             />
-                            <span>{isEn ? 'Clear stored secret' : 'حذف توکن ذخیره‌شده'}</span>
+                            <span>{isEn ? 'Clear stored secret' : 'حذف مقدار ذخیره‌شده'}</span>
                           </label>
                         )}
                       </div>
@@ -1609,15 +2039,24 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           type={showSecretInput ? 'text' : 'password'}
                           value={draft.secret}
                           disabled={draft.clearSecret}
+                          autoComplete="new-password"
                           onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
                           placeholder={
                             draft.id && draft.hasExistingSecret && !draft.clearSecret
                               ? isEn
-                                ? 'Leave blank to keep existing encrypted token unchanged'
-                                : 'برای حفظ توکن قبلی، این فیلد را خالی بگذارید'
+                                ? '•••••••• (leave blank to keep existing encrypted value)'
+                                : '•••••••• (برای حفظ مقدار رمزنگاری‌شده فعلی خالی بگذارید)'
+                              : draft.authType === 'basic'
+                              ? isEn
+                                ? 'Enter password (encrypted server-side)...'
+                                : 'رمز عبور را وارد کنید (رمزنگاری در سرور)...'
+                              : draft.authType === 'bearer'
+                              ? isEn
+                                ? 'Paste Bearer Token...'
+                                : 'مقدار Bearer Token را وارد کنید...'
                               : isEn
-                              ? 'Paste API token or password (will be encrypted immediately)...'
-                              : 'توکن یا کلید API را وارد کنید (بلافاصله رمزنگاری می‌شود)...'
+                              ? 'Paste API Key value (e.g. Technician Token)...'
+                              : 'مقدار کلید API (مثل Technician Token) را وارد کنید...'
                           }
                           dir="ltr"
                           className={`${inputCls} font-mono pe-10 disabled:opacity-50`}
@@ -1625,6 +2064,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowSecretInput((p) => !p)}
+                          aria-label={isEn ? 'Toggle secret visibility' : 'نمایش/مخفی کردن مقدار'}
                           className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${textMuted}`}
                         >
                           {showSecretInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1632,25 +2072,316 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* OAuth 2.0 Dynamic Credential Suite */}
+                  {draft.authType === 'oauth2' && (
+                    <div className="space-y-4 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="font-semibold flex items-center gap-1.5">
+                            <span>{isEn ? 'Client ID' : 'شناسه کلاینت (Client ID)'}</span>
+                            <FieldInfoTooltip
+                              isEn={isEn}
+                              isLightMode={isLightMode}
+                              title={isEn ? 'OAuth 2.0 Client ID' : 'Client ID در OAuth 2.0'}
+                              infoWhatEn="Public application identifier issued by the OAuth 2.0 authorization server."
+                              infoWhatFa="شناسه اپلیکیشن ثبت‌شده در سرور احراز هویت OAuth 2.0."
+                              infoWhyEn="Used together with Client Secret and Token URL when minting or refreshing tokens."
+                              infoWhyFa="برای دریافت یا تمدید توکن دسترسی از Token URL استفاده می‌شود."
+                              infoExampleEn="1000.ABCD1234EFGH"
+                              infoExampleFa="1000.ABCD1234EFGH"
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.oauthClientId}
+                            onChange={(e) => setDraft({ ...draft, oauthClientId: e.target.value })}
+                            placeholder="client_id"
+                            dir="ltr"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold flex items-center gap-1.5">
+                              <span>{isEn ? 'Client Secret' : 'کلید Client Secret'}</span>
+                              {draft.id && draft.hasExistingOauthClientSecret && !draft.clearOauthClientSecret && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[9px] font-bold">
+                                  {isEn ? 'Encrypted' : 'رمزنگاری‌شده'}
+                                </span>
+                              )}
+                            </label>
+                            {draft.id && draft.hasExistingOauthClientSecret && (
+                              <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer text-rose-400">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.clearOauthClientSecret}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      clearOauthClientSecret: e.target.checked,
+                                      oauthClientSecret: e.target.checked ? '' : draft.oauthClientSecret,
+                                    })
+                                  }
+                                />
+                                <span>{isEn ? 'Clear' : 'حذف'}</span>
+                              </label>
+                            )}
+                          </div>
+                          <div className="relative">
+                            <input
+                              type={showOauthClientSecret ? 'text' : 'password'}
+                              value={draft.oauthClientSecret}
+                              disabled={draft.clearOauthClientSecret}
+                              autoComplete="new-password"
+                              onChange={(e) => setDraft({ ...draft, oauthClientSecret: e.target.value })}
+                              placeholder={
+                                draft.id && draft.hasExistingOauthClientSecret && !draft.clearOauthClientSecret
+                                  ? '•••••••• (keep existing)'
+                                  : 'client_secret'
+                              }
+                              dir="ltr"
+                              className={`${inputCls} font-mono pe-10 disabled:opacity-50`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowOauthClientSecret((p) => !p)}
+                              className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${textMuted}`}
+                            >
+                              {showOauthClientSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="font-semibold flex items-center gap-1.5">
+                            <span>{isEn ? 'Token URL' : 'نشانی دریافت توکن (Token URL)'}</span>
+                            <FieldInfoTooltip
+                              isEn={isEn}
+                              isLightMode={isLightMode}
+                              title={isEn ? 'OAuth 2.0 Token URL' : 'آدرس Token URL'}
+                              infoWhatEn="Authorization server endpoint used for client_credentials or refresh_token exchange."
+                              infoWhatFa="آدرس اندپوینت دریافت و تمدید Access Token در سرور OAuth 2.0."
+                              infoWhyEn="Allows automatic server-side token retrieval when no static Access Token is entered."
+                              infoWhyFa="در صورت نبود Access Token، سرور می‌تواند به‌صورت خودکار توکن را دریافت یا تمدید کند."
+                              infoExampleEn="https://accounts.example.com/oauth/v2/token"
+                              infoExampleFa="https://accounts.example.com/oauth/v2/token"
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.oauthTokenUrl}
+                            onChange={(e) => setDraft({ ...draft, oauthTokenUrl: e.target.value })}
+                            placeholder="https://auth.example.com/oauth/token"
+                            dir="ltr"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="font-semibold">{isEn ? 'Scope' : 'محدوده دسترسی (Scope)'}</label>
+                          <input
+                            type="text"
+                            value={draft.oauthScope}
+                            onChange={(e) => setDraft({ ...draft, oauthScope: e.target.value })}
+                            placeholder="SDPOnDemand.requests.ALL"
+                            dir="ltr"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold flex items-center gap-1.5">
+                              <span>{isEn ? 'Access Token' : 'توکن دسترسی (Access Token)'}</span>
+                              {draft.id && draft.hasExistingOauthAccessToken && !draft.clearOauthAccessToken && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[9px] font-bold">
+                                  {isEn ? 'Encrypted' : 'رمزنگاری‌شده'}
+                                </span>
+                              )}
+                            </label>
+                            {draft.id && draft.hasExistingOauthAccessToken && (
+                              <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer text-rose-400">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.clearOauthAccessToken}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      clearOauthAccessToken: e.target.checked,
+                                      oauthAccessToken: e.target.checked ? '' : draft.oauthAccessToken,
+                                    })
+                                  }
+                                />
+                                <span>{isEn ? 'Clear' : 'حذف'}</span>
+                              </label>
+                            )}
+                          </div>
+                          <div className="relative">
+                            <input
+                              type={showOauthAccessToken ? 'text' : 'password'}
+                              value={draft.oauthAccessToken}
+                              disabled={draft.clearOauthAccessToken}
+                              autoComplete="new-password"
+                              onChange={(e) => setDraft({ ...draft, oauthAccessToken: e.target.value })}
+                              placeholder={
+                                draft.id && draft.hasExistingOauthAccessToken && !draft.clearOauthAccessToken
+                                  ? '•••••••• (keep existing)'
+                                  : 'Optional if Token URL + Client credentials provided'
+                              }
+                              dir="ltr"
+                              className={`${inputCls} font-mono pe-10 disabled:opacity-50`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowOauthAccessToken((p) => !p)}
+                              className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${textMuted}`}
+                            >
+                              {showOauthAccessToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold flex items-center gap-1.5">
+                              <span>{isEn ? 'Refresh Token' : 'توکن تمدید (Refresh Token)'}</span>
+                              {draft.id && draft.hasExistingOauthRefreshToken && !draft.clearOauthRefreshToken && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[9px] font-bold">
+                                  {isEn ? 'Encrypted' : 'رمزنگاری‌شده'}
+                                </span>
+                              )}
+                            </label>
+                            {draft.id && draft.hasExistingOauthRefreshToken && (
+                              <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer text-rose-400">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.clearOauthRefreshToken}
+                                  onChange={(e) =>
+                                    setDraft({
+                                      ...draft,
+                                      clearOauthRefreshToken: e.target.checked,
+                                      oauthRefreshToken: e.target.checked ? '' : draft.oauthRefreshToken,
+                                    })
+                                  }
+                                />
+                                <span>{isEn ? 'Clear' : 'حذف'}</span>
+                              </label>
+                            )}
+                          </div>
+                          <div className="relative">
+                            <input
+                              type={showOauthRefreshToken ? 'text' : 'password'}
+                              value={draft.oauthRefreshToken}
+                              disabled={draft.clearOauthRefreshToken}
+                              autoComplete="new-password"
+                              onChange={(e) => setDraft({ ...draft, oauthRefreshToken: e.target.value })}
+                              placeholder={
+                                draft.id && draft.hasExistingOauthRefreshToken && !draft.clearOauthRefreshToken
+                                  ? '•••••••• (keep existing)'
+                                  : 'refresh_token (optional)'
+                              }
+                              dir="ltr"
+                              className={`${inputCls} font-mono pe-10 disabled:opacity-50`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowOauthRefreshToken((p) => !p)}
+                              className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${textMuted}`}
+                            >
+                              {showOauthRefreshToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Row 4: Health Path, Timeout, SSL & Enabled Toggles */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="space-y-1.5 sm:col-span-2">
+                {/* Row 4: Health Path, HTTP Method, Presets & Timeout */}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                  <div className="space-y-1.5">
                     <label className="font-semibold flex items-center gap-1.5">
-                      <span>{isEn ? 'Health Check / Test Path' : 'مسیر تست اتصال (Health Endpoint)'}</span>
+                      <span>{isEn ? 'HTTP Method' : 'متد HTTP'}</span>
                       <FieldInfoTooltip
                         isEn={isEn}
                         isLightMode={isLightMode}
-                        title={isEn ? 'Health Path' : 'مسیر تست سلامت'}
-                        infoWhatEn="Relative GET endpoint path appended to Base URL when clicking Test Connection."
-                        infoWhatFa="مسیر نسبی (با متد GET) که هنگام زدن دکمه «تست اتصال» به انتهای آدرس پایه اضافه و بررسی می‌شود."
-                        infoWhyEn="Verifies both network reachability and API token validity against a real read-only endpoint."
-                        infoWhyFa="هم دسترسی شبکه‌ای و هم معتبر بودن توکن را با یک درخواست واقعی فقط‌خواندنی بررسی می‌کند."
-                        infoExampleEn={presetMeta.defaultHealthPath}
-                        infoExampleFa={presetMeta.defaultHealthPath}
+                        title={isEn ? 'HTTP Method' : 'متد HTTP تست'}
+                        infoWhatEn="HTTP verb used when sending the Health Check / Test Connection probe."
+                        infoWhatFa="متد HTTP (معمولاً GET) هنگام اجرای تست اتصال به اندپوینت سلامت."
+                        infoWhyEn="Allows testing both read endpoints (GET) and RPC endpoints (POST) accurately."
+                        infoWhyFa="امکان تست دقیق اندپوینت‌های خواندنی (GET) و سرویس‌های RPC (POST) را فراهم می‌کند."
+                        infoExampleEn="GET"
+                        infoExampleFa="GET"
                       />
                     </label>
+                    <select
+                      value={draft.healthMethod}
+                      onChange={(e) => setDraft({ ...draft, healthMethod: e.target.value as ExternalApiHttpMethod })}
+                      dir="ltr"
+                      className={`${inputCls} font-mono`}
+                    >
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                      <option value="PUT">PUT</option>
+                      <option value="PATCH">PATCH</option>
+                      <option value="HEAD">HEAD</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-semibold flex items-center gap-1.5">
+                        <span>{isEn ? 'Health Check / Test Endpoint Path' : 'مسیر تست اتصال (Endpoint)'}</span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Endpoint Path' : 'مسیر تست اندپوینت'}
+                          infoWhatEn="Relative API endpoint path appended cleanly to Base URL (select a preset or enter a custom path)."
+                          infoWhatFa="مسیر نسبی اندپوینت که بدون تغییر دادن Base URL برای تست اتصال فراخوانی می‌شود."
+                          infoWhyEn="Verifies reachability, authentication, and permissions against a live endpoint."
+                          infoWhyFa="دسترسی شبکه، صحت احراز هویت و مجوزهای اندپوینت مقصد را بررسی می‌کند."
+                          infoExampleEn={presetMeta.defaultHealthPath}
+                          infoExampleFa={presetMeta.defaultHealthPath}
+                        />
+                      </label>
+                      {draft.provider === 'manageengine_sdp' && (
+                        <select
+                          aria-label={isEn ? 'ManageEngine API Presets' : 'مسیرهای آماده ManageEngine'}
+                          value={
+                            MANAGEENGINE_SDP_ENDPOINT_PRESETS.some((p) => p.path === draft.healthPath)
+                              ? draft.healthPath
+                              : '__custom__'
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val !== '__custom__') {
+                              const found = MANAGEENGINE_SDP_ENDPOINT_PRESETS.find((p) => p.path === val);
+                              setDraft({
+                                ...draft,
+                                healthPath: val,
+                                healthMethod: found?.method || 'GET',
+                              });
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                            isLightMode
+                              ? 'bg-teal-50 border-teal-300 text-teal-800'
+                              : 'bg-teal-950/50 border-teal-500/40 text-teal-200'
+                          }`}
+                        >
+                          {MANAGEENGINE_SDP_ENDPOINT_PRESETS.map((p) => (
+                            <option key={p.id} value={p.path}>
+                              {isEn ? `Preset: ${p.labelEn}` : `پیش‌فرض: ${p.labelFa}`}
+                            </option>
+                          ))}
+                          <option value="__custom__">
+                            {isEn ? 'Custom Endpoint...' : 'مسیر سفارشی...'}
+                          </option>
+                        </select>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={draft.healthPath}
@@ -1662,7 +2393,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                     {draft.provider === 'fortigate' && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         <span className={`text-[10px] ${textMuted}`}>
-                          {isEn ? 'FortiOS 7 Presets:' : 'مسیرهای پیشنهادی FortiOS 7:'}
+                          {isEn ? 'FortiOS Presets:' : 'مسیرهای پیشنهادی FortiOS:'}
                         </span>
                         {[
                           { path: '/api/v2/monitor/system/status', label: 'System Status' },
@@ -1672,7 +2403,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           <button
                             key={opt.path}
                             type="button"
-                            onClick={() => setDraft({ ...draft, healthPath: opt.path })}
+                            onClick={() => setDraft({ ...draft, healthPath: opt.path, healthMethod: 'GET' })}
                             className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
                               draft.healthPath === opt.path
                                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-400 font-semibold'
@@ -1689,18 +2420,13 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                     {draft.provider === 'manageengine_sdp' && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         <span className={`text-[10px] ${textMuted}`}>
-                          {isEn ? 'ServiceDesk Plus v3 Presets:' : 'مسیرهای پیشنهادی SDP API v3:'}
+                          {isEn ? 'ManageEngine API v3 Presets:' : 'مسیرهای آماده SDP v3:'}
                         </span>
-                        {[
-                          { path: '/api/v3/requests', label: 'Requests' },
-                          { path: '/api/v3/technicians', label: 'Technicians' },
-                          { path: '/api/v3/departments', label: 'Departments' },
-                          { path: '/api/v3/categories', label: 'Categories' },
-                        ].map((opt) => (
+                        {MANAGEENGINE_SDP_ENDPOINT_PRESETS.map((opt) => (
                           <button
-                            key={opt.path}
+                            key={opt.id}
                             type="button"
-                            onClick={() => setDraft({ ...draft, healthPath: opt.path })}
+                            onClick={() => setDraft({ ...draft, healthPath: opt.path, healthMethod: opt.method })}
                             className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
                               draft.healthPath === opt.path
                                 ? 'bg-teal-500/20 border-teal-500/40 text-teal-400 font-semibold'
@@ -1709,7 +2435,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
                             }`}
                           >
-                            {opt.label}
+                            {isEn ? opt.labelEn : opt.labelFa}
                           </button>
                         ))}
                       </div>
@@ -1718,7 +2444,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
 
                   <div className="space-y-1.5">
                     <label className="font-semibold">
-                      {isEn ? 'Request Timeout (ms)' : 'تایم‌اوت درخواست (میلی‌ثانیه)'}
+                      {isEn ? 'Timeout (ms)' : 'تایم‌اوت (میلی‌ثانیه)'}
                     </label>
                     <input
                       type="number"

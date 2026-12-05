@@ -338,15 +338,42 @@ export type ExternalApiProvider =
   | 'custom_rest';
 
 export type ExternalApiAuthType =
-  | 'bearer'
+  | 'none'
+  | 'basic'
   | 'api_key_header'
   | 'api_key_query'
-  | 'basic'
-  | 'none';
+  | 'bearer'
+  | 'oauth2';
+
+export type ExternalApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
 
 export interface ExternalApiHeaderPair {
   key: string;
   value: string;
+}
+
+export interface ExternalApiOAuthConfig {
+  clientId: string;
+  tokenUrl: string;
+  scope: string;
+}
+
+export interface ExternalApiEncryptedOAuthSecrets {
+  clientSecret?: string;
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface ExternalApiOAuthClientView {
+  clientId: string;
+  tokenUrl: string;
+  scope: string;
+  hasClientSecret: boolean;
+  clientSecretMasked: string;
+  hasAccessToken: boolean;
+  accessTokenMasked: string;
+  hasRefreshToken: boolean;
+  refreshTokenMasked: string;
 }
 
 export interface ExternalApiIntegrationRecord {
@@ -357,19 +384,24 @@ export interface ExternalApiIntegrationRecord {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName: string;
+  queryParamName: string;
   username: string;
   encryptedSecret: string;
+  oauthConfig: ExternalApiOAuthConfig;
+  encryptedOauthSecrets: ExternalApiEncryptedOAuthSecrets;
   verifySsl: boolean;
   timeoutMs: number;
   enabled: boolean;
   defaultHeaders: ExternalApiHeaderPair[];
   healthPath: string;
+  healthMethod: ExternalApiHttpMethod;
   tags: string[];
   description: string;
   lastTestStatus: 'untested' | 'ok' | 'error';
   lastTestHttpCode: number | null;
   lastTestLatencyMs: number | null;
   lastTestMessage: string;
+  lastTestErrorCategory?: string;
   lastTestedAt: string | null;
   createdBy: string;
   updatedBy: string;
@@ -385,20 +417,24 @@ export interface ExternalApiIntegrationClientView {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName: string;
+  queryParamName: string;
   username: string;
   hasSecret: boolean;
   secretMasked: string;
+  oauthConfig: ExternalApiOAuthClientView;
   verifySsl: boolean;
   timeoutMs: number;
   enabled: boolean;
   defaultHeaders: ExternalApiHeaderPair[];
   healthPath: string;
+  healthMethod: ExternalApiHttpMethod;
   tags: string[];
   description: string;
   lastTestStatus: 'untested' | 'ok' | 'error';
   lastTestHttpCode: number | null;
   lastTestLatencyMs: number | null;
   lastTestMessage: string;
+  lastTestErrorCategory?: string;
   lastTestedAt: string | null;
   createdBy: string;
   updatedBy: string;
@@ -3789,19 +3825,24 @@ export async function initDatabase(): Promise<void> {
           base_url TEXT NOT NULL,
           auth_type VARCHAR(32) NOT NULL DEFAULT 'bearer',
           header_name VARCHAR(128) DEFAULT 'Authorization',
+          query_param_name VARCHAR(128) DEFAULT '',
           username VARCHAR(256) DEFAULT '',
           encrypted_secret TEXT DEFAULT '',
+          oauth_config JSONB DEFAULT '{}'::jsonb,
+          encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb,
           verify_ssl BOOLEAN NOT NULL DEFAULT TRUE,
           timeout_ms INT NOT NULL DEFAULT 15000,
           enabled BOOLEAN NOT NULL DEFAULT TRUE,
           default_headers JSONB DEFAULT '[]'::jsonb,
           health_path VARCHAR(256) DEFAULT '',
+          health_method VARCHAR(16) DEFAULT 'GET',
           tags JSONB DEFAULT '[]'::jsonb,
           description TEXT DEFAULT '',
           last_test_status VARCHAR(32) DEFAULT 'untested',
           last_test_http_code INT,
           last_test_latency_ms INT,
           last_test_message TEXT DEFAULT '',
+          last_test_error_category VARCHAR(64) DEFAULT '',
           last_tested_at TIMESTAMP WITH TIME ZONE,
           created_by VARCHAR(128) DEFAULT 'admin',
           updated_by VARCHAR(128) DEFAULT 'admin',
@@ -3809,6 +3850,11 @@ export async function initDatabase(): Promise<void> {
           updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
         )
       `);
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS query_param_name VARCHAR(128) DEFAULT ''");
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS health_method VARCHAR(16) DEFAULT 'GET'");
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS oauth_config JSONB DEFAULT '{}'::jsonb");
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb");
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS last_test_error_category VARCHAR(64) DEFAULT ''");
       await client.query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
       );
@@ -18055,19 +18101,24 @@ async function ensureExternalApiIntegrationsTable(): Promise<void> {
       base_url TEXT NOT NULL,
       auth_type VARCHAR(32) NOT NULL DEFAULT 'bearer',
       header_name VARCHAR(128) DEFAULT 'Authorization',
+      query_param_name VARCHAR(128) DEFAULT '',
       username VARCHAR(256) DEFAULT '',
       encrypted_secret TEXT DEFAULT '',
+      oauth_config JSONB DEFAULT '{}'::jsonb,
+      encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb,
       verify_ssl BOOLEAN NOT NULL DEFAULT TRUE,
       timeout_ms INT NOT NULL DEFAULT 15000,
       enabled BOOLEAN NOT NULL DEFAULT TRUE,
       default_headers JSONB DEFAULT '[]'::jsonb,
       health_path VARCHAR(256) DEFAULT '',
+      health_method VARCHAR(16) DEFAULT 'GET',
       tags JSONB DEFAULT '[]'::jsonb,
       description TEXT DEFAULT '',
       last_test_status VARCHAR(32) DEFAULT 'untested',
       last_test_http_code INT,
       last_test_latency_ms INT,
       last_test_message TEXT DEFAULT '',
+      last_test_error_category VARCHAR(64) DEFAULT '',
       last_tested_at TIMESTAMP WITH TIME ZONE,
       created_by VARCHAR(128) DEFAULT 'admin',
       updated_by VARCHAR(128) DEFAULT 'admin',
@@ -18075,6 +18126,12 @@ async function ensureExternalApiIntegrationsTable(): Promise<void> {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  // Safe idempotent column migrations for existing deployments (backward-compatible)
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS query_param_name VARCHAR(128) DEFAULT ''");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS health_method VARCHAR(16) DEFAULT 'GET'");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS oauth_config JSONB DEFAULT '{}'::jsonb");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS last_test_error_category VARCHAR(64) DEFAULT ''");
   await pool.query(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
   );
@@ -18096,11 +18153,21 @@ const VALID_API_PROVIDERS: ExternalApiProvider[] = [
 ];
 
 const VALID_API_AUTH_TYPES: ExternalApiAuthType[] = [
-  'bearer',
+  'none',
+  'basic',
   'api_key_header',
   'api_key_query',
-  'basic',
-  'none',
+  'bearer',
+  'oauth2',
+];
+
+const VALID_API_HTTP_METHODS: ExternalApiHttpMethod[] = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
 ];
 
 export function normalizeExternalApiSlug(raw: string, fallbackSeed?: string): string {
@@ -18134,6 +18201,51 @@ function normalizeExternalApiTags(raw: any): string[] {
     .slice(0, 16);
 }
 
+function normalizeHttpMethod(raw: any): ExternalApiHttpMethod {
+  const upper = String(raw || 'GET').trim().toUpperCase() as ExternalApiHttpMethod;
+  return VALID_API_HTTP_METHODS.includes(upper) ? upper : 'GET';
+}
+
+function normalizeOAuthConfig(raw: any): ExternalApiOAuthConfig {
+  let obj: any = raw ?? {};
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      obj = {};
+    }
+  }
+  if (!obj || typeof obj !== 'object') obj = {};
+  return {
+    clientId: String(obj.clientId ?? obj.client_id ?? '').trim().slice(0, 512),
+    tokenUrl: String(obj.tokenUrl ?? obj.token_url ?? '').trim().slice(0, 1024),
+    scope: String(obj.scope ?? '').trim().slice(0, 512),
+  };
+}
+
+function normalizeEncryptedOAuthSecrets(raw: any): ExternalApiEncryptedOAuthSecrets {
+  let obj: any = raw ?? {};
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      obj = {};
+    }
+  }
+  if (!obj || typeof obj !== 'object') obj = {};
+  const out: ExternalApiEncryptedOAuthSecrets = {};
+  if (typeof obj.clientSecret === 'string' && obj.clientSecret.trim()) {
+    out.clientSecret = obj.clientSecret.trim();
+  }
+  if (typeof obj.accessToken === 'string' && obj.accessToken.trim()) {
+    out.accessToken = obj.accessToken.trim();
+  }
+  if (typeof obj.refreshToken === 'string' && obj.refreshToken.trim()) {
+    out.refreshToken = obj.refreshToken.trim();
+  }
+  return out;
+}
+
 function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
   const nowIso = new Date().toISOString();
   const provider: ExternalApiProvider = VALID_API_PROVIDERS.includes(row?.provider)
@@ -18164,6 +18276,13 @@ function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
   const lastTestStatus: 'untested' | 'ok' | 'error' =
     rawStatus === 'ok' || rawStatus === 'error' ? rawStatus : 'untested';
 
+  const headerName =
+    String(row?.headerName ?? row?.header_name ?? 'Authorization').trim().slice(0, 128) || 'Authorization';
+  const rawQueryParam = String(row?.queryParamName ?? row?.query_param_name ?? '').trim().slice(0, 128);
+  // Preserve backward compatibility for legacy api_key_query rows that stored param name in header_name
+  const queryParamName =
+    rawQueryParam || (authType === 'api_key_query' ? headerName : 'access_token');
+
   return {
     id: String(row?.id || `extapi_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`),
     name: String(row?.name || '').trim().slice(0, 160),
@@ -18171,14 +18290,20 @@ function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
     provider,
     baseUrl: String(row?.baseUrl ?? row?.base_url ?? '').trim(),
     authType,
-    headerName: String(row?.headerName ?? row?.header_name ?? 'Authorization').trim().slice(0, 128) || 'Authorization',
+    headerName,
+    queryParamName,
     username: String(row?.username || '').trim().slice(0, 256),
     encryptedSecret: String(row?.encryptedSecret ?? row?.encrypted_secret ?? ''),
+    oauthConfig: normalizeOAuthConfig(row?.oauthConfig ?? row?.oauth_config),
+    encryptedOauthSecrets: normalizeEncryptedOAuthSecrets(
+      row?.encryptedOauthSecrets ?? row?.encrypted_oauth_secrets
+    ),
     verifySsl: row?.verifySsl !== undefined ? Boolean(row.verifySsl) : row?.verify_ssl !== undefined ? Boolean(row.verify_ssl) : true,
     timeoutMs: Math.min(60000, Math.max(1000, Number(row?.timeoutMs ?? row?.timeout_ms ?? 15000) || 15000)),
     enabled: row?.enabled !== false,
     defaultHeaders: normalizeExternalApiHeaders(parsedHeaders),
     healthPath: String(row?.healthPath ?? row?.health_path ?? '').trim().slice(0, 256),
+    healthMethod: normalizeHttpMethod(row?.healthMethod ?? row?.health_method),
     tags: normalizeExternalApiTags(parsedTags),
     description: String(row?.description || '').trim().slice(0, 1000),
     lastTestStatus,
@@ -18195,6 +18320,9 @@ function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
         ? Number(row.last_test_latency_ms)
         : null,
     lastTestMessage: String(row?.lastTestMessage ?? row?.last_test_message ?? '').trim().slice(0, 500),
+    lastTestErrorCategory: String(
+      row?.lastTestErrorCategory ?? row?.last_test_error_category ?? ''
+    ).trim().slice(0, 64),
     lastTestedAt: row?.lastTestedAt
       ? new Date(row.lastTestedAt).toISOString()
       : row?.last_tested_at
@@ -18219,6 +18347,11 @@ export function sanitizeExternalApiForClient(
   rec: ExternalApiIntegrationRecord
 ): ExternalApiIntegrationClientView {
   const hasSecret = Boolean(rec.encryptedSecret && rec.encryptedSecret.trim().length > 0);
+  const oauthSec = rec.encryptedOauthSecrets || {};
+  const hasClientSecret = Boolean(oauthSec.clientSecret && oauthSec.clientSecret.trim().length > 0);
+  const hasAccessToken = Boolean(oauthSec.accessToken && oauthSec.accessToken.trim().length > 0);
+  const hasRefreshToken = Boolean(oauthSec.refreshToken && oauthSec.refreshToken.trim().length > 0);
+
   return {
     id: rec.id,
     name: rec.name,
@@ -18227,20 +18360,34 @@ export function sanitizeExternalApiForClient(
     baseUrl: rec.baseUrl,
     authType: rec.authType,
     headerName: rec.headerName,
+    queryParamName: rec.queryParamName || (rec.authType === 'api_key_query' ? rec.headerName : 'access_token'),
     username: rec.username,
     hasSecret,
     secretMasked: hasSecret ? '••••••••••••••••' : '',
+    oauthConfig: {
+      clientId: rec.oauthConfig?.clientId || '',
+      tokenUrl: rec.oauthConfig?.tokenUrl || '',
+      scope: rec.oauthConfig?.scope || '',
+      hasClientSecret,
+      clientSecretMasked: hasClientSecret ? '••••••••••••••••' : '',
+      hasAccessToken,
+      accessTokenMasked: hasAccessToken ? '••••••••••••••••' : '',
+      hasRefreshToken,
+      refreshTokenMasked: hasRefreshToken ? '••••••••••••••••' : '',
+    },
     verifySsl: rec.verifySsl,
     timeoutMs: rec.timeoutMs,
     enabled: rec.enabled,
     defaultHeaders: rec.defaultHeaders || [],
     healthPath: rec.healthPath || '',
+    healthMethod: rec.healthMethod || 'GET',
     tags: rec.tags || [],
     description: rec.description || '',
     lastTestStatus: rec.lastTestStatus || 'untested',
     lastTestHttpCode: rec.lastTestHttpCode ?? null,
     lastTestLatencyMs: rec.lastTestLatencyMs ?? null,
     lastTestMessage: rec.lastTestMessage || '',
+    lastTestErrorCategory: rec.lastTestErrorCategory || '',
     lastTestedAt: rec.lastTestedAt || null,
     createdBy: rec.createdBy || 'admin',
     updatedBy: rec.updatedBy || 'admin',
@@ -18254,17 +18401,19 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
   await ensureExternalApiIntegrationsTable();
   await pool.query(
     `INSERT INTO external_api_integrations (
-       id, name, slug, provider, base_url, auth_type, header_name, username,
-       encrypted_secret, verify_ssl, timeout_ms, enabled, default_headers,
-       health_path, tags, description, last_test_status, last_test_http_code,
-       last_test_latency_ms, last_test_message, last_tested_at,
+       id, name, slug, provider, base_url, auth_type, header_name, query_param_name, username,
+       encrypted_secret, oauth_config, encrypted_oauth_secrets,
+       verify_ssl, timeout_ms, enabled, default_headers,
+       health_path, health_method, tags, description, last_test_status, last_test_http_code,
+       last_test_latency_ms, last_test_message, last_test_error_category, last_tested_at,
        created_by, updated_by, created_at, updated_at
      ) VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8,
-       $9, $10, $11, $12, $13::jsonb,
-       $14, $15::jsonb, $16, $17, $18,
-       $19, $20, $21::timestamptz,
-       $22, $23, $24::timestamptz, $25::timestamptz
+       $1, $2, $3, $4, $5, $6, $7, $8, $9,
+       $10, $11::jsonb, $12::jsonb,
+       $13, $14, $15, $16::jsonb,
+       $17, $18, $19::jsonb, $20, $21, $22,
+       $23, $24, $25, $26::timestamptz,
+       $27, $28, $29::timestamptz, $30::timestamptz
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -18273,19 +18422,24 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
        base_url = EXCLUDED.base_url,
        auth_type = EXCLUDED.auth_type,
        header_name = EXCLUDED.header_name,
+       query_param_name = EXCLUDED.query_param_name,
        username = EXCLUDED.username,
        encrypted_secret = EXCLUDED.encrypted_secret,
+       oauth_config = EXCLUDED.oauth_config,
+       encrypted_oauth_secrets = EXCLUDED.encrypted_oauth_secrets,
        verify_ssl = EXCLUDED.verify_ssl,
        timeout_ms = EXCLUDED.timeout_ms,
        enabled = EXCLUDED.enabled,
        default_headers = EXCLUDED.default_headers,
        health_path = EXCLUDED.health_path,
+       health_method = EXCLUDED.health_method,
        tags = EXCLUDED.tags,
        description = EXCLUDED.description,
        last_test_status = EXCLUDED.last_test_status,
        last_test_http_code = EXCLUDED.last_test_http_code,
        last_test_latency_ms = EXCLUDED.last_test_latency_ms,
        last_test_message = EXCLUDED.last_test_message,
+       last_test_error_category = EXCLUDED.last_test_error_category,
        last_tested_at = EXCLUDED.last_tested_at,
        updated_by = EXCLUDED.updated_by,
        updated_at = EXCLUDED.updated_at`,
@@ -18297,19 +18451,24 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
       rec.baseUrl,
       rec.authType,
       rec.headerName,
+      rec.queryParamName || '',
       rec.username,
       rec.encryptedSecret,
+      JSON.stringify(rec.oauthConfig || {}),
+      JSON.stringify(rec.encryptedOauthSecrets || {}),
       rec.verifySsl,
       rec.timeoutMs,
       rec.enabled,
       JSON.stringify(rec.defaultHeaders || []),
       rec.healthPath || '',
+      rec.healthMethod || 'GET',
       JSON.stringify(rec.tags || []),
       rec.description || '',
       rec.lastTestStatus,
       rec.lastTestHttpCode,
       rec.lastTestLatencyMs,
       rec.lastTestMessage || '',
+      rec.lastTestErrorCategory || '',
       rec.lastTestedAt,
       rec.createdBy,
       rec.updatedBy,
@@ -18368,6 +18527,18 @@ export async function getExternalApiIntegrationByIdOrSlugFromDb(
   );
 }
 
+export interface ExternalApiOAuthInputPatch {
+  clientId?: string;
+  tokenUrl?: string;
+  scope?: string;
+  clientSecret?: string;
+  clearClientSecret?: boolean;
+  accessToken?: string;
+  clearAccessToken?: boolean;
+  refreshToken?: string;
+  clearRefreshToken?: boolean;
+}
+
 export async function createExternalApiIntegrationInDb(input: {
   name: string;
   slug?: string;
@@ -18375,13 +18546,16 @@ export async function createExternalApiIntegrationInDb(input: {
   baseUrl: string;
   authType: ExternalApiAuthType;
   headerName?: string;
+  queryParamName?: string;
   username?: string;
   secret?: string;
+  oauthConfig?: ExternalApiOAuthInputPatch;
   verifySsl?: boolean;
   timeoutMs?: number;
   enabled?: boolean;
   defaultHeaders?: ExternalApiHeaderPair[];
   healthPath?: string;
+  healthMethod?: ExternalApiHttpMethod;
   tags?: string[];
   description?: string;
   actorName: string;
@@ -18398,9 +18572,42 @@ export async function createExternalApiIntegrationInDb(input: {
   const nowIso = new Date().toISOString();
   const rawSecret = String(input.secret || '');
   const encryptedSecret =
-    input.authType !== 'none' && rawSecret.length > 0
+    input.authType !== 'none' && input.authType !== 'oauth2' && rawSecret.length > 0
       ? encryptServerSecret(rawSecret)
       : '';
+
+  const oauthPatch = input.oauthConfig || {};
+  const oauthConfig: ExternalApiOAuthConfig = {
+    clientId: String(oauthPatch.clientId || '').trim(),
+    tokenUrl: String(oauthPatch.tokenUrl || '').trim(),
+    scope: String(oauthPatch.scope || '').trim(),
+  };
+  const encryptedOauthSecrets: ExternalApiEncryptedOAuthSecrets = {};
+  if (input.authType === 'oauth2') {
+    if (oauthPatch.clientSecret && oauthPatch.clientSecret.trim()) {
+      encryptedOauthSecrets.clientSecret = encryptServerSecret(oauthPatch.clientSecret.trim());
+    }
+    if (oauthPatch.accessToken && oauthPatch.accessToken.trim()) {
+      encryptedOauthSecrets.accessToken = encryptServerSecret(oauthPatch.accessToken.trim());
+    }
+    if (oauthPatch.refreshToken && oauthPatch.refreshToken.trim()) {
+      encryptedOauthSecrets.refreshToken = encryptServerSecret(oauthPatch.refreshToken.trim());
+    }
+  }
+
+  const resolvedQueryParam =
+    String(input.queryParamName || '').trim() ||
+    (input.authType === 'api_key_query' ? String(input.headerName || '').trim() : '') ||
+    'access_token';
+  const resolvedHeaderName =
+    String(input.headerName || '').trim() ||
+    (input.authType === 'api_key_header'
+      ? input.provider === 'manageengine_sdp'
+        ? 'authtoken'
+        : 'X-API-Key'
+      : input.authType === 'api_key_query'
+      ? resolvedQueryParam
+      : 'Authorization');
 
   const rec = normalizeExternalApiRow({
     id: `extapi_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
@@ -18409,20 +18616,27 @@ export async function createExternalApiIntegrationInDb(input: {
     provider: input.provider,
     baseUrl: input.baseUrl,
     authType: input.authType,
-    headerName: input.headerName || (input.authType === 'api_key_header' ? 'X-API-Key' : input.authType === 'api_key_query' ? 'access_token' : 'Authorization'),
-    username: input.username || '',
+    headerName: resolvedHeaderName,
+    queryParamName: resolvedQueryParam,
+    username: input.authType === 'basic' || input.provider === 'fortigate' || input.provider === 'fortimanager'
+      ? String(input.username || '')
+      : '',
     encryptedSecret,
+    oauthConfig,
+    encryptedOauthSecrets,
     verifySsl: input.verifySsl !== undefined ? input.verifySsl : true,
     timeoutMs: input.timeoutMs ?? 15000,
     enabled: input.enabled !== false,
     defaultHeaders: input.defaultHeaders || [],
     healthPath: input.healthPath || '',
+    healthMethod: input.healthMethod || 'GET',
     tags: input.tags || [],
     description: input.description || '',
     lastTestStatus: 'untested',
     lastTestHttpCode: null,
     lastTestLatencyMs: null,
     lastTestMessage: '',
+    lastTestErrorCategory: '',
     lastTestedAt: null,
     createdBy: input.actorName || 'admin',
     updatedBy: input.actorName || 'admin',
@@ -18453,14 +18667,17 @@ export async function updateExternalApiIntegrationInDb(
     baseUrl?: string;
     authType?: ExternalApiAuthType;
     headerName?: string;
+    queryParamName?: string;
     username?: string;
     secret?: string;
     clearSecret?: boolean;
+    oauthConfig?: ExternalApiOAuthInputPatch;
     verifySsl?: boolean;
     timeoutMs?: number;
     enabled?: boolean;
     defaultHeaders?: ExternalApiHeaderPair[];
     healthPath?: string;
+    healthMethod?: ExternalApiHttpMethod;
     tags?: string[];
     description?: string;
     actorName: string;
@@ -18486,6 +18703,44 @@ export async function updateExternalApiIntegrationInDb(
     nextEncryptedSecret = encryptServerSecret(patch.secret);
   }
 
+  let nextOauthConfig: ExternalApiOAuthConfig = { ...(current.oauthConfig || { clientId: '', tokenUrl: '', scope: '' }) };
+  let nextEncryptedOauthSecrets: ExternalApiEncryptedOAuthSecrets = { ...(current.encryptedOauthSecrets || {}) };
+
+  if (nextAuthType === 'none') {
+    nextOauthConfig = { clientId: '', tokenUrl: '', scope: '' };
+    nextEncryptedOauthSecrets = {};
+  } else if (patch.oauthConfig) {
+    const op = patch.oauthConfig;
+    if (op.clientId !== undefined) nextOauthConfig.clientId = String(op.clientId || '').trim();
+    if (op.tokenUrl !== undefined) nextOauthConfig.tokenUrl = String(op.tokenUrl || '').trim();
+    if (op.scope !== undefined) nextOauthConfig.scope = String(op.scope || '').trim();
+
+    if (op.clearClientSecret) {
+      delete nextEncryptedOauthSecrets.clientSecret;
+    } else if (op.clientSecret !== undefined && op.clientSecret.trim().length > 0) {
+      nextEncryptedOauthSecrets.clientSecret = encryptServerSecret(op.clientSecret.trim());
+    }
+
+    if (op.clearAccessToken) {
+      delete nextEncryptedOauthSecrets.accessToken;
+    } else if (op.accessToken !== undefined && op.accessToken.trim().length > 0) {
+      nextEncryptedOauthSecrets.accessToken = encryptServerSecret(op.accessToken.trim());
+    }
+
+    if (op.clearRefreshToken) {
+      delete nextEncryptedOauthSecrets.refreshToken;
+    } else if (op.refreshToken !== undefined && op.refreshToken.trim().length > 0) {
+      nextEncryptedOauthSecrets.refreshToken = encryptServerSecret(op.refreshToken.trim());
+    }
+  }
+
+  let nextQueryParamName = current.queryParamName;
+  if (patch.queryParamName !== undefined) {
+    nextQueryParamName = String(patch.queryParamName || '').trim() || 'access_token';
+  } else if (nextAuthType === 'api_key_query' && patch.headerName !== undefined) {
+    nextQueryParamName = String(patch.headerName || '').trim() || 'access_token';
+  }
+
   const updated = normalizeExternalApiRow({
     ...current,
     ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -18494,13 +18749,17 @@ export async function updateExternalApiIntegrationInDb(
     ...(patch.baseUrl !== undefined ? { baseUrl: patch.baseUrl } : {}),
     authType: nextAuthType,
     ...(patch.headerName !== undefined ? { headerName: patch.headerName } : {}),
+    queryParamName: nextQueryParamName,
     ...(patch.username !== undefined ? { username: patch.username } : {}),
     encryptedSecret: nextEncryptedSecret,
+    oauthConfig: nextOauthConfig,
+    encryptedOauthSecrets: nextEncryptedOauthSecrets,
     ...(patch.verifySsl !== undefined ? { verifySsl: patch.verifySsl } : {}),
     ...(patch.timeoutMs !== undefined ? { timeoutMs: patch.timeoutMs } : {}),
     ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
     ...(patch.defaultHeaders !== undefined ? { defaultHeaders: patch.defaultHeaders } : {}),
     ...(patch.healthPath !== undefined ? { healthPath: patch.healthPath } : {}),
+    ...(patch.healthMethod !== undefined ? { healthMethod: patch.healthMethod } : {}),
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.description !== undefined ? { description: patch.description } : {}),
     updatedBy: patch.actorName || current.updatedBy,
@@ -18530,6 +18789,7 @@ export async function recordExternalApiTestResultInDb(
     httpCode: number | null;
     latencyMs: number;
     message: string;
+    errorCategory?: string;
     testedAt: string;
   }
 ): Promise<ExternalApiIntegrationRecord | null> {
@@ -18543,6 +18803,7 @@ export async function recordExternalApiTestResultInDb(
     lastTestHttpCode: result.httpCode,
     lastTestLatencyMs: result.latencyMs,
     lastTestMessage: String(result.message || '').slice(0, 500),
+    lastTestErrorCategory: String(result.errorCategory || '').slice(0, 64),
     lastTestedAt: result.testedAt,
   });
 

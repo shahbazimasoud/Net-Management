@@ -5,19 +5,24 @@ import {
   createExternalApiIntegrationInDb,
   deleteExternalApiIntegrationInDb,
   ExternalApiAuthType,
+  ExternalApiHttpMethod,
   ExternalApiProvider,
   findUserById,
   findUserByUsername,
   getEffectivePolicyForUser,
+  getExternalApiIntegrationByIdOrSlugFromDb,
   listExternalApiIntegrationsRawFromDb,
   sanitizeExternalApiForClient,
   updateExternalApiIntegrationInDb,
 } from './db';
 import {
+  MANAGEENGINE_SDP_ENDPOINTS,
   buildTargetUrlWithPath,
   testExternalApiConnector,
   validateExternalApiUrl,
 } from './externalApiService';
+import { getAuthenticationProvider } from './apiAuthProvider';
+import { resolveConnectorCredentialsServerSide, scrubConnectorCredentialsMemory } from './apiRequestBuilder';
 
 export const externalApiRouter = Router();
 
@@ -122,7 +127,13 @@ externalApiRouter.get('/settings/external-apis', async (req: Request, res: Respo
   try {
     const rawList = await listExternalApiIntegrationsRawFromDb();
     const integrations = rawList.map(sanitizeExternalApiForClient);
-    return res.json({ success: true, integrations });
+    return res.json({
+      success: true,
+      integrations,
+      presets: {
+        manageengine_sdp: MANAGEENGINE_SDP_ENDPOINTS,
+      },
+    });
   } catch (err: any) {
     return res.status(500).json({
       success: false,
@@ -131,7 +142,7 @@ externalApiRouter.get('/settings/external-apis', async (req: Request, res: Respo
   }
 });
 
-// POST /api/settings/external-apis - Create new external API integration (Secret encrypted AES-256-GCM at rest)
+// POST /api/settings/external-apis - Create new external API integration (Secrets encrypted AES-256-GCM at rest)
 externalApiRouter.post('/settings/external-apis', async (req: Request, res: Response) => {
   const auth = await requireSuperAdminApiAuth(req);
   if (!auth.ok) {
@@ -154,20 +165,63 @@ externalApiRouter.post('/settings/external-apis', async (req: Request, res: Resp
       buildTargetUrlWithPath(parsedUrl.toString(), String(body.healthPath));
     }
 
+    const authType = (body.authType || 'bearer') as ExternalApiAuthType;
+    const provider = (body.provider || 'custom_rest') as ExternalApiProvider;
+    const queryParamName =
+      body.queryParamName !== undefined
+        ? String(body.queryParamName).trim()
+        : authType === 'api_key_query' && body.headerName
+        ? String(body.headerName).trim()
+        : 'access_token';
+    const headerName =
+      body.headerName !== undefined
+        ? String(body.headerName).trim()
+        : authType === 'api_key_header'
+        ? provider === 'manageengine_sdp'
+          ? 'authtoken'
+          : 'X-API-Key'
+        : 'Authorization';
+
+    const resolvedCreds = resolveConnectorCredentialsServerSide(null, {
+      username: body.username ? String(body.username) : '',
+      secret: body.secret ? String(body.secret) : '',
+      oauthConfig: body.oauthConfig,
+    });
+    try {
+      const authProvider = getAuthenticationProvider(authType);
+      const authValidation = authProvider.validateConfig({
+        config: { authType, headerName, queryParamName },
+        credentials: resolvedCreds.credentials,
+        requireCredentialsPresent: true,
+      });
+      if (!authValidation.valid) {
+        return res.status(400).json({
+          success: false,
+          error: authValidation.error || 'Invalid authentication configuration.',
+          errorFa: authValidation.errorFa || 'تنظیمات احراز هویت نامعتبر یا ناقص است.',
+        });
+      }
+    } finally {
+      scrubConnectorCredentialsMemory(resolvedCreds.credentials);
+    }
+
     const created = await createExternalApiIntegrationInDb({
       name,
       slug: body.slug ? String(body.slug) : undefined,
-      provider: (body.provider || 'custom_rest') as ExternalApiProvider,
+      provider,
       baseUrl: parsedUrl.toString().replace(/\/+$/, ''),
-      authType: (body.authType || 'bearer') as ExternalApiAuthType,
-      headerName: body.headerName ? String(body.headerName) : undefined,
+      authType,
+      headerName,
+      queryParamName,
       username: body.username ? String(body.username) : '',
       secret: body.secret ? String(body.secret) : '',
+      oauthConfig: body.oauthConfig,
       verifySsl: body.verifySsl !== undefined ? Boolean(body.verifySsl) : true,
       timeoutMs: body.timeoutMs !== undefined ? Number(body.timeoutMs) : 15000,
       enabled: body.enabled !== false,
       defaultHeaders: Array.isArray(body.defaultHeaders) ? body.defaultHeaders : [],
       healthPath: body.healthPath ? String(body.healthPath).trim() : '',
+      healthMethod: (body.healthMethod || 'GET') as ExternalApiHttpMethod,
       tags: Array.isArray(body.tags) ? body.tags : [],
       description: body.description ? String(body.description) : '',
       actorName: auth.actorName,
@@ -201,7 +255,7 @@ externalApiRouter.post('/settings/external-apis', async (req: Request, res: Resp
   }
 });
 
-// PUT /api/settings/external-apis/:id - Update external API integration
+// PUT /api/settings/external-apis/:id - Update external API integration (Partial updates preserve secrets!)
 externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: Response) => {
   const auth = await requireSuperAdminApiAuth(req);
   if (!auth.ok) {
@@ -210,6 +264,15 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
 
   try {
     const id = String(req.params.id || '').trim();
+    const existing = await getExternalApiIntegrationByIdOrSlugFromDb(id);
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        error: 'External API connector not found.',
+        errorFa: 'کانکتور API مورد نظر یافت نشد.',
+      });
+    }
+
     const body = req.body || {};
     if (body.name !== undefined && !String(body.name || '').trim()) {
       return res.status(400).json({
@@ -236,6 +299,57 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
       }
     }
 
+    const effectiveAuthType = (body.authType ?? existing.authType) as ExternalApiAuthType;
+    const effectiveHeaderName =
+      body.headerName !== undefined ? String(body.headerName).trim() : existing.headerName;
+    const effectiveQueryParam =
+      body.queryParamName !== undefined
+        ? String(body.queryParamName).trim()
+        : effectiveAuthType === 'api_key_query' && body.headerName !== undefined
+        ? String(body.headerName).trim()
+        : existing.queryParamName;
+
+    // Validate full effective auth state only when user modifies auth config / credentials or switches authType
+    const isModifyingAuth =
+      body.authType !== undefined ||
+      body.headerName !== undefined ||
+      body.queryParamName !== undefined ||
+      body.username !== undefined ||
+      body.secret !== undefined ||
+      body.clearSecret !== undefined ||
+      body.oauthConfig !== undefined;
+
+    if (isModifyingAuth) {
+      const resolvedCreds = resolveConnectorCredentialsServerSide(existing, {
+        username: body.username !== undefined ? String(body.username) : undefined,
+        secret: body.secret !== undefined ? String(body.secret) : undefined,
+        clearSecret: Boolean(body.clearSecret),
+        oauthConfig: body.oauthConfig,
+      });
+      try {
+        const authProvider = getAuthenticationProvider(effectiveAuthType);
+        const authValidation = authProvider.validateConfig({
+          config: {
+            authType: effectiveAuthType,
+            headerName: effectiveHeaderName,
+            queryParamName: effectiveQueryParam,
+          },
+          credentials: resolvedCreds.credentials,
+          existingFlags: resolvedCreds.existingFlags,
+          requireCredentialsPresent: true,
+        });
+        if (!authValidation.valid) {
+          return res.status(400).json({
+            success: false,
+            error: authValidation.error || 'Invalid authentication configuration.',
+            errorFa: authValidation.errorFa || 'تنظیمات احراز هویت نامعتبر یا ناقص است.',
+          });
+        }
+      } finally {
+        scrubConnectorCredentialsMemory(resolvedCreds.credentials);
+      }
+    }
+
     const updated = await updateExternalApiIntegrationInDb(id, {
       ...(body.name !== undefined ? { name: String(body.name).trim() } : {}),
       ...(body.slug !== undefined ? { slug: String(body.slug) } : {}),
@@ -243,14 +357,17 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
       ...(normalizedBaseUrl !== undefined ? { baseUrl: normalizedBaseUrl } : {}),
       ...(body.authType !== undefined ? { authType: body.authType as ExternalApiAuthType } : {}),
       ...(body.headerName !== undefined ? { headerName: String(body.headerName) } : {}),
+      ...(body.queryParamName !== undefined ? { queryParamName: String(body.queryParamName) } : {}),
       ...(body.username !== undefined ? { username: String(body.username) } : {}),
       ...(body.secret !== undefined ? { secret: String(body.secret) } : {}),
       ...(body.clearSecret !== undefined ? { clearSecret: Boolean(body.clearSecret) } : {}),
+      ...(body.oauthConfig !== undefined ? { oauthConfig: body.oauthConfig } : {}),
       ...(body.verifySsl !== undefined ? { verifySsl: Boolean(body.verifySsl) } : {}),
       ...(body.timeoutMs !== undefined ? { timeoutMs: Number(body.timeoutMs) } : {}),
       ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
       ...(body.defaultHeaders !== undefined ? { defaultHeaders: Array.isArray(body.defaultHeaders) ? body.defaultHeaders : [] } : {}),
       ...(body.healthPath !== undefined ? { healthPath: String(body.healthPath).trim() } : {}),
+      ...(body.healthMethod !== undefined ? { healthMethod: String(body.healthMethod).toUpperCase() as ExternalApiHttpMethod } : {}),
       ...(body.tags !== undefined ? { tags: Array.isArray(body.tags) ? body.tags : [] } : {}),
       ...(body.description !== undefined ? { description: String(body.description) } : {}),
       actorName: auth.actorName,
@@ -269,8 +386,8 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
       action: 'external_api_update',
       title: `ویرایش کانکتور API: ${updated.name}`,
       title_en: `Updated External API Connector: ${updated.name}`,
-      details: `شناسه: ${updated.slug} | وضعیت: ${updated.enabled ? 'فعال' : 'غیرفعال'}`,
-      details_en: `Slug: ${updated.slug} | Enabled: ${updated.enabled}`,
+      details: `شناسه: ${updated.slug} | احراز هویت: ${updated.authType} | وضعیت: ${updated.enabled ? 'فعال' : 'غیرفعال'}`,
+      details_en: `Slug: ${updated.slug} | Auth: ${updated.authType} | Enabled: ${updated.enabled}`,
       userName: auth.actorName,
       userRole: auth.actorRole,
       status: 'success',
@@ -345,13 +462,18 @@ externalApiRouter.post('/settings/external-apis/test-draft', async (req: Request
         baseUrl: String(body.baseUrl || ''),
         authType: (body.authType || 'bearer') as ExternalApiAuthType,
         headerName: body.headerName ? String(body.headerName) : undefined,
+        queryParamName: body.queryParamName ? String(body.queryParamName) : undefined,
         username: body.username ? String(body.username) : '',
         secret: body.secret ? String(body.secret) : undefined,
         clearSecret: Boolean(body.clearSecret),
+        oauthConfig: body.oauthConfig,
         verifySsl: body.verifySsl !== undefined ? Boolean(body.verifySsl) : true,
         timeoutMs: body.timeoutMs !== undefined ? Number(body.timeoutMs) : 15000,
         defaultHeaders: Array.isArray(body.defaultHeaders) ? body.defaultHeaders : [],
         healthPath: body.healthPath ? String(body.healthPath) : '',
+        healthMethod: body.healthMethod
+          ? (String(body.healthMethod).toUpperCase() as ExternalApiHttpMethod)
+          : 'GET',
       },
     });
     return res.json({ success: true, result });
@@ -371,7 +493,12 @@ externalApiRouter.post('/settings/external-apis/:id/test', async (req: Request, 
   }
   try {
     const id = String(req.params.id || '').trim();
-    const result = await testExternalApiConnector({ id });
+    const body = req.body || {};
+    const result = await testExternalApiConnector({
+      id,
+      ...(body.healthPath ? { overrideHealthPath: String(body.healthPath) } : {}),
+      ...(body.healthMethod ? { overrideHttpMethod: String(body.healthMethod).toUpperCase() as ExternalApiHttpMethod } : {}),
+    });
     return res.json({ success: true, result });
   } catch (err: any) {
     const msg = String(err?.message || 'Failed to test API connector.');
