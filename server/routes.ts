@@ -32443,9 +32443,11 @@ apiRouter.get('/manageengine-sdp/connectors', async (req: Request, res: Response
       canManageTickets: Boolean(auth.permissions.canManageManageEngineSdpTickets),
     });
   } catch (err: any) {
+    const errMsg = String(err?.message || '').trim() || 'Failed to load ManageEngine ServiceDesk Plus connectors';
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to load ManageEngine ServiceDesk Plus connectors',
+      error: errMsg,
+      error_en: errMsg,
       errorFa: 'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
     });
   }
@@ -32458,19 +32460,21 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       return sendHelpdeskAuthFailure(res, auth);
     }
     let connectorId = String(req.query.connectorId || '').trim();
-    const maxTicketsRaw = Number(req.query.maxTickets || 300);
+    const maxTicketsRaw = Number(req.query.maxTickets || 100);
     const maxTickets = Number.isFinite(maxTicketsRaw)
       ? Math.min(1000, Math.max(50, Math.round(maxTicketsRaw)))
-      : 300;
+      : 100;
     const forceRefresh = req.query.force === '1' || req.query.force === 'true';
 
     if (!connectorId) {
       const list = await listAvailableSdpConnectors();
       if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
         return res.status(404).json({
           success: false,
           code: 'NO_SDP_CONNECTOR',
-          error: 'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.',
+          error: msg,
+          error_en: msg,
           errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
         });
       }
@@ -32489,13 +32493,17 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
     });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() ||
+      (err?.code ? `ServiceDesk Plus connection error (${String(err.code)})` : 'Failed to fetch ServiceDesk Plus tickets');
     return res.status(status).json({
       success: false,
-      error: err?.message || 'Failed to fetch ServiceDesk Plus tickets',
+      error: errMsg,
+      error_en: errMsg,
       errorFa:
         err instanceof SdpApiServiceError
           ? err.errorFa
-          : err?.message || 'خطا در دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
+          : errMsg || 'خطا در دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
     });
   }
 });
@@ -32510,10 +32518,12 @@ apiRouter.get('/manageengine-sdp/tickets/:id', async (req: Request, res: Respons
     if (!connectorId) {
       const list = await listAvailableSdpConnectors();
       if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
         return res.status(404).json({
           success: false,
           code: 'NO_SDP_CONNECTOR',
-          error: 'No enabled ManageEngine ServiceDesk Plus API connector found.',
+          error: msg,
+          error_en: msg,
           errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
         });
       }
@@ -32531,13 +32541,15 @@ apiRouter.get('/manageengine-sdp/tickets/:id', async (req: Request, res: Respons
     });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to load ServiceDesk Plus ticket details';
     return res.status(status).json({
       success: false,
-      error: err?.message || 'Failed to load ServiceDesk Plus ticket details',
+      error: errMsg,
+      error_en: errMsg,
       errorFa:
         err instanceof SdpApiServiceError
           ? err.errorFa
-          : err?.message || 'خطا در دریافت جزئیات تیکت از ServiceDesk Plus',
+          : errMsg || 'خطا در دریافت جزئیات تیکت از ServiceDesk Plus',
     });
   }
 });
@@ -32553,6 +32565,7 @@ apiRouter.put('/manageengine-sdp/tickets/:id', async (req: Request, res: Respons
       return res.status(400).json({
         success: false,
         error: 'connectorId is required.',
+        error_en: 'connectorId is required.',
         errorFa: 'شناسه کانکتور الزامی است.',
       });
     }
@@ -32590,13 +32603,15 @@ apiRouter.put('/manageengine-sdp/tickets/:id', async (req: Request, res: Respons
     return res.json({ success: true, ticket: updated });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to update ServiceDesk Plus ticket';
     return res.status(status).json({
       success: false,
-      error: err?.message || 'Failed to update ServiceDesk Plus ticket',
+      error: errMsg,
+      error_en: errMsg,
       errorFa:
         err instanceof SdpApiServiceError
           ? err.errorFa
-          : err?.message || 'خطا در بروزرسانی تیکت ServiceDesk Plus',
+          : errMsg || 'خطا در بروزرسانی تیکت ServiceDesk Plus',
     });
   }
 });
@@ -32612,6 +32627,7 @@ apiRouter.post('/manageengine-sdp/tickets/:id/reply', async (req: Request, res: 
       return res.status(400).json({
         success: false,
         error: 'connectorId is required.',
+        error_en: 'connectorId is required.',
         errorFa: 'شناسه کانکتور الزامی است.',
       });
     }
@@ -32655,13 +32671,15 @@ apiRouter.post('/manageengine-sdp/tickets/:id/reply', async (req: Request, res: 
     return res.json({ success: true });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to post response to ServiceDesk Plus ticket';
     return res.status(status).json({
       success: false,
-      error: err?.message || 'Failed to post response to ServiceDesk Plus ticket',
+      error: errMsg,
+      error_en: errMsg,
       errorFa:
         err instanceof SdpApiServiceError
           ? err.errorFa
-          : err?.message || 'خطا در ارسال پاسخ یا یادداشت به ServiceDesk Plus',
+          : errMsg || 'خطا در ارسال پاسخ یا یادداشت به ServiceDesk Plus',
     });
   }
 });
@@ -32677,6 +32695,7 @@ apiRouter.post('/manageengine-sdp/tickets', async (req: Request, res: Response) 
       return res.status(400).json({
         success: false,
         error: 'connectorId is required.',
+        error_en: 'connectorId is required.',
         errorFa: 'شناسه کانکتور الزامی است.',
       });
     }
@@ -32712,13 +32731,15 @@ apiRouter.post('/manageengine-sdp/tickets', async (req: Request, res: Response) 
     return res.status(201).json({ success: true, ticket: created });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to create ServiceDesk Plus ticket';
     return res.status(status).json({
       success: false,
-      error: err?.message || 'Failed to create ServiceDesk Plus ticket',
+      error: errMsg,
+      error_en: errMsg,
       errorFa:
         err instanceof SdpApiServiceError
           ? err.errorFa
-          : err?.message || 'خطا در ایجاد تیکت جدید در ServiceDesk Plus',
+          : errMsg || 'خطا در ایجاد تیکت جدید در ServiceDesk Plus',
     });
   }
 });
@@ -32737,9 +32758,11 @@ apiRouter.get('/manageengine-sdp/preferences', async (req: Request, res: Respons
       preferences: saved && typeof saved === 'object' ? saved : null,
     });
   } catch (err: any) {
+    const errMsg = String(err?.message || '').trim() || 'Failed to load ServiceDesk Plus filter preferences';
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to load ServiceDesk Plus filter preferences',
+      error: errMsg,
+      error_en: errMsg,
       errorFa: 'خطا در بازیابی تنظیمات و فیلترهای ذخیره‌شده ServiceDesk Plus',
     });
   }
@@ -32757,6 +32780,7 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
       return res.status(400).json({
         success: false,
         error: 'Unable to resolve authenticated user key.',
+        error_en: 'Unable to resolve authenticated user key.',
         errorFa: 'شناسه کاربری معتبر یافت نشد.',
       });
     }
@@ -32765,13 +32789,14 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
       return res.status(400).json({
         success: false,
         error: 'Invalid preferences payload.',
+        error_en: 'Invalid preferences payload.',
         errorFa: 'ساختار تنظیمات فیلتر نامعتبر است.',
       });
     }
 
     const sanitizedPayload = {
       selectedConnectorId: String(rawPrefs.selectedConnectorId || '').slice(0, 120),
-      maxTickets: Math.min(1000, Math.max(50, Number(rawPrefs.maxTickets) || 300)),
+      maxTickets: Math.min(1000, Math.max(50, Number(rawPrefs.maxTickets) || 100)),
       refreshIntervalSec: [0, 30, 60, 120].includes(Number(rawPrefs.refreshIntervalSec))
         ? Number(rawPrefs.refreshIntervalSec)
         : 0,
@@ -32790,9 +32815,11 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
     await saveUserDashboardLayoutInDb(prefKey, sanitizedPayload);
     return res.json({ success: true, preferences: sanitizedPayload });
   } catch (err: any) {
+    const errMsg = String(err?.message || '').trim() || 'Failed to save ServiceDesk Plus filter preferences';
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to save ServiceDesk Plus filter preferences',
+      error: errMsg,
+      error_en: errMsg,
       errorFa: 'خطا در ذخیره فیلترها و تنظیمات ServiceDesk Plus',
     });
   }

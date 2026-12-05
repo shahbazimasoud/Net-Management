@@ -341,26 +341,73 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
 }
 
 async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promise<never> {
-  const errData = await res.json().catch(() => ({} as any));
+  const rawText = await res.text().catch(() => '');
+  let errData: any = {};
+  if (rawText && rawText.trim()) {
+    try {
+      errData = JSON.parse(rawText);
+    } catch {
+      errData = {};
+    }
+  }
   const isEn = isUiEnglish();
+  const detailStr =
+    typeof errData?.detail === 'string'
+      ? errData.detail.trim()
+      : typeof errData?.details === 'string'
+      ? errData.details.trim()
+      : '';
   const explicitEn =
     errData?.error_en ||
     errData?.errorEn ||
     errData?.message_en ||
     errData?.messageEn ||
     (!containsPersianChars(errData?.error) ? errData?.error : undefined) ||
-    (!containsPersianChars(errData?.message) ? errData?.message : undefined);
+    (!containsPersianChars(errData?.message) ? errData?.message : undefined) ||
+    (!containsPersianChars(detailStr) ? detailStr : undefined);
   const explicitFa =
     errData?.errorFa ||
     errData?.error_fa ||
     errData?.message_fa ||
     errData?.messageFa ||
     (containsPersianChars(errData?.error) ? errData?.error : undefined) ||
-    (containsPersianChars(errData?.message) ? errData?.message : undefined);
+    (containsPersianChars(errData?.message) ? errData?.message : undefined) ||
+    (containsPersianChars(detailStr) ? detailStr : undefined);
+
+  let nonJsonDiagnosticEn = '';
+  let nonJsonDiagnosticFa = '';
+  if (!explicitEn && !explicitFa && res.status) {
+    const isHtml = /<(?:!doctype|html|head|body)\b/i.test(rawText);
+    let htmlTitle = '';
+    let plainSnippet = '';
+    if (isHtml) {
+      const titleMatch = rawText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      htmlTitle = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    } else if (rawText.trim()) {
+      plainSnippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 180);
+    }
+    const statusLabel = `${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+    if (res.status === 504) {
+      nonJsonDiagnosticEn = `${fallbackMessage} (HTTP 504 Gateway Timeout${htmlTitle ? ` — ${htmlTitle}` : ''} — ServiceDesk Plus or reverse proxy timed out)`;
+      nonJsonDiagnosticFa = `${fallbackMessage} (کد خطای HTTP 504 Gateway Timeout — زمان انتظار سرور یا پراکسی به پایان رسید)`;
+    } else if (res.status === 502 || res.status === 503) {
+      nonJsonDiagnosticEn = `${fallbackMessage} (HTTP ${statusLabel}${htmlTitle ? ` — ${htmlTitle}` : ''})`;
+      nonJsonDiagnosticFa = `${fallbackMessage} (خطای ارتباط با سرور HTTP ${statusLabel})`;
+    } else {
+      const detailTail = htmlTitle || plainSnippet;
+      nonJsonDiagnosticEn = `${fallbackMessage} (HTTP ${statusLabel}${detailTail ? `: ${detailTail}` : ''})`;
+      nonJsonDiagnosticFa = `${fallbackMessage} (کد HTTP ${statusLabel}${detailTail ? `: ${detailTail}` : ''})`;
+    }
+  }
 
   const chosenMessage = isEn
-    ? explicitEn || fallbackMessage
-    : explicitFa || errData?.error || errData?.message || fallbackMessage;
+    ? explicitEn || nonJsonDiagnosticEn || fallbackMessage
+    : explicitFa ||
+      errData?.error ||
+      errData?.message ||
+      detailStr ||
+      nonJsonDiagnosticFa ||
+      fallbackMessage;
 
   const err: any = new Error(chosenMessage);
   if (errData?.approvalHandled || res.headers.get('X-Approval-Handled') === 'true') {
@@ -375,11 +422,11 @@ async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promi
   if (errData?.code) {
     err.code = errData.code;
   }
-  if (explicitFa) {
-    err.errorFa = explicitFa;
+  if (explicitFa || nonJsonDiagnosticFa) {
+    err.errorFa = explicitFa || nonJsonDiagnosticFa;
   }
-  if (explicitEn) {
-    err.errorEn = explicitEn;
+  if (explicitEn || nonJsonDiagnosticEn) {
+    err.errorEn = explicitEn || nonJsonDiagnosticEn;
   }
   if (errData?.blockedByException) {
     err.blockedByException = true;

@@ -1,4 +1,10 @@
-import { invokeExternalApiConnector } from './externalApiService';
+import {
+  InvokeExternalApiResponse,
+  invokeExternalApiConnector,
+  isPrivateOrLocalHost,
+  unwrapNetworkError,
+  validateExternalApiUrl,
+} from './externalApiService';
 import { listExternalApiIntegrationsRawFromDb } from './db';
 
 export interface SdpConnectorSummary {
@@ -195,7 +201,10 @@ export class SdpApiServiceError extends Error {
   }
 }
 
+const SDP_ACCEPT_HEADER = 'application/json, text/plain, */*';
 const OVERVIEW_CACHE_TTL_MS = 20_000;
+const CATALOG_CACHE_TTL_MS = 5 * 60_000;
+
 const overviewCache = new Map<
   string,
   {
@@ -204,9 +213,21 @@ const overviewCache = new Map<
   }
 >();
 
+const catalogCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    techs: any[];
+    statuses: any[];
+    priorities: any[];
+    groups: any[];
+  }
+>();
+
 export function invalidateSdpOverviewCache(connectorId?: string): void {
   if (!connectorId) {
     overviewCache.clear();
+    catalogCache.clear();
     return;
   }
   for (const key of overviewCache.keys()) {
@@ -214,6 +235,7 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
       overviewCache.delete(key);
     }
   }
+  catalogCache.delete(connectorId);
 }
 
 export async function listAvailableSdpConnectors(): Promise<SdpConnectorSummary[]> {
@@ -381,10 +403,104 @@ function extractSdpResponseError(json: any, httpCode: number, rawText?: string):
     }
   }
   if (httpCode >= 400) {
+    const isHtml = /<(?:!doctype|html|head|body)\b/i.test(rawText || '');
+    if (isHtml) {
+      const titleMatch = String(rawText || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const htmlTitle = titleMatch ? htmlToSafePlainText(titleMatch[1], 120) : '';
+      return `HTTP ${httpCode}${htmlTitle ? ` — ${htmlTitle}` : ''}`;
+    }
     const snippet = htmlToSafePlainText(rawText || '', 260);
     return `HTTP ${httpCode}${snippet ? `: ${snippet}` : ''}`;
   }
   return null;
+}
+
+function classifySdpConnectionError(err: any, baseUrl: string): SdpApiServiceError {
+  if (err instanceof SdpApiServiceError) return err;
+  const unwrapped = unwrapNetworkError(err);
+  const errMsg = unwrapped.message || 'Failed to connect to ManageEngine ServiceDesk Plus API';
+  const errCode = unwrapped.code;
+  let hostLabel = baseUrl;
+  let isPrivate = false;
+  try {
+    const parsed = validateExternalApiUrl(baseUrl);
+    hostLabel = parsed.host;
+    isPrivate = isPrivateOrLocalHost(parsed.hostname);
+  } catch {}
+
+  const isTimeout = errCode === 'ETIMEDOUT' || /timed out|timeout/i.test(errMsg);
+  const isRefused = errCode === 'ECONNREFUSED';
+  const isDns = errCode === 'ENOTFOUND';
+  const isUnreach = errCode === 'EHOSTUNREACH' || errCode === 'ENETUNREACH';
+  const isTls = /certificate|CERT|SSL|TLS|self signed|EPROTO|WRONG_VERSION_NUMBER/i.test(errMsg);
+
+  if (isTls) {
+    return new SdpApiServiceError(
+      `TLS/SSL error connecting to ServiceDesk Plus (${hostLabel}): ${errMsg}. Try disabling "Verify SSL Certificate" in Settings -> API.`,
+      502,
+      `خطای گواهی TLS/SSL هنگام اتصال به ServiceDesk Plus (${hostLabel}): ${errMsg}. گزینه Verify SSL Certificate را در تنظیمات API بررسی کنید.`
+    );
+  }
+  if (isTimeout || isUnreach) {
+    const lanEn = isPrivate
+      ? ' Private LAN IPs (10.x / 172.16-31.x / 192.168.x) require the NetTopology server to run on the same internal network.'
+      : '';
+    const lanFa = isPrivate
+      ? ' آی‌پی‌های شبکه داخلی فقط زمانی در دسترس هستند که پنل روی سرور داخل شبکه شما اجرا شود.'
+      : '';
+    return new SdpApiServiceError(
+      `Timeout/unreachable connecting to ServiceDesk Plus (${hostLabel}): ${errMsg}.${lanEn}`,
+      504,
+      `عدم پاسخ یا تایم‌اوت از سرویس ServiceDesk Plus (${hostLabel}): ${errMsg}.${lanFa}`
+    );
+  }
+  if (isRefused) {
+    return new SdpApiServiceError(
+      `Connection refused by ServiceDesk Plus (${hostLabel}). Verify Base URL and port (e.g. :8080 or :443).`,
+      502,
+      `اتصال توسط سرور ServiceDesk Plus (${hostLabel}) رد شد. آدرس Base URL و پورت را بررسی کنید.`
+    );
+  }
+  if (isDns) {
+    return new SdpApiServiceError(
+      `Could not resolve ServiceDesk Plus hostname "${hostLabel}" via DNS.`,
+      502,
+      `نام هاست ServiceDesk Plus («${hostLabel}») توسط DNS قابل ترجمه نیست.`
+    );
+  }
+  return new SdpApiServiceError(
+    `Failed to connect to ManageEngine ServiceDesk Plus (${hostLabel}): ${errMsg}`,
+    502,
+    `خطا در برقراری ارتباط با API سرویس‌دسک‌پلاس (${hostLabel}): ${errMsg}`
+  );
+}
+
+function buildSdpResponseFailure(
+  resp: InvokeExternalApiResponse<any>,
+  baseUrl: string,
+  actionEn: string,
+  actionFa: string
+): SdpApiServiceError {
+  const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+  if (resp.httpCode === 401 || resp.httpCode === 403 || resp.httpCode === 412) {
+    return new SdpApiServiceError(
+      `ManageEngine ServiceDesk Plus rejected authentication/permissions (HTTP ${resp.httpCode}${errMsg ? ` — ${errMsg}` : ''}). Check Header Name "authtoken" (Technician API Key) and REST API v3 permissions in Settings -> API.`,
+      502,
+      `سرویس ServiceDesk Plus خطای احراز هویت/مجوز HTTP ${resp.httpCode} برگرداند${errMsg ? ` (${errMsg})` : ''}. هدر authtoken و دسترسی REST API v3 تکنسین را در تنظیمات API بررسی کنید.`
+    );
+  }
+  if (!resp.data && /<(?:!doctype|html|head|body)\b/i.test(resp.rawText || '')) {
+    return new SdpApiServiceError(
+      `ServiceDesk Plus (${baseUrl}) returned an HTML page (HTTP ${resp.httpCode || 200}) instead of API v3 JSON. Verify Base URL points directly to your ServiceDesk Plus instance and Header Name is "authtoken".`,
+      502,
+      `سرور ServiceDesk Plus به جای پاسخ JSON یک صفحه HTML برگرداند (HTTP ${resp.httpCode || 200}). نشانی Base URL و هدر authtoken را در تنظیمات API بررسی کنید.`
+    );
+  }
+  return new SdpApiServiceError(
+    errMsg ? `${actionEn}: ${errMsg}` : `${actionEn} (HTTP ${resp.httpCode})`,
+    resp.httpCode >= 400 && resp.httpCode < 500 ? resp.httpCode : 502,
+    errMsg ? `${actionFa}: ${errMsg}` : `${actionFa} (کد HTTP ${resp.httpCode})`
+  );
 }
 
 function normalizeSdpTicket(raw: any): SdpTicketItem {
@@ -540,10 +656,11 @@ async function fetchSdpLookupList(
   connectorId: string,
   relativePath: string,
   collectionKey: string,
-  rowCount = 200
+  rowCount = 200,
+  timeoutMs = 5500
 ): Promise<any[]> {
   try {
-    const resp = await invokeExternalApiConnector<any>(connectorId, {
+    let resp = await invokeExternalApiConnector<any>(connectorId, {
       method: 'GET',
       relativePath,
       query: buildSdpInputQuery({
@@ -551,16 +668,77 @@ async function fetchSdpLookupList(
         start_index: 1,
       }),
       headers: {
-        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+        Accept: SDP_ACCEPT_HEADER,
       },
-      timeoutMs: 12000,
+      timeoutMs,
     });
+    if ((!resp.ok || !Array.isArray(resp.data?.[collectionKey])) && (resp.httpCode === 400 || resp.httpCode === 404 || resp.httpCode === 406)) {
+      resp = await invokeExternalApiConnector<any>(connectorId, {
+        method: 'GET',
+        relativePath,
+        headers: {
+          Accept: SDP_ACCEPT_HEADER,
+        },
+        timeoutMs,
+      });
+    }
     if (!resp.ok || !resp.data) return [];
     const list = resp.data[collectionKey];
     return Array.isArray(list) ? list : [];
   } catch {
     return [];
   }
+}
+
+async function fetchSdpCatalogsCached(
+  connectorId: string,
+  deadlineAt: number
+): Promise<{
+  techs: any[];
+  statuses: any[];
+  priorities: any[];
+  groups: any[];
+}> {
+  const cached = catalogCache.get(connectorId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      techs: cached.techs,
+      statuses: cached.statuses,
+      priorities: cached.priorities,
+      groups: cached.groups,
+    };
+  }
+  if (deadlineAt - Date.now() < 3000) {
+    return { techs: [], statuses: [], priorities: [], groups: [] };
+  }
+
+  // Query in gentle pairs of 2 instead of firing 5 concurrent sockets against SDP
+  const perCallTimeout = Math.min(5500, Math.max(2500, deadlineAt - Date.now() - 500));
+  const [techs, statuses] = await Promise.all([
+    fetchSdpLookupList(connectorId, '/api/v3/technicians', 'technicians', 300, perCallTimeout),
+    fetchSdpLookupList(connectorId, '/api/v3/statuses', 'statuses', 100, perCallTimeout),
+  ]);
+
+  let priorities: any[] = [];
+  let groups: any[] = [];
+  if (deadlineAt - Date.now() >= 2500) {
+    const secondTimeout = Math.min(5500, Math.max(2500, deadlineAt - Date.now() - 400));
+    [priorities, groups] = await Promise.all([
+      fetchSdpLookupList(connectorId, '/api/v3/priorities', 'priorities', 100, secondTimeout),
+      fetchSdpLookupList(connectorId, '/api/v3/groups', 'groups', 150, secondTimeout),
+    ]);
+  }
+
+  if (techs.length > 0 || statuses.length > 0 || priorities.length > 0 || groups.length > 0) {
+    catalogCache.set(connectorId, {
+      expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+      techs,
+      statuses,
+      priorities,
+      groups,
+    });
+  }
+  return { techs, statuses, priorities, groups };
 }
 
 async function sendSdpMutation(
@@ -574,7 +752,7 @@ async function sendSdpMutation(
     method,
     relativePath,
     headers: {
-      Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+      Accept: SDP_ACCEPT_HEADER,
       'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     },
     body: formBody,
@@ -587,7 +765,7 @@ async function sendSdpMutation(
       method,
       relativePath,
       headers: {
-        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+        Accept: SDP_ACCEPT_HEADER,
         'Content-Type': 'application/json',
       },
       body: inputDataPayload,
@@ -617,7 +795,9 @@ export async function fetchSdpOverview(params: {
   forceRefresh?: boolean;
 }): Promise<SdpOverviewPayload> {
   const startedAt = Date.now();
-  const maxTickets = Math.min(1000, Math.max(50, Number(params.maxTickets) || 300));
+  const OVERALL_DEADLINE_MS = 18_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+  const maxTickets = Math.min(1000, Math.max(50, Number(params.maxTickets) || 100));
   const cacheKey = `${params.connectorId}::${maxTickets}`;
 
   if (!params.forceRefresh) {
@@ -638,41 +818,80 @@ export async function fetchSdpOverview(params: {
   }
 
   const warnings: string[] = [];
-  const pageSize = 100;
+  const pageSize = Math.min(100, maxTickets);
   const maxPages = Math.ceil(maxTickets / pageSize);
   const rawRequests: any[] = [];
   const seenIds = new Set<string>();
   let totalAvailableInSdp = 0;
   let truncated = false;
 
-  // Fetch lookup catalogs & first page of tickets concurrently
-  const [firstPageResp, rawTechs, rawStatuses, rawPriorities, rawGroups] = await Promise.all([
-    invokeExternalApiConnector<any>(connector.id, {
+  // Progressive page-1 query:
+  // 1) Sorted list_info (omits expensive get_total_count: true that slows huge SDP DBs)
+  // 2) Minimal list_info fallback (for SDP instances rejecting sort_field)
+  // 3) Bare GET /api/v3/requests (identical to Settings -> API -> Test)
+  type QueryMode = 'sorted' | 'minimal' | 'bare';
+  let activeQueryMode: QueryMode = 'sorted';
+
+  const runRequestsPage = async (mode: QueryMode, startIndex: number, timeoutMs: number) => {
+    const query =
+      mode === 'sorted'
+        ? buildSdpInputQuery({
+            row_count: pageSize,
+            start_index: startIndex,
+            sort_field: 'created_time',
+            sort_order: 'desc',
+          })
+        : mode === 'minimal'
+        ? buildSdpInputQuery({
+            row_count: pageSize,
+            start_index: startIndex,
+          })
+        : undefined;
+
+    return invokeExternalApiConnector<any>(connector.id, {
       method: 'GET',
       relativePath: '/api/v3/requests',
-      query: buildSdpInputQuery({
-        row_count: pageSize,
-        start_index: 1,
-        sort_field: 'created_time',
-        sort_order: 'desc',
-        get_total_count: true,
-      }),
+      ...(query ? { query } : {}),
       headers: {
-        Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
+        Accept: SDP_ACCEPT_HEADER,
       },
-      timeoutMs: 25000,
-    }).catch((err: any) => {
-      throw new SdpApiServiceError(
-        err?.message || 'Failed to connect to ManageEngine ServiceDesk Plus API',
-        502,
-        `خطا در برقراری ارتباط با API سرویس‌دسک‌پلاس: ${err?.message || 'خطای شبکه'}`
+      timeoutMs,
+    });
+  };
+
+  const shouldFallbackQuery = (resp: InvokeExternalApiResponse<any>): boolean => {
+    if (!resp.ok) {
+      return (
+        resp.httpCode === 400 ||
+        resp.httpCode === 404 ||
+        resp.httpCode === 406 ||
+        resp.httpCode === 412 ||
+        resp.httpCode === 415
       );
-    }),
-    fetchSdpLookupList(connector.id, '/api/v3/technicians', 'technicians', 300),
-    fetchSdpLookupList(connector.id, '/api/v3/statuses', 'statuses', 100),
-    fetchSdpLookupList(connector.id, '/api/v3/priorities', 'priorities', 100),
-    fetchSdpLookupList(connector.id, '/api/v3/groups', 'groups', 150),
-  ]);
+    }
+    const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+    return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
+  };
+
+  let firstPageResp: InvokeExternalApiResponse<any>;
+  try {
+    firstPageResp = await runRequestsPage('sorted', 1, 13000);
+    if (shouldFallbackQuery(firstPageResp)) {
+      const minimalResp = await runRequestsPage('minimal', 1, 10000);
+      if (minimalResp.ok && !extractSdpResponseError(minimalResp.data, minimalResp.httpCode, minimalResp.rawText) && minimalResp.data) {
+        firstPageResp = minimalResp;
+        activeQueryMode = 'minimal';
+      } else if (shouldFallbackQuery(minimalResp)) {
+        const bareResp = await runRequestsPage('bare', 1, 10000);
+        firstPageResp = bareResp;
+        activeQueryMode = 'bare';
+      } else {
+        firstPageResp = minimalResp;
+      }
+    }
+  } catch (err: any) {
+    throw classifySdpConnectionError(err, connector.baseUrl);
+  }
 
   const firstErr = extractSdpResponseError(
     firstPageResp.data,
@@ -680,49 +899,50 @@ export async function fetchSdpOverview(params: {
     firstPageResp.rawText
   );
   if (!firstPageResp.ok || firstErr || !firstPageResp.data) {
-    throw new SdpApiServiceError(
-      firstErr || `ServiceDesk Plus API error (HTTP ${firstPageResp.httpCode})`,
-      firstPageResp.httpCode === 401 || firstPageResp.httpCode === 403 ? 502 : firstPageResp.httpCode || 502,
-      firstErr
-        ? `خطای دریافت تیکت‌ها از ManageEngine SDP: ${firstErr}`
-        : `خطای HTTP ${firstPageResp.httpCode} هنگام دریافت لیست تیکت‌ها از ManageEngine SDP`
+    throw buildSdpResponseFailure(
+      firstPageResp,
+      connector.baseUrl,
+      'Failed to load tickets from ManageEngine ServiceDesk Plus',
+      'خطای دریافت تیکت‌ها از ManageEngine ServiceDesk Plus'
     );
   }
 
   const firstList: any[] = Array.isArray(firstPageResp.data.requests)
     ? firstPageResp.data.requests
+    : firstPageResp.data.request
+    ? [firstPageResp.data.request]
     : [];
   const firstListInfo = firstPageResp.data.list_info || {};
   totalAvailableInSdp = Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
 
   for (const r of firstList) {
-    const rid = String(r?.id ?? '').trim();
+    const rid = String(r?.id ?? r?.workorderid ?? '').trim();
     if (!rid || seenIds.has(rid)) continue;
     seenIds.add(rid);
     rawRequests.push(r);
   }
 
   let hasMore =
-    Boolean(firstListInfo.has_more_rows) ||
-    (firstList.length >= pageSize && rawRequests.length < maxTickets);
+    activeQueryMode !== 'bare' &&
+    (Boolean(firstListInfo.has_more_rows) ||
+      (firstList.length >= pageSize && rawRequests.length < maxTickets));
 
   for (let page = 2; page <= maxPages && hasMore && rawRequests.length < maxTickets; page++) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 3500) {
+      warnings.push(
+        `Loaded ${rawRequests.length} recent tickets cleanly within the fast-response budget (SDP took too long for page ${page}).`
+      );
+      truncated = true;
+      break;
+    }
     const startIndex = (page - 1) * pageSize + 1;
     try {
-      const pageResp = await invokeExternalApiConnector<any>(connector.id, {
-        method: 'GET',
-        relativePath: '/api/v3/requests',
-        query: buildSdpInputQuery({
-          row_count: pageSize,
-          start_index: startIndex,
-          sort_field: 'created_time',
-          sort_order: 'desc',
-        }),
-        headers: {
-          Accept: 'application/vnd.manageengine.sdp.v3+json, application/json',
-        },
-        timeoutMs: 20000,
-      });
+      const pageResp = await runRequestsPage(
+        activeQueryMode,
+        startIndex,
+        Math.min(9000, Math.max(3000, remainingMs - 1500))
+      );
       if (!pageResp.ok || !Array.isArray(pageResp.data?.requests)) {
         warnings.push(`Stopped pagination cleanly at page ${page} (HTTP ${pageResp.httpCode}).`);
         break;
@@ -730,7 +950,7 @@ export async function fetchSdpOverview(params: {
       const rows = pageResp.data.requests;
       let addedOnPage = 0;
       for (const r of rows) {
-        const rid = String(r?.id ?? '').trim();
+        const rid = String(r?.id ?? r?.workorderid ?? '').trim();
         if (!rid || seenIds.has(rid)) continue;
         seenIds.add(rid);
         rawRequests.push(r);
@@ -740,7 +960,8 @@ export async function fetchSdpOverview(params: {
       const pInfo = pageResp.data.list_info || {};
       hasMore = addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
     } catch (pageErr: any) {
-      warnings.push(`Pagination warning on page ${page}: ${pageErr?.message || 'timeout'}`);
+      const unwrapped = unwrapNetworkError(pageErr);
+      warnings.push(`Pagination warning on page ${page}: ${unwrapped.message || 'timeout'}`);
       break;
     }
   }
@@ -748,6 +969,13 @@ export async function fetchSdpOverview(params: {
   if (totalAvailableInSdp > rawRequests.length) {
     truncated = true;
   }
+
+  const {
+    techs: rawTechs,
+    statuses: rawStatuses,
+    priorities: rawPriorities,
+    groups: rawGroups,
+  } = await fetchSdpCatalogsCached(connector.id, deadlineAt);
 
   const tickets = rawRequests.slice(0, maxTickets).map(normalizeSdpTicket);
 
@@ -1007,28 +1235,35 @@ export async function fetchSdpTicketDetail(params: {
   }
 
   const warnings: string[] = [];
-  const [reqResp, convResp, notesResp] = await Promise.all([
-    invokeExternalApiConnector<any>(params.connectorId, {
-      method: 'GET',
-      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}`,
-      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
-      timeoutMs: 15000,
-    }),
-    invokeExternalApiConnector<any>(params.connectorId, {
-      method: 'GET',
-      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/conversations`,
-      query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
-      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
-      timeoutMs: 15000,
-    }).catch(() => null),
-    invokeExternalApiConnector<any>(params.connectorId, {
-      method: 'GET',
-      relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
-      query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
-      headers: { Accept: 'application/vnd.manageengine.sdp.v3+json, application/json' },
-      timeoutMs: 15000,
-    }).catch(() => null),
-  ]);
+  let reqResp: InvokeExternalApiResponse<any>;
+  let convResp: InvokeExternalApiResponse<any> | null = null;
+  let notesResp: InvokeExternalApiResponse<any> | null = null;
+  try {
+    [reqResp, convResp, notesResp] = await Promise.all([
+      invokeExternalApiConnector<any>(params.connectorId, {
+        method: 'GET',
+        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}`,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: 14000,
+      }),
+      invokeExternalApiConnector<any>(params.connectorId, {
+        method: 'GET',
+        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/conversations`,
+        query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: 10000,
+      }).catch(() => null),
+      invokeExternalApiConnector<any>(params.connectorId, {
+        method: 'GET',
+        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
+        query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: 10000,
+      }).catch(() => null),
+    ]);
+  } catch (err: any) {
+    throw classifySdpConnectionError(err, params.connectorId);
+  }
 
   const errMsg = extractSdpResponseError(reqResp.data, reqResp.httpCode, reqResp.rawText);
   if (!reqResp.ok || errMsg || !reqResp.data?.request) {

@@ -181,6 +181,40 @@ export interface LowLevelHttpResult {
   latencyMs: number;
 }
 
+export function unwrapNetworkError(err: any): { code: string; message: string } {
+  const rawCode = String(err?.code || '').trim();
+  const rawMessage = String(err?.message || '').trim();
+  const nested = Array.isArray(err?.errors) ? err.errors : [];
+  if (rawMessage) {
+    return { code: rawCode, message: rawMessage };
+  }
+  const nestedMessages: string[] = [];
+  let resolvedCode = rawCode;
+  for (const sub of nested) {
+    if (!resolvedCode && sub?.code) {
+      resolvedCode = String(sub.code).trim();
+    }
+    const subMsg = String(sub?.message || '').trim();
+    if (subMsg) {
+      nestedMessages.push(subMsg);
+    } else if (sub?.code) {
+      nestedMessages.push(
+        `${String(sub.code)}${sub?.address ? ` ${sub.address}` : ''}${sub?.port ? `:${sub.port}` : ''}`
+      );
+    }
+  }
+  if (nestedMessages.length > 0) {
+    return {
+      code: resolvedCode,
+      message: nestedMessages.slice(0, 2).join('; '),
+    };
+  }
+  if (resolvedCode) {
+    return { code: resolvedCode, message: resolvedCode };
+  }
+  return { code: '', message: 'Network connection failed' };
+}
+
 function executeNodeHttpRequest(
   urlObj: URL,
   options: {
@@ -252,14 +286,21 @@ function executeNodeHttpRequest(
       resolve(result);
     };
 
-    const finishReject = (err: Error) => {
+    const finishReject = (err: any) => {
       if (settled) return;
       settled = true;
       cleanup();
       try {
         req?.destroy();
       } catch {}
-      reject(err);
+      const unwrapped = unwrapNetworkError(err);
+      if (err instanceof Error && err.message && !Array.isArray((err as any).errors)) {
+        reject(err);
+        return;
+      }
+      const wrapped: any = new Error(unwrapped.message);
+      if (unwrapped.code) wrapped.code = unwrapped.code;
+      reject(wrapped);
     };
 
     // Hard deadline covers DNS lookup, TCP handshake, TLS handshake, and response body
@@ -1021,8 +1062,9 @@ export async function testExternalApiConnector(params: {
     };
   } catch (err: any) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
-    const errMsg = String(err?.message || 'Connection failed');
-    const errCode = String(err?.code || '');
+    const unwrapped = unwrapNetworkError(err);
+    const errMsg = unwrapped.message || 'Connection failed';
+    const errCode = unwrapped.code;
     const isPrivateTarget = isPrivateOrLocalHost(targetUrl.hostname);
     const isTimeout = errCode === 'ETIMEDOUT' || /timed out|timeout/i.test(errMsg);
     const isRefused = errCode === 'ECONNREFUSED';

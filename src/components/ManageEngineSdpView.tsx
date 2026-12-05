@@ -87,7 +87,7 @@ const DEFAULT_FILTERS: ManageEngineSdpFilterState = {
 
 const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
   selectedConnectorId: '',
-  maxTickets: 300,
+  maxTickets: 100,
   refreshIntervalSec: 0,
   rememberFilters: true,
   activeFilters: DEFAULT_FILTERS,
@@ -143,7 +143,7 @@ function sanitizePrefs(raw: any): ManageEngineSdpUserPreferences {
 
   return {
     selectedConnectorId: typeof p.selectedConnectorId === 'string' ? p.selectedConnectorId : '',
-    maxTickets: Math.min(1000, Math.max(50, Number(p.maxTickets) || 300)),
+    maxTickets: Math.min(1000, Math.max(50, Number(p.maxTickets) || 100)),
     refreshIntervalSec:
       p.refreshIntervalSec === 30 || p.refreshIntervalSec === 60 || p.refreshIntervalSec === 120
         ? p.refreshIntervalSec
@@ -1287,12 +1287,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             <select
               value={prefs.maxTickets}
               onChange={(e) =>
-                updatePrefs((prev) => ({ ...prev, maxTickets: Number(e.target.value) || 300 }))
+                updatePrefs((prev) => ({ ...prev, maxTickets: Number(e.target.value) || 100 }))
               }
               className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
               aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
             >
+              <option value={50}>{isEn ? 'Latest 50' : '۵۰ تیکت اخیر'}</option>
               <option value={100}>{isEn ? 'Latest 100' : '۱۰۰ تیکت اخیر'}</option>
+              <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
               <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
               <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
               <option value={1000}>{isEn ? 'Latest 1000' : '۱۰۰۰ تیکت اخیر'}</option>
@@ -1411,28 +1413,71 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       {/* Error Alert Banner */}
       {errorMsg && (
         <div
-          className={`rounded-xl border p-4 flex items-start justify-between gap-3 ${
+          className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
             isLightMode
               ? 'bg-rose-50 border-rose-200 text-rose-800'
               : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
           }`}
         >
-          <div className="flex items-start gap-2.5 text-xs">
+          <div className="flex items-start gap-2.5 text-xs min-w-0">
             <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="space-y-1.5 min-w-0">
               <div className="font-semibold">
                 {isEn ? 'ServiceDesk Plus Connection Error' : 'خطا در دریافت اطلاعات از ServiceDesk Plus'}
               </div>
-              <div className="opacity-90">{errorMsg}</div>
+              <div className="opacity-95 break-words">{errorMsg}</div>
+              {(() => {
+                const activeConn = connectors.find((c) => c.id === activeConnectorId);
+                return activeConn ? (
+                  <div className="text-[11px] opacity-80 font-mono break-all">
+                    {activeConn.name} · {activeConn.baseUrl} ({activeConn.authType})
+                  </div>
+                ) : null;
+              })()}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadOverview({ force: true })}
-            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {isEn ? 'Retry' : 'تلاش مجدد'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onNavigateToApiSettings && (
+              <button
+                type="button"
+                onClick={onNavigateToApiSettings}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                  isLightMode
+                    ? 'bg-white border-rose-300 text-rose-700 hover:bg-rose-100'
+                    : 'bg-slate-900/60 border-rose-500/40 text-rose-200 hover:bg-rose-500/20'
+                }`}
+              >
+                {isEn ? 'Check API Settings' : 'بررسی تنظیمات API'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadOverview({ force: true })}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {isEn ? 'Retry' : 'تلاش مجدد'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-fatal Pagination / API Warnings */}
+      {overview && overview.warnings && overview.warnings.length > 0 && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 flex items-start gap-2.5 text-xs ${
+            isLightMode
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 min-w-0">
+            {overview.warnings.map((w, idx) => (
+              <div key={idx} className="break-words">
+                {w}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
