@@ -238,10 +238,10 @@ const ErrorTopologyArtwork: React.FC<{
   const subTextFill = isLight ? '#475569' : '#94a3b8';
 
   return (
-    <div className="relative w-full max-w-[340px] mx-auto select-none">
+    <div className="relative w-full max-w-[310px] mx-auto select-none min-w-0 overflow-hidden">
       <svg
         viewBox="0 0 360 190"
-        className="w-full h-auto overflow-visible"
+        className="w-full max-w-full h-auto block overflow-hidden"
         role="img"
         aria-label={`HTTP ${code} topology visual`}
       >
@@ -728,8 +728,8 @@ export const HttpErrorPage: React.FC<HttpErrorPageProps> = ({
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
       className={`relative w-full ${
-        compactMode ? 'min-h-full py-6 px-4' : 'min-h-[100dvh] py-10 px-4 sm:px-8'
-      } flex flex-col items-center justify-center overflow-x-hidden transition-colors duration-200 ${
+        compactMode ? 'min-h-full py-5 px-3 sm:px-5' : 'min-h-[100dvh] py-8 sm:py-10 px-3 sm:px-6'
+      } flex flex-col items-center overflow-x-hidden transition-colors duration-200 ${
         isLight
           ? 'bg-slate-50 text-slate-900'
           : 'bg-[#060911] text-slate-100'
@@ -741,313 +741,319 @@ export const HttpErrorPage: React.FC<HttpErrorPageProps> = ({
         backgroundSize: '100% 100%, 40px 40px, 40px 40px',
       }}
     >
-      {/* Optional Segmented Switcher Bar for Preview Gallery */}
-      {showCodeSwitcher && (
-        <div
-          className={`relative z-10 mb-5 flex flex-wrap items-center justify-center gap-1 p-1 rounded-xl border ${
-            isLight
-              ? 'bg-white border-slate-200 shadow-sm'
-              : 'bg-slate-900/80 border-white/10'
-          }`}
-        >
-          {ORDERED_ERROR_CODES.map((codeOption) => {
-            const optSpec = HTTP_ERROR_SPECS[codeOption];
-            const isSelected = activeCode === codeOption;
-            return (
-              <button
-                key={codeOption}
-                type="button"
-                onClick={() => handleSelectCode(codeOption)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold tabular-nums transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  isSelected
-                    ? `http-error-cta ${optSpec.ctaBgClass}`
-                    : isLight
-                    ? 'text-slate-700 hover:bg-slate-100'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <span>{codeOption}</span>
-                <span className="hidden sm:inline font-sans text-[11px] opacity-90">
-                  {codeOption === 404
-                    ? isEn
-                      ? 'Not Found'
-                      : 'یافت نشد'
-                    : codeOption === 502
-                    ? isEn
-                      ? 'Bad Gateway'
-                      : 'دروازه'
-                    : codeOption === 503
-                    ? isEn
-                      ? 'Unavailable'
-                      : 'موقتی'
-                    : codeOption === 500
-                    ? isEn
-                      ? 'Server'
-                      : 'داخلی'
-                    : codeOption === 403
-                    ? isEn
-                      ? 'Forbidden'
-                      : 'محدود'
-                    : isEn
-                    ? 'Timeout'
-                    : 'تایم‌اوت'}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Main Precision Card */}
-      <motion.section
-        key={activeCode}
-        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-        className={`relative z-10 w-full max-w-2xl rounded-2xl border backdrop-blur-xl ${
-          isLight
-            ? 'bg-white/95 border-slate-200 shadow-xl shadow-slate-200/60'
-            : 'bg-slate-950/85 border-white/10 shadow-2xl shadow-black/60'
-        } p-6 sm:p-9`}
-      >
-        {/* Clean Header Metadata Row (Zero-Pill Rule) */}
-        <div
-          className={`flex flex-wrap items-center justify-between gap-3 pb-5 border-b ${
-            isLight ? 'border-slate-200' : 'border-white/10'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 font-mono text-xs tabular-nums">
-            <div style={{ color: spec.accentHex }} className="flex items-center">
-              <IconComp className="w-4 h-4 shrink-0" />
-            </div>
-            <div
-              className="font-bold tracking-wider"
-              style={{ color: spec.accentHex }}
-            >
-              HTTP {activeCode}
-            </div>
-            <div className={isLight ? 'text-slate-300' : 'text-slate-700'}>·</div>
-            <div className={isLight ? 'text-slate-600' : 'text-slate-400'}>
-              {spec.httpReason}
-            </div>
-          </div>
-
+      <div className="w-full max-w-2xl my-auto flex flex-col items-center min-w-0">
+        {/* Optional Segmented Switcher Bar for Preview Gallery */}
+        {showCodeSwitcher && (
           <div
-            className={`font-mono text-[11px] tracking-wide truncate max-w-full ${
-              isLight ? 'text-slate-500' : 'text-slate-400'
+            className={`relative z-10 mb-5 max-w-full flex flex-wrap items-center justify-center gap-1 p-1 rounded-xl border ${
+              isLight
+                ? 'bg-white border-slate-200 shadow-sm'
+                : 'bg-slate-900/80 border-white/10'
             }`}
           >
-            {isEn ? spec.upstreamEn : spec.upstreamFa}
-          </div>
-        </div>
-
-        {/* Visual Centerpiece + Large Numeric Status */}
-        <div className="py-6 sm:py-7 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-          <div className="md:col-span-5 flex flex-col items-center text-center">
-            <ErrorTopologyArtwork
-              code={activeCode}
-              isLight={isLight}
-              accent={spec.accentHex}
-              secondary={spec.accentSecondaryHex}
-              reducedMotion={prefersReducedMotion}
-            />
-          </div>
-
-          <div className="md:col-span-7 space-y-3">
-            <div
-              className="font-mono text-5xl sm:text-6xl font-extrabold tracking-tight tabular-nums leading-none"
-              style={{ color: spec.accentHex }}
-            >
-              {activeCode}
-            </div>
-
-            <h1
-              className={`text-lg sm:text-xl font-bold leading-snug ${
-                isLight ? 'text-slate-900' : 'text-slate-100'
-              }`}
-            >
-              {titleText}
-            </h1>
-
-            <p
-              className={`text-xs sm:text-sm leading-relaxed ${
-                isLight ? 'text-slate-600' : 'text-slate-400'
-              }`}
-            >
-              {subtitleText}
-            </p>
-
-            <ul className="space-y-1.5 pt-1">
-              {hints.map((hint, idx) => (
-                <li
-                  key={idx}
-                  className={`flex items-start gap-2 text-xs leading-relaxed ${
-                    isLight ? 'text-slate-600' : 'text-slate-400'
+            {ORDERED_ERROR_CODES.map((codeOption) => {
+              const optSpec = HTTP_ERROR_SPECS[codeOption];
+              const isSelected = activeCode === codeOption;
+              return (
+                <button
+                  key={codeOption}
+                  type="button"
+                  onClick={() => handleSelectCode(codeOption)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold tabular-nums transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? `http-error-cta ${optSpec.ctaBgClass}`
+                      : isLight
+                      ? 'text-slate-700 hover:bg-slate-100'
+                      : 'text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  <span
-                    className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: spec.accentHex }}
-                  />
-                  <span>{hint}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {/* Live Health Check Feedback Line (Zero-Pill Clean Bar) */}
-        {probeResult && (
-          <div
-            className={`mb-5 px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
-              probeResult.ok
-                ? isLight
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
-                : isLight
-                ? 'bg-amber-50 border-amber-200 text-amber-900'
-                : 'bg-amber-950/40 border-amber-500/30 text-amber-300'
-            }`}
-          >
-            <span className="font-medium">{probeResult.message}</span>
-            {probeResult.ok && (
-              <button
-                type="button"
-                onClick={handleGoHome}
-                className="font-semibold underline underline-offset-4 cursor-pointer shrink-0"
-              >
-                {isEn ? 'Open Panel' : 'ورود به پنل'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Primary & Secondary Actions */}
-        <div
-          className={`pt-5 border-t flex flex-wrap items-center justify-between gap-3 ${
-            isLight ? 'border-slate-200' : 'border-white/10'
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-2.5">
-            {isGatewayFailure ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleLiveRetry}
-                  disabled={probing}
-                  className={`http-error-cta inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer disabled:opacity-60 ${spec.ctaBgClass}`}
-                >
-                  <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
-                  <span>
-                    {probing
+                  <span>{codeOption}</span>
+                  <span className="hidden sm:inline font-sans text-[11px] opacity-90">
+                    {codeOption === 404
                       ? isEn
-                        ? 'Checking Gateway...'
-                        : 'در حال بررسی دروازه...'
+                        ? 'Not Found'
+                        : 'یافت نشد'
+                      : codeOption === 502
+                      ? isEn
+                        ? 'Bad Gateway'
+                        : 'دروازه'
+                      : codeOption === 503
+                      ? isEn
+                        ? 'Unavailable'
+                        : 'موقتی'
+                      : codeOption === 500
+                      ? isEn
+                        ? 'Server'
+                        : 'داخلی'
+                      : codeOption === 403
+                      ? isEn
+                        ? 'Forbidden'
+                        : 'محدود'
                       : isEn
-                      ? 'Retry & Probe Health'
-                      : 'تلاش مجدد و تست زنده دروازه'}
+                      ? 'Timeout'
+                      : 'تایم‌اوت'}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleGoHome}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
-                      : 'bg-slate-900 border-white/10 text-slate-200 hover:bg-slate-800'
-                  }`}
-                >
-                  <Home className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Return to Dashboard' : 'بازگشت به داشبورد'}</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={handleGoHome}
-                  className={`http-error-cta inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer ${spec.ctaBgClass}`}
-                >
-                  <Home className="w-4 h-4" />
-                  <span>{isEn ? 'Return to Dashboard' : 'بازگشت به داشبورد'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGoBack}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                    isLight
-                      ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
-                      : 'bg-slate-900 border-white/10 text-slate-200 hover:bg-slate-800'
-                  }`}
-                >
-                  {isRtl ? <ArrowRight className="w-3.5 h-3.5" /> : <ArrowLeft className="w-3.5 h-3.5" />}
-                  <span>{isEn ? 'Go Back' : 'صفحه قبلی'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLiveRetry}
-                  disabled={probing}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 ${
-                    isLight
-                      ? 'border-slate-200 text-slate-600 hover:bg-slate-100'
-                      : 'border-white/10 text-slate-300 hover:bg-white/5'
-                  }`}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
-                  <span>{isEn ? 'Health Check' : 'تست سلامت'}</span>
-                </button>
-              </>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowDiagnostics((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              isLight
-                ? 'text-slate-600 hover:bg-slate-100'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
-            }`}
-          >
-            <span>{isEn ? 'Technical Trace' : 'ردیابی فنی'}</span>
-            {showDiagnostics ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-        </div>
-
-        {/* Collapsible Technical Trace (Plain Typography, Zero Secret Leakage) */}
-        {showDiagnostics && (
-          <div
-            className={`mt-4 p-3.5 rounded-xl border font-mono text-[11px] space-y-2 ${
-              isLight
-                ? 'bg-slate-50 border-slate-200 text-slate-800'
-                : 'bg-black/50 border-white/10 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-current/10">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums">
-                <span>PATH: {resolvedPath}</span>
-                <span className="opacity-40">·</span>
-                <span>UTC: {resolvedTimestamp}</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyDiagnostics}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-sans font-medium transition-colors cursor-pointer ${
-                  isLight ? 'hover:bg-slate-200 text-slate-700' : 'hover:bg-white/10 text-slate-300'
-                }`}
-              >
-                {copiedDiag ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedDiag ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
-              </button>
-            </div>
-            {errorDetails && (
-              <pre className="whitespace-pre-wrap break-all text-[10px] leading-relaxed max-h-36 overflow-y-auto select-text opacity-90">
-                {errorDetails}
-              </pre>
-            )}
+              );
+            })}
           </div>
         )}
-      </motion.section>
+
+        {/* Main Precision Card */}
+        <motion.section
+          key={activeCode}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+          className={`relative z-10 w-full max-w-2xl min-w-0 overflow-hidden rounded-2xl border backdrop-blur-xl ${
+            isLight
+              ? 'bg-white/95 border-slate-200 shadow-xl shadow-slate-200/60'
+              : 'bg-slate-950/85 border-white/10 shadow-2xl shadow-black/60'
+          } p-5 sm:p-8`}
+        >
+          {/* Clean Header Metadata Row (Zero-Pill Rule) */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-5 border-b min-w-0 ${
+              isLight ? 'border-slate-200' : 'border-white/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums min-w-0 max-w-full">
+              <div style={{ color: spec.accentHex }} className="flex items-center shrink-0">
+                <IconComp className="w-4 h-4 shrink-0" />
+              </div>
+              <div
+                className="font-bold tracking-wider shrink-0"
+                style={{ color: spec.accentHex }}
+              >
+                HTTP {activeCode}
+              </div>
+              <div className={`shrink-0 ${isLight ? 'text-slate-300' : 'text-slate-700'}`}>·</div>
+              <div className={`min-w-0 break-words [overflow-wrap:anywhere] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                {spec.httpReason}
+              </div>
+            </div>
+
+            <div
+              className={`font-mono text-[11px] tracking-wide min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${
+                isLight ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
+              {isEn ? spec.upstreamEn : spec.upstreamFa}
+            </div>
+          </div>
+
+          {/* Visual Centerpiece + Large Numeric Status */}
+          <div className="py-6 sm:py-7 grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-center min-w-0">
+            <div className="md:col-span-5 min-w-0 w-full flex flex-col items-center text-center overflow-hidden">
+              <ErrorTopologyArtwork
+                code={activeCode}
+                isLight={isLight}
+                accent={spec.accentHex}
+                secondary={spec.accentSecondaryHex}
+                reducedMotion={prefersReducedMotion}
+              />
+            </div>
+
+            <div className="md:col-span-7 min-w-0 w-full space-y-3">
+              <div
+                className="font-mono text-5xl sm:text-6xl font-extrabold tracking-tight tabular-nums leading-none max-w-full"
+                style={{ color: spec.accentHex }}
+              >
+                {activeCode}
+              </div>
+
+              <h1
+                className={`text-lg sm:text-xl font-bold leading-snug break-words [overflow-wrap:anywhere] max-w-full ${
+                  isLight ? 'text-slate-900' : 'text-slate-100'
+                }`}
+              >
+                {titleText}
+              </h1>
+
+              <p
+                className={`text-xs sm:text-sm leading-relaxed break-words [overflow-wrap:anywhere] max-w-full ${
+                  isLight ? 'text-slate-600' : 'text-slate-400'
+                }`}
+              >
+                {subtitleText}
+              </p>
+
+              <ul className="space-y-1.5 pt-1 min-w-0 max-w-full">
+                {hints.map((hint, idx) => (
+                  <li
+                    key={idx}
+                    className={`flex items-start gap-2 text-xs leading-relaxed min-w-0 max-w-full ${
+                      isLight ? 'text-slate-600' : 'text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: spec.accentHex }}
+                    />
+                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                      {hint}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          {/* Live Health Check Feedback Line (Zero-Pill Clean Bar) */}
+          {probeResult && (
+            <div
+              className={`mb-5 px-3.5 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full ${
+                probeResult.ok
+                  ? isLight
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                  : isLight
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-amber-950/40 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              <span className="font-medium min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                {probeResult.message}
+              </span>
+              {probeResult.ok && (
+                <button
+                  type="button"
+                  onClick={handleGoHome}
+                  className="font-semibold underline underline-offset-4 cursor-pointer shrink-0"
+                >
+                  {isEn ? 'Open Panel' : 'ورود به پنل'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Primary & Secondary Actions */}
+          <div
+            className={`pt-5 border-t flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full ${
+              isLight ? 'border-slate-200' : 'border-white/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
+              {isGatewayFailure ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleLiveRetry}
+                    disabled={probing}
+                    className={`http-error-cta inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer disabled:opacity-60 max-w-full whitespace-normal text-center leading-snug ${spec.ctaBgClass}`}
+                  >
+                    <RefreshCw className={`w-4 h-4 shrink-0 ${probing ? 'animate-spin' : ''}`} />
+                    <span className="min-w-0 break-words">
+                      {probing
+                        ? isEn
+                          ? 'Checking Gateway...'
+                          : 'در حال بررسی دروازه...'
+                        : isEn
+                        ? 'Retry & Probe Health'
+                        : 'تلاش مجدد و تست زنده دروازه'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGoHome}
+                    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer max-w-full whitespace-normal text-center leading-snug ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                        : 'bg-slate-900 border-white/10 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Home className="w-3.5 h-3.5 shrink-0" />
+                    <span className="min-w-0 break-words">{isEn ? 'Return to Dashboard' : 'بازگشت به داشبورد'}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleGoHome}
+                    className={`http-error-cta inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer max-w-full whitespace-normal text-center leading-snug ${spec.ctaBgClass}`}
+                  >
+                    <Home className="w-4 h-4 shrink-0" />
+                    <span className="min-w-0 break-words">{isEn ? 'Return to Dashboard' : 'بازگشت به داشبورد'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGoBack}
+                    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer max-w-full whitespace-normal text-center leading-snug ${
+                      isLight
+                        ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                        : 'bg-slate-900 border-white/10 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isRtl ? <ArrowRight className="w-3.5 h-3.5 shrink-0" /> : <ArrowLeft className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="min-w-0 break-words">{isEn ? 'Go Back' : 'صفحه قبلی'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLiveRetry}
+                    disabled={probing}
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer disabled:opacity-60 max-w-full whitespace-normal text-center leading-snug ${
+                      isLight
+                        ? 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                        : 'border-white/10 text-slate-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${probing ? 'animate-spin' : ''}`} />
+                    <span className="min-w-0 break-words">{isEn ? 'Health Check' : 'تست سلامت'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                isLight
+                  ? 'text-slate-600 hover:bg-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+              }`}
+            >
+              <span>{isEn ? 'Technical Trace' : 'ردیابی فنی'}</span>
+              {showDiagnostics ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+          </div>
+
+          {/* Collapsible Technical Trace (Plain Typography, Zero Secret Leakage) */}
+          {showDiagnostics && (
+            <div
+              className={`mt-4 p-3.5 rounded-xl border font-mono text-[11px] space-y-2 min-w-0 max-w-full overflow-hidden ${
+                isLight
+                  ? 'bg-slate-50 border-slate-200 text-slate-800'
+                  : 'bg-black/50 border-white/10 text-slate-300'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-current/10 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums min-w-0 flex-1 max-w-full">
+                  <span className="min-w-0 max-w-full break-all [overflow-wrap:anywhere]">PATH: {resolvedPath}</span>
+                  <span className="opacity-40 shrink-0">·</span>
+                  <span className="min-w-0 max-w-full break-words">UTC: {resolvedTimestamp}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyDiagnostics}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-sans font-medium transition-colors cursor-pointer shrink-0 ${
+                    isLight ? 'hover:bg-slate-200 text-slate-700' : 'hover:bg-white/10 text-slate-300'
+                  }`}
+                >
+                  {copiedDiag ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedDiag ? (isEn ? 'Copied' : 'کپی شد') : isEn ? 'Copy' : 'کپی'}</span>
+                </button>
+              </div>
+              {errorDetails && (
+                <pre className="whitespace-pre-wrap break-all [overflow-wrap:anywhere] text-[10px] leading-relaxed max-h-36 max-w-full overflow-y-auto overflow-x-auto select-text opacity-90">
+                  {errorDetails}
+                </pre>
+              )}
+            </div>
+          )}
+        </motion.section>
+      </div>
     </div>
   );
 };

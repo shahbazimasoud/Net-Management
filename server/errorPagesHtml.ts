@@ -450,12 +450,17 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       --trace-bg: #f8fafc;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       min-height: 100dvh;
       display: flex;
+      flex-direction: column;
       align-items: center;
-      justify-content: center;
-      padding: 28px 16px;
+      padding: 24px 16px;
       font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
       color: var(--text);
       background-color: var(--bg);
@@ -469,6 +474,9 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
     .card {
       width: 100%;
       max-width: 680px;
+      min-width: 0;
+      margin: auto;
+      overflow: hidden;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 18px;
@@ -476,6 +484,9 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       backdrop-filter: blur(18px);
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
       animation: cardEnter 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @media (max-width: 480px) {
+      .card { padding: 18px; border-radius: 14px; }
     }
     html.light .card { box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08); }
     .meta-bar {
@@ -489,12 +500,35 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
       font-variant-numeric: tabular-nums;
+      min-width: 0;
+      max-width: 100%;
     }
-    .meta-left { display: flex; align-items: center; gap: 8px; }
-    .meta-code { color: var(--accent); font-weight: 700; letter-spacing: 0.04em; }
-    .meta-sep { color: var(--subtle); }
-    .meta-muted { color: var(--muted); font-size: 11px; }
-    .meta-tools { display: flex; align-items: center; gap: 8px; }
+    .meta-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .meta-code { color: var(--accent); font-weight: 700; letter-spacing: 0.04em; flex-shrink: 0; }
+    .meta-sep { color: var(--subtle); flex-shrink: 0; }
+    .meta-muted {
+      color: var(--muted);
+      font-size: 11px;
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
+    }
+    .meta-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      max-width: 100%;
+    }
     .chip-btn {
       background: transparent;
       border: 1px solid var(--border);
@@ -504,19 +538,33 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       font-size: 11px;
       font-family: ui-monospace, monospace;
       cursor: pointer;
+      flex-shrink: 0;
     }
     .chip-btn:hover { background: var(--btn-sec-hover); color: var(--text); }
     .grid {
       display: grid;
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       gap: 24px;
       padding: 26px 0;
       align-items: center;
+      min-width: 0;
+      max-width: 100%;
     }
     @media (min-width: 640px) {
-      .grid { grid-template-columns: 5fr 7fr; }
+      .grid { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
     }
-    .art-svg { width: 100%; max-width: 310px; height: auto; display: block; margin: 0 auto; overflow: visible; }
+    .grid > div {
+      min-width: 0;
+      max-width: 100%;
+    }
+    .art-svg {
+      width: 100%;
+      max-width: 300px;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+      overflow: hidden;
+    }
     .node-box { fill: var(--node-bg); stroke: var(--node-stroke); }
     .node-box-accent { fill: var(--node-bg); }
     .ring-muted { stroke: var(--subtle); }
@@ -532,14 +580,53 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       font-variant-numeric: tabular-nums;
       color: var(--accent);
       margin-bottom: 10px;
+      max-width: 100%;
     }
-    h1 { font-size: 20px; font-weight: 700; margin-bottom: 8px; color: var(--text); }
-    .subtitle { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
-    .hints { list-style: none; display: flex; flex-direction: column; gap: 6px; }
-    .hints li { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--muted); }
+    h1 {
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.4;
+      margin-bottom: 8px;
+      color: var(--text);
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
+      max-width: 100%;
+    }
+    .subtitle {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 14px;
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
+      max-width: 100%;
+    }
+    .hints {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .hints li {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 0;
+      max-width: 100%;
+    }
+    .hints li > span:last-child {
+      min-width: 0;
+      flex: 1;
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
+    }
     .hint-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--accent); margin-top: 7px; flex-shrink: 0; }
     .probe-bar {
       display: none;
+      flex-wrap: wrap;
       margin-bottom: 16px;
       padding: 10px 14px;
       border-radius: 11px;
@@ -548,8 +635,17 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      min-width: 0;
+      max-width: 100%;
     }
     .probe-bar.visible { display: flex; }
+    #probeMsg {
+      min-width: 0;
+      flex: 1 1 200px;
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
+    }
+    #probeCountdown { flex-shrink: 0; }
     .probe-bar.ok { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.12); color: #34d399; }
     html.light .probe-bar.ok { color: #047857; }
     .probe-bar.err { border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); color: #fbbf24; }
@@ -562,16 +658,32 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       gap: 10px;
       padding-top: 18px;
       border-top: 1px solid var(--border);
+      min-width: 0;
+      max-width: 100%;
     }
-    .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      max-width: 100%;
+    }
     .btn {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 7px;
       padding: 10px 16px;
       border-radius: 11px;
       font-size: 12px;
       font-weight: 700;
+      line-height: 1.35;
+      text-align: center;
+      white-space: normal;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-wrap: break-word;
       cursor: pointer;
       border: 1px solid transparent;
       text-decoration: none;
@@ -594,10 +706,37 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
       font-family: ui-monospace, monospace;
       font-size: 11px;
       color: var(--muted);
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
     }
     .trace.open { display: block; }
-    .trace-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .trace-pre { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; word-break: break-all; font-size: 10.5px; }
+    .trace-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .trace-head > span {
+      min-width: 0;
+      flex: 1 1 200px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .trace-pre {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-all;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+      overflow-x: auto;
+      font-size: 10.5px;
+    }
 
     @keyframes cardEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes hopX { 0%, 100% { transform: translateX(0); opacity: 0.4; } 50% { transform: translateX(46px); opacity: 1; } }
@@ -711,9 +850,17 @@ export function renderStandaloneErrorHtml(options: RenderHtmlErrorOptions): stri
         titleEl.textContent = copy.title;
         subEl.textContent = copy.subtitle;
         tagEl.textContent = copy.tag;
-        hintsEl.innerHTML = copy.hints.map(function (h) {
-          return '<li><span class="hint-dot"></span><span>' + h + '</span></li>';
-        }).join('');
+        hintsEl.innerHTML = '';
+        copy.hints.forEach(function (h) {
+          var li = document.createElement('li');
+          var dot = document.createElement('span');
+          dot.className = 'hint-dot';
+          var txt = document.createElement('span');
+          txt.textContent = h;
+          li.appendChild(dot);
+          li.appendChild(txt);
+          hintsEl.appendChild(li);
+        });
         if (retryBtn) retryBtn.textContent = copy.retry;
         if (homeBtn) homeBtn.textContent = copy.home;
         if (backBtn) backBtn.textContent = copy.back;

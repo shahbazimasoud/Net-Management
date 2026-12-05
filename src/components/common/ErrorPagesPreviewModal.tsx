@@ -182,21 +182,21 @@ export const ErrorPagesPreviewModal: React.FC<ErrorPagesPreviewModalProps> = ({
 
         {/* Server Endpoint Quick Reference Footer */}
         <div
-          className={`px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 ${
+          className={`px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 min-w-0 ${
             isLightMode
               ? 'bg-slate-50 border-slate-200 text-slate-600'
               : 'bg-slate-900/80 border-slate-800 text-slate-400'
           }`}
         >
-          <div className="flex items-center gap-2 font-mono">
+          <div className="flex items-center gap-2 font-mono min-w-0 flex-1">
             <ExternalLink className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-            <span>
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">
               {isEn
                 ? `Standalone Server / NGINX URL: /error/${previewCode} · Static: /_errors/${previewCode}.html`
                 : `آدرس مستقیم سرور / NGINX: /error/${previewCode} · فایل استاتیک: /_errors/${previewCode}.html`}
             </span>
           </div>
-          <span className="font-mono opacity-80">HTTP {previewCode}</span>
+          <span className="font-mono opacity-80 shrink-0">HTTP {previewCode}</span>
         </div>
       </div>
     </div>,
