@@ -37,6 +37,8 @@ export interface ConnectorSecretDraftPatch {
   username?: string;
   secret?: string;
   clearSecret?: boolean;
+  apiToken?: string;
+  clearApiToken?: boolean;
   oauthConfig?: ExternalApiOAuthInputPatch;
 }
 
@@ -55,6 +57,7 @@ export function resolveConnectorCredentialsServerSide(
   draft?: ConnectorSecretDraftPatch
 ): ResolvedConnectorRuntimeCredentials {
   const existingHasSecret = Boolean(existing?.encryptedSecret && existing.encryptedSecret.trim().length > 0);
+  const existingHasApiToken = Boolean(existing?.encryptedApiToken && existing.encryptedApiToken.trim().length > 0);
   const existingOAuthSec = existing?.encryptedOauthSecrets || {};
   const existingHasClientSecret = Boolean(existingOAuthSec.clientSecret?.trim());
   const existingHasAccessToken = Boolean(existingOAuthSec.accessToken?.trim());
@@ -67,6 +70,15 @@ export function resolveConnectorCredentialsServerSide(
     secret = draft.secret;
   } else if (existing?.encryptedSecret) {
     secret = decryptServerSecret(existing.encryptedSecret);
+  }
+
+  let apiToken = '';
+  if (draft?.clearApiToken) {
+    apiToken = '';
+  } else if (draft?.apiToken && draft.apiToken.trim().length > 0) {
+    apiToken = draft.apiToken.trim();
+  } else if (existing?.encryptedApiToken) {
+    apiToken = decryptServerSecret(existing.encryptedApiToken).trim();
   }
 
   const draftOAuth = draft?.oauthConfig;
@@ -115,6 +127,7 @@ export function resolveConnectorCredentialsServerSide(
     credentials: {
       username,
       secret,
+      apiToken,
       oauth: {
         clientId,
         clientSecret,
@@ -126,6 +139,7 @@ export function resolveConnectorCredentialsServerSide(
     },
     existingFlags: {
       hasSecret: existingHasSecret && !draft?.clearSecret,
+      hasApiToken: existingHasApiToken && !draft?.clearApiToken,
       hasClientSecret: existingHasClientSecret && !draftOAuth?.clearClientSecret,
       hasAccessToken: existingHasAccessToken && !draftOAuth?.clearAccessToken,
       hasRefreshToken: existingHasRefreshToken && !draftOAuth?.clearRefreshToken,
@@ -136,6 +150,7 @@ export function resolveConnectorCredentialsServerSide(
 export function scrubConnectorCredentialsMemory(creds?: DecryptedConnectorCredentials | null): void {
   if (!creds) return;
   creds.secret = '';
+  creds.apiToken = '';
   creds.username = '';
   if (creds.oauth) {
     creds.oauth.clientSecret = '';

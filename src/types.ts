@@ -9301,6 +9301,8 @@ export interface ExternalApiIntegration {
   loginDomain?: string;
   hasSecret: boolean;
   secretMasked: string;
+  hasApiToken?: boolean;
+  apiTokenMasked?: string;
   oauthConfig: ExternalApiOAuthClientView;
   verifySsl: boolean;
   timeoutMs: number;
@@ -9334,6 +9336,8 @@ export interface ExternalApiIntegrationPayload {
   loginDomain?: string;
   secret?: string;
   clearSecret?: boolean;
+  apiToken?: string;
+  clearApiToken?: boolean;
   oauthConfig?: ExternalApiOAuthPayload;
   verifySsl?: boolean;
   timeoutMs?: number;

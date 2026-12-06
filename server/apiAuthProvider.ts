@@ -37,6 +37,7 @@ export type ExternalApiErrorCategory =
 export interface DecryptedConnectorCredentials {
   username: string;
   secret: string;
+  apiToken?: string;
   oauth: {
     clientId: string;
     clientSecret: string;
@@ -51,10 +52,12 @@ export interface AuthConfigInput {
   authType: ExternalApiAuthType;
   headerName?: string;
   queryParamName?: string;
+  provider?: string;
 }
 
 export interface AuthExistingSecretFlags {
   hasSecret?: boolean;
+  hasApiToken?: boolean;
   hasClientSecret?: boolean;
   hasAccessToken?: boolean;
   hasRefreshToken?: boolean;
@@ -216,6 +219,7 @@ export function collectSecretsForScrubbing(creds?: DecryptedConnectorCredentials
   if (!creds) return [];
   const raw = [
     creds.secret,
+    creds.apiToken,
     creds.oauth?.clientSecret,
     creds.oauth?.accessToken,
     creds.oauth?.refreshToken,
@@ -322,6 +326,7 @@ export class BasicAuthProvider implements AuthenticationProvider {
   readonly type = 'basic' as const;
 
   validateConfig({
+    config,
     credentials,
     existingFlags,
     requireCredentialsPresent = true,
@@ -333,6 +338,21 @@ export class BasicAuthProvider implements AuthenticationProvider {
   }): AuthValidationResult {
     const hasUser = Boolean(credentials.username?.trim());
     const hasPass = Boolean(credentials.secret?.length) || Boolean(existingFlags?.hasSecret);
+    const hasApiToken = Boolean(credentials.apiToken?.trim()) || Boolean(existingFlags?.hasApiToken);
+
+    if (config.provider === 'manageengine_sdp') {
+      if (requireCredentialsPresent && !hasApiToken && (!hasUser || !hasPass)) {
+        return {
+          valid: false,
+          error:
+            'For ManageEngine SDP User Login Session, provide either an API Token (authtoken) or Username and Password.',
+          errorFa:
+            'برای نشست کاربری ManageEngine SDP، وارد کردن توکن API (authtoken) یا نام کاربری و رمز عبور الزامی است.',
+        };
+      }
+      return { valid: true };
+    }
+
     if (requireCredentialsPresent && (!hasUser || !hasPass)) {
       return {
         valid: false,

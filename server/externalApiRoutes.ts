@@ -186,12 +186,13 @@ externalApiRouter.post('/settings/external-apis', async (req: Request, res: Resp
     const resolvedCreds = resolveConnectorCredentialsServerSide(null, {
       username: body.username ? String(body.username) : '',
       secret: body.secret ? String(body.secret) : '',
+      apiToken: body.apiToken ? String(body.apiToken) : '',
       oauthConfig: body.oauthConfig,
     });
     try {
       const authProvider = getAuthenticationProvider(authType);
       const authValidation = authProvider.validateConfig({
-        config: { authType, headerName, queryParamName },
+        config: { authType, headerName, queryParamName, provider },
         credentials: resolvedCreds.credentials,
         requireCredentialsPresent: true,
       });
@@ -217,6 +218,7 @@ externalApiRouter.post('/settings/external-apis', async (req: Request, res: Resp
       username: body.username ? String(body.username) : '',
       loginDomain: body.loginDomain ? String(body.loginDomain) : '',
       secret: body.secret ? String(body.secret) : '',
+      apiToken: body.apiToken ? String(body.apiToken) : '',
       oauthConfig: body.oauthConfig,
       verifySsl: body.verifySsl !== undefined ? Boolean(body.verifySsl) : true,
       timeoutMs: body.timeoutMs !== undefined ? Number(body.timeoutMs) : 15000,
@@ -311,14 +313,19 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
         ? String(body.headerName).trim()
         : existing.queryParamName;
 
+    const effectiveProvider = (body.provider ?? existing.provider) as ExternalApiProvider;
+
     // Validate full effective auth state only when user modifies auth config / credentials or switches authType
     const isModifyingAuth =
+      body.provider !== undefined ||
       body.authType !== undefined ||
       body.headerName !== undefined ||
       body.queryParamName !== undefined ||
       body.username !== undefined ||
       body.secret !== undefined ||
       body.clearSecret !== undefined ||
+      body.apiToken !== undefined ||
+      body.clearApiToken !== undefined ||
       body.oauthConfig !== undefined;
 
     if (isModifyingAuth) {
@@ -326,6 +333,8 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
         username: body.username !== undefined ? String(body.username) : undefined,
         secret: body.secret !== undefined ? String(body.secret) : undefined,
         clearSecret: Boolean(body.clearSecret),
+        apiToken: body.apiToken !== undefined ? String(body.apiToken) : undefined,
+        clearApiToken: Boolean(body.clearApiToken),
         oauthConfig: body.oauthConfig,
       });
       try {
@@ -335,6 +344,7 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
             authType: effectiveAuthType,
             headerName: effectiveHeaderName,
             queryParamName: effectiveQueryParam,
+            provider: effectiveProvider,
           },
           credentials: resolvedCreds.credentials,
           existingFlags: resolvedCreds.existingFlags,
@@ -364,6 +374,8 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
       ...(body.loginDomain !== undefined ? { loginDomain: String(body.loginDomain) } : {}),
       ...(body.secret !== undefined ? { secret: String(body.secret) } : {}),
       ...(body.clearSecret !== undefined ? { clearSecret: Boolean(body.clearSecret) } : {}),
+      ...(body.apiToken !== undefined ? { apiToken: String(body.apiToken) } : {}),
+      ...(body.clearApiToken !== undefined ? { clearApiToken: Boolean(body.clearApiToken) } : {}),
       ...(body.oauthConfig !== undefined ? { oauthConfig: body.oauthConfig } : {}),
       ...(body.verifySsl !== undefined ? { verifySsl: Boolean(body.verifySsl) } : {}),
       ...(body.timeoutMs !== undefined ? { timeoutMs: Number(body.timeoutMs) } : {}),
@@ -473,6 +485,8 @@ externalApiRouter.post('/settings/external-apis/test-draft', async (req: Request
         loginDomain: body.loginDomain !== undefined ? String(body.loginDomain) : undefined,
         secret: body.secret ? String(body.secret) : undefined,
         clearSecret: Boolean(body.clearSecret),
+        apiToken: body.apiToken ? String(body.apiToken) : undefined,
+        clearApiToken: Boolean(body.clearApiToken),
         oauthConfig: body.oauthConfig,
         verifySsl: body.verifySsl !== undefined ? Boolean(body.verifySsl) : true,
         timeoutMs: body.timeoutMs !== undefined ? Number(body.timeoutMs) : 15000,

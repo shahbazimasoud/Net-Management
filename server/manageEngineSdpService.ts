@@ -494,9 +494,9 @@ function buildSdpResponseFailure(
   if (isSdpAuthErr) {
     if (authType === 'basic') {
       return new SdpApiServiceError(
-        `ManageEngine ServiceDesk Plus rejected user session authentication (${errMsg || `HTTP ${resp.httpCode}`}). Verify Username, Password, Login Domain, and login permissions in Settings -> API — or switch to API Key (Header: authtoken) generated from SDP (Profile -> Generate Authtoken or Admin -> Developer Space -> Integration Key).`,
+        `ManageEngine ServiceDesk Plus rejected authentication (${errMsg || `HTTP ${resp.httpCode}`}). Verify Username, Password, Login Domain, and/or API Token (authtoken) in Settings -> API.`,
         502,
-        `سرویس ServiceDesk Plus احراز هویت نشست کاربری را نپذیرفت (${errMsg || `HTTP ${resp.httpCode}`}). نام کاربری، رمز عبور، دامنه ورود (Login Domain) و مجوز لاگین را در تنظیمات API بررسی کنید — یا به روش «کلید API در هدر (authtoken)» تغییر دهید.`
+        `سرویس ServiceDesk Plus احراز هویت را نپذیرفت (${errMsg || `HTTP ${resp.httpCode}`}). نام کاربری، رمز عبور، دامنه ورود و/یا توکن API (authtoken) را در تنظیمات API بررسی کنید.`
       );
     }
     return new SdpApiServiceError(

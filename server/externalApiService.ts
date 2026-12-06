@@ -469,6 +469,210 @@ function shouldRetryManageEngineSessionResponse(res: LowLevelHttpResult): boolea
   return Boolean(meta.isAuthError || meta.isHtmlLoginPage);
 }
 
+type SdpSessionAuthMode =
+  | 'sdp_token'
+  | 'sdp_token_oauth'
+  | 'sdp_token_legacy'
+  | 'sdp_session_and_token'
+  | 'sdp_session';
+
+interface SdpSessionExecutionResult {
+  res: LowLevelHttpResult;
+  mode: SdpSessionAuthMode;
+  sessionLoginFailure?: { httpCode: number; reasonEn: string; reasonFa: string };
+}
+
+function stripHeaderCaseInsensitive(headers: Record<string, string>, targetKey: string): void {
+  const lower = targetKey.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) {
+      delete headers[key];
+    }
+  }
+}
+
+async function executeManageEngineSdpSessionRequest(params: {
+  cacheKey: string;
+  baseUrl: string;
+  url: URL;
+  method: string;
+  baseHeaders: Record<string, string>;
+  body?: string;
+  username: string;
+  loginDomain?: string;
+  password: string;
+  apiToken?: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  forceSessionRefresh?: boolean;
+}): Promise<SdpSessionExecutionResult> {
+  const cleanHeaders = ensureManageEngineAcceptHeader({ ...params.baseHeaders });
+  stripHeaderCaseInsensitive(cleanHeaders, 'authorization');
+
+  const cleanToken = String(params.apiToken || '').trim();
+  const hasUserPass = Boolean(String(params.username || '').trim() && params.password);
+
+  let tokenFailureRes: LowLevelHttpResult | null = null;
+
+  // 1. Auto-detect & prioritize API Token / AuthToken when provided in SDP User Login Session
+  if (cleanToken) {
+    const isJsessionCookie = /^jsessionid=/i.test(cleanToken);
+    const tokenHeaders: Record<string, string> = { ...cleanHeaders };
+    if (isJsessionCookie) {
+      stripHeaderCaseInsensitive(tokenHeaders, 'cookie');
+      tokenHeaders['Cookie'] = cleanToken;
+    } else {
+      stripHeaderCaseInsensitive(tokenHeaders, 'authtoken');
+      tokenHeaders['authtoken'] = cleanToken;
+    }
+
+    const tokenRes = await executeNodeHttpAdaptive(params.url, {
+      method: params.method,
+      headers: tokenHeaders,
+      body: params.body,
+      verifySsl: params.verifySsl,
+      timeoutMs: params.timeoutMs,
+    });
+
+    if (!shouldRetryManageEngineSessionResponse(tokenRes)) {
+      return { res: tokenRes, mode: 'sdp_token' };
+    }
+    tokenFailureRes = tokenRes;
+  }
+
+  // 2. If Username & Password are also present, establish/refresh Web Session (/j_security_check)
+  let sessionLoginFailure: { httpCode: number; reasonEn: string; reasonFa: string } | undefined;
+  if (hasUserPass) {
+    const sessAttempt = await getOrEstablishManageEngineSdpSession({
+      cacheKey: params.cacheKey,
+      baseUrl: params.baseUrl,
+      username: params.username,
+      loginDomain: params.loginDomain,
+      password: params.password,
+      verifySsl: params.verifySsl,
+      timeoutMs: params.timeoutMs,
+      forceRefresh: params.forceSessionRefresh,
+    });
+
+    if (sessAttempt.ok === false) {
+      sessionLoginFailure = {
+        httpCode: sessAttempt.httpCode,
+        reasonEn: sessAttempt.reasonEn,
+        reasonFa: sessAttempt.reasonFa,
+      };
+    } else {
+      const tryWithSession = async (session: ManageEngineSdpWebSession) => {
+        if (cleanToken && !/^jsessionid=/i.test(cleanToken)) {
+          const comboHeaders = buildManageEngineSessionHeaders(cleanHeaders, session);
+          stripHeaderCaseInsensitive(comboHeaders, 'authtoken');
+          comboHeaders['authtoken'] = cleanToken;
+          const comboRes = await executeNodeHttpAdaptive(params.url, {
+            method: params.method,
+            headers: comboHeaders,
+            body: params.body,
+            verifySsl: params.verifySsl,
+            timeoutMs: params.timeoutMs,
+          });
+          if (!shouldRetryManageEngineSessionResponse(comboRes)) {
+            return { res: comboRes, mode: 'sdp_session_and_token' as const };
+          }
+        }
+
+        const sessOnlyRes = await executeNodeHttpAdaptive(params.url, {
+          method: params.method,
+          headers: buildManageEngineSessionHeaders(cleanHeaders, session),
+          body: params.body,
+          verifySsl: params.verifySsl,
+          timeoutMs: params.timeoutMs,
+        });
+        return { res: sessOnlyRes, mode: 'sdp_session' as const };
+      };
+
+      let sessExec = await tryWithSession(sessAttempt.session);
+      if (shouldRetryManageEngineSessionResponse(sessExec.res) && !params.forceSessionRefresh) {
+        const refreshed = await getOrEstablishManageEngineSdpSession({
+          cacheKey: params.cacheKey,
+          baseUrl: params.baseUrl,
+          username: params.username,
+          loginDomain: params.loginDomain,
+          password: params.password,
+          verifySsl: params.verifySsl,
+          timeoutMs: params.timeoutMs,
+          forceRefresh: true,
+        });
+        if (refreshed.ok) {
+          sessExec = await tryWithSession(refreshed.session);
+        }
+      }
+
+      if (!shouldRetryManageEngineSessionResponse(sessExec.res) || !cleanToken) {
+        return { res: sessExec.res, mode: sessExec.mode };
+      }
+    }
+  }
+
+  // 3. Adaptive Token-only fallbacks for Zoho-oauthtoken (SDP Cloud) and ?TECHNICIAN_KEY= (Legacy SDP)
+  if (cleanToken && !/^jsessionid=/i.test(cleanToken)) {
+    const zohoHeaders: Record<string, string> = { ...cleanHeaders };
+    stripHeaderCaseInsensitive(zohoHeaders, 'authtoken');
+    zohoHeaders['Authorization'] = `Zoho-oauthtoken ${cleanToken}`;
+    const zohoRes = await executeNodeHttpAdaptive(params.url, {
+      method: params.method,
+      headers: zohoHeaders,
+      body: params.body,
+      verifySsl: params.verifySsl,
+      timeoutMs: params.timeoutMs,
+    });
+    if (!shouldRetryManageEngineSessionResponse(zohoRes)) {
+      return { res: zohoRes, mode: 'sdp_token_oauth', sessionLoginFailure };
+    }
+
+    const legacyUrl = new URL(params.url.toString());
+    legacyUrl.searchParams.set('TECHNICIAN_KEY', cleanToken);
+    const legacyHeaders: Record<string, string> = { ...cleanHeaders };
+    stripHeaderCaseInsensitive(legacyHeaders, 'authtoken');
+    const legacyRes = await executeNodeHttpAdaptive(legacyUrl, {
+      method: params.method,
+      headers: legacyHeaders,
+      body: params.body,
+      verifySsl: params.verifySsl,
+      timeoutMs: params.timeoutMs,
+    });
+    if (!shouldRetryManageEngineSessionResponse(legacyRes)) {
+      return { res: legacyRes, mode: 'sdp_token_legacy', sessionLoginFailure };
+    }
+  }
+
+  if (tokenFailureRes) {
+    return { res: tokenFailureRes, mode: 'sdp_token', sessionLoginFailure };
+  }
+
+  const fail = sessionLoginFailure || {
+    httpCode: 401,
+    reasonEn:
+      'ManageEngine ServiceDesk Plus rejected authentication. Provide a valid API Token (authtoken) or Username/Password.',
+    reasonFa:
+      'احراز هویت ManageEngine ServiceDesk Plus رد شد. یک توکن API (authtoken) معتبر یا نام کاربری و رمز عبور وارد کنید.',
+  };
+  return {
+    res: {
+      httpCode: fail.httpCode,
+      statusMessage: 'Unauthorized',
+      headers: {},
+      bodyText: JSON.stringify({
+        response_status: {
+          status_code: 4000,
+          status: 'failed',
+          messages: [{ status_code: 4000, type: 'failed', message: fail.reasonEn }],
+        },
+      }),
+      latencyMs: 1,
+    },
+    mode: 'sdp_session',
+    sessionLoginFailure: fail,
+  };
+}
+
 export interface InvokeExternalApiOptions {
   method?: ExternalApiHttpMethod;
   relativePath?: string;
@@ -541,6 +745,7 @@ export async function invokeExternalApiConnector<T = any>(
         authType: connector.authType,
         headerName: connector.headerName,
         queryParamName: connector.queryParamName,
+        provider: connector.provider,
       },
       credentials,
     });
@@ -615,64 +820,23 @@ export async function invokeExternalApiConnector<T = any>(
     } else if (
       connector.provider === 'manageengine_sdp' &&
       connector.authType === 'basic' &&
-      credentials.username &&
-      credentials.secret
+      (Boolean(credentials.apiToken?.trim()) || (Boolean(credentials.username) && Boolean(credentials.secret)))
     ) {
-      const sessAttempt = await getOrEstablishManageEngineSdpSession({
+      const sdpExec = await executeManageEngineSdpSessionRequest({
         cacheKey: connector.id,
         baseUrl: connector.baseUrl,
+        url: built.url,
+        method,
+        baseHeaders: built.headers,
+        body: built.body,
         username: credentials.username,
         loginDomain: connector.loginDomain,
         password: credentials.secret,
+        apiToken: credentials.apiToken,
         verifySsl: connector.verifySsl,
         timeoutMs: effectiveTimeoutMs,
       });
-      if (sessAttempt.ok === false) {
-        const fail = sessAttempt as { ok: false; httpCode: number; reasonEn: string; reasonFa: string };
-        const failPayload = JSON.stringify({
-          response_status: {
-            status_code: 4000,
-            status: 'failed',
-            messages: [{ status_code: 4000, type: 'failed', message: fail.reasonEn }],
-          },
-        });
-        res = {
-          httpCode: fail.httpCode,
-          statusMessage: 'Unauthorized',
-          headers: {},
-          bodyText: failPayload,
-          latencyMs: 1,
-        };
-      } else {
-        res = await executeNodeHttpAdaptive(built.url, {
-          method,
-          headers: buildManageEngineSessionHeaders(built.headers, sessAttempt.session),
-          body: built.body,
-          verifySsl: connector.verifySsl,
-          timeoutMs: effectiveTimeoutMs,
-        });
-        if (shouldRetryManageEngineSessionResponse(res)) {
-          const refreshed = await getOrEstablishManageEngineSdpSession({
-            cacheKey: connector.id,
-            baseUrl: connector.baseUrl,
-            username: credentials.username,
-            loginDomain: connector.loginDomain,
-            password: credentials.secret,
-            verifySsl: connector.verifySsl,
-            timeoutMs: effectiveTimeoutMs,
-            forceRefresh: true,
-          });
-          if (refreshed.ok) {
-            res = await executeNodeHttpAdaptive(built.url, {
-              method,
-              headers: buildManageEngineSessionHeaders(built.headers, refreshed.session),
-              body: built.body,
-              verifySsl: connector.verifySsl,
-              timeoutMs: effectiveTimeoutMs,
-            });
-          }
-        }
-      }
+      res = sdpExec.res;
     } else {
       res = await executeNodeHttpAdaptive(built.url, {
         method,
@@ -839,6 +1003,8 @@ export async function testExternalApiConnector(params: {
     loginDomain?: string;
     secret?: string;
     clearSecret?: boolean;
+    apiToken?: string;
+    clearApiToken?: boolean;
     oauthConfig?: ExternalApiOAuthInputPatch;
     verifySsl?: boolean;
     timeoutMs?: number;
@@ -923,6 +1089,8 @@ export async function testExternalApiConnector(params: {
     username: params.draft?.username,
     secret: params.draft?.secret,
     clearSecret: params.draft?.clearSecret,
+    apiToken: params.draft?.apiToken,
+    clearApiToken: params.draft?.clearApiToken,
     oauthConfig: params.draft?.oauthConfig,
   });
 
@@ -932,7 +1100,7 @@ export async function testExternalApiConnector(params: {
   try {
     // 1. Validate authentication configuration via registered provider BEFORE calling remote API
     const authProvider = getAuthenticationProvider(authType);
-    const authConfig = { authType, headerName, queryParamName };
+    const authConfig = { authType, headerName, queryParamName, provider };
     const validation = authProvider.validateConfig({
       config: authConfig,
       credentials,
@@ -1015,27 +1183,34 @@ export async function testExternalApiConnector(params: {
     let res: LowLevelHttpResult;
     let usedLegacyFortiQueryFallback = false;
     let triedLegacyFortiQueryFallback = false;
-    let usedSdpWebSession = false;
+    let sdpAuthMode: SdpSessionAuthMode | null = null;
     let usedZohoOAuthPrefix = false;
 
     if (
       provider === 'manageengine_sdp' &&
       authType === 'basic' &&
-      credentials.username &&
-      credentials.secret
+      (Boolean(credentials.apiToken?.trim()) || (Boolean(credentials.username) && Boolean(credentials.secret)))
     ) {
-      const sessAttempt = await getOrEstablishManageEngineSdpSession({
-        cacheKey: existing?.id || `draft:${baseUrl}:${credentials.username}`,
+      const sdpExec = await executeManageEngineSdpSessionRequest({
+        cacheKey: existing?.id || `draft:${baseUrl}:${credentials.username || 'token'}`,
         baseUrl,
+        url: built.url,
+        method: built.method,
+        baseHeaders: built.headers,
+        body: built.body,
         username: credentials.username,
         loginDomain,
         password: credentials.secret,
+        apiToken: credentials.apiToken,
         verifySsl,
         timeoutMs,
-        forceRefresh: true,
+        forceSessionRefresh: true,
       });
-      if (sessAttempt.ok === false) {
-        const fail = sessAttempt as { ok: false; httpCode: number; reasonEn: string; reasonFa: string };
+      res = sdpExec.res;
+      sdpAuthMode = sdpExec.mode;
+
+      if (sdpExec.sessionLoginFailure && !credentials.apiToken?.trim()) {
+        const fail = sdpExec.sessionLoginFailure;
         const latencyMs = Math.max(1, Date.now() - startedAt);
         const errorCategory: ExternalApiErrorCategory =
           fail.httpCode === 403 ? 'forbidden' : 'auth_failed';
@@ -1064,13 +1239,6 @@ export async function testExternalApiConnector(params: {
           testedAt,
         };
       }
-      usedSdpWebSession = true;
-      res = await executeNodeHttpAdaptive(built.url, {
-        method: built.method,
-        headers: buildManageEngineSessionHeaders(built.headers, sessAttempt.session),
-        verifySsl,
-        timeoutMs,
-      });
     } else {
       res = await executeNodeHttpAdaptive(built.url, {
         method: built.method,
@@ -1190,17 +1358,40 @@ export async function testExternalApiConnector(params: {
     let messageFa: string;
     const parsedSummary = fortiInfo.summaryEn || sdpInfo.summaryEn || undefined;
 
+    const usedSdpWebSession =
+      sdpAuthMode === 'sdp_session' || sdpAuthMode === 'sdp_session_and_token';
+    const usedSdpTokenMode =
+      sdpAuthMode === 'sdp_token' ||
+      sdpAuthMode === 'sdp_token_oauth' ||
+      sdpAuthMode === 'sdp_token_legacy';
+
     if (isOk) {
       const modeTagEn = usedLegacyFortiQueryFallback
         ? ' [FortiOS < 7.0 ?access_token fallback]'
-        : usedSdpWebSession
+        : sdpAuthMode === 'sdp_token'
+        ? ' [SDP API Token (authtoken)]'
+        : sdpAuthMode === 'sdp_token_oauth'
+        ? ' [SDP Token (Zoho-oauthtoken)]'
+        : sdpAuthMode === 'sdp_token_legacy'
+        ? ' [SDP Token (?TECHNICIAN_KEY)]'
+        : sdpAuthMode === 'sdp_session_and_token'
+        ? ' [SDP User Session + API Token]'
+        : sdpAuthMode === 'sdp_session'
         ? ' [SDP User Web Session]'
         : usedZohoOAuthPrefix
         ? ' [Zoho-oauthtoken]'
         : '';
       const modeTagFa = usedLegacyFortiQueryFallback
         ? ' [با سازگاری خودکار FortiOS زیر 7]'
-        : usedSdpWebSession
+        : sdpAuthMode === 'sdp_token'
+        ? ' [توکن API منیج‌انجین (authtoken)]'
+        : sdpAuthMode === 'sdp_token_oauth'
+        ? ' [توکن SDP (Zoho-oauthtoken)]'
+        : sdpAuthMode === 'sdp_token_legacy'
+        ? ' [توکن SDP (?TECHNICIAN_KEY)]'
+        : sdpAuthMode === 'sdp_session_and_token'
+        ? ' [نشست کاربری SDP + توکن API]'
+        : sdpAuthMode === 'sdp_session'
         ? ' [نشست کاربری SDP]'
         : usedZohoOAuthPrefix
         ? ' [Zoho-oauthtoken]'
@@ -1223,9 +1414,12 @@ export async function testExternalApiConnector(params: {
           ? 'auth_failed'
           : 'api_error';
       errorDetail = redactSecretsFromString(sdpInfo.errorDetail || 'ServiceDesk Plus API error', secretsToScrub);
-      if (usedSdpWebSession && sdpInfo.isAuthError) {
-        message = `ManageEngine ServiceDesk Plus rejected REST API v3 session access (${res.latencyMs} ms): ${errorDetail}. Your SDP v15 build may require a Technician/Integration API Key — switch to "API Key (Header)" with Header Name "authtoken" (generated in SDP under Profile -> Generate Authtoken or Admin -> Developer Space -> Integration Key).`;
-        messageFa = `سرور ManageEngine ServiceDesk Plus دسترسی نشست کاربری به API v3 را نپذیرفت (${res.latencyMs} میلی‌ثانیه): ${errorDetail}. در این بیلد از نسخه ۱۵ منیج‌انجین، باید از روش «کلید API در هدر (authtoken)» استفاده کنید (ساخت کلید در SDP از مسیر Profile -> Generate Authtoken یا Admin -> Developer Space -> Integration Key).`;
+      if (usedSdpTokenMode && sdpInfo.isAuthError) {
+        message = `ManageEngine ServiceDesk Plus rejected the API Token (${res.latencyMs} ms): ${errorDetail}. Verify the Technician/Integration Authtoken (or enter Username + Password for Web Session).`;
+        messageFa = `سرور ManageEngine ServiceDesk Plus توکن API واردشده را نپذیرفت (${res.latencyMs} میلی‌ثانیه): ${errorDetail}. توکن تکنسین/Integration Key را بررسی کنید یا نام کاربری و رمز عبور نشست را نیز وارد نمایید.`;
+      } else if (usedSdpWebSession && sdpInfo.isAuthError) {
+        message = `ManageEngine ServiceDesk Plus rejected REST API v3 session access (${res.latencyMs} ms): ${errorDetail}. Enter the user's Technician/Integration API Token in the Token field above (generated in SDP under Profile -> Generate Authtoken or Admin -> Developer Space -> Integration Key).`;
+        messageFa = `سرور ManageEngine ServiceDesk Plus دسترسی نشست کاربری به API v3 را نپذیرفت (${res.latencyMs} میلی‌ثانیه): ${errorDetail}. توکن API تکنسین را در فیلد توکن همین بخش وارد کنید (ساخت کلید در SDP از مسیر Profile -> Generate Authtoken یا Admin -> Developer Space -> Integration Key).`;
       } else {
         message = `ManageEngine ServiceDesk Plus API error (${res.latencyMs} ms): ${errorDetail}`;
         messageFa = `سرویس ManageEngine ServiceDesk Plus خطای API برگرداند (${res.latencyMs} میلی‌ثانیه): ${errorDetail}`;
@@ -1237,15 +1431,24 @@ export async function testExternalApiConnector(params: {
 
       if (provider === 'manageengine_sdp' && (res.httpCode === 401 || res.httpCode === 403 || res.httpCode === 412)) {
         errorCategory = res.httpCode === 403 ? 'forbidden' : 'auth_failed';
-        if (usedSdpWebSession) {
+        if (usedSdpTokenMode) {
+          message =
+            res.httpCode === 403
+              ? `API Token accepted by ManageEngine SDP, but this user lacks REST API v3 permissions (HTTP 403, ${res.latencyMs} ms).`
+              : `ManageEngine ServiceDesk Plus rejected the API Token (HTTP ${res.httpCode}, ${res.latencyMs} ms). Check the Token value or also provide Username/Password.`;
+          messageFa =
+            res.httpCode === 403
+              ? `توکن API تایید شد اما این کاربر مجوز کافی در REST API v3 ندارد (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
+              : `توکن API در ManageEngine ServiceDesk Plus نامعتبر تشخیص داده شد (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). مقدار توکن را بررسی کنید.`;
+        } else if (usedSdpWebSession) {
           message =
             res.httpCode === 403
               ? `Signed into ManageEngine ServiceDesk Plus, but this user lacks REST API v3 permissions (HTTP 403, ${res.latencyMs} ms).`
-              : `ManageEngine ServiceDesk Plus rejected User Session authentication on API v3 (HTTP ${res.httpCode}, ${res.latencyMs} ms). Verify user permissions/domain or switch to API Key (Header: authtoken).`;
+              : `ManageEngine ServiceDesk Plus rejected User Session authentication on API v3 (HTTP ${res.httpCode}, ${res.latencyMs} ms). Verify user permissions/domain or enter the API Token (authtoken) in the field above.`;
           messageFa =
             res.httpCode === 403
               ? `ورود کاربری به ManageEngine ServiceDesk Plus انجام شد اما این کاربر مجوز کافی برای این بخش ندارد (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
-              : `احراز هویت نشست کاربری در API v3 منیج‌انجین رد شد (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). سطح دسترسی کاربر را بررسی کنید یا از روش کلید API در هدر (authtoken) استفاده نمایید.`;
+              : `احراز هویت نشست کاربری در API v3 منیج‌انجین رد شد (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). سطح دسترسی کاربر را بررسی کنید یا توکن API (authtoken) را در فیلد توکن وارد نمایید.`;
         } else {
           message =
             res.httpCode === 403

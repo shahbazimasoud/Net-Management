@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.558.1';
+export const APP_VERSION = '1.559.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.559.0',
+    releaseDate: '2026-12-06',
+    type: 'minor',
+    title: 'افزودن فیلد توکن رمزنگاری‌شده و تشخیص خودکار احراز هویت در حالت نشست کاربری ManageEngine SDP',
+    title_en: 'Add Encrypted API Token Input & Smart Server-Side Auto-Detection for ManageEngine SDP User Session',
+    changes: [
+      'افزودن فیلد اختصاصی **توکن API منیج‌انجین / AuthToken (تشخیص خودکار)** با ماسک ورودی، دکمه نمایش/مخفی، وضعیت ذخیره‌سازی رمزنگاری‌شده AES-256-GCM و گزینه پاک‌سازی مستقل در حالت **نشست کاربری SDP** در **`ApiIntegrationsTab.tsx`**، به‌طوری که کاربر بتواند توکن را همراه با نام کاربری/رمز یا به‌تنهایی وارد نماید.',
+      'افزودن ستون مستقل و سازگار با گذشته `encrypted_api_token` در **`server/db.ts`** و به‌روزرسانی **`server/apiAuthProvider.ts`**، **`server/apiRequestBuilder.ts`**، **`src/types.ts`** و **`server/externalApiRoutes.ts`** جهت رمزنگاری، اعتبارسنجی، پاک‌سازی حافظه و حذف قطعی توکن از تمامی پاسخ‌ها و لاگ‌ها.',
+      'پیاده‌سازی موتور تشخیص خودکار **`executeManageEngineSdpSessionRequest`** در **`server/externalApiService.ts`** برای احراز هویت هوشمند از روی توکن (`authtoken`، کوکی `JSESSIONID`، تطبیق `Zoho-oauthtoken` و `?TECHNICIAN_KEY=`) یا ترکیب آن با نشست کاربری `/j_security_check` در تست اتصال و فراخوانی‌های زنده.'
+    ],
+    changes_en: [
+      'Added a dedicated masked **SDP API Token / AuthToken (Auto-Detected)** input field (with AES-256-GCM storage badge, reveal toggle, and independent clear checkbox) inside **SDP User Login Session** mode in **`ApiIntegrationsTab.tsx`**, allowing users to enter an API Token standalone or alongside Username/Password.',
+      'Added a backward-compatible `encrypted_api_token` column migration in **`server/db.ts`** and updated **`server/apiAuthProvider.ts`**, **`server/apiRequestBuilder.ts`**, **`src/types.ts`**, and **`server/externalApiRoutes.ts`** for AES-256-GCM encryption at rest, flexible ManageEngine session/token validation, memory scrubbing, and strict zero-leak redaction.',
+      'Implemented unified **`executeManageEngineSdpSessionRequest`** in **`server/externalApiService.ts`** to automatically detect and authenticate via the provided API Token (`authtoken` header, `JSESSIONID` cookie, or adaptive `Zoho-oauthtoken` / `?TECHNICIAN_KEY=` fallback) and combine or fall back seamlessly with `/j_security_check` web session cookies during both Test Connection and live SDP calls.'
+    ]
+  },
   {
     version: '1.558.1',
     releaseDate: '2026-12-06',

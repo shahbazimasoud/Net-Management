@@ -388,6 +388,7 @@ export interface ExternalApiIntegrationRecord {
   username: string;
   loginDomain?: string;
   encryptedSecret: string;
+  encryptedApiToken?: string;
   oauthConfig: ExternalApiOAuthConfig;
   encryptedOauthSecrets: ExternalApiEncryptedOAuthSecrets;
   verifySsl: boolean;
@@ -423,6 +424,8 @@ export interface ExternalApiIntegrationClientView {
   loginDomain: string;
   hasSecret: boolean;
   secretMasked: string;
+  hasApiToken: boolean;
+  apiTokenMasked: string;
   oauthConfig: ExternalApiOAuthClientView;
   verifySsl: boolean;
   timeoutMs: number;
@@ -18107,6 +18110,7 @@ async function ensureExternalApiIntegrationsTable(): Promise<void> {
       query_param_name VARCHAR(128) DEFAULT '',
       username VARCHAR(256) DEFAULT '',
       encrypted_secret TEXT DEFAULT '',
+      encrypted_api_token TEXT DEFAULT '',
       oauth_config JSONB DEFAULT '{}'::jsonb,
       encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb,
       verify_ssl BOOLEAN NOT NULL DEFAULT TRUE,
@@ -18136,6 +18140,7 @@ async function ensureExternalApiIntegrationsTable(): Promise<void> {
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb");
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS last_test_error_category VARCHAR(64) DEFAULT ''");
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS login_domain VARCHAR(128) DEFAULT ''");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_api_token TEXT DEFAULT ''");
   await pool.query(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
   );
@@ -18299,6 +18304,7 @@ function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
     username: String(row?.username || '').trim().slice(0, 256),
     loginDomain: String(row?.loginDomain ?? row?.login_domain ?? '').trim().slice(0, 128),
     encryptedSecret: String(row?.encryptedSecret ?? row?.encrypted_secret ?? ''),
+    encryptedApiToken: String(row?.encryptedApiToken ?? row?.encrypted_api_token ?? ''),
     oauthConfig: normalizeOAuthConfig(row?.oauthConfig ?? row?.oauth_config),
     encryptedOauthSecrets: normalizeEncryptedOAuthSecrets(
       row?.encryptedOauthSecrets ?? row?.encrypted_oauth_secrets
@@ -18352,6 +18358,7 @@ export function sanitizeExternalApiForClient(
   rec: ExternalApiIntegrationRecord
 ): ExternalApiIntegrationClientView {
   const hasSecret = Boolean(rec.encryptedSecret && rec.encryptedSecret.trim().length > 0);
+  const hasApiToken = Boolean(rec.encryptedApiToken && rec.encryptedApiToken.trim().length > 0);
   const oauthSec = rec.encryptedOauthSecrets || {};
   const hasClientSecret = Boolean(oauthSec.clientSecret && oauthSec.clientSecret.trim().length > 0);
   const hasAccessToken = Boolean(oauthSec.accessToken && oauthSec.accessToken.trim().length > 0);
@@ -18370,6 +18377,8 @@ export function sanitizeExternalApiForClient(
     loginDomain: rec.loginDomain || '',
     hasSecret,
     secretMasked: hasSecret ? '••••••••••••••••' : '',
+    hasApiToken,
+    apiTokenMasked: hasApiToken ? '••••••••••••••••' : '',
     oauthConfig: {
       clientId: rec.oauthConfig?.clientId || '',
       tokenUrl: rec.oauthConfig?.tokenUrl || '',
@@ -18408,18 +18417,18 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
   await pool.query(
     `INSERT INTO external_api_integrations (
        id, name, slug, provider, base_url, auth_type, header_name, query_param_name, username, login_domain,
-       encrypted_secret, oauth_config, encrypted_oauth_secrets,
+       encrypted_secret, encrypted_api_token, oauth_config, encrypted_oauth_secrets,
        verify_ssl, timeout_ms, enabled, default_headers,
        health_path, health_method, tags, description, last_test_status, last_test_http_code,
        last_test_latency_ms, last_test_message, last_test_error_category, last_tested_at,
        created_by, updated_by, created_at, updated_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-       $11, $12::jsonb, $13::jsonb,
-       $14, $15, $16, $17::jsonb,
-       $18, $19, $20::jsonb, $21, $22, $23,
-       $24, $25, $26, $27::timestamptz,
-       $28, $29, $30::timestamptz, $31::timestamptz
+       $11, $12, $13::jsonb, $14::jsonb,
+       $15, $16, $17, $18::jsonb,
+       $19, $20, $21::jsonb, $22, $23, $24,
+       $25, $26, $27, $28::timestamptz,
+       $29, $30, $31::timestamptz, $32::timestamptz
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -18432,6 +18441,7 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
        username = EXCLUDED.username,
        login_domain = EXCLUDED.login_domain,
        encrypted_secret = EXCLUDED.encrypted_secret,
+       encrypted_api_token = EXCLUDED.encrypted_api_token,
        oauth_config = EXCLUDED.oauth_config,
        encrypted_oauth_secrets = EXCLUDED.encrypted_oauth_secrets,
        verify_ssl = EXCLUDED.verify_ssl,
@@ -18462,6 +18472,7 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
       rec.username,
       rec.loginDomain || '',
       rec.encryptedSecret,
+      rec.encryptedApiToken || '',
       JSON.stringify(rec.oauthConfig || {}),
       JSON.stringify(rec.encryptedOauthSecrets || {}),
       rec.verifySsl,
@@ -18558,6 +18569,7 @@ export async function createExternalApiIntegrationInDb(input: {
   username?: string;
   loginDomain?: string;
   secret?: string;
+  apiToken?: string;
   oauthConfig?: ExternalApiOAuthInputPatch;
   verifySsl?: boolean;
   timeoutMs?: number;
@@ -18583,6 +18595,11 @@ export async function createExternalApiIntegrationInDb(input: {
   const encryptedSecret =
     input.authType !== 'none' && input.authType !== 'oauth2' && rawSecret.length > 0
       ? encryptServerSecret(rawSecret)
+      : '';
+  const rawApiToken = String(input.apiToken || '').trim();
+  const encryptedApiToken =
+    input.authType !== 'none' && rawApiToken.length > 0
+      ? encryptServerSecret(rawApiToken)
       : '';
 
   const oauthPatch = input.oauthConfig || {};
@@ -18632,6 +18649,7 @@ export async function createExternalApiIntegrationInDb(input: {
       : '',
     loginDomain: input.authType === 'basic' ? String(input.loginDomain || '').trim() : '',
     encryptedSecret,
+    encryptedApiToken,
     oauthConfig,
     encryptedOauthSecrets,
     verifySsl: input.verifySsl !== undefined ? input.verifySsl : true,
@@ -18682,6 +18700,8 @@ export async function updateExternalApiIntegrationInDb(
     loginDomain?: string;
     secret?: string;
     clearSecret?: boolean;
+    apiToken?: string;
+    clearApiToken?: boolean;
     oauthConfig?: ExternalApiOAuthInputPatch;
     verifySsl?: boolean;
     timeoutMs?: number;
@@ -18712,6 +18732,13 @@ export async function updateExternalApiIntegrationInDb(
     nextEncryptedSecret = '';
   } else if (patch.secret !== undefined && patch.secret.length > 0) {
     nextEncryptedSecret = encryptServerSecret(patch.secret);
+  }
+
+  let nextEncryptedApiToken = current.encryptedApiToken || '';
+  if (nextAuthType === 'none' || patch.clearApiToken === true) {
+    nextEncryptedApiToken = '';
+  } else if (patch.apiToken !== undefined && patch.apiToken.trim().length > 0) {
+    nextEncryptedApiToken = encryptServerSecret(patch.apiToken.trim());
   }
 
   let nextOauthConfig: ExternalApiOAuthConfig = { ...(current.oauthConfig || { clientId: '', tokenUrl: '', scope: '' }) };
@@ -18764,6 +18791,7 @@ export async function updateExternalApiIntegrationInDb(
     ...(patch.username !== undefined ? { username: patch.username } : {}),
     ...(patch.loginDomain !== undefined ? { loginDomain: String(patch.loginDomain || '').trim() } : {}),
     encryptedSecret: nextEncryptedSecret,
+    encryptedApiToken: nextEncryptedApiToken,
     oauthConfig: nextOauthConfig,
     encryptedOauthSecrets: nextEncryptedOauthSecrets,
     ...(patch.verifySsl !== undefined ? { verifySsl: patch.verifySsl } : {}),

@@ -244,8 +244,8 @@ function getAuthLabel(
     case 'basic':
       if (provider === 'manageengine_sdp') {
         return isEn
-          ? 'SDP User Login Session (Username + Password)'
-          : 'نشست کاربری SDP (نام کاربری + رمز عبور)';
+          ? 'SDP User Login Session (User/Pass or API Token)'
+          : 'نشست کاربری SDP (نام کاربری/رمز یا توکن API)';
       }
       return isEn ? 'Basic Authentication' : 'احراز هویت Basic';
     case 'api_key_header':
@@ -305,6 +305,9 @@ interface FormDraftState {
   secret: string;
   hasExistingSecret: boolean;
   clearSecret: boolean;
+  apiToken: string;
+  hasExistingApiToken: boolean;
+  clearApiToken: boolean;
   oauthClientId: string;
   oauthTokenUrl: string;
   oauthScope: string;
@@ -342,6 +345,9 @@ function createEmptyDraft(provider: ExternalApiProvider = 'fortigate'): FormDraf
     secret: '',
     hasExistingSecret: false,
     clearSecret: false,
+    apiToken: '',
+    hasExistingApiToken: false,
+    clearApiToken: false,
     oauthClientId: '',
     oauthTokenUrl: '',
     oauthScope: '',
@@ -402,6 +408,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [draft, setDraft] = useState<FormDraftState>(() => createEmptyDraft('fortigate'));
   const [showSecretInput, setShowSecretInput] = useState(false);
+  const [showApiTokenInput, setShowApiTokenInput] = useState(false);
   const [showOauthClientSecret, setShowOauthClientSecret] = useState(false);
   const [showOauthAccessToken, setShowOauthAccessToken] = useState(false);
   const [showOauthRefreshToken, setShowOauthRefreshToken] = useState(false);
@@ -490,6 +497,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const openCreateModal = (initialProvider: ExternalApiProvider = 'fortigate') => {
     setDraft(createEmptyDraft(initialProvider));
     setShowSecretInput(false);
+    setShowApiTokenInput(false);
     setShowOauthClientSecret(false);
     setShowOauthAccessToken(false);
     setShowOauthRefreshToken(false);
@@ -521,6 +529,9 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       secret: '',
       hasExistingSecret: item.hasSecret,
       clearSecret: false,
+      apiToken: '',
+      hasExistingApiToken: Boolean(item.hasApiToken),
+      clearApiToken: false,
       oauthClientId: item.oauthConfig?.clientId || '',
       oauthTokenUrl: item.oauthConfig?.tokenUrl || '',
       oauthScope: item.oauthConfig?.scope || '',
@@ -543,6 +554,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       description: item.description || '',
     });
     setShowSecretInput(false);
+    setShowApiTokenInput(false);
     setShowOauthClientSecret(false);
     setShowOauthAccessToken(false);
     setShowOauthRefreshToken(false);
@@ -632,8 +644,18 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
   const validateAuthFieldsForDraft = (): string | null => {
     if (draft.authType === 'none') return null;
     if (draft.authType === 'basic') {
+      const hasUser = Boolean(draft.username.trim());
       const hasPass = Boolean(draft.secret.trim()) || (draft.hasExistingSecret && !draft.clearSecret);
-      if (!draft.username.trim() || !hasPass) {
+      const hasToken = Boolean(draft.apiToken.trim()) || (draft.hasExistingApiToken && !draft.clearApiToken);
+      if (draft.provider === 'manageengine_sdp') {
+        if (!hasToken && (!hasUser || !hasPass)) {
+          return isEn
+            ? 'For ManageEngine SDP User Login Session, provide either an API Token (authtoken) or Username and Password.'
+            : 'برای نشست کاربری ManageEngine SDP، وارد کردن توکن API (authtoken) یا نام کاربری و رمز عبور الزامی است.';
+        }
+        return null;
+      }
+      if (!hasUser || !hasPass) {
         return isEn
           ? 'Both Username and Password are required for Basic Authentication.'
           : 'برای احراز هویت Basic، وارد کردن نام کاربری و رمز عبور الزامی است.';
@@ -722,6 +744,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
         loginDomain: draft.authType === 'basic' ? draft.loginDomain.trim() : '',
         secret: draft.secret || undefined,
         clearSecret: draft.clearSecret,
+        apiToken: draft.apiToken.trim() || undefined,
+        clearApiToken: draft.clearApiToken,
         oauthConfig: buildDraftOAuthPayload(),
         verifySsl: draft.verifySsl,
         timeoutMs: Number(draft.timeoutMs) || 15000,
@@ -780,6 +804,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
       loginDomain: draft.authType === 'basic' ? draft.loginDomain.trim() : '',
       ...(draft.secret ? { secret: draft.secret } : {}),
       ...(draft.clearSecret ? { clearSecret: true } : {}),
+      ...(draft.apiToken.trim() ? { apiToken: draft.apiToken.trim() } : {}),
+      ...(draft.clearApiToken ? { clearApiToken: true } : {}),
       ...(draft.authType === 'oauth2' ? { oauthConfig: buildDraftOAuthPayload() } : {}),
       verifySsl: draft.verifySsl,
       timeoutMs: Math.min(60000, Math.max(1000, Number(draft.timeoutMs) || 15000)),
@@ -1246,6 +1272,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                             <span className="font-mono text-[10px] opacity-85">• {item.oauthConfig.clientId}</span>
                           ) : null}
                           {(item.hasSecret ||
+                            item.hasApiToken ||
                             item.oauthConfig?.hasAccessToken ||
                             item.oauthConfig?.hasClientSecret) && (
                             <span className="text-[10px] text-emerald-500 font-semibold">
@@ -1872,16 +1899,16 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       >
                         <div className="flex items-center justify-between gap-1 font-bold text-[11px] mb-1">
                           <span>
-                            {isEn ? '2. SDP User Login (User/Pass)' : '۲. نام کاربری و رمز (نشست کاربری)'}
+                            {isEn ? '2. SDP User Login (Session / Token)' : '۲. نشست کاربری SDP (کاربر / توکن)'}
                           </span>
                           <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 text-[9px] font-bold">
-                            {isEn ? 'Web Session' : 'نشست SDP'}
+                            {isEn ? 'Auto-Detect' : 'تشخیص خودکار'}
                           </span>
                         </div>
                         <p className="opacity-85 leading-relaxed text-[10px]">
                           {isEn
-                            ? 'For a scoped v15 user with Username + Password (+ optional AD Domain). Server authenticates via SDP web login session (j_security_check + CSRF).'
-                            : 'برای کاربر ساخته‌شده در نسخه ۱۵ با نام کاربری و رمز عبور (و دامنه اختیاری). سرور به‌صورت خودکار لاگین نشست SDP (j_security_check) انجام می‌دهد.'}
+                            ? 'Enter Username + Password (+ optional Domain) and/or an API Token (authtoken). Server auto-detects and authenticates via Token or SDP web session (j_security_check).'
+                            : 'نام کاربری و رمز عبور و/یا توکن API (authtoken) را وارد کنید. سرور به‌صورت خودکار از روی توکن یا نشست کاربری SDP احراز هویت را انجام می‌دهد.'}
                         </p>
                       </button>
 
@@ -2043,8 +2070,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           <span>
                             {draft.provider === 'manageengine_sdp'
                               ? isEn
-                                ? 'SDP Username *'
-                                : 'نام کاربری SDP *'
+                                ? 'SDP Username (optional if Token provided)'
+                                : 'نام کاربری SDP (اختیاری در صورت ورود توکن)'
                               : isEn
                               ? 'Username *'
                               : 'نام کاربری *'}
@@ -2063,22 +2090,22 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                             }
                             infoWhatEn={
                               draft.provider === 'manageengine_sdp'
-                                ? 'The login username of the Technician or scoped API user created in ManageEngine ServiceDesk Plus v15+.'
+                                ? 'The login username of the Technician or scoped API user created in ManageEngine ServiceDesk Plus v15+. Can be paired with API Token or omitted when using API Token alone.'
                                 : 'Account username combined with Password in HTTP Basic Authorization header.'
                             }
                             infoWhatFa={
                               draft.provider === 'manageengine_sdp'
-                                ? 'نام کاربری تکنسین یا کاربر محدودشده‌ای که در ManageEngine ServiceDesk Plus نسخه ۱۵ ساخته‌اید.'
+                                ? 'نام کاربری تکنسین یا کاربر ساخته‌شده در ManageEngine ServiceDesk Plus نسخه ۱۵. قابل استفاده همراه با توکن یا بدون نیاز به پرکردن در صورت ورود توکن.'
                                 : 'نام کاربری که همراه با رمز عبور در هدر Basic Authorization ارسال می‌شود.'
                             }
                             infoWhyEn={
                               draft.provider === 'manageengine_sdp'
-                                ? 'Used by the server to sign into ManageEngine SDP (/j_security_check) and establish an authenticated REST API v3 session with JSESSIONID + SDPCSRFTOKEN.'
+                                ? 'Used by the server to sign into ManageEngine SDP (/j_security_check) when no static API Token is used or when session cookies are needed.'
                                 : 'Required solely when Basic Authentication is selected.'
                             }
                             infoWhyFa={
                               draft.provider === 'manageengine_sdp'
-                                ? 'سرور با این نام کاربری وارد نشست وب SDP (/j_security_check) شده و کوکی نشست و توکن CSRF را برای فراخوانی API v3 دریافت می‌کند.'
+                                ? 'سرور برای ورود به نشست وب SDP (/j_security_check) در زمان عدم استفاده از توکن یا در ترکیب با آن استفاده می‌کند.'
                                 : 'تنها زمانی که روش Basic انتخاب شده باشد کاربرد دارد.'
                             }
                             infoExampleEn={draft.provider === 'manageengine_sdp' ? 'sdp-api-user (or CORP\\sdp-api)' : 'api-user'}
@@ -2097,9 +2124,82 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                     )}
                   </div>
 
-                  {/* ManageEngine SDP User Session -> Optional Login Domain (Local Auth vs Active Directory) */}
+                  {/* ManageEngine SDP User Session -> Optional Login Domain & API Token (Auto-Detected) */}
                   {draft.authType === 'basic' && draft.provider === 'manageengine_sdp' && (
-                    <div className="space-y-2">
+                    <div className="space-y-3">
+                      {/* SDP API Token / AuthToken Field */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="font-semibold flex items-center gap-1.5">
+                            <span>
+                              {isEn
+                                ? 'SDP API Token / AuthToken (Auto-Detected)'
+                                : 'توکن API منیج‌انجین / AuthToken (تشخیص خودکار)'}
+                            </span>
+                            <FieldInfoTooltip
+                              isEn={isEn}
+                              isLightMode={isLightMode}
+                              title={isEn ? 'SDP API Token (authtoken)' : 'توکن API در نشست SDP'}
+                              infoWhatEn="Technician Authtoken, Developer Space Integration Key, or JSESSIONID cookie value for ManageEngine ServiceDesk Plus v14/v15+."
+                              infoWhatFa="توکن تکنسین (Generate Authtoken)، کلید Integration Key یا توکن نشست برای ManageEngine ServiceDesk Plus."
+                              infoWhyEn="When provided inside SDP User Login Session mode, the server automatically detects and uses this token (via authtoken header, Zoho-oauthtoken, ?TECHNICIAN_KEY, or combined with the user web session) without needing Basic Auth."
+                              infoWhyFa="در صورت وارد کردن توکن در حالت نشست کاربری SDP، سرور به‌صورت خودکار توکن را تشخیص داده و برای احراز هویت API v3 (یا همراه با نشست کاربری) استفاده می‌کند."
+                              infoExampleEn="Paste Technician Authtoken from SDP Profile -> Generate Authtoken (stored encrypted with AES-256-GCM)"
+                              infoExampleFa="مقدار توکن دریافتی از پروفایل منیج‌انجین (ذخیره‌سازی رمزنگاری‌شده AES-256-GCM)"
+                            />
+                            {draft.id && draft.hasExistingApiToken && !draft.clearApiToken && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[10px] font-bold">
+                                {isEn ? 'Stored Encrypted (AES-256-GCM)' : 'ذخیره‌شده با AES-256-GCM'}
+                              </span>
+                            )}
+                          </label>
+                          {draft.id && draft.hasExistingApiToken && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer text-rose-400">
+                              <input
+                                type="checkbox"
+                                checked={draft.clearApiToken}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    clearApiToken: e.target.checked,
+                                    apiToken: e.target.checked ? '' : draft.apiToken,
+                                  })
+                                }
+                              />
+                              <span>{isEn ? 'Clear stored token' : 'حذف توکن ذخیره‌شده'}</span>
+                            </label>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            type={showApiTokenInput ? 'text' : 'password'}
+                            value={draft.apiToken}
+                            disabled={draft.clearApiToken}
+                            autoComplete="new-password"
+                            onChange={(e) => setDraft({ ...draft, apiToken: e.target.value })}
+                            placeholder={
+                              draft.id && draft.hasExistingApiToken && !draft.clearApiToken
+                                ? isEn
+                                  ? '•••••••• (leave blank to keep existing encrypted token)'
+                                  : '•••••••• (برای حفظ توکن رمزنگاری‌شده فعلی خالی بگذارید)'
+                                : isEn
+                                ? 'Paste SDP Authtoken / Integration Key (auto-detected server-side)...'
+                                : 'توکن AuthToken / Integration Key منیج‌انجین را اینجا وارد کنید (تشخیص خودکار)...'
+                            }
+                            dir="ltr"
+                            className={`${inputCls} font-mono pe-10 disabled:opacity-50`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiTokenInput((p) => !p)}
+                            aria-label={isEn ? 'Toggle token visibility' : 'نمایش/مخفی کردن توکن'}
+                            className={`absolute end-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${textMuted}`}
+                          >
+                            {showApiTokenInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="space-y-1.5">
                         <label className="font-semibold flex items-center gap-1.5">
                           <span>
@@ -2132,6 +2232,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           className={`${inputCls} font-mono`}
                         />
                       </div>
+
                       <div
                         className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
                           isLightMode
@@ -2140,8 +2241,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         }`}
                       >
                         {isEn
-                          ? 'Server-side SDP Session Bridge Active: Unlike generic HTTP Basic Auth, the panel signs into ManageEngine SDP via /j_security_check using your user credentials and calls /api/v3/* with session cookies + CSRF token. Note: If your SDP v15 security policy restricts API v3 to static keys only, generate an Integration Key / Authtoken for this user and switch to Mode 1 above.'
-                          : 'پل نشست کاربری SDP فعال است: پنل به جای ارسال Basic Auth خام، از طریق /j_security_check وارد نشست منیج‌انجین شده و با کوکی نشست و CSRF درخواست‌های /api/v3/* را ارسال می‌کند. توجه: اگر سیاست امنیتی نسخه ۱۵ سرور شما فقط کلید API را برای API v3 مجاز بداند، کافیست برای همین کاربر یک کلید authtoken/Integration Key بسازید و گزینه ۱ بالا را انتخاب کنید.'}
+                          ? 'Smart Token & Session Bridge: If an API Token is entered, the server automatically detects it and authenticates /api/v3/* via authtoken (with adaptive Zoho-oauthtoken, ?TECHNICIAN_KEY, or /j_security_check Web Session combination if Username/Password are also provided).'
+                          : 'تشخیص هوشمند توکن و نشست کاربری: در صورت وارد کردن توکن API، سرور به‌صورت خودکار آن را تشخیص داده و احراز هویت /api/v3/* را از طریق authtoken (و در صورت نیاز همراه با نشست کاربری /j_security_check) انجام می‌دهد.'}
                       </div>
                     </div>
                   )}
@@ -2174,7 +2275,11 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         <label className="font-semibold flex items-center gap-1.5">
                           <span>
                             {draft.authType === 'basic'
-                              ? isEn
+                              ? draft.provider === 'manageengine_sdp'
+                                ? isEn
+                                  ? 'Password (optional if Token provided)'
+                                  : 'رمز عبور (اختیاری در صورت ورود توکن)'
+                                : isEn
                                 ? 'Password *'
                                 : 'رمز عبور *'
                               : draft.authType === 'bearer'
