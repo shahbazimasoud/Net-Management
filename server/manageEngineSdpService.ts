@@ -479,21 +479,37 @@ function buildSdpResponseFailure(
   resp: InvokeExternalApiResponse<any>,
   baseUrl: string,
   actionEn: string,
-  actionFa: string
+  actionFa: string,
+  authType?: string
 ): SdpApiServiceError {
   const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
-  if (resp.httpCode === 401 || resp.httpCode === 403 || resp.httpCode === 412) {
+  const isSdpAuthErr =
+    resp.httpCode === 401 ||
+    resp.httpCode === 403 ||
+    resp.httpCode === 412 ||
+    (resp.data?.response_status?.status_code !== undefined &&
+      [4000, 4001, 4012].includes(Number(resp.data.response_status.status_code))) ||
+    /authtoken|احراز هویت|authentication/i.test(errMsg || '');
+
+  if (isSdpAuthErr) {
+    if (authType === 'basic') {
+      return new SdpApiServiceError(
+        `ManageEngine ServiceDesk Plus rejected user session authentication (${errMsg || `HTTP ${resp.httpCode}`}). Verify Username, Password, Login Domain, and login permissions in Settings -> API — or switch to API Key (Header: authtoken) generated from SDP (Profile -> Generate Authtoken or Admin -> Developer Space -> Integration Key).`,
+        502,
+        `سرویس ServiceDesk Plus احراز هویت نشست کاربری را نپذیرفت (${errMsg || `HTTP ${resp.httpCode}`}). نام کاربری، رمز عبور، دامنه ورود (Login Domain) و مجوز لاگین را در تنظیمات API بررسی کنید — یا به روش «کلید API در هدر (authtoken)» تغییر دهید.`
+      );
+    }
     return new SdpApiServiceError(
-      `ManageEngine ServiceDesk Plus rejected authentication/permissions (HTTP ${resp.httpCode}${errMsg ? ` — ${errMsg}` : ''}). Check Header Name "authtoken" (Technician API Key) and REST API v3 permissions in Settings -> API.`,
+      `ManageEngine ServiceDesk Plus rejected authentication/permissions (HTTP ${resp.httpCode}${errMsg ? ` — ${errMsg}` : ''}). Check Header Name "authtoken" (Technician/Integration API Key) and REST API v3 permissions in Settings -> API.`,
       502,
-      `سرویس ServiceDesk Plus خطای احراز هویت/مجوز HTTP ${resp.httpCode} برگرداند${errMsg ? ` (${errMsg})` : ''}. هدر authtoken و دسترسی REST API v3 تکنسین را در تنظیمات API بررسی کنید.`
+      `سرویس ServiceDesk Plus خطای احراز هویت/مجوز HTTP ${resp.httpCode} برگرداند${errMsg ? ` (${errMsg})` : ''}. هدر authtoken (کلید تکنسین یا Integration Key) و دسترسی REST API v3 را در تنظیمات API بررسی کنید.`
     );
   }
   if (!resp.data && /<(?:!doctype|html|head|body)\b/i.test(resp.rawText || '')) {
     return new SdpApiServiceError(
-      `ServiceDesk Plus (${baseUrl}) returned an HTML page (HTTP ${resp.httpCode || 200}) instead of API v3 JSON. Verify Base URL points directly to your ServiceDesk Plus instance and Header Name is "authtoken".`,
+      `ServiceDesk Plus (${baseUrl}) returned an HTML page (HTTP ${resp.httpCode || 200}) instead of API v3 JSON. Verify Base URL points directly to your ServiceDesk Plus instance and check authentication in Settings -> API.`,
       502,
-      `سرور ServiceDesk Plus به جای پاسخ JSON یک صفحه HTML برگرداند (HTTP ${resp.httpCode || 200}). نشانی Base URL و هدر authtoken را در تنظیمات API بررسی کنید.`
+      `سرور ServiceDesk Plus به جای پاسخ JSON یک صفحه HTML برگرداند (HTTP ${resp.httpCode || 200}). نشانی Base URL و تنظیمات احراز هویت را در تنظیمات API بررسی کنید.`
     );
   }
   return new SdpApiServiceError(
@@ -903,7 +919,8 @@ export async function fetchSdpOverview(params: {
       firstPageResp,
       connector.baseUrl,
       'Failed to load tickets from ManageEngine ServiceDesk Plus',
-      'خطای دریافت تیکت‌ها از ManageEngine ServiceDesk Plus'
+      'خطای دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
+      connector.authType
     );
   }
 

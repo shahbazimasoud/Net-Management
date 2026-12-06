@@ -386,6 +386,7 @@ export interface ExternalApiIntegrationRecord {
   headerName: string;
   queryParamName: string;
   username: string;
+  loginDomain?: string;
   encryptedSecret: string;
   oauthConfig: ExternalApiOAuthConfig;
   encryptedOauthSecrets: ExternalApiEncryptedOAuthSecrets;
@@ -419,6 +420,7 @@ export interface ExternalApiIntegrationClientView {
   headerName: string;
   queryParamName: string;
   username: string;
+  loginDomain: string;
   hasSecret: boolean;
   secretMasked: string;
   oauthConfig: ExternalApiOAuthClientView;
@@ -3855,6 +3857,7 @@ export async function initDatabase(): Promise<void> {
       await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS oauth_config JSONB DEFAULT '{}'::jsonb");
       await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb");
       await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS last_test_error_category VARCHAR(64) DEFAULT ''");
+      await client.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS login_domain VARCHAR(128) DEFAULT ''");
       await client.query(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
       );
@@ -18132,6 +18135,7 @@ async function ensureExternalApiIntegrationsTable(): Promise<void> {
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS oauth_config JSONB DEFAULT '{}'::jsonb");
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS encrypted_oauth_secrets JSONB DEFAULT '{}'::jsonb");
   await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS last_test_error_category VARCHAR(64) DEFAULT ''");
+  await pool.query("ALTER TABLE external_api_integrations ADD COLUMN IF NOT EXISTS login_domain VARCHAR(128) DEFAULT ''");
   await pool.query(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_external_api_integrations_slug ON external_api_integrations(slug)"
   );
@@ -18293,6 +18297,7 @@ function normalizeExternalApiRow(row: any): ExternalApiIntegrationRecord {
     headerName,
     queryParamName,
     username: String(row?.username || '').trim().slice(0, 256),
+    loginDomain: String(row?.loginDomain ?? row?.login_domain ?? '').trim().slice(0, 128),
     encryptedSecret: String(row?.encryptedSecret ?? row?.encrypted_secret ?? ''),
     oauthConfig: normalizeOAuthConfig(row?.oauthConfig ?? row?.oauth_config),
     encryptedOauthSecrets: normalizeEncryptedOAuthSecrets(
@@ -18362,6 +18367,7 @@ export function sanitizeExternalApiForClient(
     headerName: rec.headerName,
     queryParamName: rec.queryParamName || (rec.authType === 'api_key_query' ? rec.headerName : 'access_token'),
     username: rec.username,
+    loginDomain: rec.loginDomain || '',
     hasSecret,
     secretMasked: hasSecret ? '••••••••••••••••' : '',
     oauthConfig: {
@@ -18401,19 +18407,19 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
   await ensureExternalApiIntegrationsTable();
   await pool.query(
     `INSERT INTO external_api_integrations (
-       id, name, slug, provider, base_url, auth_type, header_name, query_param_name, username,
+       id, name, slug, provider, base_url, auth_type, header_name, query_param_name, username, login_domain,
        encrypted_secret, oauth_config, encrypted_oauth_secrets,
        verify_ssl, timeout_ms, enabled, default_headers,
        health_path, health_method, tags, description, last_test_status, last_test_http_code,
        last_test_latency_ms, last_test_message, last_test_error_category, last_tested_at,
        created_by, updated_by, created_at, updated_at
      ) VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8, $9,
-       $10, $11::jsonb, $12::jsonb,
-       $13, $14, $15, $16::jsonb,
-       $17, $18, $19::jsonb, $20, $21, $22,
-       $23, $24, $25, $26::timestamptz,
-       $27, $28, $29::timestamptz, $30::timestamptz
+       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+       $11, $12::jsonb, $13::jsonb,
+       $14, $15, $16, $17::jsonb,
+       $18, $19, $20::jsonb, $21, $22, $23,
+       $24, $25, $26, $27::timestamptz,
+       $28, $29, $30::timestamptz, $31::timestamptz
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -18424,6 +18430,7 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
        header_name = EXCLUDED.header_name,
        query_param_name = EXCLUDED.query_param_name,
        username = EXCLUDED.username,
+       login_domain = EXCLUDED.login_domain,
        encrypted_secret = EXCLUDED.encrypted_secret,
        oauth_config = EXCLUDED.oauth_config,
        encrypted_oauth_secrets = EXCLUDED.encrypted_oauth_secrets,
@@ -18453,6 +18460,7 @@ async function upsertExternalApiRowToPg(rec: ExternalApiIntegrationRecord): Prom
       rec.headerName,
       rec.queryParamName || '',
       rec.username,
+      rec.loginDomain || '',
       rec.encryptedSecret,
       JSON.stringify(rec.oauthConfig || {}),
       JSON.stringify(rec.encryptedOauthSecrets || {}),
@@ -18548,6 +18556,7 @@ export async function createExternalApiIntegrationInDb(input: {
   headerName?: string;
   queryParamName?: string;
   username?: string;
+  loginDomain?: string;
   secret?: string;
   oauthConfig?: ExternalApiOAuthInputPatch;
   verifySsl?: boolean;
@@ -18621,6 +18630,7 @@ export async function createExternalApiIntegrationInDb(input: {
     username: input.authType === 'basic' || input.provider === 'fortigate' || input.provider === 'fortimanager'
       ? String(input.username || '')
       : '',
+    loginDomain: input.authType === 'basic' ? String(input.loginDomain || '').trim() : '',
     encryptedSecret,
     oauthConfig,
     encryptedOauthSecrets,
@@ -18669,6 +18679,7 @@ export async function updateExternalApiIntegrationInDb(
     headerName?: string;
     queryParamName?: string;
     username?: string;
+    loginDomain?: string;
     secret?: string;
     clearSecret?: boolean;
     oauthConfig?: ExternalApiOAuthInputPatch;
@@ -18751,6 +18762,7 @@ export async function updateExternalApiIntegrationInDb(
     ...(patch.headerName !== undefined ? { headerName: patch.headerName } : {}),
     queryParamName: nextQueryParamName,
     ...(patch.username !== undefined ? { username: patch.username } : {}),
+    ...(patch.loginDomain !== undefined ? { loginDomain: String(patch.loginDomain || '').trim() } : {}),
     encryptedSecret: nextEncryptedSecret,
     oauthConfig: nextOauthConfig,
     encryptedOauthSecrets: nextEncryptedOauthSecrets,

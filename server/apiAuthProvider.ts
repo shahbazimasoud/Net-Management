@@ -711,6 +711,9 @@ export const MANAGEENGINE_SDP_ENDPOINTS: ProviderEndpointPreset[] = [
 
 export interface ManageEngineParsedResponseMeta {
   detectedError: boolean;
+  statusCode?: number;
+  isAuthError?: boolean;
+  isHtmlLoginPage?: boolean;
   errorDetail?: string;
   summaryEn?: string;
   summaryFa?: string;
@@ -725,6 +728,24 @@ export interface ManageEngineParsedResponseMeta {
 
 export function parseManageEngineResponseMeta(bodyText: string): ManageEngineParsedResponseMeta {
   if (!bodyText) return { detectedError: false };
+  const trimmed = bodyText.trim();
+  if (/^<(?:!doctype|html|head|body|script)\b/i.test(trimmed)) {
+    const looksLikeLogin =
+      /j_security_check|j_username|j_password|login\.do|sdp_login|servicedesk\s+plus/i.test(trimmed);
+    if (looksLikeLogin) {
+      return {
+        detectedError: true,
+        isAuthError: true,
+        isHtmlLoginPage: true,
+        errorDetail: 'ServiceDesk Plus redirected to the web login page instead of returning API v3 JSON.',
+      };
+    }
+    return {
+      detectedError: true,
+      isHtmlLoginPage: true,
+      errorDetail: 'ServiceDesk Plus returned an HTML page instead of API v3 JSON.',
+    };
+  }
   try {
     const json = JSON.parse(bodyText);
     if (!json || typeof json !== 'object') return { detectedError: false };
@@ -743,8 +764,17 @@ export function parseManageEngineResponseMeta(bodyText: string): ManageEnginePar
 
     const detectedError = statusText === 'failed' || (Number.isFinite(statusCode) && statusCode >= 4000);
     if (detectedError) {
+      const isAuthError =
+        statusCode === 4000 ||
+        statusCode === 4001 ||
+        statusCode === 4012 ||
+        /authtoken|technician_key|authentication|unauthoriz|invalid token|احراز هویت|نامعتبر/i.test(
+          firstMsg
+        );
       return {
         detectedError: true,
+        ...(Number.isFinite(statusCode) && statusCode > 0 ? { statusCode } : {}),
+        isAuthError,
         errorDetail:
           firstMsg || (statusCode ? `SDP status_code ${statusCode}` : 'ServiceDesk Plus API failed'),
       };

@@ -1428,11 +1428,34 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               <div className="opacity-95 break-words">{errorMsg}</div>
               {(() => {
                 const activeConn = connectors.find((c) => c.id === activeConnectorId);
-                return activeConn ? (
-                  <div className="text-[11px] opacity-80 font-mono break-all">
-                    {activeConn.name} · {activeConn.baseUrl} ({activeConn.authType})
+                if (!activeConn) return null;
+                const authLabel =
+                  activeConn.authType === 'basic'
+                    ? isEn
+                      ? 'SDP User Session (Username/Password)'
+                      : 'نشست کاربری SDP (نام کاربری و رمز)'
+                    : activeConn.authType === 'api_key_header'
+                    ? isEn
+                      ? 'API Key (authtoken)'
+                      : 'کلید API (authtoken)'
+                    : activeConn.authType;
+                const isAuthRelated = /authtoken|احراز هویت|authentication|401|403|412|session/i.test(
+                  errorMsg || ''
+                );
+                return (
+                  <div className="space-y-1">
+                    <div className="text-[11px] opacity-80 font-mono break-all">
+                      {activeConn.name} · {activeConn.baseUrl} ({authLabel})
+                    </div>
+                    {isAuthRelated && (
+                      <div className="text-[11px] opacity-90">
+                        {isEn
+                          ? 'Tip: Open Settings → API → Edit this ManageEngine connector, verify your User Session credentials (and Login Domain if AD is used) or switch to Technician / Integration API Key (Header: authtoken), then click Test Connection.'
+                          : 'راهنما: به بخش تنظیمات ← API بروید و این کانکتور ManageEngine را ویرایش کنید؛ اطلاعات نشست کاربری (و Login Domain در صورت استفاده از AD) را بررسی کنید یا روش «کلید API در هدر (authtoken)» را انتخاب کرده و دکمه «تست اتصال» را بزنید.'}
+                      </div>
+                    )}
                   </div>
-                ) : null;
+                );
               })()}
             </div>
           </div>

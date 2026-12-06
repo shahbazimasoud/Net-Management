@@ -9298,6 +9298,7 @@ export interface ExternalApiIntegration {
   headerName: string;
   queryParamName: string;
   username: string;
+  loginDomain?: string;
   hasSecret: boolean;
   secretMasked: string;
   oauthConfig: ExternalApiOAuthClientView;
@@ -9330,6 +9331,7 @@ export interface ExternalApiIntegrationPayload {
   headerName?: string;
   queryParamName?: string;
   username?: string;
+  loginDomain?: string;
   secret?: string;
   clearSecret?: boolean;
   oauthConfig?: ExternalApiOAuthPayload;

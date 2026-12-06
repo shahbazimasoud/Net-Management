@@ -128,6 +128,347 @@ async function getOrEstablishFortiWebSession(params: {
   return session;
 }
 
+// ============================================================================
+// ManageEngine ServiceDesk Plus v14/v15+ Web Session Engine (j_security_check)
+// Enables authenticating scoped SDP Username+Password accounts safely server-side
+// ============================================================================
+
+const MANAGEENGINE_SDP_ACCEPT_V3 = 'application/vnd.manageengine.sdp.v3+json';
+
+interface ManageEngineSdpWebSession {
+  cookieHeader: string;
+  csrfToken: string;
+  createdAt: number;
+}
+
+type ManageEngineSdpSessionResult =
+  | { ok: true; session: ManageEngineSdpWebSession }
+  | { ok: false; httpCode: number; reasonEn: string; reasonFa: string };
+
+const MANAGEENGINE_SDP_SESSION_CACHE = new Map<string, ManageEngineSdpWebSession>();
+const MANAGEENGINE_SDP_SESSION_TTL_MS = 8 * 60_000;
+
+export function clearConnectorSessionCaches(connectorId?: string): void {
+  if (!connectorId) {
+    FORTIGATE_SESSION_CACHE.clear();
+    MANAGEENGINE_SDP_SESSION_CACHE.clear();
+    return;
+  }
+  FORTIGATE_SESSION_CACHE.delete(connectorId);
+  for (const key of MANAGEENGINE_SDP_SESSION_CACHE.keys()) {
+    if (key === connectorId || key.startsWith(`${connectorId}::`)) {
+      MANAGEENGINE_SDP_SESSION_CACHE.delete(key);
+    }
+  }
+}
+
+function ensureManageEngineAcceptHeader(headers: Record<string, string>): Record<string, string> {
+  const hasAccept = Object.keys(headers).some((k) => k.toLowerCase() === 'accept');
+  if (hasAccept) return headers;
+  return {
+    ...headers,
+    Accept: MANAGEENGINE_SDP_ACCEPT_V3,
+  };
+}
+
+function mergeSetCookiesIntoJar(
+  jar: Map<string, string>,
+  setCookieHeaders: string | string[] | undefined
+): void {
+  const list = Array.isArray(setCookieHeaders)
+    ? setCookieHeaders
+    : typeof setCookieHeaders === 'string'
+    ? [setCookieHeaders]
+    : [];
+  for (const raw of list) {
+    const firstSeg = String(raw || '').split(';')[0].trim();
+    if (!firstSeg || !firstSeg.includes('=')) continue;
+    const eqIdx = firstSeg.indexOf('=');
+    const key = firstSeg.slice(0, eqIdx).trim();
+    const val = firstSeg.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    if (/max-age=0/i.test(raw) || val === '""' || val === '') {
+      jar.delete(key);
+    } else {
+      jar.set(key, val);
+    }
+  }
+}
+
+function serializeCookieJar(jar: Map<string, string>): string {
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function extractSdpCsrfFromJar(jar: Map<string, string>): string {
+  for (const [k, v] of jar.entries()) {
+    if (/^(?:sdpcsrftoken|sdpcsrfparam|_zcsr_tmp|csrftoken)$/i.test(k) && v) {
+      return v.replace(/^"+|"+$/g, '');
+    }
+  }
+  return '';
+}
+
+function resolveSameOriginRedirect(currentUrl: URL, locationHeader: string | string[] | undefined): URL | null {
+  const rawLoc = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
+  const loc = String(rawLoc || '').trim();
+  if (!loc) return null;
+  try {
+    const nextUrl = new URL(loc, currentUrl);
+    if (nextUrl.origin !== currentUrl.origin) {
+      return null;
+    }
+    return validateExternalApiUrl(nextUrl.toString());
+  } catch {
+    return null;
+  }
+}
+
+function parseSdpUsernameAndDomain(rawUsername: string, explicitDomain?: string): {
+  username: string;
+  domain: string;
+} {
+  const cleanUser = String(rawUsername || '').trim();
+  const cleanDomain = String(explicitDomain || '').trim();
+  if (cleanDomain) {
+    return { username: cleanUser, domain: cleanDomain };
+  }
+  const slashMatch = cleanUser.match(/^([^\\]+)\\(.+)$/);
+  if (slashMatch) {
+    return { username: slashMatch[2].trim(), domain: slashMatch[1].trim() };
+  }
+  return { username: cleanUser, domain: '' };
+}
+
+function parseSdpLoginPageHints(html: string): {
+  formAction: string;
+  hiddenFields: Record<string, string>;
+  csrfFieldName: string;
+  csrfFieldValue: string;
+  localAuthLabel: string;
+} {
+  let formAction = '/j_security_check';
+  const hiddenFields: Record<string, string> = {};
+  let csrfFieldName = '';
+  let csrfFieldValue = '';
+  let localAuthLabel = 'Local Authentication';
+
+  if (!html) {
+    return { formAction, hiddenFields, csrfFieldName, csrfFieldValue, localAuthLabel };
+  }
+
+  const formMatch = html.match(/<form\b[^>]*action=["']([^"']*j_security_check[^"']*)["'][^>]*>/i);
+  if (formMatch?.[1]) {
+    formAction = formMatch[1].trim();
+  }
+
+  const inputRegex = /<input\b([^>]+)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = inputRegex.exec(html)) !== null) {
+    const attrs = match[1];
+    const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    if (!typeMatch || typeMatch[1].toLowerCase() !== 'hidden') continue;
+    const nameMatch = attrs.match(/\bname=["']([^"']+)["']/i);
+    const valMatch = attrs.match(/\bvalue=["']([^"']*)["']/i);
+    const name = nameMatch?.[1]?.trim() || '';
+    const val = valMatch?.[1] ?? '';
+    if (!name || name === 'j_username' || name === 'j_password') continue;
+    hiddenFields[name] = val;
+    if (/csrf/i.test(name) && val) {
+      csrfFieldName = name;
+      csrfFieldValue = val;
+    }
+  }
+
+  const localOptMatch = html.match(/<option\b[^>]*value=["']([^"']*(?:local|احراز هویت محلی)[^"']*)["']/i);
+  if (localOptMatch?.[1]) {
+    localAuthLabel = localOptMatch[1].trim();
+  }
+
+  return { formAction, hiddenFields, csrfFieldName, csrfFieldValue, localAuthLabel };
+}
+
+function buildManageEngineSessionHeaders(
+  baseHeaders: Record<string, string>,
+  session: ManageEngineSdpWebSession
+): Record<string, string> {
+  const out = ensureManageEngineAcceptHeader({ ...baseHeaders });
+  for (const key of Object.keys(out)) {
+    if (key.toLowerCase() === 'authorization' || key.toLowerCase() === 'cookie') {
+      delete out[key];
+    }
+  }
+  out['Cookie'] = session.cookieHeader;
+  out['X-Requested-With'] = 'XMLHttpRequest';
+  if (session.csrfToken) {
+    out['X-CSRF-Token'] = session.csrfToken;
+    out['sdpcsrfparam'] = session.csrfToken;
+  }
+  return out;
+}
+
+async function getOrEstablishManageEngineSdpSession(params: {
+  cacheKey: string;
+  baseUrl: string;
+  username: string;
+  loginDomain?: string;
+  password: string;
+  verifySsl: boolean;
+  timeoutMs: number;
+  forceRefresh?: boolean;
+}): Promise<ManageEngineSdpSessionResult> {
+  const { username, domain } = parseSdpUsernameAndDomain(params.username, params.loginDomain);
+  if (!username || !params.password) {
+    return {
+      ok: false,
+      httpCode: 400,
+      reasonEn: 'Username and Password are required for ManageEngine SDP user session login.',
+      reasonFa: 'برای ورود کاربری به ManageEngine SDP وارد کردن نام کاربری و رمز عبور الزامی است.',
+    };
+  }
+
+  const fullCacheKey = `${params.cacheKey}::${username}::${domain}`;
+  const cached = !params.forceRefresh ? MANAGEENGINE_SDP_SESSION_CACHE.get(fullCacheKey) : undefined;
+  if (cached && Date.now() - cached.createdAt < MANAGEENGINE_SDP_SESSION_TTL_MS) {
+    return { ok: true, session: cached };
+  }
+
+  const stepTimeoutMs = Math.min(params.timeoutMs, 12000);
+  const jar = new Map<string, string>();
+
+  // Step 1: Load SDP entry/login page to obtain initial JSESSIONID + SDPCSRFTOKEN cookies
+  let currentUrl = buildTargetUrlWithPath(params.baseUrl, '/');
+  let loginPageHtml = '';
+  for (let hop = 0; hop < 4; hop++) {
+    const getRes = await executeNodeHttpAdaptive(currentUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        ...(jar.size > 0 ? { Cookie: serializeCookieJar(jar) } : {}),
+      },
+      verifySsl: params.verifySsl,
+      timeoutMs: stepTimeoutMs,
+    });
+    mergeSetCookiesIntoJar(jar, getRes.headers['set-cookie']);
+    if (getRes.httpCode >= 300 && getRes.httpCode < 400) {
+      const nextUrl = resolveSameOriginRedirect(currentUrl, getRes.headers.location);
+      if (nextUrl) {
+        currentUrl = nextUrl;
+        continue;
+      }
+    }
+    loginPageHtml = getRes.bodyText || '';
+    break;
+  }
+
+  const hints = parseSdpLoginPageHints(loginPageHtml);
+  const actionUrl = hints.formAction.startsWith('http')
+    ? resolveSameOriginRedirect(currentUrl, hints.formAction) ||
+      buildTargetUrlWithPath(params.baseUrl, '/j_security_check')
+    : buildTargetUrlWithPath(
+        params.baseUrl,
+        hints.formAction.startsWith('/') ? hints.formAction : `/${hints.formAction}`
+      );
+
+  // Step 2: Submit credentials to /j_security_check (Java EE / ManageEngine SDP form login)
+  const formParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(hints.hiddenFields)) {
+    formParams.set(k, v);
+  }
+  formParams.set('j_username', username);
+  formParams.set('j_password', params.password);
+  if (domain) {
+    formParams.set('DOMAIN_NAME', domain);
+    formParams.set('domainName', domain);
+    formParams.set('logonDomainName', domain);
+    formParams.set('LOCAL_AUTH', 'false');
+  } else {
+    formParams.set('DOMAIN_NAME', hints.localAuthLabel || 'Local Authentication');
+    formParams.set('LOCAL_AUTH', 'true');
+  }
+
+  const initialCsrf = extractSdpCsrfFromJar(jar) || hints.csrfFieldValue;
+  if (initialCsrf && !formParams.has('sdpcsrfparam')) {
+    formParams.set('sdpcsrfparam', initialCsrf);
+  }
+
+  let postRes = await executeNodeHttpAdaptive(actionUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+      Referer: currentUrl.toString(),
+      Origin: currentUrl.origin,
+      ...(jar.size > 0 ? { Cookie: serializeCookieJar(jar) } : {}),
+      ...(initialCsrf ? { 'X-CSRF-Token': initialCsrf } : {}),
+    },
+    body: formParams.toString(),
+    verifySsl: params.verifySsl,
+    timeoutMs: stepTimeoutMs,
+  });
+  mergeSetCookiesIntoJar(jar, postRes.headers['set-cookie']);
+
+  // Step 3: Follow same-origin post-login redirects to capture final authenticated JSESSIONID / SDPCSRFTOKEN
+  let finalUrl = actionUrl;
+  let finalBody = postRes.bodyText || '';
+  let finalHttpCode = postRes.httpCode;
+
+  for (let hop = 0; hop < 4 && postRes.httpCode >= 300 && postRes.httpCode < 400; hop++) {
+    const nextUrl = resolveSameOriginRedirect(finalUrl, postRes.headers.location);
+    if (!nextUrl) break;
+    finalUrl = nextUrl;
+    postRes = await executeNodeHttpAdaptive(finalUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+        Referer: currentUrl.toString(),
+        ...(jar.size > 0 ? { Cookie: serializeCookieJar(jar) } : {}),
+      },
+      verifySsl: params.verifySsl,
+      timeoutMs: stepTimeoutMs,
+    });
+    mergeSetCookiesIntoJar(jar, postRes.headers['set-cookie']);
+    finalBody = postRes.bodyText || '';
+    finalHttpCode = postRes.httpCode;
+  }
+
+  const loweredPath = `${finalUrl.pathname}${finalUrl.search}`.toLowerCase();
+  const stillOnLoginForm =
+    /login_failed|invalid_user|auth_failed|error_msg|j_security_check/i.test(loweredPath) ||
+    /<form\b[^>]*action=["'][^"']*j_security_check/i.test(finalBody) ||
+    /invalid\s+username\s+or\s+password|incorrect\s+username|نام کاربری یا رمز عبور/i.test(finalBody);
+
+  if (finalHttpCode === 401 || finalHttpCode === 403 || stillOnLoginForm || jar.size === 0) {
+    MANAGEENGINE_SDP_SESSION_CACHE.delete(fullCacheKey);
+    return {
+      ok: false,
+      httpCode: finalHttpCode === 403 ? 403 : 401,
+      reasonEn:
+        'ManageEngine ServiceDesk Plus rejected the Username/Password web session login. Verify the user credentials, Login Domain (blank for Local Authentication or exact AD domain), and that login permission is enabled — or switch to API Key (Header: authtoken).',
+      reasonFa:
+        'ورود کاربری (Web Session) به ManageEngine ServiceDesk Plus رد شد. نام کاربری، رمز عبور، دامنه ورود (Login Domain) و فعال بودن مجوز لاگین کاربر در منیج‌انجین را بررسی کنید — یا از روش «کلید API در هدر (authtoken)» استفاده نمایید.',
+    };
+  }
+
+  const csrfToken = extractSdpCsrfFromJar(jar) || initialCsrf;
+  const session: ManageEngineSdpWebSession = {
+    cookieHeader: serializeCookieJar(jar),
+    csrfToken,
+    createdAt: Date.now(),
+  };
+  MANAGEENGINE_SDP_SESSION_CACHE.set(fullCacheKey, session);
+  return { ok: true, session };
+}
+
+function shouldRetryManageEngineSessionResponse(res: LowLevelHttpResult): boolean {
+  if (res.httpCode === 401 || res.httpCode === 403 || res.httpCode === 412) {
+    return true;
+  }
+  const meta = parseManageEngineResponseMeta(res.bodyText);
+  return Boolean(meta.isAuthError || meta.isHtmlLoginPage);
+}
+
 export interface InvokeExternalApiOptions {
   method?: ExternalApiHttpMethod;
   relativePath?: string;
@@ -204,6 +545,10 @@ export async function invokeExternalApiConnector<T = any>(
       credentials,
     });
 
+    if (connector.provider === 'manageengine_sdp') {
+      Object.assign(built.headers, ensureManageEngineAcceptHeader(built.headers));
+    }
+
     if (
       connector.provider === 'fortigate' &&
       connector.authType === 'basic' &&
@@ -267,6 +612,67 @@ export async function invokeExternalApiConnector<T = any>(
           timeoutMs: effectiveTimeoutMs,
         });
       }
+    } else if (
+      connector.provider === 'manageengine_sdp' &&
+      connector.authType === 'basic' &&
+      credentials.username &&
+      credentials.secret
+    ) {
+      const sessAttempt = await getOrEstablishManageEngineSdpSession({
+        cacheKey: connector.id,
+        baseUrl: connector.baseUrl,
+        username: credentials.username,
+        loginDomain: connector.loginDomain,
+        password: credentials.secret,
+        verifySsl: connector.verifySsl,
+        timeoutMs: effectiveTimeoutMs,
+      });
+      if (sessAttempt.ok === false) {
+        const fail = sessAttempt as { ok: false; httpCode: number; reasonEn: string; reasonFa: string };
+        const failPayload = JSON.stringify({
+          response_status: {
+            status_code: 4000,
+            status: 'failed',
+            messages: [{ status_code: 4000, type: 'failed', message: fail.reasonEn }],
+          },
+        });
+        res = {
+          httpCode: fail.httpCode,
+          statusMessage: 'Unauthorized',
+          headers: {},
+          bodyText: failPayload,
+          latencyMs: 1,
+        };
+      } else {
+        res = await executeNodeHttpAdaptive(built.url, {
+          method,
+          headers: buildManageEngineSessionHeaders(built.headers, sessAttempt.session),
+          body: built.body,
+          verifySsl: connector.verifySsl,
+          timeoutMs: effectiveTimeoutMs,
+        });
+        if (shouldRetryManageEngineSessionResponse(res)) {
+          const refreshed = await getOrEstablishManageEngineSdpSession({
+            cacheKey: connector.id,
+            baseUrl: connector.baseUrl,
+            username: credentials.username,
+            loginDomain: connector.loginDomain,
+            password: credentials.secret,
+            verifySsl: connector.verifySsl,
+            timeoutMs: effectiveTimeoutMs,
+            forceRefresh: true,
+          });
+          if (refreshed.ok) {
+            res = await executeNodeHttpAdaptive(built.url, {
+              method,
+              headers: buildManageEngineSessionHeaders(built.headers, refreshed.session),
+              body: built.body,
+              verifySsl: connector.verifySsl,
+              timeoutMs: effectiveTimeoutMs,
+            });
+          }
+        }
+      }
     } else {
       res = await executeNodeHttpAdaptive(built.url, {
         method,
@@ -295,6 +701,27 @@ export async function invokeExternalApiConnector<T = any>(
           verifySsl: connector.verifySsl,
           timeoutMs: effectiveTimeoutMs,
         });
+      } else if (
+        connector.provider === 'manageengine_sdp' &&
+        connector.authType === 'oauth2' &&
+        credentials.oauth.accessToken &&
+        shouldRetryManageEngineSessionResponse(res)
+      ) {
+        // Adaptive ManageEngine SDP Cloud / Zoho OAuth prefix fallback (Zoho-oauthtoken)
+        const zohoHeaders = { ...built.headers };
+        delete zohoHeaders['Authorization'];
+        delete zohoHeaders['authorization'];
+        zohoHeaders['Authorization'] = `Zoho-oauthtoken ${credentials.oauth.accessToken}`;
+        const zohoRes = await executeNodeHttpAdaptive(built.url, {
+          method,
+          headers: zohoHeaders,
+          body: built.body,
+          verifySsl: connector.verifySsl,
+          timeoutMs: effectiveTimeoutMs,
+        });
+        if (!shouldRetryManageEngineSessionResponse(zohoRes) || zohoRes.httpCode < 400) {
+          res = zohoRes;
+        }
       }
     }
   } finally {
@@ -409,6 +836,7 @@ export async function testExternalApiConnector(params: {
     headerName?: string;
     queryParamName?: string;
     username?: string;
+    loginDomain?: string;
     secret?: string;
     clearSecret?: boolean;
     oauthConfig?: ExternalApiOAuthInputPatch;
@@ -434,6 +862,10 @@ export async function testExternalApiConnector(params: {
   const baseUrl = params.draft?.baseUrl ?? existing?.baseUrl ?? '';
   const authType = params.draft?.authType ?? existing?.authType ?? 'none';
   const headerName = params.draft?.headerName ?? existing?.headerName ?? 'Authorization';
+  const loginDomain =
+    params.draft?.loginDomain !== undefined
+      ? String(params.draft.loginDomain || '').trim()
+      : existing?.loginDomain || '';
   const queryParamName =
     params.draft?.queryParamName ??
     existing?.queryParamName ??
@@ -575,79 +1007,160 @@ export async function testExternalApiConnector(params: {
       authConfig,
       credentials,
     });
+    if (provider === 'manageengine_sdp') {
+      Object.assign(built.headers, ensureManageEngineAcceptHeader(built.headers));
+    }
     finalRedactedUrl = built.redactedUrl;
 
-    let res = await executeNodeHttpAdaptive(built.url, {
-      method: built.method,
-      headers: built.headers,
-      verifySsl,
-      timeoutMs,
-    });
-
+    let res: LowLevelHttpResult;
     let usedLegacyFortiQueryFallback = false;
     let triedLegacyFortiQueryFallback = false;
+    let usedSdpWebSession = false;
+    let usedZohoOAuthPrefix = false;
 
-    // 4. Adaptive FortiGate pre-7.0 fallback when configured with Bearer Token
     if (
-      provider === 'fortigate' &&
-      authType === 'bearer' &&
-      credentials.secret &&
-      res.httpCode === 401
-    ) {
-      triedLegacyFortiQueryFallback = true;
-      const legacyUrl = new URL(built.url.toString());
-      legacyUrl.searchParams.set('access_token', credentials.secret);
-      const legacyHeaders = sanitizeApiHeaders(rawDefaultHeaders);
-      delete legacyHeaders['Authorization'];
-      delete legacyHeaders['authorization'];
-
-      const legacyRes = await executeNodeHttpAdaptive(legacyUrl, {
-        method: built.method,
-        headers: legacyHeaders,
-        verifySsl,
-        timeoutMs,
-      });
-
-      const legacyFortiInfo = extractFortiOsSummary(legacyRes.bodyText);
-      const legacyOk =
-        legacyRes.httpCode >= 200 && legacyRes.httpCode < 400 && !legacyFortiInfo.detectedError;
-
-      if (legacyOk || legacyRes.httpCode !== 401) {
-        res = legacyRes;
-        usedLegacyFortiQueryFallback = true;
-        finalRedactedUrl = redactSecretsFromString(
-          redactUrlParameters(legacyUrl, ['access_token']),
-          secretsToScrub
-        );
-      }
-    } else if (
-      provider === 'fortigate' &&
+      provider === 'manageengine_sdp' &&
       authType === 'basic' &&
       credentials.username &&
-      credentials.secret &&
-      (res.httpCode === 401 || res.httpCode === 403)
+      credentials.secret
     ) {
-      const session = await getOrEstablishFortiWebSession({
+      const sessAttempt = await getOrEstablishManageEngineSdpSession({
         cacheKey: existing?.id || `draft:${baseUrl}:${credentials.username}`,
         baseUrl,
         username: credentials.username,
+        loginDomain,
         password: credentials.secret,
         verifySsl,
         timeoutMs,
         forceRefresh: true,
       });
-      if (session) {
-        const sessHeaders = sanitizeApiHeaders(rawDefaultHeaders);
-        sessHeaders['Cookie'] = session.cookieHeader;
-        if (session.csrfToken) sessHeaders['X-CSRFTOKEN'] = session.csrfToken;
-        const sessRes = await executeNodeHttpAdaptive(built.url, {
+      if (sessAttempt.ok === false) {
+        const fail = sessAttempt as { ok: false; httpCode: number; reasonEn: string; reasonFa: string };
+        const latencyMs = Math.max(1, Date.now() - startedAt);
+        const errorCategory: ExternalApiErrorCategory =
+          fail.httpCode === 403 ? 'forbidden' : 'auth_failed';
+        if (existing && !params.draft && !params.overrideHealthPath && !params.overrideHttpMethod) {
+          await recordExternalApiTestResultInDb(existing.id, {
+            status: 'error',
+            httpCode: fail.httpCode,
+            latencyMs,
+            message: fail.reasonEn,
+            errorCategory,
+            testedAt,
+          });
+        }
+        return {
+          success: false,
+          status: 'error',
+          httpCode: fail.httpCode,
+          latencyMs,
+          testedUrl: finalRedactedUrl,
+          authMethod: authType,
+          httpMethod,
+          errorCategory,
+          errorDetail: fail.reasonEn,
+          message: fail.reasonEn,
+          messageFa: fail.reasonFa,
+          testedAt,
+        };
+      }
+      usedSdpWebSession = true;
+      res = await executeNodeHttpAdaptive(built.url, {
+        method: built.method,
+        headers: buildManageEngineSessionHeaders(built.headers, sessAttempt.session),
+        verifySsl,
+        timeoutMs,
+      });
+    } else {
+      res = await executeNodeHttpAdaptive(built.url, {
+        method: built.method,
+        headers: built.headers,
+        verifySsl,
+        timeoutMs,
+      });
+
+      // 4. Adaptive FortiGate pre-7.0 / FortiGate Web Session / SDP Zoho OAuth fallbacks
+      if (
+        provider === 'fortigate' &&
+        authType === 'bearer' &&
+        credentials.secret &&
+        res.httpCode === 401
+      ) {
+        triedLegacyFortiQueryFallback = true;
+        const legacyUrl = new URL(built.url.toString());
+        legacyUrl.searchParams.set('access_token', credentials.secret);
+        const legacyHeaders = sanitizeApiHeaders(rawDefaultHeaders);
+        delete legacyHeaders['Authorization'];
+        delete legacyHeaders['authorization'];
+
+        const legacyRes = await executeNodeHttpAdaptive(legacyUrl, {
           method: built.method,
-          headers: sessHeaders,
+          headers: legacyHeaders,
           verifySsl,
           timeoutMs,
         });
-        if (sessRes.httpCode >= 200 && sessRes.httpCode < 400) {
-          res = sessRes;
+
+        const legacyFortiInfo = extractFortiOsSummary(legacyRes.bodyText);
+        const legacyOk =
+          legacyRes.httpCode >= 200 && legacyRes.httpCode < 400 && !legacyFortiInfo.detectedError;
+
+        if (legacyOk || legacyRes.httpCode !== 401) {
+          res = legacyRes;
+          usedLegacyFortiQueryFallback = true;
+          finalRedactedUrl = redactSecretsFromString(
+            redactUrlParameters(legacyUrl, ['access_token']),
+            secretsToScrub
+          );
+        }
+      } else if (
+        provider === 'fortigate' &&
+        authType === 'basic' &&
+        credentials.username &&
+        credentials.secret &&
+        (res.httpCode === 401 || res.httpCode === 403)
+      ) {
+        const session = await getOrEstablishFortiWebSession({
+          cacheKey: existing?.id || `draft:${baseUrl}:${credentials.username}`,
+          baseUrl,
+          username: credentials.username,
+          password: credentials.secret,
+          verifySsl,
+          timeoutMs,
+          forceRefresh: true,
+        });
+        if (session) {
+          const sessHeaders = sanitizeApiHeaders(rawDefaultHeaders);
+          sessHeaders['Cookie'] = session.cookieHeader;
+          if (session.csrfToken) sessHeaders['X-CSRFTOKEN'] = session.csrfToken;
+          const sessRes = await executeNodeHttpAdaptive(built.url, {
+            method: built.method,
+            headers: sessHeaders,
+            verifySsl,
+            timeoutMs,
+          });
+          if (sessRes.httpCode >= 200 && sessRes.httpCode < 400) {
+            res = sessRes;
+          }
+        }
+      } else if (
+        provider === 'manageengine_sdp' &&
+        authType === 'oauth2' &&
+        credentials.oauth.accessToken &&
+        shouldRetryManageEngineSessionResponse(res)
+      ) {
+        const zohoHeaders = { ...built.headers };
+        delete zohoHeaders['Authorization'];
+        delete zohoHeaders['authorization'];
+        zohoHeaders['Authorization'] = `Zoho-oauthtoken ${credentials.oauth.accessToken}`;
+        const zohoRes = await executeNodeHttpAdaptive(built.url, {
+          method: built.method,
+          headers: zohoHeaders,
+          verifySsl,
+          timeoutMs,
+        });
+        if (!shouldRetryManageEngineSessionResponse(zohoRes) || zohoRes.httpCode < 400) {
+          res = zohoRes;
+          usedZohoOAuthPrefix = true;
         }
       }
     }
@@ -678,27 +1191,45 @@ export async function testExternalApiConnector(params: {
     const parsedSummary = fortiInfo.summaryEn || sdpInfo.summaryEn || undefined;
 
     if (isOk) {
-      const legacyTagEn = usedLegacyFortiQueryFallback
+      const modeTagEn = usedLegacyFortiQueryFallback
         ? ' [FortiOS < 7.0 ?access_token fallback]'
+        : usedSdpWebSession
+        ? ' [SDP User Web Session]'
+        : usedZohoOAuthPrefix
+        ? ' [Zoho-oauthtoken]'
         : '';
-      const legacyTagFa = usedLegacyFortiQueryFallback
+      const modeTagFa = usedLegacyFortiQueryFallback
         ? ' [با سازگاری خودکار FortiOS زیر 7]'
+        : usedSdpWebSession
+        ? ' [نشست کاربری SDP]'
+        : usedZohoOAuthPrefix
+        ? ' [Zoho-oauthtoken]'
         : '';
       if (fortiInfo.summaryEn) {
-        message = `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.${legacyTagEn}`;
-        messageFa = `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${legacyTagFa}`;
+        message = `Connected to FortiGate (${fortiInfo.summaryEn}) in ${res.latencyMs} ms.${modeTagEn}`;
+        messageFa = `اتصال موفق به فورتی‌گیت (${fortiInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${modeTagFa}`;
       } else if (sdpInfo.summaryEn) {
-        message = `Connected to ManageEngine ServiceDesk Plus (${sdpInfo.summaryEn}) in ${res.latencyMs} ms.`;
-        messageFa = `اتصال موفق به ManageEngine ServiceDesk Plus (${sdpInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.`;
+        message = `Connected to ManageEngine ServiceDesk Plus (${sdpInfo.summaryEn}) in ${res.latencyMs} ms.${modeTagEn}`;
+        messageFa = `اتصال موفق به ManageEngine ServiceDesk Plus (${sdpInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${modeTagFa}`;
       } else {
-        message = `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${legacyTagEn}`;
-        messageFa = `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${legacyTagFa}`;
+        message = `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${modeTagEn}`;
+        messageFa = `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${modeTagFa}`;
       }
     } else if (provider === 'manageengine_sdp' && sdpInfo.detectedError) {
-      errorCategory = res.httpCode === 401 ? 'auth_failed' : res.httpCode === 403 ? 'forbidden' : 'api_error';
+      errorCategory =
+        res.httpCode === 403
+          ? 'forbidden'
+          : res.httpCode === 401 || sdpInfo.isAuthError
+          ? 'auth_failed'
+          : 'api_error';
       errorDetail = redactSecretsFromString(sdpInfo.errorDetail || 'ServiceDesk Plus API error', secretsToScrub);
-      message = `ManageEngine ServiceDesk Plus API error (${res.latencyMs} ms): ${errorDetail}`;
-      messageFa = `سرویس ManageEngine ServiceDesk Plus خطای API برگرداند (${res.latencyMs} میلی‌ثانیه): ${errorDetail}`;
+      if (usedSdpWebSession && sdpInfo.isAuthError) {
+        message = `ManageEngine ServiceDesk Plus rejected REST API v3 session access (${res.latencyMs} ms): ${errorDetail}. Your SDP v15 build may require a Technician/Integration API Key — switch to "API Key (Header)" with Header Name "authtoken" (generated in SDP under Profile -> Generate Authtoken or Admin -> Developer Space -> Integration Key).`;
+        messageFa = `سرور ManageEngine ServiceDesk Plus دسترسی نشست کاربری به API v3 را نپذیرفت (${res.latencyMs} میلی‌ثانیه): ${errorDetail}. در این بیلد از نسخه ۱۵ منیج‌انجین، باید از روش «کلید API در هدر (authtoken)» استفاده کنید (ساخت کلید در SDP از مسیر Profile -> Generate Authtoken یا Admin -> Developer Space -> Integration Key).`;
+      } else {
+        message = `ManageEngine ServiceDesk Plus API error (${res.latencyMs} ms): ${errorDetail}`;
+        messageFa = `سرویس ManageEngine ServiceDesk Plus خطای API برگرداند (${res.latencyMs} میلی‌ثانیه): ${errorDetail}`;
+      }
     } else {
       const classified = classifyHttpErrorStatus(res.httpCode, res.latencyMs, res.statusMessage);
       errorCategory = classified.category;
@@ -706,14 +1237,25 @@ export async function testExternalApiConnector(params: {
 
       if (provider === 'manageengine_sdp' && (res.httpCode === 401 || res.httpCode === 403 || res.httpCode === 412)) {
         errorCategory = res.httpCode === 403 ? 'forbidden' : 'auth_failed';
-        message =
-          res.httpCode === 403
-            ? `Authenticated to ManageEngine ServiceDesk Plus, but insufficient permissions (HTTP 403, ${res.latencyMs} ms). Check Technician REST API v3 role permissions.`
-            : `ManageEngine ServiceDesk Plus authentication failed (HTTP ${res.httpCode}, ${res.latencyMs} ms). Verify Header Name "${headerName || 'authtoken'}" and your Technician API Token.`;
-        messageFa =
-          res.httpCode === 403
-            ? `احراز هویت با ManageEngine ServiceDesk Plus انجام شد اما مجوز دسترسی کافی نیست (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
-            : `خطای احراز هویت در ManageEngine ServiceDesk Plus (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). نام هدر «${headerName || 'authtoken'}» و توکن تکنسین را بررسی کنید.`;
+        if (usedSdpWebSession) {
+          message =
+            res.httpCode === 403
+              ? `Signed into ManageEngine ServiceDesk Plus, but this user lacks REST API v3 permissions (HTTP 403, ${res.latencyMs} ms).`
+              : `ManageEngine ServiceDesk Plus rejected User Session authentication on API v3 (HTTP ${res.httpCode}, ${res.latencyMs} ms). Verify user permissions/domain or switch to API Key (Header: authtoken).`;
+          messageFa =
+            res.httpCode === 403
+              ? `ورود کاربری به ManageEngine ServiceDesk Plus انجام شد اما این کاربر مجوز کافی برای این بخش ندارد (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
+              : `احراز هویت نشست کاربری در API v3 منیج‌انجین رد شد (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). سطح دسترسی کاربر را بررسی کنید یا از روش کلید API در هدر (authtoken) استفاده نمایید.`;
+        } else {
+          message =
+            res.httpCode === 403
+              ? `Authenticated to ManageEngine ServiceDesk Plus, but insufficient permissions (HTTP 403, ${res.latencyMs} ms). Check Technician REST API v3 role permissions.`
+              : `ManageEngine ServiceDesk Plus authentication failed (HTTP ${res.httpCode}, ${res.latencyMs} ms). Verify Header Name "${headerName || 'authtoken'}" and your Technician/Integration API Token.`;
+          messageFa =
+            res.httpCode === 403
+              ? `احراز هویت با ManageEngine ServiceDesk Plus انجام شد اما مجوز دسترسی کافی نیست (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
+              : `خطای احراز هویت در ManageEngine ServiceDesk Plus (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). نام هدر «${headerName || 'authtoken'}» و توکن تکنسین/Integration Key را بررسی کنید.`;
+        }
         errorDetail = message;
       } else if (provider === 'fortigate' && res.httpCode === 401) {
         const triedNoteEn = triedLegacyFortiQueryFallback

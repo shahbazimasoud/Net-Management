@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.557.0';
+export const APP_VERSION = '1.558.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.558.0',
+    releaseDate: '2026-12-06',
+    type: 'minor',
+    title: 'تکمیل فرم احراز هویت ManageEngine ServiceDesk Plus نسخه ۱۵ به بالا و پل نشست کاربری سمت سرور (Session Login)',
+    title_en: 'ManageEngine ServiceDesk Plus v15+ Authentication Suite & Server-Side Web Session Login Bridge',
+    changes: [
+      'پیاده‌سازی موتور نشست کاربری سمت سرور برای **ManageEngine ServiceDesk Plus** در **`server/externalApiService.ts`** (`j_security_check`، مدیریت کوکی‌های `JSESSIONID` و `SDPCSRFTOKEN`، پشتیبانی از دامنه ورود اختیاری `loginDomain` برای Active Directory یا `Local Authentication`، تازه‌سازی خودکار نشست منقضی‌شده و پشتیبانی تطبیقی `Zoho-oauthtoken` در OAuth 2.0) جهت رفع خطای `AuthToken در درخواست نامعتبر است` هنگام استفاده از حساب کاربری ساخته‌شده با نام کاربری و رمز عبور در نسخه ۱۵ به بالا.',
+      'افزودن ستون امن و سازگار با گذشته `login_domain` در جدول `external_api_integrations` در **`server/db.ts`** و **`server/externalApiRoutes.ts`** همراه با پاک‌سازی خودکار کش نشست هنگام ویرایش یا حذف کانکتور و تشخیص دقیق خطاهای `status_code: 4000/4001` و صفحات لاگین HTML در **`server/apiAuthProvider.ts`** و **`server/manageEngineSdpService.ts`**.',
+      'ارتقای فرم کانکتور API در **`ApiIntegrationsTab.tsx`** با کارت‌های انتخاب سریع سه روش احراز هویت ManageEngine v15+ (**کلید API / Integration Key در هدر `authtoken`**، **نشست کاربری با نام کاربری + رمز عبور + Login Domain**، و **OAuth 2.0**) همراه با راهنمای دوزبانه، کادرهای Info سه‌بخشی و بهبود پیام خطای **`ManageEngineSdpView.tsx`**.'
+    ],
+    changes_en: [
+      'Implemented a server-side **ManageEngine ServiceDesk Plus** web-session authentication bridge in **`server/externalApiService.ts`** (`/j_security_check`, `JSESSIONID` + `SDPCSRFTOKEN` cookie/CSRF management, optional `loginDomain` for Active Directory vs Local Authentication, automatic session refresh on expiry, automatic `Accept: application/vnd.manageengine.sdp.v3+json`, and adaptive `Zoho-oauthtoken` fallback for OAuth 2.0) to resolve `AuthToken invalid` failures when connecting with scoped v15+ Username/Password accounts.',
+      'Added a backward-compatible `login_domain` column migration to `external_api_integrations` in **`server/db.ts`** and **`server/externalApiRoutes.ts`**, wired session cache invalidation on connector update/delete, and enhanced `parseManageEngineResponseMeta` in **`server/apiAuthProvider.ts`** and **`server/manageEngineSdpService.ts`** to detect SDP `4000/4001` auth failures and HTML login redirects accurately.',
+      'Upgraded the API connector form in **`ApiIntegrationsTab.tsx`** with 3 ManageEngine v15+ quick authentication mode cards (**Technician / Integration API Key (`authtoken`)**, **SDP User Login Session (Username + Password + optional Login Domain)**, and **OAuth 2.0**) with bilingual 3-part tooltips and improved auth troubleshooting guidance in **`ManageEngineSdpView.tsx`**.'
+    ]
+  },
   {
     version: '1.557.0',
     releaseDate: '2026-12-05',

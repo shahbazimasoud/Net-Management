@@ -18,6 +18,7 @@ import {
 import {
   MANAGEENGINE_SDP_ENDPOINTS,
   buildTargetUrlWithPath,
+  clearConnectorSessionCaches,
   testExternalApiConnector,
   validateExternalApiUrl,
 } from './externalApiService';
@@ -214,6 +215,7 @@ externalApiRouter.post('/settings/external-apis', async (req: Request, res: Resp
       headerName,
       queryParamName,
       username: body.username ? String(body.username) : '',
+      loginDomain: body.loginDomain ? String(body.loginDomain) : '',
       secret: body.secret ? String(body.secret) : '',
       oauthConfig: body.oauthConfig,
       verifySsl: body.verifySsl !== undefined ? Boolean(body.verifySsl) : true,
@@ -359,6 +361,7 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
       ...(body.headerName !== undefined ? { headerName: String(body.headerName) } : {}),
       ...(body.queryParamName !== undefined ? { queryParamName: String(body.queryParamName) } : {}),
       ...(body.username !== undefined ? { username: String(body.username) } : {}),
+      ...(body.loginDomain !== undefined ? { loginDomain: String(body.loginDomain) } : {}),
       ...(body.secret !== undefined ? { secret: String(body.secret) } : {}),
       ...(body.clearSecret !== undefined ? { clearSecret: Boolean(body.clearSecret) } : {}),
       ...(body.oauthConfig !== undefined ? { oauthConfig: body.oauthConfig } : {}),
@@ -380,6 +383,8 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
         errorFa: 'کانکتور API مورد نظر یافت نشد.',
       });
     }
+
+    clearConnectorSessionCaches(updated.id);
 
     await addPortalAuditLog({
       category: 'settings',
@@ -425,6 +430,7 @@ externalApiRouter.delete('/settings/external-apis/:id', async (req: Request, res
         errorFa: 'کانکتور API مورد نظر یافت نشد.',
       });
     }
+    clearConnectorSessionCaches(id);
 
     await addPortalAuditLog({
       category: 'settings',
@@ -464,6 +470,7 @@ externalApiRouter.post('/settings/external-apis/test-draft', async (req: Request
         headerName: body.headerName ? String(body.headerName) : undefined,
         queryParamName: body.queryParamName ? String(body.queryParamName) : undefined,
         username: body.username ? String(body.username) : '',
+        loginDomain: body.loginDomain !== undefined ? String(body.loginDomain) : undefined,
         secret: body.secret ? String(body.secret) : undefined,
         clearSecret: Boolean(body.clearSecret),
         oauthConfig: body.oauthConfig,
