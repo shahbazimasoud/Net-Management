@@ -750,7 +750,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     !effectivePolicy || isTabAllowed('home', effectivePolicy, currentUser);
 
   const loadTelemetry = useCallback(
-    async (widgets: HomeWidgetConfig[], options?: { replaceAll?: boolean }) => {
+    async (
+      widgets: HomeWidgetConfig[],
+      options?: { replaceAll?: boolean; quietGlobalSpinner?: boolean }
+    ) => {
       if (!widgets || widgets.length === 0) {
         if (options?.replaceAll) {
           setTelemetry({});
@@ -770,12 +773,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const controller = new AbortController();
       activeAbortControllersRef.current.add(controller);
 
-      const epoch = ++telemetryBatchEpochRef.current;
-      activeTelemetryBatchesRef.current += 1;
+      const useGlobalSpinner = !options?.quietGlobalSpinner;
+      const epoch = useGlobalSpinner ? ++telemetryBatchEpochRef.current : telemetryBatchEpochRef.current;
+      if (useGlobalSpinner) {
+        activeTelemetryBatchesRef.current += 1;
+        setLoadingTelemetry(true);
+      }
       const { instantWidgets, externalWidgets } = splitWidgetTiers(widgets);
       const targetIds = widgets.map((w) => w.instanceId);
 
-      setLoadingTelemetry(true);
       setErrorInfo(null);
       setLoadingWidgetIds((prev) => {
         const next = options?.replaceAll ? {} : { ...prev };
@@ -888,13 +894,28 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         ]);
       } finally {
         activeAbortControllersRef.current.delete(controller);
-        activeTelemetryBatchesRef.current = Math.max(0, activeTelemetryBatchesRef.current - 1);
-        if (isMountedRef.current && (activeTelemetryBatchesRef.current === 0 || telemetryBatchEpochRef.current === epoch && activeAbortControllersRef.current.size === 0)) {
-          setLoadingTelemetry(false);
+        if (useGlobalSpinner) {
+          activeTelemetryBatchesRef.current = Math.max(0, activeTelemetryBatchesRef.current - 1);
+          if (
+            isMountedRef.current &&
+            (activeTelemetryBatchesRef.current === 0 ||
+              (telemetryBatchEpochRef.current === epoch &&
+                activeAbortControllersRef.current.size === 0))
+          ) {
+            setLoadingTelemetry(false);
+          }
         }
       }
     },
     []
+  );
+
+  const handleRefreshSingleWidget = useCallback(
+    (widget: HomeWidgetConfig) => {
+      if (!widget || widgetInFlightRef.current.has(widget.instanceId)) return;
+      void loadTelemetry([widget], { quietGlobalSpinner: true });
+    },
+    [loadTelemetry]
   );
 
   const loadInitial = useCallback(async () => {
@@ -3927,7 +3948,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
           <button
             type="button"
             onClick={handleOpenCatalog}
@@ -3986,7 +4007,17 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsEditMode((p) => !p)}
+            onClick={() =>
+              setIsEditMode((p) => {
+                const next = !p;
+                if (!next) {
+                  setOpenConfigInstanceId(null);
+                  setDraggedWidgetId(null);
+                  setDragOverWidgetId(null);
+                }
+                return next;
+              })
+            }
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
               isEditMode
                 ? 'bg-cyan-600 border-cyan-600 text-white'
@@ -4238,7 +4269,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 data-home-widget-card={w.instanceId}
                 style={activeMinHeightPx ? { minHeight: `${activeMinHeightPx}px` } : undefined}
                 onDragOver={(e) => {
-                  if (!draggedWidgetId || draggedWidgetId === w.instanceId) return;
+                  if (!isEditMode || !draggedWidgetId || draggedWidgetId === w.instanceId) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'move';
                   if (dragOverWidgetId !== w.instanceId) {
@@ -4246,6 +4277,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   }
                 }}
                 onDragLeave={(e) => {
+                  if (!isEditMode) return;
                   const related = e.relatedTarget as Node | null;
                   if (related && e.currentTarget.contains(related)) return;
                   if (dragOverWidgetId === w.instanceId) {
@@ -4253,6 +4285,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   }
                 }}
                 onDrop={(e) => {
+                  if (!isEditMode) return;
                   e.preventDefault();
                   const sourceId =
                     e.dataTransfer.getData('text/plain') || draggedWidgetId || '';
@@ -4262,7 +4295,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     handleReorderWidgetById(sourceId, w.instanceId);
                   }
                 }}
-                className={`${colSpanClass} @container relative group/card rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
+                className={`${colSpanClass} min-w-0 max-w-full overflow-hidden @container relative group/card rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
                   isBeingDragged ? 'opacity-45 scale-[0.98] ring-2 ring-indigo-500/50' : ''
                 } ${
                   isDropTarget
@@ -4280,176 +4313,222 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 )}
 
-                {/* Card Header (Drag Handle + Title + Controls) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-                  <div
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggedWidgetId(w.instanceId);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', w.instanceId);
-                      const cardEl = e.currentTarget.closest('[data-home-widget-card]');
-                      if (cardEl && e.dataTransfer.setDragImage) {
-                        e.dataTransfer.setDragImage(cardEl, 24, 24);
-                      }
-                    }}
-                    onDragEnd={() => {
-                      setDraggedWidgetId(null);
-                      setDragOverWidgetId(null);
-                    }}
-                    title={isEn ? 'Drag & drop to reorder widget' : 'برای تغییر مکان، بکشید و رها کنید'}
-                    className="flex items-center gap-2 min-w-0 cursor-grab active:cursor-grabbing select-none group/drag"
-                  >
-                    <span
-                      className={`p-1 rounded-md transition-colors ${
+                {/* Card Header (Title Row + Edit-Only Customization Toolbar) */}
+                <div
+                  className={`flex flex-col gap-2.5 pb-3 border-b min-w-0 ${
+                    isLightMode ? 'border-slate-200' : 'border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div
+                      draggable={isEditMode}
+                      onDragStart={(e) => {
+                        if (!isEditMode) {
+                          e.preventDefault();
+                          return;
+                        }
+                        setDraggedWidgetId(w.instanceId);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', w.instanceId);
+                        const cardEl = e.currentTarget.closest('[data-home-widget-card]');
+                        if (cardEl && e.dataTransfer.setDragImage) {
+                          e.dataTransfer.setDragImage(cardEl, 24, 24);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDraggedWidgetId(null);
+                        setDragOverWidgetId(null);
+                      }}
+                      title={
                         isEditMode
-                          ? isLightMode
-                            ? 'bg-indigo-50 text-indigo-600'
-                            : 'bg-indigo-500/15 text-indigo-300'
-                          : isLightMode
-                          ? 'text-slate-400 group-hover/drag:text-slate-700 group-hover/drag:bg-slate-100'
-                          : 'text-slate-500 group-hover/drag:text-slate-200 group-hover/drag:bg-slate-800'
+                          ? isEn
+                            ? 'Drag & drop to reorder widget'
+                            : 'برای تغییر مکان، بکشید و رها کنید'
+                          : undefined
+                      }
+                      className={`flex items-center gap-2 min-w-0 flex-1 ${
+                        isEditMode
+                          ? 'cursor-grab active:cursor-grabbing select-none group/drag'
+                          : ''
                       }`}
                     >
-                      <GripVertical className="w-4 h-4" />
-                    </span>
-                    <div className="w-7 h-7 rounded-lg bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center text-indigo-500 shrink-0">
-                      <WidgetIcon className="w-3.5 h-3.5" />
+                      {isEditMode && (
+                        <span
+                          className={`p-1 rounded-md shrink-0 transition-colors ${
+                            isLightMode
+                              ? 'bg-indigo-50 text-indigo-600'
+                              : 'bg-indigo-500/15 text-indigo-300'
+                          }`}
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </span>
+                      )}
+                      <div className="w-7 h-7 rounded-lg bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center text-indigo-500 shrink-0">
+                        <WidgetIcon className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h2 className={`text-sm font-bold truncate ${textPrimary}`}>{title}</h2>
+                        {hostSubtitle && (
+                          <div className={`text-[10px] font-mono tabular-nums truncate ${textMuted}`}>
+                            {hostSubtitle}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <h2 className={`text-sm font-bold truncate ${textPrimary}`}>{title}</h2>
-                      {hostSubtitle && (
-                        <div className={`text-[10px] font-mono tabular-nums truncate ${textMuted}`}>
-                          {hostSubtitle}
-                        </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRefreshSingleWidget(w)}
+                        disabled={Boolean(loadingWidgetIds[w.instanceId])}
+                        title={
+                          isEn
+                            ? 'Refresh this widget only'
+                            : 'بروزرسانی و دریافت مجدد فقط همین ویجت'
+                        }
+                        aria-label={isEn ? `Refresh ${title}` : `بروزرسانی ${title}`}
+                        className={`p-1.5 rounded-lg border transition cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+                          isLightMode
+                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-indigo-600'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-cyan-300'
+                        }`}
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            loadingWidgetIds[w.instanceId] ? 'animate-spin text-indigo-500' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {drillTarget && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab(drillTarget)}
+                          title={isEn ? 'Open full details' : 'مشاهده جزئیات کامل'}
+                          className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                            isLightMode
+                              ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Inline Per-Widget Refresh Interval + Chart Mode Switcher + Quick Drill-down + Settings + Edit Controls */}
-                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                  {/* Per-Widget Customization Controls (Strictly Visible Only in Customize Layout Mode) */}
+                  {isEditMode && (
                     <div
-                      className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] font-mono ${
-                        isLightMode
-                          ? 'bg-slate-50 border-slate-300 text-slate-700'
-                          : 'bg-slate-950 border-slate-700 text-slate-300'
-                      }`}
-                      title={
-                        isEn
-                          ? 'Auto-fetch interval for this widget (saved per user)'
-                          : 'بازه زمانی دریافت خودکار این ویجت (ذخیره اختصاصی کاربر)'
-                      }
-                    >
-                      <Timer className="w-3 h-3 text-cyan-500 shrink-0" />
-                      <select
-                        aria-label={isEn ? 'Widget refresh interval' : 'بازه بروزرسانی ویجت'}
-                        value={resolveWidgetRefreshSeconds(w)}
-                        onChange={(e) => {
-                          const nextSec = Number(e.target.value);
-                          handleUpdateWidget(
-                            w.instanceId,
-                            { refreshIntervalSeconds: nextSec },
-                            false
-                          );
-                        }}
-                        className="bg-transparent outline-none text-[11px] font-mono cursor-pointer"
-                      >
-                        {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
-                          <option
-                            key={opt.seconds}
-                            value={opt.seconds}
-                            className={
-                              isLightMode
-                                ? 'bg-white text-slate-900'
-                                : 'bg-slate-900 text-slate-100'
-                            }
-                          >
-                            {isEn ? (opt.seconds === 60 ? '60s (1m)' : opt.shortEn) : opt.labelFa}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div
-                      className={`flex items-center gap-0.5 p-0.5 rounded-lg border ${
-                        isLightMode
-                          ? 'bg-slate-100 border-slate-200'
-                          : 'bg-slate-950 border-slate-800'
+                      className={`w-full min-w-0 flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t ${
+                        isLightMode ? 'border-slate-200/80' : 'border-slate-800/80'
                       }`}
                     >
-                      {modeButtons
-                        .filter((mb) => supportedModes.includes(mb.mode))
-                        .map((mb) => {
-                          const Icon = mb.icon;
-                          const active = w.chartMode === mb.mode;
-                          return (
-                            <button
-                              key={mb.mode}
-                              type="button"
-                              title={isEn ? mb.titleEn : mb.titleFa}
-                              onClick={() => handleUpdateWidget(w.instanceId, { chartMode: mb.mode })}
-                              className={`p-1.5 rounded-md transition cursor-pointer ${
-                                active
-                                  ? isLightMode
-                                    ? 'bg-white text-indigo-600 shadow-xs'
-                                    : 'bg-indigo-600 text-white'
-                                  : isLightMode
-                                  ? 'text-slate-500 hover:text-slate-800'
-                                  : 'text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              <Icon className="w-3.5 h-3.5" />
-                            </button>
-                          );
-                        })}
-                    </div>
-
-                    {drillTarget && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateTab(drillTarget)}
-                        title={isEn ? 'Open full details' : 'مشاهده جزئیات کامل'}
-                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                      <div
+                        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] font-mono min-w-0 max-w-full ${
                           isLightMode
-                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
-                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                            ? 'bg-slate-50 border-slate-300 text-slate-700'
+                            : 'bg-slate-950 border-slate-700 text-slate-300'
                         }`}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-
-                    {isConfigurableWidget && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenConfigInstanceId((prev) =>
-                            prev === w.instanceId ? null : w.instanceId
-                          )
-                        }
                         title={
-                          isExchangeWidget
-                            ? isEn
-                              ? 'Configure Exchange Server override'
-                              : 'تنظیم دستی آدرس سرور Exchange'
-                            : isEn
-                            ? 'Configure connector, ports, or limit'
-                            : 'تنظیم کانکتور، پورت‌ها یا تعداد نمایش'
+                          isEn
+                            ? 'Auto-fetch interval for this widget (saved per user)'
+                            : 'بازه زمانی دریافت خودکار این ویجت (ذخیره اختصاصی کاربر)'
                         }
-                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                          isConfigOpen
-                            ? 'bg-indigo-600 border-indigo-600 text-white'
-                            : isLightMode
-                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
-                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      >
+                        <Timer className="w-3 h-3 text-cyan-500 shrink-0" />
+                        <select
+                          aria-label={isEn ? 'Widget refresh interval' : 'بازه بروزرسانی ویجت'}
+                          value={resolveWidgetRefreshSeconds(w)}
+                          onChange={(e) => {
+                            const nextSec = Number(e.target.value);
+                            handleUpdateWidget(
+                              w.instanceId,
+                              { refreshIntervalSeconds: nextSec },
+                              false
+                            );
+                          }}
+                          className="bg-transparent outline-none text-[11px] font-mono cursor-pointer min-w-0 max-w-full"
+                        >
+                          {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
+                            <option
+                              key={opt.seconds}
+                              value={opt.seconds}
+                              className={
+                                isLightMode
+                                  ? 'bg-white text-slate-900'
+                                  : 'bg-slate-900 text-slate-100'
+                              }
+                            >
+                              {isEn ? (opt.seconds === 60 ? '60s (1m)' : opt.shortEn) : opt.labelFa}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div
+                        className={`inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-lg border max-w-full ${
+                          isLightMode
+                            ? 'bg-slate-100 border-slate-200'
+                            : 'bg-slate-950 border-slate-800'
                         }`}
                       >
-                        <Settings2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                        {modeButtons
+                          .filter((mb) => supportedModes.includes(mb.mode))
+                          .map((mb) => {
+                            const Icon = mb.icon;
+                            const active = w.chartMode === mb.mode;
+                            return (
+                              <button
+                                key={mb.mode}
+                                type="button"
+                                title={isEn ? mb.titleEn : mb.titleFa}
+                                onClick={() => handleUpdateWidget(w.instanceId, { chartMode: mb.mode })}
+                                className={`p-1.5 rounded-md transition cursor-pointer ${
+                                  active
+                                    ? isLightMode
+                                      ? 'bg-white text-indigo-600 shadow-xs'
+                                      : 'bg-indigo-600 text-white'
+                                    : isLightMode
+                                    ? 'text-slate-500 hover:text-slate-800'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <Icon className="w-3.5 h-3.5" />
+                              </button>
+                            );
+                          })}
+                      </div>
 
-                    {isEditMode && (
-                      <div className="flex items-center gap-1">
+                      <div className="inline-flex flex-wrap items-center gap-1 max-w-full min-w-0">
+                        {isConfigurableWidget && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenConfigInstanceId((prev) =>
+                                prev === w.instanceId ? null : w.instanceId
+                              )
+                            }
+                            title={
+                              isExchangeWidget
+                                ? isEn
+                                  ? 'Configure Exchange Server override'
+                                  : 'تنظیم دستی آدرس سرور Exchange'
+                                : isEn
+                                ? 'Configure connector, ports, or limit'
+                                : 'تنظیم کانکتور، پورت‌ها یا تعداد نمایش'
+                            }
+                            className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                              isConfigOpen
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : isLightMode
+                                ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            <Settings2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -4508,15 +4587,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Per-Widget Exchange Server Host Drawer */}
-                {isExchangeWidget && isConfigOpen && (
-                  <div className={`rounded-lg border p-3 space-y-2 text-xs ${subSurfaceBg}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                {isEditMode && isExchangeWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2 text-xs min-w-0 ${subSurfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className={textMuted}>
                           {isEn ? 'Exchange Server Host:' : 'آدرس سرور Exchange:'}
                         </span>
@@ -4552,7 +4631,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <input
                         type="text"
                         value={
@@ -4571,7 +4650,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                             ? 'Auto (from AD) or enter mail.domain.com / IP'
                             : 'خودکار از AD یا وارد کردن mail.domain.com / IP'
                         }
-                        className={`flex-1 min-w-0 px-2.5 py-1.5 rounded border text-xs font-mono outline-none ${
+                        className={`flex-1 min-w-[120px] max-w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none ${
                           isLightMode
                             ? 'bg-white border-slate-300 text-slate-800'
                             : 'bg-slate-900 border-slate-700 text-slate-200'
@@ -4600,10 +4679,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 )}
 
                 {/* Per-Widget FortiGate Connector / Port / Limit Drawer */}
-                {isFortiWidget && isConfigOpen && (
-                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs ${subSurfaceBg}`}>
+                {isEditMode && isFortiWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                     {fortigateConnectors.length > 0 && (
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <span className={textMuted}>
                           {isEn ? 'FortiGate Firewall:' : 'فایروال FortiGate:'}
                         </span>
@@ -4616,7 +4695,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               true
                             )
                           }
-                          className={`px-2 py-1 rounded border text-xs outline-none ${
+                          className={`min-w-0 max-w-full px-2 py-1 rounded border text-xs outline-none ${
                             isLightMode
                               ? 'bg-white border-slate-300 text-slate-800'
                               : 'bg-slate-900 border-slate-700 text-slate-200'
@@ -4633,11 +4712,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
                     {(w.widgetId === 'forticlient_top_durations' ||
                       w.widgetId === 'fortigate_top_bandwidth') && (
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <span className={textMuted}>
                           {isEn ? 'Show Top Users:' : 'تعداد نفرات برتر:'}
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1 max-w-full">
                           {[5, 10, 15, 20].map((lim) => (
                             <button
                               key={lim}
@@ -4663,8 +4742,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     {w.widgetId === 'fortigate_ports' &&
                       portsData?.availableInterfaces &&
                       portsData.availableInterfaces.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className={textMuted}>
                               {isEn ? 'Select Ports to Monitor:' : 'پورت‌های انتخابی برای مانیتور:'}
                             </span>
@@ -4702,7 +4781,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                       true
                                     );
                                   }}
-                                  className={`px-2 py-1 rounded border text-[11px] font-mono cursor-pointer transition ${
+                                  className={`px-2 py-1 rounded border text-[11px] font-mono cursor-pointer transition max-w-full truncate ${
                                     checked
                                       ? 'bg-indigo-600 border-indigo-600 text-white'
                                       : isLightMode
@@ -4730,64 +4809,68 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 )}
 
-                {/* Mouse Edge & Corner Resize Handles */}
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'right')}
-                  title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
-                  className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 right-0 w-2.5 cursor-ew-resize group/hrz z-10"
-                >
-                  <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hrz:bg-indigo-500/70 transition-colors" />
-                </div>
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'left')}
-                  title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
-                  className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 left-0 w-2.5 cursor-ew-resize group/hlz z-10"
-                >
-                  <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hlz:bg-indigo-500/70 transition-colors" />
-                </div>
-                <div
-                  role="separator"
-                  aria-orientation="horizontal"
-                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'bottom')}
-                  onDoubleClick={() => {
-                    if (w.minHeightPx) {
-                      handleUpdateWidget(w.instanceId, { minHeightPx: undefined }, false);
-                    }
-                  }}
-                  title={
-                    isEn
-                      ? 'Drag bottom edge to resize height (double-click to reset)'
-                      : 'لبه پایینی را بکشید تا ارتفاع تغییر کند (دابل‌کلیک برای بازنشانی)'
-                  }
-                  className="flex items-center justify-center absolute bottom-0 left-4 right-4 h-2.5 cursor-ns-resize group/hbz z-10"
-                >
-                  <span className="h-1 w-12 rounded-sm bg-transparent group-hover/hbz:bg-indigo-500/70 transition-colors" />
-                </div>
-                <div
-                  onPointerDown={(e) => handleStartWidgetResize(e, w, 'corner')}
-                  title={
-                    isEn
-                      ? 'Drag corner to resize width & height'
-                      : 'گوشه را بکشید تا عرض و ارتفاع تغییر کند'
-                  }
-                  className={`hidden lg:flex items-end justify-center absolute bottom-0.5 ${
-                    isEn ? 'right-0.5 cursor-nwse-resize' : 'left-0.5 cursor-nesw-resize'
-                  } w-4 h-4 z-20 opacity-40 group-hover/card:opacity-100 transition-opacity`}
-                >
-                  <svg
-                    width="10"
-                    height="10"
-                    viewBox="0 0 10 10"
-                    className={`${isLightMode ? 'text-slate-500' : 'text-slate-400'} ${isEn ? '' : '-scale-x-100'}`}
-                    aria-hidden="true"
-                  >
-                    <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                </div>
+                {/* Mouse Edge & Corner Resize Handles (Customize Layout Mode Only) */}
+                {isEditMode && (
+                  <>
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      onPointerDown={(e) => handleStartWidgetResize(e, w, 'right')}
+                      title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
+                      className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 right-0 w-2.5 cursor-ew-resize group/hrz z-10"
+                    >
+                      <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hrz:bg-indigo-500/70 transition-colors" />
+                    </div>
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      onPointerDown={(e) => handleStartWidgetResize(e, w, 'left')}
+                      title={isEn ? 'Drag edge horizontally to resize width' : 'لبه کناری را بکشید تا عرض ویجت تغییر کند'}
+                      className="hidden lg:flex items-center justify-center absolute top-10 bottom-4 left-0 w-2.5 cursor-ew-resize group/hlz z-10"
+                    >
+                      <span className="w-1 h-10 rounded-sm bg-transparent group-hover/hlz:bg-indigo-500/70 transition-colors" />
+                    </div>
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      onPointerDown={(e) => handleStartWidgetResize(e, w, 'bottom')}
+                      onDoubleClick={() => {
+                        if (w.minHeightPx) {
+                          handleUpdateWidget(w.instanceId, { minHeightPx: undefined }, false);
+                        }
+                      }}
+                      title={
+                        isEn
+                          ? 'Drag bottom edge to resize height (double-click to reset)'
+                          : 'لبه پایینی را بکشید تا ارتفاع تغییر کند (دابل‌کلیک برای بازنشانی)'
+                      }
+                      className="flex items-center justify-center absolute bottom-0 left-4 right-4 h-2.5 cursor-ns-resize group/hbz z-10"
+                    >
+                      <span className="h-1 w-12 rounded-sm bg-transparent group-hover/hbz:bg-indigo-500/70 transition-colors" />
+                    </div>
+                    <div
+                      onPointerDown={(e) => handleStartWidgetResize(e, w, 'corner')}
+                      title={
+                        isEn
+                          ? 'Drag corner to resize width & height'
+                          : 'گوشه را بکشید تا عرض و ارتفاع تغییر کند'
+                      }
+                      className={`hidden lg:flex items-end justify-center absolute bottom-0.5 ${
+                        isEn ? 'right-0.5 cursor-nwse-resize' : 'left-0.5 cursor-nesw-resize'
+                      } w-4 h-4 z-20 opacity-40 group-hover/card:opacity-100 transition-opacity`}
+                    >
+                      <svg
+                        width="10"
+                        height="10"
+                        viewBox="0 0 10 10"
+                        className={`${isLightMode ? 'text-slate-500' : 'text-slate-400'} ${isEn ? '' : '-scale-x-100'}`}
+                        aria-hidden="true"
+                      >
+                        <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
+                    </div>
+                  </>
+                )}
               </section>
             );
           })}

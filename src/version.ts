@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.559.0';
+export const APP_VERSION = '1.559.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.559.1',
+    releaseDate: '2026-12-06',
+    type: 'patch',
+    title: 'محدودسازی ابزارهای تنظیم ویجت به حالت چیدمان، رفع سرریز دکمه‌ها و افزودن دکمه رفرش مستقل هر ویجت',
+    title_en: 'Edit-Only Widget Controls, Card Overflow Fix & Independent Per-Widget Refresh Button',
+    changes: [
+      'افزودن دکمه کوچک بروزرسانی مستقل (`RefreshCw`) در گوشه بالای هر ویجت در **`HomeDashboardView.tsx`** برای دریافت مجدد دیتای همان ویجت به‌صورت منفرد و بدون بچ‌شدن با سایر ویجت‌ها یا قفل‌کردن دکمه رفرش کلی داشبورد.',
+      'نمایش اختصاصی کنترل‌های تنظیم ویجت شامل بازه زمان اتوفچ، تغییر نوع نمودار، دکمه تنظیمات (`Settings2`)، دراور تنظیمات اختصاصی، دستگیره جابجایی، دکمه‌های تغییر اندازه/ترتیب/حذف و هندل‌های تغییر سایز لبه‌ای فقط هنگام فعال بودن حالت **چیدمان و ویرایش (`Customize Layout`)** جهت پاک‌سازی نمای عادی داشبورد.',
+      'رفع ریشه‌ای سرریز افقی دکمه‌ها به بیرون کادر ویجت‌ها در حالت **`Customize Layout`** با حذف `shrink-0` از نوار ابزار کنترلی، افزودن `min-w-0 max-w-full overflow-hidden` روی کارت‌ها، ردیف‌بندی خودکار نوار ویرایش (`flex-wrap`) و محدودسازی عرض دراورهای داخلی در ستون‌های باریک `1x` (همراه با بستن خودکار دراورها هنگام خروج از حالت ویرایش).'
+    ],
+    changes_en: [
+      'Added a compact independent **Refresh** button (`RefreshCw`) in the top corner of each widget card in **`HomeDashboardView.tsx`** to re-fetch live telemetry solely for that widget without batching all widgets or spinning the global dashboard refresh button.',
+      'Gated all per-widget customization controls — auto-fetch interval selector, chart mode switcher, settings gear (`Settings2`), configuration drawers, drag handle, width/order/delete buttons, and edge/corner resize handles — strictly behind **`Customize Layout`** mode (`isEditMode`) for a clean read-only dashboard view.',
+      'Fixed horizontal button overflow beyond widget card borders in **`Customize Layout`** mode by removing `shrink-0` from the widget control wrapper, adding `min-w-0 max-w-full overflow-hidden` on grid cards, wrapping controls onto a dedicated bounded edit toolbar row, constraining config drawer inputs/selects inside `1x` columns, and auto-closing open drawers on exit.'
+    ]
+  },
   {
     version: '1.559.0',
     releaseDate: '2026-12-06',
