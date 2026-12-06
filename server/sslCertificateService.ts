@@ -688,6 +688,71 @@ function buildSummary(items: SslCertificateItem[]): SslCertificatesSummary {
   };
 }
 
+export async function getScopedSslCertificatesTelemetry(
+  policy: any,
+  isSuperAdmin: boolean
+) {
+  const all = (await getSslCertificatesFromDb()) as SslCertificateItem[];
+  const hydrated = all
+    .map(hydrateSslRecord)
+    .filter((c) => isItemInPolicyScope(c.id, policy, isSuperAdmin));
+
+  const summary = buildSummary(hydrated);
+
+  const severityOrder: Record<SslCertificateStatus, number> = {
+    expired: 0,
+    check_failed: 1,
+    critical: 2,
+    expiring_soon: 3,
+    valid: 4,
+    inactive: 5,
+  };
+
+  const sorted = [...hydrated].sort((a, b) => {
+    const sa = severityOrder[a.status] ?? 9;
+    const sb = severityOrder[b.status] ?? 9;
+    if (sa !== sb) return sa - sb;
+    const da = a.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+    const db = b.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+    if (da !== db) return da - db;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+
+  const activeMonitored = Math.max(0, summary.total - summary.inactive);
+  const healthyPct =
+    activeMonitored > 0
+      ? Math.round((summary.valid / activeMonitored) * 1000) / 10
+      : summary.total === 0
+      ? 100
+      : 0;
+
+  return {
+    total: summary.total,
+    validCount: summary.valid,
+    expiringSoonCount: summary.expiring_soon,
+    criticalCount: summary.critical,
+    expiredCount: summary.expired,
+    checkFailedCount: summary.check_failed,
+    inactiveCount: summary.inactive,
+    attentionCount: summary.expired + summary.critical + summary.expiring_soon + summary.check_failed,
+    healthyPct,
+    lastGlobalCheckAt: summary.lastGlobalCheckAt || null,
+    certificates: sorted.slice(0, 30).map((c) => ({
+      id: c.id,
+      title: c.title,
+      domain: c.domain || c.subjectCN || c.title,
+      port: c.port || 443,
+      sourceType: c.sourceType,
+      status: c.status,
+      daysRemaining: c.daysRemaining ?? null,
+      validTo: c.validTo || null,
+      issuerCN: c.issuerCN || c.issuerOrg || '',
+      environment: c.environment || '',
+      lastCheckError: c.lastCheckError || '',
+    })),
+  };
+}
+
 async function performSingleCertificateCheck(
   cert: SslCertificateItem,
   triggeredBy: string

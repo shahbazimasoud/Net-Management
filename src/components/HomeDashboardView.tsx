@@ -33,12 +33,16 @@ import {
   Filter,
   Mail,
   Cpu,
+  Shield,
+  FileText,
+  Award,
 } from 'lucide-react';
 import {
   AccessPolicy,
   AdLockedUsersWidgetData,
   AdPasswordExpiredWidgetData,
   AdPasswordExpiringWidgetData,
+  ContractsOverviewWidgetData,
   DevicesStatusWidgetData,
   ExchangeMailboxOver5GbWidgetData,
   ForticlientTopDurationsWidgetData,
@@ -52,8 +56,10 @@ import {
   HomeWidgetConfig,
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
+  LicensesOverviewWidgetData,
   PanelHostResourcesWidgetData,
   ServersFleetWidgetData,
+  SslCertificatesWidgetData,
   UserHomeDashboardLayout,
 } from '../types';
 import { AuthUser, useAuth } from '../context/AuthContext';
@@ -99,6 +105,9 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewServersWidget: true,
   canViewAdWidgets: false,
   canViewFortigateWidgets: false,
+  canViewSslWidget: true,
+  canViewContractsWidget: true,
+  canViewLicensesWidget: true,
 };
 
 function hasPersianChars(value: unknown): boolean {
@@ -396,6 +405,89 @@ function exportHomeDashboardHtmlReport(params: {
                 isEn ? 'Total' : 'کل'
               }</th></tr></thead><tbody>${rows}</tbody></table>`
             : `<p class="muted">${isEn ? 'No active user traffic recorded.' : 'مصرف ترافیکی ثبت نشده است.'}</p>`;
+        } else if (w.widgetId === 'ssl_certificates') {
+          const rows = (d.certificates || [])
+            .slice(0, 15)
+            .map(
+              (c: any) =>
+                `<tr><td>${escapeHtmlStr(c.title)}</td><td>${escapeHtmlStr(
+                  c.domain
+                )}</td><td>${escapeHtmlStr(c.status)}</td><td>${
+                  c.daysRemaining !== null && c.daysRemaining !== undefined ? `${c.daysRemaining}d` : '—'
+                }</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Total' : 'کل'}: <strong>${d.total}</strong> · ${
+            isEn ? 'Valid' : 'معتبر'
+          }: <strong style="color:#16a34a">${d.validCount}</strong> · ${
+            isEn ? 'Expiring/Critical' : 'نزدیک انقضا/بحرانی'
+          }: <strong style="color:#d97706">${
+            (d.expiringSoonCount || 0) + (d.criticalCount || 0)
+          }</strong> · ${isEn ? 'Expired/Failed' : 'منقضی/خطا'}: <strong style="color:#dc2626">${
+            (d.expiredCount || 0) + (d.checkFailedCount || 0)
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Title' : 'عنوان'}</th><th>${
+                  isEn ? 'Domain' : 'دامنه'
+                }</th><th>${isEn ? 'Status' : 'وضعیت'}</th><th>${
+                  isEn ? 'Remaining' : 'باقیمانده'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'contracts_overview') {
+          const rows = (d.items || [])
+            .slice(0, 15)
+            .map(
+              (c: any) =>
+                `<tr><td>${escapeHtmlStr(c.title)}</td><td>${escapeHtmlStr(
+                  c.vendorName
+                )}</td><td>${escapeHtmlStr(c.status)}</td><td>${escapeHtmlStr(c.endDate || '—')}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Total Contracts' : 'کل قراردادها'}: <strong>${
+            d.total
+          }</strong> · ${isEn ? 'Active' : 'فعال'}: <strong style="color:#16a34a">${
+            d.activeCount
+          }</strong> · ${isEn ? 'Expiring Soon' : 'نزدیک سررسید'}: <strong style="color:#d97706">${
+            d.expiringSoonCount
+          }</strong> · ${isEn ? 'Expired' : 'منقضی'}: <strong style="color:#dc2626">${
+            d.expiredCount
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Contract' : 'قرارداد'}</th><th>${
+                  isEn ? 'Vendor' : 'تأمین‌کننده'
+                }</th><th>${isEn ? 'Status' : 'وضعیت'}</th><th>${
+                  isEn ? 'End Date' : 'پایان'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'licenses_overview') {
+          const rows = (d.items || [])
+            .slice(0, 15)
+            .map(
+              (l: any) =>
+                `<tr><td>${escapeHtmlStr(l.title)}</td><td>${escapeHtmlStr(
+                  l.vendor
+                )}</td><td>${escapeHtmlStr(l.status)}</td><td>${escapeHtmlStr(l.endDate || '—')}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Total Licenses' : 'کل لایسنس‌ها'}: <strong>${
+            d.total
+          }</strong> · ${isEn ? 'Active' : 'فعال'}: <strong style="color:#16a34a">${
+            d.activeCount
+          }</strong> · ${isEn ? 'Expiring Soon' : 'نزدیک انقضا'}: <strong style="color:#d97706">${
+            d.expiringSoonCount
+          }</strong> · ${isEn ? 'Expired' : 'منقضی'}: <strong style="color:#dc2626">${
+            d.expiredCount
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'License' : 'لایسنس'}</th><th>${
+                  isEn ? 'Vendor' : 'سازنده'
+                }</th><th>${isEn ? 'Status' : 'وضعیت'}</th><th>${
+                  isEn ? 'End Date' : 'پایان'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
         }
       }
 
@@ -458,6 +550,9 @@ const INSTANT_LOCAL_WIDGET_IDS = new Set<string>([
   'panel_host_resources',
   'devices_status',
   'servers_fleet',
+  'ssl_certificates',
+  'contracts_overview',
+  'licenses_overview',
 ]);
 
 function splitWidgetTiers(widgets: HomeWidgetConfig[]): {
@@ -560,13 +655,14 @@ const DashboardWidgetShimmerBody: React.FC<{
 };
 
 const PRE_LAYOUT_SHIMMER_CARDS: Array<{ span: string; mode: HomeWidgetChartMode }> = [
-  { span: 'lg:col-span-2', mode: 'number' },
+  { span: 'md:col-span-2 lg:col-span-2', mode: 'number' },
   { span: 'lg:col-span-1', mode: 'donut' },
   { span: 'lg:col-span-1', mode: 'bar' },
+  { span: 'lg:col-span-1', mode: 'donut' },
+  { span: 'md:col-span-2 lg:col-span-2', mode: 'bar' },
+  { span: 'lg:col-span-1', mode: 'number' },
   { span: 'lg:col-span-1', mode: 'donut' },
   { span: 'lg:col-span-1', mode: 'number' },
-  { span: 'lg:col-span-2', mode: 'table' },
-  { span: 'lg:col-span-1', mode: 'bar' },
 ];
 
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
@@ -1041,8 +1137,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const startY = e.clientY;
     const startWidth = cardRect.width;
     const startHeight = cardRect.height;
-    const gridWidth = gridRect?.width || startWidth * 3;
-    const singleColWidth = Math.max(200, (gridWidth - 32) / 3);
+    const gridWidth = gridRect?.width || startWidth * 4;
+    const singleColWidth = Math.max(160, (gridWidth - 48) / 4);
     const horizontalEdge: 'left' | 'right' =
       direction === 'corner' ? (isEn ? 'right' : 'left') : direction === 'left' ? 'left' : 'right';
     const allowHorizontal = direction === 'left' || direction === 'right' || direction === 'corner';
@@ -1068,9 +1164,16 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           horizontalEdge === 'right'
             ? moveEv.clientX - startX
             : startX - moveEv.clientX;
-        const projectedWidth = Math.max(180, startWidth + expandDx);
+        const projectedWidth = Math.max(160, startWidth + expandDx);
         const colRatio = projectedWidth / singleColWidth;
-        nextSize = colRatio >= 2.4 ? '3' : colRatio >= 1.42 ? '2' : '1';
+        nextSize =
+          colRatio >= 3.4
+            ? '4'
+            : colRatio >= 2.4
+            ? '3'
+            : colRatio >= 1.42
+            ? '2'
+            : '1';
       }
 
       if (allowVertical) {
@@ -1176,7 +1279,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
   if (!canAccessHome || !permissions.canViewHomeDashboard) {
     return (
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-10" dir={isEn ? 'ltr' : 'rtl'}>
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-10" dir={isEn ? 'ltr' : 'rtl'}>
         <div className={`rounded-xl border p-8 text-center max-w-2xl mx-auto space-y-3 ${surfaceBg}`}>
           <div className="w-12 h-12 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
@@ -1760,6 +1863,635 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             isLightMode={isLightMode}
             isEn={isEn}
             onTileClick={(tile) => jumpOs(tile.statusLabelEn.toLowerCase())}
+          />
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'ssl_certificates') {
+      const ssl = res.data as SslCertificatesWidgetData;
+      const canJumpSsl = isTabAllowed('ssl-certificates', effectivePolicy, currentUser);
+      const jumpSsl = () => {
+        if (canJumpSsl) onNavigateTab('ssl-certificates');
+      };
+
+      const statusItems: HomeChartDatum[] = [
+        { key: 'valid', labelEn: 'Valid', labelFa: 'معتبر', value: ssl.validCount, color: '#16A34A' },
+        { key: 'expiring_soon', labelEn: 'Expiring ≤30d', labelFa: 'نزدیک انقضا', value: ssl.expiringSoonCount, color: '#D97706' },
+        { key: 'critical', labelEn: 'Critical ≤7d', labelFa: 'بحرانی ≤۷ روز', value: ssl.criticalCount, color: '#EA580C' },
+        { key: 'expired', labelEn: 'Expired', labelFa: 'منقضی‌شده', value: ssl.expiredCount, color: '#DC2626' },
+        { key: 'check_failed', labelEn: 'Check Failed', labelFa: 'خطای بررسی', value: ssl.checkFailedCount, color: '#9333EA' },
+      ].filter((x) => x.value > 0 || ssl.total === 0);
+
+      const healthColor =
+        ssl.expiredCount > 0 || ssl.criticalCount > 0
+          ? '#DC2626'
+          : ssl.expiringSoonCount > 0 || ssl.checkFailedCount > 0
+          ? '#D97706'
+          : '#16A34A';
+
+      const urgentCerts = (ssl.certificates || [])
+        .filter((c) => c.status !== 'valid' && c.status !== 'inactive')
+        .slice(0, 4);
+
+      const renderUrgentSslRows = () => {
+        if (ssl.total === 0) {
+          return (
+            <div className={`py-2 text-center text-[11px] ${textMuted}`}>
+              {isEn ? 'No SSL certificates configured yet.' : 'هنوز گواهینامه SSL ثبت نشده است.'}
+            </div>
+          );
+        }
+        if (urgentCerts.length === 0) {
+          return (
+            <div className={`pt-2 border-t flex items-center gap-1.5 text-[11px] text-emerald-500 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'All monitored certificates are healthy.' : 'تمامی گواهینامه‌های تحت پایش معتبر هستند.'}</span>
+            </div>
+          );
+        }
+        return (
+          <div className={`pt-2.5 border-t space-y-1.5 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+            <div className={`text-[10px] font-semibold uppercase tracking-wider ${textMuted}`}>
+              {isEn ? 'Certificates Needing Attention' : 'گواهینامه‌های نیازمند بررسی'}
+            </div>
+            <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+              {urgentCerts.map((cert) => {
+                const daysText =
+                  cert.status === 'check_failed'
+                    ? isEn
+                      ? 'Failed'
+                      : 'خطا'
+                    : cert.daysRemaining === null
+                    ? '—'
+                    : cert.daysRemaining < 0
+                    ? isEn
+                      ? `${Math.abs(cert.daysRemaining)}d ago`
+                      : `${Math.abs(cert.daysRemaining).toLocaleString('fa-IR')} روز قبل`
+                    : isEn
+                    ? `${cert.daysRemaining}d left`
+                    : `${cert.daysRemaining.toLocaleString('fa-IR')} روز`;
+                const toneColor =
+                  cert.status === 'expired' || cert.status === 'critical'
+                    ? 'text-rose-500'
+                    : cert.status === 'check_failed'
+                    ? 'text-purple-500'
+                    : 'text-amber-500';
+                return (
+                  <button
+                    key={cert.id}
+                    type="button"
+                    onClick={jumpSsl}
+                    disabled={!canJumpSsl}
+                    className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                      canJumpSsl ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                    }`}
+                  >
+                    <span className={`truncate font-medium ${textPrimary}`}>{cert.domain || cert.title}</span>
+                    <span className={`shrink-0 font-mono tabular-nums text-[11px] font-semibold ${toneColor}`}>
+                      {daysText}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      };
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: ssl.healthyPct,
+                displayValue: `${ssl.healthyPct}%`,
+                labelEn: 'Valid SSL',
+                labelFa: 'معتبر',
+                color: healthColor,
+              }}
+              stats={[
+                { key: 'total', labelEn: 'Total', labelFa: 'کل', value: ssl.total, onClick: jumpSsl },
+                {
+                  key: 'valid',
+                  labelEn: 'Valid',
+                  labelFa: 'سالم',
+                  value: ssl.validCount,
+                  color: '#16A34A',
+                  onClick: jumpSsl,
+                },
+                {
+                  key: 'attention',
+                  labelEn: 'Alert',
+                  labelFa: 'هشدار',
+                  value: ssl.attentionCount,
+                  color: ssl.attentionCount > 0 ? healthColor : '#64748B',
+                  onClick: jumpSsl,
+                },
+              ]}
+              stackedItems={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpSsl}
+            />
+            {renderUrgentSslRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={statusItems}
+              centerValue={ssl.total}
+              centerLabelEn="SSL Certs"
+              centerLabelFa="گواهینامه"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpSsl}
+            />
+            {urgentCerts.length > 0 && renderUrgentSslRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            <HomeBarChart
+              items={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No SSL certificates registered"
+              emptyLabelFa="گواهینامه‌ای ثبت نشده است"
+              onItemClick={jumpSsl}
+            />
+            {urgentCerts.length > 0 && renderUrgentSslRows()}
+          </div>
+        );
+      }
+
+      const tiles: HomeStatusTileItem[] = (ssl.certificates || []).map((cert) => ({
+        key: cert.id,
+        label: cert.domain || cert.title,
+        meta:
+          cert.daysRemaining !== null
+            ? cert.daysRemaining < 0
+              ? isEn
+                ? `Expired ${Math.abs(cert.daysRemaining)}d`
+                : `${Math.abs(cert.daysRemaining)} روز منقضی`
+              : `${cert.daysRemaining}d`
+            : cert.status,
+        color:
+          cert.status === 'valid'
+            ? '#16A34A'
+            : cert.status === 'expiring_soon'
+            ? '#D97706'
+            : cert.status === 'critical'
+            ? '#EA580C'
+            : cert.status === 'expired'
+            ? '#DC2626'
+            : cert.status === 'check_failed'
+            ? '#9333EA'
+            : '#64748B',
+        statusLabelEn: cert.status.replace('_', ' ').toUpperCase(),
+        statusLabelFa:
+          cert.status === 'valid'
+            ? 'معتبر'
+            : cert.status === 'expiring_soon'
+            ? 'نزدیک انقضا'
+            : cert.status === 'critical'
+            ? 'بحرانی'
+            : cert.status === 'expired'
+            ? 'منقضی'
+            : cert.status === 'check_failed'
+            ? 'خطا'
+            : 'غیرفعال',
+      }));
+
+      return (
+        <div className="space-y-4">
+          <HomeColumnChart
+            items={statusItems}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onItemClick={jumpSsl}
+          />
+          <HomeStatusMatrix
+            items={tiles}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onTileClick={jumpSsl}
+          />
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'contracts_overview') {
+      const cnt = res.data as ContractsOverviewWidgetData;
+      const canJumpContracts = isTabAllowed('contracts', effectivePolicy, currentUser);
+      const jumpContracts = () => {
+        if (canJumpContracts) onNavigateTab('contracts');
+      };
+
+      const statusItems: HomeChartDatum[] = [
+        { key: 'active', labelEn: 'Active', labelFa: 'فعال', value: cnt.activeCount, color: '#16A34A' },
+        { key: 'in_renewal', labelEn: 'In Renewal', labelFa: 'در حال تمدید', value: cnt.inRenewalCount, color: '#0891B2' },
+        { key: 'expiring_soon', labelEn: 'Expiring ≤45d', labelFa: 'نزدیک سررسید', value: cnt.expiringSoonCount, color: '#D97706' },
+        { key: 'expired', labelEn: 'Expired', labelFa: 'منقضی‌شده', value: cnt.expiredCount, color: '#DC2626' },
+      ].filter((x) => x.value > 0 || cnt.total === 0);
+
+      const healthColor =
+        cnt.expiredCount > 0 ? '#DC2626' : cnt.expiringSoonCount > 0 ? '#D97706' : '#16A34A';
+
+      const formatPrimaryCost = () => {
+        const activeEntries = (cnt.costByCurrency || []).filter((c) => c.totalCost > 0);
+        if (activeEntries.length === 0) return null;
+        return activeEntries
+          .slice(0, 2)
+          .map((c) => `${Math.round(c.activeCost || c.totalCost).toLocaleString(isEn ? 'en-US' : 'fa-IR')} ${c.currency}`)
+          .join(' · ');
+      };
+      const costSummary = formatPrimaryCost();
+      const attentionItems = (cnt.items || [])
+        .filter((i) => i.status === 'expired' || i.status === 'expiring_soon' || i.status === 'in_renewal')
+        .slice(0, 4);
+
+      const renderContractFooter = () => (
+        <div className={`pt-2.5 border-t space-y-1.5 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+          {costSummary && (
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className={textMuted}>{isEn ? 'Active Value:' : 'ارزش قراردادهای فعال:'}</span>
+              <span className={`font-mono tabular-nums font-semibold truncate ${textPrimary}`}>{costSummary}</span>
+            </div>
+          )}
+          {attentionItems.length > 0 ? (
+            <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+              {attentionItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={jumpContracts}
+                  disabled={!canJumpContracts}
+                  className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                    canJumpContracts ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                  }`}
+                >
+                  <span className={`truncate font-medium ${textPrimary}`}>{item.title}</span>
+                  <span
+                    className={`shrink-0 font-mono tabular-nums text-[11px] font-semibold ${
+                      item.status === 'expired'
+                        ? 'text-rose-500'
+                        : item.status === 'in_renewal'
+                        ? 'text-cyan-500'
+                        : 'text-amber-500'
+                    }`}
+                  >
+                    {item.daysRemaining === null
+                      ? item.endDate
+                      : item.daysRemaining < 0
+                      ? isEn
+                        ? `${Math.abs(item.daysRemaining)}d ago`
+                        : `${Math.abs(item.daysRemaining).toLocaleString('fa-IR')} روز قبل`
+                      : isEn
+                      ? `${item.daysRemaining}d`
+                      : `${item.daysRemaining.toLocaleString('fa-IR')} روز`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            cnt.total > 0 && (
+              <div className="text-[11px] text-emerald-500">
+                {isEn ? 'No contracts currently overdue.' : 'قرارداد سررسیدگذشته‌ای وجود ندارد.'}
+              </div>
+            )
+          )}
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: cnt.compliancePct,
+                displayValue: `${cnt.compliancePct}%`,
+                labelEn: 'Active',
+                labelFa: 'فعال',
+                color: healthColor,
+              }}
+              stats={[
+                { key: 'total', labelEn: 'Total', labelFa: 'کل', value: cnt.total, onClick: jumpContracts },
+                {
+                  key: 'active',
+                  labelEn: 'Active',
+                  labelFa: 'فعال',
+                  value: cnt.activeCount,
+                  color: '#16A34A',
+                  onClick: jumpContracts,
+                },
+                {
+                  key: 'attention',
+                  labelEn: 'Due / Exp',
+                  labelFa: 'سررسید',
+                  value: cnt.attentionCount,
+                  color: cnt.attentionCount > 0 ? healthColor : '#64748B',
+                  onClick: jumpContracts,
+                },
+              ]}
+              stackedItems={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpContracts}
+            />
+            {renderContractFooter()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={statusItems}
+              centerValue={cnt.total}
+              centerLabelEn="Contracts"
+              centerLabelFa="قرارداد"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpContracts}
+            />
+            {(costSummary || attentionItems.length > 0) && renderContractFooter()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            <HomeBarChart
+              items={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No contracts registered"
+              emptyLabelFa="قراردادی ثبت نشده است"
+              onItemClick={jumpContracts}
+            />
+            {(costSummary || attentionItems.length > 0) && renderContractFooter()}
+          </div>
+        );
+      }
+
+      const tiles: HomeStatusTileItem[] = (cnt.items || []).map((c) => ({
+        key: c.id,
+        label: c.title,
+        meta: c.vendorName ? `${c.vendorName} · ${c.endDate}` : c.endDate,
+        color:
+          c.status === 'active'
+            ? '#16A34A'
+            : c.status === 'in_renewal'
+            ? '#0891B2'
+            : c.status === 'expiring_soon'
+            ? '#D97706'
+            : c.status === 'expired'
+            ? '#DC2626'
+            : '#64748B',
+        statusLabelEn: c.status.replace('_', ' ').toUpperCase(),
+        statusLabelFa:
+          c.status === 'active'
+            ? 'فعال'
+            : c.status === 'in_renewal'
+            ? 'در حال تمدید'
+            : c.status === 'expiring_soon'
+            ? 'نزدیک سررسید'
+            : c.status === 'expired'
+            ? 'منقضی‌شده'
+            : 'غیرفعال',
+      }));
+
+      return (
+        <div className="space-y-4">
+          <HomeColumnChart
+            items={statusItems}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onItemClick={jumpContracts}
+          />
+          <HomeStatusMatrix
+            items={tiles}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onTileClick={jumpContracts}
+          />
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'licenses_overview') {
+      const lic = res.data as LicensesOverviewWidgetData;
+      const canJumpLicenses = isTabAllowed('licenses', effectivePolicy, currentUser);
+      const jumpLicenses = () => {
+        if (canJumpLicenses) onNavigateTab('licenses');
+      };
+
+      const statusItems: HomeChartDatum[] = [
+        { key: 'active', labelEn: 'Active', labelFa: 'فعال', value: lic.activeCount, color: '#16A34A' },
+        { key: 'expiring_soon', labelEn: 'Expiring ≤30d', labelFa: 'نزدیک انقضا', value: lic.expiringSoonCount, color: '#D97706' },
+        { key: 'expired', labelEn: 'Expired', labelFa: 'منقضی‌شده', value: lic.expiredCount, color: '#DC2626' },
+        { key: 'suspended', labelEn: 'Suspended', labelFa: 'معلق', value: lic.suspendedCount, color: '#9333EA' },
+      ].filter((x) => x.value > 0 || lic.total === 0);
+
+      const vendorItems: HomeChartDatum[] =
+        lic.byVendor && lic.byVendor.length > 0
+          ? lic.byVendor.slice(0, 6).map((v, i) => ({
+              key: `v-${i}`,
+              labelEn: v.vendor,
+              labelFa: v.vendor,
+              value: v.count,
+              color: ['#4F46E5', '#0891B2', '#16A34A', '#D97706', '#7C3AED', '#DC2626'][i % 6],
+            }))
+          : statusItems;
+
+      const healthColor =
+        lic.expiredCount > 0 ? '#DC2626' : lic.expiringSoonCount > 0 || lic.suspendedCount > 0 ? '#D97706' : '#16A34A';
+
+      const attentionItems = (lic.items || [])
+        .filter((i) => i.status === 'expired' || i.status === 'expiring_soon' || i.status === 'suspended')
+        .slice(0, 4);
+
+      const costSummary = (() => {
+        const activeEntries = (lic.costByCurrency || []).filter((c) => c.totalCost > 0);
+        if (activeEntries.length === 0) return null;
+        return activeEntries
+          .slice(0, 2)
+          .map((c) => `${Math.round(c.activeCost || c.totalCost).toLocaleString(isEn ? 'en-US' : 'fa-IR')} ${c.currency}`)
+          .join(' · ');
+      })();
+
+      const renderLicenseFooter = () => (
+        <div className={`pt-2.5 border-t space-y-1.5 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+          {costSummary && (
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className={textMuted}>{isEn ? 'Active Cost:' : 'ارزش لایسنس‌های فعال:'}</span>
+              <span className={`font-mono tabular-nums font-semibold truncate ${textPrimary}`}>{costSummary}</span>
+            </div>
+          )}
+          {attentionItems.length > 0 ? (
+            <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+              {attentionItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={jumpLicenses}
+                  disabled={!canJumpLicenses}
+                  className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                    canJumpLicenses ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                  }`}
+                >
+                  <span className={`truncate font-medium ${textPrimary}`}>{item.title}</span>
+                  <span
+                    className={`shrink-0 font-mono tabular-nums text-[11px] font-semibold ${
+                      item.status === 'expired' ? 'text-rose-500' : 'text-amber-500'
+                    }`}
+                  >
+                    {item.daysRemaining === null
+                      ? item.endDate
+                      : item.daysRemaining < 0
+                      ? isEn
+                        ? `${Math.abs(item.daysRemaining)}d ago`
+                        : `${Math.abs(item.daysRemaining).toLocaleString('fa-IR')} روز قبل`
+                      : isEn
+                      ? `${item.daysRemaining}d`
+                      : `${item.daysRemaining.toLocaleString('fa-IR')} روز`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            lic.total > 0 && (
+              <div className="text-[11px] text-emerald-500">
+                {isEn ? 'All active licenses are within valid terms.' : 'تمامی لایسنس‌ها در دوره اعتبار قرار دارند.'}
+              </div>
+            )
+          )}
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: lic.compliancePct,
+                displayValue: `${lic.compliancePct}%`,
+                labelEn: 'Valid',
+                labelFa: 'معتبر',
+                color: healthColor,
+              }}
+              stats={[
+                { key: 'total', labelEn: 'Total', labelFa: 'کل', value: lic.total, onClick: jumpLicenses },
+                {
+                  key: 'active',
+                  labelEn: 'Active',
+                  labelFa: 'فعال',
+                  value: lic.activeCount,
+                  color: '#16A34A',
+                  onClick: jumpLicenses,
+                },
+                {
+                  key: 'attention',
+                  labelEn: 'Expiring',
+                  labelFa: 'هشدار',
+                  value: lic.attentionCount,
+                  color: lic.attentionCount > 0 ? healthColor : '#64748B',
+                  onClick: jumpLicenses,
+                },
+              ]}
+              stackedItems={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpLicenses}
+            />
+            {renderLicenseFooter()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={statusItems}
+              centerValue={lic.total}
+              centerLabelEn="Licenses"
+              centerLabelFa="لایسنس"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpLicenses}
+            />
+            {(costSummary || attentionItems.length > 0) && renderLicenseFooter()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            <HomeBarChart
+              items={vendorItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No licenses registered"
+              emptyLabelFa="لایسنسی ثبت نشده است"
+              onItemClick={jumpLicenses}
+            />
+            {(costSummary || attentionItems.length > 0) && renderLicenseFooter()}
+          </div>
+        );
+      }
+
+      const tiles: HomeStatusTileItem[] = (lic.items || []).map((item) => ({
+        key: item.id,
+        label: item.title,
+        meta: item.vendor ? `${item.vendor} · ${item.endDate}` : item.endDate,
+        color:
+          item.status === 'active'
+            ? '#16A34A'
+            : item.status === 'expiring_soon'
+            ? '#D97706'
+            : item.status === 'expired'
+            ? '#DC2626'
+            : item.status === 'suspended'
+            ? '#9333EA'
+            : '#64748B',
+        statusLabelEn: item.status.replace('_', ' ').toUpperCase(),
+        statusLabelFa:
+          item.status === 'active'
+            ? 'فعال'
+            : item.status === 'expiring_soon'
+            ? 'نزدیک انقضا'
+            : item.status === 'expired'
+            ? 'منقضی'
+            : item.status === 'suspended'
+            ? 'معلق'
+            : 'تمدیدشده',
+      }));
+
+      return (
+        <div className="space-y-4">
+          <HomeColumnChart
+            items={statusItems}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onItemClick={jumpLicenses}
+          />
+          <HomeStatusMatrix
+            items={tiles}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            onTileClick={jumpLicenses}
           />
         </div>
       );
@@ -3136,7 +3868,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   };
 
   return (
-    <div dir={isEn ? 'ltr' : 'rtl'} className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 pb-10">
+    <div dir={isEn ? 'ltr' : 'rtl'} className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 pb-10">
       {/* Workspace Header */}
       <div className={`rounded-xl border p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 ${surfaceBg}`}>
         <div className="min-w-0 space-y-1">
@@ -3329,9 +4061,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         </div>
       )}
 
-      {/* Initial Pre-Layout Shimmer Skeleton Grid (6 cards) */}
+      {/* Initial Pre-Layout Shimmer Skeleton Grid (4 columns) */}
       {loadingLayout ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {PRE_LAYOUT_SHIMMER_CARDS.map((card, idx) => (
             <div
               key={idx}
@@ -3395,7 +4127,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       ) : (
         <div
           ref={gridContainerRef}
-          className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch"
         >
           {layout.widgets.map((w, idx) => {
             const def = HOME_WIDGET_CATALOG.find((c) => c.widgetId === w.widgetId);
@@ -3404,6 +4136,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? Cpu
                 : w.widgetId === 'servers_fleet'
                 ? Server
+                : w.widgetId === 'ssl_certificates'
+                ? Shield
+                : w.widgetId === 'contracts_overview'
+                ? FileText
+                : w.widgetId === 'licenses_overview'
+                ? Award
                 : w.widgetId === 'ad_locked_users'
                 ? Lock
                 : w.widgetId === 'ad_password_expiring'
@@ -3446,10 +4184,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               : w.minHeightPx;
 
             const colSpanClass =
-              activeSize === '3'
-                ? 'lg:col-span-3'
+              activeSize === '4'
+                ? 'md:col-span-2 lg:col-span-4'
+                : activeSize === '3'
+                ? 'md:col-span-2 lg:col-span-3'
                 : activeSize === '2'
-                ? 'lg:col-span-2'
+                ? 'md:col-span-2 lg:col-span-2'
                 : 'lg:col-span-1';
 
             const modeButtons: Array<{ mode: HomeWidgetChartMode; icon: any; titleEn: string; titleFa: string }> = [
@@ -3464,6 +4204,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? 'devices'
                 : w.widgetId === 'servers_fleet' && isTabAllowed('remote-servers', effectivePolicy, currentUser)
                 ? 'remote-linux'
+                : w.widgetId === 'ssl_certificates' && isTabAllowed('ssl-certificates', effectivePolicy, currentUser)
+                ? 'ssl-certificates'
+                : w.widgetId === 'contracts_overview' && isTabAllowed('contracts', effectivePolicy, currentUser)
+                ? 'contracts'
+                : w.widgetId === 'licenses_overview' && isTabAllowed('licenses', effectivePolicy, currentUser)
+                ? 'licenses'
                 : isExchangeWidget && isTabAllowed('helpdesk-users', effectivePolicy, currentUser)
                 ? 'helpdesk-users'
                 : (w.widgetId === 'ad_locked_users' ||
@@ -3524,7 +4270,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     handleReorderWidgetById(sourceId, w.instanceId);
                   }
                 }}
-                className={`${colSpanClass} relative group/card rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
+                className={`${colSpanClass} @container relative group/card rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${surfaceBg} ${
                   isBeingDragged ? 'opacity-45 scale-[0.98] ring-2 ring-indigo-500/50' : ''
                 } ${
                   isDropTarget
@@ -3674,7 +4420,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           type="button"
                           onClick={() =>
                             handleUpdateWidget(w.instanceId, {
-                              size: w.size === '1' ? '2' : w.size === '2' ? '3' : '1',
+                              size:
+                                w.size === '1'
+                                  ? '2'
+                                  : w.size === '2'
+                                  ? '3'
+                                  : w.size === '3'
+                                  ? '4'
+                                  : '1',
                             })
                           }
                           title={isEn ? 'Cycle widget width' : 'تغییر عرض ویجت'}
@@ -3684,7 +4437,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               : 'bg-slate-800 border-slate-700 text-slate-200'
                           }`}
                         >
-                          {w.size === '3' ? '3x' : w.size === '2' ? '2x' : '1x'}
+                          {activeSize}x
                         </button>
                         <button
                           type="button"

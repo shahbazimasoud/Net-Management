@@ -18,6 +18,11 @@ import {
   ExchangeMailboxOver5GbWidgetData,
 } from './helpdeskExchangeMonitorService';
 import type { PanelHostResourcesWidgetData } from '../src/types';
+import { getScopedSslCertificatesTelemetry } from './sslCertificateService';
+import {
+  getScopedContractsTelemetry,
+  getScopedLicensesTelemetry,
+} from './licenseContractService';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,10 +38,13 @@ export type HomeWidgetId =
   | 'fortigate_auth_users'
   | 'forticlient_vpn_users'
   | 'forticlient_top_durations'
-  | 'fortigate_top_bandwidth';
+  | 'fortigate_top_bandwidth'
+  | 'ssl_certificates'
+  | 'contracts_overview'
+  | 'licenses_overview';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
-export type HomeWidgetSize = '1' | '2' | '3';
+export type HomeWidgetSize = '1' | '2' | '3' | '4';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -65,6 +73,9 @@ export interface HomeDashboardPermissions {
   canViewServersWidget: boolean;
   canViewAdWidgets: boolean;
   canViewFortigateWidgets: boolean;
+  canViewSslWidget: boolean;
+  canViewContractsWidget: boolean;
+  canViewLicensesWidget: boolean;
 }
 
 const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
@@ -80,10 +91,13 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'forticlient_vpn_users',
   'forticlient_top_durations',
   'fortigate_top_bandwidth',
+  'ssl_certificates',
+  'contracts_overview',
+  'licenses_overview',
 ]);
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
-const VALID_SIZES = new Set<HomeWidgetSize>(['1', '2', '3']);
+const VALID_SIZES = new Set<HomeWidgetSize>(['1', '2', '3', '4']);
 const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 15, 30, 60, 120, 300]);
 
 export function resolveHomeDashboardUserKey(user: any): string {
@@ -106,6 +120,9 @@ export function resolveHomeDashboardPermissions(
       canViewServersWidget: true,
       canViewAdWidgets: true,
       canViewFortigateWidgets: true,
+      canViewSslWidget: true,
+      canViewContractsWidget: true,
+      canViewLicensesWidget: true,
     };
   }
 
@@ -140,12 +157,19 @@ export function resolveHomeDashboardPermissions(
     Boolean(effectivePolicy?.canViewHelpdeskFortigateMonitor) ||
     Boolean(effectivePolicy?.canViewHelpdeskFortigate);
 
+  const canViewSslWidget = effectivePolicy?.canViewSslCertificates !== false;
+  const canViewContractsWidget = effectivePolicy?.canViewContracts !== false;
+  const canViewLicensesWidget = effectivePolicy?.canViewLicenses !== false;
+
   return {
     canViewHomeDashboard,
     canViewDevicesWidget,
     canViewServersWidget,
     canViewAdWidgets,
     canViewFortigateWidgets,
+    canViewSslWidget,
+    canViewContractsWidget,
+    canViewLicensesWidget,
   };
 }
 
@@ -172,6 +196,12 @@ export function isWidgetPermitted(
     case 'forticlient_top_durations':
     case 'fortigate_top_bandwidth':
       return perms.canViewFortigateWidgets;
+    case 'ssl_certificates':
+      return perms.canViewSslWidget;
+    case 'contracts_overview':
+      return perms.canViewContractsWidget;
+    case 'licenses_overview':
+      return perms.canViewLicensesWidget;
     default:
       return false;
   }
@@ -229,6 +259,30 @@ export function buildStarterHomeLayout(perms: HomeDashboardPermissions): UserHom
       instanceId: 'w-fg-vpn-default',
       widgetId: 'forticlient_vpn_users',
       chartMode: 'donut',
+      size: '1',
+    });
+  }
+  if (perms.canViewSslWidget) {
+    widgets.push({
+      instanceId: 'w-ssl-certs-default',
+      widgetId: 'ssl_certificates',
+      chartMode: 'donut',
+      size: '1',
+    });
+  }
+  if (perms.canViewContractsWidget) {
+    widgets.push({
+      instanceId: 'w-contracts-default',
+      widgetId: 'contracts_overview',
+      chartMode: 'number',
+      size: '1',
+    });
+  }
+  if (perms.canViewLicensesWidget) {
+    widgets.push({
+      instanceId: 'w-licenses-default',
+      widgetId: 'licenses_overview',
+      chartMode: 'number',
       size: '1',
     });
   }
@@ -832,12 +886,21 @@ export async function collectHomeDashboardTelemetry(params: {
   allowedDeviceIds: string[] | null;
   allowedServerIds: string[] | null;
   permissions: HomeDashboardPermissions;
+  effectivePolicy?: any;
+  isSuperAdmin?: boolean;
 }): Promise<{
   collectedAt: string;
   permissions: HomeDashboardPermissions;
   results: Record<string, any>;
 }> {
-  const { requestedWidgets, allowedDeviceIds, allowedServerIds, permissions } = params;
+  const {
+    requestedWidgets,
+    allowedDeviceIds,
+    allowedServerIds,
+    permissions,
+    effectivePolicy,
+    isSuperAdmin = false,
+  } = params;
   const collectedAt = new Date().toISOString();
   const results: Record<string, any> = {};
 
@@ -1143,6 +1206,45 @@ export async function collectHomeDashboardTelemetry(params: {
     }
   }
 
+  let sslWidgetCache: any = null;
+  let sslWidgetError: { errorEn: string; errorFa: string } | null = null;
+  if (neededTypes.has('ssl_certificates') && permissions.canViewSslWidget) {
+    try {
+      sslWidgetCache = await getScopedSslCertificatesTelemetry(effectivePolicy, Boolean(isSuperAdmin));
+    } catch (err: any) {
+      sslWidgetError = {
+        errorEn: String(err?.message || 'Failed to collect SSL certificates summary.'),
+        errorFa: 'خطا در دریافت وضعیت گواهینامه‌های SSL/TLS.',
+      };
+    }
+  }
+
+  let contractsWidgetCache: any = null;
+  let contractsWidgetError: { errorEn: string; errorFa: string } | null = null;
+  if (neededTypes.has('contracts_overview') && permissions.canViewContractsWidget) {
+    try {
+      contractsWidgetCache = getScopedContractsTelemetry(effectivePolicy, Boolean(isSuperAdmin));
+    } catch (err: any) {
+      contractsWidgetError = {
+        errorEn: String(err?.message || 'Failed to collect contracts overview.'),
+        errorFa: 'خطا در دریافت خلاصه قراردادها.',
+      };
+    }
+  }
+
+  let licensesWidgetCache: any = null;
+  let licensesWidgetError: { errorEn: string; errorFa: string } | null = null;
+  if (neededTypes.has('licenses_overview') && permissions.canViewLicensesWidget) {
+    try {
+      licensesWidgetCache = getScopedLicensesTelemetry(effectivePolicy, Boolean(isSuperAdmin));
+    } catch (err: any) {
+      licensesWidgetError = {
+        errorEn: String(err?.message || 'Failed to collect licenses overview.'),
+        errorFa: 'خطا در دریافت خلاصه لایسنس‌ها.',
+      };
+    }
+  }
+
   for (const w of requestedWidgets) {
     if (!w || !VALID_WIDGET_IDS.has(w.widgetId)) continue;
     if (!isWidgetPermitted(w.widgetId, permissions)) {
@@ -1192,6 +1294,63 @@ export async function collectHomeDashboardTelemetry(params: {
         collectedAt,
         data: serversWidgetCache,
       };
+    } else if (w.widgetId === 'ssl_certificates') {
+      if (sslWidgetError || !sslWidgetCache) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: sslWidgetError?.errorEn || 'SSL certificates telemetry unavailable.',
+          errorFa: sslWidgetError?.errorFa || 'اطلاعات گواهینامه‌های SSL در دسترس نیست.',
+        };
+      } else {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: sslWidgetCache,
+        };
+      }
+    } else if (w.widgetId === 'contracts_overview') {
+      if (contractsWidgetError || !contractsWidgetCache) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: contractsWidgetError?.errorEn || 'Contracts overview telemetry unavailable.',
+          errorFa: contractsWidgetError?.errorFa || 'اطلاعات قراردادها در دسترس نیست.',
+        };
+      } else {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: contractsWidgetCache,
+        };
+      }
+    } else if (w.widgetId === 'licenses_overview') {
+      if (licensesWidgetError || !licensesWidgetCache) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: licensesWidgetError?.errorEn || 'Licenses overview telemetry unavailable.',
+          errorFa: licensesWidgetError?.errorFa || 'اطلاعات لایسنس‌ها در دسترس نیست.',
+        };
+      } else {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: licensesWidgetCache,
+        };
+      }
     } else if (
       w.widgetId === 'ad_locked_users' ||
       w.widgetId === 'ad_password_expiring' ||

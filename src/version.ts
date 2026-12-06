@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.555.0';
+export const APP_VERSION = '1.556.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.556.0',
+    releaseDate: '2026-12-05',
+    type: 'minor',
+    title: 'ارتقای گرید داشبورد خانه به ۴ ستون هم‌ردیف و افزودن ویجت‌های گواهینامه‌های SSL، قراردادها و لایسنس‌ها',
+    title_en: '4-Column Home Dashboard Grid Layout & SSL Certificates, Contracts, and Licenses Governance Widgets',
+    changes: [
+      'ارتقای چیدمان داشبورد اختصاصی خانه در **`HomeDashboardView.tsx`** و **`homeDashboardService.ts`** برای قرارگیری تا **۴ ویجت کنار هم** (`1/4`، `2/4`، `3/4` و تمام‌عرض `4/4`) همراه با به‌روزرسانی ریاضی تغییر اندازه با درگ موس، چرخه تغییر سایز، اسکلتون بارگذاری، پشتیبانی کاتالوگ ویجت‌ها (**`HomeWidgetCatalogModal.tsx`**) و ریسپانسیو کانتینری کارت‌ها در **`HomeDashboardCharts.tsx`**.',
+      'پیاده‌سازی سرویس‌های تلمتری زنده و محدوده دسترسی RBAC برای سه ویجت جدید در **`sslCertificateService.ts`** و **`licenseContractService.ts`**: گواهینامه‌های SSL (`ssl_certificates`)، مرور قراردادها (`contracts_overview`) و مرور لایسنس‌ها (`licenses_overview`) با تفکیک وضعیت، مبالغ فعال بر اساس ارز، اقلام نیازمند توجه فوری و هدایت مستقیم به بخش مربوطه.',
+      'افزودن دسته‌بندی **`governance`** («SSL، قرارداد و لایسنس») به کاتالوگ ویجت‌های داشبورد خانه، به‌روزرسانی گزارش خروجی HTML و اعمال فیلترهای دسترسی PostgreSQL بر اساس شناسه و سیاست‌های نقش کاربر.'
+    ],
+    changes_en: [
+      'Upgraded **`HomeDashboardView.tsx`** and **`homeDashboardService.ts`** to a **4-column responsive grid** (`1/4`, `2/4`, `3/4`, and `Full 4/4` widths) with recalibrated horizontal drag-resize thresholds, width cycle toggle, updated shimmer skeletons, 4-column size picker in **`HomeWidgetCatalogModal.tsx`**, and CSS container-query responsiveness in **`HomeDashboardCharts.tsx`**.',
+      'Added scoped live telemetry collectors in **`sslCertificateService.ts`** and **`licenseContractService.ts`** for **`ssl_certificates`**, **`contracts_overview`**, and **`licenses_overview`**, tracking expiry buckets, active/expired counts, multi-currency financial totals, urgent attention items, and one-click drill-down navigation.',
+      'Added the **`governance`** (`SSL, Contracts & Licenses`) filter category in **`HomeWidgetCatalogModal.tsx`**, extended HTML dashboard export cards, and enforced PostgreSQL RBAC permission and per-item target scope checks across server collectors and catalog visibility.'
+    ]
+  },
   {
     version: '1.555.0',
     releaseDate: '2026-12-05',

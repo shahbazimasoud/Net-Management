@@ -25,6 +25,9 @@ import {
   Gauge,
   Mail,
   Cpu,
+  Shield,
+  FileText,
+  Award,
 } from 'lucide-react';
 import {
   HomeDashboardPermissions,
@@ -218,6 +221,48 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '2',
     icon: Gauge,
   },
+  {
+    widgetId: 'ssl_certificates',
+    category: 'governance',
+    titleEn: 'SSL/TLS Certificates Lifecycle',
+    titleFa: 'وضعیت و انقضای گواهینامه‌های SSL',
+    descriptionEn:
+      'Real-time health breakdown of monitored SSL/TLS certificates across valid, expiring soon, critical (≤7d), expired, and failed TLS checks.',
+    descriptionFa:
+      'نمایش لحظه‌ای وضعیت گواهینامه‌های SSL/TLS دامنه و سروری به تفکیک معتبر، نزدیک انقضا، بحرانی (≤۷ روز)، منقضی‌شده و خطای بررسی.',
+    supportedModes: ['donut', 'number', 'bar', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '1',
+    icon: Shield,
+  },
+  {
+    widgetId: 'contracts_overview',
+    category: 'governance',
+    titleEn: 'Contracts & SLA Repository',
+    titleFa: 'خلاصه قراردادها و SLA',
+    descriptionEn:
+      'Active, in-renewal, expiring soon (≤45d), and expired vendor contracts with committed totals and upcoming renewal schedule.',
+    descriptionFa:
+      'پایش وضعیت قراردادهای فعال، در حال تمدید، نزدیک به پایان مهلت (≤۴۵ روز) و منقضی‌شده همراه با ارزش مالی و سررسیدهای پیش‌رو.',
+    supportedModes: ['number', 'donut', 'bar', 'table'],
+    defaultMode: 'number',
+    defaultSize: '1',
+    icon: FileText,
+  },
+  {
+    widgetId: 'licenses_overview',
+    category: 'governance',
+    titleEn: 'Hardware & Software Licenses',
+    titleFa: 'مدیریت لایسنس‌ها و اشتراک‌ها',
+    descriptionEn:
+      'Tracks active, expiring soon (≤30d), expired, and suspended device/server licenses with vendor distribution and renewal deadlines.',
+    descriptionFa:
+      'نمایش وضعیت لایسنس‌های فعال، در شرف انقضا (≤۳۰ روز)، منقضی‌شده و معلق تجهیزات و سرورها به تفکیک سازنده و سررسید تمدید.',
+    supportedModes: ['number', 'donut', 'bar', 'table'],
+    defaultMode: 'number',
+    defaultSize: '1',
+    icon: Award,
+  },
 ];
 
 interface HomeWidgetCatalogModalProps {
@@ -255,6 +300,11 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   const [selectedSizes, setSelectedSizes] = useState<Record<string, HomeWidgetSize>>({});
   const [selectedConnectors, setSelectedConnectors] = useState<Record<string, string>>({});
 
+  const canViewAnyGovernance =
+    permissions.canViewSslWidget !== false ||
+    permissions.canViewContractsWidget !== false ||
+    permissions.canViewLicensesWidget !== false;
+
   const visibleWidgets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return HOME_WIDGET_CATALOG.filter((item) => {
@@ -262,6 +312,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
       if (item.widgetId === 'servers_fleet' && !permissions.canViewServersWidget) return false;
       if (item.category === 'ad' && !permissions.canViewAdWidgets) return false;
       if (item.category === 'fortigate' && !permissions.canViewFortigateWidgets) return false;
+      if (item.widgetId === 'ssl_certificates' && permissions.canViewSslWidget === false) return false;
+      if (item.widgetId === 'contracts_overview' && permissions.canViewContractsWidget === false) return false;
+      if (item.widgetId === 'licenses_overview' && permissions.canViewLicensesWidget === false) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -408,11 +461,14 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950">
             {(
               [
                 { id: 'all', en: 'All', fa: 'همه' },
                 { id: 'infra', en: 'Infrastructure', fa: 'زیرساخت و سرورها' },
+                ...(canViewAnyGovernance
+                  ? [{ id: 'governance' as const, en: 'SSL, Contracts & Licenses', fa: 'SSL، قرارداد و لایسنس' }]
+                  : []),
                 ...(permissions.canViewAdWidgets
                   ? [{ id: 'ad' as const, en: 'Active Directory', fa: 'اکتیودایرکتوری' }]
                   : []),
@@ -490,6 +546,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   ? isEn
                                     ? 'Infrastructure'
                                     : 'زیرساخت'
+                                  : def.category === 'governance'
+                                  ? isEn
+                                    ? 'SSL / Contracts / Licenses'
+                                    : 'SSL، قرارداد و لایسنس'
                                   : def.category === 'ad'
                                   ? 'Active Directory'
                                   : 'FortiGate'}
@@ -546,7 +606,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1">
-                          {(['1', '2', '3'] as HomeWidgetSize[]).map((sz) => (
+                          {(['1', '2', '3', '4'] as HomeWidgetSize[]).map((sz) => (
                             <button
                               key={sz}
                               type="button"
@@ -563,12 +623,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                             >
                               {sz === '1'
                                 ? isEn
-                                  ? '1/3'
+                                  ? '1/4'
                                   : '۱ ستون'
                                 : sz === '2'
                                 ? isEn
-                                  ? '2/3'
+                                  ? '2/4'
                                   : '۲ ستون'
+                                : sz === '3'
+                                ? isEn
+                                  ? '3/4'
+                                  : '۳ ستون'
                                 : isEn
                                 ? 'Full'
                                 : 'تمام‌عرض'}

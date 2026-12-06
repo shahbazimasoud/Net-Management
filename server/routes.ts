@@ -32267,6 +32267,8 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
       allowedDeviceIds,
       allowedServerIds,
       permissions,
+      effectivePolicy,
+      isSuperAdmin,
     });
 
     return res.json({

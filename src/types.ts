@@ -9383,11 +9383,14 @@ export type HomeWidgetId =
   | 'fortigate_auth_users'
   | 'forticlient_vpn_users'
   | 'forticlient_top_durations'
-  | 'fortigate_top_bandwidth';
+  | 'fortigate_top_bandwidth'
+  | 'ssl_certificates'
+  | 'contracts_overview'
+  | 'licenses_overview';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
-export type HomeWidgetSize = '1' | '2' | '3';
-export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate';
+export type HomeWidgetSize = '1' | '2' | '3' | '4';
+export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -9416,6 +9419,9 @@ export interface HomeDashboardPermissions {
   canViewServersWidget: boolean;
   canViewAdWidgets: boolean;
   canViewFortigateWidgets: boolean;
+  canViewSslWidget?: boolean;
+  canViewContractsWidget?: boolean;
+  canViewLicensesWidget?: boolean;
 }
 
 export interface DevicesStatusWidgetData {
@@ -9688,6 +9694,85 @@ export interface FortigateTopBandwidthWidgetData {
     rxMbps: number | null;
     txMbps: number | null;
     totalMbps: number | null;
+  }>;
+}
+
+export interface SslCertificatesWidgetData {
+  total: number;
+  validCount: number;
+  expiringSoonCount: number;
+  criticalCount: number;
+  expiredCount: number;
+  checkFailedCount: number;
+  inactiveCount: number;
+  attentionCount: number;
+  healthyPct: number;
+  lastGlobalCheckAt: string | null;
+  certificates: Array<{
+    id: string;
+    title: string;
+    domain: string;
+    port: number;
+    sourceType: 'domain' | 'manual_pem';
+    status: 'valid' | 'expiring_soon' | 'critical' | 'expired' | 'check_failed' | 'inactive';
+    daysRemaining: number | null;
+    validTo: string | null;
+    issuerCN: string;
+    environment: string;
+    lastCheckError: string;
+  }>;
+}
+
+export interface ContractsOverviewWidgetData {
+  total: number;
+  activeCount: number;
+  expiringSoonCount: number;
+  expiredCount: number;
+  inRenewalCount: number;
+  terminatedCount: number;
+  renewedCount: number;
+  inactiveCount: number;
+  attentionCount: number;
+  compliancePct: number;
+  costByCurrency: Array<{ currency: string; totalCost: number; activeCost: number }>;
+  byType: Array<{ contractType: string; count: number }>;
+  items: Array<{
+    id: string;
+    contractNumber: string;
+    title: string;
+    vendorName: string;
+    contractType: string;
+    endDate: string;
+    daysRemaining: number | null;
+    status: string;
+    totalCost: number;
+    currency: string;
+  }>;
+}
+
+export interface LicensesOverviewWidgetData {
+  total: number;
+  activeCount: number;
+  expiringSoonCount: number;
+  expiredCount: number;
+  suspendedCount: number;
+  renewedCount: number;
+  inactiveCount: number;
+  attentionCount: number;
+  compliancePct: number;
+  costByCurrency: Array<{ currency: string; totalCost: number; activeCost: number }>;
+  byVendor: Array<{ vendor: string; count: number }>;
+  items: Array<{
+    id: string;
+    title: string;
+    vendor: string;
+    deviceType: string;
+    targetName: string;
+    endDate: string;
+    daysRemaining: number | null;
+    status: string;
+    cost: number;
+    currency: string;
   }>;
 }
 

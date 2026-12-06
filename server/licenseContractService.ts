@@ -271,6 +271,219 @@ function ensureInitialSeedData(): void {
 
 ensureInitialSeedData();
 
+function computeEndDaysRemaining(endDate?: string): number | null {
+  if (!endDate) return null;
+  const end = new Date(endDate);
+  if (Number.isNaN(end.getTime())) return null;
+  return Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+}
+
+export function getScopedLicensesTelemetry(policy: any, isSuperAdmin: boolean) {
+  const store = readStore();
+  let licenses: LicenseItem[] = Array.isArray(store.licenses) ? store.licenses : [];
+
+  licenses = licenses.map((lic) => {
+    const isAct = lic.isActive !== undefined ? lic.isActive : lic.status !== 'inactive';
+    return {
+      ...lic,
+      isActive: isAct,
+      status: computeLicenseStatus(lic.startDate, lic.endDate, lic.status, isAct),
+    };
+  });
+
+  if (!isSuperAdmin && policy?.targetLicenseScope === 'specific') {
+    const allowed = Array.isArray(policy.targetLicenseIds) ? policy.targetLicenseIds : [];
+    licenses = licenses.filter((l) => allowed.includes(l.id));
+  }
+
+  const total = licenses.length;
+  const activeCount = licenses.filter((l) => l.status === 'active').length;
+  const expiringSoonCount = licenses.filter((l) => l.status === 'expiring_soon').length;
+  const expiredCount = licenses.filter((l) => l.status === 'expired').length;
+  const suspendedCount = licenses.filter((l) => l.status === 'suspended').length;
+  const renewedCount = licenses.filter((l) => l.status === 'renewed').length;
+  const inactiveCount = licenses.filter((l) => l.status === 'inactive' || l.isActive === false).length;
+
+  const costMap = new Map<string, { currency: string; totalCost: number; activeCost: number }>();
+  const vendorMap = new Map<string, number>();
+
+  for (const lic of licenses) {
+    const cur = String(lic.currency || 'IRR').toUpperCase();
+    const cost = typeof lic.cost === 'number' && Number.isFinite(lic.cost) ? lic.cost : Number(lic.cost) || 0;
+    const prevCost = costMap.get(cur) || { currency: cur, totalCost: 0, activeCost: 0 };
+    prevCost.totalCost += cost;
+    if (lic.status === 'active' || lic.status === 'expiring_soon') {
+      prevCost.activeCost += cost;
+    }
+    costMap.set(cur, prevCost);
+
+    const vendor = String(lic.vendor || 'Other').trim() || 'Other';
+    vendorMap.set(vendor, (vendorMap.get(vendor) || 0) + 1);
+  }
+
+  const priorityMap: Record<string, number> = {
+    expired: 0,
+    expiring_soon: 1,
+    suspended: 2,
+    active: 3,
+    renewed: 4,
+    inactive: 5,
+  };
+
+  const mapped = licenses
+    .map((lic) => ({
+      id: lic.id,
+      title: lic.title,
+      vendor: lic.vendor || '',
+      deviceType: lic.deviceType || 'other',
+      targetName: lic.connectedDeviceName || lic.connectedServerName || '',
+      endDate: lic.endDate,
+      daysRemaining: computeEndDaysRemaining(lic.endDate),
+      status: lic.status,
+      cost: Number(lic.cost) || 0,
+      currency: String(lic.currency || 'IRR').toUpperCase(),
+    }))
+    .sort((a, b) => {
+      const pa = priorityMap[a.status] ?? 9;
+      const pb = priorityMap[b.status] ?? 9;
+      if (pa !== pb) return pa - pb;
+      const da = a.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+      const db = b.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+      if (da !== db) return da - db;
+      return a.title.localeCompare(b.title);
+    });
+
+  const nonArchived = Math.max(0, total - inactiveCount - renewedCount);
+  const compliancePct =
+    nonArchived > 0
+      ? Math.round((activeCount / nonArchived) * 1000) / 10
+      : total === 0
+      ? 100
+      : 0;
+
+  return {
+    total,
+    activeCount,
+    expiringSoonCount,
+    expiredCount,
+    suspendedCount,
+    renewedCount,
+    inactiveCount,
+    attentionCount: expiredCount + expiringSoonCount + suspendedCount,
+    compliancePct,
+    costByCurrency: Array.from(costMap.values()),
+    byVendor: Array.from(vendorMap.entries())
+      .map(([vendor, count]) => ({ vendor, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8),
+    items: mapped.slice(0, 30),
+  };
+}
+
+export function getScopedContractsTelemetry(policy: any, isSuperAdmin: boolean) {
+  const store = readStore();
+  let contracts: ContractItem[] = Array.isArray(store.contracts) ? store.contracts : [];
+
+  contracts = contracts.map((cnt) => {
+    const isAct = cnt.isActive !== undefined ? cnt.isActive : cnt.status !== 'inactive';
+    return {
+      ...cnt,
+      isActive: isAct,
+      status: computeContractStatus(cnt.startDate, cnt.endDate, cnt.status, isAct),
+    };
+  });
+
+  if (!isSuperAdmin && policy?.targetContractScope === 'specific') {
+    const allowed = Array.isArray(policy.targetContractIds) ? policy.targetContractIds : [];
+    contracts = contracts.filter((c) => allowed.includes(c.id));
+  }
+
+  const total = contracts.length;
+  const activeCount = contracts.filter((c) => c.status === 'active').length;
+  const expiringSoonCount = contracts.filter((c) => c.status === 'expiring_soon').length;
+  const expiredCount = contracts.filter((c) => c.status === 'expired').length;
+  const inRenewalCount = contracts.filter((c) => c.status === 'in_renewal').length;
+  const terminatedCount = contracts.filter((c) => c.status === 'terminated').length;
+  const renewedCount = contracts.filter((c) => c.status === 'renewed').length;
+  const inactiveCount = contracts.filter((c) => c.status === 'inactive' || c.isActive === false).length;
+
+  const costMap = new Map<string, { currency: string; totalCost: number; activeCost: number }>();
+  const typeMap = new Map<string, number>();
+
+  for (const cnt of contracts) {
+    const cur = String(cnt.currency || 'IRR').toUpperCase();
+    const cost = typeof cnt.totalCost === 'number' && Number.isFinite(cnt.totalCost) ? cnt.totalCost : Number(cnt.totalCost) || 0;
+    const prevCost = costMap.get(cur) || { currency: cur, totalCost: 0, activeCost: 0 };
+    prevCost.totalCost += cost;
+    if (cnt.status === 'active' || cnt.status === 'expiring_soon' || cnt.status === 'in_renewal') {
+      prevCost.activeCost += cost;
+    }
+    costMap.set(cur, prevCost);
+
+    const cType = String(cnt.contractType || 'other').trim() || 'other';
+    typeMap.set(cType, (typeMap.get(cType) || 0) + 1);
+  }
+
+  const priorityMap: Record<string, number> = {
+    expired: 0,
+    expiring_soon: 1,
+    in_renewal: 2,
+    active: 3,
+    renewed: 4,
+    terminated: 5,
+    inactive: 6,
+  };
+
+  const mapped = contracts
+    .map((cnt) => ({
+      id: cnt.id,
+      contractNumber: cnt.contractNumber || '',
+      title: cnt.title,
+      vendorName: cnt.vendorName || '',
+      contractType: cnt.contractType || 'other',
+      endDate: cnt.endDate,
+      daysRemaining: computeEndDaysRemaining(cnt.endDate),
+      status: cnt.status,
+      totalCost: Number(cnt.totalCost) || 0,
+      currency: String(cnt.currency || 'IRR').toUpperCase(),
+    }))
+    .sort((a, b) => {
+      const pa = priorityMap[a.status] ?? 9;
+      const pb = priorityMap[b.status] ?? 9;
+      if (pa !== pb) return pa - pb;
+      const da = a.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+      const db = b.daysRemaining ?? Number.MAX_SAFE_INTEGER;
+      if (da !== db) return da - db;
+      return a.title.localeCompare(b.title);
+    });
+
+  const nonArchived = Math.max(0, total - inactiveCount - terminatedCount - renewedCount);
+  const compliancePct =
+    nonArchived > 0
+      ? Math.round(((activeCount + inRenewalCount) / nonArchived) * 1000) / 10
+      : total === 0
+      ? 100
+      : 0;
+
+  return {
+    total,
+    activeCount,
+    expiringSoonCount,
+    expiredCount,
+    inRenewalCount,
+    terminatedCount,
+    renewedCount,
+    inactiveCount,
+    attentionCount: expiredCount + expiringSoonCount,
+    compliancePct,
+    costByCurrency: Array.from(costMap.values()),
+    byType: Array.from(typeMap.entries())
+      .map(([contractType, count]) => ({ contractType, count }))
+      .sort((a, b) => b.count - a.count),
+    items: mapped.slice(0, 30),
+  };
+}
+
 export const licenseContractRouter = Router();
 
 // ==============================================================================

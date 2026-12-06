@@ -253,8 +253,8 @@ export const HomeKpiHero: React.FC<HomeKpiHeroProps> = ({
   const dividerClass = isLightMode ? 'divide-slate-200' : 'divide-slate-800';
 
   return (
-    <div className="space-y-4" dir={isEn ? 'ltr' : 'rtl'}>
-      <div className="flex items-center gap-4">
+    <div className="@container space-y-4" dir={isEn ? 'ltr' : 'rtl'}>
+      <div className="flex flex-col @[330px]:flex-row items-center gap-3 @[330px]:gap-4">
         {gauge && (
           <HomeRadialGauge
             value={gauge.value}
@@ -269,7 +269,7 @@ export const HomeKpiHero: React.FC<HomeKpiHeroProps> = ({
         )}
 
         <div
-          className={`flex-1 min-w-0 grid ${
+          className={`w-full @[330px]:flex-1 min-w-0 grid ${
             stats.length === 2
               ? 'grid-cols-2'
               : stats.length >= 3
@@ -281,7 +281,7 @@ export const HomeKpiHero: React.FC<HomeKpiHeroProps> = ({
             <div
               key={st.key}
               onClick={st.onClick}
-              className={`${idx > 0 ? 'px-3' : 'pe-3'} py-1 min-w-0 ${
+              className={`${idx > 0 ? 'px-2 @[330px]:px-3' : 'pe-2 @[330px]:pe-3'} py-1 min-w-0 ${
                 st.onClick
                   ? `cursor-pointer rounded transition-colors ${
                       isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
@@ -297,7 +297,7 @@ export const HomeKpiHero: React.FC<HomeKpiHeroProps> = ({
                 {isEn ? st.labelEn : st.labelFa}
               </div>
               <div
-                className="text-2xl font-bold font-mono tabular-nums mt-1 truncate"
+                className="text-lg @[330px]:text-2xl font-bold font-mono tabular-nums mt-1 truncate"
                 style={{
                   color: st.color || (isLightMode ? '#0F172A' : '#F8FAFC'),
                 }}
@@ -695,11 +695,9 @@ export const HomeDonutChart: React.FC<HomeDonutChartProps> = ({
   const activeHovered = segments.find((s) => s.key === hoveredKey) || null;
 
   return (
-    <div
-      className="flex flex-col sm:flex-row items-center gap-5 py-1"
-      dir={isEn ? 'ltr' : 'rtl'}
-    >
-      <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
+    <div className="@container py-1" dir={isEn ? 'ltr' : 'rtl'}>
+      <div className="flex flex-col @[320px]:flex-row items-center gap-3 @[320px]:gap-5">
+      <div className="relative w-28 h-28 @[320px]:w-32 @[320px]:h-32 shrink-0 flex items-center justify-center">
         <svg viewBox="0 0 150 150" className="w-full h-full -rotate-90">
           <circle
             cx="75"
@@ -811,6 +809,7 @@ export const HomeDonutChart: React.FC<HomeDonutChartProps> = ({
             </div>
           );
         })}
+      </div>
       </div>
     </div>
   );
