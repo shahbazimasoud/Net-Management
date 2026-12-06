@@ -1684,6 +1684,8 @@ async function startServer() {
   const HOST = getHost();
   const server = http.createServer(app);
 
+  const STATIC_ASSET_EXT_REGEX = /\.(?:js|mjs|cjs|css|map|json|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot)$/i;
+
   if (!isProd) {
     const vite = await createViteServer({
       server: {
@@ -1694,13 +1696,40 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    // Never fall through to SPA index.html (200 text/html) for missing production-hashed /assets/* chunks
+    app.use('/assets', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(projectRoot, 'dist');
     console.log(`[Production Server] Serving static web UI from ${distPath}`);
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    // Missing hashed bundles under /assets/* must return 404 (not 200 text/html) so dynamic import recovery knows the chunk is absent
+    app.use('/assets', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (STATIC_ASSET_EXT_REGEX.test(req.path)) {
+        return res.status(404).type('text/plain').send('Asset not found');
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

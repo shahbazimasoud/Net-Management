@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.558.0';
+export const APP_VERSION = '1.558.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.558.1',
+    releaseDate: '2026-12-06',
+    type: 'patch',
+    title: 'رفع خطای ۵۰۰ بارگذاری ماژول‌های داینامیک در داشبورد شبکه و اصلاح کش فایل‌های استاتیک',
+    title_en: 'Fix 500 Dynamic Module Import Error on Network Dashboard & Stale Asset Caching',
+    changes: [
+      'افزودن ابزار بارگذاری مقاوم **`lazyWithRetry`** در **`src/utils/lazyWithRetry.ts`** و جایگزینی تمامی ایمپورت‌های داینامیک در **`src/App.tsx`** (از جمله `DashboardView`) با قابلیت تلاش مجدد خودکار و بارگذاری مجدد امن صفحه هنگام تغییر هش فایل‌ها پس از آپدیت.',
+      'ثبت شنودگر رویداد **`vite:preloadError`** در **`src/main.tsx`** و ارتقای **`src/components/ErrorBoundary.tsx`** برای تشخیص خطاهای `error loading dynamically imported module`، نمایش پیام دوزبانه راهنما و رفرش اجباری کش هنگام کلیک روی دکمه تلاش مجدد.',
+      'اصلاح سرویس‌دهی فایل‌های استاتیک در **`server.ts`** جهت بازگرداندن کد **۴۰۴** به‌جای `index.html` (`200 text/html`) برای فایل‌های ناموجود در مسیر `/assets/*` و اعمال هدر **`Cache-Control: no-store`** برای `index.html` جهت جلوگیری از ماندگاری لینک فایل‌های قدیمی در مرورگر.'
+    ],
+    changes_en: [
+      'Added resilient dynamic module loader **`lazyWithRetry`** in **`src/utils/lazyWithRetry.ts`** and upgraded all lazy view/modal imports in **`src/App.tsx`** (including `DashboardView`) with retry backoff and cooldown-guarded hard reload recovery when hashed chunks change after updates.',
+      'Registered a global **`vite:preloadError`** listener in **`src/main.tsx`** and enhanced **`src/components/ErrorBoundary.tsx`** to detect dynamic module load errors (`error loading dynamically imported module`), auto-recover once, and trigger a cache-revalidating reload on Retry.',
+      'Hardened Express static & Vite SPA fallback handling in **`server.ts`** to return **404** instead of `index.html` (`200 text/html`) for missing `/assets/*` and static asset files, while enforcing **`Cache-Control: no-store`** on `index.html` so browsers never retain stale chunk manifests.'
+    ]
+  },
   {
     version: '1.558.0',
     releaseDate: '2026-12-06',

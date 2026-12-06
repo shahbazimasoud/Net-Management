@@ -7,6 +7,15 @@ import { UpdateProvider } from './context/UpdateContext';
 import { AuthProvider } from './context/AuthContext';
 import { ModalDockProvider } from './context/ModalDockContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { triggerChunkRecoveryReload } from './utils/lazyWithRetry';
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    if (triggerChunkRecoveryReload()) {
+      event.preventDefault();
+    }
+  });
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
