@@ -30,6 +30,9 @@ import {
   Award,
   Timer,
   Headphones,
+  UserCheck,
+  LogIn,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
@@ -282,6 +285,48 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '2',
     icon: Headphones,
   },
+  {
+    widgetId: 'panel_active_sessions',
+    category: 'audit',
+    titleEn: 'Active Panel Users & Multi-Device Sessions',
+    titleFa: 'کاربران آنلاین و نشست‌های فعال پنل',
+    descriptionEn:
+      'Live list of users currently logged into the panel with login start time, duration, online/idle status, IP, browser, OS, and per-device sessions (desktop, mobile, tablet).',
+    descriptionFa:
+      'نمایش لحظه‌ای تعداد و لیست کاربران لاگین‌شده در پنل، زمان شروع ورود، مدت حضور، وضعیت آنلاین/کم‌فعال و تفکیک نشست‌های چنددستگاهی (دسکتاپ، موبایل، تبلت).',
+    supportedModes: ['number', 'table', 'donut', 'bar'],
+    defaultMode: 'table',
+    defaultSize: '2',
+    icon: UserCheck,
+  },
+  {
+    widgetId: 'panel_login_activity_24h',
+    category: 'audit',
+    titleEn: 'Panel Login Reports & Auth Summary',
+    titleFa: 'گزارش ورود کاربران پنل و روش‌های احراز هویت',
+    descriptionEn:
+      'Audit summary from User Login Reports (1h / 24h / 7d / 30d): successful logins, unique users, IPs, browsers, Local/AD/2FA/Trusted methods, and device types.',
+    descriptionFa:
+      'خلاصه گزارشات ورود کاربران (۱ ساعته، ۲۴ ساعته، ۷ روزه، ۳۰ روزه): تعداد لاگین موفق، کاربران یکتا، IPها، مرورگرها، روش‌های احراز هویت و نوع دستگاه‌ها.',
+    supportedModes: ['donut', 'bar', 'number', 'table'],
+    defaultMode: 'donut',
+    defaultSize: '2',
+    icon: LogIn,
+  },
+  {
+    widgetId: 'panel_failed_logins_blocked',
+    category: 'audit',
+    titleEn: 'Failed Logins & Blocked Users / IPs',
+    titleFa: 'ورودهای ناموفق و کاربران / IPهای مسدودشده',
+    descriptionEn:
+      'Tracks failed login attempts, blocked login hits, active blacklist rules (IPs & users), top offending source IPs, and recent security alerts.',
+    descriptionFa:
+      'پایش تلاش‌های ناموفق ورود، درخواست‌های مسدودشده، لیست سیاه فعال کاربران و IPها، آدرس‌های پرخطر و رویدادهای اخیر امنیتی پنل.',
+    supportedModes: ['number', 'bar', 'donut', 'table'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: ShieldAlert,
+  },
 ];
 
 interface HomeWidgetCatalogModalProps {
@@ -335,6 +380,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
       if (item.category === 'ad' && !permissions.canViewAdWidgets) return false;
       if (item.category === 'fortigate' && !permissions.canViewFortigateWidgets) return false;
       if (item.category === 'itsm' && !permissions.canViewSdpWidgets) return false;
+      if (item.category === 'audit' && !permissions.canViewAuditWidgets) return false;
       if (item.widgetId === 'ssl_certificates' && permissions.canViewSslWidget === false) return false;
       if (item.widgetId === 'contracts_overview' && permissions.canViewContractsWidget === false) return false;
       if (item.widgetId === 'licenses_overview' && permissions.canViewLicensesWidget === false) return false;
@@ -501,6 +547,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                 ...(permissions.canViewSdpWidgets
                   ? [{ id: 'itsm' as const, en: 'ServiceDesk / Tickets', fa: 'تیکتینگ / سرویستک' }]
                   : []),
+                ...(permissions.canViewAuditWidgets
+                  ? [{ id: 'audit' as const, en: 'Panel Logins & Audit', fa: 'ورودها و امنیت پنل' }]
+                  : []),
               ] as Array<{ id: 'all' | HomeWidgetCategory; en: string; fa: string }>
             ).map((cat) => (
               <button
@@ -582,6 +631,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   ? isEn
                                     ? 'ServiceDesk Plus'
                                     : 'سرویس‌دسک پلاس'
+                                  : def.category === 'audit'
+                                  ? isEn
+                                    ? 'Panel Logins & Audit'
+                                    : 'ورودها و امنیت پنل'
                                   : 'FortiGate'}
                               </span>
                               {instanceCount > 0 && (

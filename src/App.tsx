@@ -234,13 +234,17 @@ export default function App() {
   const [focusedApprovalId, setFocusedApprovalId] = useState<string | null>(null);
   const [focusedCommsChannelId, setFocusedCommsChannelId] = useState<string | null>(null);
   const [focusedProfileSubTab, setFocusedProfileSubTab] = useState<ProfileSubTab | null>(null);
-  const [focusedAuditSection, setFocusedAuditSection] = useState<'recordings' | null>(null);
+  const [focusedAuditSection, setFocusedAuditSection] = useState<'recordings' | 'logins' | 'blocked' | null>(null);
   const [focusedAuditServerId, setFocusedAuditServerId] = useState<string>('');
   const [focusedAuditApprovalId, setFocusedAuditApprovalId] = useState<string>('');
   const openServerRecordings = useCallback((serverId?: string, approvalRequestId?: string) => {
     setFocusedAuditSection('recordings');
     setFocusedAuditServerId(serverId || '');
     setFocusedAuditApprovalId(approvalRequestId || '');
+    setActiveTab('logs');
+  }, []);
+  const openAuditSectionFromHome = useCallback((section: 'logins' | 'blocked') => {
+    setFocusedAuditSection(section);
     setActiveTab('logs');
   }, []);
   useEffect(() => {
@@ -2200,6 +2204,7 @@ export default function App() {
               effectivePolicy={effectivePolicy}
               currentUser={user}
               onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateAuditSection={openAuditSectionFromHome}
               onInvestigateAdUser={
                 isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
                   ? (username) => {

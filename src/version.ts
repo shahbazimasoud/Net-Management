@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.560.0';
+export const APP_VERSION = '1.561.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.561.0',
+    releaseDate: '2026-12-06',
+    type: 'minor',
+    title: 'افزودن ۳ ویجت زنده وضعیت نشست‌های کاربران پنل و گزارشات ورود (Audit User Login Reports) به داشبورد',
+    title_en: 'Add 3 Live Panel User Sessions & Audit Login Report Dashboard Widgets',
+    changes: [
+      'ارتقای سرویس WebSocket حضور کاربران (**`server/commsWs.ts`**) برای ثبت ایمن متادیتای واقعی دستگاه (نوع دستگاه دسکتاپ/موبایل/تبلت، مرورگر، سیستم‌عامل، IP واقعی کلاینت، زمان شروع لاگین `tokenIssuedAt` و تفکیک نشست‌های چنددستگاهی با هش غیرایمن‌نشده `sessionKey`) و ارائه تابع زنده **`getLivePanelSessionsSnapshot`**. ',
+      'افزودن ۳ ویجت جدید و RBAC-محور تحت دسته‌بندی **ورودها و امنیت پنل (`audit`)** در **`HomeWidgetCatalogModal.tsx`**, **`server/homeDashboardService.ts`** و **`HomeDashboardView.tsx`**: ویجت **`کاربران آنلاین و نشست‌های فعال پنل` (`panel_active_sessions`)** با نمایش تعداد کاربران لاگین‌شده، زمان شروع لاگین، مدت حضور و تفکیک سشن‌ها روی گوشی/دسکتاپ، ویجت **`گزارش ورود کاربران پنل و روش‌های احراز هویت` (`panel_login_activity_24h`)** و ویجت **`ورودهای ناموفق و کاربران / IPهای مسدودشده` (`panel_failed_logins_blocked`)**.',
+      'پشتیبانی کامل از تمام ۴ حالت نمایش (عددی، دایره‌ای، میله‌ای و جدول)، انتخاب بازه زمانی (`1h`/`24h`/`7d`/`30d`) و سقف ردیف‌ها در حالت ویرایش چیدمان، ارجاع مستقیم به تب **`User Login Reports`** و **`Blocked Users & IPs`** در **`AuditLogsView.tsx`** و درج در خروجی گزارش HTML.'
+    ],
+    changes_en: [
+      'Enhanced live WebSocket presence tracking in **`server/commsWs.ts`** to record authentic client metadata per connection (desktop/mobile/tablet device type, browser, OS, normalized IP, login start timestamp `tokenIssuedAt`, and hashed `sessionKey` separating distinct multi-device login sessions from open tabs) and expose **`getLivePanelSessionsSnapshot`**.',
+      'Added 3 RBAC-guarded (`canViewAuditWidgets` synced to `canViewLogs`) dashboard widgets under the new **Panel Logins & Audit** category: **Active Panel Users & Multi-Device Sessions** (`panel_active_sessions`), **Panel Login Reports & Auth Summary** (`panel_login_activity_24h`), and **Failed Logins & Blocked Users / IPs** (`panel_failed_logins_blocked`).',
+      'Implemented all 4 chart modes (`KPI & Gauge`, `Donut`, `Bar`, `Table`), edit-mode timeframe (`1h`/`24h`/`7d`/`30d`) and row-limit controls, direct drill-down into **`Audit & Command Logs -> User Login Reports / Blocked Access`**, and HTML report export in **`HomeDashboardView.tsx`**.'
+    ]
+  },
   {
     version: '1.560.0',
     releaseDate: '2026-12-06',

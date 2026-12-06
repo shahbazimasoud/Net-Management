@@ -9393,11 +9393,15 @@ export type HomeWidgetId =
   | 'ssl_certificates'
   | 'contracts_overview'
   | 'licenses_overview'
-  | 'sdp_technician_ticket_load';
+  | 'sdp_technician_ticket_load'
+  | 'panel_active_sessions'
+  | 'panel_login_activity_24h'
+  | 'panel_failed_logins_blocked';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
-export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | 'itsm';
+export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | 'itsm' | 'audit';
+export type HomeAuditWidgetTimeframe = '1h' | '24h' | '7d' | '30d';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -9435,6 +9439,7 @@ export interface HomeWidgetConfig {
   connectorId?: string;
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
+  timeframe?: HomeAuditWidgetTimeframe;
   topLimit?: number;
   exchangeServer?: string;
   titleOverride?: string;
@@ -9457,6 +9462,7 @@ export interface HomeDashboardPermissions {
   canViewContractsWidget?: boolean;
   canViewLicensesWidget?: boolean;
   canViewSdpWidgets?: boolean;
+  canViewAuditWidgets?: boolean;
 }
 
 export interface DevicesStatusWidgetData {
@@ -9921,6 +9927,149 @@ export interface PanelHostResourcesWidgetData {
   };
 }
 
+export interface PanelActiveSessionDetail {
+  sessionKey: string;
+  deviceType: 'desktop' | 'mobile' | 'tablet' | 'api_client' | 'unknown';
+  browserLabel: string;
+  osLabel: string;
+  ipAddress: string;
+  status: 'online' | 'idle';
+  loggedInAt: string;
+  connectedAt: string;
+  lastActivityAt: string;
+  durationSec: number;
+  tabCount: number;
+}
+
+export interface PanelActiveSessionUserSummary {
+  userId: string;
+  username: string;
+  fullName: string;
+  role: string;
+  userType: string;
+  presence: 'online' | 'idle';
+  sessionCount: number;
+  tabCount: number;
+  earliestLoginAt: string;
+  latestActivityAt: string;
+  longestDurationSec: number;
+  devices: PanelActiveSessionDetail[];
+}
+
+export interface PanelActiveSessionsWidgetData {
+  collectedAt: string;
+  loggedInUsersCount: number;
+  onlineUsersCount: number;
+  idleUsersCount: number;
+  activeSessionsCount: number;
+  openTabsCount: number;
+  multiSessionUsersCount: number;
+  byDeviceType: {
+    desktop: number;
+    mobile: number;
+    tablet: number;
+    api_client: number;
+    unknown: number;
+  };
+  byUserType: {
+    local: number;
+    ad: number;
+  };
+  users: PanelActiveSessionUserSummary[];
+}
+
+export interface PanelLoginActivityWidgetData {
+  timeframe: HomeAuditWidgetTimeframe;
+  totalEvents: number;
+  successfulLogins: number;
+  failedAttempts: number;
+  blockedAttempts: number;
+  twoFactorChallenges: number;
+  logoutEvents: number;
+  uniqueUsers: number;
+  uniqueLoggedInUsers: number;
+  uniqueIps: number;
+  uniqueBrowsers: number;
+  activeOnlineNow: number;
+  byAuthMethod: Array<{ method: string; count: number }>;
+  byDeviceType: {
+    desktop: number;
+    mobile: number;
+    tablet: number;
+    api_client: number;
+    unknown: number;
+  };
+  topUsers: Array<{
+    username: string;
+    fullName: string;
+    role: string;
+    userType: 'local' | 'ad' | 'unknown';
+    totalLogins: number;
+    failedAttempts: number;
+    blockedAttempts: number;
+    lastLoginAt: string | null;
+    lastIp: string;
+    lastBrowser: string;
+    lastOs: string;
+    lastDeviceType: string;
+    lastAuthMethod: string;
+    distinctIpsCount: number;
+    distinctDevicesCount: number;
+    presence: 'online' | 'idle' | 'offline';
+  }>;
+}
+
+export interface PanelFailedLoginsBlockedWidgetData {
+  timeframe: HomeAuditWidgetTimeframe;
+  failedAttempts: number;
+  blockedAttempts: number;
+  totalAlertEvents: number;
+  affectedUsersCount: number;
+  uniqueOffendingIps: number;
+  activeBlockedTotal: number;
+  activeBlockedUsers: number;
+  activeBlockedIps: number;
+  totalHitsPrevented: number;
+  topOffendingIps: Array<{
+    ip: string;
+    count: number;
+    lastSeenAt: string;
+    usernames: string[];
+    isBlockedNow: boolean;
+  }>;
+  topTargetedUsers: Array<{
+    username: string;
+    fullName: string;
+    failedAttempts: number;
+    blockedAttempts: number;
+    lastFailedAt: string | null;
+    lastIp: string;
+    isBlockedNow: boolean;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    timestamp: string;
+    username: string;
+    outcome: 'login_failed' | 'login_blocked';
+    authMethod: string;
+    ipAddress: string;
+    browserLabel: string;
+    osLabel: string;
+    deviceType: string;
+    details: string;
+  }>;
+  activeBlocks: Array<{
+    id: string;
+    targetType: 'ip' | 'user';
+    displayValue: string;
+    reason: string;
+    blockedBy: string;
+    blockedAt: string;
+    expiresAt: string | null;
+    hitCount: number;
+  }>;
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -9942,6 +10091,9 @@ export interface HomeWidgetTelemetryResult {
     | ForticlientTopDurationsWidgetData
     | FortigateTopBandwidthWidgetData
     | SdpTechnicianTicketLoadWidgetData
+    | PanelActiveSessionsWidgetData
+    | PanelLoginActivityWidgetData
+    | PanelFailedLoginsBlockedWidgetData
     | Record<string, any>;
 }
 

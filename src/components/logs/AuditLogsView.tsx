@@ -171,6 +171,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
     }
     if (initialSection && initialSection !== 'recordings' && canViewGeneralAuditLogs) {
       setActiveSection(initialSection);
+      onConsumeInitialFilter?.();
       return;
     }
     if (!canViewGeneralAuditLogs && canViewRecordingsTab && activeSection !== 'recordings') {
@@ -180,7 +181,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
     if (activeSection === 'recordings' && !canViewRecordingsTab && canViewGeneralAuditLogs) {
       setActiveSection('commands');
     }
-  }, [initialSection, canViewGeneralAuditLogs, canViewRecordingsTab, activeSection]);
+  }, [initialSection, canViewGeneralAuditLogs, canViewRecordingsTab, activeSection, onConsumeInitialFilter]);
   const [commandGroupMode, setCommandGroupMode] = useState<CommandGroupMode>('device');
 
   // Logs state

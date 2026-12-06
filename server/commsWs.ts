@@ -1,18 +1,40 @@
+import crypto from 'crypto';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { verifyToken, UserSessionPayload } from './auth';
-import { findUserById, findUserByUsername } from './db';
-import { CommsUserPresenceStatus } from '../src/types';
+import {
+  findUserById,
+  findUserByUsername,
+  normalizeAuditIpAddress,
+  parseUserAgentDetails,
+} from './db';
+import {
+  CommsUserPresenceStatus,
+  PanelActiveSessionDetail,
+  PanelActiveSessionUserSummary,
+  PanelActiveSessionsWidgetData,
+} from '../src/types';
 
 interface RegisteredCommsSocket {
   ws: WebSocket;
   userId: string;
   username: string;
+  fullName: string;
+  role: string;
+  userType: string;
   identifiers: string[];
   canonicalKey: string;
   activityState: 'active' | 'idle';
   lastActivityAt: number;
+  connectedAt: number;
+  tokenIssuedAt: number;
+  tokenExpiresAt: number;
   sessionToken: string;
+  sessionKey: string;
+  ipAddress: string;
+  deviceType: PanelActiveSessionDetail['deviceType'];
+  browserLabel: string;
+  osLabel: string;
 }
 
 const SERVER_IDLE_FALLBACK_MS = 150_000; // 2.5m safety timeout if client background timer is throttled
@@ -156,6 +178,211 @@ export function getCommsPresenceSnapshot(
   }
 
   return snapshot;
+}
+
+function extractClientIpFromWsReq(req: http.IncomingMessage): string {
+  const cfIp = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'] : '';
+  const xff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0] : '';
+  const xReal = typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'] : '';
+  const sockAddr = req.socket?.remoteAddress || '';
+  return normalizeAuditIpAddress(cfIp || xff || xReal || sockAddr);
+}
+
+function hashSessionKey(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex').slice(0, 14);
+}
+
+export function getLivePanelSessionsSnapshot(
+  nowMs: number = Date.now()
+): PanelActiveSessionsWidgetData {
+  const userBuckets = new Map<
+    string,
+    {
+      userId: string;
+      username: string;
+      fullName: string;
+      role: string;
+      userType: string;
+      sessions: Map<
+        string,
+        {
+          sessionKey: string;
+          deviceType: PanelActiveSessionDetail['deviceType'];
+          browserLabel: string;
+          osLabel: string;
+          ipAddress: string;
+          isOnline: boolean;
+          tokenIssuedAt: number;
+          connectedAt: number;
+          lastActivityAt: number;
+          tabCount: number;
+        }
+      >;
+    }
+  >();
+
+  for (const entry of allActiveSockets) {
+    if (entry.ws.readyState !== WebSocket.OPEN) continue;
+
+    let userBucket = userBuckets.get(entry.canonicalKey);
+    if (!userBucket) {
+      userBucket = {
+        userId: entry.userId,
+        username: entry.username,
+        fullName: entry.fullName || entry.username,
+        role: entry.role || 'Operator',
+        userType: entry.userType || 'local',
+        sessions: new Map(),
+      };
+      userBuckets.set(entry.canonicalKey, userBucket);
+    }
+
+    const entryOnline = isSocketActiveNow(entry, nowMs);
+    const issuedTs =
+      Number.isFinite(entry.tokenIssuedAt) && entry.tokenIssuedAt > 0
+        ? entry.tokenIssuedAt
+        : entry.connectedAt;
+
+    let sess = userBucket.sessions.get(entry.sessionKey);
+    if (!sess) {
+      sess = {
+        sessionKey: entry.sessionKey,
+        deviceType: entry.deviceType,
+        browserLabel: entry.browserLabel,
+        osLabel: entry.osLabel,
+        ipAddress: entry.ipAddress,
+        isOnline: entryOnline,
+        tokenIssuedAt: issuedTs,
+        connectedAt: entry.connectedAt,
+        lastActivityAt: entry.lastActivityAt,
+        tabCount: 1,
+      };
+      userBucket.sessions.set(entry.sessionKey, sess);
+    } else {
+      sess.tabCount += 1;
+      if (entryOnline) sess.isOnline = true;
+      if (issuedTs > 0 && issuedTs < sess.tokenIssuedAt) sess.tokenIssuedAt = issuedTs;
+      if (entry.connectedAt < sess.connectedAt) sess.connectedAt = entry.connectedAt;
+      if (entry.lastActivityAt > sess.lastActivityAt) sess.lastActivityAt = entry.lastActivityAt;
+      if (sess.deviceType === 'unknown' && entry.deviceType !== 'unknown') {
+        sess.deviceType = entry.deviceType;
+      }
+      if (sess.browserLabel === 'Unknown' && entry.browserLabel !== 'Unknown') {
+        sess.browserLabel = entry.browserLabel;
+      }
+      if (sess.osLabel === 'Unknown' && entry.osLabel !== 'Unknown') {
+        sess.osLabel = entry.osLabel;
+      }
+      if (sess.ipAddress === 'Unknown' && entry.ipAddress !== 'Unknown') {
+        sess.ipAddress = entry.ipAddress;
+      }
+    }
+  }
+
+  const byDeviceType = {
+    desktop: 0,
+    mobile: 0,
+    tablet: 0,
+    api_client: 0,
+    unknown: 0,
+  };
+  const byUserType = {
+    local: 0,
+    ad: 0,
+  };
+
+  let onlineUsersCount = 0;
+  let idleUsersCount = 0;
+  let activeSessionsCount = 0;
+  let openTabsCount = 0;
+  let multiSessionUsersCount = 0;
+
+  const users: PanelActiveSessionUserSummary[] = [];
+
+  for (const bucket of userBuckets.values()) {
+    let anyOnline = false;
+    let totalTabsForUser = 0;
+    let earliestLoginMs = Number.MAX_SAFE_INTEGER;
+    let latestActivityMs = 0;
+    let longestDurationSec = 0;
+    const devices: PanelActiveSessionDetail[] = [];
+
+    for (const s of bucket.sessions.values()) {
+      if (s.isOnline) anyOnline = true;
+      totalTabsForUser += s.tabCount;
+      activeSessionsCount += 1;
+      openTabsCount += s.tabCount;
+      byDeviceType[s.deviceType] = (byDeviceType[s.deviceType] || 0) + 1;
+
+      const loginMs = s.tokenIssuedAt > 0 ? s.tokenIssuedAt : s.connectedAt;
+      if (loginMs < earliestLoginMs) earliestLoginMs = loginMs;
+      if (s.lastActivityAt > latestActivityMs) latestActivityMs = s.lastActivityAt;
+      const durationSec = Math.max(0, Math.floor((nowMs - loginMs) / 1000));
+      if (durationSec > longestDurationSec) longestDurationSec = durationSec;
+
+      devices.push({
+        sessionKey: s.sessionKey,
+        deviceType: s.deviceType,
+        browserLabel: s.browserLabel,
+        osLabel: s.osLabel,
+        ipAddress: s.ipAddress,
+        status: s.isOnline ? 'online' : 'idle',
+        loggedInAt: new Date(loginMs).toISOString(),
+        connectedAt: new Date(s.connectedAt).toISOString(),
+        lastActivityAt: new Date(s.lastActivityAt).toISOString(),
+        durationSec,
+        tabCount: s.tabCount,
+      });
+    }
+
+    devices.sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'online' ? -1 : 1;
+      return new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+    });
+
+    if (anyOnline) onlineUsersCount += 1;
+    else idleUsersCount += 1;
+
+    if (devices.length > 1) multiSessionUsersCount += 1;
+    if (String(bucket.userType).toLowerCase() === 'ad') byUserType.ad += 1;
+    else byUserType.local += 1;
+
+    users.push({
+      userId: bucket.userId,
+      username: bucket.username,
+      fullName: bucket.fullName,
+      role: bucket.role,
+      userType: bucket.userType,
+      presence: anyOnline ? 'online' : 'idle',
+      sessionCount: devices.length,
+      tabCount: totalTabsForUser,
+      earliestLoginAt: new Date(
+        earliestLoginMs === Number.MAX_SAFE_INTEGER ? nowMs : earliestLoginMs
+      ).toISOString(),
+      latestActivityAt: new Date(latestActivityMs || nowMs).toISOString(),
+      longestDurationSec,
+      devices,
+    });
+  }
+
+  users.sort((a, b) => {
+    if (a.presence !== b.presence) return a.presence === 'online' ? -1 : 1;
+    if (b.sessionCount !== a.sessionCount) return b.sessionCount - a.sessionCount;
+    return new Date(b.latestActivityAt).getTime() - new Date(a.latestActivityAt).getTime();
+  });
+
+  return {
+    collectedAt: new Date(nowMs).toISOString(),
+    loggedInUsersCount: users.length,
+    onlineUsersCount,
+    idleUsersCount,
+    activeSessionsCount,
+    openTabsCount,
+    multiSessionUsersCount,
+    byDeviceType,
+    byUserType,
+    users: users.slice(0, 200),
+  };
 }
 
 function broadcastPresenceToAllConnected(event: any): void {
@@ -364,20 +591,35 @@ export function setupCommsWebSocket(server: http.Server): void {
     const effectiveUser = {
       userId: dbUser?.id || payload.userId,
       username: dbUser?.username || payload.username,
+      fullName: dbUser?.fullName || payload.fullName || payload.username,
       role: dbUser?.role || payload.role,
       userType: dbUser?.userType || payload.userType,
     };
 
+    const nowTs = Date.now();
+    const uaInfo = parseUserAgentDetails(String(req.headers['user-agent'] || ''));
+    const clientIp = extractClientIpFromWsReq(req);
     const canonicalKey = (effectiveUser.username || effectiveUser.userId || '').trim().toLowerCase();
     const entry: RegisteredCommsSocket = {
       ws: clientWs,
       userId: effectiveUser.userId,
       username: effectiveUser.username,
+      fullName: effectiveUser.fullName,
+      role: effectiveUser.role,
+      userType: effectiveUser.userType,
       identifiers: normalizeIdentifiers(effectiveUser),
       canonicalKey,
       activityState: 'active',
-      lastActivityAt: Date.now(),
+      lastActivityAt: nowTs,
+      connectedAt: nowTs,
+      tokenIssuedAt: Number.isFinite(payload.issuedAt) && payload.issuedAt > 0 ? payload.issuedAt : nowTs,
+      tokenExpiresAt: Number.isFinite(payload.expiresAt) ? payload.expiresAt : nowTs,
       sessionToken: token,
+      sessionKey: hashSessionKey(token),
+      ipAddress: clientIp,
+      deviceType: uaInfo.deviceType,
+      browserLabel: uaInfo.browserLabel,
+      osLabel: uaInfo.osLabel,
     };
 
     registerSocket(entry);

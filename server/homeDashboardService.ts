@@ -3,7 +3,17 @@ import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { getAllDevices, getAllRemoteServers, getPgPool, isPostgresConnected } from './db';
+import {
+  extractBaseUsernameForBlockMatch,
+  getAllDevices,
+  getAllRemoteServers,
+  getPgPool,
+  getUserLoginReports,
+  isPostgresConnected,
+  listAuthBlocklist,
+  normalizeAuditIpAddress,
+} from './db';
+import { getCommsPresenceSnapshot, getLivePanelSessionsSnapshot } from './commsWs';
 import {
   collectHomeAdWidgetsSnapshot,
   HomeAdWidgetsSnapshot,
@@ -17,7 +27,13 @@ import {
   collectHomeExchangeOver5GbWidget,
   ExchangeMailboxOver5GbWidgetData,
 } from './helpdeskExchangeMonitorService';
-import type { PanelHostResourcesWidgetData } from '../src/types';
+import type {
+  HomeAuditWidgetTimeframe,
+  PanelActiveSessionsWidgetData,
+  PanelFailedLoginsBlockedWidgetData,
+  PanelHostResourcesWidgetData,
+  PanelLoginActivityWidgetData,
+} from '../src/types';
 import { getScopedSslCertificatesTelemetry } from './sslCertificateService';
 import {
   getScopedContractsTelemetry,
@@ -47,7 +63,10 @@ export type HomeWidgetId =
   | 'ssl_certificates'
   | 'contracts_overview'
   | 'licenses_overview'
-  | 'sdp_technician_ticket_load';
+  | 'sdp_technician_ticket_load'
+  | 'panel_active_sessions'
+  | 'panel_login_activity_24h'
+  | 'panel_failed_logins_blocked';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
@@ -62,6 +81,7 @@ export interface HomeWidgetConfig {
   connectorId?: string;
   selectedInterfaces?: string[];
   expiryDays?: 3 | 7 | 30;
+  timeframe?: HomeAuditWidgetTimeframe;
   topLimit?: number;
   exchangeServer?: string;
   titleOverride?: string;
@@ -84,6 +104,7 @@ export interface HomeDashboardPermissions {
   canViewContractsWidget: boolean;
   canViewLicensesWidget: boolean;
   canViewSdpWidgets: boolean;
+  canViewAuditWidgets: boolean;
 }
 
 const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
@@ -103,6 +124,9 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'contracts_overview',
   'licenses_overview',
   'sdp_technician_ticket_load',
+  'panel_active_sessions',
+  'panel_login_activity_24h',
+  'panel_failed_logins_blocked',
 ]);
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
@@ -150,6 +174,7 @@ export function resolveHomeDashboardPermissions(
       canViewContractsWidget: true,
       canViewLicensesWidget: true,
       canViewSdpWidgets: true,
+      canViewAuditWidgets: true,
     };
   }
 
@@ -196,6 +221,10 @@ export function resolveHomeDashboardPermissions(
         Boolean(effectivePolicy?.canViewHelpdeskFortigateMonitor) ||
         Boolean(effectivePolicy?.canViewHelpdeskAdUsers) ||
         Boolean(effectivePolicy?.canViewHelpdeskAdGroups));
+  const canViewAuditWidgets =
+    effectivePolicy?.canViewLogs !== undefined
+      ? Boolean(effectivePolicy.canViewLogs)
+      : isDomAdmin;
 
   return {
     canViewHomeDashboard,
@@ -207,6 +236,7 @@ export function resolveHomeDashboardPermissions(
     canViewContractsWidget,
     canViewLicensesWidget,
     canViewSdpWidgets,
+    canViewAuditWidgets,
   };
 }
 
@@ -241,6 +271,10 @@ export function isWidgetPermitted(
       return perms.canViewLicensesWidget;
     case 'sdp_technician_ticket_load':
       return perms.canViewSdpWidgets;
+    case 'panel_active_sessions':
+    case 'panel_login_activity_24h':
+    case 'panel_failed_logins_blocked':
+      return perms.canViewAuditWidgets;
     default:
       return false;
   }
@@ -423,6 +457,14 @@ export function sanitizeHomeDashboardLayout(
     }
     if (item.expiryDays === 3 || item.expiryDays === 7 || item.expiryDays === 30) {
       cleaned.expiryDays = item.expiryDays;
+    }
+    if (
+      item.timeframe === '1h' ||
+      item.timeframe === '24h' ||
+      item.timeframe === '7d' ||
+      item.timeframe === '30d'
+    ) {
+      cleaned.timeframe = item.timeframe;
     }
     if (typeof item.topLimit === 'number' && Number.isFinite(item.topLimit)) {
       cleaned.topLimit = Math.min(25, Math.max(3, Math.round(item.topLimit)));
@@ -1371,6 +1413,98 @@ export async function collectHomeDashboardTelemetry(params: {
     }
   }
 
+  // Audit & Panel Login Session Widgets (Real commsWs + PostgreSQL audit_logs + auth_blocklist)
+  const needsLivePanelSessions =
+    permissions.canViewAuditWidgets && neededTypes.has('panel_active_sessions');
+  const requestedAuditLoginWidgets = permissions.canViewAuditWidgets
+    ? requestedWidgets.filter(
+        (w) =>
+          w &&
+          (w.widgetId === 'panel_login_activity_24h' ||
+            w.widgetId === 'panel_failed_logins_blocked')
+      )
+    : [];
+
+  let liveSessionsCache: PanelActiveSessionsWidgetData | null = null;
+  let liveSessionsError: { errorEn: string; errorFa: string } | null = null;
+  if (needsLivePanelSessions) {
+    try {
+      liveSessionsCache = getLivePanelSessionsSnapshot();
+    } catch (err: any) {
+      liveSessionsError = {
+        errorEn: String(err?.message || 'Failed to read active panel sessions.'),
+        errorFa: 'خطا در دریافت نشست‌های فعال کاربران پنل.',
+      };
+    }
+  }
+
+  const loginReportsByTimeframe = new Map<
+    HomeAuditWidgetTimeframe,
+    Awaited<ReturnType<typeof getUserLoginReports>> | null
+  >();
+  const loginReportErrorsByTimeframe = new Map<
+    HomeAuditWidgetTimeframe,
+    { errorEn: string; errorFa: string }
+  >();
+  let authBlocklistCache: Awaited<ReturnType<typeof listAuthBlocklist>> | null = null;
+  let commsPresenceCache: ReturnType<typeof getCommsPresenceSnapshot> | null = null;
+
+  if (requestedAuditLoginWidgets.length > 0) {
+    const distinctTimeframes = Array.from(
+      new Set<HomeAuditWidgetTimeframe>(
+        requestedAuditLoginWidgets.map((w) =>
+          w.timeframe === '1h' ||
+          w.timeframe === '24h' ||
+          w.timeframe === '7d' ||
+          w.timeframe === '30d'
+            ? w.timeframe
+            : '24h'
+        )
+      )
+    );
+
+    try {
+      commsPresenceCache = getCommsPresenceSnapshot();
+    } catch {
+      commsPresenceCache = {};
+    }
+
+    const needsBlocklist = requestedAuditLoginWidgets.some(
+      (w) => w.widgetId === 'panel_failed_logins_blocked'
+    );
+
+    await Promise.all([
+      ...distinctTimeframes.map(async (tf) => {
+        try {
+          const rep = await withCollectorTimeout(
+            getUserLoginReports({ timeframe: tf, limit: 2500 }),
+            15_000,
+            'Panel login audit query timed out.',
+            'زمان دریافت گزارشات ورود کاربران پنل به پایان رسید.'
+          );
+          loginReportsByTimeframe.set(tf, rep);
+        } catch (err: any) {
+          loginReportsByTimeframe.set(tf, null);
+          loginReportErrorsByTimeframe.set(tf, {
+            errorEn: String(err?.message || 'Failed to query panel login audit reports.'),
+            errorFa: 'خطا در دریافت گزارشات ورود و خروج کاربران پنل.',
+          });
+        }
+      }),
+      ...(needsBlocklist
+        ? [
+            listAuthBlocklist({ status: 'all' })
+              .then((bl) => {
+                authBlocklistCache = bl;
+              })
+              .catch(() => {
+                authBlocklistCache = null;
+              }),
+          ]
+        : []),
+    ]);
+  }
+
   for (const w of requestedWidgets) {
     if (!w || !VALID_WIDGET_IDS.has(w.widgetId)) continue;
     if (!isWidgetPermitted(w.widgetId, permissions)) {
@@ -1902,6 +2036,284 @@ export async function collectHomeDashboardTelemetry(params: {
           summary: ov.summary,
           technicians: ov.technicianStats.slice(0, topLimit),
         },
+      };
+    } else if (w.widgetId === 'panel_active_sessions') {
+      if (liveSessionsError || !liveSessionsCache) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: liveSessionsError?.errorEn || 'Active panel sessions unavailable.',
+          errorFa: liveSessionsError?.errorFa || 'اطلاعات نشست‌های فعال کاربران پنل در دسترس نیست.',
+        };
+      } else {
+        const topLimit = Math.min(25, Math.max(3, Number(w.topLimit) || 15));
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            ...liveSessionsCache,
+            users: liveSessionsCache.users.slice(0, topLimit),
+          },
+        };
+      }
+    } else if (w.widgetId === 'panel_login_activity_24h') {
+      const tf: HomeAuditWidgetTimeframe =
+        w.timeframe === '1h' || w.timeframe === '24h' || w.timeframe === '7d' || w.timeframe === '30d'
+          ? w.timeframe
+          : '24h';
+      const rep = loginReportsByTimeframe.get(tf);
+      const repErr = loginReportErrorsByTimeframe.get(tf);
+      if (!rep || repErr) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: repErr?.errorEn || 'Panel login activity report unavailable.',
+          errorFa: repErr?.errorFa || 'گزارش ورود کاربران پنل در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const topLimit = Math.min(25, Math.max(3, Number(w.topLimit) || 10));
+      const presenceMap = commsPresenceCache || {};
+      const methodCounts = new Map<string, number>();
+      const deviceCounts = { desktop: 0, mobile: 0, tablet: 0, api_client: 0, unknown: 0 };
+
+      for (const ev of rep.events) {
+        if (ev.outcome !== 'login_success') continue;
+        const m = String(ev.authMethod || 'local');
+        methodCounts.set(m, (methodCounts.get(m) || 0) + 1);
+        const dt = ev.deviceType || 'unknown';
+        if (dt in deviceCounts) {
+          deviceCounts[dt as keyof typeof deviceCounts] += 1;
+        } else {
+          deviceCounts.unknown += 1;
+        }
+      }
+
+      const resolvePresence = (username: string): 'online' | 'idle' | 'offline' => {
+        const clean = (username || '').trim().toLowerCase();
+        if (!clean) return 'offline';
+        if (presenceMap[clean]) return presenceMap[clean];
+        const base = extractBaseUsernameForBlockMatch(clean);
+        if (base && presenceMap[base]) return presenceMap[base];
+        return 'offline';
+      };
+
+      const mappedUsers = [...rep.users]
+        .sort((a, b) => {
+          if (b.totalLogins !== a.totalLogins) return b.totalLogins - a.totalLogins;
+          return (
+            new Date(b.lastLoginAt || b.lastEventAt).getTime() -
+            new Date(a.lastLoginAt || a.lastEventAt).getTime()
+          );
+        })
+        .slice(0, topLimit)
+        .map((u) => ({
+          username: u.username,
+          fullName: u.fullName,
+          role: u.role,
+          userType: u.userType,
+          totalLogins: u.totalLogins,
+          failedAttempts: u.failedAttempts,
+          blockedAttempts: u.blockedAttempts,
+          lastLoginAt: u.lastLoginAt,
+          lastIp: u.lastIp,
+          lastBrowser: u.lastBrowser,
+          lastOs: u.lastOs,
+          lastDeviceType: u.lastDeviceType,
+          lastAuthMethod: u.lastAuthMethod,
+          distinctIpsCount: u.ips.length,
+          distinctDevicesCount: u.browsers.length,
+          presence: resolvePresence(u.username),
+        }));
+
+      const activeOnlineNow = rep.users.filter((u) => {
+        const st = resolvePresence(u.username);
+        return st === 'online' || st === 'idle';
+      }).length;
+
+      const payload: PanelLoginActivityWidgetData = {
+        timeframe: tf,
+        totalEvents: rep.summary.totalEvents,
+        successfulLogins: rep.summary.successfulLogins,
+        failedAttempts: rep.summary.failedAttempts,
+        blockedAttempts: rep.summary.blockedAttempts,
+        twoFactorChallenges: rep.summary.twoFactorChallenges,
+        logoutEvents: rep.summary.logoutEvents,
+        uniqueUsers: rep.summary.uniqueUsers,
+        uniqueLoggedInUsers: rep.summary.uniqueLoggedInUsers,
+        uniqueIps: rep.summary.uniqueIps,
+        uniqueBrowsers: rep.summary.uniqueBrowsers,
+        activeOnlineNow,
+        byAuthMethod: Array.from(methodCounts.entries())
+          .map(([method, count]) => ({ method, count }))
+          .sort((a, b) => b.count - a.count),
+        byDeviceType: deviceCounts,
+        topUsers: mappedUsers,
+      };
+
+      results[w.instanceId] = {
+        instanceId: w.instanceId,
+        widgetId: w.widgetId,
+        status: 'ok',
+        collectedAt,
+        data: payload,
+      };
+    } else if (w.widgetId === 'panel_failed_logins_blocked') {
+      const tf: HomeAuditWidgetTimeframe =
+        w.timeframe === '1h' || w.timeframe === '24h' || w.timeframe === '7d' || w.timeframe === '30d'
+          ? w.timeframe
+          : '24h';
+      const rep = loginReportsByTimeframe.get(tf);
+      const repErr = loginReportErrorsByTimeframe.get(tf);
+      if (!rep || repErr) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: repErr?.errorEn || 'Failed logins & security blocks telemetry unavailable.',
+          errorFa: repErr?.errorFa || 'آمار ورودهای ناموفق و دسترسی‌های مسدودشده در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const topLimit = Math.min(25, Math.max(3, Number(w.topLimit) || 10));
+      const activeBlockEntries = (authBlocklistCache?.entries || []).filter((e) => e.isActive);
+      const blockedIpSet = new Set(
+        activeBlockEntries
+          .filter((e) => e.targetType === 'ip')
+          .map((e) => e.targetValue.trim().toLowerCase())
+      );
+      const blockedUserSet = new Set(
+        activeBlockEntries
+          .filter((e) => e.targetType === 'user')
+          .map((e) => e.targetValue.trim().toLowerCase())
+      );
+
+      const alertEvents = rep.events.filter(
+        (ev): ev is (typeof rep.events)[number] & { outcome: 'login_failed' | 'login_blocked' } =>
+          ev.outcome === 'login_failed' || ev.outcome === 'login_blocked'
+      );
+
+      const ipMap = new Map<
+        string,
+        { ip: string; count: number; lastSeenAt: string; usernamesSet: Set<string> }
+      >();
+      const affectedUserSet = new Set<string>();
+
+      for (const ev of alertEvents) {
+        const uKey = (ev.username || '').trim();
+        if (uKey && uKey.toLowerCase() !== 'unknown') {
+          affectedUserSet.add(uKey.toLowerCase());
+        }
+        const ip = normalizeAuditIpAddress(ev.ipAddress);
+        if (!ip || ip === 'Unknown') continue;
+        let ipEntry = ipMap.get(ip);
+        if (!ipEntry) {
+          ipEntry = { ip, count: 0, lastSeenAt: ev.timestamp, usernamesSet: new Set() };
+          ipMap.set(ip, ipEntry);
+        }
+        ipEntry.count += 1;
+        if (uKey) ipEntry.usernamesSet.add(uKey);
+        if (new Date(ev.timestamp).getTime() > new Date(ipEntry.lastSeenAt).getTime()) {
+          ipEntry.lastSeenAt = ev.timestamp;
+        }
+      }
+
+      const topOffendingIps = Array.from(ipMap.values())
+        .sort((a, b) => {
+          if (b.count !== a.count) return b.count - a.count;
+          return new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime();
+        })
+        .slice(0, topLimit)
+        .map((item) => ({
+          ip: item.ip,
+          count: item.count,
+          lastSeenAt: item.lastSeenAt,
+          usernames: Array.from(item.usernamesSet).slice(0, 5),
+          isBlockedNow: blockedIpSet.has(item.ip.toLowerCase()),
+        }));
+
+      const topTargetedUsers = rep.users
+        .filter((u) => u.failedAttempts + u.blockedAttempts > 0)
+        .sort((a, b) => {
+          const aSum = a.failedAttempts + a.blockedAttempts;
+          const bSum = b.failedAttempts + b.blockedAttempts;
+          if (bSum !== aSum) return bSum - aSum;
+          return (
+            new Date(b.lastFailedAt || b.lastEventAt).getTime() -
+            new Date(a.lastFailedAt || a.lastEventAt).getTime()
+          );
+        })
+        .slice(0, topLimit)
+        .map((u) => {
+          const clean = (u.username || '').trim().toLowerCase();
+          const base = extractBaseUsernameForBlockMatch(clean);
+          return {
+            username: u.username,
+            fullName: u.fullName,
+            failedAttempts: u.failedAttempts,
+            blockedAttempts: u.blockedAttempts,
+            lastFailedAt: u.lastFailedAt,
+            lastIp: u.lastIp,
+            isBlockedNow: blockedUserSet.has(clean) || Boolean(base && blockedUserSet.has(base)),
+          };
+        });
+
+      const payload: PanelFailedLoginsBlockedWidgetData = {
+        timeframe: tf,
+        failedAttempts: rep.summary.failedAttempts,
+        blockedAttempts: rep.summary.blockedAttempts,
+        totalAlertEvents: alertEvents.length,
+        affectedUsersCount: affectedUserSet.size,
+        uniqueOffendingIps: ipMap.size,
+        activeBlockedTotal: authBlocklistCache?.summary.activeTotal ?? activeBlockEntries.length,
+        activeBlockedUsers:
+          authBlocklistCache?.summary.activeUsers ??
+          activeBlockEntries.filter((e) => e.targetType === 'user').length,
+        activeBlockedIps:
+          authBlocklistCache?.summary.activeIps ??
+          activeBlockEntries.filter((e) => e.targetType === 'ip').length,
+        totalHitsPrevented: authBlocklistCache?.summary.totalHitsPrevented ?? 0,
+        topOffendingIps,
+        topTargetedUsers,
+        recentEvents: alertEvents.slice(0, topLimit).map((ev) => ({
+          id: ev.id,
+          timestamp: ev.timestamp,
+          username: ev.username,
+          outcome: ev.outcome,
+          authMethod: ev.authMethod,
+          ipAddress: ev.ipAddress,
+          browserLabel: ev.browserLabel,
+          osLabel: ev.osLabel,
+          deviceType: ev.deviceType,
+          details: ev.details,
+        })),
+        activeBlocks: activeBlockEntries.slice(0, topLimit).map((b) => ({
+          id: b.id,
+          targetType: b.targetType,
+          displayValue: b.displayValue || b.targetValue,
+          reason: b.reason,
+          blockedBy: b.blockedBy,
+          blockedAt: b.blockedAt,
+          expiresAt: b.expiresAt,
+          hitCount: b.hitCount,
+        })),
+      };
+
+      results[w.instanceId] = {
+        instanceId: w.instanceId,
+        widgetId: w.widgetId,
+        status: 'ok',
+        collectedAt,
+        data: payload,
       };
     }
   }

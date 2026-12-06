@@ -37,6 +37,12 @@ import {
   FileText,
   Award,
   Headphones,
+  UserCheck,
+  LogIn,
+  Smartphone,
+  Monitor,
+  Tablet,
+  Terminal,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -53,6 +59,7 @@ import {
   FortigatePortsWidgetData,
   FortigateTopBandwidthWidgetData,
   HOME_WIDGET_REFRESH_OPTIONS,
+  HomeAuditWidgetTimeframe,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
   HomeSdpConnectorOption,
@@ -61,7 +68,10 @@ import {
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
   LicensesOverviewWidgetData,
+  PanelActiveSessionsWidgetData,
+  PanelFailedLoginsBlockedWidgetData,
   PanelHostResourcesWidgetData,
+  PanelLoginActivityWidgetData,
   SdpTechnicianTicketLoadWidgetData,
   ServersFleetWidgetData,
   SslCertificatesWidgetData,
@@ -102,6 +112,7 @@ interface HomeDashboardViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateTab: (tab: ActiveTab) => void;
+  onNavigateAuditSection?: (section: 'logins' | 'blocked') => void;
   onInvestigateAdUser?: (username: string) => void;
 }
 
@@ -115,6 +126,7 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewContractsWidget: true,
   canViewLicensesWidget: true,
   canViewSdpWidgets: false,
+  canViewAuditWidgets: false,
 };
 
 const VALID_WIDGET_REFRESH_SET = new Set<number>(
@@ -178,6 +190,50 @@ function formatDisplayTimestamp(iso: string | null | undefined, isEn: boolean): 
     });
   } catch {
     return d.toISOString().slice(11, 19);
+  }
+}
+
+function formatAuditTimeframeLabel(tf: HomeAuditWidgetTimeframe | undefined, isEn: boolean): string {
+  switch (tf) {
+    case '1h':
+      return isEn ? 'Last 1 Hour' : '۱ ساعت اخیر';
+    case '7d':
+      return isEn ? 'Last 7 Days' : '۷ روز اخیر';
+    case '30d':
+      return isEn ? 'Last 30 Days' : '۳۰ روز اخیر';
+    case '24h':
+    default:
+      return isEn ? 'Last 24 Hours' : '۲۴ ساعت اخیر';
+  }
+}
+
+function formatDeviceTypeLabel(dt: string | undefined, isEn: boolean): string {
+  switch (dt) {
+    case 'desktop':
+      return isEn ? 'Desktop' : 'دسکتاپ';
+    case 'mobile':
+      return isEn ? 'Mobile' : 'موبایل';
+    case 'tablet':
+      return isEn ? 'Tablet' : 'تبلت';
+    case 'api_client':
+      return isEn ? 'API / CLI' : 'API / ترمینال';
+    default:
+      return isEn ? 'Other' : 'نامشخص';
+  }
+}
+
+function formatAuthMethodShortLabel(method: string | undefined, isEn: boolean): string {
+  switch (method) {
+    case 'ad':
+      return 'Active Directory';
+    case '2fa':
+      return isEn ? '2FA TOTP' : 'تایید دومرحله‌ای';
+    case 'trusted_device':
+      return isEn ? 'Trusted Device' : 'دستگاه مورداعتماد';
+    case 'local':
+      return isEn ? 'Local Auth' : 'حساب محلی';
+    default:
+      return method || (isEn ? 'Other' : 'سایر');
   }
 }
 
@@ -536,6 +592,111 @@ function exportHomeDashboardHtmlReport(params: {
                   isEn ? 'No technician ticket load found.' : 'آماری برای کارشناسان یافت نشد.'
                 }</p>`
           }`;
+        } else if (w.widgetId === 'panel_active_sessions') {
+          const rows = (d.users || [])
+            .map((u: any) => {
+              const devText = (u.devices || [])
+                .map(
+                  (dev: any) =>
+                    `${formatDeviceTypeLabel(dev.deviceType, isEn)} (${dev.browserLabel} · ${dev.ipAddress} · ${formatDurationCompact(dev.durationSec, isEn)})`
+                )
+                .join('; ');
+              return `<tr><td>${escapeHtmlStr(u.fullName || u.username)} (<code>${escapeHtmlStr(
+                u.username
+              )}</code>)</td><td>${escapeHtmlStr(
+                u.presence === 'online'
+                  ? isEn
+                    ? 'Online'
+                    : 'آنلاین'
+                  : isEn
+                  ? 'Idle'
+                  : 'کم‌فعال'
+              )}</td><td><strong>${u.sessionCount}</strong> (${u.tabCount} ${
+                isEn ? 'tabs' : 'تب'
+              })</td><td>${escapeHtmlStr(formatDisplayTimestamp(u.earliestLoginAt, isEn))}</td><td>${escapeHtmlStr(
+                devText || '—'
+              )}</td></tr>`;
+            })
+            .join('');
+          bodyHtml = `<p>${isEn ? 'Logged-in Users' : 'کاربران لاگین‌شده'}: <strong>${
+            d.loggedInUsersCount ?? 0
+          }</strong> (${isEn ? 'Online' : 'آنلاین'}: <strong style="color:#16a34a">${
+            d.onlineUsersCount ?? 0
+          }</strong> · ${isEn ? 'Idle' : 'کم‌فعال'}: <strong style="color:#d97706">${
+            d.idleUsersCount ?? 0
+          }</strong>) · ${isEn ? 'Active Sessions' : 'سشن‌های فعال'}: <strong>${
+            d.activeSessionsCount ?? 0
+          }</strong> · ${isEn ? 'Multi-Device Users' : 'کاربران چنددستگاهی'}: <strong>${
+            d.multiSessionUsersCount ?? 0
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'User' : 'کاربر'}</th><th>${
+                  isEn ? 'State' : 'وضعیت'
+                }</th><th>${isEn ? 'Sessions' : 'سشن'}</th><th>${
+                  isEn ? 'Login Time' : 'زمان ورود'
+                }</th><th>${isEn ? 'Devices & IPs' : 'دستگاه‌ها و IP'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : `<p class="muted">${
+                  isEn ? 'No active panel sessions.' : 'در حال حاضر نشست فعالی وجود ندارد.'
+                }</p>`
+          }`;
+        } else if (w.widgetId === 'panel_login_activity_24h') {
+          const rows = (d.topUsers || [])
+            .map(
+              (u: any) =>
+                `<tr><td>${escapeHtmlStr(u.fullName || u.username)} (<code>${escapeHtmlStr(
+                  u.username
+                )}</code>)</td><td><strong>${u.totalLogins}</strong></td><td>${escapeHtmlStr(
+                  formatDisplayTimestamp(u.lastLoginAt, isEn)
+                )}</td><td>${escapeHtmlStr(u.lastIp)}</td><td>${escapeHtmlStr(
+                  `${u.lastBrowser} · ${u.lastOs}`
+                )}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(formatAuditTimeframeLabel(d.timeframe, isEn))} · ${
+            isEn ? 'Successful Logins' : 'ورودهای موفق'
+          }: <strong style="color:#16a34a">${d.successfulLogins ?? 0}</strong> · ${
+            isEn ? 'Unique Users' : 'کاربران یکتا'
+          }: <strong>${d.uniqueLoggedInUsers ?? 0}</strong> · ${
+            isEn ? 'Unique IPs' : 'IPهای یکتا'
+          }: <strong>${d.uniqueIps ?? 0}</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'User' : 'کاربر'}</th><th>${
+                  isEn ? 'Logins' : 'ورود'
+                }</th><th>${isEn ? 'Last Login' : 'آخرین ورود'}</th><th>IP</th><th>${
+                  isEn ? 'Client' : 'دستگاه/مرورگر'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : `<p class="muted">${
+                  isEn ? 'No login activity recorded.' : 'ورودی در این بازه ثبت نشده است.'
+                }</p>`
+          }`;
+        } else if (w.widgetId === 'panel_failed_logins_blocked') {
+          const rows = (d.recentEvents || [])
+            .map(
+              (ev: any) =>
+                `<tr><td>${escapeHtmlStr(ev.outcome)}</td><td>${escapeHtmlStr(
+                  ev.username
+                )}</td><td>${escapeHtmlStr(ev.ipAddress)}</td><td>${escapeHtmlStr(
+                  formatDisplayTimestamp(ev.timestamp, isEn)
+                )}</td><td>${escapeHtmlStr(ev.browserLabel)}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(formatAuditTimeframeLabel(d.timeframe, isEn))} · ${
+            isEn ? 'Failed Attempts' : 'ورود ناموفق'
+          }: <strong style="color:#d97706">${d.failedAttempts ?? 0}</strong> · ${
+            isEn ? 'Blocked Hits' : 'تلاش مسدودشده'
+          }: <strong style="color:#dc2626">${d.blockedAttempts ?? 0}</strong> · ${
+            isEn ? 'Active Bans' : 'مسدودیت فعال'
+          }: <strong>${d.activeBlockedTotal ?? 0}</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Outcome' : 'رویداد'}</th><th>${
+                  isEn ? 'Username' : 'نام کاربری'
+                }</th><th>IP</th><th>${isEn ? 'Time' : 'زمان'}</th><th>${
+                  isEn ? 'Browser' : 'مرورگر'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : `<p class="muted">${
+                  isEn ? 'No failed or blocked logins in window.' : 'رویداد ناموفق یا مسدودی ثبت نشده است.'
+                }</p>`
+          }`;
         }
       }
 
@@ -601,6 +762,9 @@ const INSTANT_LOCAL_WIDGET_IDS = new Set<string>([
   'ssl_certificates',
   'contracts_overview',
   'licenses_overview',
+  'panel_active_sessions',
+  'panel_login_activity_24h',
+  'panel_failed_logins_blocked',
 ]);
 
 function splitWidgetTiers(widgets: HomeWidgetConfig[]): {
@@ -720,6 +884,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   effectivePolicy,
   currentUser,
   onNavigateTab,
+  onNavigateAuditSection,
   onInvestigateAdUser,
 }) => {
   const { dockModal, undockModal } = useModalDock();
@@ -1140,12 +1305,16 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const refreshIntervalSeconds = VALID_WIDGET_REFRESH_SET.has(rawInterval)
       ? rawInterval
       : DEFAULT_HOME_WIDGET_REFRESH_SECONDS;
+    const isAuditDefaultTimeframe =
+      def.widgetId === 'panel_login_activity_24h' ||
+      def.widgetId === 'panel_failed_logins_blocked';
     const newWidget: HomeWidgetConfig = {
       instanceId: `w-${def.widgetId}-${Date.now().toString(36)}`,
       widgetId: def.widgetId,
       chartMode,
       size,
       refreshIntervalSeconds,
+      ...(isAuditDefaultTimeframe ? { timeframe: '24h' as const } : {}),
       ...(extras?.connectorId ? { connectorId: extras.connectorId } : {}),
     };
     const nextLayout: UserHomeDashboardLayout = {
@@ -4240,6 +4409,936 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'panel_active_sessions') {
+      const sessData = res.data as PanelActiveSessionsWidgetData;
+      const canJumpAudit = isTabAllowed('logs', effectivePolicy, currentUser);
+      const jumpAuditLogins = () => {
+        if (!canJumpAudit) return;
+        if (onNavigateAuditSection) onNavigateAuditSection('logins');
+        else onNavigateTab('logs');
+      };
+
+      const renderDevIcon = (dt: string, cls = 'w-3 h-3 shrink-0') => {
+        if (dt === 'mobile') return <Smartphone className={cls} />;
+        if (dt === 'tablet') return <Tablet className={cls} />;
+        if (dt === 'api_client') return <Terminal className={cls} />;
+        return <Monitor className={cls} />;
+      };
+
+      const onlinePct =
+        sessData.loggedInUsersCount > 0
+          ? Math.round((sessData.onlineUsersCount / sessData.loggedInUsersCount) * 100)
+          : 100;
+
+      const deviceDistItems: HomeChartDatum[] = [
+        {
+          key: 'desktop',
+          labelEn: 'Desktop',
+          labelFa: 'دسکتاپ',
+          value: sessData.byDeviceType.desktop,
+          color: '#4F46E5',
+        },
+        {
+          key: 'mobile',
+          labelEn: 'Mobile',
+          labelFa: 'موبایل',
+          value: sessData.byDeviceType.mobile,
+          color: '#0D9488',
+        },
+        {
+          key: 'tablet',
+          labelEn: 'Tablet',
+          labelFa: 'تبلت',
+          value: sessData.byDeviceType.tablet,
+          color: '#0EA5E9',
+        },
+        {
+          key: 'api_client',
+          labelEn: 'API / CLI',
+          labelFa: 'API / ترمینال',
+          value: sessData.byDeviceType.api_client + sessData.byDeviceType.unknown,
+          color: '#64748B',
+        },
+      ].filter((x) => x.value > 0 || sessData.activeSessionsCount === 0);
+
+      const renderSummaryStrip = () => (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span className={textMuted}>
+              {isEn ? 'Users' : 'کاربران'}:{' '}
+              <strong className={textPrimary}>{sessData.loggedInUsersCount}</strong>
+            </span>
+            <span className="text-emerald-500">
+              {isEn ? 'Online' : 'آنلاین'}: <strong>{sessData.onlineUsersCount}</strong>
+            </span>
+            {sessData.idleUsersCount > 0 && (
+              <span className="text-amber-500">
+                {isEn ? 'Idle' : 'کم‌فعال'}: <strong>{sessData.idleUsersCount}</strong>
+              </span>
+            )}
+            <span className="text-indigo-400">
+              {isEn ? 'Sessions' : 'سشن'}: <strong>{sessData.activeSessionsCount}</strong>
+            </span>
+          </div>
+          {sessData.multiSessionUsersCount > 0 && (
+            <span className="text-cyan-500 font-mono tabular-nums">
+              {isEn
+                ? `${sessData.multiSessionUsersCount} multi-device`
+                : `${sessData.multiSessionUsersCount.toLocaleString('fa-IR')} چنددستگاهی`}
+            </span>
+          )}
+        </div>
+      );
+
+      const renderCompactSessionUsers = (maxUsers = 6) => {
+        if (!sessData.users || sessData.users.length === 0) {
+          return (
+            <div className={`py-4 text-center text-xs ${textMuted}`}>
+              {isEn
+                ? 'No active panel user sessions right now.'
+                : 'در حال حاضر کاربر فعالی در پنل لاگین نیست.'}
+            </div>
+          );
+        }
+        return (
+          <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+            {sessData.users.slice(0, maxUsers).map((u) => (
+              <button
+                key={u.username}
+                type="button"
+                onClick={jumpAuditLogins}
+                disabled={!canJumpAudit}
+                className={`w-full py-2 flex flex-col gap-1 text-start text-xs ${
+                  canJumpAudit ? 'cursor-pointer hover:opacity-90' : 'cursor-default'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        u.presence === 'online' ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    <span className={`font-semibold truncate ${textPrimary}`}>
+                      {u.fullName || u.username}
+                    </span>
+                    <span className={`text-[10px] font-mono truncate ${textMuted}`}>
+                      @{u.username}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-semibold">
+                      {u.sessionCount}{' '}
+                      {u.sessionCount === 1
+                        ? isEn
+                          ? 'session'
+                          : 'سشن'
+                        : isEn
+                        ? 'sessions'
+                        : 'سشن'}
+                    </span>
+                    <span className={textMuted}>
+                      {formatDisplayTimestamp(u.earliestLoginAt, isEn)} ·{' '}
+                      {formatDurationCompact(u.longestDurationSec, isEn)}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 ps-3.5">
+                  {u.devices.slice(0, 4).map((dev) => (
+                    <span
+                      key={dev.sessionKey}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                      title={`${dev.browserLabel} · ${dev.osLabel} · ${dev.ipAddress}`}
+                    >
+                      {renderDevIcon(
+                        dev.deviceType,
+                        `w-3 h-3 shrink-0 ${
+                          dev.status === 'online' ? 'text-emerald-500' : 'text-amber-500'
+                        }`
+                      )}
+                      <span>{formatDeviceTypeLabel(dev.deviceType, isEn)}</span>
+                      <span className={textMuted}>({dev.ipAddress})</span>
+                      {dev.tabCount > 1 && (
+                        <span className="text-cyan-500">×{dev.tabCount}</span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </button>
+            ))}
+          </div>
+        );
+      };
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: onlinePct,
+                displayValue: String(sessData.loggedInUsersCount),
+                labelEn: 'Users In',
+                labelFa: 'کاربر لاگین',
+                color: '#16A34A',
+              }}
+              stats={[
+                {
+                  key: 'sessions',
+                  labelEn: 'Sessions',
+                  labelFa: 'کل سشن‌ها',
+                  value: sessData.activeSessionsCount,
+                  color: '#4F46E5',
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'multi',
+                  labelEn: 'Multi-Device',
+                  labelFa: 'چنددستگاهی',
+                  value: sessData.multiSessionUsersCount,
+                  color: '#0EA5E9',
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'tabs',
+                  labelEn: 'Open Tabs',
+                  labelFa: 'تب‌های باز',
+                  value: sessData.openTabsCount,
+                  onClick: jumpAuditLogins,
+                },
+              ]}
+              stackedItems={deviceDistItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpAuditLogins}
+            />
+            {renderCompactSessionUsers(6)}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeDonutChart
+              items={deviceDistItems}
+              centerValue={sessData.activeSessionsCount}
+              centerLabelEn="Sessions"
+              centerLabelFa="سشن فعال"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpAuditLogins}
+            />
+            {renderCompactSessionUsers(5)}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        const userBarItems: HomeChartDatum[] = (sessData.users || []).map((u) => ({
+          key: u.username,
+          labelEn: u.fullName || u.username,
+          labelFa: u.fullName || u.username,
+          value: u.sessionCount,
+          color: u.presence === 'online' ? '#16A34A' : '#D97706',
+          subLabelEn: `${u.presence} · ${u.tabCount} tab(s) · since ${formatDisplayTimestamp(
+            u.earliestLoginAt,
+            true
+          )} (${formatDurationCompact(u.longestDurationSec, true)}) · ${u.devices
+            .map((d) => `${formatDeviceTypeLabel(d.deviceType, true)}:${d.ipAddress}`)
+            .join(', ')}`,
+          subLabelFa: `${u.presence === 'online' ? 'آنلاین' : 'کم‌فعال'} · ${u.tabCount.toLocaleString(
+            'fa-IR'
+          )} تب · ورود ${formatDisplayTimestamp(
+            u.earliestLoginAt,
+            false
+          )} (${formatDurationCompact(u.longestDurationSec, false)}) · ${u.devices
+            .map((d) => `${formatDeviceTypeLabel(d.deviceType, false)}:${d.ipAddress}`)
+            .join('، ')}`,
+        }));
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeBarChart
+              items={userBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No active panel sessions right now"
+              emptyLabelFa="کاربری در حال حاضر لاگین نیست"
+              onItemClick={jumpAuditLogins}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {renderSummaryStrip()}
+          {sessData.users.length === 0 ? (
+            <div className={`py-6 text-center text-xs ${textMuted}`}>
+              {isEn
+                ? 'No active panel user sessions detected.'
+                : 'در حال حاضر هیچ نشست کاربری فعالی ثبت نشده است.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr
+                    className={`border-b font-semibold uppercase tracking-wide ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-500'
+                        : 'border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Status' : 'وضعیت'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Sessions' : 'سشن'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Logged In / Duration' : 'زمان ورود / مدت'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Active Devices & IPs' : 'دستگاه‌ها و IP'}</th>
+                  </tr>
+                </thead>
+                <tbody className={isLightMode ? 'divide-y divide-slate-100' : 'divide-y divide-slate-800/60'}>
+                  {sessData.users.map((u) => (
+                    <tr
+                      key={u.username}
+                      onClick={jumpAuditLogins}
+                      className={`${canJumpAudit ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-1.5 px-2 max-w-[150px]">
+                        <div className={`font-semibold truncate ${textPrimary}`}>
+                          {u.fullName || u.username}
+                        </div>
+                        <div className={`text-[10px] font-mono truncate ${textMuted}`}>
+                          @{u.username} · {u.role}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 font-medium ${
+                            u.presence === 'online' ? 'text-emerald-500' : 'text-amber-500'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              u.presence === 'online' ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`}
+                          />
+                          {u.presence === 'online'
+                            ? isEn
+                              ? 'Online'
+                              : 'آنلاین'
+                            : isEn
+                            ? 'Idle'
+                            : 'کم‌فعال'}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-end font-mono tabular-nums whitespace-nowrap">
+                        <strong className={textPrimary}>{u.sessionCount}</strong>
+                        <span className={`ms-1 text-[10px] ${textMuted}`}>
+                          ({u.tabCount}t)
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 font-mono tabular-nums whitespace-nowrap">
+                        <div className={textPrimary}>
+                          {formatDisplayTimestamp(u.earliestLoginAt, isEn)}
+                        </div>
+                        <div className={`text-[10px] ${textMuted}`}>
+                          {formatDurationCompact(u.longestDurationSec, isEn)}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 min-w-[200px]">
+                        <div className="flex flex-wrap gap-1">
+                          {u.devices.map((dev) => (
+                            <span
+                              key={dev.sessionKey}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                                isLightMode
+                                  ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                  : 'bg-slate-900 border-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {renderDevIcon(dev.deviceType)}
+                              <span>{dev.browserLabel}</span>
+                              <span className={textMuted}>· {dev.osLabel}</span>
+                              <span className="text-cyan-500">· {dev.ipAddress}</span>
+                              <span className={textMuted}>
+                                ({formatDisplayTimestamp(dev.loggedInAt, isEn)})
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'panel_login_activity_24h') {
+      const act = res.data as PanelLoginActivityWidgetData;
+      const canJumpAudit = isTabAllowed('logs', effectivePolicy, currentUser);
+      const jumpAuditLogins = () => {
+        if (!canJumpAudit) return;
+        if (onNavigateAuditSection) onNavigateAuditSection('logins');
+        else onNavigateTab('logs');
+      };
+
+      const totalAttempts = act.successfulLogins + act.failedAttempts + act.blockedAttempts;
+      const successRatePct =
+        totalAttempts > 0 ? Math.round((act.successfulLogins / totalAttempts) * 100) : 100;
+
+      const methodColors: Record<string, string> = {
+        local: '#4F46E5',
+        ad: '#0EA5E9',
+        '2fa': '#0D9488',
+        trusted_device: '#16A34A',
+      };
+      const authMethodItems: HomeChartDatum[] = (act.byAuthMethod || []).map((m) => ({
+        key: m.method,
+        labelEn: formatAuthMethodShortLabel(m.method, true),
+        labelFa: formatAuthMethodShortLabel(m.method, false),
+        value: m.count,
+        color: methodColors[m.method] || '#64748B',
+      }));
+
+      const renderSummaryStrip = () => (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span className="text-emerald-500">
+              {isEn ? 'Success' : 'موفق'}: <strong>{act.successfulLogins}</strong>
+            </span>
+            <span className={textMuted}>
+              {isEn ? 'Users' : 'کاربران'}:{' '}
+              <strong className={textPrimary}>{act.uniqueLoggedInUsers}</strong>
+            </span>
+            <span className={textMuted}>
+              {isEn ? 'IPs' : 'IP'}: <strong className={textPrimary}>{act.uniqueIps}</strong>
+            </span>
+            <span className="text-sky-500">
+              {isEn ? 'Online Now' : 'آنلاین فعلی'}: <strong>{act.activeOnlineNow}</strong>
+            </span>
+          </div>
+          <span className={`font-mono text-[10px] ${textMuted}`}>
+            {formatAuditTimeframeLabel(act.timeframe, isEn)}
+          </span>
+        </div>
+      );
+
+      const renderCompactTopUsers = () => (
+        <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+          {(act.topUsers || []).slice(0, 6).map((u) => (
+            <button
+              key={u.username}
+              type="button"
+              onClick={jumpAuditLogins}
+              disabled={!canJumpAudit}
+              className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                canJumpAudit ? 'cursor-pointer hover:opacity-85' : 'cursor-default'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    u.presence === 'online'
+                      ? 'bg-emerald-500'
+                      : u.presence === 'idle'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className={`font-medium truncate ${textPrimary}`}>
+                    {u.fullName || u.username}
+                  </div>
+                  <div className={`text-[10px] font-mono truncate ${textMuted}`}>
+                    {u.lastIp} · {u.lastBrowser} · {formatAuthMethodShortLabel(u.lastAuthMethod, isEn)}
+                  </div>
+                </div>
+              </div>
+              <div className="text-end shrink-0 font-mono tabular-nums text-[11px]">
+                <div className={`font-bold ${textPrimary}`}>
+                  {u.totalLogins} {isEn ? 'in' : 'ورود'}
+                </div>
+                <div className={`text-[10px] ${textMuted}`}>
+                  {formatDisplayTimestamp(u.lastLoginAt, isEn)}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: successRatePct,
+                displayValue: String(act.successfulLogins),
+                labelEn: 'Logins',
+                labelFa: 'ورود موفق',
+                color: '#4F46E5',
+              }}
+              stats={[
+                {
+                  key: 'users',
+                  labelEn: 'Users',
+                  labelFa: 'کاربران یکتا',
+                  value: act.uniqueLoggedInUsers,
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'ips',
+                  labelEn: 'Unique IPs',
+                  labelFa: 'IPهای یکتا',
+                  value: act.uniqueIps,
+                  color: '#0EA5E9',
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'online',
+                  labelEn: 'Active Now',
+                  labelFa: 'آنلاین اکنون',
+                  value: act.activeOnlineNow,
+                  color: '#16A34A',
+                  onClick: jumpAuditLogins,
+                },
+              ]}
+              stackedItems={authMethodItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpAuditLogins}
+            />
+            {renderCompactTopUsers()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeDonutChart
+              items={authMethodItems}
+              centerValue={act.successfulLogins}
+              centerLabelEn="Logins"
+              centerLabelFa="ورود موفق"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpAuditLogins}
+            />
+            {renderCompactTopUsers()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        const userBarItems: HomeChartDatum[] = (act.topUsers || []).map((u, idx) => ({
+          key: `${u.username}-${idx}`,
+          labelEn: u.fullName || u.username,
+          labelFa: u.fullName || u.username,
+          value: u.totalLogins,
+          color:
+            u.presence === 'online'
+              ? '#16A34A'
+              : u.presence === 'idle'
+              ? '#D97706'
+              : '#4F46E5',
+          subLabelEn: `${u.lastIp} · ${u.lastBrowser} (${u.lastOs}) · ${formatDisplayTimestamp(
+            u.lastLoginAt,
+            true
+          )}`,
+          subLabelFa: `${u.lastIp} · ${u.lastBrowser} (${u.lastOs}) · ${formatDisplayTimestamp(
+            u.lastLoginAt,
+            false
+          )}`,
+        }));
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeBarChart
+              items={userBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No login events recorded in this timeframe"
+              emptyLabelFa="ورودی در این بازه زمانی ثبت نشده است"
+              onItemClick={jumpAuditLogins}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {renderSummaryStrip()}
+          {act.topUsers.length === 0 ? (
+            <div className={`py-6 text-center text-xs ${textMuted}`}>
+              {isEn ? 'No user login events recorded.' : 'گزارش ورودی در این بازه ثبت نشده است.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr
+                    className={`border-b font-semibold uppercase tracking-wide ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-500'
+                        : 'border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Logins' : 'ورود'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Last Login' : 'آخرین ورود'}</th>
+                    <th className="py-1.5 px-2 text-start">IP</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Client / Method' : 'دستگاه / روش'}</th>
+                  </tr>
+                </thead>
+                <tbody className={isLightMode ? 'divide-y divide-slate-100' : 'divide-y divide-slate-800/60'}>
+                  {act.topUsers.map((u) => (
+                    <tr
+                      key={u.username}
+                      onClick={jumpAuditLogins}
+                      className={`${canJumpAudit ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-1.5 px-2 max-w-[140px]">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              u.presence === 'online'
+                                ? 'bg-emerald-500'
+                                : u.presence === 'idle'
+                                ? 'bg-amber-500'
+                                : 'bg-slate-400'
+                            }`}
+                          />
+                          <span className={`font-medium truncate ${textPrimary}`}>
+                            {u.fullName || u.username}
+                          </span>
+                        </div>
+                      </td>
+                      <td className={`py-1.5 px-2 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                        {u.totalLogins}
+                      </td>
+                      <td className={`py-1.5 px-2 font-mono tabular-nums whitespace-nowrap ${textMuted}`}>
+                        {formatDisplayTimestamp(u.lastLoginAt, isEn)}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-cyan-500 whitespace-nowrap">
+                        {u.lastIp}
+                      </td>
+                      <td className={`py-1.5 px-2 max-w-[170px] truncate ${textMuted}`}>
+                        {u.lastBrowser} · {formatAuthMethodShortLabel(u.lastAuthMethod, isEn)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (w.widgetId === 'panel_failed_logins_blocked') {
+      const sec = res.data as PanelFailedLoginsBlockedWidgetData;
+      const canJumpAudit = isTabAllowed('logs', effectivePolicy, currentUser);
+      const jumpAuditLogins = () => {
+        if (!canJumpAudit) return;
+        if (onNavigateAuditSection) onNavigateAuditSection('logins');
+        else onNavigateTab('logs');
+      };
+      const jumpAuditBlocked = () => {
+        if (!canJumpAudit) return;
+        if (onNavigateAuditSection) onNavigateAuditSection('blocked');
+        else onNavigateTab('logs');
+      };
+
+      const alertHealthScore = Math.max(
+        0,
+        100 - Math.min(95, sec.totalAlertEvents * 4 + sec.activeBlockedTotal * 3)
+      );
+
+      const secBreakdownItems: HomeChartDatum[] = [
+        {
+          key: 'failed',
+          labelEn: 'Failed Logins',
+          labelFa: 'ورود ناموفق',
+          value: sec.failedAttempts,
+          color: '#D97706',
+        },
+        {
+          key: 'blocked_hits',
+          labelEn: 'Blocked Attempts',
+          labelFa: 'تلاش مسدودشده',
+          value: sec.blockedAttempts,
+          color: '#E11D48',
+        },
+        {
+          key: 'active_ip_bans',
+          labelEn: 'Blocked IPs',
+          labelFa: 'IPهای مسدود',
+          value: sec.activeBlockedIps,
+          color: '#9333EA',
+        },
+        {
+          key: 'active_user_bans',
+          labelEn: 'Blocked Users',
+          labelFa: 'کاربران مسدود',
+          value: sec.activeBlockedUsers,
+          color: '#0EA5E9',
+        },
+      ].filter((x) => x.value > 0 || (sec.totalAlertEvents === 0 && sec.activeBlockedTotal === 0));
+
+      const renderSummaryStrip = () => (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span className={sec.failedAttempts > 0 ? 'text-amber-500 font-semibold' : textMuted}>
+              {isEn ? 'Failed' : 'ناموفق'}: <strong>{sec.failedAttempts}</strong>
+            </span>
+            <span className={sec.blockedAttempts > 0 ? 'text-rose-500 font-semibold' : textMuted}>
+              {isEn ? 'Blocked' : 'مسدودشده'}: <strong>{sec.blockedAttempts}</strong>
+            </span>
+            <span className={sec.activeBlockedTotal > 0 ? 'text-purple-400 font-semibold' : textMuted}>
+              {isEn ? 'Active Bans' : 'لیست سیاه'}: <strong>{sec.activeBlockedTotal}</strong>
+            </span>
+          </div>
+          <span className={`font-mono text-[10px] ${textMuted}`}>
+            {formatAuditTimeframeLabel(sec.timeframe, isEn)}
+          </span>
+        </div>
+      );
+
+      const renderCompactSecurityRows = () => (
+        <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+          {sec.topOffendingIps.length === 0 && sec.activeBlocks.length === 0 ? (
+            <div className={`py-4 text-center text-xs ${textMuted}`}>
+              {isEn
+                ? 'No failed logins or active security blocks in this window.'
+                : 'ورود ناموفق یا مسدودیت امنیتی فعالی در این بازه ثبت نشده است.'}
+            </div>
+          ) : (
+            sec.topOffendingIps.slice(0, 5).map((ipRow) => (
+              <button
+                key={ipRow.ip}
+                type="button"
+                onClick={ipRow.isBlockedNow ? jumpAuditBlocked : jumpAuditLogins}
+                disabled={!canJumpAudit}
+                className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                  canJumpAudit ? 'cursor-pointer hover:opacity-85' : 'cursor-default'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-mono font-semibold ${textPrimary}`}>{ipRow.ip}</span>
+                    {ipRow.isBlockedNow && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[9px] font-bold uppercase">
+                        {isEn ? 'BANNED' : 'مسدود'}
+                      </span>
+                    )}
+                  </div>
+                  <div className={`text-[10px] truncate ${textMuted}`}>
+                    {ipRow.usernames.length > 0
+                      ? ipRow.usernames.join(', ')
+                      : isEn
+                      ? 'Unknown target'
+                      : 'کاربر نامشخص'}
+                  </div>
+                </div>
+                <div className="text-end shrink-0 font-mono tabular-nums text-[11px]">
+                  <span className="text-rose-500 font-bold">
+                    {ipRow.count} {isEn ? 'hits' : 'مورد'}
+                  </span>
+                  <div className={`text-[10px] ${textMuted}`}>
+                    {formatDisplayTimestamp(ipRow.lastSeenAt, isEn)}
+                  </div>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: alertHealthScore,
+                displayValue: String(sec.totalAlertEvents),
+                labelEn: 'Alerts',
+                labelFa: 'هشدار ورود',
+                color: sec.totalAlertEvents > 0 ? '#E11D48' : '#16A34A',
+              }}
+              stats={[
+                {
+                  key: 'failed',
+                  labelEn: 'Failed',
+                  labelFa: 'ناموفق',
+                  value: sec.failedAttempts,
+                  color: sec.failedAttempts > 0 ? '#D97706' : '#64748B',
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'blocked',
+                  labelEn: 'Blocked Hits',
+                  labelFa: 'تلاش مسدود',
+                  value: sec.blockedAttempts,
+                  color: sec.blockedAttempts > 0 ? '#E11D48' : '#64748B',
+                  onClick: jumpAuditLogins,
+                },
+                {
+                  key: 'bans',
+                  labelEn: 'Active Bans',
+                  labelFa: 'مسدودیت فعال',
+                  value: sec.activeBlockedTotal,
+                  color: sec.activeBlockedTotal > 0 ? '#9333EA' : '#16A34A',
+                  onClick: jumpAuditBlocked,
+                },
+              ]}
+              stackedItems={secBreakdownItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpAuditLogins}
+            />
+            {renderCompactSecurityRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeDonutChart
+              items={secBreakdownItems}
+              centerValue={sec.totalAlertEvents + sec.activeBlockedTotal}
+              centerLabelEn="Events / Bans"
+              centerLabelFa="هشدار / مسدود"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpAuditLogins}
+            />
+            {renderCompactSecurityRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        const ipBars: HomeChartDatum[] = (sec.topOffendingIps || []).map((row) => ({
+          key: row.ip,
+          labelEn: row.ip,
+          labelFa: row.ip,
+          value: row.count,
+          color: row.isBlockedNow ? '#E11D48' : '#D97706',
+          subLabelEn: `${row.isBlockedNow ? 'BLOCKED · ' : ''}${
+            row.usernames.join(', ') || 'Unknown user'
+          } · ${formatDisplayTimestamp(row.lastSeenAt, true)}`,
+          subLabelFa: `${row.isBlockedNow ? 'مسدود · ' : ''}${
+            row.usernames.join('، ') || 'کاربر نامشخص'
+          } · ${formatDisplayTimestamp(row.lastSeenAt, false)}`,
+        }));
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeBarChart
+              items={ipBars}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No offending source IPs recorded"
+              emptyLabelFa="آدرس IP مشکوکی در این بازه ثبت نشده است"
+              onItemClick={jumpAuditLogins}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {renderSummaryStrip()}
+          {sec.recentEvents.length === 0 ? (
+            <div className={`py-6 text-center text-xs ${textMuted}`}>
+              {isEn
+                ? 'No failed or blocked login events in this timeframe.'
+                : 'رویداد ورود ناموفق یا مسدودشده‌ای ثبت نشده است.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr
+                    className={`border-b font-semibold uppercase tracking-wide ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-500'
+                        : 'border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Outcome' : 'وضعیت'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Username' : 'کاربر'}</th>
+                    <th className="py-1.5 px-2 text-start">IP</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Time' : 'زمان'}</th>
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Client' : 'کلاینت'}</th>
+                  </tr>
+                </thead>
+                <tbody className={isLightMode ? 'divide-y divide-slate-100' : 'divide-y divide-slate-800/60'}>
+                  {sec.recentEvents.map((ev) => (
+                    <tr
+                      key={ev.id}
+                      onClick={jumpAuditLogins}
+                      className={`${canJumpAudit ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-1.5 px-2 whitespace-nowrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            ev.outcome === 'login_blocked'
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : 'bg-amber-500/15 text-amber-500'
+                          }`}
+                        >
+                          {ev.outcome === 'login_blocked'
+                            ? isEn
+                              ? 'Blocked'
+                              : 'مسدودشده'
+                            : isEn
+                            ? 'Failed'
+                            : 'ناموفق'}
+                        </span>
+                      </td>
+                      <td className={`py-1.5 px-2 font-medium max-w-[120px] truncate ${textPrimary}`}>
+                        {ev.username}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-cyan-500 whitespace-nowrap">
+                        {ev.ipAddress}
+                      </td>
+                      <td className={`py-1.5 px-2 font-mono tabular-nums whitespace-nowrap ${textMuted}`}>
+                        {formatDisplayTimestamp(ev.timestamp, isEn)}
+                      </td>
+                      <td className={`py-1.5 px-2 max-w-[150px] truncate ${textMuted}`}>
+                        {ev.browserLabel}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -4520,6 +5619,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? Gauge
                 : w.widgetId === 'sdp_technician_ticket_load'
                 ? Headphones
+                : w.widgetId === 'panel_active_sessions'
+                ? UserCheck
+                : w.widgetId === 'panel_login_activity_24h'
+                ? LogIn
+                : w.widgetId === 'panel_failed_logins_blocked'
+                ? ShieldAlert
                 : Network;
             const WidgetIcon = def?.icon || fallbackIcon;
             const title =
@@ -4529,7 +5634,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             const isFortiWidget = w.widgetId.startsWith('forti');
             const isExchangeWidget = w.widgetId === 'exchange_mailboxes_over_5gb';
             const isSdpWidget = w.widgetId === 'sdp_technician_ticket_load';
-            const isConfigurableWidget = isFortiWidget || isExchangeWidget || isSdpWidget;
+            const isAuditLoginWidget =
+              w.widgetId === 'panel_active_sessions' ||
+              w.widgetId === 'panel_login_activity_24h' ||
+              w.widgetId === 'panel_failed_logins_blocked';
+            const isConfigurableWidget =
+              isFortiWidget || isExchangeWidget || isSdpWidget || isAuditLoginWidget;
             const isConfigOpen = openConfigInstanceId === w.instanceId;
             const portsData =
               w.widgetId === 'fortigate_ports'
@@ -4582,6 +5692,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? 'helpdesk-fortigate-monitor'
                 : isSdpWidget && isTabAllowed('manageengine-sdp', effectivePolicy, currentUser)
                 ? 'manageengine-sdp'
+                : isAuditLoginWidget && isTabAllowed('logs', effectivePolicy, currentUser)
+                ? 'logs'
                 : null;
 
             const hostSubtitle =
@@ -4595,6 +5707,16 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? String((telemetry[w.instanceId]?.data as any).exchangeHostUsed)
                 : def?.category === 'ad' && (telemetry[w.instanceId]?.data as any)?.domainName
                 ? String((telemetry[w.instanceId]?.data as any).domainName)
+                : w.widgetId === 'panel_active_sessions' && telemetry[w.instanceId]?.data
+                ? isEn
+                  ? `${(telemetry[w.instanceId]?.data as PanelActiveSessionsWidgetData).onlineUsersCount ?? 0} online · ${(telemetry[w.instanceId]?.data as PanelActiveSessionsWidgetData).activeSessionsCount ?? 0} sessions`
+                  : `${(telemetry[w.instanceId]?.data as PanelActiveSessionsWidgetData).onlineUsersCount ?? 0} آنلاین · ${(telemetry[w.instanceId]?.data as PanelActiveSessionsWidgetData).activeSessionsCount ?? 0} سشن`
+                : (w.widgetId === 'panel_login_activity_24h' ||
+                    w.widgetId === 'panel_failed_logins_blocked')
+                ? formatAuditTimeframeLabel(
+                    (telemetry[w.instanceId]?.data as any)?.timeframe || w.timeframe,
+                    isEn
+                  )
                 : '';
 
             const isBeingDragged = draggedWidgetId === w.instanceId;
@@ -4745,7 +5867,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       {drillTarget && (
                         <button
                           type="button"
-                          onClick={() => onNavigateTab(drillTarget)}
+                          onClick={() => {
+                            if (isAuditLoginWidget && onNavigateAuditSection) {
+                              onNavigateAuditSection('logins');
+                            } else {
+                              onNavigateTab(drillTarget);
+                            }
+                          }}
                           title={isEn ? 'Open full details' : 'مشاهده جزئیات کامل'}
                           className={`p-1.5 rounded-lg border transition cursor-pointer ${
                             isLightMode
@@ -5194,6 +6322,70 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                             }`}
                           >
                             Top {lim}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Per-Widget Audit / Panel Login Timeframe & Row Limit Drawer */}
+                {isEditMode && isAuditLoginWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
+                    {(w.widgetId === 'panel_login_activity_24h' ||
+                      w.widgetId === 'panel_failed_logins_blocked') && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className={textMuted}>
+                          {isEn ? 'Report Timeframe:' : 'بازه زمانی گزارش:'}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1 max-w-full">
+                          {(['1h', '24h', '7d', '30d'] as HomeAuditWidgetTimeframe[]).map((tfOpt) => (
+                            <button
+                              key={tfOpt}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(w.instanceId, { timeframe: tfOpt }, true)
+                              }
+                              className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
+                                (w.timeframe || '24h') === tfOpt
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-700'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {tfOpt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className={textMuted}>
+                        {isEn ? 'Visible Rows Limit:' : 'حداکثر تعداد ردیف:'}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1 max-w-full">
+                        {[5, 10, 15, 20].map((lim) => (
+                          <button
+                            key={lim}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateWidget(
+                                w.instanceId,
+                                { topLimit: lim },
+                                w.widgetId === 'panel_active_sessions' ? true : true
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
+                              (w.topLimit || (w.widgetId === 'panel_active_sessions' ? 15 : 10)) === lim
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : isLightMode
+                                ? 'bg-white border-slate-300 text-slate-700'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {lim}
                           </button>
                         ))}
                       </div>
