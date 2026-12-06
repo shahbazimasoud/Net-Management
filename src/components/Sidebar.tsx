@@ -36,6 +36,7 @@ import {
   Video,
   Lock,
   Headphones,
+  Boxes,
   Waypoints,
   X
 } from 'lucide-react';
@@ -94,6 +95,7 @@ export type ActiveTab =
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
   | 'manageengine-sdp'
+  | 'manageengine-assets'
   | 'settings'
   | 'settings-groups'
   | 'settings-users'
@@ -452,6 +454,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_manageengine_sdp',
           icon: Layers,
           badge: 'SDP',
+        },
+        {
+          id: 'manageengine-assets',
+          labelKey: 'tab_manageengine_assets',
+          icon: Boxes,
+          badge: 'Asset',
         },
       ],
     },

@@ -20,6 +20,8 @@ import {
   SdpOverviewPayload,
   SdpTicketDetailPayload,
   SdpTicketItem,
+  SdpAssetsOverviewPayload,
+  SdpAssetDetailPayload,
   ManageEngineSdpUserPreferences,
   SslCertificateItem,
   SslCertificatesSummary,
@@ -15550,6 +15552,52 @@ export async function saveManageEngineSdpPreferences(
   }
   return res.json();
 }
+
+export async function fetchManageEngineSdpAssetsOverview(params?: {
+  connectorId?: string;
+  maxAssets?: number;
+  search?: string;
+  force?: boolean;
+}): Promise<{
+  success: boolean;
+  overview: SdpAssetsOverviewPayload;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.connectorId) qs.set('connectorId', params.connectorId);
+  if (params?.maxAssets) qs.set('maxAssets', String(params.maxAssets));
+  if (params?.search) qs.set('search', params.search);
+  if (params?.force) qs.set('force', '1');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/assets${suffix}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch assets from ManageEngine ServiceDesk Plus');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpAssetDetail(
+  assetId: string,
+  connectorId?: string
+): Promise<{
+  success: boolean;
+  detail: SdpAssetDetailPayload;
+}> {
+  const qs = connectorId ? `?connectorId=${encodeURIComponent(connectorId)}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/assets/${encodeURIComponent(assetId)}${qs}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load asset details & custody history');
+  }
+  return res.json();
+}
+
 
 
 

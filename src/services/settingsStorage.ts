@@ -1837,6 +1837,17 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
             Boolean(policy?.canViewHelpdeskUsers)) ||
         isUserDomainAdmin(user)
       );
+    case 'manageengine-assets':
+      return (
+        (policy?.canViewManageEngineAssets !== undefined
+          ? Boolean(policy.canViewManageEngineAssets)
+          : policy?.canViewManageEngineSdp !== undefined
+          ? Boolean(policy.canViewManageEngineSdp)
+          : Boolean(policy?.canViewHelpdesk) ||
+            Boolean(policy?.canViewHelpdeskFortigate) ||
+            Boolean(policy?.canViewHelpdeskUsers)) ||
+        isUserDomainAdmin(user)
+      );
     case 'communications':
       return policy?.canViewCommunications !== undefined ? Boolean(policy?.canViewCommunications) : true;
     case 'profile-security':

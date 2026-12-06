@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.561.0';
+export const APP_VERSION = '1.562.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.562.0',
+    releaseDate: '2026-12-06',
+    type: 'minor',
+    title: 'تغییر نام صفحه ManageEngine ServiceDesk Plus به تیکتینگ و افزودن صفحه زنده مدیریت دارایی‌ها (Assets)',
+    title_en: 'Rename ManageEngine View to Ticketing & Add Live Assets Management with Custody History and Print/HTML Reports',
+    changes: [
+      'تغییر عنوان آیتم منو و هدر صفحه سرویس‌دسک‌پلاس در زیرمنوی **Manage Engine** به **تیکتینگ (`Ticketing`)** در **`Sidebar.tsx`**, **`translations.ts`** و **`ManageEngineSdpView.tsx`**.',
+      'پیاده‌سازی اندپوینت‌های زنده و RBAC-محور **`/api/manageengine-sdp/assets`** و **`/api/manageengine-sdp/assets/:id`** در **`server/manageEngineSdpService.ts`** و **`server/routes.ts`** برای دریافت مستقیم لیست دارایی‌ها، دسته‌بندی‌ها، تحویل‌گیرندگان و زنجیره تاریخچه تحویل و مالکیت (`audit_history` / `history` / `cmdb/cis`) از **ManageEngine ServiceDesk Plus REST API v3**.',
+      'ساخت صفحه اختصاصی و دوزبانه **`ManageEngineAssetsView.tsx`** با ۳ نمای **فهرست دارایی‌ها**، **تفکیک بر اساس کاربر** و **تفکیک بر اساس نوع دارایی**، ۴ حالت جستجوی سریع (جستجوی جامع، جستجوی دارایی‌های یک کاربر، مشاهده دارندگان یک نوع دارایی و ردیابی کد دارایی برای مشاهده تاریخچه تحویل قبلی/فعلی)، مودال استاندارد با قابلیت مینیمایز و تمام‌صفحه، و موتور خروجی چاپی **`manageEngineAssetsReportExport.ts`** شامل گزارش جامع HTML، برگه تحویل دارایی کاربر، گزارش دارندگان نوع دارایی، شناسنامه سوابق یک دارایی، چاپ/PDF مستقیم و خروجی CSV.'
+    ],
+    changes_en: [
+      'Renamed the existing ManageEngine submenu item and view heading from **Service Desk Plus** to **Ticketing** (**`Sidebar.tsx`**, **`translations.ts`**, **`ManageEngineSdpView.tsx`**) while preserving existing RBAC permissions and workflows.',
+      'Added live ManageEngine SDP REST API v3 asset endpoints (**`GET /api/manageengine-sdp/assets`** and **`GET /api/manageengine-sdp/assets/:id`**) in **`server/manageEngineSdpService.ts`** and **`server/routes.ts`** to fetch registered assets, normalized user custody, product types, states, and chronological custody/ownership transitions from `audit_history` / `history` / CMDB endpoints.',
+      'Built **`ManageEngineAssetsView.tsx`** and **`manageEngineAssetsReportExport.ts`** featuring Smart Search, By-User holdings lookup, By-Asset-Type custodian roster, By-Asset-Code custody trace, universal dockable/maximizable asset detail modal, and formatted HTML, direct Print/PDF, User Handover Sheet, Type Allocation, Single-Asset Custody Dossier, and UTF-8 CSV exports.'
+    ]
+  },
   {
     version: '1.561.0',
     releaseDate: '2026-12-06',

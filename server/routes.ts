@@ -775,6 +775,8 @@ import {
   updateSdpTicket,
   replyOrNoteSdpTicket,
   createSdpTicket,
+  fetchSdpAssetsOverview,
+  fetchSdpAssetDetail,
   SdpApiServiceError,
 } from './manageEngineSdpService';
 import {
@@ -8097,6 +8099,7 @@ async function resolveHelpdeskAuth(
     | 'ad_gpo'
     | 'ad_computers'
     | 'manageengine_sdp'
+    | 'manageengine_assets'
     | 'manageengine_sdp_manage'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
@@ -8265,6 +8268,11 @@ async function resolveHelpdeskAuth(
     ((effectivePolicy as any)?.canViewManageEngineSdp !== undefined
       ? (effectivePolicy as any).canViewManageEngineSdp === true
       : canView || canFortigate || canFortigateMonitor || canAdUsers || canAdGroups);
+  const canManageEngineAssets =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewManageEngineAssets !== undefined
+      ? (effectivePolicy as any).canViewManageEngineAssets === true
+      : canManageEngineSdp);
   const canManageEngineSdpManage =
     hasFullHelpdeskAccess ||
     (canManageEngineSdp &&
@@ -8279,7 +8287,8 @@ async function resolveHelpdeskAuth(
     canSwitchLocator ||
     canFortigate ||
     canFortigateMonitor ||
-    canManageEngineSdp;
+    canManageEngineSdp ||
+    canManageEngineAssets;
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
     hasFullHelpdeskAccess ||
@@ -8446,6 +8455,8 @@ async function resolveHelpdeskAuth(
       ? canAdComputers
       : requiredPerm === 'manageengine_sdp'
       ? canManageEngineSdp
+      : requiredPerm === 'manageengine_assets'
+      ? canManageEngineAssets
       : requiredPerm === 'manageengine_sdp_manage'
       ? canManageEngineSdpManage
       : canPowerControl;
@@ -8741,8 +8752,12 @@ async function resolveHelpdeskAuth(
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش کامپیوترهای اکتیو دایرکتوری (canViewHelpdeskAdComputers) است.',
       },
       manageengine_sdp: {
-        en: 'Access denied: Your policy does not permit accessing ManageEngine ServiceDesk Plus (canViewManageEngineSdp).',
-        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش ManageEngine ServiceDesk Plus (canViewManageEngineSdp) است.',
+        en: 'Access denied: Your policy does not permit accessing ManageEngine Ticketing (canViewManageEngineSdp).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش ManageEngine تیکتینگ (canViewManageEngineSdp) است.',
+      },
+      manageengine_assets: {
+        en: 'Access denied: Your policy does not permit accessing ManageEngine Assets (canViewManageEngineAssets / canViewManageEngineSdp).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش دارایی‌های ManageEngine است.',
       },
       manageengine_sdp_manage: {
         en: 'Access denied: Your policy does not permit updating, replying to, or creating ServiceDesk Plus tickets (canManageManageEngineSdpTickets).',
@@ -8898,6 +8913,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdeskFortigateMonitor: canFortigateMonitor,
       canExportHelpdeskFortigateReports: canExportFortigateReports,
       canViewManageEngineSdp: canManageEngineSdp,
+      canViewManageEngineAssets: canManageEngineAssets,
       canManageManageEngineSdpTickets: canManageEngineSdpManage,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
@@ -32865,6 +32881,109 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
     });
   }
 });
+
+// ManageEngine ServiceDesk Plus — Assets & Custody History Endpoints
+apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_assets');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    const maxAssetsRaw = Number(req.query.maxAssets || 500);
+    const maxAssets = Number.isFinite(maxAssetsRaw)
+      ? Math.min(2000, Math.max(50, Math.round(maxAssetsRaw)))
+      : 500;
+    const search = String(req.query.search || '').trim();
+    const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const overview = await fetchSdpAssetsOverview({
+      connectorId,
+      maxAssets,
+      search: search || undefined,
+      forceRefresh,
+    });
+    return res.json({
+      success: true,
+      overview,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() ||
+      (err?.code ? `ManageEngine SDP connection error (${String(err.code)})` : 'Failed to fetch assets from ManageEngine ServiceDesk Plus');
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : errMsg || 'خطا در دریافت لیست دارایی‌ها از ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/assets/:id', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_assets');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const detail = await fetchSdpAssetDetail({
+      connectorId,
+      assetId: String(req.params.id || '').trim(),
+    });
+    return res.json({
+      success: true,
+      detail,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to load ManageEngine SDP asset custody details';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : errMsg || 'خطا در دریافت جزئیات و سوابق تحویل دارایی از ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
 
 
 

@@ -1244,7 +1244,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap">
               <Layers className="w-6 h-6 text-teal-500 shrink-0" />
               <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
-                {isEn ? 'ManageEngine ServiceDesk Plus' : 'ManageEngine ServiceDesk Plus'}
+                {isEn ? 'ManageEngine — Ticketing' : 'ManageEngine — تیکتینگ'}
               </h1>
               {overview?.connector && (
                 <span className={`text-xs font-mono truncate ${textMuted}`}>

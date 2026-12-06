@@ -1,0 +1,2373 @@
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Boxes,
+  Search,
+  RefreshCw,
+  Download,
+  Printer,
+  FileCode2,
+  UserCheck,
+  Tag,
+  Barcode,
+  History,
+  Layers,
+  X,
+  Minus,
+  Maximize2,
+  Minimize2,
+  Loader2,
+  AlertTriangle,
+  ExternalLink,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  RotateCcw,
+  ShieldAlert,
+  ArrowUpDown,
+  ArrowRightLeft,
+  ServerCog,
+  Clock,
+} from 'lucide-react';
+import {
+  AccessPolicy,
+  SdpAssetDetailPayload,
+  SdpAssetItem,
+  SdpAssetsOverviewPayload,
+  SdpConnectorSummary,
+} from '../types';
+import { AuthUser } from '../context/AuthContext';
+import { isTabAllowed } from '../services/settingsStorage';
+import { useModalDock } from '../context/ModalDockContext';
+import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import {
+  fetchManageEngineSdpAssetDetail,
+  fetchManageEngineSdpAssetsOverview,
+  fetchManageEngineSdpConnectors,
+} from '../services/api';
+import {
+  buildAssetsInventoryHtmlReport,
+  buildAssetTypeAllocationHtmlReport,
+  buildSingleAssetCustodyHtmlReport,
+  buildUserHandoverHtmlReport,
+  downloadAssetsCsv,
+  downloadHtmlReport,
+  printHtmlViaHiddenFrame,
+} from '../utils/manageEngineAssetsReportExport';
+
+interface ManageEngineAssetsViewProps {
+  isLightMode: boolean;
+  isEn: boolean;
+  effectivePolicy?: AccessPolicy | null;
+  currentUser?: AuthUser | null;
+  onNavigateToApiSettings?: () => void;
+  onNavigateToTicketing?: () => void;
+  onInvestigateAdUser?: (username: string) => void;
+}
+
+type SearchFocusMode = 'all' | 'user' | 'type' | 'code';
+type AssetWorkspaceTab = 'register' | 'by_user' | 'by_type';
+type AssetSortKey = 'name_asc' | 'tag_asc' | 'user_asc' | 'type_asc' | 'updated_desc';
+
+function formatDisplayDate(raw: string | null | undefined, fallback: string, isEn: boolean): string {
+  if (fallback && fallback.trim()) return fallback.trim();
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  try {
+    return new Intl.DateTimeFormat(isEn ? 'en-US' : 'fa-IR', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+function formatDisplayDateTime(raw: string | null | undefined, fallback: string, isEn: boolean): string {
+  if (fallback && fallback.trim()) return fallback.trim();
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  try {
+    return new Intl.DateTimeFormat(isEn ? 'en-US' : 'fa-IR', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function stateTextTone(bucket: SdpAssetItem['state']['bucket'], isLightMode: boolean): string {
+  switch (bucket) {
+    case 'in_use':
+      return isLightMode ? 'text-emerald-700' : 'text-emerald-400';
+    case 'in_store':
+      return isLightMode ? 'text-sky-700' : 'text-sky-400';
+    case 'repair':
+      return isLightMode ? 'text-amber-700' : 'text-amber-400';
+    case 'disposed':
+      return isLightMode ? 'text-rose-700' : 'text-rose-400';
+    default:
+      return isLightMode ? 'text-slate-600' : 'text-slate-300';
+  }
+}
+
+function stateIndicatorTone(bucket: SdpAssetItem['state']['bucket']): string {
+  switch (bucket) {
+    case 'in_use':
+      return 'bg-emerald-500';
+    case 'in_store':
+      return 'bg-sky-500';
+    case 'repair':
+      return 'bg-amber-500';
+    case 'disposed':
+      return 'bg-rose-500';
+    default:
+      return 'bg-slate-400';
+  }
+}
+
+export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
+  isLightMode,
+  isEn,
+  effectivePolicy,
+  currentUser,
+  onNavigateToApiSettings,
+  onNavigateToTicketing,
+  onInvestigateAdUser,
+}) => {
+  const canAccessView = isTabAllowed(
+    'manageengine-assets',
+    effectivePolicy || undefined,
+    currentUser
+  );
+  const { dockModal, undockModal } = useModalDock();
+
+  // Connectors & live SDP overview state
+  const [connectors, setConnectors] = useState<SdpConnectorSummary[]>([]);
+  const [connectorsLoading, setConnectorsLoading] = useState(true);
+  const [selectedConnectorId, setSelectedConnectorId] = useState('');
+  const [maxAssets, setMaxAssets] = useState<number>(500);
+  const [serverSearchQuery, setServerSearchQuery] = useState('');
+
+  const [overview, setOverview] = useState<SdpAssetsOverviewPayload | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Interactive Search & Filters
+  const [searchMode, setSearchMode] = useState<SearchFocusMode>('all');
+  const [searchText, setSearchText] = useState('');
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState('');
+  const [selectedStateFilter, setSelectedStateFilter] = useState('');
+  const [selectedUserFilter, setSelectedUserFilter] = useState('');
+  const [selectedDeptFilter, setSelectedDeptFilter] = useState('');
+  const [sortBy, setSortBy] = useState<AssetSortKey>('name_asc');
+  const [workspaceTab, setWorkspaceTab] = useState<AssetWorkspaceTab>('register');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  // Asset Detail & Custody History Modal state (Universal Modal compliant + dockable)
+  const [selectedAsset, setSelectedAsset] = useState<SdpAssetItem | null>(null);
+  const [assetDetail, setAssetDetail] = useState<SdpAssetDetailPayload | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [isDetailMinimized, setIsDetailMinimized] = useState(false);
+  const [isDetailMaximized, setIsDetailMaximized] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Shared surface tokens
+  const surfaceBg = isLightMode
+    ? 'bg-white border-slate-200 text-slate-900'
+    : 'bg-slate-900 border-slate-800 text-slate-100';
+  const subSurfaceBg = isLightMode
+    ? 'bg-slate-50 border-slate-200 text-slate-800'
+    : 'bg-slate-950/70 border-slate-800 text-slate-200';
+  const inputCls = isLightMode
+    ? 'bg-white border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-500'
+    : 'bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-500';
+  const textPrimary = isLightMode ? 'text-slate-900' : 'text-slate-100';
+  const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
+  const tableHeaderCls = isLightMode
+    ? 'bg-slate-50 text-slate-600 border-b border-slate-200'
+    : 'bg-slate-950/80 text-slate-400 border-b border-slate-800';
+  const rowHoverCls = isLightMode
+    ? 'border-b border-slate-100 hover:bg-slate-50/90'
+    : 'border-b border-slate-800/80 hover:bg-slate-800/40';
+  const btnSecondaryCls = isLightMode
+    ? 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
+    : 'bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700';
+
+  const assetModalDockId = selectedAsset ? `manageengine-asset-${selectedAsset.id}` : '';
+
+  const showTimedNotice = useCallback((msg: string) => {
+    setExportNotice(msg);
+    window.setTimeout(() => {
+      setExportNotice((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  }, []);
+
+  // Load available ManageEngine SDP connectors
+  useEffect(() => {
+    if (!canAccessView) return;
+    let cancelled = false;
+    setConnectorsLoading(true);
+    fetchManageEngineSdpConnectors()
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res.connectors) ? res.connectors : [];
+        setConnectors(list);
+        if (list.length > 0) {
+          setSelectedConnectorId((prev) =>
+            prev && list.some((c) => c.id === prev) ? prev : list[0].id
+          );
+        }
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setLoadError(
+          isEn
+            ? err?.message || 'Failed to load ManageEngine ServiceDesk Plus connectors.'
+            : err?.errorFa || err?.message || 'خطا در دریافت لیست کانکتورهای ManageEngine.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setConnectorsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAccessView, isEn]);
+
+  const loadAssets = useCallback(
+    async (opts?: { force?: boolean; silent?: boolean; liveSearch?: string }) => {
+      if (!selectedConnectorId || !canAccessView) return;
+      if (opts?.silent) setRefreshing(true);
+      else setLoading(true);
+      setLoadError(null);
+
+      try {
+        const res = await fetchManageEngineSdpAssetsOverview({
+          connectorId: selectedConnectorId,
+          maxAssets,
+          search: opts?.liveSearch !== undefined ? opts.liveSearch : serverSearchQuery || undefined,
+          force: opts?.force,
+        });
+        setOverview(res.overview);
+      } catch (err: any) {
+        setLoadError(
+          isEn
+            ? err?.message || 'Failed to fetch assets from ManageEngine ServiceDesk Plus.'
+            : err?.errorFa ||
+                err?.message ||
+                'خطا در دریافت اطلاعات دارایی‌ها از ManageEngine ServiceDesk Plus.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [canAccessView, isEn, maxAssets, selectedConnectorId, serverSearchQuery]
+  );
+
+  useEffect(() => {
+    if (!selectedConnectorId || !canAccessView) return;
+    void loadAssets();
+  }, [selectedConnectorId, maxAssets, canAccessView, loadAssets]);
+
+  // Open Asset Detail & Fetch Custody History
+  const handleInspectAsset = useCallback(
+    async (asset: SdpAssetItem) => {
+      if (!selectedConnectorId) return;
+      if (assetModalDockId) undockModal(assetModalDockId);
+      setSelectedAsset(asset);
+      setIsDetailMinimized(false);
+      setAssetDetail(null);
+      setDetailError(null);
+      setDetailLoading(true);
+
+      try {
+        const res = await fetchManageEngineSdpAssetDetail(asset.id, selectedConnectorId);
+        setAssetDetail(res.detail);
+      } catch (err: any) {
+        setDetailError(
+          isEn
+            ? err?.message || 'Failed to load asset custody history from ManageEngine SDP.'
+            : err?.errorFa ||
+                err?.message ||
+                'خطا در دریافت سوابق و جزئیات دارایی از ManageEngine.'
+        );
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [assetModalDockId, isEn, selectedConnectorId, undockModal]
+  );
+
+  const handleCloseDetailModal = useCallback(() => {
+    if (assetModalDockId) undockModal(assetModalDockId);
+    setSelectedAsset(null);
+    setAssetDetail(null);
+    setDetailError(null);
+    setIsDetailMinimized(false);
+    setIsDetailMaximized(false);
+  }, [assetModalDockId, undockModal]);
+
+  const handleMinimizeDetailModal = useCallback(() => {
+    if (!selectedAsset) return;
+    const dockId = `manageengine-asset-${selectedAsset.id}`;
+    setIsDetailMinimized(true);
+    const labelSuffix = selectedAsset.assetTag || selectedAsset.name;
+    dockModal({
+      id: dockId,
+      labelEn: `Asset: ${labelSuffix}`,
+      labelFa: `دارایی: ${labelSuffix}`,
+      badge: 'Asset',
+      category: 'device',
+      ownerTab: 'manageengine-assets',
+      keepCurrentTab: true,
+      onRestore: () => {
+        setIsDetailMinimized(false);
+        undockModal(dockId);
+      },
+      onClose: () => {
+        setSelectedAsset(null);
+        setAssetDetail(null);
+        setIsDetailMinimized(false);
+        setIsDetailMaximized(false);
+      },
+    });
+  }, [dockModal, selectedAsset, undockModal]);
+
+  // Trigger Live Server Query in SDP (e.g., if searching an asset code/user beyond cached batch)
+  const handleServerSearch = useCallback(() => {
+    const q = searchText.trim();
+    setServerSearchQuery(q);
+    void loadAssets({ force: true, silent: Boolean(overview), liveSearch: q });
+  }, [loadAssets, overview, searchText]);
+
+  const handleResetFilters = useCallback(() => {
+    setSearchText('');
+    setSelectedTypeFilter('');
+    setSelectedStateFilter('');
+    setSelectedUserFilter('');
+    setSelectedDeptFilter('');
+    if (serverSearchQuery) {
+      setServerSearchQuery('');
+      void loadAssets({ force: false, silent: Boolean(overview), liveSearch: '' });
+    }
+  }, [loadAssets, overview, serverSearchQuery]);
+
+  // Client-side filtered & sorted assets
+  const filteredAssets = useMemo(() => {
+    const list = overview?.assets || [];
+    const q = searchText.trim().toLowerCase();
+
+    const matched = list.filter((a) => {
+      if (selectedTypeFilter && a.assetType.toLowerCase() !== selectedTypeFilter.toLowerCase()) {
+        return false;
+      }
+      if (selectedStateFilter && a.state.name.toLowerCase() !== selectedStateFilter.toLowerCase()) {
+        return false;
+      }
+      if (selectedUserFilter) {
+        if (selectedUserFilter === '__unassigned__') {
+          if (a.assignedUser.isAssigned) return false;
+        } else if (a.assignedUser.name.toLowerCase() !== selectedUserFilter.toLowerCase()) {
+          return false;
+        }
+      }
+      if (selectedDeptFilter && a.department.toLowerCase() !== selectedDeptFilter.toLowerCase()) {
+        return false;
+      }
+
+      if (!q) return true;
+      if (searchMode === 'user') {
+        return (
+          a.assignedUser.name.toLowerCase().includes(q) ||
+          (a.assignedUser.email || '').toLowerCase().includes(q) ||
+          a.department.toLowerCase().includes(q)
+        );
+      }
+      if (searchMode === 'type') {
+        return (
+          a.assetType.toLowerCase().includes(q) ||
+          a.productName.toLowerCase().includes(q) ||
+          a.category.toLowerCase().includes(q) ||
+          a.model.toLowerCase().includes(q)
+        );
+      }
+      if (searchMode === 'code') {
+        return (
+          a.assetTag.toLowerCase().includes(q) ||
+          a.barcode.toLowerCase().includes(q) ||
+          a.serialNumber.toLowerCase().includes(q) ||
+          a.id.toLowerCase().includes(q) ||
+          a.name.toLowerCase().includes(q)
+        );
+      }
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.assetTag.toLowerCase().includes(q) ||
+        a.barcode.toLowerCase().includes(q) ||
+        a.serialNumber.toLowerCase().includes(q) ||
+        a.assetType.toLowerCase().includes(q) ||
+        a.productName.toLowerCase().includes(q) ||
+        a.model.toLowerCase().includes(q) ||
+        a.manufacturer.toLowerCase().includes(q) ||
+        a.assignedUser.name.toLowerCase().includes(q) ||
+        (a.assignedUser.email || '').toLowerCase().includes(q) ||
+        a.department.toLowerCase().includes(q) ||
+        a.site.toLowerCase().includes(q) ||
+        a.ipAddress.toLowerCase().includes(q)
+      );
+    });
+
+    return [...matched].sort((a, b) => {
+      switch (sortBy) {
+        case 'tag_asc':
+          return (a.assetTag || a.id).localeCompare(b.assetTag || b.id);
+        case 'user_asc':
+          return a.assignedUser.name.localeCompare(b.assignedUser.name);
+        case 'type_asc':
+          return a.assetType.localeCompare(b.assetType);
+        case 'updated_desc':
+          return (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0);
+        case 'name_asc':
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+  }, [
+    overview?.assets,
+    searchMode,
+    searchText,
+    selectedDeptFilter,
+    selectedStateFilter,
+    selectedTypeFilter,
+    selectedUserFilter,
+    sortBy,
+  ]);
+
+  // Grouped Users Roster from filteredAssets
+  const groupedByUser = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        email: string;
+        department: string;
+        isAssigned: boolean;
+        assets: SdpAssetItem[];
+        typeCounts: Array<{ type: string; count: number }>;
+      }
+    >();
+
+    for (const a of filteredAssets) {
+      const key = a.assignedUser.isAssigned ? a.assignedUser.name.toLowerCase() : '__unassigned__';
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          name: a.assignedUser.isAssigned
+            ? a.assignedUser.name
+            : isEn
+            ? 'Unassigned / In Store'
+            : 'بدون تحویل‌گیرنده (انبار)',
+          email: a.assignedUser.email || '',
+          department: a.department || a.assignedUser.department || '',
+          isAssigned: a.assignedUser.isAssigned,
+          assets: [],
+          typeCounts: [],
+        };
+        map.set(key, entry);
+      }
+      entry.assets.push(a);
+    }
+
+    for (const entry of map.values()) {
+      const tMap = new Map<string, number>();
+      for (const item of entry.assets) {
+        tMap.set(item.assetType, (tMap.get(item.assetType) || 0) + 1);
+      }
+      entry.typeCounts = Array.from(tMap.entries())
+        .map(([type, count]) => ({ type, count }))
+        .sort((a, b) => b.count - a.count);
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isAssigned !== b.isAssigned) return a.isAssigned ? -1 : 1;
+      return b.assets.length - a.assets.length || a.name.localeCompare(b.name);
+    });
+  }, [filteredAssets, isEn]);
+
+  // Grouped Asset Types Roster from filteredAssets ("who holds this type")
+  const groupedByType = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        typeName: string;
+        total: number;
+        inUse: number;
+        inStore: number;
+        repair: number;
+        holders: Array<{ userName: string; dept: string; items: SdpAssetItem[] }>;
+        assets: SdpAssetItem[];
+      }
+    >();
+
+    for (const a of filteredAssets) {
+      const key = a.assetType.toLowerCase();
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          typeName: a.assetType,
+          total: 0,
+          inUse: 0,
+          inStore: 0,
+          repair: 0,
+          holders: [],
+          assets: [],
+        };
+        map.set(key, entry);
+      }
+      entry.total++;
+      if (a.state.bucket === 'in_use') entry.inUse++;
+      else if (a.state.bucket === 'in_store') entry.inStore++;
+      else if (a.state.bucket === 'repair') entry.repair++;
+      entry.assets.push(a);
+    }
+
+    for (const entry of map.values()) {
+      const hMap = new Map<string, { userName: string; dept: string; items: SdpAssetItem[] }>();
+      for (const item of entry.assets) {
+        const hKey = item.assignedUser.isAssigned
+          ? item.assignedUser.name.toLowerCase()
+          : '__unassigned__';
+        const hLabel = item.assignedUser.isAssigned
+          ? item.assignedUser.name
+          : isEn
+          ? 'Unassigned / In Store'
+          : 'انبار / بدون کاربر';
+        const existing = hMap.get(hKey);
+        if (existing) existing.items.push(item);
+        else {
+          hMap.set(hKey, {
+            userName: hLabel,
+            dept: item.department || item.assignedUser.department || '',
+            items: [item],
+          });
+        }
+      }
+      entry.holders = Array.from(hMap.values()).sort(
+        (a, b) => b.items.length - a.items.length || a.userName.localeCompare(b.userName)
+      );
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.total - a.total || a.typeName.localeCompare(b.typeName));
+  }, [filteredAssets, isEn]);
+
+  const connectorDisplayName = overview?.connector?.name || 'ManageEngine SDP';
+
+  const activeFilterDescription = useMemo(() => {
+    const parts: string[] = [];
+    if (searchText.trim()) {
+      const modeLabel =
+        searchMode === 'user'
+          ? isEn
+            ? 'User'
+            : 'کاربر'
+          : searchMode === 'type'
+          ? isEn
+            ? 'Type'
+            : 'نوع دارایی'
+          : searchMode === 'code'
+          ? isEn
+            ? 'Code/Tag'
+            : 'کد دارایی'
+          : isEn
+          ? 'Search'
+          : 'جستجو';
+      parts.push(`${modeLabel}: "${searchText.trim()}"`);
+    }
+    if (selectedUserFilter) {
+      parts.push(
+        `${isEn ? 'Custodian' : 'تحویل‌گیرنده'}: ${
+          selectedUserFilter === '__unassigned__'
+            ? isEn
+              ? 'Unassigned'
+              : 'بدون کاربر'
+            : selectedUserFilter
+        }`
+      );
+    }
+    if (selectedTypeFilter) parts.push(`${isEn ? 'Type' : 'نوع'}: ${selectedTypeFilter}`);
+    if (selectedStateFilter) parts.push(`${isEn ? 'State' : 'وضعیت'}: ${selectedStateFilter}`);
+    if (selectedDeptFilter) parts.push(`${isEn ? 'Dept' : 'واحد'}: ${selectedDeptFilter}`);
+    return parts.join(' · ');
+  }, [
+    isEn,
+    searchMode,
+    searchText,
+    selectedDeptFilter,
+    selectedStateFilter,
+    selectedTypeFilter,
+    selectedUserFilter,
+  ]);
+
+  // Context-aware HTML report builder for current view / filter
+  const buildContextualHtmlReport = useCallback(() => {
+    if (
+      (selectedUserFilter && selectedUserFilter !== '__unassigned__') ||
+      (searchMode === 'user' && groupedByUser.length === 1 && groupedByUser[0].isAssigned)
+    ) {
+      const targetGroup =
+        groupedByUser.find((g) => g.isAssigned) || groupedByUser[0];
+      if (targetGroup) {
+        return {
+          filename: `asset-handover-${targetGroup.name.replace(/[^a-z0-9_-]+/gi, '-')}`,
+          html: buildUserHandoverHtmlReport({
+            userName: targetGroup.name,
+            userEmail: targetGroup.email,
+            department: targetGroup.department,
+            assets: targetGroup.assets,
+            isEn,
+            connectorName: connectorDisplayName,
+          }),
+        };
+      }
+    }
+
+    if (
+      selectedTypeFilter ||
+      (searchMode === 'type' && groupedByType.length === 1)
+    ) {
+      const targetType = selectedTypeFilter || groupedByType[0]?.typeName || 'Assets';
+      return {
+        filename: `asset-type-holders-${targetType.replace(/[^a-z0-9_-]+/gi, '-')}`,
+        html: buildAssetTypeAllocationHtmlReport({
+          assetTypeName: targetType,
+          assets: filteredAssets,
+          isEn,
+          connectorName: connectorDisplayName,
+        }),
+      };
+    }
+
+    return {
+      filename: `manageengine-assets-report-${new Date().toISOString().slice(0, 10)}`,
+      html: buildAssetsInventoryHtmlReport({
+        assets: filteredAssets,
+        isEn,
+        connectorName: connectorDisplayName,
+        filterSummary: activeFilterDescription,
+      }),
+    };
+  }, [
+    activeFilterDescription,
+    connectorDisplayName,
+    filteredAssets,
+    groupedByType,
+    groupedByUser,
+    isEn,
+    searchMode,
+    selectedTypeFilter,
+    selectedUserFilter,
+  ]);
+
+  const handleDownloadContextualHtml = () => {
+    if (filteredAssets.length === 0) return;
+    const { filename, html } = buildContextualHtmlReport();
+    downloadHtmlReport(filename, html);
+    showTimedNotice(
+      isEn
+        ? `HTML report exported (${filename}.html).`
+        : `فایل گزارش HTML با موفقیت ذخیره شد (${filename}.html).`
+    );
+  };
+
+  const handlePrintContextualReport = () => {
+    if (filteredAssets.length === 0) return;
+    const { html } = buildContextualHtmlReport();
+    printHtmlViaHiddenFrame(html);
+    showTimedNotice(
+      isEn
+        ? 'Print preview / PDF dialog prepared cleanly.'
+        : 'نسخه چاپی گزارش در پنجره چاپ/PDF آماده شد.'
+    );
+  };
+
+  const handleExportUserHandover = (
+    userGroup: { name: string; email: string; department: string; assets: SdpAssetItem[] },
+    mode: 'html' | 'print'
+  ) => {
+    const html = buildUserHandoverHtmlReport({
+      userName: userGroup.name,
+      userEmail: userGroup.email,
+      department: userGroup.department,
+      assets: userGroup.assets,
+      isEn,
+      connectorName: connectorDisplayName,
+    });
+    if (mode === 'html') {
+      const safe = userGroup.name.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48);
+      downloadHtmlReport(`user-assets-${safe}`, html);
+      showTimedNotice(
+        isEn
+          ? `User handover HTML saved for ${userGroup.name}.`
+          : `برگه تحویل دارایی ${userGroup.name} به صورت HTML ذخیره شد.`
+      );
+    } else {
+      printHtmlViaHiddenFrame(html);
+    }
+  };
+
+  const handleExportTypeAllocation = (
+    typeGroup: { typeName: string; assets: SdpAssetItem[] },
+    mode: 'html' | 'print'
+  ) => {
+    const html = buildAssetTypeAllocationHtmlReport({
+      assetTypeName: typeGroup.typeName,
+      assets: typeGroup.assets,
+      isEn,
+      connectorName: connectorDisplayName,
+    });
+    if (mode === 'html') {
+      const safe = typeGroup.typeName.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48);
+      downloadHtmlReport(`asset-type-${safe}`, html);
+      showTimedNotice(
+        isEn
+          ? `Asset type allocation HTML saved (${typeGroup.typeName}).`
+          : `گزارش دارندگان ${typeGroup.typeName} به صورت HTML ذخیره شد.`
+      );
+    } else {
+      printHtmlViaHiddenFrame(html);
+    }
+  };
+
+  const handleExportSingleAssetCustody = (mode: 'html' | 'print') => {
+    if (!selectedAsset) return;
+    const payload: SdpAssetDetailPayload = assetDetail || {
+      asset: selectedAsset,
+      currentHolder: selectedAsset.assignedUser.isAssigned
+        ? selectedAsset.assignedUser.name
+        : 'Unassigned',
+      currentHolderEmail: selectedAsset.assignedUser.email || '',
+      previousHolders: [],
+      custodyTimeline: [],
+      allHistoryEvents: [],
+      historySource: 'unavailable',
+      historySupported: false,
+      rawFields: [],
+      warnings: [],
+    };
+    const html = buildSingleAssetCustodyHtmlReport({
+      detail: payload,
+      isEn,
+      connectorName: connectorDisplayName,
+    });
+    if (mode === 'html') {
+      const safe = (selectedAsset.assetTag || selectedAsset.id).replace(/[^a-z0-9_-]+/gi, '-');
+      downloadHtmlReport(`asset-custody-${safe}`, html);
+    } else {
+      printHtmlViaHiddenFrame(html);
+    }
+  };
+
+  const hasActiveFilters = Boolean(
+    searchText.trim() ||
+      selectedTypeFilter ||
+      selectedStateFilter ||
+      selectedUserFilter ||
+      selectedDeptFilter ||
+      serverSearchQuery
+  );
+
+  if (!canAccessView) {
+    return (
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-10" dir={isEn ? 'ltr' : 'rtl'}>
+        <div className={`rounded-xl border p-8 text-center space-y-3 ${surfaceBg}`}>
+          <ShieldAlert className="w-11 h-11 mx-auto text-rose-500" />
+          <h2 className={`text-lg font-bold ${textPrimary}`}>
+            {isEn ? 'Access Denied — ManageEngine Assets' : 'عدم دسترسی — دارایی‌های ManageEngine'}
+          </h2>
+          <p className={`text-xs max-w-xl mx-auto ${textMuted}`}>
+            {isEn
+              ? 'Your active RBAC policy does not permit viewing ManageEngine Assets.'
+              : 'پالیسی دسترسی فعلی شما فاقد مجوز مشاهده بخش دارایی‌های ManageEngine است.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-5 pb-10"
+      dir={isEn ? 'ltr' : 'rtl'}
+    >
+      {/* Top Header & Global Toolbar */}
+      <div className={`rounded-xl border p-4 sm:p-5 ${surfaceBg}`}>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Boxes className="w-6 h-6 text-teal-500 shrink-0" />
+              <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
+                {isEn ? 'ManageEngine — Assets' : 'ManageEngine — دارایی‌ها'}
+              </h1>
+              {overview?.connector && (
+                <span className={`text-xs font-mono truncate ${textMuted}`}>
+                  {overview.connector.name} · {overview.connector.baseUrl}
+                </span>
+              )}
+            </div>
+            <p className={`text-xs ${textMuted}`}>
+              {isEn
+                ? 'Live CMDB & Asset Register from ServiceDesk Plus — search by user holdings, asset type owners, or asset tag custody history with instant HTML & Print reports.'
+                : 'نمای جامع دارایی‌های ثبت‌شده در ServiceDesk Plus — جستجو بر اساس کاربر، نوع دارایی (مشاهده دارندگان) و ردیابی کد دارایی (سوابق تحویل) با خروجی فوری HTML، CSV و چاپ.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={selectedConnectorId}
+              onChange={(e) => setSelectedConnectorId(e.target.value)}
+              disabled={connectors.length === 0}
+              className={`px-3 py-2 rounded-lg text-xs font-medium min-w-[180px] ${inputCls}`}
+              aria-label={isEn ? 'ManageEngine Connector' : 'کانکتور ManageEngine'}
+            >
+              {connectors.length === 0 ? (
+                <option value="">
+                  {isEn ? 'No SDP API connector configured' : 'کانکتور SDP تعریف نشده'}
+                </option>
+              ) : (
+                connectors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.baseUrl})
+                  </option>
+                ))
+              )}
+            </select>
+
+            <select
+              value={maxAssets}
+              onChange={(e) => setMaxAssets(Number(e.target.value) || 500)}
+              className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+              aria-label={isEn ? 'Asset fetch window' : 'سقف دریافت دارایی'}
+            >
+              <option value={200}>{isEn ? 'Up to 200' : 'سقف ۲۰۰ مورد'}</option>
+              <option value={500}>{isEn ? 'Up to 500' : 'سقف ۵۰۰ مورد'}</option>
+              <option value={1000}>{isEn ? 'Up to 1000' : 'سقف ۱۰۰۰ مورد'}</option>
+              <option value={2000}>{isEn ? 'Up to 2000' : 'سقف ۲۰۰۰ مورد'}</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void loadAssets({ force: true, silent: Boolean(overview) })}
+              disabled={!selectedConnectorId || loading || refreshing}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${btnSecondaryCls}`}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin text-teal-500' : ''}`}
+              />
+              <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
+            </button>
+
+            {overview && filteredAssets.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleDownloadContextualHtml}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-teal-500" />
+                  <span>{isEn ? 'HTML Report' : 'خروجی HTML'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintContextualReport}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
+                >
+                  <Printer className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadAssetsCsv(
+                      `manageengine-assets-${new Date().toISOString().slice(0, 10)}`,
+                      filteredAssets,
+                      isEn
+                    );
+                    showTimedNotice(
+                      isEn ? 'CSV inventory exported.' : 'فایل اکسل CSV با موفقیت دانلود شد.'
+                    );
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>CSV</span>
+                </button>
+              </>
+            )}
+
+            {onNavigateToTicketing && (
+              <button
+                type="button"
+                onClick={onNavigateToTicketing}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Ticketing' : 'تیکتینگ'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Timed Feedback Notice */}
+      {exportNotice && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
+            isLightMode
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>{exportNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="text-xs opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* No Connector Empty State */}
+      {!connectorsLoading && connectors.length === 0 && (
+        <div className={`rounded-xl border p-8 text-center space-y-4 ${surfaceBg}`}>
+          <Boxes className="w-11 h-11 mx-auto text-teal-500 opacity-90" />
+          <div className="space-y-1.5 max-w-xl mx-auto">
+            <h2 className={`text-base font-bold ${textPrimary}`}>
+              {isEn
+                ? 'No ManageEngine ServiceDesk Plus API Connector Configured'
+                : 'هنوز کانکتور API مربوط به ManageEngine تعریف نشده است'}
+            </h2>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
+              {isEn
+                ? 'Go to Settings -> API Integrations and add/enable a ManageEngine ServiceDesk Plus connector to query live assets and custody records.'
+                : 'برای دریافت زنده دارایی‌ها و سوابق تحویل از ServiceDesk Plus، ابتدا از بخش تنظیمات عمومی -> یکپارچه‌سازی API کانکتور ManageEngine را فعال کنید.'}
+            </p>
+          </div>
+          {onNavigateToApiSettings && (
+            <button
+              type="button"
+              onClick={onNavigateToApiSettings}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              <ServerCog className="w-4 h-4" />
+              <span>{isEn ? 'Open API Settings' : 'ورود به تنظیمات API'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Authentic Connection Error State */}
+      {loadError && (
+        <div
+          className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isLightMode
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-rose-950/30 border-rose-500/30 text-rose-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs">
+            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold">
+                {isEn
+                  ? 'ManageEngine ServiceDesk Plus Assets Error'
+                  : 'خطا در ارتباط با بخش دارایی‌های ManageEngine'}
+              </div>
+              <div className="opacity-90 leading-relaxed">{loadError}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onNavigateToApiSettings && (
+              <button
+                type="button"
+                onClick={onNavigateToApiSettings}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+              >
+                {isEn ? 'API Settings' : 'تنظیمات API'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAssets({ force: true })}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              {isEn ? 'Retry' : 'تلاش مجدد'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Loading Skeleton */}
+      {loading && !overview && (
+        <div className={`rounded-xl border p-10 text-center space-y-3 ${surfaceBg}`}>
+          <Loader2 className="w-7 h-7 animate-spin text-teal-500 mx-auto" />
+          <div className={`text-xs ${textMuted}`}>
+            {isEn
+              ? 'Fetching live assets inventory from ManageEngine ServiceDesk Plus...'
+              : 'در حال دریافت لیست دارایی‌ها و تحویل‌گیرندگان از ManageEngine ServiceDesk Plus...'}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content When Overview Is Loaded */}
+      {overview && (
+        <>
+          {/* Non-blocking Warnings */}
+          {overview.warnings.length > 0 && (
+            <div
+              className={`rounded-xl border px-4 py-2.5 text-xs flex items-start gap-2 ${
+                isLightMode
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {overview.warnings.map((w, i) => (
+                  <div key={i}>{w}</div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              {
+                label: isEn ? 'Loaded Assets' : 'دارایی‌های دریافت‌شده',
+                value: overview.summary.total,
+                sub:
+                  overview.totalAvailableInSdp > overview.loadedCount
+                    ? `${isEn ? 'of' : 'از'} ${overview.totalAvailableInSdp}`
+                    : `${overview.latencyMs}ms`,
+                accent: textPrimary,
+                onClick: () => setSelectedStateFilter(''),
+              },
+              {
+                label: isEn ? 'In Use / Assigned' : 'در حال استفاده',
+                value: overview.summary.inUse,
+                sub: `${overview.summary.assignedCount} ${isEn ? 'assigned' : 'تخصیص‌یافته'}`,
+                accent: isLightMode ? 'text-emerald-700' : 'text-emerald-400',
+                onClick: () => {
+                  const s = overview.facets.states.find((x) => x.bucket === 'in_use');
+                  if (s) setSelectedStateFilter(s.name);
+                },
+              },
+              {
+                label: isEn ? 'In Store' : 'موجود در انبار',
+                value: overview.summary.inStore,
+                sub: `${overview.summary.unassignedCount} ${isEn ? 'unassigned' : 'آزاد'}`,
+                accent: isLightMode ? 'text-sky-700' : 'text-sky-400',
+                onClick: () => {
+                  const s = overview.facets.states.find((x) => x.bucket === 'in_store');
+                  if (s) setSelectedStateFilter(s.name);
+                },
+              },
+              {
+                label: isEn ? 'Repair / Disposed' : 'تعمیر / اسقاط',
+                value: overview.summary.underRepair + overview.summary.disposed,
+                sub: `${overview.summary.underRepair} / ${overview.summary.disposed}`,
+                accent: isLightMode ? 'text-amber-700' : 'text-amber-400',
+                onClick: () => {
+                  const s = overview.facets.states.find(
+                    (x) => x.bucket === 'repair' || x.bucket === 'disposed'
+                  );
+                  if (s) setSelectedStateFilter(s.name);
+                },
+              },
+              {
+                label: isEn ? 'Assigned Users' : 'کاربران دارای دارایی',
+                value: overview.summary.uniqueUsersCount,
+                sub: isEn ? 'View user matrix' : 'مشاهده لیست کاربران',
+                accent: isLightMode ? 'text-indigo-700' : 'text-indigo-400',
+                onClick: () => setWorkspaceTab('by_user'),
+              },
+              {
+                label: isEn ? 'Asset Types' : 'انواع دارایی',
+                value: overview.summary.uniqueTypesCount,
+                sub: isEn ? 'View holders by type' : 'تفکیک نوع و دارندگان',
+                accent: isLightMode ? 'text-teal-700' : 'text-teal-400',
+                onClick: () => setWorkspaceTab('by_type'),
+              },
+            ].map((kpi, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={kpi.onClick}
+                className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} hover:border-teal-500/60`}
+              >
+                <div className={`text-[11px] font-medium ${textMuted}`}>{kpi.label}</div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${kpi.accent}`}>
+                  {kpi.value.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                </div>
+                <div className={`text-[11px] mt-0.5 truncate ${textMuted}`}>{kpi.sub}</div>
+              </button>
+            ))}
+          </div>
+
+          {/* Smart 4-Mode Lookup & Filter Workbench */}
+          <div className={`rounded-xl border p-4 space-y-3.5 ${surfaceBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  {
+                    id: 'all' as SearchFocusMode,
+                    label: isEn ? 'Smart Search' : 'جستجوی جامع',
+                    icon: Search,
+                    hintEn: 'Search across name, tag, serial, user, type, IP, and custom fields',
+                    hintFa: 'جستجو در نام، کد دارایی، سریال، کاربر، نوع و IP',
+                  },
+                  {
+                    id: 'user' as SearchFocusMode,
+                    label: isEn ? 'By User (Holdings)' : 'بر اساس نام کاربر',
+                    icon: UserCheck,
+                    hintEn: 'Enter a username or name to list all assets assigned to them',
+                    hintFa: 'نام کاربر را بزنید تا تمام دارایی‌های دست او نمایش داده شود',
+                  },
+                  {
+                    id: 'type' as SearchFocusMode,
+                    label: isEn ? 'By Asset Type (Who Has It)' : 'بر اساس نوع دارایی',
+                    icon: Tag,
+                    hintEn: 'Search an asset type (Laptop, Monitor, etc.) to see everyone who holds it',
+                    hintFa: 'نوع دارایی را انتخاب/جستجو کنید تا ببینید چه کسانی این دارایی را دارند',
+                  },
+                  {
+                    id: 'code' as SearchFocusMode,
+                    label: isEn ? 'By Asset Code / Serial (Custody Trace)' : 'کد دارایی (دست کی بوده؟)',
+                    icon: Barcode,
+                    hintEn: 'Look up an asset tag/barcode/serial and inspect who held it now and previously',
+                    hintFa: 'کد یا بارکد دارایی را بزنید تا تحویل‌گیرنده فعلی و مالکین قبلی آن را ببینید',
+                  },
+                ].map((mode) => {
+                  const Icon = mode.icon;
+                  const active = searchMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => {
+                        setSearchMode(mode.id);
+                        if (mode.id === 'user') setWorkspaceTab('by_user');
+                        else if (mode.id === 'type') setWorkspaceTab('by_type');
+                        else setWorkspaceTab('register');
+                        window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                      }}
+                      title={isEn ? mode.hintEn : mode.hintFa}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-teal-600 border-teal-600 text-white'
+                          : isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-700 hover:border-teal-500/50'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-teal-500/50'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{mode.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <FieldInfoTooltip
+                  title={isEn ? 'Asset Search & Custody Modes' : 'راهنمای جستجو و ردیابی دارایی'}
+                  infoWhatEn="Switch between User lookup, Asset Type allocation, or Asset Code/Serial custody trace."
+                  infoWhatFa="حالت‌های جستجو به شما امکان می‌دهند اموال یک کاربر خاص، دارندگان یک نوع تجهیز، یا سوابق مالکیت یک کد دارایی را بررسی کنید."
+                  infoWhyEn="Lets IT support answer 'what does Ali have?', 'who has a MacBook?', or 'who held AST-1042 before?' in seconds."
+                  infoWhyFa="پاسخ فوری به سه نیاز اصلی واحد اموال و هلپ‌دسک: «فلانی چه چیزهایی دارد؟»، «کیا لپ‌تاپ دارند؟» و «این کد دارایی دست چه‌کسانی بوده؟»."
+                  infoExampleEn="Select 'By Asset Code', enter AST-1042, click Custody History."
+                  infoExampleFa="حالت «کد دارایی» را انتخاب کرده، کد را وارد کنید و دکمه «سوابق تحویل» را بزنید."
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${btnSecondaryCls}`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{isEn ? 'Reset' : 'پاک کردن فیلترها'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Search Bar + Facet Dropdowns */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+              <div className="md:col-span-5 flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search
+                    className={`w-4 h-4 absolute top-1/2 -translate-y-1/2 ${
+                      isEn ? 'left-3' : 'right-3'
+                    } ${textMuted}`}
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchMode === 'code' && filteredAssets.length === 1) {
+                        void handleInspectAsset(filteredAssets[0]);
+                      }
+                    }}
+                    placeholder={
+                      searchMode === 'user'
+                        ? isEn
+                          ? 'Type user name, email, or department...'
+                          : 'نام کاربر، ایمیل یا واحد سازمانی را وارد کنید...'
+                        : searchMode === 'type'
+                        ? isEn
+                          ? 'Type asset type or product (e.g. Laptop, Monitor)...'
+                          : 'نوع دارایی یا مدل (مثلاً Laptop، مانیتور، پرینتر)...'
+                        : searchMode === 'code'
+                        ? isEn
+                          ? 'Enter Asset Tag, Barcode, Serial Number, or ID...'
+                          : 'کد دارایی، بارکد یا شماره سریال را وارد کنید...'
+                        : isEn
+                        ? 'Search assets by name, code, serial, user, type, or IP...'
+                        : 'جستجو در نام، کد دارایی، سریال، نام کاربر، نوع یا IP...'
+                    }
+                    className={`w-full py-2 rounded-lg text-xs ${
+                      isEn ? 'pl-9 pr-8' : 'pr-9 pl-8'
+                    } ${inputCls}`}
+                  />
+                  {searchText && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchText('')}
+                      className={`absolute top-1/2 -translate-y-1/2 ${
+                        isEn ? 'right-2.5' : 'left-2.5'
+                      } ${textMuted} hover:text-teal-500 cursor-pointer`}
+                      aria-label={isEn ? 'Clear search' : 'پاک کردن'}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleServerSearch}
+                  disabled={loading || refreshing}
+                  title={
+                    isEn
+                      ? 'Query ManageEngine SDP server directly with this search text'
+                      : 'جستجوی مستقیم روی سرور ManageEngine ServiceDesk Plus (مناسب برای کل دیتابیس)'
+                  }
+                  className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
+                >
+                  {isEn ? 'Query SDP' : 'جستجو در SDP'}
+                </button>
+              </div>
+
+              {/* Quick User Dropdown */}
+              <div className="md:col-span-2">
+                <select
+                  value={selectedUserFilter}
+                  onChange={(e) => setSelectedUserFilter(e.target.value)}
+                  className={`w-full px-2.5 py-2 rounded-lg text-xs ${inputCls}`}
+                  aria-label={isEn ? 'Filter by user' : 'فیلتر بر اساس کاربر'}
+                >
+                  <option value="">
+                    {isEn
+                      ? `All Users (${overview.facets.users.length})`
+                      : `همه کاربران (${overview.facets.users.length})`}
+                  </option>
+                  <option value="__unassigned__">
+                    {isEn ? 'Unassigned / In Store' : 'بدون تحویل‌گیرنده (انبار)'}
+                  </option>
+                  {overview.facets.users.map((u) => (
+                    <option key={u.name} value={u.name}>
+                      {u.name} ({u.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Quick Asset Type Dropdown */}
+              <div className="md:col-span-2">
+                <select
+                  value={selectedTypeFilter}
+                  onChange={(e) => setSelectedTypeFilter(e.target.value)}
+                  className={`w-full px-2.5 py-2 rounded-lg text-xs ${inputCls}`}
+                  aria-label={isEn ? 'Filter by asset type' : 'فیلتر بر اساس نوع دارایی'}
+                >
+                  <option value="">
+                    {isEn
+                      ? `All Types (${overview.facets.types.length})`
+                      : `همه انواع (${overview.facets.types.length})`}
+                  </option>
+                  {overview.facets.types.map((tp) => (
+                    <option key={tp.name} value={tp.name}>
+                      {tp.name} ({tp.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* State Filter */}
+              <div className="md:col-span-2">
+                <select
+                  value={selectedStateFilter}
+                  onChange={(e) => setSelectedStateFilter(e.target.value)}
+                  className={`w-full px-2.5 py-2 rounded-lg text-xs ${inputCls}`}
+                  aria-label={isEn ? 'Filter by state' : 'فیلتر وضعیت'}
+                >
+                  <option value="">{isEn ? 'All States' : 'همه وضعیت‌ها'}</option>
+                  {overview.facets.states.map((st) => (
+                    <option key={st.name} value={st.name}>
+                      {st.name} ({st.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Sort Selector */}
+              <div className="md:col-span-1">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as AssetSortKey)}
+                  className={`w-full px-2 py-2 rounded-lg text-xs ${inputCls}`}
+                  aria-label={isEn ? 'Sort assets' : 'مرتب‌سازی'}
+                >
+                  <option value="name_asc">{isEn ? 'Name' : 'نام'}</option>
+                  <option value="tag_asc">{isEn ? 'Code' : 'کد'}</option>
+                  <option value="user_asc">{isEn ? 'User' : 'کاربر'}</option>
+                  <option value="type_asc">{isEn ? 'Type' : 'نوع'}</option>
+                  <option value="updated_desc">{isEn ? 'Recent' : 'بروزترین'}</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Department & Quick Trace Shortcut Row */}
+            {(overview.facets.departments.length > 0 ||
+              (searchMode === 'code' && filteredAssets.length === 1)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {overview.facets.departments.length > 0 && (
+                    <select
+                      value={selectedDeptFilter}
+                      onChange={(e) => setSelectedDeptFilter(e.target.value)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                      aria-label={isEn ? 'Filter by department' : 'فیلتر دپارتمان'}
+                    >
+                      <option value="">{isEn ? 'All Departments' : 'همه دپارتمان‌ها'}</option>
+                      {overview.facets.departments.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name} ({d.count})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <span className={`font-mono tabular-nums ${textMuted}`}>
+                    {isEn
+                      ? `Showing ${filteredAssets.length} of ${overview.loadedCount} loaded assets`
+                      : `نمایش ${filteredAssets.length} از ${overview.loadedCount} دارایی`}
+                    {serverSearchQuery
+                      ? isEn
+                        ? ` · SDP Server Filter: "${serverSearchQuery}"`
+                        : ` · جستجوی سرور SDP: «${serverSearchQuery}»`
+                      : ''}
+                  </span>
+                </div>
+
+                {searchMode === 'code' && filteredAssets.length === 1 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleInspectAsset(filteredAssets[0])}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>
+                      {isEn
+                        ? `Inspect Custody History (${filteredAssets[0].assetTag || filteredAssets[0].name})`
+                        : `مشاهده زنجیره تحویل و مالکین قبلی (${filteredAssets[0].assetTag || filteredAssets[0].name})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Workspace View Switcher Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              className={`inline-flex rounded-xl border p-1 ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
+              }`}
+            >
+              {[
+                {
+                  id: 'register' as AssetWorkspaceTab,
+                  label: isEn
+                    ? `Asset Register (${filteredAssets.length})`
+                    : `لیست دارایی‌ها (${filteredAssets.length})`,
+                  icon: Boxes,
+                },
+                {
+                  id: 'by_user' as AssetWorkspaceTab,
+                  label: isEn
+                    ? `By User (${groupedByUser.length})`
+                    : `تفکیک بر اساس کاربر (${groupedByUser.length})`,
+                  icon: UserCheck,
+                },
+                {
+                  id: 'by_type' as AssetWorkspaceTab,
+                  label: isEn
+                    ? `By Asset Type (${groupedByType.length})`
+                    : `تفکیک بر اساس نوع دارایی (${groupedByType.length})`,
+                  icon: Tag,
+                },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = workspaceTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setWorkspaceTab(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-teal-600 text-white'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedUserFilter && selectedUserFilter !== '__unassigned__' && groupedByUser[0] && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleExportUserHandover(groupedByUser[0], 'html')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-teal-500" />
+                  <span>
+                    {isEn
+                      ? `User Handover HTML (${groupedByUser[0].name})`
+                      : `برگه تحویل HTML (${groupedByUser[0].name})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportUserHandover(groupedByUser[0], 'print')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                >
+                  <Printer className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{isEn ? 'Print User Sheet' : 'چاپ برگه کاربر'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Empty Filtered State */}
+          {filteredAssets.length === 0 ? (
+            <div className={`rounded-xl border p-10 text-center space-y-3 ${surfaceBg}`}>
+              <Search className="w-10 h-10 mx-auto text-slate-400 opacity-70" />
+              <div className={`text-sm font-semibold ${textPrimary}`}>
+                {isEn ? 'No matching assets found' : 'هیچ دارایی مطابق جستجو یا فیلتر فعلی یافت نشد'}
+              </div>
+              <p className={`text-xs max-w-md mx-auto ${textMuted}`}>
+                {isEn
+                  ? 'Try clearing filters or click "Query SDP" to run the search directly against ManageEngine ServiceDesk Plus server.'
+                  : 'فیلترها را تغییر دهید یا با کلیک روی دکمه «جستجو در SDP»، عبارت مورد نظر را مستقیماً از سرور ManageEngine استعلام بگیرید.'}
+              </p>
+              <div className="flex items-center justify-center gap-2">
+                {searchText.trim() && (
+                  <button
+                    type="button"
+                    onClick={handleServerSearch}
+                    className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {isEn ? 'Query ManageEngine Server' : 'استعلام مستقیم از سرور SDP'}
+                  </button>
+                )}
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                  >
+                    {isEn ? 'Reset Filters' : 'پاک کردن فیلترها'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* TAB 1: ASSET REGISTER TABLE */}
+              {workspaceTab === 'register' && (
+                <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className={tableHeaderCls}>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setSortBy(sortBy === 'tag_asc' ? 'name_asc' : 'tag_asc')}
+                              className="inline-flex items-center gap-1 hover:text-teal-500 cursor-pointer"
+                            >
+                              <span>{isEn ? 'Code / Tag' : 'کد / تگ دارایی'}</span>
+                              <ArrowUpDown className="w-3 h-3" />
+                            </button>
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Asset Name & Model' : 'نام دارایی و مدل'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Type / Product' : 'نوع / محصول'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Current Custodian' : 'تحویل‌گیرنده فعلی'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Dept / Site' : 'واحد / محل'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Serial / IP' : 'سریال / IP'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'State' : 'وضعیت'}
+                          </th>
+                          <th className="py-2.5 px-3 text-end font-semibold whitespace-nowrap">
+                            {isEn ? 'Custody & Actions' : 'سوابق تحویل'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredAssets.map((asset) => (
+                          <tr
+                            key={asset.id}
+                            onClick={() => void handleInspectAsset(asset)}
+                            className={`transition cursor-pointer ${rowHoverCls}`}
+                          >
+                            <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap font-semibold">
+                              <span className="text-teal-500">
+                                {asset.assetTag || asset.barcode || `#${asset.id}`}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 max-w-[260px]">
+                              <div className={`font-semibold truncate ${textPrimary}`}>
+                                {asset.name}
+                              </div>
+                              {(asset.manufacturer || asset.model) && (
+                                <div className={`text-[11px] truncate ${textMuted}`}>
+                                  {[asset.manufacturer, asset.model].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedTypeFilter(asset.assetType);
+                                  setWorkspaceTab('by_type');
+                                }}
+                                className="text-start hover:text-teal-500 cursor-pointer"
+                                title={
+                                  isEn
+                                    ? `See everyone holding "${asset.assetType}"`
+                                    : `مشاهده تمام دارندگان «${asset.assetType}»`
+                                }
+                              >
+                                <div className="font-medium">{asset.assetType}</div>
+                                {asset.productName && asset.productName !== asset.assetType && (
+                                  <div className={`text-[11px] ${textMuted}`}>{asset.productName}</div>
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              {asset.assignedUser.isAssigned ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedUserFilter(asset.assignedUser.name);
+                                  }}
+                                  className="text-start hover:text-teal-500 cursor-pointer"
+                                  title={
+                                    isEn
+                                      ? `Filter all assets of ${asset.assignedUser.name}`
+                                      : `مشاهده تمام دارایی‌های ${asset.assignedUser.name}`
+                                  }
+                                >
+                                  <div className={`font-semibold ${textPrimary}`}>
+                                    {asset.assignedUser.name}
+                                  </div>
+                                  {asset.assignedUser.email && (
+                                    <div className={`text-[11px] font-mono ${textMuted}`}>
+                                      {asset.assignedUser.email}
+                                    </div>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className={textMuted}>
+                                  {isEn ? 'Unassigned' : 'بدون تحویل‌گیرنده'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div>{asset.department || '—'}</div>
+                              {(asset.site || asset.location) && (
+                                <div className={`text-[11px] ${textMuted}`}>
+                                  {[asset.site, asset.location].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                              <div>{asset.serialNumber || '—'}</div>
+                              {asset.ipAddress && (
+                                <div className={`text-[11px] ${textMuted}`}>{asset.ipAddress}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 font-semibold ${stateTextTone(
+                                  asset.state.bucket,
+                                  isLightMode
+                                )}`}
+                              >
+                                <span
+                                  className={`w-2 h-2 rounded-full ${stateIndicatorTone(
+                                    asset.state.bucket
+                                  )}`}
+                                />
+                                <span>{asset.state.name}</span>
+                              </span>
+                            </td>
+                            <td
+                              className="py-2.5 px-3 text-end whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => void handleInspectAsset(asset)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                              >
+                                <History className="w-3 h-3 text-teal-500" />
+                                <span>{isEn ? 'Custody & Details' : 'سوابق تحویل'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: GROUPED BY USER (CUSTODIANS & ASSETS) */}
+              {workspaceTab === 'by_user' && (
+                <div className="space-y-3">
+                  {groupedByUser.map((grp) => {
+                    const isOpen =
+                      expandedGroups[`u:${grp.key}`] !== undefined
+                        ? expandedGroups[`u:${grp.key}`]
+                        : groupedByUser.length <= 8;
+                    return (
+                      <div key={grp.key} className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+                        <div
+                          className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                            isLightMode ? 'bg-slate-50/70' : 'bg-slate-950/50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [`u:${grp.key}`]: !isOpen,
+                              }))
+                            }
+                            className="flex items-center gap-2.5 text-start min-w-0 cursor-pointer"
+                          >
+                            {isOpen ? (
+                              <ChevronDown className="w-4 h-4 text-teal-500 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <UserCheck
+                              className={`w-4 h-4 shrink-0 ${
+                                grp.isAssigned ? 'text-teal-500' : 'text-slate-400'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className={`text-sm font-bold ${textPrimary}`}>{grp.name}</span>
+                                {grp.department && (
+                                  <span className={`text-xs ${textMuted}`}>· {grp.department}</span>
+                                )}
+                                {grp.email && (
+                                  <span className={`text-xs font-mono ${textMuted}`}>
+                                    · {grp.email}
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
+                                {grp.typeCounts.map((tc) => `${tc.type} (${tc.count})`).join(' · ')}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg border ${
+                                isLightMode
+                                  ? 'bg-white border-slate-200 text-slate-800'
+                                  : 'bg-slate-900 border-slate-700 text-slate-100'
+                              }`}
+                            >
+                              {grp.assets.length} {isEn ? 'assets' : 'قلم'}
+                            </span>
+
+                            {onInvestigateAdUser && grp.isAssigned && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const candidate = grp.email?.split('@')[0] || grp.name;
+                                  onInvestigateAdUser(candidate);
+                                }}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                              >
+                                <ExternalLink className="w-3 h-3 text-teal-500" />
+                                <span>{isEn ? 'AD Audit' : 'بررسی AD'}</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleExportUserHandover(grp, 'html')}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                            >
+                              <FileCode2 className="w-3 h-3 text-teal-500" />
+                              <span>{isEn ? 'Handover HTML' : 'خروجی HTML'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleExportUserHandover(grp, 'print')}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                            >
+                              <Printer className="w-3 h-3 text-indigo-400" />
+                              <span>{isEn ? 'Print' : 'چاپ'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isOpen && (
+                          <div className="overflow-x-auto border-t border-slate-200/70 dark:border-slate-800">
+                            <table className="w-full text-xs border-collapse">
+                              <thead>
+                                <tr className={tableHeaderCls}>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Code / Tag' : 'کد / تگ'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Asset Name' : 'نام دارایی'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Type / Model' : 'نوع / مدل'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Serial / IP' : 'سریال / IP'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'State' : 'وضعیت'}</th>
+                                  <th className="py-2 px-3 text-end">{isEn ? 'Custody' : 'سوابق'}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {grp.assets.map((item) => (
+                                  <tr
+                                    key={item.id}
+                                    onClick={() => void handleInspectAsset(item)}
+                                    className={`cursor-pointer ${rowHoverCls}`}
+                                  >
+                                    <td className="py-2 px-3 font-mono font-semibold text-teal-500 whitespace-nowrap">
+                                      {item.assetTag || item.barcode || `#${item.id}`}
+                                    </td>
+                                    <td className="py-2 px-3 font-semibold">{item.name}</td>
+                                    <td className="py-2 px-3">
+                                      {item.assetType}
+                                      {item.model ? ` · ${item.model}` : ''}
+                                    </td>
+                                    <td className="py-2 px-3 font-mono">
+                                      {item.serialNumber || '—'}
+                                      {item.ipAddress ? ` · ${item.ipAddress}` : ''}
+                                    </td>
+                                    <td className="py-2 px-3 whitespace-nowrap">
+                                      <span
+                                        className={`inline-flex items-center gap-1.5 font-semibold ${stateTextTone(
+                                          item.state.bucket,
+                                          isLightMode
+                                        )}`}
+                                      >
+                                        <span
+                                          className={`w-2 h-2 rounded-full ${stateIndicatorTone(
+                                            item.state.bucket
+                                          )}`}
+                                        />
+                                        <span>{item.state.name}</span>
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-3 text-end">
+                                      <span className="inline-flex items-center gap-1 text-teal-500 font-semibold">
+                                        <History className="w-3 h-3" />
+                                        <span>{isEn ? 'Trace' : 'ردیابی'}</span>
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* TAB 3: GROUPED BY ASSET TYPE (WHO HOLDS EACH ASSET TYPE) */}
+              {workspaceTab === 'by_type' && (
+                <div className="space-y-3">
+                  {groupedByType.map((tp) => {
+                    const isOpen =
+                      expandedGroups[`t:${tp.key}`] !== undefined
+                        ? expandedGroups[`t:${tp.key}`]
+                        : groupedByType.length <= 8;
+                    return (
+                      <div key={tp.key} className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+                        <div
+                          className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                            isLightMode ? 'bg-slate-50/70' : 'bg-slate-950/50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [`t:${tp.key}`]: !isOpen,
+                              }))
+                            }
+                            className="flex items-center gap-2.5 text-start min-w-0 cursor-pointer"
+                          >
+                            {isOpen ? (
+                              <ChevronDown className="w-4 h-4 text-teal-500 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <Tag className="w-4 h-4 text-teal-500 shrink-0" />
+                            <div>
+                              <div className={`text-sm font-bold ${textPrimary}`}>{tp.typeName}</div>
+                              <div className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                                {isEn
+                                  ? `Total: ${tp.total} · In Use: ${tp.inUse} · In Store: ${tp.inStore} · Holders: ${tp.holders.length}`
+                                  : `کل: ${tp.total} · در حال استفاده: ${tp.inUse} · انبار: ${tp.inStore} · دارندگان: ${tp.holders.length}`}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleExportTypeAllocation(tp, 'html')}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                            >
+                              <FileCode2 className="w-3 h-3 text-teal-500" />
+                              <span>{isEn ? 'Holders HTML' : 'خروجی HTML'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleExportTypeAllocation(tp, 'print')}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                            >
+                              <Printer className="w-3 h-3 text-indigo-400" />
+                              <span>{isEn ? 'Print' : 'چاپ'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isOpen && (
+                          <div className="overflow-x-auto border-t border-slate-200/70 dark:border-slate-800">
+                            <table className="w-full text-xs border-collapse">
+                              <thead>
+                                <tr className={tableHeaderCls}>
+                                  <th className="py-2 px-3 text-start">
+                                    {isEn ? 'User / Custodian' : 'نام کاربر / تحویل‌گیرنده'}
+                                  </th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Dept' : 'واحد'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Qty' : 'تعداد'}</th>
+                                  <th className="py-2 px-3 text-start">
+                                    {isEn ? 'Assigned Units (Click to Trace Custody)' : 'اقلام تخصیص‌یافته (کلیک برای سوابق تحویل)'}
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {tp.holders.map((holder) => (
+                                  <tr key={holder.userName} className={rowHoverCls}>
+                                    <td className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedUserFilter(
+                                            holder.items[0]?.assignedUser.isAssigned
+                                              ? holder.userName
+                                              : '__unassigned__'
+                                          );
+                                          setWorkspaceTab('register');
+                                        }}
+                                        className="hover:text-teal-500 cursor-pointer"
+                                      >
+                                        {holder.userName}
+                                      </button>
+                                    </td>
+                                    <td className={`py-2.5 px-3 whitespace-nowrap ${textMuted}`}>
+                                      {holder.dept || '—'}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono font-bold whitespace-nowrap">
+                                      {holder.items.length}
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {holder.items.map((unit) => (
+                                          <button
+                                            key={unit.id}
+                                            type="button"
+                                            onClick={() => void handleInspectAsset(unit)}
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition cursor-pointer hover:border-teal-500 ${subSurfaceBg}`}
+                                          >
+                                            <span className="font-mono font-semibold text-teal-500">
+                                              {unit.assetTag || unit.barcode || `#${unit.id}`}
+                                            </span>
+                                            <span>· {unit.name}</span>
+                                            {unit.serialNumber && (
+                                              <span className={`font-mono ${textMuted}`}>
+                                                (S/N: {unit.serialNumber})
+                                              </span>
+                                            )}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* Universal Modal: Asset Dossier & Custody History ("دست کی یا کیا بوده") */}
+      {selectedAsset &&
+        !isDetailMinimized &&
+        createPortal(
+          <div
+            className="fixed top-0 left-0 right-0 bottom-8 z-[9999] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-5"
+            dir={isEn ? 'ltr' : 'rtl'}
+            onClick={handleCloseDetailModal}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`flex flex-col border shadow-2xl overflow-hidden transition-all ${
+                isDetailMaximized
+                  ? 'w-full h-full rounded-none'
+                  : 'w-full max-w-4xl max-h-full rounded-2xl'
+              } ${
+                isLightMode
+                  ? 'bg-white border-slate-200 text-slate-900'
+                  : 'bg-slate-900 border-slate-700 text-slate-100'
+              }`}
+            >
+              {/* Modal Header: Export + Universal 3-Button Controls (Minimize, Maximize, Close) */}
+              <div
+                className={`px-4 sm:px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
+                  isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <History className="w-4 h-4 text-teal-500 shrink-0" />
+                    <span className="font-mono text-xs font-bold text-teal-500">
+                      {selectedAsset.assetTag || selectedAsset.barcode || `#${selectedAsset.id}`}
+                    </span>
+                    <span className={`text-sm font-bold truncate ${textPrimary}`}>
+                      {selectedAsset.name}
+                    </span>
+                  </div>
+                  <div className={`text-[11px] mt-0.5 ${textMuted}`}>
+                    {selectedAsset.assetType}
+                    {selectedAsset.serialNumber ? ` · S/N: ${selectedAsset.serialNumber}` : ''}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleExportSingleAssetCustody('html')}
+                    className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-teal-500" />
+                    <span>{isEn ? 'HTML' : 'HTML'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportSingleAssetCustody('print')}
+                    className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                  >
+                    <Printer className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>{isEn ? 'Print' : 'چاپ'}</span>
+                  </button>
+
+                  {/* Minimize to ToolsDock */}
+                  <button
+                    type="button"
+                    onClick={handleMinimizeDetailModal}
+                    title={isEn ? 'Minimize' : 'کوچک کردن'}
+                    className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-600 hover:bg-slate-200/70'
+                        : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+
+                  {/* Fullscreen Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setIsDetailMaximized((v) => !v)}
+                    title={isEn ? 'Toggle Fullscreen' : 'تمام‌صفحه'}
+                    className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-600 hover:bg-slate-200/70'
+                        : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isDetailMaximized ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  {/* Close */}
+                  <button
+                    type="button"
+                    onClick={handleCloseDetailModal}
+                    title={isEn ? 'Close' : 'بستن'}
+                    className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-600'
+                        : 'border-slate-700 text-slate-300 hover:bg-rose-950/40 hover:text-rose-400'
+                    }`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-5">
+                {/* Asset Snapshot Summary */}
+                {(() => {
+                  const activeAsset = assetDetail?.asset || selectedAsset;
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                        <div className={`text-[11px] ${textMuted}`}>
+                          {isEn ? 'Current Holder' : 'تحویل‌گیرنده فعلی'}
+                        </div>
+                        <div className={`text-xs font-bold mt-1 ${textPrimary}`}>
+                          {activeAsset.assignedUser.isAssigned
+                            ? activeAsset.assignedUser.name
+                            : isEn
+                            ? 'Unassigned'
+                            : 'بدون تحویل‌گیرنده'}
+                        </div>
+                        {activeAsset.assignedUser.email && (
+                          <div className={`text-[10.5px] font-mono mt-0.5 truncate ${textMuted}`}>
+                            {activeAsset.assignedUser.email}
+                          </div>
+                        )}
+                      </div>
+                      <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                        <div className={`text-[11px] ${textMuted}`}>{isEn ? 'State' : 'وضعیت'}</div>
+                        <div
+                          className={`text-xs font-bold mt-1 inline-flex items-center gap-1.5 ${stateTextTone(
+                            activeAsset.state.bucket,
+                            isLightMode
+                          )}`}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${stateIndicatorTone(
+                              activeAsset.state.bucket
+                            )}`}
+                          />
+                          <span>{activeAsset.state.name}</span>
+                        </div>
+                        <div className={`text-[10.5px] mt-0.5 ${textMuted}`}>
+                          {[activeAsset.department, activeAsset.site].filter(Boolean).join(' · ') ||
+                            '—'}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                        <div className={`text-[11px] ${textMuted}`}>
+                          {isEn ? 'Serial / Code' : 'سریال / کد دارایی'}
+                        </div>
+                        <div className={`text-xs font-mono font-bold mt-1 ${textPrimary}`}>
+                          {activeAsset.serialNumber || '—'}
+                        </div>
+                        <div className={`text-[10.5px] font-mono mt-0.5 ${textMuted}`}>
+                          {activeAsset.assetTag || activeAsset.barcode || `#${activeAsset.id}`}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                        <div className={`text-[11px] ${textMuted}`}>
+                          {isEn ? 'Acquisition / Warranty' : 'خرید / گارانتی'}
+                        </div>
+                        <div className={`text-xs font-mono font-bold mt-1 ${textPrimary}`}>
+                          {formatDisplayDate(
+                            activeAsset.acquisitionDate,
+                            activeAsset.acquisitionDisplay,
+                            isEn
+                          )}
+                        </div>
+                        <div className={`text-[10.5px] font-mono mt-0.5 ${textMuted}`}>
+                          {isEn ? 'Warranty:' : 'گارانتی:'}{' '}
+                          {formatDisplayDate(
+                            activeAsset.warrantyExpiry,
+                            activeAsset.warrantyDisplay,
+                            isEn
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Live Custody Loading / Error / Authentic History */}
+                {detailLoading ? (
+                  <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                    <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
+                    <span>
+                      {isEn
+                        ? 'Querying ManageEngine SDP asset record & audit custody history...'
+                        : 'در حال دریافت سوابق تحویل و مالکیت قبلی از ManageEngine ServiceDesk Plus...'}
+                    </span>
+                  </div>
+                ) : detailError ? (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
+                    {detailError}
+                  </div>
+                ) : (
+                  assetDetail && (
+                    <>
+                      {assetDetail.warnings.length > 0 && (
+                        <div
+                          className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
+                            isLightMode
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                          }`}
+                        >
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            {assetDetail.warnings.map((w, idx) => (
+                              <div key={idx}>{w}</div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Custody & Ownership Chain ("دست کی یا کیا بوده") */}
+                      <div className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className={`text-xs font-bold flex items-center gap-2 ${textPrimary}`}>
+                            <ArrowRightLeft className="w-4 h-4 text-teal-500" />
+                            <span>
+                              {isEn
+                                ? `Custody & Ownership History (${assetDetail.previousHolders.length})`
+                                : `سوابق تحویل و مالکین دارایی (${assetDetail.previousHolders.length})`}
+                            </span>
+                          </div>
+                          <span className={`text-[11px] font-mono ${textMuted}`}>
+                            {isEn ? 'Source:' : 'منبع:'} {assetDetail.historySource}
+                          </span>
+                        </div>
+
+                        {assetDetail.previousHolders.length === 0 ? (
+                          <div className={`text-xs py-3 ${textMuted}`}>
+                            {assetDetail.historySupported
+                              ? isEn
+                                ? 'No previous user reassignment events recorded in ManageEngine SDP for this asset.'
+                                : 'هیچ سابقه تغییر تحویل‌گیرنده قبلی برای این دارایی در تاریخچه ManageEngine ثبت نشده است.'
+                              : isEn
+                              ? 'Live audit history could not be retrieved from this SDP endpoint/role; only current custodian information is shown above.'
+                              : 'سرور SDP دسترسی یا مسیر Audit History را برای این توکن/نسخه بازنگرداند؛ اطلاعات تحویل‌گیرنده فعلی در کادر بالا نمایش داده شده است.'}
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs border-collapse">
+                              <thead>
+                                <tr className={tableHeaderCls}>
+                                  <th className="py-2 px-2.5 text-start">#</th>
+                                  <th className="py-2 px-2.5 text-start">
+                                    {isEn ? 'Holder / Custodian' : 'تحویل‌گیرنده'}
+                                  </th>
+                                  <th className="py-2 px-2.5 text-start">
+                                    {isEn ? 'From' : 'از تاریخ'}
+                                  </th>
+                                  <th className="py-2 px-2.5 text-start">
+                                    {isEn ? 'Until' : 'تا تاریخ'}
+                                  </th>
+                                  <th className="py-2 px-2.5 text-start">
+                                    {isEn ? 'Changed By' : 'تغییردهنده'}
+                                  </th>
+                                  <th className="py-2 px-2.5 text-start">
+                                    {isEn ? 'Details' : 'توضیحات'}
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {assetDetail.previousHolders.map((h, i) => (
+                                  <tr key={`${h.holderName}-${i}`} className={rowHoverCls}>
+                                    <td className="py-2 px-2.5 font-mono">{i + 1}</td>
+                                    <td className="py-2 px-2.5 font-semibold">{h.holderName}</td>
+                                    <td className="py-2 px-2.5 font-mono whitespace-nowrap">
+                                      {h.fromDisplay || '—'}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-mono whitespace-nowrap">
+                                      {h.untilDisplay === 'CURRENT'
+                                        ? isEn
+                                          ? 'Current'
+                                          : 'تاکنون (فعلی)'
+                                        : h.untilDisplay || '—'}
+                                    </td>
+                                    <td className="py-2 px-2.5">{h.changedBy || '—'}</td>
+                                    <td className="py-2 px-2.5">{h.details || '—'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Additional Asset Specs & Custom Fields */}
+                      {assetDetail.rawFields.length > 0 && (
+                        <div className={`rounded-xl border p-4 space-y-2.5 ${subSurfaceBg}`}>
+                          <div className={`text-xs font-bold ${textPrimary}`}>
+                            {isEn ? 'Technical & Custom Asset Attributes' : 'مشخصات فنی و فیلدهای تکمیلی'}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {assetDetail.rawFields.map((rf, i) => (
+                              <div
+                                key={`${rf.label}-${i}`}
+                                className={`rounded-lg border px-3 py-2 ${surfaceBg}`}
+                              >
+                                <div className={`text-[10.5px] ${textMuted}`}>{rf.label}</div>
+                                <div className="text-xs font-medium mt-0.5 break-words">
+                                  {rf.value}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Full Audit Events Timeline */}
+                      {assetDetail.allHistoryEvents.length > 0 && (
+                        <div className={`rounded-xl border p-4 space-y-2.5 ${subSurfaceBg}`}>
+                          <div className={`text-xs font-bold flex items-center gap-2 ${textPrimary}`}>
+                            <Clock className="w-4 h-4 text-indigo-400" />
+                            <span>
+                              {isEn
+                                ? `Full Audit Log (${assetDetail.allHistoryEvents.length})`
+                                : `گزارش کامل تغییرات ثبت‌شده (${assetDetail.allHistoryEvents.length})`}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto max-h-64">
+                            <table className="w-full text-xs border-collapse">
+                              <thead>
+                                <tr className={tableHeaderCls}>
+                                  <th className="py-2 px-2.5 text-start">{isEn ? 'Time' : 'زمان'}</th>
+                                  <th className="py-2 px-2.5 text-start">{isEn ? 'Field' : 'فیلد'}</th>
+                                  <th className="py-2 px-2.5 text-start">{isEn ? 'From' : 'مقدار قبلی'}</th>
+                                  <th className="py-2 px-2.5 text-start">{isEn ? 'To' : 'مقدار جدید'}</th>
+                                  <th className="py-2 px-2.5 text-start">{isEn ? 'Actor' : 'اپراتور'}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {assetDetail.allHistoryEvents.map((ev) => (
+                                  <tr key={ev.id} className={rowHoverCls}>
+                                    <td className="py-2 px-2.5 font-mono whitespace-nowrap">
+                                      {formatDisplayDateTime(ev.timestamp, ev.displayTime, isEn)}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-medium">{ev.fieldName}</td>
+                                    <td className="py-2 px-2.5">{ev.fromValue || '—'}</td>
+                                    <td className="py-2 px-2.5 font-semibold">{ev.toValue || '—'}</td>
+                                    <td className="py-2 px-2.5">{ev.changedBy}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
+
+export default ManageEngineAssetsView;

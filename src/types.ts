@@ -1078,6 +1078,7 @@ export interface AccessPolicy {
   canViewHelpdeskFortigateMonitor?: boolean;
   canExportHelpdeskFortigateReports?: boolean;
   canViewManageEngineSdp?: boolean;
+  canViewManageEngineAssets?: boolean;
   canManageManageEngineSdpTickets?: boolean;
   canRunHelpdeskDiagnostics?: boolean;
   canExecuteHelpdeskActions?: boolean;
@@ -10328,6 +10329,145 @@ export interface ManageEngineSdpUserPreferences {
   savedPresets: ManageEngineSdpSavedPreset[];
   activePresetId: string | null;
   updatedAt?: string | null;
+}
+
+// ============================================================================
+// ManageEngine ServiceDesk Plus — Assets & Custody History
+// ============================================================================
+
+export type SdpAssetStateBucket =
+  | 'in_use'
+  | 'in_store'
+  | 'repair'
+  | 'disposed'
+  | 'other';
+
+export interface SdpAssetItem {
+  id: string;
+  name: string;
+  assetTag: string;
+  barcode: string;
+  serialNumber: string;
+  assetType: string;
+  productName: string;
+  category: string;
+  manufacturer: string;
+  model: string;
+  state: {
+    id: string;
+    name: string;
+    bucket: SdpAssetStateBucket;
+  };
+  assignedUser: {
+    id: string;
+    name: string;
+    email?: string;
+    department?: string;
+    isAssigned: boolean;
+  };
+  department: string;
+  site: string;
+  location: string;
+  vendor: string;
+  acquisitionDate: string | null;
+  acquisitionDisplay: string;
+  warrantyExpiry: string | null;
+  warrantyExpiryMs: number | null;
+  warrantyDisplay: string;
+  isWarrantyExpired: boolean;
+  isWarrantyExpiringSoon: boolean;
+  cost: string;
+  ipAddress: string;
+  macAddress: string;
+  ciId: string;
+  description: string;
+  updatedAt: string | null;
+  updatedAtMs: number | null;
+  updatedDisplay: string;
+  udfPairs: Array<{ key: string; label: string; value: string }>;
+}
+
+export interface SdpAssetFacetItem {
+  id: string;
+  name: string;
+  count: number;
+  email?: string;
+  department?: string;
+  bucket?: SdpAssetStateBucket;
+}
+
+export interface SdpAssetsOverviewPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  fetchedAt: string;
+  latencyMs: number;
+  totalAvailableInSdp: number;
+  loadedCount: number;
+  truncated: boolean;
+  searchApplied: string;
+  assets: SdpAssetItem[];
+  summary: {
+    total: number;
+    inUse: number;
+    inStore: number;
+    underRepair: number;
+    disposed: number;
+    otherState: number;
+    assignedCount: number;
+    unassignedCount: number;
+    uniqueUsersCount: number;
+    uniqueTypesCount: number;
+    warrantyExpiringSoon: number;
+    warrantyExpired: number;
+  };
+  facets: {
+    types: SdpAssetFacetItem[];
+    products: SdpAssetFacetItem[];
+    states: SdpAssetFacetItem[];
+    users: SdpAssetFacetItem[];
+    departments: SdpAssetFacetItem[];
+    sites: SdpAssetFacetItem[];
+  };
+  warnings: string[];
+}
+
+export interface SdpAssetCustodyEvent {
+  id: string;
+  timestamp: string | null;
+  timestampMs: number | null;
+  displayTime: string;
+  action: string;
+  changedBy: string;
+  fieldName: string;
+  fromValue: string;
+  toValue: string;
+  isOwnershipChange: boolean;
+  details: string;
+}
+
+export interface SdpAssetCustodyHolderSpan {
+  holderName: string;
+  fromDisplay: string;
+  untilDisplay: string;
+  changedBy: string;
+  details: string;
+}
+
+export interface SdpAssetDetailPayload {
+  asset: SdpAssetItem;
+  currentHolder: string;
+  currentHolderEmail: string;
+  previousHolders: SdpAssetCustodyHolderSpan[];
+  custodyTimeline: SdpAssetCustodyEvent[];
+  allHistoryEvents: SdpAssetCustodyEvent[];
+  historySource: 'audit_history' | 'history' | 'cmdb_history' | 'inline' | 'unavailable';
+  historySupported: boolean;
+  rawFields: Array<{ label: string; value: string }>;
+  warnings: string[];
 }
 
 

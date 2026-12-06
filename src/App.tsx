@@ -72,6 +72,7 @@ const HelpDeskSwitchLocatorView = lazyWithRetry(() => import('./components/HelpD
 const HelpDeskFortigateView = lazyWithRetry(() => import('./components/HelpDeskFortigateView'), 'HelpDeskFortigateView');
 const HelpDeskFortigateMonitorView = lazyWithRetry(() => import('./components/HelpDeskFortigateMonitorView'), 'HelpDeskFortigateMonitorView');
 const ManageEngineSdpView = lazyWithRetry(() => import('./components/ManageEngineSdpView'), 'ManageEngineSdpView');
+const ManageEngineAssetsView = lazyWithRetry(() => import('./components/ManageEngineAssetsView'), 'ManageEngineAssetsView');
 const IpSubnetModal = lazyWithRetry(() => import('./components/tools/IpSubnetModal'), 'IpSubnetModal');
 const PasswordGeneratorModal = lazyWithRetry(() => import('./components/tools/PasswordGeneratorModal'), 'PasswordGeneratorModal');
 const PortScannerModal = lazyWithRetry(() => import('./components/tools/PortScannerModal'), 'PortScannerModal');
@@ -551,6 +552,7 @@ export default function App() {
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
         'manageengine-sdp',
+        'manageengine-assets',
         'ports',
         'scanner',
         'templates',
@@ -2677,6 +2679,31 @@ export default function App() {
               onNavigateToHelpdeskUsers={
                 isTabAllowed('helpdesk-users', effectivePolicy, user)
                   ? () => setActiveTab('helpdesk-users')
+                  : undefined
+              }
+              onInvestigateAdUser={
+                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                  ? (username) => {
+                      setActiveTab('helpdesk-ad-investigator');
+                      handoffAndInvestigateFromAdAudit(username);
+                    }
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'manageengine-assets' && (
+            <ManageEngineAssetsView
+              isLightMode={isLightMode}
+              isEn={isEn}
+              effectivePolicy={effectivePolicy}
+              currentUser={user}
+              onNavigateToApiSettings={
+                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+              }
+              onNavigateToTicketing={
+                isTabAllowed('manageengine-sdp', effectivePolicy, user)
+                  ? () => setActiveTab('manageengine-sdp')
                   : undefined
               }
               onInvestigateAdUser={
