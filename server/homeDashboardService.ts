@@ -51,6 +51,7 @@ export interface HomeWidgetConfig {
   widgetId: HomeWidgetId;
   chartMode: HomeWidgetChartMode;
   size: HomeWidgetSize;
+  refreshIntervalSeconds?: number;
   minHeightPx?: number;
   connectorId?: string;
   selectedInterfaces?: string[];
@@ -62,7 +63,7 @@ export interface HomeWidgetConfig {
 
 export interface UserHomeDashboardLayout {
   version: number;
-  autoRefreshSeconds: number;
+  autoRefreshSeconds?: number;
   widgets: HomeWidgetConfig[];
   updatedAt: string;
 }
@@ -98,7 +99,24 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
 const VALID_SIZES = new Set<HomeWidgetSize>(['1', '2', '3', '4']);
-const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 15, 30, 60, 120, 300]);
+export const DEFAULT_WIDGET_REFRESH_SECONDS = 30;
+export const ALLOWED_WIDGET_REFRESH_INTERVALS = new Set<number>([
+  15,
+  30,
+  60,
+  120,
+  180,
+  300,
+  600,
+  1200,
+  3600,
+  7200,
+  10800,
+  21600,
+  36000,
+  43200,
+  86400,
+]);
 
 export function resolveHomeDashboardUserKey(user: any): string {
   const id = String(user?.id || '').trim();
@@ -288,8 +306,10 @@ export function buildStarterHomeLayout(perms: HomeDashboardPermissions): UserHom
   }
   return {
     version: 1,
-    autoRefreshSeconds: 60,
-    widgets,
+    widgets: widgets.map((w) => ({
+      ...w,
+      refreshIntervalSeconds: DEFAULT_WIDGET_REFRESH_SECONDS,
+    })),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -343,11 +363,17 @@ export function sanitizeHomeDashboardLayout(
       ? (String(item.size) as HomeWidgetSize)
       : '1';
 
+    const rawWidgetRefresh = Number(item.refreshIntervalSeconds);
+    const refreshIntervalSeconds = ALLOWED_WIDGET_REFRESH_INTERVALS.has(rawWidgetRefresh)
+      ? rawWidgetRefresh
+      : DEFAULT_WIDGET_REFRESH_SECONDS;
+
     const cleaned: HomeWidgetConfig = {
       instanceId,
       widgetId,
       chartMode,
       size,
+      refreshIntervalSeconds,
     };
 
     if (typeof item.connectorId === 'string' && item.connectorId.trim()) {
@@ -379,12 +405,8 @@ export function sanitizeHomeDashboardLayout(
     sanitizedWidgets.push(cleaned);
   }
 
-  const rawRefresh = Number(rawLayout.autoRefreshSeconds);
-  const autoRefreshSeconds = ALLOWED_REFRESH_INTERVALS.has(rawRefresh) ? rawRefresh : 60;
-
   return {
     version: 1,
-    autoRefreshSeconds,
     widgets: sanitizedWidgets,
     updatedAt: new Date().toISOString(),
   };

@@ -9392,11 +9392,38 @@ export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
 export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance';
 
+export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
+
+export const HOME_WIDGET_REFRESH_OPTIONS: ReadonlyArray<{
+  seconds: number;
+  labelEn: string;
+  labelFa: string;
+  shortEn: string;
+  shortFa: string;
+}> = [
+  { seconds: 15, labelEn: '15 seconds', labelFa: '۱۵ ثانیه', shortEn: '15s', shortFa: '۱۵ث' },
+  { seconds: 30, labelEn: '30 seconds', labelFa: '۳۰ ثانیه', shortEn: '30s', shortFa: '۳۰ث' },
+  { seconds: 60, labelEn: '60 seconds (1 min)', labelFa: '۶۰ ثانیه (۱ دقیقه)', shortEn: '60s', shortFa: '۶۰ث' },
+  { seconds: 120, labelEn: '2 minutes', labelFa: '۲ دقیقه', shortEn: '2m', shortFa: '۲د' },
+  { seconds: 180, labelEn: '3 minutes', labelFa: '۳ دقیقه', shortEn: '3m', shortFa: '۳د' },
+  { seconds: 300, labelEn: '5 minutes', labelFa: '۵ دقیقه', shortEn: '5m', shortFa: '۵د' },
+  { seconds: 600, labelEn: '10 minutes', labelFa: '۱۰ دقیقه', shortEn: '10m', shortFa: '۱۰د' },
+  { seconds: 1200, labelEn: '20 minutes', labelFa: '۲۰ دقیقه', shortEn: '20m', shortFa: '۲۰د' },
+  { seconds: 3600, labelEn: '1 hour', labelFa: '۱ ساعت', shortEn: '1h', shortFa: '۱س' },
+  { seconds: 7200, labelEn: '2 hours', labelFa: '۲ ساعت', shortEn: '2h', shortFa: '۲س' },
+  { seconds: 10800, labelEn: '3 hours', labelFa: '۳ ساعت', shortEn: '3h', shortFa: '۳س' },
+  { seconds: 21600, labelEn: '6 hours', labelFa: '۶ ساعت', shortEn: '6h', shortFa: '۶س' },
+  { seconds: 36000, labelEn: '10 hours', labelFa: '۱۰ ساعت', shortEn: '10h', shortFa: '۱۰س' },
+  { seconds: 43200, labelEn: '12 hours', labelFa: '۱۲ ساعت', shortEn: '12h', shortFa: '۱۲س' },
+  { seconds: 86400, labelEn: '24 hours', labelFa: '۲۴ ساعت', shortEn: '24h', shortFa: '۲۴س' },
+];
+
 export interface HomeWidgetConfig {
   instanceId: string;
   widgetId: HomeWidgetId;
   chartMode: HomeWidgetChartMode;
   size: HomeWidgetSize;
+  refreshIntervalSeconds?: number;
   minHeightPx?: number;
   connectorId?: string;
   selectedInterfaces?: string[];
@@ -9408,7 +9435,7 @@ export interface HomeWidgetConfig {
 
 export interface UserHomeDashboardLayout {
   version: number;
-  autoRefreshSeconds: number;
+  autoRefreshSeconds?: number;
   widgets: HomeWidgetConfig[];
   updatedAt: string;
 }

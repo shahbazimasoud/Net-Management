@@ -43,6 +43,7 @@ import {
   AdPasswordExpiredWidgetData,
   AdPasswordExpiringWidgetData,
   ContractsOverviewWidgetData,
+  DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
   DevicesStatusWidgetData,
   ExchangeMailboxOver5GbWidgetData,
   ForticlientTopDurationsWidgetData,
@@ -50,6 +51,7 @@ import {
   FortigateAuthUsersWidgetData,
   FortigatePortsWidgetData,
   FortigateTopBandwidthWidgetData,
+  HOME_WIDGET_REFRESH_OPTIONS,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
   HomeWidgetChartMode,
@@ -109,6 +111,15 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewContractsWidget: true,
   canViewLicensesWidget: true,
 };
+
+const VALID_WIDGET_REFRESH_SET = new Set<number>(
+  HOME_WIDGET_REFRESH_OPTIONS.map((o) => o.seconds)
+);
+
+function resolveWidgetRefreshSeconds(w: HomeWidgetConfig): number {
+  const n = Number(w.refreshIntervalSeconds);
+  return VALID_WIDGET_REFRESH_SET.has(n) ? n : DEFAULT_HOME_WIDGET_REFRESH_SECONDS;
+}
 
 function hasPersianChars(value: unknown): boolean {
   return typeof value === 'string' && /[\u0600-\u06FF]/.test(value);
@@ -710,9 +721,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const checkAuthRef = React.useRef(checkAuth);
   checkAuthRef.current = checkAuth;
   const telemetryBatchEpochRef = React.useRef(0);
-  const telemetryAbortControllerRef = React.useRef<AbortController | null>(null);
+  const activeTelemetryBatchesRef = React.useRef(0);
+  const activeAbortControllersRef = React.useRef<Set<AbortController>>(new Set());
   const latestWidgetsRef = React.useRef<HomeWidgetConfig[]>([]);
-  const lastFetchedMsRef = React.useRef<number>(0);
+  const widgetLastFetchedMsRef = React.useRef<Record<string, number>>({});
+  const widgetInFlightRef = React.useRef<Set<string>>(new Set());
   const gridContainerRef = React.useRef<HTMLDivElement | null>(null);
   const activeResizeSnapshotRef = React.useRef<{
     size: HomeWidgetSize;
@@ -723,7 +736,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      telemetryAbortControllerRef.current?.abort();
+      activeAbortControllersRef.current.forEach((c) => c.abort());
+      activeAbortControllersRef.current.clear();
+      widgetInFlightRef.current.clear();
     };
   }, []);
 
@@ -741,19 +756,22 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           setTelemetry({});
         }
         setLoadingWidgetIds({});
-        setLoadingTelemetry(false);
+        if (activeTelemetryBatchesRef.current === 0) {
+          setLoadingTelemetry(false);
+        }
         return;
       }
 
       if (options?.replaceAll) {
-        telemetryAbortControllerRef.current?.abort();
+        activeAbortControllersRef.current.forEach((c) => c.abort());
+        activeAbortControllersRef.current.clear();
+        widgetInFlightRef.current.clear();
       }
       const controller = new AbortController();
-      if (options?.replaceAll || !telemetryAbortControllerRef.current) {
-        telemetryAbortControllerRef.current = controller;
-      }
+      activeAbortControllersRef.current.add(controller);
 
       const epoch = ++telemetryBatchEpochRef.current;
+      activeTelemetryBatchesRef.current += 1;
       const { instantWidgets, externalWidgets } = splitWidgetTiers(widgets);
       const targetIds = widgets.map((w) => w.instanceId);
 
@@ -792,6 +810,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       };
 
       const runOneWidget = async (w: HomeWidgetConfig, timeoutMs: number) => {
+        widgetInFlightRef.current.add(w.instanceId);
+        widgetLastFetchedMsRef.current[w.instanceId] = Date.now();
         try {
           const resp = await fetchSingleWidgetWithRetry(w, timeoutMs);
           if (!isMountedRef.current || controller.signal.aborted) return;
@@ -805,7 +825,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           if (resp.collectedAt) {
             setLastCollectedAt(resp.collectedAt);
           }
-          lastFetchedMsRef.current = Date.now();
           if (resp.permissions) {
             setPermissions(resp.permissions);
           }
@@ -835,6 +854,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             },
           }));
         } finally {
+          widgetInFlightRef.current.delete(w.instanceId);
+          widgetLastFetchedMsRef.current[w.instanceId] = Date.now();
           if (isMountedRef.current) {
             setLoadingWidgetIds((prev) => {
               if (!prev[w.instanceId]) return prev;
@@ -866,7 +887,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           runExternalPool(),
         ]);
       } finally {
-        if (isMountedRef.current && telemetryBatchEpochRef.current === epoch) {
+        activeAbortControllersRef.current.delete(controller);
+        activeTelemetryBatchesRef.current = Math.max(0, activeTelemetryBatchesRef.current - 1);
+        if (isMountedRef.current && (activeTelemetryBatchesRef.current === 0 || telemetryBatchEpochRef.current === epoch && activeAbortControllersRef.current.size === 0)) {
           setLoadingTelemetry(false);
         }
       }
@@ -969,35 +992,34 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     };
   }, [canAccessHome, permissions.canViewFortigateWidgets]);
 
-  const autoRefreshSeconds = layout?.autoRefreshSeconds ?? 0;
   const widgetCount = layout?.widgets?.length ?? 0;
 
   useEffect(() => {
-    if (
-      !canAccessHome ||
-      !autoRefreshSeconds ||
-      autoRefreshSeconds <= 0 ||
-      widgetCount === 0 ||
-      isEditMode ||
-      isCatalogOpen
-    ) {
+    if (!canAccessHome || widgetCount === 0 || isEditMode || isCatalogOpen) {
       return;
     }
-    const intervalMs = autoRefreshSeconds * 1000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         return;
       }
-      const elapsed = Date.now() - lastFetchedMsRef.current;
-      if (elapsed + 500 < intervalMs) {
-        return;
+      const now = Date.now();
+      const widgets = latestWidgetsRef.current;
+      if (!widgets || widgets.length === 0) return;
+
+      const dueWidgets = widgets.filter((w) => {
+        if (widgetInFlightRef.current.has(w.instanceId)) return false;
+        const lastMs = widgetLastFetchedMsRef.current[w.instanceId];
+        if (!lastMs) return false;
+        const intervalSec = resolveWidgetRefreshSeconds(w);
+        return now - lastMs >= intervalSec * 1000;
+      });
+
+      if (dueWidgets.length > 0) {
+        void loadTelemetry(dueWidgets);
       }
-      if (latestWidgetsRef.current.length > 0) {
-        void loadTelemetry(latestWidgetsRef.current);
-      }
-    }, Math.min(intervalMs, 5000));
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [canAccessHome, isActive, autoRefreshSeconds, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
+  }, [canAccessHome, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
 
   const persistUpdatedLayout = useCallback(
     async (
@@ -1035,14 +1057,19 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     def: HomeWidgetDefinition,
     chartMode: HomeWidgetChartMode,
     size: HomeWidgetSize,
-    extras?: { connectorId?: string }
+    extras?: { connectorId?: string; refreshIntervalSeconds?: number }
   ) => {
     if (!layout) return;
+    const rawInterval = Number(extras?.refreshIntervalSeconds);
+    const refreshIntervalSeconds = VALID_WIDGET_REFRESH_SET.has(rawInterval)
+      ? rawInterval
+      : DEFAULT_HOME_WIDGET_REFRESH_SECONDS;
     const newWidget: HomeWidgetConfig = {
       instanceId: `w-${def.widgetId}-${Date.now().toString(36)}`,
       widgetId: def.widgetId,
       chartMode,
       size,
+      refreshIntervalSeconds,
       ...(extras?.connectorId ? { connectorId: extras.connectorId } : {}),
     };
     const nextLayout: UserHomeDashboardLayout = {
@@ -1076,15 +1103,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       refetchTelemetry,
       updatedTarget ? [updatedTarget] : undefined
     );
-  };
-
-  const handleAutoRefreshChange = (seconds: number) => {
-    if (!layout) return;
-    void persistUpdatedLayout({
-      ...layout,
-      autoRefreshSeconds: seconds,
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   const handleMoveWidget = (index: number, delta: -1 | 1) => {
@@ -1217,6 +1235,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
   const handleRemoveWidget = (instanceId: string) => {
     if (!layout) return;
+    delete widgetLastFetchedMsRef.current[instanceId];
+    widgetInFlightRef.current.delete(instanceId);
     const next = layout.widgets.filter((w) => w.instanceId !== instanceId);
     void persistUpdatedLayout({
       ...layout,
@@ -3908,43 +3928,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {layout && (
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs ${
-                isLightMode
-                  ? 'bg-slate-50 border-slate-300 text-slate-700'
-                  : 'bg-slate-950 border-slate-700 text-slate-300'
-              }`}
-              title={isEn ? 'Auto-refresh interval saved in PostgreSQL' : 'بازه بروزرسانی خودکار ذخیره‌شده در PostgreSQL'}
-            >
-              <Timer className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-              <select
-                value={layout.autoRefreshSeconds}
-                onChange={(e) => handleAutoRefreshChange(Number(e.target.value))}
-                className="bg-transparent outline-none text-xs font-mono cursor-pointer"
-              >
-                <option value={0} className="text-slate-900">
-                  {isEn ? 'Auto: Off' : 'خودکار: خاموش'}
-                </option>
-                <option value={15} className="text-slate-900">
-                  15s
-                </option>
-                <option value={30} className="text-slate-900">
-                  30s
-                </option>
-                <option value={60} className="text-slate-900">
-                  60s
-                </option>
-                <option value={120} className="text-slate-900">
-                  2m
-                </option>
-                <option value={300} className="text-slate-900">
-                  5m
-                </option>
-              </select>
-            </div>
-          )}
-
           <button
             type="button"
             onClick={handleOpenCatalog}
@@ -3956,8 +3939,17 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
           <button
             type="button"
-            onClick={() => (layout ? void loadTelemetry(layout.widgets) : void loadInitial())}
+            onClick={() =>
+              layout
+                ? void loadTelemetry(layout.widgets, { replaceAll: true })
+                : void loadInitial()
+            }
             disabled={loadingTelemetry || loadingLayout}
+            title={
+              isEn
+                ? 'Manually refresh all widgets together right now'
+                : 'بروزرسانی دستی و همزمان داده‌های تمام ویجت‌ها'
+            }
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
               isLightMode
                 ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
@@ -4334,8 +4326,50 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Inline Chart Mode Switcher + Quick Drill-down + Settings + Edit Controls */}
+                  {/* Inline Per-Widget Refresh Interval + Chart Mode Switcher + Quick Drill-down + Settings + Edit Controls */}
                   <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <div
+                      className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] font-mono ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-300 text-slate-700'
+                          : 'bg-slate-950 border-slate-700 text-slate-300'
+                      }`}
+                      title={
+                        isEn
+                          ? 'Auto-fetch interval for this widget (saved per user)'
+                          : 'بازه زمانی دریافت خودکار این ویجت (ذخیره اختصاصی کاربر)'
+                      }
+                    >
+                      <Timer className="w-3 h-3 text-cyan-500 shrink-0" />
+                      <select
+                        aria-label={isEn ? 'Widget refresh interval' : 'بازه بروزرسانی ویجت'}
+                        value={resolveWidgetRefreshSeconds(w)}
+                        onChange={(e) => {
+                          const nextSec = Number(e.target.value);
+                          handleUpdateWidget(
+                            w.instanceId,
+                            { refreshIntervalSeconds: nextSec },
+                            false
+                          );
+                        }}
+                        className="bg-transparent outline-none text-[11px] font-mono cursor-pointer"
+                      >
+                        {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
+                          <option
+                            key={opt.seconds}
+                            value={opt.seconds}
+                            className={
+                              isLightMode
+                                ? 'bg-white text-slate-900'
+                                : 'bg-slate-900 text-slate-100'
+                            }
+                          >
+                            {isEn ? (opt.seconds === 60 ? '60s (1m)' : opt.shortEn) : opt.labelFa}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <div
                       className={`flex items-center gap-0.5 p-0.5 rounded-lg border ${
                         isLightMode

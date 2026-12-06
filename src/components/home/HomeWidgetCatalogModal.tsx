@@ -28,8 +28,11 @@ import {
   Shield,
   FileText,
   Award,
+  Timer,
 } from 'lucide-react';
 import {
+  DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
+  HOME_WIDGET_REFRESH_OPTIONS,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
   HomeWidgetCategory,
@@ -276,7 +279,7 @@ interface HomeWidgetCatalogModalProps {
     def: HomeWidgetDefinition,
     mode: HomeWidgetChartMode,
     size: HomeWidgetSize,
-    extras?: { connectorId?: string }
+    extras?: { connectorId?: string; refreshIntervalSeconds?: number }
   ) => void;
   onClose: () => void;
   onMinimize: () => void;
@@ -298,6 +301,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | HomeWidgetCategory>('all');
   const [selectedModes, setSelectedModes] = useState<Record<string, HomeWidgetChartMode>>({});
   const [selectedSizes, setSelectedSizes] = useState<Record<string, HomeWidgetSize>>({});
+  const [selectedRefreshSeconds, setSelectedRefreshSeconds] = useState<Record<string, number>>({});
   const [selectedConnectors, setSelectedConnectors] = useState<Record<string, string>>({});
 
   const canViewAnyGovernance =
@@ -641,6 +645,36 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         </div>
                       </div>
 
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className={`inline-flex items-center gap-1.5 ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                          <Timer className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                          {isEn ? 'Auto-Fetch Interval:' : 'بازه دریافت خودکار:'}
+                        </span>
+                        <select
+                          value={
+                            selectedRefreshSeconds[def.widgetId] ??
+                            DEFAULT_HOME_WIDGET_REFRESH_SECONDS
+                          }
+                          onChange={(e) =>
+                            setSelectedRefreshSeconds((prev) => ({
+                              ...prev,
+                              [def.widgetId]: Number(e.target.value),
+                            }))
+                          }
+                          className={`px-2 py-1 rounded-md border text-xs font-mono outline-none cursor-pointer ${
+                            isLightMode
+                              ? 'bg-white border-slate-300 text-slate-800'
+                              : 'bg-slate-900 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
+                            <option key={opt.seconds} value={opt.seconds}>
+                              {isEn ? opt.labelEn : opt.labelFa}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       {def.category === 'fortigate' && fortigateConnectors.length > 0 && (
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
@@ -673,6 +707,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         type="button"
                         onClick={() =>
                           onAddWidget(def, activeMode, activeSize, {
+                            refreshIntervalSeconds:
+                              selectedRefreshSeconds[def.widgetId] ??
+                              DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
                             ...(def.category === 'fortigate' &&
                             (selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id)
                               ? {

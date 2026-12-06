@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.556.0';
+export const APP_VERSION = '1.557.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.557.0',
+    releaseDate: '2026-12-05',
+    type: 'minor',
+    title: 'جایگزینی رفرش کلی داشبورد با زمان‌بندی مستقل دریافت داده برای هر ویجت (۱۵ ثانیه تا ۲۴ ساعت، پیش‌فرض ۳۰ ثانیه)',
+    title_en: 'Per-Widget Independent Auto-Fetch Intervals (15s to 24h, Default 30s) & Manual All-Widgets Refresh',
+    changes: [
+      'حذف انتخابگر رفرش خودکار کلی از هدر صفحه داشبورد خانه در **`HomeDashboardView.tsx`** و نگه‌داشتن منحصراً دکمه دستی **بروزرسانی** جهت تازه‌سازی همزمان تمامی ویجت‌ها به دستور کاربر.',
+      'افزودن کنترل انتخاب بازه دریافت خودکار اختصاصی روی هدر تک‌تک ویجت‌ها و کاتالوگ افزودن ویجت (**`HomeWidgetCatalogModal.tsx`**) با بازه‌های **۱۵، ۳۰ و ۶۰ ثانیه (۱ دقیقه)، ۲، ۳، ۵، ۱۰ و ۲۰ دقیقه، و ۱، ۲، ۳، ۶، ۱۰، ۱۲ و ۲۴ ساعت** با مقدار پیش‌فرض **۳۰ ثانیه** برای هر ویجت و ذخیره مجزا در PostgreSQL.',
+      'طراحی زمان‌بند مستقل در **`HomeDashboardView.tsx`** و اعتبارسنجی سرور در **`homeDashboardService.ts`** و **`src/types.ts`** به‌طوری که هر ویجت فقط بر اساس زمان‌بندی اختصاصی خود و بدون تداخل یا رفرش کل داشبورد دیتا دریافت نماید.'
+    ],
+    changes_en: [
+      'Removed the global dashboard auto-refresh dropdown from the **`HomeDashboardView.tsx`** workspace header while retaining the manual **Refresh** button to trigger an immediate all-widgets telemetry refresh on demand.',
+      'Added per-widget auto-fetch interval selectors to every widget header and the Widget Catalog (**`HomeWidgetCatalogModal.tsx`**) supporting **15s, 30s, 60s (1m), 2m, 3m, 5m, 10m, 20m, 1h, 2h, 3h, 6h, 10h, 12h, and 24h** with a **30-second** default per widget persisted in PostgreSQL.',
+      'Implemented an independent per-widget polling scheduler in **`HomeDashboardView.tsx`** and server sanitization in **`homeDashboardService.ts`** and **`src/types.ts`** so only widgets whose individual cadence has elapsed fetch telemetry without triggering unnecessary fetches across the rest of the dashboard.'
+    ]
+  },
   {
     version: '1.556.0',
     releaseDate: '2026-12-05',
