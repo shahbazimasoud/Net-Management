@@ -29,12 +29,14 @@ import {
   FileText,
   Award,
   Timer,
+  Headphones,
 } from 'lucide-react';
 import {
   DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
   HOME_WIDGET_REFRESH_OPTIONS,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
+  HomeSdpConnectorOption,
   HomeWidgetCategory,
   HomeWidgetChartMode,
   HomeWidgetId,
@@ -266,6 +268,20 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '1',
     icon: Award,
   },
+  {
+    widgetId: 'sdp_technician_ticket_load',
+    category: 'itsm',
+    titleEn: 'Ticket Load by Technician & Status',
+    titleFa: 'تعداد تیکت‌های هر کارشناس و وضعیت تیکت‌ها',
+    descriptionEn:
+      'Real-time ManageEngine ServiceDesk Plus ticket distribution across technicians broken down by Open, In Progress, On Hold, SLA Overdue, and Closed statuses.',
+    descriptionFa:
+      'نمایش لحظه‌ای بار کاری و تعداد تیکت‌های هر کارشناس ManageEngine ServiceDesk Plus به تفکیک وضعیت‌های باز، در حال انجام، تعلیق، تاخیر SLA و بسته‌شده.',
+    supportedModes: ['bar', 'table', 'donut', 'number'],
+    defaultMode: 'bar',
+    defaultSize: '2',
+    icon: Headphones,
+  },
 ];
 
 interface HomeWidgetCatalogModalProps {
@@ -275,6 +291,7 @@ interface HomeWidgetCatalogModalProps {
   permissions: HomeDashboardPermissions;
   existingWidgetIds: HomeWidgetId[];
   fortigateConnectors?: HomeFortigateConnectorOption[];
+  sdpConnectors?: HomeSdpConnectorOption[];
   onAddWidget: (
     def: HomeWidgetDefinition,
     mode: HomeWidgetChartMode,
@@ -292,6 +309,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   permissions,
   existingWidgetIds,
   fortigateConnectors = [],
+  sdpConnectors = [],
   onAddWidget,
   onClose,
   onMinimize,
@@ -316,6 +334,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
       if (item.widgetId === 'servers_fleet' && !permissions.canViewServersWidget) return false;
       if (item.category === 'ad' && !permissions.canViewAdWidgets) return false;
       if (item.category === 'fortigate' && !permissions.canViewFortigateWidgets) return false;
+      if (item.category === 'itsm' && !permissions.canViewSdpWidgets) return false;
       if (item.widgetId === 'ssl_certificates' && permissions.canViewSslWidget === false) return false;
       if (item.widgetId === 'contracts_overview' && permissions.canViewContractsWidget === false) return false;
       if (item.widgetId === 'licenses_overview' && permissions.canViewLicensesWidget === false) return false;
@@ -479,6 +498,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                 ...(permissions.canViewFortigateWidgets
                   ? [{ id: 'fortigate' as const, en: 'FortiGate & VPN', fa: 'فورتی‌گیت و VPN' }]
                   : []),
+                ...(permissions.canViewSdpWidgets
+                  ? [{ id: 'itsm' as const, en: 'ServiceDesk / Tickets', fa: 'تیکتینگ / سرویستک' }]
+                  : []),
               ] as Array<{ id: 'all' | HomeWidgetCategory; en: string; fa: string }>
             ).map((cat) => (
               <button
@@ -556,6 +578,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                     : 'SSL، قرارداد و لایسنس'
                                   : def.category === 'ad'
                                   ? 'Active Directory'
+                                  : def.category === 'itsm'
+                                  ? isEn
+                                    ? 'ServiceDesk Plus'
+                                    : 'سرویس‌دسک پلاس'
                                   : 'FortiGate'}
                               </span>
                               {instanceCount > 0 && (
@@ -703,6 +729,34 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         </div>
                       )}
 
+                      {def.category === 'itsm' && sdpConnectors.length > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                            {isEn ? 'ServiceDesk Connector:' : 'کانکتور سرویس‌دسک:'}
+                          </span>
+                          <select
+                            value={selectedConnectors[def.widgetId] || sdpConnectors[0]?.id || ''}
+                            onChange={(e) =>
+                              setSelectedConnectors((prev) => ({
+                                ...prev,
+                                [def.widgetId]: e.target.value,
+                              }))
+                            }
+                            className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[200px] ${
+                              isLightMode
+                                ? 'bg-white border-slate-300 text-slate-800'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {sdpConnectors.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={() =>
@@ -715,6 +769,12 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                               ? {
                                   connectorId:
                                     selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id,
+                                }
+                              : def.category === 'itsm' &&
+                                (selectedConnectors[def.widgetId] || sdpConnectors[0]?.id)
+                              ? {
+                                  connectorId:
+                                    selectedConnectors[def.widgetId] || sdpConnectors[0]?.id,
                                 }
                               : {}),
                           })

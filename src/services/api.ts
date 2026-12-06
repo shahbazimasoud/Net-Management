@@ -15215,6 +15215,7 @@ export async function fetchHomeDashboardTelemetry(
     timeoutMs?: number;
     maxRetries?: number;
     signal?: AbortSignal;
+    forceRefresh?: boolean;
   }
 ): Promise<{ success: boolean } & HomeDashboardTelemetryResponse> {
   const timeoutMs =
@@ -15247,7 +15248,10 @@ export async function fetchHomeDashboardTelemetry(
         cache: 'no-store',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ widgets }),
+        body: JSON.stringify({
+          widgets,
+          ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+        }),
       },
       maxRetries
     );
@@ -15291,6 +15295,28 @@ export async function fetchHomeFortigateConnectors(): Promise<{
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to fetch FortiGate connectors');
+  }
+  return res.json();
+}
+
+export async function fetchHomeSdpConnectors(): Promise<{
+  success: boolean;
+  connectors: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+    authType?: string;
+    lastTestStatus?: string;
+  }>;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/sdp-connectors`,
+    { method: 'GET', cache: 'no-store' },
+    2
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch ManageEngine ServiceDesk Plus connectors');
   }
   return res.json();
 }

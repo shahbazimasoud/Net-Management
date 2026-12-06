@@ -9392,11 +9392,12 @@ export type HomeWidgetId =
   | 'fortigate_top_bandwidth'
   | 'ssl_certificates'
   | 'contracts_overview'
-  | 'licenses_overview';
+  | 'licenses_overview'
+  | 'sdp_technician_ticket_load';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
-export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance';
+export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | 'itsm';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -9455,6 +9456,7 @@ export interface HomeDashboardPermissions {
   canViewSslWidget?: boolean;
   canViewContractsWidget?: boolean;
   canViewLicensesWidget?: boolean;
+  canViewSdpWidgets?: boolean;
 }
 
 export interface DevicesStatusWidgetData {
@@ -9603,6 +9605,58 @@ export interface HomeFortigateConnectorOption {
   slug: string;
   baseUrl: string;
   lastTestStatus?: string;
+}
+
+export interface HomeSdpConnectorOption {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  authType?: string;
+  lastTestStatus?: string;
+}
+
+export interface SdpTechnicianTicketLoadWidgetData {
+  connectorId: string;
+  connectorName: string;
+  baseUrl: string;
+  totalAvailableInSdp: number;
+  loadedCount: number;
+  truncated: boolean;
+  topLimit: number;
+  summary: {
+    total: number;
+    active: number;
+    open: number;
+    inProgress: number;
+    onHold: number;
+    resolvedClosed: number;
+    unassigned: number;
+    overdue: number;
+    unanswered: number;
+    activeTechnicians: number;
+  };
+  technicians: Array<{
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    isUnassigned: boolean;
+    total: number;
+    activeCount: number;
+    openCount: number;
+    inProgressCount: number;
+    onHoldCount: number;
+    resolvedClosedCount: number;
+    overdueCount: number;
+    unansweredCount: number;
+    latestTicketAt: string | null;
+    statusBreakdown: Array<{
+      name: string;
+      count: number;
+      color?: string;
+      bucket: SdpStatusBucket;
+    }>;
+  }>;
 }
 
 export interface FortigatePortsWidgetData {
@@ -9887,6 +9941,7 @@ export interface HomeWidgetTelemetryResult {
     | ForticlientVpnUsersWidgetData
     | ForticlientTopDurationsWidgetData
     | FortigateTopBandwidthWidgetData
+    | SdpTechnicianTicketLoadWidgetData
     | Record<string, any>;
 }
 

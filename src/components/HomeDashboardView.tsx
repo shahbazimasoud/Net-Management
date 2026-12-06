@@ -36,6 +36,7 @@ import {
   Shield,
   FileText,
   Award,
+  Headphones,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -54,12 +55,14 @@ import {
   HOME_WIDGET_REFRESH_OPTIONS,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
+  HomeSdpConnectorOption,
   HomeWidgetChartMode,
   HomeWidgetConfig,
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
   LicensesOverviewWidgetData,
   PanelHostResourcesWidgetData,
+  SdpTechnicianTicketLoadWidgetData,
   ServersFleetWidgetData,
   SslCertificatesWidgetData,
   UserHomeDashboardLayout,
@@ -70,6 +73,7 @@ import {
   fetchHomeDashboardLayout,
   fetchHomeDashboardTelemetry,
   fetchHomeFortigateConnectors,
+  fetchHomeSdpConnectors,
   resetHomeDashboardLayout,
   saveHomeDashboardLayout,
 } from '../services/api';
@@ -110,6 +114,7 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewSslWidget: true,
   canViewContractsWidget: true,
   canViewLicensesWidget: true,
+  canViewSdpWidgets: false,
 };
 
 const VALID_WIDGET_REFRESH_SET = new Set<number>(
@@ -499,6 +504,38 @@ function exportHomeDashboardHtmlReport(params: {
                 }</th></tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
+        } else if (w.widgetId === 'sdp_technician_ticket_load') {
+          const rows = (d.technicians || [])
+            .map(
+              (t: any) =>
+                `<tr><td>${escapeHtmlStr(
+                  t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName
+                )}</td><td><strong>${t.total}</strong></td><td>${t.openCount}</td><td>${
+                  t.inProgressCount
+                }</td><td>${t.onHoldCount}</td><td style="color:#dc2626">${
+                  t.overdueCount
+                }</td><td>${t.resolvedClosedCount}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${
+            isEn ? 'Loaded Tickets' : 'تیکت‌های بارگذاری‌شده'
+          }: <strong>${d.loadedCount}</strong> · ${
+            isEn ? 'Active' : 'فعال'
+          }: <strong style="color:#0284c7">${d.summary?.active ?? 0}</strong> · ${
+            isEn ? 'Overdue SLA' : 'تاخیر SLA'
+          }: <strong style="color:#dc2626">${d.summary?.overdue ?? 0}</strong></p>${
+            rows
+              ? `<table><thead><tr><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Total' : 'کل'
+                }</th><th>${isEn ? 'Open' : 'باز'}</th><th>${
+                  isEn ? 'In Progress' : 'در حال انجام'
+                }</th><th>${isEn ? 'On Hold' : 'تعلیق'}</th><th>${
+                  isEn ? 'Overdue' : 'تاخیر SLA'
+                }</th><th>${isEn ? 'Closed' : 'بسته/حل'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : `<p class="muted">${
+                  isEn ? 'No technician ticket load found.' : 'آماری برای کارشناسان یافت نشد.'
+                }</p>`
+          }`;
         }
       }
 
@@ -699,6 +736,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [isEditMode, setIsEditMode] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
+  const [sdpConnectors, setSdpConnectors] = useState<HomeSdpConnectorOption[]>([]);
   const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
@@ -752,7 +790,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const loadTelemetry = useCallback(
     async (
       widgets: HomeWidgetConfig[],
-      options?: { replaceAll?: boolean; quietGlobalSpinner?: boolean }
+      options?: { replaceAll?: boolean; quietGlobalSpinner?: boolean; forceRefresh?: boolean }
     ) => {
       if (!widgets || widgets.length === 0) {
         if (options?.replaceAll) {
@@ -800,6 +838,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             timeoutMs,
             maxRetries: 1,
             signal: controller.signal,
+            forceRefresh: options?.forceRefresh,
           });
         } catch (err: any) {
           if (err?.status === 401 && !authRecoveryAttemptedRef.current && !controller.signal.aborted) {
@@ -809,6 +848,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               timeoutMs,
               maxRetries: 1,
               signal: controller.signal,
+              forceRefresh: options?.forceRefresh,
             });
           }
           throw err;
@@ -913,7 +953,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const handleRefreshSingleWidget = useCallback(
     (widget: HomeWidgetConfig) => {
       if (!widget || widgetInFlightRef.current.has(widget.instanceId)) return;
-      void loadTelemetry([widget], { quietGlobalSpinner: true });
+      void loadTelemetry([widget], { quietGlobalSpinner: true, forceRefresh: true });
     },
     [loadTelemetry]
   );
@@ -1012,6 +1052,21 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       active = false;
     };
   }, [canAccessHome, permissions.canViewFortigateWidgets]);
+
+  useEffect(() => {
+    if (!canAccessHome || !permissions.canViewSdpWidgets) return;
+    let active = true;
+    fetchHomeSdpConnectors()
+      .then((resp) => {
+        if (active) setSdpConnectors(resp.connectors || []);
+      })
+      .catch(() => {
+        if (active) setSdpConnectors([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canAccessHome, permissions.canViewSdpWidgets]);
 
   const widgetCount = layout?.widgets?.length ?? 0;
 
@@ -3905,6 +3960,286 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'sdp_technician_ticket_load') {
+      const sdp = res.data as SdpTechnicianTicketLoadWidgetData;
+      const canJumpSdp = isTabAllowed('manageengine-sdp', effectivePolicy, currentUser);
+      const jumpSdp = () => {
+        if (canJumpSdp) onNavigateTab('manageengine-sdp');
+      };
+
+      const statusItems: HomeChartDatum[] = [
+        { key: 'open', labelEn: 'Open', labelFa: 'باز', value: sdp.summary.open, color: '#0EA5E9' },
+        {
+          key: 'in_progress',
+          labelEn: 'In Progress',
+          labelFa: 'در حال انجام',
+          value: sdp.summary.inProgress,
+          color: '#4F46E5',
+        },
+        { key: 'on_hold', labelEn: 'On Hold', labelFa: 'تعلیق', value: sdp.summary.onHold, color: '#D97706' },
+        {
+          key: 'closed',
+          labelEn: 'Resolved / Closed',
+          labelFa: 'حل / بسته',
+          value: sdp.summary.resolvedClosed,
+          color: '#16A34A',
+        },
+      ].filter((x) => x.value > 0 || sdp.summary.total === 0);
+
+      const techBarItems: HomeChartDatum[] = (sdp.technicians || []).map((t, i) => {
+        const displayName = t.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : t.technicianName;
+        const barColors = ['#0D9488', '#4F46E5', '#0284C7', '#0891B2', '#6366F1', '#7C3AED'];
+        return {
+          key: t.technicianId || `${displayName}-${i}`,
+          labelEn: displayName,
+          labelFa: displayName,
+          value: t.total,
+          color: t.isUnassigned
+            ? '#D97706'
+            : t.overdueCount > 0
+            ? '#E11D48'
+            : barColors[i % barColors.length],
+          subLabelEn: `${t.activeCount} active · ${t.overdueCount} overdue · ${t.resolvedClosedCount} closed`,
+          subLabelFa: `${t.activeCount.toLocaleString('fa-IR')} فعال · ${t.overdueCount.toLocaleString('fa-IR')} تاخیر SLA · ${t.resolvedClosedCount.toLocaleString('fa-IR')} بسته`,
+        };
+      });
+
+      const activeSlaHealthyPct =
+        sdp.summary.active > 0
+          ? Math.max(
+              0,
+              Math.round(((sdp.summary.active - sdp.summary.overdue) / sdp.summary.active) * 100)
+            )
+          : 100;
+
+      const renderSummaryStrip = () => (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span className={textMuted}>
+              {isEn ? 'Total' : 'کل'}:{' '}
+              <strong className={textPrimary}>{sdp.summary.total}</strong>
+            </span>
+            <span className="text-sky-500">
+              {isEn ? 'Active' : 'فعال'}: <strong>{sdp.summary.active}</strong>
+            </span>
+            {sdp.summary.onHold > 0 && (
+              <span className="text-amber-500">
+                {isEn ? 'Hold' : 'تعلیق'}: <strong>{sdp.summary.onHold}</strong>
+              </span>
+            )}
+            <span className={sdp.summary.overdue > 0 ? 'text-rose-500 font-semibold' : textMuted}>
+              {isEn ? 'Overdue' : 'تاخیر SLA'}: <strong>{sdp.summary.overdue}</strong>
+            </span>
+          </div>
+          {sdp.summary.unassigned > 0 && (
+            <span className="text-amber-500 font-mono tabular-nums">
+              {isEn
+                ? `${sdp.summary.unassigned} unassigned`
+                : `${sdp.summary.unassigned.toLocaleString('fa-IR')} بدون کارشناس`}
+            </span>
+          )}
+        </div>
+      );
+
+      const renderCompactTechRows = () => (
+        <div className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+          {(sdp.technicians || []).slice(0, 6).map((t, i) => {
+            const name = t.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : t.technicianName;
+            return (
+              <button
+                key={t.technicianId || `${name}-${i}`}
+                type="button"
+                onClick={jumpSdp}
+                disabled={!canJumpSdp}
+                className={`w-full py-1.5 flex items-center justify-between gap-2 text-start text-xs ${
+                  canJumpSdp ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div
+                    className={`font-medium truncate ${
+                      t.isUnassigned ? 'text-amber-500' : textPrimary
+                    }`}
+                  >
+                    {name}
+                  </div>
+                  {t.statusBreakdown.length > 0 && (
+                    <div className={`text-[10px] truncate ${textMuted}`}>
+                      {t.statusBreakdown
+                        .slice(0, 3)
+                        .map((sb) => `${sb.name}: ${sb.count}`)
+                        .join(' · ')}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px]">
+                  <span className="text-sky-500 font-semibold">{t.activeCount}</span>
+                  {t.overdueCount > 0 && (
+                    <span className="text-rose-500 font-semibold">!{t.overdueCount}</span>
+                  )}
+                  <span className={`font-bold ${textPrimary}`}>{t.total}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            <HomeKpiHero
+              gauge={{
+                value: activeSlaHealthyPct,
+                displayValue: String(sdp.summary.active),
+                labelEn: 'Active',
+                labelFa: 'تیکت فعال',
+                color: sdp.summary.overdue > 0 ? '#E11D48' : '#0D9488',
+              }}
+              stats={[
+                {
+                  key: 'total',
+                  labelEn: 'Tickets',
+                  labelFa: 'کل تیکت‌ها',
+                  value: sdp.summary.total,
+                  onClick: jumpSdp,
+                },
+                {
+                  key: 'overdue',
+                  labelEn: 'Overdue',
+                  labelFa: 'تاخیر SLA',
+                  value: sdp.summary.overdue,
+                  color: sdp.summary.overdue > 0 ? '#E11D48' : '#16A34A',
+                  onClick: jumpSdp,
+                },
+                {
+                  key: 'unassigned',
+                  labelEn: 'Unassigned',
+                  labelFa: 'بدون کارشناس',
+                  value: sdp.summary.unassigned,
+                  color: sdp.summary.unassigned > 0 ? '#D97706' : '#64748B',
+                  onClick: jumpSdp,
+                },
+              ]}
+              stackedItems={statusItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpSdp}
+            />
+            {renderCompactTechRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            <HomeDonutChart
+              items={statusItems}
+              centerValue={sdp.summary.total}
+              centerLabelEn="Tickets"
+              centerLabelFa="تیکت"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpSdp}
+            />
+            {renderCompactTechRows()}
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            {renderSummaryStrip()}
+            <HomeBarChart
+              items={techBarItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No technician ticket activity found"
+              emptyLabelFa="تیکتی برای کارشناسان یافت نشد"
+              onItemClick={jumpSdp}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {renderSummaryStrip()}
+          {sdp.technicians.length === 0 ? (
+            <div className={`py-6 text-center text-xs ${textMuted}`}>
+              {isEn ? 'No technician ticket load recorded.' : 'تیکتی برای کارشناسان یافت نشد.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr
+                    className={`border-b font-semibold uppercase tracking-wide ${
+                      isLightMode
+                        ? 'border-slate-200 text-slate-500'
+                        : 'border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <th className="py-1.5 px-2 text-start">{isEn ? 'Technician' : 'کارشناس'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Total' : 'کل'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Open' : 'باز'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Prog' : 'اقدام'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Hold' : 'تعلیق'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Overdue' : 'تاخیر'}</th>
+                    <th className="py-1.5 px-2 text-end font-mono">{isEn ? 'Closed' : 'بسته'}</th>
+                  </tr>
+                </thead>
+                <tbody className={isLightMode ? 'divide-y divide-slate-100' : 'divide-y divide-slate-800/60'}>
+                  {sdp.technicians.map((t, i) => (
+                    <tr
+                      key={t.technicianId || `${t.technicianName}-${i}`}
+                      onClick={jumpSdp}
+                      className={`${canJumpSdp ? 'cursor-pointer' : ''} ${
+                        isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-1.5 px-2 font-medium max-w-[140px]">
+                        <div
+                          className={`truncate ${t.isUnassigned ? 'text-amber-500' : textPrimary}`}
+                          title={t.statusBreakdown.map((sb) => `${sb.name}: ${sb.count}`).join(' · ')}
+                        >
+                          {t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName}
+                        </div>
+                      </td>
+                      <td className={`py-1.5 px-2 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                        {t.total}
+                      </td>
+                      <td className="py-1.5 px-2 text-end font-mono tabular-nums text-sky-500">
+                        {t.openCount}
+                      </td>
+                      <td className="py-1.5 px-2 text-end font-mono tabular-nums text-indigo-400">
+                        {t.inProgressCount}
+                      </td>
+                      <td className="py-1.5 px-2 text-end font-mono tabular-nums text-amber-500">
+                        {t.onHoldCount}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-end font-mono tabular-nums font-semibold ${
+                          t.overdueCount > 0 ? 'text-rose-500' : textMuted
+                        }`}
+                      >
+                        {t.overdueCount}
+                      </td>
+                      <td className={`py-1.5 px-2 text-end font-mono tabular-nums ${textMuted}`}>
+                        {t.resolvedClosedCount}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return null;
   };
 
@@ -3962,7 +4297,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             type="button"
             onClick={() =>
               layout
-                ? void loadTelemetry(layout.widgets, { replaceAll: true })
+                ? void loadTelemetry(layout.widgets, { replaceAll: true, forceRefresh: true })
                 : void loadInitial()
             }
             disabled={loadingTelemetry || loadingLayout}
@@ -4183,6 +4518,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? Clock
                 : w.widgetId === 'fortigate_top_bandwidth'
                 ? Gauge
+                : w.widgetId === 'sdp_technician_ticket_load'
+                ? Headphones
                 : Network;
             const WidgetIcon = def?.icon || fallbackIcon;
             const title =
@@ -4191,7 +4528,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             const supportedModes = def?.supportedModes || ['number', 'bar', 'donut', 'table'];
             const isFortiWidget = w.widgetId.startsWith('forti');
             const isExchangeWidget = w.widgetId === 'exchange_mailboxes_over_5gb';
-            const isConfigurableWidget = isFortiWidget || isExchangeWidget;
+            const isSdpWidget = w.widgetId === 'sdp_technician_ticket_load';
+            const isConfigurableWidget = isFortiWidget || isExchangeWidget || isSdpWidget;
             const isConfigOpen = openConfigInstanceId === w.instanceId;
             const portsData =
               w.widgetId === 'fortigate_ports'
@@ -4242,6 +4580,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? 'helpdesk-ad-audit'
                 : isFortiWidget && isTabAllowed('helpdesk-fortigate-monitor', effectivePolicy, currentUser)
                 ? 'helpdesk-fortigate-monitor'
+                : isSdpWidget && isTabAllowed('manageengine-sdp', effectivePolicy, currentUser)
+                ? 'manageengine-sdp'
                 : null;
 
             const hostSubtitle =
@@ -4249,6 +4589,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
                 : isFortiWidget && (telemetry[w.instanceId]?.data as any)?.hostname
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
+                : isSdpWidget && (telemetry[w.instanceId]?.data as any)?.connectorName
+                ? String((telemetry[w.instanceId]?.data as any).connectorName)
                 : isExchangeWidget && (telemetry[w.instanceId]?.data as any)?.exchangeHostUsed
                 ? String((telemetry[w.instanceId]?.data as any).exchangeHostUsed)
                 : def?.category === 'ad' && (telemetry[w.instanceId]?.data as any)?.domainName
@@ -4799,6 +5141,66 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 )}
 
+                {/* Per-Widget ManageEngine ServiceDesk Plus Connector / Limit Drawer */}
+                {isEditMode && isSdpWidget && isConfigOpen && (
+                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
+                    {sdpConnectors.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className={textMuted}>
+                          {isEn ? 'ServiceDesk Connector:' : 'کانکتور سرویس‌دسک:'}
+                        </span>
+                        <select
+                          value={w.connectorId || sdpConnectors[0]?.id || ''}
+                          onChange={(e) =>
+                            handleUpdateWidget(
+                              w.instanceId,
+                              { connectorId: e.target.value },
+                              true
+                            )
+                          }
+                          className={`min-w-0 max-w-full px-2 py-1 rounded border text-xs outline-none ${
+                            isLightMode
+                              ? 'bg-white border-slate-300 text-slate-800'
+                              : 'bg-slate-900 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {sdpConnectors.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className={textMuted}>
+                        {isEn ? 'Show Technicians:' : 'تعداد کارشناسان:'}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1 max-w-full">
+                        {[5, 10, 15, 20].map((lim) => (
+                          <button
+                            key={lim}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateWidget(w.instanceId, { topLimit: lim }, true)
+                            }
+                            className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
+                              (w.topLimit || 10) === lim
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : isLightMode
+                                ? 'bg-white border-slate-300 text-slate-700'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            Top {lim}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Live Telemetry Body */}
                 <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">{renderWidgetBody(w)}</div>
 
@@ -4885,6 +5287,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         permissions={permissions}
         existingWidgetIds={widgetIdsInUse}
         fortigateConnectors={fortigateConnectors}
+        sdpConnectors={sdpConnectors}
         onAddWidget={handleAddWidget}
         onClose={() => setIsCatalogOpen(false)}
         onMinimize={handleMinimizeCatalog}

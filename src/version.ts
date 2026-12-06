@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.559.1';
+export const APP_VERSION = '1.560.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.560.0',
+    releaseDate: '2026-12-06',
+    type: 'minor',
+    title: 'افزودن ویجت زنده «تعداد تیکت‌های هر کارشناس و وضعیت تیکت‌ها» (ManageEngine SDP) به داشبورد',
+    title_en: 'Add Live "Ticket Load by Technician & Status" Widget (ManageEngine SDP) to Dashboard Catalog',
+    changes: [
+      'افزودن ویجت **`Ticket Load by Technician & Status` (`sdp_technician_ticket_load`)** به کاتالوگ ویجت‌های داشبورد در **`HomeWidgetCatalogModal.tsx`** و سرویس تلمتری زنده سمت سرور **`server/homeDashboardService.ts`** با دریافت مستقیم آمار کارشناسان و وضعیت تیکت‌ها (باز، در حال انجام، تعلیق، تاخیر SLA و حل/بسته‌شده) از **ManageEngine ServiceDesk Plus**.',
+      'افزودن کنترل سطح دسترسی اختصاصی **`canViewSdpWidgets`** هم‌تراز با مجوز `canViewManageEngineSdp`، مسیر امن **`/api/dashboard/home/sdp-connectors`** در **`server/routes.ts`** و پشتیبانی از پارامتر `forceRefresh` هنگام بروزرسانی دستی ویجت‌ها در **`src/services/api.ts`**.',
+      'پیاده‌سازی نمایش چهارحالته ویجت (`Bar Chart`، `Column / Matrix`، `Donut Chart` و `KPI & Gauge`) همراه با امکان انتخاب کانکتور سرویس‌دسک و تعداد کارشناسان در حالت ویرایش، لینک مستقیم به صفحه ServiceDesk Plus و پشتیبانی کامل در خروجی HTML گزارش داشبورد در **`HomeDashboardView.tsx`**.'
+    ],
+    changes_en: [
+      'Added the live **`Ticket Load by Technician & Status`** (`sdp_technician_ticket_load`) widget to **`HomeWidgetCatalogModal.tsx`** and **`server/homeDashboardService.ts`**, pulling real-time technician workload and status breakdowns (Open, In Progress, On Hold, SLA Overdue, Resolved/Closed) directly from **ManageEngine ServiceDesk Plus**.',
+      'Added RBAC-enforced **`canViewSdpWidgets`** resolution aligned with `canViewManageEngineSdp`, the **`GET /api/dashboard/home/sdp-connectors`** endpoint in **`server/routes.ts`**, and `forceRefresh` support for manual single-widget or dashboard refreshes in **`src/services/api.ts`**.',
+      'Implemented all four visualization modes (`Bar Chart`, `Matrix Table`, `Donut Chart`, and `KPI & Gauge`) plus edit-mode connector/top-N configuration, one-click navigation to ServiceDesk Plus, and HTML summary report export in **`HomeDashboardView.tsx`**.'
+    ]
+  },
   {
     version: '1.559.1',
     releaseDate: '2026-12-06',

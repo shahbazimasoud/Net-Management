@@ -209,6 +209,7 @@ import {
   buildStarterHomeLayout,
   collectHomeDashboardTelemetry,
   listHomeFortigateConnectors,
+  listHomeSdpConnectors,
   resolveHomeDashboardPermissions,
   resolveHomeDashboardUserKey,
   sanitizeHomeDashboardLayout,
@@ -32262,6 +32263,7 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
     }
 
     const sanitizedList = sanitizeHomeDashboardLayout({ widgets: requestedWidgets }, permissions).widgets;
+    const forceRefresh = req.body?.forceRefresh === true;
     const telemetry = await collectHomeDashboardTelemetry({
       requestedWidgets: sanitizedList,
       allowedDeviceIds,
@@ -32269,6 +32271,7 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
       permissions,
       effectivePolicy,
       isSuperAdmin,
+      forceRefresh,
     });
 
     return res.json({
@@ -32318,6 +32321,42 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
       error: err?.message || 'Failed to list FortiGate connectors',
       error_en: err?.message || 'Failed to list FortiGate connectors',
       errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای FortiGate',
+    });
+  }
+});
+
+apiRouter.get('/dashboard/home/sdp-connectors', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication is required.',
+        error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard || !permissions.canViewSdpWidgets) {
+      return res.status(403).json({
+        success: false,
+        error: 'ManageEngine ServiceDesk Plus widget access denied by RBAC policy.',
+        error_en: 'ManageEngine ServiceDesk Plus widget access denied by RBAC policy.',
+        errorFa: 'عدم دسترسی به ویجت ManageEngine ServiceDesk Plus.',
+      });
+    }
+    const connectors = await listHomeSdpConnectors();
+    return res.json({
+      success: true,
+      connectors,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/sdp-connectors GET error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
+      error_en: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
+      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
     });
   }
 });

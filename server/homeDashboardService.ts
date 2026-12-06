@@ -23,6 +23,11 @@ import {
   getScopedContractsTelemetry,
   getScopedLicensesTelemetry,
 } from './licenseContractService';
+import {
+  fetchSdpOverview,
+  listAvailableSdpConnectors,
+  SdpApiServiceError,
+} from './manageEngineSdpService';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,7 +46,8 @@ export type HomeWidgetId =
   | 'fortigate_top_bandwidth'
   | 'ssl_certificates'
   | 'contracts_overview'
-  | 'licenses_overview';
+  | 'licenses_overview'
+  | 'sdp_technician_ticket_load';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
@@ -77,6 +83,7 @@ export interface HomeDashboardPermissions {
   canViewSslWidget: boolean;
   canViewContractsWidget: boolean;
   canViewLicensesWidget: boolean;
+  canViewSdpWidgets: boolean;
 }
 
 const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
@@ -95,6 +102,7 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'ssl_certificates',
   'contracts_overview',
   'licenses_overview',
+  'sdp_technician_ticket_load',
 ]);
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
@@ -141,6 +149,7 @@ export function resolveHomeDashboardPermissions(
       canViewSslWidget: true,
       canViewContractsWidget: true,
       canViewLicensesWidget: true,
+      canViewSdpWidgets: true,
     };
   }
 
@@ -178,6 +187,15 @@ export function resolveHomeDashboardPermissions(
   const canViewSslWidget = effectivePolicy?.canViewSslCertificates !== false;
   const canViewContractsWidget = effectivePolicy?.canViewContracts !== false;
   const canViewLicensesWidget = effectivePolicy?.canViewLicenses !== false;
+  const canViewSdpWidgets =
+    isDomAdmin ||
+    (effectivePolicy?.canViewManageEngineSdp !== undefined
+      ? effectivePolicy.canViewManageEngineSdp === true
+      : Boolean(effectivePolicy?.canViewHelpdesk) ||
+        Boolean(effectivePolicy?.canViewHelpdeskFortigate) ||
+        Boolean(effectivePolicy?.canViewHelpdeskFortigateMonitor) ||
+        Boolean(effectivePolicy?.canViewHelpdeskAdUsers) ||
+        Boolean(effectivePolicy?.canViewHelpdeskAdGroups));
 
   return {
     canViewHomeDashboard,
@@ -188,6 +206,7 @@ export function resolveHomeDashboardPermissions(
     canViewSslWidget,
     canViewContractsWidget,
     canViewLicensesWidget,
+    canViewSdpWidgets,
   };
 }
 
@@ -220,6 +239,8 @@ export function isWidgetPermitted(
       return perms.canViewContractsWidget;
     case 'licenses_overview':
       return perms.canViewLicensesWidget;
+    case 'sdp_technician_ticket_load':
+      return perms.canViewSdpWidgets;
     default:
       return false;
   }
@@ -321,6 +342,18 @@ export async function listHomeFortigateConnectors() {
     name: c.name,
     slug: c.slug,
     baseUrl: c.baseUrl,
+    lastTestStatus: c.lastTestStatus,
+  }));
+}
+
+export async function listHomeSdpConnectors() {
+  const list = await listAvailableSdpConnectors();
+  return list.map((c) => ({
+    id: c.id,
+    name: c.name,
+    slug: c.slug,
+    baseUrl: c.baseUrl,
+    authType: c.authType,
     lastTestStatus: c.lastTestStatus,
   }));
 }
@@ -910,6 +943,7 @@ export async function collectHomeDashboardTelemetry(params: {
   permissions: HomeDashboardPermissions;
   effectivePolicy?: any;
   isSuperAdmin?: boolean;
+  forceRefresh?: boolean;
 }): Promise<{
   collectedAt: string;
   permissions: HomeDashboardPermissions;
@@ -922,6 +956,7 @@ export async function collectHomeDashboardTelemetry(params: {
     permissions,
     effectivePolicy,
     isSuperAdmin = false,
+    forceRefresh = false,
   } = params;
   const collectedAt = new Date().toISOString();
   const results: Record<string, any> = {};
@@ -1264,6 +1299,75 @@ export async function collectHomeDashboardTelemetry(params: {
         errorEn: String(err?.message || 'Failed to collect licenses overview.'),
         errorFa: 'خطا در دریافت خلاصه لایسنس‌ها.',
       };
+    }
+  }
+
+  const requestedSdpWidgets = permissions.canViewSdpWidgets
+    ? requestedWidgets.filter((w) => w && w.widgetId === 'sdp_technician_ticket_load')
+    : [];
+
+  let sdpConnectors: Awaited<ReturnType<typeof listAvailableSdpConnectors>> = [];
+  const sdpOverviewsByConnectorId = new Map<
+    string,
+    {
+      overview: Awaited<ReturnType<typeof fetchSdpOverview>> | null;
+      errorEn?: string;
+      errorFa?: string;
+    }
+  >();
+
+  if (requestedSdpWidgets.length > 0) {
+    try {
+      sdpConnectors = await listAvailableSdpConnectors();
+    } catch {
+      sdpConnectors = [];
+    }
+
+    if (sdpConnectors.length > 0) {
+      const connectorIdsToFetch = new Set<string>();
+      for (const w of requestedSdpWidgets) {
+        const matched =
+          (w.connectorId &&
+            sdpConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+          sdpConnectors[0];
+        if (matched) {
+          connectorIdsToFetch.add(matched.id);
+        }
+      }
+
+      await Promise.all(
+        Array.from(connectorIdsToFetch).map(async (cid) => {
+          try {
+            const overview = await withCollectorTimeout(
+              fetchSdpOverview({
+                connectorId: cid,
+                maxTickets: 250,
+                forceRefresh,
+              }),
+              22_000,
+              'ManageEngine ServiceDesk Plus ticket request timed out.',
+              'زمان دریافت آمار تیکت‌ها از ManageEngine ServiceDesk Plus به پایان رسید.'
+            );
+            sdpOverviewsByConnectorId.set(cid, { overview });
+          } catch (err: any) {
+            const sdpErr = err instanceof SdpApiServiceError ? err : null;
+            sdpOverviewsByConnectorId.set(cid, {
+              overview: null,
+              errorEn: String(
+                sdpErr?.message ||
+                  err?.message ||
+                  'Failed to retrieve live ticket load from ManageEngine ServiceDesk Plus.'
+              ),
+              errorFa: String(
+                sdpErr?.errorFa ||
+                  err?.reasonFa ||
+                  err?.message ||
+                  'خطا در دریافت آمار تیکت‌ها از ManageEngine ServiceDesk Plus.'
+              ),
+            });
+          }
+        })
+      );
     }
   }
 
@@ -1739,6 +1843,66 @@ export async function collectHomeDashboardTelemetry(params: {
           },
         };
       }
+    } else if (w.widgetId === 'sdp_technician_ticket_load') {
+      if (sdpConnectors.length === 0) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'unconfigured',
+          collectedAt,
+          errorEn:
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> External APIs.',
+          errorFa:
+            'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در تنظیمات -> APIهای خارجی ثبت نشده است.',
+        };
+        continue;
+      }
+
+      const matchedConnector =
+        (w.connectorId &&
+          sdpConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+        sdpConnectors[0];
+
+      const sdpEntry = matchedConnector
+        ? sdpOverviewsByConnectorId.get(matchedConnector.id)
+        : undefined;
+
+      if (!sdpEntry || !sdpEntry.overview) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn:
+            sdpEntry?.errorEn ||
+            'ManageEngine ServiceDesk Plus technician workload unavailable.',
+          errorFa:
+            sdpEntry?.errorFa ||
+            'اطلاعات تیکت‌های کارشناسان ManageEngine ServiceDesk Plus در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const ov = sdpEntry.overview;
+      const topLimit = Math.min(25, Math.max(3, Number(w.topLimit) || 10));
+
+      results[w.instanceId] = {
+        instanceId: w.instanceId,
+        widgetId: w.widgetId,
+        status: 'ok',
+        collectedAt,
+        data: {
+          connectorId: ov.connector.id,
+          connectorName: ov.connector.name,
+          baseUrl: ov.connector.baseUrl,
+          totalAvailableInSdp: ov.totalAvailableInSdp,
+          loadedCount: ov.loadedCount,
+          truncated: ov.truncated,
+          topLimit,
+          summary: ov.summary,
+          technicians: ov.technicianStats.slice(0, topLimit),
+        },
+      };
     }
   }
 
