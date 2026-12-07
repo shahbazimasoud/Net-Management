@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense, useTransition } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from 'react';
 import { Navbar, ThemeType } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { HomeDashboardView } from './components/HomeDashboardView';
@@ -86,7 +86,8 @@ const PasswordVaultModal = lazyWithRetry(() => import('./components/vault/Passwo
 const MacIpTrackerModal = lazyWithRetry(() => import('./components/tools/MacIpTrackerModal'), 'MacIpTrackerModal');
 import { updateDocumentFavicon } from './utils/favicon';
 import { Wrench, ChevronUp } from 'lucide-react';
-import { APP_VERSION } from './version';
+import { APP_VERSION } from './appVersion';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Device, TopologyData, isMikroTikDevice } from './types';
 import {
   fetchDevices,
@@ -227,9 +228,9 @@ export default function App() {
     setActiveTabContext,
     registerTabNavigator,
   } = useModalDock();
+  const MAX_CACHED_TABS = 4;
   const [activeTab, setActiveTabState] = useState<ActiveTab>('home');
-  const [isTabTransitioning, startTabTransition] = useTransition();
-  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(() => new Set(['home']));
+  const [visitedTabs, setVisitedTabs] = useState<ActiveTab[]>(() => ['home']);
   const [lastRemoteFilter, setLastRemoteFilter] = useState<'all' | 'linux' | 'windows' | 'tags'>('all');
 
   const preloadTab = useCallback((tab: ActiveTab) => {
@@ -238,16 +239,23 @@ export default function App() {
 
   const setActiveTab = useCallback((nextTab: ActiveTab) => {
     TAB_PRELOADERS[nextTab]?.().catch(() => {});
-    startTabTransition(() => {
-      setActiveTabState(nextTab);
-    });
+    setActiveTabState(nextTab);
   }, []);
 
   useEffect(() => {
     setVisitedTabs((prev) => {
-      if (prev.has(activeTab)) return prev;
-      const next = new Set(prev);
-      next.add(activeTab);
+      const filtered = prev.filter((tab) => tab !== activeTab && tab !== 'home');
+      const next: ActiveTab[] = ['home'];
+      if (activeTab !== 'home') {
+        next.push(activeTab);
+      }
+      for (const tab of filtered) {
+        if (next.length >= MAX_CACHED_TABS) break;
+        next.push(tab);
+      }
+      if (next.length === prev.length && next.every((tab, idx) => tab === prev[idx])) {
+        return prev;
+      }
       return next;
     });
   }, [activeTab]);
@@ -284,7 +292,7 @@ export default function App() {
   const shouldKeepTabMounted = useCallback(
     (tabs: ActiveTab | ActiveTab[]) => {
       const list = Array.isArray(tabs) ? tabs : [tabs];
-      return list.some((tab) => activeTab === tab || visitedTabs.has(tab)) || hasDockedForTabs(list);
+      return list.some((tab) => activeTab === tab || visitedTabs.includes(tab)) || hasDockedForTabs(list);
     },
     [activeTab, visitedTabs, hasDockedForTabs]
   );
@@ -607,81 +615,9 @@ export default function App() {
     wasAuthenticatedRef.current = isAuthenticated;
     if (isAuthenticated !== wasAuth) {
       setActiveTabState('home');
-      setVisitedTabs(new Set(['home']));
+      setVisitedTabs(['home']);
     }
   }, [isAuthenticated]);
-
-  // Preload permitted sidebar view chunks silently in background waves after authentication
-  useEffect(() => {
-    if (!isAuthenticated || isAuthLoading || !user || !effectivePolicy) return;
-    let cancelled = false;
-    let idleId: number | null = null;
-    const priorityTabs: ActiveTab[] = [
-      'dashboard',
-      'devices',
-      'schematic',
-      'remote-servers',
-      'helpdesk',
-      'manageengine-sdp',
-      'manageengine-assets',
-      'communications',
-      'logs',
-    ];
-    const allPreloadableTabs = Object.keys(TAB_PRELOADERS) as ActiveTab[];
-    const queuedLoaders = new Set<() => Promise<any>>();
-
-    const preloadQueue = async (tabs: ActiveTab[]) => {
-      const loaders: Array<() => Promise<any>> = [];
-      for (const tab of tabs) {
-        if (cancelled) return;
-        if (!isTabAllowed(tab, effectivePolicy, user)) continue;
-        const loader = TAB_PRELOADERS[tab];
-        if (!loader || queuedLoaders.has(loader)) continue;
-        queuedLoaders.add(loader);
-        loaders.push(loader);
-      }
-      const CONCURRENCY = 3;
-      let cursor = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, loaders.length) }, async () => {
-          while (!cancelled) {
-            const idx = cursor++;
-            if (idx >= loaders.length) break;
-            await loaders[idx]().catch(() => {});
-          }
-        })
-      );
-    };
-
-    const t1 = window.setTimeout(() => {
-      if (!cancelled) void preloadQueue(priorityTabs);
-    }, 1200);
-
-    const scheduleIdle =
-      typeof (window as any).requestIdleCallback === 'function'
-        ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 3000 })
-        : (cb: () => void) => window.setTimeout(cb, 2200);
-
-    const cancelIdle =
-      typeof (window as any).cancelIdleCallback === 'function'
-        ? (id: number) => (window as any).cancelIdleCallback(id)
-        : (id: number) => window.clearTimeout(id);
-
-    const t2 = window.setTimeout(() => {
-      if (!cancelled) {
-        idleId = scheduleIdle(() => {
-          if (!cancelled) void preloadQueue(allPreloadableTabs);
-        });
-      }
-    }, 2800);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      if (idleId !== null) cancelIdle(idleId);
-    };
-  }, [isAuthenticated, isAuthLoading, user, effectivePolicy]);
 
   // Enforce access control: Automatically route authenticated user to an accessible tab only if current tab is denied
   useEffect(() => {
@@ -921,12 +857,12 @@ export default function App() {
   useEffect(() => {
     let isCancelled = false;
 
-    // Safety timeout: unblock after 2.5 seconds max so page never hangs if network fails
+    // Safety timeout: unblock quickly (800ms) so initial screen never stalls on slow links
     const timeoutId = setTimeout(() => {
       if (!isCancelled) {
         setIsInitialSettingsResolved(true);
       }
-    }, 2500);
+    }, 800);
 
     syncGeneralSettingsFromDatabase()
       .then((settings) => {
@@ -2383,33 +2319,40 @@ export default function App() {
 
         {/* View Port */}
         <main className={`relative flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
-          {isTabTransitioning && (
-            <div className="pointer-events-none absolute top-0 inset-x-0 h-0.5 z-40 overflow-hidden bg-transparent">
-              <div className={`h-full w-1/3 animate-pulse rounded-full ${isLightMode ? 'bg-indigo-600' : 'bg-cyan-400'}`} />
-            </div>
-          )}
           <div className={activeTab === 'home' ? 'contents' : 'hidden'}>
-            <HomeDashboardView
-              key={`home-view-${user?.id || user?.username || 'anon'}`}
-              isActive={activeTab === 'home'}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateTab={(tab) => setActiveTab(tab)}
-              onNavigateAuditSection={openAuditSectionFromHome}
-              onInvestigateAdUser={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? (username) => {
-                      setActiveTab('helpdesk-ad-investigator');
-                      handoffAndInvestigateFromAdAudit(username);
-                    }
-                  : undefined
-              }
-            />
+            <ErrorBoundary key="home-view-boundary" compactMode={true} isEn={isEn}>
+              <HomeDashboardView
+                key={`home-view-${user?.id || user?.username || 'anon'}`}
+                isActive={activeTab === 'home'}
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onNavigateAuditSection={openAuditSectionFromHome}
+                onInvestigateAdUser={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? (username) => {
+                        setActiveTab('helpdesk-ad-investigator');
+                        handoffAndInvestigateFromAdAudit(username);
+                      }
+                    : undefined
+                }
+              />
+            </ErrorBoundary>
           </div>
 
-          <Suspense fallback={null}>
+          <ErrorBoundary key={`tab-boundary-${activeTab}`} compactMode={true} isEn={isEn}>
+          <Suspense
+            fallback={
+              <div className="w-full h-full min-h-[260px] flex items-center justify-center p-6">
+                <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium ${isLightMode ? 'bg-white border-slate-200 text-slate-700 shadow-sm' : 'bg-slate-900/90 border-slate-800 text-slate-200'}`}>
+                  <span className={`w-4 h-4 rounded-full border-2 border-t-transparent animate-spin ${isLightMode ? 'border-indigo-600' : 'border-cyan-400'}`} />
+                  <span>{isEn ? 'Loading view...' : 'در حال بارگذاری صفحه...'}</span>
+                </div>
+              </div>
+            }
+          >
           {shouldKeepTabMounted('dashboard') && (
             <div className={activeTab === 'dashboard' ? 'contents' : 'hidden'}>
               <DashboardView
@@ -3064,6 +3007,7 @@ export default function App() {
             </div>
           )}
           </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 

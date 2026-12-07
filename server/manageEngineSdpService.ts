@@ -9,6 +9,7 @@ import {
 import {
   appendManageEngineAssetCustodyEventsInDb,
   getManageEngineAssetCustodyEventsFromDb,
+  getManageEngineAssetsCacheCountFromDb,
   getManageEngineAssetsCacheFromDb,
   getManageEngineAssetSyncSettingsFromDb,
   getManageEngineCustodySummaryByConnectorFromDb,
@@ -2581,16 +2582,16 @@ async function recordCustodyDiffsAndUpsertAssets(
 export async function getManageEngineAssetSyncStatus(
   connectorId: string
 ): Promise<SdpAssetsSyncStatusPayload> {
-  const [settings, cached] = await Promise.all([
+  const [settings, cachedAssetsCount] = await Promise.all([
     getManageEngineAssetSyncSettingsFromDb(connectorId),
-    getManageEngineAssetsCacheFromDb(connectorId),
+    getManageEngineAssetsCacheCountFromDb(connectorId),
   ]);
   const isSyncing = activeAssetSyncJobs.has(connectorId);
   return {
     ...settings,
     lastSyncStatus: isSyncing ? 'running' : settings.lastSyncStatus,
     isSyncing,
-    cachedAssetsCount: cached.assets.length,
+    cachedAssetsCount,
   };
 }
 
@@ -2984,8 +2985,9 @@ export async function getManageEngineAssetsOverviewFromDb(params: {
   let enrichedAssets: SdpAssetItem[] = cached.assets.map((raw) => {
     const a = raw as SdpAssetItem;
     const cs = custodySummary[a.id];
+    const currentHolderLower = String(a?.assignedUser?.name || '').toLowerCase();
     const pastHolders = cs
-      ? cs.pastHolders.filter((h) => h.toLowerCase() !== a.assignedUser.name.toLowerCase())
+      ? cs.pastHolders.filter((h) => h.toLowerCase() !== currentHolderLower)
       : [];
     return {
       ...a,

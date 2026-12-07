@@ -48,7 +48,7 @@ import { ApiIntegrationsTab } from './ApiIntegrationsTab';
 import { useLanguage } from '../../i18n';
 import { useAuth } from '../../context/AuthContext';
 import { isUserSuperAdmin } from '../../utils/rbac';
-import { APP_VERSION } from '../../version';
+import { APP_VERSION } from '../../appVersion';
 import { ThemeType } from '../Navbar';
 import { PanelGeneralSettings, ServerTimeInfo, LoginUploadedImage } from '../../types';
 import {

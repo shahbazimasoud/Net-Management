@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.568.0';
+export const APP_VERSION = '1.569.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.569.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'رفع خطای 500 صفحه شماتیک و افزایش چشمگیر سرعت ورود، بارگذاری پس از ورود و جابه‌جایی بین تمامی صفحات پنل',
+    title_en: 'Fix Schematic 500 Error & Major Speedup Across Login, Post-Login Load, and Page Navigation',
+    changes: [
+      'حذف وابستگی حلقوی چانک‌ها (**Circular Manual Chunks**) در **`vite.config.ts`** و جداسازی نسخه برنامه (**`src/appVersion.ts`**) از فایل ۲.۵ مگابایتی تاریخچه نسخه‌ها (**`src/version.ts`**)، که بار اولیه صفحه ورود را بیش از ۲.۴ مگابایت کاهش داده و علت خطای 500 هنگام باز کردن صفحه شماتیک (**`SchematicTopologyView`**) و ماژول‌های تنبل را برطرف کرد.',
+      'اصلاح باگ تغییر هویت کامپوننت (**Unmount/Remount**) در **`src/utils/lazyWithRetry.ts`**، افزودن **`ErrorBoundary`** ایزوله‌شده برای هر تب در **`src/App.tsx`**، حذف طوفان پیش‌بارگذاری ۱۶ مگابایتی تمام صفحات پس از ورود، محدودسازی کش تب‌های مخفی به کش **LRU** چهار-تایی و حذف درخواست تکراری `/api/auth/me` پس از ورود.',
+      'افزودن فشرده‌سازی غیرهمگام **HTTP Gzip** در **`server.ts`** برای پاسخ‌های **API JSON**، پروکسی پایتون و فایل‌های استاتیک تولیدی (با کش رم برای فایل‌های `/assets/*`) جهت کاهش ۷۵ تا ۸۵ درصدی حجم انتقال داده.',
+      'حذف توقف‌های Event Loop ناشی از نوشتن همزمان فایل **`database_store.json`** هنگام اتصال به **PostgreSQL** در **`server/db.ts`** و **`server/panelSessionService.ts`**، مموآیز کردن هش ادمین پیش‌فرض، افزودن کش کوتاه‌مدت رم با ابطال آنی برای تنظیمات/سیاست‌ها/بلاک‌لیست، دسته‌بندی کوئری‌های درج **ManageEngine Assets** به بسته‌های ۱۰۰ تایی و جایگزینی کوئری سنگین شمارش دارایی‌ها با **`COUNT(*)`**.'
+    ],
+    changes_en: [
+      'Eliminated 4-way circular manual chunk splits in **`vite.config.ts`** and decoupled lightweight **`src/appVersion.ts`** from the 2.5 MB **`src/version.ts`** release history, removing over 2.4 MB from the initial login load and resolving the 500 module initialization failure on **`SchematicTopologyView`** and lazy views.',
+      'Fixed the component-identity swap (unmount/remount) bug in **`src/utils/lazyWithRetry.ts`**, added per-tab **`ErrorBoundary`** isolation in **`src/App.tsx`**, removed the 16 MB post-login bulk chunk preload storm, replaced unbounded hidden keep-alive tabs with a bounded **4-tab LRU cache**, and eliminated the redundant post-login `/api/auth/me` call in **`AuthContext.tsx`**.',
+      'Added non-blocking **HTTP Gzip compression** in **`server.ts`** for JSON API routes, Python backend proxy responses, and RAM-cached production static bundles under `/assets/*`, cutting transfer sizes by ~75–85%.',
+      'Eliminated Node.js event-loop freezes in **`server/db.ts`** and **`server/panelSessionService.ts`** by skipping synchronous `database_store.json` writes when **PostgreSQL** is active, memoizing default admin PBKDF2 hashing, adding short-TTL write-invalidated RAM caches for hot RBAC/settings/blocklist reads, batching ManageEngine Assets/custody PG upserts (100 rows per query), and replacing full-table status loads with **`COUNT(*)`**.'
+    ]
+  },
   {
     version: '1.568.0',
     releaseDate: '2026-12-07',

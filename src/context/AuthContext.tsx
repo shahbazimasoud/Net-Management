@@ -325,39 +325,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch {}
 
-    // Fetch authoritative database policy & session timeout metadata immediately if not provided
-    fetch('/api/auth/me?passive=1', {
-      headers: { Authorization: `Bearer ${newToken}` },
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        if (typeof data?.sessionTimeoutMinutes === 'number') {
-          setSessionTimeoutMinutes(data.sessionTimeoutMinutes);
-        }
-        if (data?.sessionTimeoutMode === 'fixed' || data?.sessionTimeoutMode === 'idle') {
-          setSessionTimeoutMode(data.sessionTimeoutMode);
-        }
-        if (data?.sessionExpiresAt !== undefined) {
-          setSessionExpiresAt(data.sessionExpiresAt || null);
-        }
-        if (!policy && data?.effectivePolicy) {
-          setEffectivePolicy(data.effectivePolicy);
-          try {
-            const storage = rememberMe ? localStorage : sessionStorage;
-            storage.setItem(
-              'nettopology_active_user_v1',
-              JSON.stringify({
-                username: newUser.username,
-                fullName: newUser.fullName,
-                email: newUser.email,
-                role: data.effectivePolicy.name || newUser.role,
-                userType: newUser.userType,
-              })
-            );
-          } catch {}
-        }
+    // Fetch authoritative database policy & session timeout metadata only if not already provided by login response
+    const hasAuthoritativeMeta =
+      Boolean(policy) &&
+      Boolean(sessionMeta) &&
+      typeof sessionMeta?.sessionTimeoutMinutes === 'number';
+    if (!hasAuthoritativeMeta) {
+      fetch('/api/auth/me?passive=1', {
+        headers: { Authorization: `Bearer ${newToken}` },
       })
-      .catch(() => {});
+        .then((res) => res.json())
+        .then((data) => {
+          if (typeof data?.sessionTimeoutMinutes === 'number') {
+            setSessionTimeoutMinutes(data.sessionTimeoutMinutes);
+          }
+          if (data?.sessionTimeoutMode === 'fixed' || data?.sessionTimeoutMode === 'idle') {
+            setSessionTimeoutMode(data.sessionTimeoutMode);
+          }
+          if (data?.sessionExpiresAt !== undefined) {
+            setSessionExpiresAt(data.sessionExpiresAt || null);
+          }
+          if (!policy && data?.effectivePolicy) {
+            setEffectivePolicy(data.effectivePolicy);
+            try {
+              const storage = rememberMe ? localStorage : sessionStorage;
+              storage.setItem(
+                'nettopology_active_user_v1',
+                JSON.stringify({
+                  username: newUser.username,
+                  fullName: newUser.fullName,
+                  email: newUser.email,
+                  role: data.effectivePolicy.name || newUser.role,
+                  userType: newUser.userType,
+                })
+              );
+            } catch {}
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const logout = async () => {

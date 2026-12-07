@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { spawn, exec, execSync, ChildProcess } from 'child_process';
 import http from 'http';
 import net from 'net';
+import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 
 // Safely determine current directory and project root in both CJS bundle and TSX ESM dev mode
@@ -129,6 +130,76 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
+  next();
+});
+
+// Lightweight non-blocking HTTP Gzip compression middleware for JSON/HTML/JS/CSS/SVG responses (>= 1KB)
+const COMPRESSIBLE_CT_REGEX = /^(?:text\/|application\/(?:json|javascript|ecmascript|xml|xhtml\+xml|wasm|vnd\.api\+json)|image\/svg\+xml)/i;
+const GZIP_MIN_BYTES = 1024;
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (
+    req.method === 'HEAD' ||
+    req.headers.range ||
+    req.headers.upgrade ||
+    !/\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')) ||
+    String(req.headers.accept || '').includes('text/event-stream')
+  ) {
+    return next();
+  }
+
+  const origSend = res.send.bind(res);
+  let insideSend = false;
+
+  (res as any).send = function gzipAwareSend(body?: any): Response {
+    if (
+      insideSend ||
+      res.headersSent ||
+      res.getHeader('Content-Encoding') ||
+      res.statusCode === 204 ||
+      res.statusCode === 304 ||
+      res.statusCode === 206 ||
+      /no-transform/i.test(String(res.getHeader('Cache-Control') || ''))
+    ) {
+      return origSend(body);
+    }
+
+    let payloadBuf: Buffer | null = null;
+    if (typeof body === 'string') {
+      if (Buffer.byteLength(body, 'utf8') < GZIP_MIN_BYTES) {
+        return origSend(body);
+      }
+      payloadBuf = Buffer.from(body, 'utf8');
+    } else if (Buffer.isBuffer(body)) {
+      if (body.length < GZIP_MIN_BYTES) {
+        return origSend(body);
+      }
+      payloadBuf = body;
+    } else {
+      return origSend(body);
+    }
+
+    const contentType = String(res.getHeader('Content-Type') || (typeof body === 'string' ? 'text/html' : ''));
+    if (!COMPRESSIBLE_CT_REGEX.test(contentType)) {
+      return origSend(body);
+    }
+
+    insideSend = true;
+    zlib.gzip(payloadBuf, { level: 5 }, (err, compressed) => {
+      if (err || !compressed || compressed.length >= payloadBuf!.length || res.headersSent) {
+        if (!res.headersSent) {
+          origSend(body);
+        }
+        return;
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.vary('Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      res.removeHeader('ETag');
+      origSend(compressed);
+    });
+    return res;
+  };
+
   next();
 });
 
@@ -1559,8 +1630,33 @@ app.use('/api', (req: Request, res: Response) => {
 
   const makeProxyRequest = (isRetry = false) => {
     const proxyReq = http.request(options, (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
-      proxyRes.pipe(res, { end: true });
+      const acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+      const ct = String(proxyRes.headers['content-type'] || '');
+      const hasEncoding = Boolean(proxyRes.headers['content-encoding']);
+      const status = proxyRes.statusCode || 200;
+      const canGzip =
+        acceptGzip &&
+        !hasEncoding &&
+        req.method !== 'HEAD' &&
+        status >= 200 &&
+        status < 300 &&
+        /^(?:application\/json|text\/)/i.test(ct);
+
+      if (canGzip) {
+        const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+        delete outHeaders['content-length'];
+        outHeaders['content-encoding'] = 'gzip';
+        outHeaders['vary'] = 'Accept-Encoding';
+        res.writeHead(status, outHeaders);
+        const gz = zlib.createGzip({ level: 5 });
+        gz.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        proxyRes.pipe(gz).pipe(res, { end: true });
+      } else {
+        res.writeHead(status, proxyRes.headers);
+        proxyRes.pipe(res, { end: true });
+      }
     });
 
     proxyReq.on('timeout', () => {
@@ -1706,7 +1802,78 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(projectRoot, 'dist');
+    const resolvedDistRoot = path.resolve(distPath);
     console.log(`[Production Server] Serving static web UI from ${distPath}`);
+
+    // Bounded in-memory gzip cache for immutable hashed static bundles (JS/CSS/SVG/JSON)
+    const staticGzipCache = new Map<string, { buf: Buffer; contentType: string; mtimeMs: number }>();
+    const MAX_STATIC_GZIP_CACHE = 80;
+    const STATIC_GZIP_MIME: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+    };
+
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (
+        req.method !== 'GET' ||
+        req.headers.range ||
+        !/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+      ) {
+        return next();
+      }
+      const reqPath = req.path === '/' ? '/index.html' : req.path;
+      const ext = path.extname(reqPath).toLowerCase();
+      const contentType = STATIC_GZIP_MIME[ext];
+      if (!contentType) return next();
+
+      const candidate = path.resolve(resolvedDistRoot, `.${reqPath}`);
+      if (!candidate.startsWith(resolvedDistRoot + path.sep) && candidate !== resolvedDistRoot) {
+        return next();
+      }
+
+      fs.stat(candidate, (statErr, stat) => {
+        if (statErr || !stat.isFile() || stat.size < GZIP_MIN_BYTES) {
+          return next();
+        }
+        const cached = staticGzipCache.get(candidate);
+        const sendGzipped = (gzBuf: Buffer) => {
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Content-Encoding', 'gzip');
+          res.vary('Accept-Encoding');
+          res.setHeader('Content-Length', String(gzBuf.length));
+          if (ext === '.html') {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (reqPath.startsWith('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+          res.status(200).end(gzBuf);
+        };
+
+        if (cached && cached.mtimeMs === stat.mtimeMs) {
+          return sendGzipped(cached.buf);
+        }
+
+        fs.readFile(candidate, (readErr, raw) => {
+          if (readErr) return next();
+          zlib.gzip(raw, { level: 6 }, (gzErr, gzBuf) => {
+            if (gzErr || !gzBuf) return next();
+            if (staticGzipCache.size >= MAX_STATIC_GZIP_CACHE) {
+              const oldestKey = staticGzipCache.keys().next().value;
+              if (oldestKey) staticGzipCache.delete(oldestKey);
+            }
+            staticGzipCache.set(candidate, { buf: gzBuf, contentType, mtimeMs: stat.mtimeMs });
+            sendGzipped(gzBuf);
+          });
+        });
+      });
+    });
+
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {

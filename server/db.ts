@@ -75,7 +75,7 @@ let pool: Pool | null = null;
 let isPostgresReady = false;
 let lastError: string | null = null;
 
-const PG_PING_TTL_MS = 10_000;
+const PG_PING_TTL_MS = 30_000;
 const PG_FAILURE_COOLDOWN_MS = 15_000;
 let lastPgSuccessAt = 0;
 let lastPgFailureAt = 0;
@@ -1701,6 +1701,17 @@ export function invalidateFallbackStoreCache(): void {
   cachedFallbackMissing = false;
 }
 
+let memoizedDefaultAdminPass = '';
+let memoizedDefaultAdminHash: { hash: string; salt: string } | null = null;
+function getMemoizedDefaultAdminHash(password: string): { hash: string; salt: string } {
+  if (memoizedDefaultAdminHash && memoizedDefaultAdminPass === password) {
+    return memoizedDefaultAdminHash;
+  }
+  memoizedDefaultAdminPass = password;
+  memoizedDefaultAdminHash = hashPassword(password, 'seed_salt_admin_2026');
+  return memoizedDefaultAdminHash;
+}
+
 export function loadFallbackStore(): FallbackStore {
   let store: any = null;
   let currentStat: fs.Stats | null = null;
@@ -1733,7 +1744,7 @@ export function loadFallbackStore(): FallbackStore {
   // Initial admin credentials - reads password configured during panel installation in shell
   const initialAdminPassword =
     (process.env.ADMIN_INITIAL_PASSWORD && process.env.ADMIN_INITIAL_PASSWORD.trim()) || 'admin123';
-  const defaultAdminHash = hashPassword(initialAdminPassword, 'seed_salt_admin_2026');
+  const defaultAdminHash = getMemoizedDefaultAdminHash(initialAdminPassword);
 
   const defaultUsers = [
     {
@@ -5325,11 +5336,18 @@ export async function updateDevicePlacement(
 // -------------------------------------------------------------
 // User Groups
 // -------------------------------------------------------------
+const HOT_META_CACHE_TTL_MS = 10_000;
+let userGroupsRamCache: { data: any[]; expiresAt: number } | null = null;
+let accessPoliciesRamCache: { data: any[]; expiresAt: number } | null = null;
+
 export async function getUserGroups(): Promise<any[]> {
+  if (userGroupsRamCache && userGroupsRamCache.expiresAt > Date.now()) {
+    return userGroupsRamCache.data;
+  }
   if (isPostgresReady && pool) {
     try {
       const res = await pool.query('SELECT * FROM user_groups ORDER BY created_at ASC');
-      return res.rows.map((r) => {
+      const mapped = res.rows.map((r) => {
         const rawMembers = safeParseJsonValue<any[]>(r.member_user_ids, []);
         return {
           id: r.id,
@@ -5343,12 +5361,14 @@ export async function getUserGroups(): Promise<any[]> {
           updatedAt: r.updated_at || r.created_at,
         };
       });
+      userGroupsRamCache = { data: mapped, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+      return mapped;
     } catch (e) {
       console.error('[DB Query Error]', e);
     }
   }
   const fallback = loadFallbackStore().user_groups || [];
-  return fallback.map((r: any) => {
+  const mapped = fallback.map((r: any) => {
     const rawMembers = Array.isArray(r.memberUserIds)
       ? r.memberUserIds
       : (Array.isArray(r.member_user_ids) ? r.member_user_ids : []);
@@ -5364,9 +5384,12 @@ export async function getUserGroups(): Promise<any[]> {
       updatedAt: r.updated_at || r.updatedAt,
     };
   });
+  userGroupsRamCache = { data: mapped, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+  return mapped;
 }
 
 export async function saveUserGroups(groups: any[]): Promise<void> {
+  userGroupsRamCache = null;
   const normalized = (groups || []).map((g: any) => {
     const rawMembers = Array.isArray(g.memberUserIds)
       ? g.memberUserIds
@@ -5415,16 +5438,20 @@ export async function saveUserGroups(groups: any[]): Promise<void> {
       console.error('[DB Query Error]', e);
     }
   }
+  userGroupsRamCache = null;
 }
 
 // -------------------------------------------------------------
 // Access Policies (RBAC)
 // -------------------------------------------------------------
 export async function getAccessPolicies(): Promise<any[]> {
+  if (accessPoliciesRamCache && accessPoliciesRamCache.expiresAt > Date.now()) {
+    return accessPoliciesRamCache.data;
+  }
   if (isPostgresReady && pool) {
     try {
       const res = await pool.query('SELECT * FROM access_policies ORDER BY priority ASC, created_at ASC');
-      return res.rows.map((r) => {
+      const mapped = res.rows.map((r) => {
         const pData = safeParseJsonValue<Record<string, any>>(r.policy_data, {});
         const defaultPerms = pData.defaultServerPermissions || (
           r.id === 'policy-super-admin' || (r.priority || 0) >= 100
@@ -5469,12 +5496,14 @@ export async function getAccessPolicies(): Promise<any[]> {
           approvalWorkflowStages: Array.isArray(pData.approvalWorkflowStages) ? pData.approvalWorkflowStages : [],
         };
       });
+      accessPoliciesRamCache = { data: mapped, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+      return mapped;
     } catch (e) {
       console.error('[DB Query Error in getAccessPolicies]', e);
     }
   }
   const fallback = loadFallbackStore().access_policies || [];
-  return fallback.map((p: any) => {
+  const mapped = fallback.map((p: any) => {
     const pData = p.policy_data && typeof p.policy_data === 'object' ? p.policy_data : {};
     const defaultPerms = p.defaultServerPermissions || pData.defaultServerPermissions || (
       p.id === 'policy-super-admin' || (p.priority || 0) >= 100
@@ -5519,9 +5548,12 @@ export async function getAccessPolicies(): Promise<any[]> {
         : [],
     };
   });
+  accessPoliciesRamCache = { data: mapped, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+  return mapped;
 }
 
 export async function saveAccessPolicies(policies: any[]): Promise<void> {
+  accessPoliciesRamCache = null;
   const store = loadFallbackStore();
   store.access_policies = policies;
   saveFallbackStore(store);
@@ -5545,9 +5577,11 @@ export async function saveAccessPolicies(policies: any[]): Promise<void> {
       console.error('[DB Query Error in saveAccessPolicies]', e);
     }
   }
+  accessPoliciesRamCache = null;
 }
 
 export async function deleteAccessPolicy(policyId: string): Promise<boolean> {
+  accessPoliciesRamCache = null;
   const cleanId = (policyId || '').trim();
   if (!cleanId) return false;
   if (cleanId === 'policy-super-admin') return false; // Root superadmin policy is protected
@@ -5559,11 +5593,13 @@ export async function deleteAccessPolicy(policyId: string): Promise<boolean> {
   if (isPostgresReady && pool) {
     try {
       await pool.query('DELETE FROM access_policies WHERE id = $1', [cleanId]);
+      accessPoliciesRamCache = null;
       return true;
     } catch (e) {
       console.error('[DB Query Error in deleteAccessPolicy]', e);
     }
   }
+  accessPoliciesRamCache = null;
   return true;
 }
 
@@ -8907,22 +8943,32 @@ function normalizeGeneralSettingsOnRead(raw: Partial<PanelGeneralSettings> | nul
   };
 }
 
+let generalSettingsRamCache: { data: PanelGeneralSettings; expiresAt: number } | null = null;
+
 export async function getGeneralSettings(): Promise<PanelGeneralSettings> {
+  if (generalSettingsRamCache && generalSettingsRamCache.expiresAt > Date.now()) {
+    return generalSettingsRamCache.data;
+  }
   if (isPostgresReady && pool) {
     try {
       const res = await pool.query(`SELECT settings FROM panel_general_settings WHERE id = 'default'`);
       if (res.rows.length > 0 && res.rows[0].settings) {
-        return normalizeGeneralSettingsOnRead(res.rows[0].settings);
+        const normalized = normalizeGeneralSettingsOnRead(res.rows[0].settings);
+        generalSettingsRamCache = { data: normalized, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+        return normalized;
       }
     } catch (e) {
       console.warn('[DB] Fallback to file store for general_settings:', e);
     }
   }
   const store = loadFallbackStore();
-  return normalizeGeneralSettingsOnRead(store.general_settings || {});
+  const normalized = normalizeGeneralSettingsOnRead(store.general_settings || {});
+  generalSettingsRamCache = { data: normalized, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
+  return normalized;
 }
 
 export async function saveGeneralSettings(settings: Partial<PanelGeneralSettings>, updatedBy: string = 'admin'): Promise<PanelGeneralSettings> {
+  generalSettingsRamCache = null;
   const current = await getGeneralSettings();
   const store = loadFallbackStore();
   const resolvedDefaultSessionMin = sanitizeSessionMinutesSetting(
@@ -9004,6 +9050,7 @@ export async function saveGeneralSettings(settings: Partial<PanelGeneralSettings
     }
   }
 
+  generalSettingsRamCache = { data: updated, expiresAt: Date.now() + HOT_META_CACHE_TTL_MS };
   return updated;
 }
 
@@ -10779,18 +10826,33 @@ export async function listAuthBlocklist(options: {
   };
 }
 
+const ACTIVE_BLOCKLIST_CACHE_TTL_MS = 5_000;
+let activeAuthBlocklistRamCache: { entries: AuthBlocklistEntry[]; expiresAt: number } | null = null;
+
 export async function checkAuthBlocklist(
   rawIp: string,
   rawUsername: string = '',
   incrementHit: boolean = false
 ): Promise<{ blocked: boolean; entry?: AuthBlocklistEntry }> {
-  await ensurePostgresConnection();
-  await expireOutdatedAuthBlocksInternal();
+  const nowMs = Date.now();
+  let entries: AuthBlocklistEntry[];
+  if (activeAuthBlocklistRamCache && activeAuthBlocklistRamCache.expiresAt > nowMs) {
+    entries = activeAuthBlocklistRamCache.entries.filter(
+      (e) => e.isActive && (!e.expiresAt || new Date(e.expiresAt).getTime() > nowMs)
+    );
+  } else {
+    await ensurePostgresConnection();
+    await expireOutdatedAuthBlocksInternal();
+    const res = await listAuthBlocklist({ status: 'active' });
+    entries = res.entries;
+    activeAuthBlocklistRamCache = {
+      entries,
+      expiresAt: Date.now() + ACTIVE_BLOCKLIST_CACHE_TTL_MS,
+    };
+  }
 
   const normalizedIp = normalizeAuditIpAddress(rawIp).toLowerCase();
   const cleanUser = (rawUsername || '').trim().toLowerCase();
-
-  const { entries } = await listAuthBlocklist({ status: 'active' });
 
   // Priority: check user block first or IP block
   let matched: AuthBlocklistEntry | undefined;
@@ -10815,27 +10877,31 @@ export async function checkAuthBlocklist(
     matched.lastHitAt = nowIso;
     matched.updatedAt = nowIso;
 
+    let pgUpdated = false;
     if (isPostgresReady && pool) {
       try {
         await pool.query(
           'UPDATE auth_blocklist SET hit_count = hit_count + 1, last_hit_at = $1, updated_at = $1 WHERE id = $2',
           [nowIso, matched.id]
         );
+        pgUpdated = true;
       } catch {}
     }
 
-    try {
-      const store = loadFallbackStore();
-      if (Array.isArray(store.auth_blocklist)) {
-        const idx = store.auth_blocklist.findIndex((r: any) => r && r.id === matched!.id);
-        if (idx !== -1) {
-          store.auth_blocklist[idx].hit_count = Number(store.auth_blocklist[idx].hit_count || 0) + 1;
-          store.auth_blocklist[idx].last_hit_at = nowIso;
-          store.auth_blocklist[idx].updated_at = nowIso;
-          saveFallbackStore(store);
+    if (!pgUpdated) {
+      try {
+        const store = loadFallbackStore();
+        if (Array.isArray(store.auth_blocklist)) {
+          const idx = store.auth_blocklist.findIndex((r: any) => r && r.id === matched!.id);
+          if (idx !== -1) {
+            store.auth_blocklist[idx].hit_count = Number(store.auth_blocklist[idx].hit_count || 0) + 1;
+            store.auth_blocklist[idx].last_hit_at = nowIso;
+            store.auth_blocklist[idx].updated_at = nowIso;
+            saveFallbackStore(store);
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
   return { blocked: true, entry: matched };
@@ -10849,6 +10915,7 @@ export async function createAuthBlocklistEntry(input: {
   blockedBy: string;
   blockedByRole?: string;
 }): Promise<{ entry: AuthBlocklistEntry; alreadyBlocked: boolean }> {
+  activeAuthBlocklistRamCache = null;
   await ensurePostgresConnection();
   await expireOutdatedAuthBlocksInternal();
 
@@ -10906,6 +10973,7 @@ export async function createAuthBlocklistEntry(input: {
     else store.auth_blocklist.unshift(updatedRow);
     saveFallbackStore(store);
 
+    activeAuthBlocklistRamCache = null;
     return { entry: mapBlocklistRowToEntry(updatedRow), alreadyBlocked: true };
   }
 
@@ -10968,6 +11036,7 @@ export async function createAuthBlocklistEntry(input: {
   store.auth_blocklist.unshift(newRow);
   saveFallbackStore(store);
 
+  activeAuthBlocklistRamCache = null;
   return { entry: mapBlocklistRowToEntry(newRow), alreadyBlocked: false };
 }
 
@@ -10975,6 +11044,7 @@ export async function unblockAuthBlocklistEntry(
   id: string,
   input: { unblockedBy: string; unblockReason?: string }
 ): Promise<AuthBlocklistEntry | null> {
+  activeAuthBlocklistRamCache = null;
   await ensurePostgresConnection();
   const nowIso = new Date().toISOString();
   const reasonClean = (input.unblockReason || '').trim() || 'Unblocked by administrator';
@@ -11021,6 +11091,7 @@ export async function unblockAuthBlocklistEntry(
     saveFallbackStore(store);
   }
 
+  activeAuthBlocklistRamCache = null;
   return updatedRow ? mapBlocklistRowToEntry(updatedRow) : null;
 }
 
@@ -19594,17 +19665,7 @@ export async function mergeUserDashboardTelemetryCacheInDb(
 
     dashboardTelemetryRamCache.set(cleanKey, nextEntry);
 
-    try {
-      const store = loadFallbackStore();
-      if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
-        store.user_dashboard_telemetry_cache = {};
-      }
-      store.user_dashboard_telemetry_cache[cleanKey] = nextEntry;
-      saveFallbackStore(store);
-    } catch (e: any) {
-      console.warn('[DB] mergeUserDashboardTelemetryCacheInDb fallback warning:', e?.message || e);
-    }
-
+    let persistedToPg = false;
     await ensurePostgresConnection();
     if (isPostgresReady && pool) {
       try {
@@ -19619,8 +19680,22 @@ export async function mergeUserDashboardTelemetryCacheInDb(
                          updated_at = CURRENT_TIMESTAMP`,
           [cleanKey, policySignature, JSON.stringify(mergedResults), nextEntry.collectedAt]
         );
+        persistedToPg = true;
       } catch (e: any) {
         console.warn('[DB] mergeUserDashboardTelemetryCacheInDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
+          store.user_dashboard_telemetry_cache = {};
+        }
+        store.user_dashboard_telemetry_cache[cleanKey] = nextEntry;
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] mergeUserDashboardTelemetryCacheInDb fallback warning:', e?.message || e);
       }
     }
   });
@@ -19952,6 +20027,11 @@ export async function getManageEngineAssetSyncSettingsFromDb(
   return normalized;
 }
 
+const ME_ASSETS_RAM_TTL_MS = 30_000;
+const ME_ASSETS_COUNT_TTL_MS = 15_000;
+const meAssetsCacheRamCache = new Map<string, { assets: any[]; lastSyncedAt: string | null; expiresAt: number }>();
+const meAssetsCountRamCache = new Map<string, { count: number; expiresAt: number }>();
+
 export async function upsertManageEngineAssetSyncSettingsInDb(
   connectorId: string,
   patch: Partial<ManageEngineAssetSyncSettingsRecord>
@@ -19971,17 +20051,7 @@ export async function upsertManageEngineAssetSyncSettingsInDb(
     result = merged;
     meAssetsSyncSettingsRamCache.set(cleanId, merged);
 
-    try {
-      const store = loadFallbackStore();
-      if (!store.manageengine_asset_sync_settings || typeof store.manageengine_asset_sync_settings !== 'object') {
-        store.manageengine_asset_sync_settings = {};
-      }
-      store.manageengine_asset_sync_settings[cleanId] = merged;
-      saveFallbackStore(store);
-    } catch (e: any) {
-      console.warn('[DB] upsertManageEngineAssetSyncSettingsInDb fallback warning:', e?.message || e);
-    }
-
+    let persistedToPg = false;
     await ensurePostgresConnection();
     if (isPostgresReady && pool) {
       try {
@@ -20027,12 +20097,72 @@ export async function upsertManageEngineAssetSyncSettingsInDb(
             merged.updatedBy,
           ]
         );
+        persistedToPg = true;
       } catch (e: any) {
         console.warn('[DB] upsertManageEngineAssetSyncSettingsInDb pg warning:', e?.message || e);
       }
     }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.manageengine_asset_sync_settings || typeof store.manageengine_asset_sync_settings !== 'object') {
+          store.manageengine_asset_sync_settings = {};
+        }
+        store.manageengine_asset_sync_settings[cleanId] = merged;
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] upsertManageEngineAssetSyncSettingsInDb fallback warning:', e?.message || e);
+      }
+    }
   });
   return result;
+}
+
+export async function getManageEngineAssetsCacheCountFromDb(connectorId: string): Promise<number> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return 0;
+
+  const cachedCount = meAssetsCountRamCache.get(cleanId);
+  if (cachedCount && cachedCount.expiresAt > Date.now()) {
+    return cachedCount.count;
+  }
+
+  const cachedAssets = meAssetsCacheRamCache.get(cleanId);
+  if (cachedAssets && cachedAssets.expiresAt > Date.now()) {
+    const cnt = cachedAssets.assets.length;
+    meAssetsCountRamCache.set(cleanId, { count: cnt, expiresAt: Date.now() + ME_ASSETS_COUNT_TTL_MS });
+    return cnt;
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineAssetsTables();
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM manageengine_assets_cache WHERE connector_id = $1 AND is_active = TRUE`,
+        [cleanId]
+      );
+      const cnt = Number(res.rows[0]?.cnt || 0);
+      meAssetsCountRamCache.set(cleanId, { count: cnt, expiresAt: Date.now() + ME_ASSETS_COUNT_TTL_MS });
+      return cnt;
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineAssetsCacheCountFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const rows = Array.isArray(store.manageengine_assets_cache?.[cleanId])
+    ? store.manageengine_assets_cache[cleanId]
+    : [];
+  let cnt = 0;
+  for (const r of rows) {
+    if (!r || r.isActive === false) continue;
+    const payload = r.payload && typeof r.payload === 'object' ? r.payload : r;
+    if (payload && payload.id) cnt++;
+  }
+  meAssetsCountRamCache.set(cleanId, { count: cnt, expiresAt: Date.now() + ME_ASSETS_COUNT_TTL_MS });
+  return cnt;
 }
 
 export async function getManageEngineAssetsCacheFromDb(connectorId: string): Promise<{
@@ -20041,6 +20171,11 @@ export async function getManageEngineAssetsCacheFromDb(connectorId: string): Pro
 }> {
   const cleanId = String(connectorId || '').trim().slice(0, 128);
   if (!cleanId) return { assets: [], lastSyncedAt: null };
+
+  const ram = meAssetsCacheRamCache.get(cleanId);
+  if (ram && ram.expiresAt > Date.now()) {
+    return { assets: ram.assets, lastSyncedAt: ram.lastSyncedAt };
+  }
 
   await ensurePostgresConnection();
   if (isPostgresReady && pool) {
@@ -20070,6 +20205,8 @@ export async function getManageEngineAssetsCacheFromDb(connectorId: string): Pro
           if (!latestIso || iso > latestIso) latestIso = iso;
         }
       }
+      meAssetsCacheRamCache.set(cleanId, { assets, lastSyncedAt: latestIso, expiresAt: Date.now() + ME_ASSETS_RAM_TTL_MS });
+      meAssetsCountRamCache.set(cleanId, { count: assets.length, expiresAt: Date.now() + ME_ASSETS_COUNT_TTL_MS });
       return { assets, lastSyncedAt: latestIso };
     } catch (e: any) {
       console.warn('[DB] getManageEngineAssetsCacheFromDb pg error:', e?.message || e);
@@ -20089,6 +20226,8 @@ export async function getManageEngineAssetsCacheFromDb(connectorId: string): Pro
     const ts = r.lastSyncedAt || r.last_synced_at;
     if (ts && (!latestIso || ts > latestIso)) latestIso = ts;
   }
+  meAssetsCacheRamCache.set(cleanId, { assets, lastSyncedAt: latestIso, expiresAt: Date.now() + ME_ASSETS_RAM_TTL_MS });
+  meAssetsCountRamCache.set(cleanId, { count: assets.length, expiresAt: Date.now() + ME_ASSETS_COUNT_TTL_MS });
   return { assets, lastSyncedAt: latestIso };
 }
 
@@ -20115,49 +20254,11 @@ export async function upsertManageEngineAssetsCacheInDb(
   }
 
   await enqueueMeAssetsWrite(`assets:${cleanId}`, async () => {
-    // 1. Persist safely to FallbackStore
-    try {
-      const store = loadFallbackStore();
-      if (!store.manageengine_assets_cache || typeof store.manageengine_assets_cache !== 'object') {
-        store.manageengine_assets_cache = {};
-      }
-      const existingList = Array.isArray(store.manageengine_assets_cache[cleanId])
-        ? store.manageengine_assets_cache[cleanId]
-        : [];
-      const existingById = new Map<string, any>();
-      for (const row of existingList) {
-        const aid = String(row?.assetId || row?.payload?.id || row?.id || '').trim();
-        if (aid) existingById.set(aid, row);
-      }
+    meAssetsCacheRamCache.delete(cleanId);
+    meAssetsCountRamCache.delete(cleanId);
 
-      if (opts?.markMissingInactive) {
-        for (const [aid, row] of existingById.entries()) {
-          if (!normalizedMap.has(aid)) {
-            row.isActive = false;
-          }
-        }
-      }
-
-      for (const asset of uniqueAssets) {
-        const prev = existingById.get(asset.id);
-        existingById.set(asset.id, {
-          id: `${cleanId}::${asset.id}`,
-          connectorId: cleanId,
-          assetId: asset.id,
-          lastSyncedAt: nowIso,
-          firstSeenAt: prev?.firstSeenAt || nowIso,
-          isActive: true,
-          payload: asset,
-        });
-      }
-
-      store.manageengine_assets_cache[cleanId] = Array.from(existingById.values());
-      saveFallbackStore(store);
-    } catch (e: any) {
-      console.warn('[DB] upsertManageEngineAssetsCacheInDb fallback warning:', e?.message || e);
-    }
-
-    // 2. Persist atomically to PostgreSQL
+    // 1. Persist atomically to PostgreSQL in batched multi-row inserts (100 rows per statement)
+    let persistedToPg = false;
     await ensurePostgresConnection();
     if (isPostgresReady && pool) {
       const client = await pool.connect();
@@ -20165,71 +20266,76 @@ export async function upsertManageEngineAssetsCacheInDb(
         await ensureManageEngineAssetsTables();
         await client.query('BEGIN');
 
-        const CHUNK = 200;
+        const CHUNK = 100;
         for (let i = 0; i < uniqueAssets.length; i += CHUNK) {
           const chunk = uniqueAssets.slice(i, i + CHUNK);
+          const params: any[] = [nowIso];
+          const valuePlaceholders: string[] = [];
           for (const a of chunk) {
-            await client.query(
-              `INSERT INTO manageengine_assets_cache (
-                 id, connector_id, asset_id, name, asset_tag, barcode, serial_number,
-                 asset_type, product_name, category, state_name, state_bucket,
-                 assigned_user_id, assigned_user_name, assigned_user_email, is_assigned,
-                 department, site, location, ip_address, mac_address, updated_at_ms,
-                 payload, first_seen_at, last_synced_at, is_active
-               ) VALUES (
-                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24,$24,TRUE
-               )
-               ON CONFLICT (id) DO UPDATE SET
-                 name = EXCLUDED.name,
-                 asset_tag = EXCLUDED.asset_tag,
-                 barcode = EXCLUDED.barcode,
-                 serial_number = EXCLUDED.serial_number,
-                 asset_type = EXCLUDED.asset_type,
-                 product_name = EXCLUDED.product_name,
-                 category = EXCLUDED.category,
-                 state_name = EXCLUDED.state_name,
-                 state_bucket = EXCLUDED.state_bucket,
-                 assigned_user_id = EXCLUDED.assigned_user_id,
-                 assigned_user_name = EXCLUDED.assigned_user_name,
-                 assigned_user_email = EXCLUDED.assigned_user_email,
-                 is_assigned = EXCLUDED.is_assigned,
-                 department = EXCLUDED.department,
-                 site = EXCLUDED.site,
-                 location = EXCLUDED.location,
-                 ip_address = EXCLUDED.ip_address,
-                 mac_address = EXCLUDED.mac_address,
-                 updated_at_ms = EXCLUDED.updated_at_ms,
-                 payload = EXCLUDED.payload,
-                 last_synced_at = EXCLUDED.last_synced_at,
-                 is_active = TRUE`,
-              [
-                `${cleanId}::${a.id}`,
-                cleanId,
-                a.id,
-                String(a.name || '').slice(0, 500),
-                String(a.assetTag || '').slice(0, 250),
-                String(a.barcode || '').slice(0, 250),
-                String(a.serialNumber || '').slice(0, 250),
-                String(a.assetType || '').slice(0, 250),
-                String(a.productName || '').slice(0, 250),
-                String(a.category || '').slice(0, 250),
-                String(a.state?.name || '').slice(0, 120),
-                String(a.state?.bucket || 'other').slice(0, 32),
-                String(a.assignedUser?.id || '__unassigned__').slice(0, 160),
-                String(a.assignedUser?.name || 'Unassigned').slice(0, 250),
-                String(a.assignedUser?.email || '').slice(0, 250),
-                Boolean(a.assignedUser?.isAssigned),
-                String(a.department || '').slice(0, 250),
-                String(a.site || '').slice(0, 250),
-                String(a.location || '').slice(0, 250),
-                String(a.ipAddress || '').slice(0, 120),
-                String(a.macAddress || '').slice(0, 120),
-                typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) ? Math.round(a.updatedAtMs) : null,
-                JSON.stringify(a),
-                nowIso,
-              ]
+            const base = params.length;
+            params.push(
+              `${cleanId}::${a.id}`,
+              cleanId,
+              a.id,
+              String(a.name || '').slice(0, 500),
+              String(a.assetTag || '').slice(0, 250),
+              String(a.barcode || '').slice(0, 250),
+              String(a.serialNumber || '').slice(0, 250),
+              String(a.assetType || '').slice(0, 250),
+              String(a.productName || '').slice(0, 250),
+              String(a.category || '').slice(0, 250),
+              String(a.state?.name || '').slice(0, 120),
+              String(a.state?.bucket || 'other').slice(0, 32),
+              String(a.assignedUser?.id || '__unassigned__').slice(0, 160),
+              String(a.assignedUser?.name || 'Unassigned').slice(0, 250),
+              String(a.assignedUser?.email || '').slice(0, 250),
+              Boolean(a.assignedUser?.isAssigned),
+              String(a.department || '').slice(0, 250),
+              String(a.site || '').slice(0, 250),
+              String(a.location || '').slice(0, 250),
+              String(a.ipAddress || '').slice(0, 120),
+              String(a.macAddress || '').slice(0, 120),
+              typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) ? Math.round(a.updatedAtMs) : null,
+              JSON.stringify(a)
+            );
+            valuePlaceholders.push(
+              `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15},$${base + 16},$${base + 17},$${base + 18},$${base + 19},$${base + 20},$${base + 21},$${base + 22},$${base + 23}::jsonb,$1,$1,TRUE)`
             );
           }
+
+          await client.query(
+            `INSERT INTO manageengine_assets_cache (
+               id, connector_id, asset_id, name, asset_tag, barcode, serial_number,
+               asset_type, product_name, category, state_name, state_bucket,
+               assigned_user_id, assigned_user_name, assigned_user_email, is_assigned,
+               department, site, location, ip_address, mac_address, updated_at_ms,
+               payload, first_seen_at, last_synced_at, is_active
+             ) VALUES ${valuePlaceholders.join(',')}
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name,
+               asset_tag = EXCLUDED.asset_tag,
+               barcode = EXCLUDED.barcode,
+               serial_number = EXCLUDED.serial_number,
+               asset_type = EXCLUDED.asset_type,
+               product_name = EXCLUDED.product_name,
+               category = EXCLUDED.category,
+               state_name = EXCLUDED.state_name,
+               state_bucket = EXCLUDED.state_bucket,
+               assigned_user_id = EXCLUDED.assigned_user_id,
+               assigned_user_name = EXCLUDED.assigned_user_name,
+               assigned_user_email = EXCLUDED.assigned_user_email,
+               is_assigned = EXCLUDED.is_assigned,
+               department = EXCLUDED.department,
+               site = EXCLUDED.site,
+               location = EXCLUDED.location,
+               ip_address = EXCLUDED.ip_address,
+               mac_address = EXCLUDED.mac_address,
+               updated_at_ms = EXCLUDED.updated_at_ms,
+               payload = EXCLUDED.payload,
+               last_synced_at = EXCLUDED.last_synced_at,
+               is_active = TRUE`,
+            params
+          );
         }
 
         if (opts?.markMissingInactive) {
@@ -20243,6 +20349,7 @@ export async function upsertManageEngineAssetsCacheInDb(
         }
 
         await client.query('COMMIT');
+        persistedToPg = true;
       } catch (e: any) {
         await client.query('ROLLBACK').catch(() => {});
         console.warn('[DB] upsertManageEngineAssetsCacheInDb pg error:', e?.message || e);
@@ -20250,6 +20357,53 @@ export async function upsertManageEngineAssetsCacheInDb(
         client.release();
       }
     }
+
+    // 2. Persist to FallbackStore ONLY when PostgreSQL is unavailable (avoids bloating database_store.json & blocking event loop)
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.manageengine_assets_cache || typeof store.manageengine_assets_cache !== 'object') {
+          store.manageengine_assets_cache = {};
+        }
+        const existingList = Array.isArray(store.manageengine_assets_cache[cleanId])
+          ? store.manageengine_assets_cache[cleanId]
+          : [];
+        const existingById = new Map<string, any>();
+        for (const row of existingList) {
+          const aid = String(row?.assetId || row?.payload?.id || row?.id || '').trim();
+          if (aid) existingById.set(aid, row);
+        }
+
+        if (opts?.markMissingInactive) {
+          for (const [aid, row] of existingById.entries()) {
+            if (!normalizedMap.has(aid)) {
+              row.isActive = false;
+            }
+          }
+        }
+
+        for (const asset of uniqueAssets) {
+          const prev = existingById.get(asset.id);
+          existingById.set(asset.id, {
+            id: `${cleanId}::${asset.id}`,
+            connectorId: cleanId,
+            assetId: asset.id,
+            lastSyncedAt: nowIso,
+            firstSeenAt: prev?.firstSeenAt || nowIso,
+            isActive: true,
+            payload: asset,
+          });
+        }
+
+        store.manageengine_assets_cache[cleanId] = Array.from(existingById.values());
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] upsertManageEngineAssetsCacheInDb fallback warning:', e?.message || e);
+      }
+    }
+
+    meAssetsCacheRamCache.delete(cleanId);
+    meAssetsCountRamCache.delete(cleanId);
   });
 
   return { upsertedCount: uniqueAssets.length, syncedAt: nowIso };
@@ -20262,53 +20416,31 @@ export async function appendManageEngineAssetCustodyEventsInDb(
   const cleanId = String(connectorId || '').trim().slice(0, 128);
   if (!cleanId || !Array.isArray(events) || events.length === 0) return;
 
-  await enqueueMeAssetsWrite(`custody:${cleanId}`, async () => {
-    try {
-      const store = loadFallbackStore();
-      if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
-        store.manageengine_asset_custody_history = {};
-      }
-      const existing = Array.isArray(store.manageengine_asset_custody_history[cleanId])
-        ? store.manageengine_asset_custody_history[cleanId]
-        : [];
-      const byId = new Map<string, ManageEngineAssetCustodyHistoryRecord>();
-      for (const r of existing) {
-        if (r && r.id) byId.set(r.id, r);
-      }
-      for (const ev of events) {
-        if (!ev || !ev.id) continue;
-        byId.set(ev.id, ev);
-      }
-      const nextList = Array.from(byId.values()).sort(
-        (a, b) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0)
-      );
-      store.manageengine_asset_custody_history[cleanId] = nextList.slice(0, 25000);
-      saveFallbackStore(store);
-    } catch (e: any) {
-      console.warn('[DB] appendManageEngineAssetCustodyEventsInDb fallback warning:', e?.message || e);
-    }
+  const dedupedMap = new Map<string, ManageEngineAssetCustodyHistoryRecord>();
+  for (const ev of events) {
+    if (!ev || !ev.id) continue;
+    dedupedMap.set(String(ev.id).slice(0, 256), ev);
+  }
+  const uniqueEvents = Array.from(dedupedMap.values());
+  if (uniqueEvents.length === 0) return;
 
+  await enqueueMeAssetsWrite(`custody:${cleanId}`, async () => {
+    let persistedToPg = false;
     await ensurePostgresConnection();
     if (isPostgresReady && pool) {
+      const client = await pool.connect();
       try {
         await ensureManageEngineAssetsTables();
-        for (const ev of events) {
-          await pool.query(
-            `INSERT INTO manageengine_asset_custody_history (
-               id, connector_id, asset_id, asset_tag, asset_name,
-               event_time, event_time_ms, display_time, action, changed_by,
-               field_name, from_value, to_value, is_ownership_change, source, details
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-             ON CONFLICT (id) DO UPDATE SET
-               asset_tag = COALESCE(NULLIF(EXCLUDED.asset_tag, ''), manageengine_asset_custody_history.asset_tag),
-               asset_name = COALESCE(NULLIF(EXCLUDED.asset_name, ''), manageengine_asset_custody_history.asset_name),
-               from_value = COALESCE(NULLIF(EXCLUDED.from_value, ''), manageengine_asset_custody_history.from_value),
-               to_value = COALESCE(NULLIF(EXCLUDED.to_value, ''), manageengine_asset_custody_history.to_value),
-               is_ownership_change = manageengine_asset_custody_history.is_ownership_change OR EXCLUDED.is_ownership_change,
-               details = COALESCE(NULLIF(EXCLUDED.details, ''), manageengine_asset_custody_history.details)`,
-            [
+        await client.query('BEGIN');
+        const CHUNK = 100;
+        for (let i = 0; i < uniqueEvents.length; i += CHUNK) {
+          const chunk = uniqueEvents.slice(i, i + CHUNK);
+          const params: any[] = [cleanId];
+          const valuePlaceholders: string[] = [];
+          for (const ev of chunk) {
+            const base = params.length;
+            params.push(
               String(ev.id).slice(0, 256),
-              cleanId,
               String(ev.assetId || '').slice(0, 128),
               String(ev.assetTag || '').slice(0, 250),
               String(ev.assetName || '').slice(0, 400),
@@ -20322,12 +20454,61 @@ export async function appendManageEngineAssetCustodyEventsInDb(
               String(ev.toValue || '').slice(0, 400),
               Boolean(ev.isOwnershipChange),
               String(ev.source || 'sdp_audit').slice(0, 48),
-              String(ev.details || '').slice(0, 2000),
-            ]
+              String(ev.details || '').slice(0, 2000)
+            );
+            valuePlaceholders.push(
+              `($${base + 1},$1,$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15})`
+            );
+          }
+          await client.query(
+            `INSERT INTO manageengine_asset_custody_history (
+               id, connector_id, asset_id, asset_tag, asset_name,
+               event_time, event_time_ms, display_time, action, changed_by,
+               field_name, from_value, to_value, is_ownership_change, source, details
+             ) VALUES ${valuePlaceholders.join(',')}
+             ON CONFLICT (id) DO UPDATE SET
+               asset_tag = COALESCE(NULLIF(EXCLUDED.asset_tag, ''), manageengine_asset_custody_history.asset_tag),
+               asset_name = COALESCE(NULLIF(EXCLUDED.asset_name, ''), manageengine_asset_custody_history.asset_name),
+               from_value = COALESCE(NULLIF(EXCLUDED.from_value, ''), manageengine_asset_custody_history.from_value),
+               to_value = COALESCE(NULLIF(EXCLUDED.to_value, ''), manageengine_asset_custody_history.to_value),
+               is_ownership_change = manageengine_asset_custody_history.is_ownership_change OR EXCLUDED.is_ownership_change,
+               details = COALESCE(NULLIF(EXCLUDED.details, ''), manageengine_asset_custody_history.details)`,
+            params
           );
         }
+        await client.query('COMMIT');
+        persistedToPg = true;
       } catch (e: any) {
+        await client.query('ROLLBACK').catch(() => {});
         console.warn('[DB] appendManageEngineAssetCustodyEventsInDb pg warning:', e?.message || e);
+      } finally {
+        client.release();
+      }
+    }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
+          store.manageengine_asset_custody_history = {};
+        }
+        const existing = Array.isArray(store.manageengine_asset_custody_history[cleanId])
+          ? store.manageengine_asset_custody_history[cleanId]
+          : [];
+        const byId = new Map<string, ManageEngineAssetCustodyHistoryRecord>();
+        for (const r of existing) {
+          if (r && r.id) byId.set(r.id, r);
+        }
+        for (const ev of uniqueEvents) {
+          byId.set(ev.id, ev);
+        }
+        const nextList = Array.from(byId.values()).sort(
+          (a, b) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0)
+        );
+        store.manageengine_asset_custody_history[cleanId] = nextList.slice(0, 25000);
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] appendManageEngineAssetCustodyEventsInDb fallback warning:', e?.message || e);
       }
     }
   });

@@ -121,22 +121,23 @@ export function lazyWithRetry<
       }
 
       pendingPromise = null;
+      lazyInner = createLazyInner();
       throw lastError;
     })();
 
     return pendingPromise;
   };
 
-  const LazyInner = lazy(async () => {
-    const resolved = await loadComponent();
-    return { default: resolved };
-  });
+  const createLazyInner = () =>
+    lazy(async () => {
+      const resolved = await loadComponent();
+      return { default: resolved };
+    });
+
+  let lazyInner = createLazyInner();
 
   const PreloadableLazyWrapper = ((props: TProps) => {
-    if (cachedComponent) {
-      return createElement(cachedComponent, props);
-    }
-    return createElement(LazyInner, props as any);
+    return createElement(lazyInner, props as any);
   }) as PreloadableComponent<TProps>;
 
   PreloadableLazyWrapper.displayName = `LazyWithRetry(${String(exportName || 'default')})`;

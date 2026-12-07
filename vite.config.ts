@@ -1,11 +1,25 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+const pkgVersion = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.569.0';
+  } catch {
+    return '1.569.0';
+  }
+})();
 
 export default defineConfig(() => {
   return {
     plugins: [tailwindcss(), react()],
+    define: {
+      __APP_VERSION__: JSON.stringify(pkgVersion),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -26,11 +40,6 @@ export default defineConfig(() => {
               if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalizedId)) return 'vendor-react';
               return 'vendor-core';
             }
-            if (id.includes('src/version.ts')) return 'app-version';
-            if (id.includes('src/components/SchematicTopologyView')) return 'view-schematic';
-            if (id.includes('src/components/CiscoTerminalModal') || id.includes('src/components/MikroTikTerminalModal')) return 'modal-terminals';
-            if (id.includes('src/components/AddDeviceModal') || id.includes('src/components/EditDeviceModal') || id.includes('src/components/PortInspectorModal')) return 'modal-device-mgmt';
-            if (id.includes('src/components/TopologyDiscoveryModal') || id.includes('src/components/CaptureConfigModal')) return 'modal-discovery';
           },
         },
       },

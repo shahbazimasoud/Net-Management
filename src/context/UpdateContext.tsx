@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { APP_VERSION, ReleaseNote } from '../version';
+import { APP_VERSION, ReleaseNote } from '../appVersion';
 import { useAuth } from './AuthContext';
 import { canUserCheckUpdate, canUserPerformUpdate } from '../utils/rbac';
 

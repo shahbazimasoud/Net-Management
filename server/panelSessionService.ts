@@ -268,12 +268,41 @@ function saveSessionToFallbackStore(session: StoredPanelUserSession): void {
   }
 }
 
-async function upsertSessionToPostgres(session: StoredPanelUserSession): Promise<void> {
+async function ensurePanelUserSessionsTable(pool: NonNullable<ReturnType<typeof getPgPool>>): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS panel_user_sessions (
+      session_id VARCHAR(128) PRIMARY KEY,
+      session_key VARCHAR(255) NOT NULL,
+      user_id VARCHAR(160) NOT NULL,
+      username VARCHAR(160) NOT NULL,
+      full_name VARCHAR(255),
+      role VARCHAR(120),
+      user_type VARCHAR(32) DEFAULT 'local',
+      ip_address VARCHAR(128) DEFAULT 'unknown',
+      user_agent TEXT,
+      device_type VARCHAR(32) DEFAULT 'unknown',
+      browser_label VARCHAR(128),
+      os_label VARCHAR(128),
+      remember_me BOOLEAN DEFAULT FALSE,
+      timeout_minutes INTEGER DEFAULT 60,
+      timeout_mode VARCHAR(16) DEFAULT 'idle',
+      status VARCHAR(32) DEFAULT 'active',
+      logged_in_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      last_activity_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      expires_at TIMESTAMPTZ,
+      closed_at TIMESTAMPTZ,
+      closed_by VARCHAR(160),
+      close_reason TEXT
+    )
+  `);
+}
+
+async function upsertSessionToPostgres(session: StoredPanelUserSession): Promise<boolean> {
   await ensurePostgresConnection();
   const pool = getPgPool();
-  if (!isPostgresConnected() || !pool) return;
-  try {
-    await pool.query(
+  if (!isPostgresConnected() || !pool) return false;
+  const runUpsert = () =>
+    pool.query(
       `INSERT INTO panel_user_sessions (
         session_id, session_key, user_id, username, full_name, role, user_type,
         ip_address, user_agent, device_type, browser_label, os_label,
@@ -319,14 +348,31 @@ async function upsertSessionToPostgres(session: StoredPanelUserSession): Promise
         session.closeReason,
       ]
     );
+
+  try {
+    await runUpsert();
+    return true;
   } catch (err: any) {
+    if (err?.code === '42P01' || String(err?.message || '').includes('panel_user_sessions')) {
+      try {
+        await ensurePanelUserSessionsTable(pool);
+        await runUpsert();
+        return true;
+      } catch (retryErr: any) {
+        console.warn('[PanelSessions] PostgreSQL upsert retry warning:', retryErr?.message || retryErr);
+        return false;
+      }
+    }
     console.warn('[PanelSessions] PostgreSQL upsert warning:', err?.message || err);
+    return false;
   }
 }
 
 async function persistSessionRecord(session: StoredPanelUserSession): Promise<void> {
-  saveSessionToFallbackStore(session);
-  await upsertSessionToPostgres(session);
+  const persistedToPg = await upsertSessionToPostgres(session);
+  if (!persistedToPg) {
+    saveSessionToFallbackStore(session);
+  }
   lastPersistedActivityAtBySession.set(session.sessionId, Date.now());
 }
 

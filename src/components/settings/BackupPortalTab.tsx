@@ -69,7 +69,7 @@ import {
   rollbackDrSnapshotApi
 } from '../../services/backupService';
 import { logPortalEvent } from '../../services/auditLogger';
-import { APP_VERSION } from '../../version';
+import { APP_VERSION } from '../../appVersion';
 import { BackupScheduleModal } from './BackupScheduleModal';
 import { ServerArchiveRestoreModal } from './ServerArchiveRestoreModal';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';

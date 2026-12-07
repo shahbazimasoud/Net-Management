@@ -28,7 +28,7 @@ import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
 import { useLanguage } from '../../i18n';
 import { useAuth } from '../../context/AuthContext';
 import { isUserSuperAdmin } from '../../utils/rbac';
-import { APP_VERSION } from '../../version';
+import { APP_VERSION } from '../../appVersion';
 
 interface EmailSettingsViewProps {
   isLightMode?: boolean;

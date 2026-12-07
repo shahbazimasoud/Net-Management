@@ -23,7 +23,7 @@ import {
   ArrowUpRight,
   UserCog
 } from 'lucide-react';
-import { APP_VERSION } from '../version';
+import { APP_VERSION } from '../appVersion';
 import { useLanguage } from '../i18n';
 import { useUpdate } from '../context/UpdateContext';
 import { useAuth } from '../context/AuthContext';

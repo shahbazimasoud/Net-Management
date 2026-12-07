@@ -45,7 +45,7 @@ import {
   deleteBackupScheduleApi,
   runBackupScheduleNowApi,
 } from './api';
-import { APP_VERSION } from '../version';
+import { APP_VERSION } from '../appVersion';
 
 const STORAGE_KEYS = {
   SAFETY_SNAPSHOT: 'nettopology_safety_snapshot_v1',
