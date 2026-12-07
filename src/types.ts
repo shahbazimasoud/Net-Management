@@ -10433,6 +10433,8 @@ export interface SdpAssetItem {
   updatedAtMs: number | null;
   updatedDisplay: string;
   udfPairs: Array<{ key: string; label: string; value: string }>;
+  pastHolders?: string[];
+  transferCount?: number;
 }
 
 export interface SdpAssetFacetItem {
@@ -10444,6 +10446,27 @@ export interface SdpAssetFacetItem {
   bucket?: SdpAssetStateBucket;
 }
 
+export interface SdpAssetsSyncStatus {
+  connectorId: string;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  maxRetryAttempts: number;
+  lastSyncStartedAt: string | null;
+  lastSyncCompletedAt: string | null;
+  lastSyncStatus: 'idle' | 'running' | 'success' | 'partial' | 'error';
+  lastSyncTrigger: 'auto' | 'manual' | 'startup';
+  lastSyncError: string | null;
+  lastSyncDurationMs: number;
+  lastSyncedCount: number;
+  totalAvailableInSdp: number;
+  consecutiveFailures: number;
+  nextSyncAt: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+  isSyncing: boolean;
+  cachedAssetsCount: number;
+}
+
 export interface SdpAssetsOverviewPayload {
   connector: {
     id: string;
@@ -10453,6 +10476,8 @@ export interface SdpAssetsOverviewPayload {
   };
   fetchedAt: string;
   latencyMs: number;
+  dataSource?: 'database_cache' | 'live_sdp';
+  syncStatus?: SdpAssetsSyncStatus;
   totalAvailableInSdp: number;
   loadedCount: number;
   startIndex?: number;
@@ -10497,6 +10522,7 @@ export interface SdpAssetCustodyEvent {
   fromValue: string;
   toValue: string;
   isOwnershipChange: boolean;
+  source?: string;
   details: string;
 }
 
@@ -10506,6 +10532,7 @@ export interface SdpAssetCustodyHolderSpan {
   untilDisplay: string;
   changedBy: string;
   details: string;
+  source?: string;
 }
 
 export interface SdpAssetDetailPayload {
@@ -10515,7 +10542,13 @@ export interface SdpAssetDetailPayload {
   previousHolders: SdpAssetCustodyHolderSpan[];
   custodyTimeline: SdpAssetCustodyEvent[];
   allHistoryEvents: SdpAssetCustodyEvent[];
-  historySource: 'audit_history' | 'history' | 'cmdb_history' | 'inline' | 'unavailable';
+  historySource:
+    | 'audit_history'
+    | 'history'
+    | 'cmdb_history'
+    | 'inline'
+    | 'panel_sync_diff'
+    | 'unavailable';
   historySupported: boolean;
   rawFields: Array<{ label: string; value: string }>;
   warnings: string[];

@@ -59,6 +59,7 @@ import { startLogRetentionDaemon } from './server/logRetentionDaemon';
 import { sessionRecordingRouter } from './server/sessionRecordingRoutes';
 import { externalApiRouter } from './server/externalApiRoutes';
 import { setSessionRecordingProjectRoot, startSessionRecordingRetentionDaemon } from './server/sessionRecordingService';
+import { startManageEngineAssetsSyncDaemon } from './server/manageEngineSdpService';
 import { initServerTime } from './server/serverTimeManager';
 import {
   renderStandaloneErrorHtml,
@@ -1792,6 +1793,8 @@ async function startServer() {
     // Start Remote Session Recording retention & quota cleanup daemon
     setSessionRecordingProjectRoot(projectRoot);
     startSessionRecordingRetentionDaemon(projectRoot);
+    // Start ManageEngine Assets scheduled background DB sync daemon
+    startManageEngineAssetsSyncDaemon();
   });
 }
 

@@ -326,6 +326,9 @@ export interface FallbackStore {
   user_dashboard_layouts?: Record<string, any>;
   user_dashboard_telemetry_cache?: Record<string, any>;
   panel_user_sessions?: any[];
+  manageengine_asset_sync_settings?: Record<string, any>;
+  manageengine_assets_cache?: Record<string, any[]>;
+  manageengine_asset_custody_history?: Record<string, any[]>;
 }
 
 export type ExternalApiProvider =
@@ -1933,6 +1936,15 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
     store.user_dashboard_telemetry_cache = {};
+  }
+  if (!store.manageengine_asset_sync_settings || typeof store.manageengine_asset_sync_settings !== 'object') {
+    store.manageengine_asset_sync_settings = {};
+  }
+  if (!store.manageengine_assets_cache || typeof store.manageengine_assets_cache !== 'object') {
+    store.manageengine_assets_cache = {};
+  }
+  if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
+    store.manageengine_asset_custody_history = {};
   }
 
   if (readSucceeded && currentStat) {
@@ -3849,6 +3861,97 @@ export async function initDatabase(): Promise<void> {
           updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
         )
       `);
+
+      // 36f. ManageEngine SDP Assets Background Sync Settings, Cache & Custody History
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS manageengine_asset_sync_settings (
+          connector_id VARCHAR(128) PRIMARY KEY,
+          auto_sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+          max_retry_attempts INTEGER NOT NULL DEFAULT 3,
+          last_sync_started_at TIMESTAMP WITH TIME ZONE,
+          last_sync_completed_at TIMESTAMP WITH TIME ZONE,
+          last_sync_status VARCHAR(32) NOT NULL DEFAULT 'idle',
+          last_sync_trigger VARCHAR(32) NOT NULL DEFAULT 'auto',
+          last_sync_error TEXT,
+          last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+          last_synced_count INTEGER NOT NULL DEFAULT 0,
+          total_available_in_sdp INTEGER NOT NULL DEFAULT 0,
+          consecutive_failures INTEGER NOT NULL DEFAULT 0,
+          next_sync_at TIMESTAMP WITH TIME ZONE,
+          updated_by VARCHAR(128),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS manageengine_assets_cache (
+          id VARCHAR(256) PRIMARY KEY,
+          connector_id VARCHAR(128) NOT NULL,
+          asset_id VARCHAR(128) NOT NULL,
+          name TEXT NOT NULL,
+          asset_tag TEXT NOT NULL DEFAULT '',
+          barcode TEXT NOT NULL DEFAULT '',
+          serial_number TEXT NOT NULL DEFAULT '',
+          asset_type TEXT NOT NULL DEFAULT '',
+          product_name TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT '',
+          state_name TEXT NOT NULL DEFAULT '',
+          state_bucket VARCHAR(32) NOT NULL DEFAULT 'other',
+          assigned_user_id VARCHAR(160) NOT NULL DEFAULT '__unassigned__',
+          assigned_user_name TEXT NOT NULL DEFAULT 'Unassigned',
+          assigned_user_email TEXT NOT NULL DEFAULT '',
+          is_assigned BOOLEAN NOT NULL DEFAULT FALSE,
+          department TEXT NOT NULL DEFAULT '',
+          site TEXT NOT NULL DEFAULT '',
+          location TEXT NOT NULL DEFAULT '',
+          ip_address TEXT NOT NULL DEFAULT '',
+          mac_address TEXT NOT NULL DEFAULT '',
+          updated_at_ms BIGINT,
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          first_seen_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_assets_cache_conn_active ON manageengine_assets_cache(connector_id, is_active, updated_at_ms DESC)"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_assets_cache_user ON manageengine_assets_cache(connector_id, LOWER(assigned_user_name))"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_assets_cache_type ON manageengine_assets_cache(connector_id, LOWER(asset_type))"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_assets_cache_tag ON manageengine_assets_cache(connector_id, LOWER(asset_tag))"
+      );
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS manageengine_asset_custody_history (
+          id VARCHAR(256) PRIMARY KEY,
+          connector_id VARCHAR(128) NOT NULL,
+          asset_id VARCHAR(128) NOT NULL,
+          asset_tag TEXT NOT NULL DEFAULT '',
+          asset_name TEXT NOT NULL DEFAULT '',
+          event_time TIMESTAMP WITH TIME ZONE,
+          event_time_ms BIGINT,
+          display_time TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL DEFAULT 'Updated',
+          changed_by TEXT NOT NULL DEFAULT 'System',
+          field_name TEXT NOT NULL DEFAULT '',
+          from_value TEXT NOT NULL DEFAULT '',
+          to_value TEXT NOT NULL DEFAULT '',
+          is_ownership_change BOOLEAN NOT NULL DEFAULT FALSE,
+          source VARCHAR(48) NOT NULL DEFAULT 'sdp_audit',
+          details TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_asset_custody_lookup ON manageengine_asset_custody_history(connector_id, asset_id, event_time_ms DESC)"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_asset_custody_ownership ON manageengine_asset_custody_history(connector_id, is_ownership_change, event_time_ms DESC)"
+      );
 
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
       await client.query(`
@@ -19598,5 +19701,760 @@ export async function deleteUserDashboardTelemetryCacheFromDb(userKey: string): 
     }
   });
 }
+
+// ============================================================================
+// MANAGEENGINE SDP ASSETS PERSISTENT CACHE, SYNC SETTINGS & CUSTODY HISTORY
+// ============================================================================
+
+export interface ManageEngineAssetSyncSettingsRecord {
+  connectorId: string;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  maxRetryAttempts: number;
+  lastSyncStartedAt: string | null;
+  lastSyncCompletedAt: string | null;
+  lastSyncStatus: 'idle' | 'running' | 'success' | 'partial' | 'error';
+  lastSyncTrigger: 'auto' | 'manual' | 'startup';
+  lastSyncError: string | null;
+  lastSyncDurationMs: number;
+  lastSyncedCount: number;
+  totalAvailableInSdp: number;
+  consecutiveFailures: number;
+  nextSyncAt: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface ManageEngineAssetCustodyHistoryRecord {
+  id: string;
+  connectorId: string;
+  assetId: string;
+  assetTag: string;
+  assetName: string;
+  timestamp: string | null;
+  timestampMs: number | null;
+  displayTime: string;
+  action: string;
+  changedBy: string;
+  fieldName: string;
+  fromValue: string;
+  toValue: string;
+  isOwnershipChange: boolean;
+  source: string;
+  details: string;
+}
+
+const meAssetsSyncSettingsRamCache = new Map<string, ManageEngineAssetSyncSettingsRecord>();
+const meAssetsWriteQueue = new Map<string, Promise<void>>();
+let meAssetsTablesEnsured = false;
+
+function buildDefaultMeSyncSettings(connectorId: string): ManageEngineAssetSyncSettingsRecord {
+  return {
+    connectorId,
+    autoSyncEnabled: true,
+    syncIntervalMinutes: 15,
+    maxRetryAttempts: 3,
+    lastSyncStartedAt: null,
+    lastSyncCompletedAt: null,
+    lastSyncStatus: 'idle',
+    lastSyncTrigger: 'auto',
+    lastSyncError: null,
+    lastSyncDurationMs: 0,
+    lastSyncedCount: 0,
+    totalAvailableInSdp: 0,
+    consecutiveFailures: 0,
+    nextSyncAt: null,
+    updatedBy: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function enqueueMeAssetsWrite(connectorId: string, task: () => Promise<void>): Promise<void> {
+  const key = String(connectorId || '__default__').trim();
+  const prev = meAssetsWriteQueue.get(key) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      if (meAssetsWriteQueue.get(key) === next) {
+        meAssetsWriteQueue.delete(key);
+      }
+    });
+  meAssetsWriteQueue.set(key, next);
+  return next;
+}
+
+async function ensureManageEngineAssetsTables(): Promise<void> {
+  if (meAssetsTablesEnsured || !isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS manageengine_asset_sync_settings (
+      connector_id VARCHAR(128) PRIMARY KEY,
+      auto_sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+      max_retry_attempts INTEGER NOT NULL DEFAULT 3,
+      last_sync_started_at TIMESTAMP WITH TIME ZONE,
+      last_sync_completed_at TIMESTAMP WITH TIME ZONE,
+      last_sync_status VARCHAR(32) NOT NULL DEFAULT 'idle',
+      last_sync_trigger VARCHAR(32) NOT NULL DEFAULT 'auto',
+      last_sync_error TEXT,
+      last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+      last_synced_count INTEGER NOT NULL DEFAULT 0,
+      total_available_in_sdp INTEGER NOT NULL DEFAULT 0,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      next_sync_at TIMESTAMP WITH TIME ZONE,
+      updated_by VARCHAR(128),
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS manageengine_assets_cache (
+      id VARCHAR(256) PRIMARY KEY,
+      connector_id VARCHAR(128) NOT NULL,
+      asset_id VARCHAR(128) NOT NULL,
+      name TEXT NOT NULL,
+      asset_tag TEXT NOT NULL DEFAULT '',
+      barcode TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '',
+      asset_type TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      state_name TEXT NOT NULL DEFAULT '',
+      state_bucket VARCHAR(32) NOT NULL DEFAULT 'other',
+      assigned_user_id VARCHAR(160) NOT NULL DEFAULT '__unassigned__',
+      assigned_user_name TEXT NOT NULL DEFAULT 'Unassigned',
+      assigned_user_email TEXT NOT NULL DEFAULT '',
+      is_assigned BOOLEAN NOT NULL DEFAULT FALSE,
+      department TEXT NOT NULL DEFAULT '',
+      site TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      updated_at_ms BIGINT,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      first_seen_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS manageengine_asset_custody_history (
+      id VARCHAR(256) PRIMARY KEY,
+      connector_id VARCHAR(128) NOT NULL,
+      asset_id VARCHAR(128) NOT NULL,
+      asset_tag TEXT NOT NULL DEFAULT '',
+      asset_name TEXT NOT NULL DEFAULT '',
+      event_time TIMESTAMP WITH TIME ZONE,
+      event_time_ms BIGINT,
+      display_time TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL DEFAULT 'Updated',
+      changed_by TEXT NOT NULL DEFAULT 'System',
+      field_name TEXT NOT NULL DEFAULT '',
+      from_value TEXT NOT NULL DEFAULT '',
+      to_value TEXT NOT NULL DEFAULT '',
+      is_ownership_change BOOLEAN NOT NULL DEFAULT FALSE,
+      source VARCHAR(48) NOT NULL DEFAULT 'sdp_audit',
+      details TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  meAssetsTablesEnsured = true;
+}
+
+function normalizeMeSyncSettingsRow(connectorId: string, row: any): ManageEngineAssetSyncSettingsRecord {
+  const base = buildDefaultMeSyncSettings(connectorId);
+  if (!row || typeof row !== 'object') return base;
+  const intervalRaw = Number(row.sync_interval_minutes ?? row.syncIntervalMinutes ?? base.syncIntervalMinutes);
+  const retriesRaw = Number(row.max_retry_attempts ?? row.maxRetryAttempts ?? base.maxRetryAttempts);
+  const statusRaw = String(row.last_sync_status ?? row.lastSyncStatus ?? 'idle').trim();
+  const triggerRaw = String(row.last_sync_trigger ?? row.lastSyncTrigger ?? 'auto').trim();
+  return {
+    connectorId,
+    autoSyncEnabled:
+      row.auto_sync_enabled !== undefined
+        ? Boolean(row.auto_sync_enabled)
+        : row.autoSyncEnabled !== undefined
+        ? Boolean(row.autoSyncEnabled)
+        : true,
+    syncIntervalMinutes:
+      Number.isFinite(intervalRaw) && intervalRaw >= 0
+        ? Math.min(1440, Math.round(intervalRaw))
+        : 15,
+    maxRetryAttempts:
+      Number.isFinite(retriesRaw) && retriesRaw >= 1 ? Math.min(5, Math.round(retriesRaw)) : 3,
+    lastSyncStartedAt:
+      row.last_sync_started_at || row.lastSyncStartedAt
+        ? new Date(row.last_sync_started_at || row.lastSyncStartedAt).toISOString()
+        : null,
+    lastSyncCompletedAt:
+      row.last_sync_completed_at || row.lastSyncCompletedAt
+        ? new Date(row.last_sync_completed_at || row.lastSyncCompletedAt).toISOString()
+        : null,
+    lastSyncStatus: (['idle', 'running', 'success', 'partial', 'error'].includes(statusRaw)
+      ? statusRaw
+      : 'idle') as ManageEngineAssetSyncSettingsRecord['lastSyncStatus'],
+    lastSyncTrigger: (['auto', 'manual', 'startup'].includes(triggerRaw)
+      ? triggerRaw
+      : 'auto') as ManageEngineAssetSyncSettingsRecord['lastSyncTrigger'],
+    lastSyncError: row.last_sync_error ?? row.lastSyncError ?? null,
+    lastSyncDurationMs: Math.max(0, Number(row.last_sync_duration_ms ?? row.lastSyncDurationMs ?? 0) || 0),
+    lastSyncedCount: Math.max(0, Number(row.last_synced_count ?? row.lastSyncedCount ?? 0) || 0),
+    totalAvailableInSdp: Math.max(
+      0,
+      Number(row.total_available_in_sdp ?? row.totalAvailableInSdp ?? 0) || 0
+    ),
+    consecutiveFailures: Math.max(
+      0,
+      Number(row.consecutive_failures ?? row.consecutiveFailures ?? 0) || 0
+    ),
+    nextSyncAt:
+      row.next_sync_at || row.nextSyncAt
+        ? new Date(row.next_sync_at || row.nextSyncAt).toISOString()
+        : null,
+    updatedBy: row.updated_by ?? row.updatedBy ?? null,
+    updatedAt:
+      row.updated_at || row.updatedAt
+        ? new Date(row.updated_at || row.updatedAt).toISOString()
+        : new Date().toISOString(),
+  };
+}
+
+export async function getManageEngineAssetSyncSettingsFromDb(
+  connectorId: string
+): Promise<ManageEngineAssetSyncSettingsRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultMeSyncSettings('default');
+
+  const ram = meAssetsSyncSettingsRamCache.get(cleanId);
+  if (ram) return ram;
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineAssetsTables();
+      const res = await pool.query(
+        `SELECT * FROM manageengine_asset_sync_settings WHERE connector_id = $1 LIMIT 1`,
+        [cleanId]
+      );
+      if (res.rows.length > 0) {
+        const normalized = normalizeMeSyncSettingsRow(cleanId, res.rows[0]);
+        meAssetsSyncSettingsRamCache.set(cleanId, normalized);
+        return normalized;
+      }
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineAssetSyncSettingsFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const raw = store.manageengine_asset_sync_settings?.[cleanId];
+  const normalized = normalizeMeSyncSettingsRow(cleanId, raw);
+  meAssetsSyncSettingsRamCache.set(cleanId, normalized);
+  return normalized;
+}
+
+export async function upsertManageEngineAssetSyncSettingsInDb(
+  connectorId: string,
+  patch: Partial<ManageEngineAssetSyncSettingsRecord>
+): Promise<ManageEngineAssetSyncSettingsRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultMeSyncSettings('default');
+
+  let result = buildDefaultMeSyncSettings(cleanId);
+  await enqueueMeAssetsWrite(`sync-settings:${cleanId}`, async () => {
+    const current = await getManageEngineAssetSyncSettingsFromDb(cleanId);
+    const merged = normalizeMeSyncSettingsRow(cleanId, {
+      ...current,
+      ...patch,
+      connectorId: cleanId,
+      updatedAt: new Date().toISOString(),
+    });
+    result = merged;
+    meAssetsSyncSettingsRamCache.set(cleanId, merged);
+
+    try {
+      const store = loadFallbackStore();
+      if (!store.manageengine_asset_sync_settings || typeof store.manageengine_asset_sync_settings !== 'object') {
+        store.manageengine_asset_sync_settings = {};
+      }
+      store.manageengine_asset_sync_settings[cleanId] = merged;
+      saveFallbackStore(store);
+    } catch (e: any) {
+      console.warn('[DB] upsertManageEngineAssetSyncSettingsInDb fallback warning:', e?.message || e);
+    }
+
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureManageEngineAssetsTables();
+        await pool.query(
+          `INSERT INTO manageengine_asset_sync_settings (
+             connector_id, auto_sync_enabled, sync_interval_minutes, max_retry_attempts,
+             last_sync_started_at, last_sync_completed_at, last_sync_status, last_sync_trigger,
+             last_sync_error, last_sync_duration_ms, last_synced_count, total_available_in_sdp,
+             consecutive_failures, next_sync_at, updated_by, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,CURRENT_TIMESTAMP)
+           ON CONFLICT (connector_id) DO UPDATE SET
+             auto_sync_enabled = EXCLUDED.auto_sync_enabled,
+             sync_interval_minutes = EXCLUDED.sync_interval_minutes,
+             max_retry_attempts = EXCLUDED.max_retry_attempts,
+             last_sync_started_at = EXCLUDED.last_sync_started_at,
+             last_sync_completed_at = EXCLUDED.last_sync_completed_at,
+             last_sync_status = EXCLUDED.last_sync_status,
+             last_sync_trigger = EXCLUDED.last_sync_trigger,
+             last_sync_error = EXCLUDED.last_sync_error,
+             last_sync_duration_ms = EXCLUDED.last_sync_duration_ms,
+             last_synced_count = EXCLUDED.last_synced_count,
+             total_available_in_sdp = EXCLUDED.total_available_in_sdp,
+             consecutive_failures = EXCLUDED.consecutive_failures,
+             next_sync_at = EXCLUDED.next_sync_at,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = CURRENT_TIMESTAMP`,
+          [
+            merged.connectorId,
+            merged.autoSyncEnabled,
+            merged.syncIntervalMinutes,
+            merged.maxRetryAttempts,
+            merged.lastSyncStartedAt,
+            merged.lastSyncCompletedAt,
+            merged.lastSyncStatus,
+            merged.lastSyncTrigger,
+            merged.lastSyncError,
+            merged.lastSyncDurationMs,
+            merged.lastSyncedCount,
+            merged.totalAvailableInSdp,
+            merged.consecutiveFailures,
+            merged.nextSyncAt,
+            merged.updatedBy,
+          ]
+        );
+      } catch (e: any) {
+        console.warn('[DB] upsertManageEngineAssetSyncSettingsInDb pg warning:', e?.message || e);
+      }
+    }
+  });
+  return result;
+}
+
+export async function getManageEngineAssetsCacheFromDb(connectorId: string): Promise<{
+  assets: any[];
+  lastSyncedAt: string | null;
+}> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return { assets: [], lastSyncedAt: null };
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineAssetsTables();
+      const res = await pool.query(
+        `SELECT payload, last_synced_at
+         FROM manageengine_assets_cache
+         WHERE connector_id = $1 AND is_active = TRUE
+         ORDER BY updated_at_ms DESC NULLS LAST, name ASC`,
+        [cleanId]
+      );
+      let latestIso: string | null = null;
+      const assets: any[] = [];
+      for (const row of res.rows) {
+        const parsed =
+          typeof row.payload === 'string'
+            ? JSON.parse(row.payload)
+            : row.payload && typeof row.payload === 'object'
+            ? row.payload
+            : null;
+        if (parsed && parsed.id) {
+          assets.push(parsed);
+        }
+        if (row.last_synced_at) {
+          const iso = new Date(row.last_synced_at).toISOString();
+          if (!latestIso || iso > latestIso) latestIso = iso;
+        }
+      }
+      return { assets, lastSyncedAt: latestIso };
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineAssetsCacheFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const rows = Array.isArray(store.manageengine_assets_cache?.[cleanId])
+    ? store.manageengine_assets_cache[cleanId]
+    : [];
+  let latestIso: string | null = null;
+  const assets: any[] = [];
+  for (const r of rows) {
+    if (!r || r.isActive === false) continue;
+    const payload = r.payload && typeof r.payload === 'object' ? r.payload : r;
+    if (payload && payload.id) assets.push(payload);
+    const ts = r.lastSyncedAt || r.last_synced_at;
+    if (ts && (!latestIso || ts > latestIso)) latestIso = ts;
+  }
+  return { assets, lastSyncedAt: latestIso };
+}
+
+export async function upsertManageEngineAssetsCacheInDb(
+  connectorId: string,
+  assets: any[],
+  opts?: { markMissingInactive?: boolean }
+): Promise<{ upsertedCount: number; syncedAt: string }> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  const nowIso = new Date().toISOString();
+  if (!cleanId || !Array.isArray(assets) || assets.length === 0) {
+    return { upsertedCount: 0, syncedAt: nowIso };
+  }
+
+  const normalizedMap = new Map<string, any>();
+  for (const asset of assets) {
+    const aid = String(asset?.id || '').trim();
+    if (!aid) continue;
+    normalizedMap.set(aid, asset);
+  }
+  const uniqueAssets = Array.from(normalizedMap.values());
+  if (uniqueAssets.length === 0) {
+    return { upsertedCount: 0, syncedAt: nowIso };
+  }
+
+  await enqueueMeAssetsWrite(`assets:${cleanId}`, async () => {
+    // 1. Persist safely to FallbackStore
+    try {
+      const store = loadFallbackStore();
+      if (!store.manageengine_assets_cache || typeof store.manageengine_assets_cache !== 'object') {
+        store.manageengine_assets_cache = {};
+      }
+      const existingList = Array.isArray(store.manageengine_assets_cache[cleanId])
+        ? store.manageengine_assets_cache[cleanId]
+        : [];
+      const existingById = new Map<string, any>();
+      for (const row of existingList) {
+        const aid = String(row?.assetId || row?.payload?.id || row?.id || '').trim();
+        if (aid) existingById.set(aid, row);
+      }
+
+      if (opts?.markMissingInactive) {
+        for (const [aid, row] of existingById.entries()) {
+          if (!normalizedMap.has(aid)) {
+            row.isActive = false;
+          }
+        }
+      }
+
+      for (const asset of uniqueAssets) {
+        const prev = existingById.get(asset.id);
+        existingById.set(asset.id, {
+          id: `${cleanId}::${asset.id}`,
+          connectorId: cleanId,
+          assetId: asset.id,
+          lastSyncedAt: nowIso,
+          firstSeenAt: prev?.firstSeenAt || nowIso,
+          isActive: true,
+          payload: asset,
+        });
+      }
+
+      store.manageengine_assets_cache[cleanId] = Array.from(existingById.values());
+      saveFallbackStore(store);
+    } catch (e: any) {
+      console.warn('[DB] upsertManageEngineAssetsCacheInDb fallback warning:', e?.message || e);
+    }
+
+    // 2. Persist atomically to PostgreSQL
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      const client = await pool.connect();
+      try {
+        await ensureManageEngineAssetsTables();
+        await client.query('BEGIN');
+
+        const CHUNK = 200;
+        for (let i = 0; i < uniqueAssets.length; i += CHUNK) {
+          const chunk = uniqueAssets.slice(i, i + CHUNK);
+          for (const a of chunk) {
+            await client.query(
+              `INSERT INTO manageengine_assets_cache (
+                 id, connector_id, asset_id, name, asset_tag, barcode, serial_number,
+                 asset_type, product_name, category, state_name, state_bucket,
+                 assigned_user_id, assigned_user_name, assigned_user_email, is_assigned,
+                 department, site, location, ip_address, mac_address, updated_at_ms,
+                 payload, first_seen_at, last_synced_at, is_active
+               ) VALUES (
+                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24,$24,TRUE
+               )
+               ON CONFLICT (id) DO UPDATE SET
+                 name = EXCLUDED.name,
+                 asset_tag = EXCLUDED.asset_tag,
+                 barcode = EXCLUDED.barcode,
+                 serial_number = EXCLUDED.serial_number,
+                 asset_type = EXCLUDED.asset_type,
+                 product_name = EXCLUDED.product_name,
+                 category = EXCLUDED.category,
+                 state_name = EXCLUDED.state_name,
+                 state_bucket = EXCLUDED.state_bucket,
+                 assigned_user_id = EXCLUDED.assigned_user_id,
+                 assigned_user_name = EXCLUDED.assigned_user_name,
+                 assigned_user_email = EXCLUDED.assigned_user_email,
+                 is_assigned = EXCLUDED.is_assigned,
+                 department = EXCLUDED.department,
+                 site = EXCLUDED.site,
+                 location = EXCLUDED.location,
+                 ip_address = EXCLUDED.ip_address,
+                 mac_address = EXCLUDED.mac_address,
+                 updated_at_ms = EXCLUDED.updated_at_ms,
+                 payload = EXCLUDED.payload,
+                 last_synced_at = EXCLUDED.last_synced_at,
+                 is_active = TRUE`,
+              [
+                `${cleanId}::${a.id}`,
+                cleanId,
+                a.id,
+                String(a.name || '').slice(0, 500),
+                String(a.assetTag || '').slice(0, 250),
+                String(a.barcode || '').slice(0, 250),
+                String(a.serialNumber || '').slice(0, 250),
+                String(a.assetType || '').slice(0, 250),
+                String(a.productName || '').slice(0, 250),
+                String(a.category || '').slice(0, 250),
+                String(a.state?.name || '').slice(0, 120),
+                String(a.state?.bucket || 'other').slice(0, 32),
+                String(a.assignedUser?.id || '__unassigned__').slice(0, 160),
+                String(a.assignedUser?.name || 'Unassigned').slice(0, 250),
+                String(a.assignedUser?.email || '').slice(0, 250),
+                Boolean(a.assignedUser?.isAssigned),
+                String(a.department || '').slice(0, 250),
+                String(a.site || '').slice(0, 250),
+                String(a.location || '').slice(0, 250),
+                String(a.ipAddress || '').slice(0, 120),
+                String(a.macAddress || '').slice(0, 120),
+                typeof a.updatedAtMs === 'number' && Number.isFinite(a.updatedAtMs) ? Math.round(a.updatedAtMs) : null,
+                JSON.stringify(a),
+                nowIso,
+              ]
+            );
+          }
+        }
+
+        if (opts?.markMissingInactive) {
+          const activeIds = uniqueAssets.map((a) => String(a.id));
+          await client.query(
+            `UPDATE manageengine_assets_cache
+             SET is_active = FALSE
+             WHERE connector_id = $1 AND NOT (asset_id = ANY($2::text[]))`,
+            [cleanId, activeIds]
+          );
+        }
+
+        await client.query('COMMIT');
+      } catch (e: any) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.warn('[DB] upsertManageEngineAssetsCacheInDb pg error:', e?.message || e);
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  return { upsertedCount: uniqueAssets.length, syncedAt: nowIso };
+}
+
+export async function appendManageEngineAssetCustodyEventsInDb(
+  connectorId: string,
+  events: ManageEngineAssetCustodyHistoryRecord[]
+): Promise<void> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId || !Array.isArray(events) || events.length === 0) return;
+
+  await enqueueMeAssetsWrite(`custody:${cleanId}`, async () => {
+    try {
+      const store = loadFallbackStore();
+      if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
+        store.manageengine_asset_custody_history = {};
+      }
+      const existing = Array.isArray(store.manageengine_asset_custody_history[cleanId])
+        ? store.manageengine_asset_custody_history[cleanId]
+        : [];
+      const byId = new Map<string, ManageEngineAssetCustodyHistoryRecord>();
+      for (const r of existing) {
+        if (r && r.id) byId.set(r.id, r);
+      }
+      for (const ev of events) {
+        if (!ev || !ev.id) continue;
+        byId.set(ev.id, ev);
+      }
+      const nextList = Array.from(byId.values()).sort(
+        (a, b) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0)
+      );
+      store.manageengine_asset_custody_history[cleanId] = nextList.slice(0, 25000);
+      saveFallbackStore(store);
+    } catch (e: any) {
+      console.warn('[DB] appendManageEngineAssetCustodyEventsInDb fallback warning:', e?.message || e);
+    }
+
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureManageEngineAssetsTables();
+        for (const ev of events) {
+          await pool.query(
+            `INSERT INTO manageengine_asset_custody_history (
+               id, connector_id, asset_id, asset_tag, asset_name,
+               event_time, event_time_ms, display_time, action, changed_by,
+               field_name, from_value, to_value, is_ownership_change, source, details
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             ON CONFLICT (id) DO UPDATE SET
+               asset_tag = COALESCE(NULLIF(EXCLUDED.asset_tag, ''), manageengine_asset_custody_history.asset_tag),
+               asset_name = COALESCE(NULLIF(EXCLUDED.asset_name, ''), manageengine_asset_custody_history.asset_name),
+               from_value = COALESCE(NULLIF(EXCLUDED.from_value, ''), manageengine_asset_custody_history.from_value),
+               to_value = COALESCE(NULLIF(EXCLUDED.to_value, ''), manageengine_asset_custody_history.to_value),
+               is_ownership_change = manageengine_asset_custody_history.is_ownership_change OR EXCLUDED.is_ownership_change,
+               details = COALESCE(NULLIF(EXCLUDED.details, ''), manageengine_asset_custody_history.details)`,
+            [
+              String(ev.id).slice(0, 256),
+              cleanId,
+              String(ev.assetId || '').slice(0, 128),
+              String(ev.assetTag || '').slice(0, 250),
+              String(ev.assetName || '').slice(0, 400),
+              ev.timestamp || null,
+              typeof ev.timestampMs === 'number' && Number.isFinite(ev.timestampMs) ? Math.round(ev.timestampMs) : null,
+              String(ev.displayTime || '').slice(0, 160),
+              String(ev.action || 'Updated').slice(0, 160),
+              String(ev.changedBy || 'System').slice(0, 200),
+              String(ev.fieldName || '').slice(0, 200),
+              String(ev.fromValue || '').slice(0, 400),
+              String(ev.toValue || '').slice(0, 400),
+              Boolean(ev.isOwnershipChange),
+              String(ev.source || 'sdp_audit').slice(0, 48),
+              String(ev.details || '').slice(0, 2000),
+            ]
+          );
+        }
+      } catch (e: any) {
+        console.warn('[DB] appendManageEngineAssetCustodyEventsInDb pg warning:', e?.message || e);
+      }
+    }
+  });
+}
+
+export async function getManageEngineAssetCustodyEventsFromDb(
+  connectorId: string,
+  assetId: string
+): Promise<ManageEngineAssetCustodyHistoryRecord[]> {
+  const cleanConn = String(connectorId || '').trim().slice(0, 128);
+  const cleanAsset = String(assetId || '').trim().slice(0, 128);
+  if (!cleanConn || !cleanAsset) return [];
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineAssetsTables();
+      const res = await pool.query(
+        `SELECT id, connector_id, asset_id, asset_tag, asset_name, event_time, event_time_ms,
+                display_time, action, changed_by, field_name, from_value, to_value,
+                is_ownership_change, source, details
+         FROM manageengine_asset_custody_history
+         WHERE connector_id = $1 AND asset_id = $2
+         ORDER BY event_time_ms DESC NULLS LAST, created_at DESC`,
+        [cleanConn, cleanAsset]
+      );
+      return res.rows.map((r: any) => ({
+        id: String(r.id),
+        connectorId: String(r.connector_id),
+        assetId: String(r.asset_id),
+        assetTag: String(r.asset_tag || ''),
+        assetName: String(r.asset_name || ''),
+        timestamp: r.event_time ? new Date(r.event_time).toISOString() : null,
+        timestampMs: r.event_time_ms !== null && r.event_time_ms !== undefined ? Number(r.event_time_ms) : null,
+        displayTime: String(r.display_time || ''),
+        action: String(r.action || 'Updated'),
+        changedBy: String(r.changed_by || 'System'),
+        fieldName: String(r.field_name || ''),
+        fromValue: String(r.from_value || ''),
+        toValue: String(r.to_value || ''),
+        isOwnershipChange: Boolean(r.is_ownership_change),
+        source: String(r.source || 'sdp_audit'),
+        details: String(r.details || ''),
+      }));
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineAssetCustodyEventsFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.manageengine_asset_custody_history?.[cleanConn])
+    ? store.manageengine_asset_custody_history[cleanConn]
+    : [];
+  return list
+    .filter((r: any) => r && String(r.assetId) === cleanAsset)
+    .sort((a: any, b: any) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0));
+}
+
+export async function getManageEngineCustodySummaryByConnectorFromDb(
+  connectorId: string
+): Promise<Record<string, { pastHolders: string[]; transferCount: number }>> {
+  const cleanConn = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanConn) return {};
+
+  const buildSummary = (rows: Array<{ assetId: string; fromValue: string; toValue: string }>) => {
+    const out: Record<string, { holderSet: Set<string>; transferCount: number }> = {};
+    const addHolder = (aid: string, val: string) => {
+      const v = String(val || '').trim();
+      if (!v || /^(none|unassigned|-|null|n\/a)$/i.test(v)) return;
+      if (!out[aid]) out[aid] = { holderSet: new Set(), transferCount: 0 };
+      out[aid].holderSet.add(v);
+    };
+    for (const r of rows) {
+      const aid = String(r.assetId || '').trim();
+      if (!aid) continue;
+      if (!out[aid]) out[aid] = { holderSet: new Set(), transferCount: 0 };
+      out[aid].transferCount++;
+      addHolder(aid, r.fromValue);
+      addHolder(aid, r.toValue);
+    }
+    const finalMap: Record<string, { pastHolders: string[]; transferCount: number }> = {};
+    for (const [aid, entry] of Object.entries(out)) {
+      finalMap[aid] = {
+        pastHolders: Array.from(entry.holderSet),
+        transferCount: entry.transferCount,
+      };
+    }
+    return finalMap;
+  };
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineAssetsTables();
+      const res = await pool.query(
+        `SELECT asset_id, from_value, to_value
+         FROM manageengine_asset_custody_history
+         WHERE connector_id = $1 AND is_ownership_change = TRUE
+         ORDER BY event_time_ms DESC NULLS LAST`,
+        [cleanConn]
+      );
+      return buildSummary(
+        res.rows.map((r: any) => ({
+          assetId: String(r.asset_id || ''),
+          fromValue: String(r.from_value || ''),
+          toValue: String(r.to_value || ''),
+        }))
+      );
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineCustodySummaryByConnectorFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.manageengine_asset_custody_history?.[cleanConn])
+    ? store.manageengine_asset_custody_history[cleanConn]
+    : [];
+  return buildSummary(
+    list
+      .filter((r: any) => r && r.isOwnershipChange)
+      .map((r: any) => ({
+        assetId: String(r.assetId || ''),
+        fromValue: String(r.fromValue || ''),
+        toValue: String(r.toValue || ''),
+      }))
+  );
+}
+
 
 

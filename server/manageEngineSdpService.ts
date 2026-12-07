@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   InvokeExternalApiResponse,
   invokeExternalApiConnector,
@@ -5,7 +6,18 @@ import {
   unwrapNetworkError,
   validateExternalApiUrl,
 } from './externalApiService';
-import { listExternalApiIntegrationsRawFromDb } from './db';
+import {
+  appendManageEngineAssetCustodyEventsInDb,
+  getManageEngineAssetCustodyEventsFromDb,
+  getManageEngineAssetsCacheFromDb,
+  getManageEngineAssetSyncSettingsFromDb,
+  getManageEngineCustodySummaryByConnectorFromDb,
+  listExternalApiIntegrationsRawFromDb,
+  ManageEngineAssetCustodyHistoryRecord,
+  ManageEngineAssetSyncSettingsRecord,
+  upsertManageEngineAssetsCacheInDb,
+  upsertManageEngineAssetSyncSettingsInDb,
+} from './db';
 
 export interface SdpConnectorSummary {
   id: string;
@@ -1645,6 +1657,8 @@ export interface SdpAssetItem {
   updatedAtMs: number | null;
   updatedDisplay: string;
   udfPairs: Array<{ key: string; label: string; value: string }>;
+  pastHolders?: string[];
+  transferCount?: number;
 }
 
 export interface SdpAssetFacetItem {
@@ -1656,6 +1670,11 @@ export interface SdpAssetFacetItem {
   bucket?: SdpAssetStateBucket;
 }
 
+export interface SdpAssetsSyncStatusPayload extends ManageEngineAssetSyncSettingsRecord {
+  isSyncing: boolean;
+  cachedAssetsCount: number;
+}
+
 export interface SdpAssetsOverviewPayload {
   connector: {
     id: string;
@@ -1665,6 +1684,8 @@ export interface SdpAssetsOverviewPayload {
   };
   fetchedAt: string;
   latencyMs: number;
+  dataSource?: 'database_cache' | 'live_sdp';
+  syncStatus?: SdpAssetsSyncStatusPayload;
   totalAvailableInSdp: number;
   loadedCount: number;
   startIndex: number;
@@ -1709,6 +1730,7 @@ export interface SdpAssetCustodyEvent {
   fromValue: string;
   toValue: string;
   isOwnershipChange: boolean;
+  source?: string;
   details: string;
 }
 
@@ -1718,6 +1740,7 @@ export interface SdpAssetCustodyHolderSpan {
   untilDisplay: string;
   changedBy: string;
   details: string;
+  source?: string;
 }
 
 export interface SdpAssetDetailPayload {
@@ -1727,7 +1750,13 @@ export interface SdpAssetDetailPayload {
   previousHolders: SdpAssetCustodyHolderSpan[];
   custodyTimeline: SdpAssetCustodyEvent[];
   allHistoryEvents: SdpAssetCustodyEvent[];
-  historySource: 'audit_history' | 'history' | 'cmdb_history' | 'inline' | 'unavailable';
+  historySource:
+    | 'audit_history'
+    | 'history'
+    | 'cmdb_history'
+    | 'inline'
+    | 'panel_sync_diff'
+    | 'unavailable';
   historySupported: boolean;
   rawFields: Array<{ label: string; value: string }>;
   warnings: string[];
@@ -1751,19 +1780,41 @@ function classifyAssetStateBucket(stateName: string): SdpAssetStateBucket {
   return 'other';
 }
 
-function extractSdpNamedValue(val: any): string {
-  if (val === null || val === undefined) return '';
+function extractSdpNamedValue(val: any, depth = 0): string {
+  if (val === null || val === undefined || depth > 3) return '';
   if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
     return String(val).trim();
   }
   if (Array.isArray(val)) {
-    return val.map(extractSdpNamedValue).filter(Boolean).join(', ');
+    return val.map((item) => extractSdpNamedValue(item, depth + 1)).filter(Boolean).join(', ');
   }
   if (typeof val === 'object') {
-    if (val.display_value !== undefined) return String(val.display_value).trim();
-    if (val.name !== undefined) return String(val.name).trim();
-    if (val.value !== undefined && typeof val.value !== 'object') return String(val.value).trim();
-    if (val.label !== undefined) return String(val.label).trim();
+    if (val.display_value !== undefined && typeof val.display_value !== 'object') {
+      return String(val.display_value).trim();
+    }
+    if (val.full_name !== undefined && typeof val.full_name !== 'object') {
+      return String(val.full_name).trim();
+    }
+    if (val.name !== undefined && typeof val.name !== 'object') {
+      return String(val.name).trim();
+    }
+    if (val.label !== undefined && typeof val.label !== 'object') {
+      return String(val.label).trim();
+    }
+    if (val.value !== undefined) {
+      if (typeof val.value !== 'object') return String(val.value).trim();
+      const nested = extractSdpNamedValue(val.value, depth + 1);
+      if (nested) return nested;
+    }
+    for (const key of ['used_by', 'user', 'owner', 'assigned_to', 'associated_user', 'department', 'state', 'site']) {
+      if (val[key] !== undefined) {
+        const nested = extractSdpNamedValue(val[key], depth + 1);
+        if (nested) return nested;
+      }
+    }
+    if (val.email_id !== undefined && typeof val.email_id !== 'object') {
+      return String(val.email_id).trim();
+    }
   }
   return '';
 }
@@ -1956,7 +2007,11 @@ function normalizeSdpAsset(raw: any): SdpAssetItem {
   };
 }
 
-function assetMatchesSearchQuery(asset: SdpAssetItem, query: string): boolean {
+function assetMatchesSearchQuery(
+  asset: SdpAssetItem,
+  query: string,
+  pastHolders?: string[]
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const fields = [
@@ -1978,9 +2033,143 @@ function assetMatchesSearchQuery(asset: SdpAssetItem, query: string): boolean {
     asset.location,
     asset.ipAddress,
     asset.macAddress,
+    ...(pastHolders || []),
     ...asset.udfPairs.map((u) => `${u.label} ${u.value}`),
   ];
   return fields.some((f) => f && f.toLowerCase().includes(q));
+}
+
+function summarizeAssetsPayload(params: {
+  connector: { id: string; name: string; slug: string; baseUrl: string };
+  assets: SdpAssetItem[];
+  fetchedAt: string;
+  latencyMs: number;
+  totalAvailableInSdp: number;
+  startIndex: number;
+  nextStartIndex: number | null;
+  hasMore: boolean;
+  truncated: boolean;
+  searchApplied: string;
+  warnings: string[];
+  dataSource: 'database_cache' | 'live_sdp';
+  syncStatus?: SdpAssetsSyncStatusPayload;
+}): SdpAssetsOverviewPayload {
+  const { assets } = params;
+  const typeMap = new Map<string, SdpAssetFacetItem>();
+  const productMap = new Map<string, SdpAssetFacetItem>();
+  const stateMap = new Map<string, SdpAssetFacetItem>();
+  const userMap = new Map<string, SdpAssetFacetItem>();
+  const deptMap = new Map<string, SdpAssetFacetItem>();
+  const siteMap = new Map<string, SdpAssetFacetItem>();
+
+  let inUse = 0;
+  let inStore = 0;
+  let underRepair = 0;
+  let disposed = 0;
+  let otherState = 0;
+  let assignedCount = 0;
+  let unassignedCount = 0;
+  let warrantyExpiringSoon = 0;
+  let warrantyExpired = 0;
+
+  for (const a of assets) {
+    if (a.state.bucket === 'in_use') inUse++;
+    else if (a.state.bucket === 'in_store') inStore++;
+    else if (a.state.bucket === 'repair') underRepair++;
+    else if (a.state.bucket === 'disposed') disposed++;
+    else otherState++;
+
+    if (a.assignedUser.isAssigned) assignedCount++;
+    else unassignedCount++;
+
+    if (a.isWarrantyExpired) warrantyExpired++;
+    else if (a.isWarrantyExpiringSoon) warrantyExpiringSoon++;
+
+    const tKey = a.assetType.toLowerCase();
+    const tPrev = typeMap.get(tKey);
+    if (tPrev) tPrev.count++;
+    else typeMap.set(tKey, { id: tKey, name: a.assetType, count: 1 });
+
+    if (a.productName) {
+      const pKey = a.productName.toLowerCase();
+      const pPrev = productMap.get(pKey);
+      if (pPrev) pPrev.count++;
+      else productMap.set(pKey, { id: pKey, name: a.productName, count: 1 });
+    }
+
+    const sKey = a.state.name.toLowerCase();
+    const sPrev = stateMap.get(sKey);
+    if (sPrev) sPrev.count++;
+    else stateMap.set(sKey, { id: a.state.id, name: a.state.name, bucket: a.state.bucket, count: 1 });
+
+    if (a.assignedUser.isAssigned) {
+      const uKey = a.assignedUser.name.toLowerCase();
+      const uPrev = userMap.get(uKey);
+      if (uPrev) uPrev.count++;
+      else {
+        userMap.set(uKey, {
+          id: a.assignedUser.id,
+          name: a.assignedUser.name,
+          email: a.assignedUser.email,
+          department: a.assignedUser.department || a.department || undefined,
+          count: 1,
+        });
+      }
+    }
+
+    if (a.department) {
+      const dKey = a.department.toLowerCase();
+      const dPrev = deptMap.get(dKey);
+      if (dPrev) dPrev.count++;
+      else deptMap.set(dKey, { id: dKey, name: a.department, count: 1 });
+    }
+
+    if (a.site) {
+      const siteKey = a.site.toLowerCase();
+      const sitePrev = siteMap.get(siteKey);
+      if (sitePrev) sitePrev.count++;
+      else siteMap.set(siteKey, { id: siteKey, name: a.site, count: 1 });
+    }
+  }
+
+  return {
+    connector: params.connector,
+    fetchedAt: params.fetchedAt,
+    latencyMs: params.latencyMs,
+    dataSource: params.dataSource,
+    ...(params.syncStatus ? { syncStatus: params.syncStatus } : {}),
+    totalAvailableInSdp: Math.max(params.totalAvailableInSdp, assets.length),
+    loadedCount: assets.length,
+    startIndex: params.startIndex,
+    nextStartIndex: params.nextStartIndex,
+    hasMore: params.hasMore,
+    truncated: params.truncated,
+    searchApplied: params.searchApplied,
+    assets,
+    summary: {
+      total: assets.length,
+      inUse,
+      inStore,
+      underRepair,
+      disposed,
+      otherState,
+      assignedCount,
+      unassignedCount,
+      uniqueUsersCount: userMap.size,
+      uniqueTypesCount: typeMap.size,
+      warrantyExpiringSoon,
+      warrantyExpired,
+    },
+    facets: {
+      types: Array.from(typeMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      products: Array.from(productMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      states: Array.from(stateMap.values()).sort((a, b) => b.count - a.count),
+      users: Array.from(userMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      departments: Array.from(deptMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      sites: Array.from(siteMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+    },
+    warnings: params.warnings,
+  };
 }
 
 export async function fetchSdpAssetsOverview(params: {
@@ -2155,7 +2344,6 @@ export async function fetchSdpAssetsOverview(params: {
     hasMore = false;
   }
 
-  // Fetch remaining pages inside this batch in pairs of 2 concurrently for fast throughput
   let currentOffsetPage = 1;
   while (currentOffsetPage < maxPages && hasMore && rawAssets.length < maxAssets) {
     const remainingMs = deadlineAt - Date.now();
@@ -2239,124 +2427,49 @@ export async function fetchSdpAssetsOverview(params: {
     assets = assets.filter((a) => assetMatchesSearchQuery(a, searchTerm));
   }
 
-  const typeMap = new Map<string, SdpAssetFacetItem>();
-  const productMap = new Map<string, SdpAssetFacetItem>();
-  const stateMap = new Map<string, SdpAssetFacetItem>();
-  const userMap = new Map<string, SdpAssetFacetItem>();
-  const deptMap = new Map<string, SdpAssetFacetItem>();
-  const siteMap = new Map<string, SdpAssetFacetItem>();
-
-  let inUse = 0;
-  let inStore = 0;
-  let underRepair = 0;
-  let disposed = 0;
-  let otherState = 0;
-  let assignedCount = 0;
-  let unassignedCount = 0;
-  let warrantyExpiringSoon = 0;
-  let warrantyExpired = 0;
-
-  for (const a of assets) {
-    if (a.state.bucket === 'in_use') inUse++;
-    else if (a.state.bucket === 'in_store') inStore++;
-    else if (a.state.bucket === 'repair') underRepair++;
-    else if (a.state.bucket === 'disposed') disposed++;
-    else otherState++;
-
-    if (a.assignedUser.isAssigned) assignedCount++;
-    else unassignedCount++;
-
-    if (a.isWarrantyExpired) warrantyExpired++;
-    else if (a.isWarrantyExpiringSoon) warrantyExpiringSoon++;
-
-    const tKey = a.assetType.toLowerCase();
-    const tPrev = typeMap.get(tKey);
-    if (tPrev) tPrev.count++;
-    else typeMap.set(tKey, { id: tKey, name: a.assetType, count: 1 });
-
-    if (a.productName) {
-      const pKey = a.productName.toLowerCase();
-      const pPrev = productMap.get(pKey);
-      if (pPrev) pPrev.count++;
-      else productMap.set(pKey, { id: pKey, name: a.productName, count: 1 });
-    }
-
-    const sKey = a.state.name.toLowerCase();
-    const sPrev = stateMap.get(sKey);
-    if (sPrev) sPrev.count++;
-    else stateMap.set(sKey, { id: a.state.id, name: a.state.name, bucket: a.state.bucket, count: 1 });
-
-    if (a.assignedUser.isAssigned) {
-      const uKey = a.assignedUser.name.toLowerCase();
-      const uPrev = userMap.get(uKey);
-      if (uPrev) uPrev.count++;
-      else {
-        userMap.set(uKey, {
-          id: a.assignedUser.id,
-          name: a.assignedUser.name,
-          email: a.assignedUser.email,
-          department: a.assignedUser.department || a.department || undefined,
-          count: 1,
-        });
-      }
-    }
-
-    if (a.department) {
-      const dKey = a.department.toLowerCase();
-      const dPrev = deptMap.get(dKey);
-      if (dPrev) dPrev.count++;
-      else deptMap.set(dKey, { id: dKey, name: a.department, count: 1 });
-    }
-
-    if (a.site) {
-      const siteKey = a.site.toLowerCase();
-      const sitePrev = siteMap.get(siteKey);
-      if (sitePrev) sitePrev.count++;
-      else siteMap.set(siteKey, { id: siteKey, name: a.site, count: 1 });
-    }
+  // Persist freshly fetched batch + track any observed custodian diffs safely in DB
+  try {
+    await recordCustodyDiffsAndUpsertAssets(connector.id, assets, {
+      markMissingInactive: !searchTerm && startIndex === 1 && !hasMore,
+      sourceTag: 'live_query',
+    });
+  } catch (persistErr: any) {
+    console.warn('[ManageEngine Assets] Non-blocking batch persist notice:', persistErr?.message || persistErr);
   }
 
-  const payload: SdpAssetsOverviewPayload = {
+  const custodySummary = await getManageEngineCustodySummaryByConnectorFromDb(connector.id).catch(() => ({}));
+  assets = assets.map((a) => {
+    const cs = custodySummary[a.id];
+    if (!cs) return a;
+    const pastHolders = cs.pastHolders.filter(
+      (h) => h.toLowerCase() !== a.assignedUser.name.toLowerCase()
+    );
+    return {
+      ...a,
+      pastHolders,
+      transferCount: cs.transferCount,
+    };
+  });
+
+  const payload = summarizeAssetsPayload({
     connector: {
       id: connector.id,
       name: connector.name,
       slug: connector.slug,
       baseUrl: connector.baseUrl,
     },
+    assets,
     fetchedAt: new Date().toISOString(),
     latencyMs: Math.max(1, Date.now() - startedAt),
     totalAvailableInSdp,
-    loadedCount: assets.length,
     startIndex,
     nextStartIndex,
     hasMore,
     truncated,
     searchApplied: searchTerm,
-    assets,
-    summary: {
-      total: assets.length,
-      inUse,
-      inStore,
-      underRepair,
-      disposed,
-      otherState,
-      assignedCount,
-      unassignedCount,
-      uniqueUsersCount: userMap.size,
-      uniqueTypesCount: typeMap.size,
-      warrantyExpiringSoon,
-      warrantyExpired,
-    },
-    facets: {
-      types: Array.from(typeMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-      products: Array.from(productMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-      states: Array.from(stateMap.values()).sort((a, b) => b.count - a.count),
-      users: Array.from(userMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-      departments: Array.from(deptMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-      sites: Array.from(siteMap.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-    },
     warnings,
-  };
+    dataSource: 'live_sdp',
+  });
 
   assetsOverviewCache.set(cacheKey, {
     expiresAt: Date.now() + ASSETS_BATCH_CACHE_TTL_MS,
@@ -2366,9 +2479,618 @@ export async function fetchSdpAssetsOverview(params: {
   return payload;
 }
 
+// ============================================================================
+// PERSISTENT ASSET CUSTODY TRACKER + DB-FIRST READER + BACKGROUND SYNC DAEMON
+// ============================================================================
+
+const activeAssetSyncJobs = new Map<string, Promise<SdpAssetsSyncStatusPayload>>();
+let assetSyncDaemonTimer: NodeJS.Timeout | null = null;
+let assetSyncStartupTimer: NodeJS.Timeout | null = null;
+
+function sanitizeSyncErrorMessage(raw: unknown): string {
+  const txt = String(raw || '').trim();
+  if (!txt) return 'Unknown ManageEngine sync error';
+  return txt
+    .replace(/authtoken\s*[:=]\s*\S+/gi, 'authtoken=[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(password|secret|token|key)\s*[:=]\s*["']?[^\s"';,]+["']?/gi, '$1=[REDACTED]')
+    .slice(0, 600);
+}
+
+function makeCustodyEventHashId(
+  connectorId: string,
+  assetId: string,
+  parts: Array<string | number | null | undefined>
+): string {
+  const digest = crypto
+    .createHash('sha1')
+    .update(`${connectorId}|${assetId}|${parts.map((p) => String(p ?? '')).join('|')}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `${connectorId.slice(0, 48)}::${assetId.slice(0, 48)}::${digest}`;
+}
+
+async function recordCustodyDiffsAndUpsertAssets(
+  connectorId: string,
+  freshAssets: SdpAssetItem[],
+  opts: { markMissingInactive?: boolean; sourceTag?: string }
+): Promise<void> {
+  if (!freshAssets || freshAssets.length === 0) return;
+
+  const existingSnapshot = await getManageEngineAssetsCacheFromDb(connectorId);
+  const existingById = new Map<string, SdpAssetItem>();
+  for (const prev of existingSnapshot.assets) {
+    if (prev && prev.id) existingById.set(String(prev.id), prev as SdpAssetItem);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowDisplay = nowIso.slice(0, 16).replace('T', ' ');
+  const diffEvents: ManageEngineAssetCustodyHistoryRecord[] = [];
+
+  for (const nextAsset of freshAssets) {
+    const prevAsset = existingById.get(nextAsset.id);
+    if (!prevAsset) continue;
+
+    const prevHolder = prevAsset.assignedUser?.isAssigned
+      ? String(prevAsset.assignedUser.name || '').trim()
+      : 'Unassigned';
+    const nextHolder = nextAsset.assignedUser?.isAssigned
+      ? String(nextAsset.assignedUser.name || '').trim()
+      : 'Unassigned';
+
+    if (prevHolder.toLowerCase() !== nextHolder.toLowerCase()) {
+      const eventTimeIso = nextAsset.updatedAt || nowIso;
+      const eventTimeMs = nextAsset.updatedAtMs || nowMs;
+      const displayTime = nextAsset.updatedDisplay || nowDisplay;
+      diffEvents.push({
+        id: makeCustodyEventHashId(connectorId, nextAsset.id, [
+          'panel_sync_diff',
+          prevHolder.toLowerCase(),
+          nextHolder.toLowerCase(),
+          eventTimeMs,
+        ]),
+        connectorId,
+        assetId: nextAsset.id,
+        assetTag: nextAsset.assetTag || nextAsset.barcode || '',
+        assetName: nextAsset.name || '',
+        timestamp: eventTimeIso,
+        timestampMs: eventTimeMs,
+        displayTime,
+        action: 'Custodian Changed',
+        changedBy: 'Panel Background Sync',
+        fieldName: 'Used By',
+        fromValue: prevHolder,
+        toValue: nextHolder,
+        isOwnershipChange: true,
+        source: 'panel_sync_diff',
+        details: `Custodian changed from "${prevHolder}" to "${nextHolder}" (observed via ${opts.sourceTag || 'sync'}).`,
+      });
+    }
+  }
+
+  if (diffEvents.length > 0) {
+    await appendManageEngineAssetCustodyEventsInDb(connectorId, diffEvents);
+  }
+
+  await upsertManageEngineAssetsCacheInDb(connectorId, freshAssets, {
+    markMissingInactive: Boolean(opts.markMissingInactive),
+  });
+}
+
+export async function getManageEngineAssetSyncStatus(
+  connectorId: string
+): Promise<SdpAssetsSyncStatusPayload> {
+  const [settings, cached] = await Promise.all([
+    getManageEngineAssetSyncSettingsFromDb(connectorId),
+    getManageEngineAssetsCacheFromDb(connectorId),
+  ]);
+  const isSyncing = activeAssetSyncJobs.has(connectorId);
+  return {
+    ...settings,
+    lastSyncStatus: isSyncing ? 'running' : settings.lastSyncStatus,
+    isSyncing,
+    cachedAssetsCount: cached.assets.length,
+  };
+}
+
+export async function updateManageEngineAssetSyncSettings(params: {
+  connectorId: string;
+  autoSyncEnabled?: boolean;
+  syncIntervalMinutes?: number;
+  maxRetryAttempts?: number;
+  updatedBy?: string;
+}): Promise<SdpAssetsSyncStatusPayload> {
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const current = await getManageEngineAssetSyncSettingsFromDb(connector.id);
+  const autoSyncEnabled =
+    params.autoSyncEnabled !== undefined ? Boolean(params.autoSyncEnabled) : current.autoSyncEnabled;
+  const rawInterval =
+    params.syncIntervalMinutes !== undefined
+      ? Number(params.syncIntervalMinutes)
+      : current.syncIntervalMinutes;
+  const syncIntervalMinutes =
+    Number.isFinite(rawInterval) && rawInterval >= 0
+      ? Math.min(1440, Math.round(rawInterval))
+      : current.syncIntervalMinutes;
+  const rawRetries =
+    params.maxRetryAttempts !== undefined
+      ? Number(params.maxRetryAttempts)
+      : current.maxRetryAttempts;
+  const maxRetryAttempts =
+    Number.isFinite(rawRetries) && rawRetries >= 1
+      ? Math.min(5, Math.round(rawRetries))
+      : current.maxRetryAttempts;
+
+  const baseRefMs = current.lastSyncCompletedAt
+    ? Date.parse(current.lastSyncCompletedAt)
+    : Date.now();
+  const nextSyncAt =
+    autoSyncEnabled && syncIntervalMinutes > 0
+      ? new Date(
+          Math.max(
+            Date.now() + 5_000,
+            (Number.isFinite(baseRefMs) ? baseRefMs : Date.now()) + syncIntervalMinutes * 60_000
+          )
+        ).toISOString()
+      : null;
+
+  await upsertManageEngineAssetSyncSettingsInDb(connector.id, {
+    autoSyncEnabled,
+    syncIntervalMinutes,
+    maxRetryAttempts,
+    nextSyncAt,
+    updatedBy: params.updatedBy || current.updatedBy || null,
+  });
+
+  return getManageEngineAssetSyncStatus(connector.id);
+}
+
+async function runConnectorAssetFullSyncInternal(params: {
+  connectorId: string;
+  trigger: 'auto' | 'manual' | 'startup';
+}): Promise<SdpAssetsSyncStatusPayload> {
+  const { connectorId, trigger } = params;
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'ManageEngine ServiceDesk Plus connector was not found or is disabled.',
+      404,
+      'کانکتور ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const settings = await getManageEngineAssetSyncSettingsFromDb(connectorId);
+  const maxAttempts = Math.max(1, Math.min(5, settings.maxRetryAttempts || 3));
+  const startedAtMs = Date.now();
+  const startedIso = new Date(startedAtMs).toISOString();
+
+  await upsertManageEngineAssetSyncSettingsInDb(connectorId, {
+    lastSyncStartedAt: startedIso,
+    lastSyncStatus: 'running',
+    lastSyncTrigger: trigger,
+    lastSyncError: null,
+  });
+
+  const extractAssetRows = (data: any): any[] => {
+    if (!data || typeof data !== 'object') return [];
+    if (Array.isArray(data.assets)) return data.assets;
+    if (Array.isArray(data.cmdb_assets)) return data.cmdb_assets;
+    if (data.asset && typeof data.asset === 'object') return [data.asset];
+    return [];
+  };
+
+  const shouldFallbackQuery = (resp: InvokeExternalApiResponse<any>): boolean => {
+    if (!resp.ok) {
+      return (
+        resp.httpCode === 400 ||
+        resp.httpCode === 404 ||
+        resp.httpCode === 406 ||
+        resp.httpCode === 412 ||
+        resp.httpCode === 415
+      );
+    }
+    const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+    return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
+  };
+
+  type SyncQueryMode = 'with_count' | 'minimal' | 'bare';
+
+  const invokeSyncPageWithRetry = async (
+    mode: SyncQueryMode,
+    cursorStart: number,
+    rowCount: number,
+    attempts = 2
+  ): Promise<InvokeExternalApiResponse<any>> => {
+    const query =
+      mode === 'with_count'
+        ? buildSdpInputQuery({ row_count: rowCount, start_index: cursorStart, get_total_count: true })
+        : mode === 'minimal'
+        ? buildSdpInputQuery({ row_count: rowCount, start_index: cursorStart })
+        : undefined;
+
+    let lastErr: any = null;
+    for (let tryIdx = 1; tryIdx <= attempts; tryIdx++) {
+      try {
+        const resp = await invokeExternalApiConnector<any>(connector.id, {
+          method: 'GET',
+          relativePath: '/api/v3/assets',
+          ...(query ? { query } : {}),
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: 16_000,
+        });
+        if (resp.ok || (resp.httpCode >= 400 && resp.httpCode < 500)) {
+          return resp;
+        }
+        lastErr = new SdpApiServiceError(
+          `ManageEngine SDP returned HTTP ${resp.httpCode}`,
+          502
+        );
+      } catch (err: any) {
+        lastErr = err;
+      }
+      if (tryIdx < attempts) {
+        await new Promise((r) => setTimeout(r, 1000 * tryIdx));
+      }
+    }
+    throw lastErr || new Error('Sync page request failed');
+  };
+
+  let lastFailure: any = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const pageSize = 100;
+    const rawAssets: any[] = [];
+    const seenIds = new Set<string>();
+    let activeMode: SyncQueryMode = 'with_count';
+    let totalAvailableInSdp = 0;
+    let completedCleanly = false;
+    let partialWarning: string | null = null;
+
+    try {
+      let firstResp = await invokeSyncPageWithRetry('with_count', 1, pageSize, 2);
+      if (shouldFallbackQuery(firstResp)) {
+        activeMode = 'minimal';
+        firstResp = await invokeSyncPageWithRetry('minimal', 1, pageSize, 2);
+        if (shouldFallbackQuery(firstResp)) {
+          activeMode = 'bare';
+          firstResp = await invokeSyncPageWithRetry('bare', 1, pageSize, 2);
+        }
+      }
+
+      const firstErr = extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText);
+      if (!firstResp.ok || firstErr || !firstResp.data) {
+        const failErr = buildSdpResponseFailure(
+          firstResp,
+          connector.baseUrl,
+          'Background sync failed to query ManageEngine ServiceDesk Plus',
+          'همگام‌سازی پس‌زمینه دارایی‌ها از ServiceDesk Plus ناموفق بود',
+          connector.authType
+        );
+        // Do not retry credential/permission errors immediately
+        if (firstResp.httpCode === 401 || firstResp.httpCode === 403 || /auth|token/i.test(failErr.message)) {
+          lastFailure = failErr;
+          break;
+        }
+        throw failErr;
+      }
+
+      const pageLoopMode: SyncQueryMode = activeMode === 'with_count' ? 'minimal' : activeMode;
+      const firstRows = extractAssetRows(firstResp.data);
+      const firstListInfo = firstResp.data.list_info || {};
+      const parsedTotal = Number(firstListInfo.total_count || 0);
+      totalAvailableInSdp = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : 0;
+
+      for (const r of firstRows) {
+        const aid = String(r?.id ?? r?.asset_id ?? r?.resource_id ?? '').trim();
+        if (!aid || seenIds.has(aid)) continue;
+        seenIds.add(aid);
+        rawAssets.push(r);
+      }
+
+      let cursor = 1 + firstRows.length;
+      let hasMore =
+        activeMode !== 'bare' &&
+        firstRows.length > 0 &&
+        (firstListInfo.has_more_rows === true ||
+          (firstListInfo.has_more_rows !== false && firstRows.length >= pageSize));
+
+      if (totalAvailableInSdp > 0 && cursor - 1 >= totalAvailableInSdp) {
+        hasMore = false;
+      }
+
+      const MAX_PAGES = 400; // Up to 40,000 assets safely
+      let pageCounter = 1;
+
+      while (hasMore && pageCounter < MAX_PAGES) {
+        const batchStarts: number[] = [];
+        for (let p = 0; p < 2 && pageCounter < MAX_PAGES; p++) {
+          const candidate = 1 + pageCounter * pageSize;
+          if (totalAvailableInSdp > 0 && candidate > totalAvailableInSdp) break;
+          batchStarts.push(candidate);
+          pageCounter++;
+        }
+        if (batchStarts.length === 0) {
+          hasMore = false;
+          break;
+        }
+
+        try {
+          const responses = await Promise.all(
+            batchStarts.map((cs) => invokeSyncPageWithRetry(pageLoopMode, cs, pageSize, 2))
+          );
+          let stopPaging = false;
+          for (let i = 0; i < responses.length; i++) {
+            const pResp = responses[i];
+            const pStart = batchStarts[i];
+            const pRows = extractAssetRows(pResp.data);
+            if (!pResp.ok || pRows.length === 0) {
+              if (!pResp.ok) {
+                partialWarning = `Stopped at cursor ${pStart} (HTTP ${pResp.httpCode})`;
+              }
+              hasMore = false;
+              stopPaging = true;
+              break;
+            }
+            let addedOnPage = 0;
+            for (const r of pRows) {
+              const aid = String(r?.id ?? r?.asset_id ?? r?.resource_id ?? '').trim();
+              if (!aid || seenIds.has(aid)) continue;
+              seenIds.add(aid);
+              rawAssets.push(r);
+              addedOnPage++;
+            }
+            const pInfo = pResp.data.list_info || {};
+            if (Number(pInfo.total_count || 0) > 0 && totalAvailableInSdp === 0) {
+              totalAvailableInSdp = Number(pInfo.total_count);
+            }
+            cursor = Math.max(cursor, pStart + pRows.length);
+            const pageMore =
+              addedOnPage > 0 &&
+              (pInfo.has_more_rows === true ||
+                (pInfo.has_more_rows !== false && pRows.length >= pageSize));
+            if (!pageMore || (totalAvailableInSdp > 0 && cursor - 1 >= totalAvailableInSdp)) {
+              hasMore = false;
+              stopPaging = true;
+              break;
+            }
+          }
+          if (stopPaging) break;
+          await new Promise((r) => setTimeout(r, 25));
+        } catch (batchErr: any) {
+          const classified = classifySdpConnectionError(batchErr, connector.baseUrl);
+          partialWarning = classified.message;
+          break;
+        }
+      }
+
+      completedCleanly = !partialWarning;
+      const normalizedAssets = rawAssets.map(normalizeSdpAsset);
+      await recordCustodyDiffsAndUpsertAssets(connectorId, normalizedAssets, {
+        markMissingInactive: completedCleanly && normalizedAssets.length > 0,
+        sourceTag: `background_sync:${trigger}`,
+      });
+
+      // Clear legacy short memory cache so callers read fresh data consistently
+      invalidateSdpOverviewCache(connectorId);
+
+      const completedMs = Date.now();
+      const latestSettings = await getManageEngineAssetSyncSettingsFromDb(connectorId);
+      const nextSyncAt =
+        latestSettings.autoSyncEnabled && latestSettings.syncIntervalMinutes > 0
+          ? new Date(completedMs + latestSettings.syncIntervalMinutes * 60_000).toISOString()
+          : null;
+
+      await upsertManageEngineAssetSyncSettingsInDb(connectorId, {
+        lastSyncCompletedAt: new Date(completedMs).toISOString(),
+        lastSyncStatus: partialWarning ? 'partial' : 'success',
+        lastSyncTrigger: trigger,
+        lastSyncError: partialWarning ? sanitizeSyncErrorMessage(partialWarning) : null,
+        lastSyncDurationMs: Math.max(1, completedMs - startedAtMs),
+        lastSyncedCount: normalizedAssets.length,
+        totalAvailableInSdp: Math.max(totalAvailableInSdp, normalizedAssets.length),
+        consecutiveFailures: 0,
+        nextSyncAt,
+      });
+
+      return getManageEngineAssetSyncStatus(connectorId);
+    } catch (err: any) {
+      lastFailure = classifySdpConnectionError(err, connector.baseUrl);
+      if (attempt < maxAttempts) {
+        const backoffMs = 1500 * Math.pow(2, attempt - 1);
+        await new Promise((r) => setTimeout(r, backoffMs));
+      }
+    }
+  }
+
+  const failedMs = Date.now();
+  const latestSettings = await getManageEngineAssetSyncSettingsFromDb(connectorId);
+  const retryDelayMin = Math.min(
+    latestSettings.syncIntervalMinutes > 0 ? latestSettings.syncIntervalMinutes : 15,
+    5
+  );
+  const nextSyncAt =
+    latestSettings.autoSyncEnabled && latestSettings.syncIntervalMinutes > 0
+      ? new Date(failedMs + retryDelayMin * 60_000).toISOString()
+      : null;
+
+  await upsertManageEngineAssetSyncSettingsInDb(connectorId, {
+    lastSyncCompletedAt: new Date(failedMs).toISOString(),
+    lastSyncStatus: 'error',
+    lastSyncTrigger: trigger,
+    lastSyncError: sanitizeSyncErrorMessage(lastFailure?.message || 'Sync failed'),
+    lastSyncDurationMs: Math.max(1, failedMs - startedAtMs),
+    consecutiveFailures: (latestSettings.consecutiveFailures || 0) + 1,
+    nextSyncAt,
+  });
+
+  return getManageEngineAssetSyncStatus(connectorId);
+}
+
+export function triggerManageEngineAssetsSync(params: {
+  connectorId: string;
+  trigger?: 'auto' | 'manual' | 'startup';
+}): Promise<SdpAssetsSyncStatusPayload> {
+  const { connectorId, trigger = 'manual' } = params;
+  const existingJob = activeAssetSyncJobs.get(connectorId);
+  if (existingJob) {
+    return existingJob;
+  }
+  const job = runConnectorAssetFullSyncInternal({ connectorId, trigger }).finally(() => {
+    if (activeAssetSyncJobs.get(connectorId) === job) {
+      activeAssetSyncJobs.delete(connectorId);
+    }
+  });
+  activeAssetSyncJobs.set(connectorId, job);
+  return job;
+}
+
+export async function getManageEngineAssetsOverviewFromDb(params: {
+  connectorId: string;
+  search?: string;
+}): Promise<SdpAssetsOverviewPayload | null> {
+  const startedAt = Date.now();
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const [cached, syncStatus, custodySummary] = await Promise.all([
+    getManageEngineAssetsCacheFromDb(connector.id),
+    getManageEngineAssetSyncStatus(connector.id),
+    getManageEngineCustodySummaryByConnectorFromDb(connector.id).catch(() => ({})),
+  ]);
+
+  if (cached.assets.length === 0) {
+    return null;
+  }
+
+  const searchTerm = String(params.search || '').trim();
+  let enrichedAssets: SdpAssetItem[] = cached.assets.map((raw) => {
+    const a = raw as SdpAssetItem;
+    const cs = custodySummary[a.id];
+    const pastHolders = cs
+      ? cs.pastHolders.filter((h) => h.toLowerCase() !== a.assignedUser.name.toLowerCase())
+      : [];
+    return {
+      ...a,
+      pastHolders,
+      transferCount: cs?.transferCount ?? 0,
+    };
+  });
+
+  if (searchTerm) {
+    enrichedAssets = enrichedAssets.filter((a) =>
+      assetMatchesSearchQuery(a, searchTerm, a.pastHolders)
+    );
+  }
+
+  const warnings: string[] = [];
+  if (syncStatus.lastSyncStatus === 'error' && syncStatus.lastSyncError) {
+    warnings.push(
+      `Last background sync encountered an error (${syncStatus.lastSyncError}); showing preserved internal database snapshot.`
+    );
+  }
+
+  return summarizeAssetsPayload({
+    connector: {
+      id: connector.id,
+      name: connector.name,
+      slug: connector.slug,
+      baseUrl: connector.baseUrl,
+    },
+    assets: enrichedAssets,
+    fetchedAt: cached.lastSyncedAt || syncStatus.lastSyncCompletedAt || new Date().toISOString(),
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    totalAvailableInSdp: Math.max(syncStatus.totalAvailableInSdp || 0, cached.assets.length),
+    startIndex: 1,
+    nextStartIndex: null,
+    hasMore: false,
+    truncated: false,
+    searchApplied: searchTerm,
+    warnings,
+    dataSource: 'database_cache',
+    syncStatus,
+  });
+}
+
+export function startManageEngineAssetsSyncDaemon(): void {
+  if (assetSyncDaemonTimer) return;
+
+  const runDueSyncs = async (isStartupPass: boolean) => {
+    try {
+      const connectors = await listAvailableSdpConnectors();
+      if (connectors.length === 0) return;
+
+      for (const conn of connectors) {
+        if (activeAssetSyncJobs.has(conn.id)) continue;
+        const status = await getManageEngineAssetSyncStatus(conn.id);
+        if (!status.autoSyncEnabled) continue;
+
+        if (isStartupPass) {
+          // Only trigger startup sync immediately if DB is empty OR already past nextSyncAt
+          const isDue =
+            status.cachedAssetsCount === 0 ||
+            (status.syncIntervalMinutes > 0 &&
+              (!status.nextSyncAt || Date.now() >= Date.parse(status.nextSyncAt)));
+          if (isDue) {
+            triggerManageEngineAssetsSync({
+              connectorId: conn.id,
+              trigger: status.cachedAssetsCount === 0 ? 'startup' : 'auto',
+            }).catch((err) => {
+              console.warn(`[ManageEngine Assets Sync] Startup sync notice (${conn.name}):`, err?.message || err);
+            });
+          }
+        } else {
+          if (status.syncIntervalMinutes <= 0) continue;
+          const nextMs = status.nextSyncAt ? Date.parse(status.nextSyncAt) : 0;
+          const lastMs = status.lastSyncCompletedAt ? Date.parse(status.lastSyncCompletedAt) : 0;
+          const dueByNext = nextMs > 0 ? Date.now() >= nextMs : Date.now() - lastMs >= status.syncIntervalMinutes * 60_000;
+          if (dueByNext) {
+            triggerManageEngineAssetsSync({ connectorId: conn.id, trigger: 'auto' }).catch((err) => {
+              console.warn(`[ManageEngine Assets Sync] Scheduled sync notice (${conn.name}):`, err?.message || err);
+            });
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('[ManageEngine Assets Sync Daemon] Scheduler notice:', err?.message || err);
+    }
+  };
+
+  assetSyncStartupTimer = setTimeout(() => {
+    void runDueSyncs(true);
+  }, 12_000);
+  if (typeof assetSyncStartupTimer.unref === 'function') {
+    assetSyncStartupTimer.unref();
+  }
+
+  assetSyncDaemonTimer = setInterval(() => {
+    void runDueSyncs(false);
+  }, 30_000);
+  if (typeof assetSyncDaemonTimer.unref === 'function') {
+    assetSyncDaemonTimer.unref();
+  }
+}
+
 function isCustodyFieldOrAction(fieldName: string, action: string, details: string): boolean {
   const combined = `${fieldName} ${action} ${details}`.toLowerCase();
-  return /(used[\s_-]?by|assigned[\s_-]?to|associated[\s_-]?user|owner|owned[\s_-]?by|custodian|custody|\buser\b|assign|unassign|transfer|handover|loan)/i.test(
+  return /(used[\s_-]?by|assigned[\s_-]?to|associated[\s_-]?(?:to|user)?|owner(?:ship)?|owned[\s_-]?by|custodian|custody|requester|workstation[\s_-]?user|\buser\b|assign|unassign|disassociat|associat|transfer|handover|loan|allocat|کاربر|تحویل|استفاده[\s‌]?کننده|مالک)/i.test(
     combined
   );
 }
@@ -2385,28 +3107,55 @@ function parseAssetHistoryItems(rawRows: any[]): SdpAssetCustodyEvent[] {
         item.created_time ??
         item.updated_time ??
         item.modified_time ??
+        item.audit_time ??
         item.time ??
         item.timestamp
     );
-    const changedBy = String(
-      item.performed_by?.name ??
-        item.changed_by?.name ??
-        item.user?.name ??
-        item.technician?.name ??
+    const changedBy =
+      extractSdpNamedValue(
         item.performed_by ??
-        item.changed_by ??
-        'System'
+          item.changed_by ??
+          item.updated_by ??
+          item.created_by ??
+          item.actor ??
+          item.user ??
+          item.technician
+      ) || 'System';
+    const action = String(
+      item.action ?? item.operation ?? item.audit_type ?? item.type ?? 'Updated'
     ).trim();
-    const action = String(item.action ?? item.operation ?? item.type ?? 'Updated').trim();
 
-    // Some SDP history entries nest field changes inside item.changes or item.history_diff
-    const nestedChanges = Array.isArray(item.changes)
+    // Support both array and key->value map shapes for nested SDP diffs
+    const nestedListRaw = Array.isArray(item.changes)
       ? item.changes
       : Array.isArray(item.history_diff)
       ? item.history_diff
       : Array.isArray(item.fields)
       ? item.fields
+      : Array.isArray(item.modified_fields)
+      ? item.modified_fields
       : null;
+
+    const nestedMapRaw =
+      !nestedListRaw &&
+      item.changes &&
+      typeof item.changes === 'object' &&
+      !Array.isArray(item.changes)
+        ? Object.entries(item.changes).map(([k, v]: [string, any]) => ({
+            field: k,
+            ...(v && typeof v === 'object' ? v : { new_value: v }),
+          }))
+        : !nestedListRaw &&
+          item.diff &&
+          typeof item.diff === 'object' &&
+          !Array.isArray(item.diff)
+        ? Object.entries(item.diff).map(([k, v]: [string, any]) => ({
+            field: k,
+            ...(v && typeof v === 'object' ? v : { new_value: v }),
+          }))
+        : null;
+
+    const nestedChanges = nestedListRaw || nestedMapRaw;
 
     if (nestedChanges && nestedChanges.length > 0) {
       for (let subIdx = 0; subIdx < nestedChanges.length; subIdx++) {
@@ -2414,8 +3163,12 @@ function parseAssetHistoryItems(rawRows: any[]): SdpAssetCustodyEvent[] {
         const fieldName = String(
           ch?.field ?? ch?.field_name ?? ch?.column ?? ch?.display_name ?? action
         ).trim();
-        const fromValue = extractSdpNamedValue(ch?.old_value ?? ch?.from_value ?? ch?.old ?? ch?.previous);
-        const toValue = extractSdpNamedValue(ch?.new_value ?? ch?.to_value ?? ch?.new ?? ch?.current);
+        const fromValue = extractSdpNamedValue(
+          ch?.old_value ?? ch?.from_value ?? ch?.old ?? ch?.previous ?? ch?.previous_value
+        );
+        const toValue = extractSdpNamedValue(
+          ch?.new_value ?? ch?.to_value ?? ch?.new ?? ch?.current ?? ch?.current_value
+        );
         const details = htmlToSafePlainText(
           ch?.description ?? ch?.message ?? item.description ?? item.message ?? '',
           500
@@ -2446,26 +3199,34 @@ function parseAssetHistoryItems(rawRows: any[]): SdpAssetCustodyEvent[] {
       item.field ?? item.field_name ?? item.column ?? item.entity ?? action
     ).trim();
     let fromValue = extractSdpNamedValue(
-      item.old_value ?? item.from_value ?? item.old_user ?? item.previous_value
+      item.old_value ?? item.from_value ?? item.old_user ?? item.previous_value ?? item.old
     );
     let toValue = extractSdpNamedValue(
-      item.new_value ?? item.to_value ?? item.new_user ?? item.current_value
+      item.new_value ?? item.to_value ?? item.new_user ?? item.current_value ?? item.new
     );
     const details = htmlToSafePlainText(
-      item.description ?? item.message ?? item.remarks ?? item.comments ?? '',
+      item.description ?? item.message ?? item.remarks ?? item.comments ?? item.summary ?? '',
       600
     );
 
-    // Extract "from X to Y" pattern if SDP embeds narrative text instead of separate fields
     if (!fromValue && !toValue && details) {
-      const m = details.match(/(?:changed|assigned|moved|transferred)\s+from\s+["']?([^"']+?)["']?\s+to\s+["']?([^"'.]+)["']?/i);
-      if (m) {
-        fromValue = m[1].trim();
-        toValue = m[2].trim();
+      const fromToMatch = details.match(
+        /(?:changed|updated|assigned|moved|transferred|replaced)\s+from\s*[:\-]?\s*["']?([^"']+?)["']?\s+to\s*[:\-]?\s*["']?([^"'.\n]+)["']?/i
+      );
+      if (fromToMatch) {
+        fromValue = fromToMatch[1].trim();
+        toValue = fromToMatch[2].trim();
       } else {
-        const assignMatch = details.match(/(?:assigned|issued)\s+to\s+["']?([^"'.]+)["']?/i);
-        if (assignMatch) {
-          toValue = assignMatch[1].trim();
+        const disassocMatch = details.match(
+          /(?:disassociated|unassigned|removed(?:\s+user)?)\s+(?:from\s+)?(?:user\s*[:\-]?\s*)?["']?([^"'.\n]+)["']?/i
+        );
+        const assocMatch = details.match(
+          /(?:associated|assigned|issued|allocated|handed\s+over)\s+(?:to\s+)?(?:user\s*[:\-]?\s*)?["']?([^"'.\n]+)["']?/i
+        );
+        if (disassocMatch) {
+          fromValue = disassocMatch[1].trim();
+        } else if (assocMatch) {
+          toValue = assocMatch[1].trim();
         }
       }
     }
@@ -2489,6 +3250,67 @@ function parseAssetHistoryItems(rawRows: any[]): SdpAssetCustodyEvent[] {
   }
 
   return events.sort((a, b) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0));
+}
+
+function deriveHolderSpansFromTimeline(
+  custodyTimeline: SdpAssetCustodyEvent[],
+  currentAsset?: SdpAssetItem
+): SdpAssetCustodyHolderSpan[] {
+  const chronologicalCustody = [...custodyTimeline].sort(
+    (a, b) => (a.timestampMs ?? 0) - (b.timestampMs ?? 0)
+  );
+  const holderSpans: SdpAssetCustodyHolderSpan[] = [];
+  const isBlankHolder = (v: string) =>
+    !v || /^(none|unassigned|-|null|n\/a|—)$/i.test(v.trim());
+
+  for (let i = 0; i < chronologicalCustody.length; i++) {
+    const ev = chronologicalCustody[i];
+    const nextEv = chronologicalCustody[i + 1];
+    const fromClean = ev.fromValue.trim();
+    const toClean = ev.toValue.trim();
+
+    if (!isBlankHolder(fromClean)) {
+      const prevSpan = holderSpans[holderSpans.length - 1];
+      if (!prevSpan) {
+        holderSpans.push({
+          holderName: fromClean,
+          fromDisplay: '',
+          untilDisplay: ev.displayTime || ev.timestamp || '',
+          changedBy: ev.changedBy,
+          details: ev.details,
+          source: ev.source,
+        });
+      } else if (
+        prevSpan.holderName.toLowerCase() === fromClean.toLowerCase() &&
+        prevSpan.untilDisplay === 'CURRENT'
+      ) {
+        prevSpan.untilDisplay = ev.displayTime || ev.timestamp || '';
+      }
+    }
+
+    if (!isBlankHolder(toClean)) {
+      holderSpans.push({
+        holderName: toClean,
+        fromDisplay: ev.displayTime || ev.timestamp || '',
+        untilDisplay: nextEv ? nextEv.displayTime || nextEv.timestamp || '' : 'CURRENT',
+        changedBy: ev.changedBy,
+        details: ev.details,
+        source: ev.source,
+      });
+    }
+  }
+
+  // If current asset is assigned and timeline ended on an older transfer or had only one older unassigned transition, ensure latest span accurately marks CURRENT when applicable
+  if (
+    holderSpans.length > 0 &&
+    currentAsset?.assignedUser.isAssigned &&
+    holderSpans[holderSpans.length - 1].holderName.toLowerCase() ===
+      currentAsset.assignedUser.name.toLowerCase()
+  ) {
+    holderSpans[holderSpans.length - 1].untilDisplay = 'CURRENT';
+  }
+
+  return [...holderSpans].reverse();
 }
 
 export async function fetchSdpAssetDetail(params: {
@@ -2515,7 +3337,36 @@ export async function fetchSdpAssetDetail(params: {
   }
 
   const warnings: string[] = [];
-  let assetResp: InvokeExternalApiResponse<any>;
+
+  const fetchHistoryEndpointWithFallback = async (relativePath: string) => {
+    const withQuery = await invokeExternalApiConnector<any>(connector.id, {
+      method: 'GET',
+      relativePath,
+      query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
+      headers: { Accept: SDP_ACCEPT_HEADER },
+      timeoutMs: 9000,
+    }).catch(() => null);
+
+    if (
+      withQuery &&
+      !withQuery.ok &&
+      (withQuery.httpCode === 400 ||
+        withQuery.httpCode === 404 ||
+        withQuery.httpCode === 406 ||
+        withQuery.httpCode === 412)
+    ) {
+      const bare = await invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: 9000,
+      }).catch(() => null);
+      if (bare && bare.ok) return bare;
+    }
+    return withQuery;
+  };
+
+  let assetResp: InvokeExternalApiResponse<any> | null = null;
   let auditResp: InvokeExternalApiResponse<any> | null = null;
   let historyResp: InvokeExternalApiResponse<any> | null = null;
 
@@ -2527,22 +3378,48 @@ export async function fetchSdpAssetDetail(params: {
         headers: { Accept: SDP_ACCEPT_HEADER },
         timeoutMs: 14000,
       }),
-      invokeExternalApiConnector<any>(connector.id, {
-        method: 'GET',
-        relativePath: `/api/v3/assets/${encodeURIComponent(cleanId)}/audit_history`,
-        query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
-        headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 10000,
-      }).catch(() => null),
-      invokeExternalApiConnector<any>(connector.id, {
-        method: 'GET',
-        relativePath: `/api/v3/assets/${encodeURIComponent(cleanId)}/history`,
-        query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
-        headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 10000,
-      }).catch(() => null),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/audit_history`),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/history`),
     ]);
   } catch (err: any) {
+    // Fallback gracefully to internal DB snapshot + custody log if live SDP is temporarily unreachable
+    const [cachedDb, dbEvents] = await Promise.all([
+      getManageEngineAssetsCacheFromDb(connector.id),
+      getManageEngineAssetCustodyEventsFromDb(connector.id, cleanId),
+    ]);
+    const cachedAsset = cachedDb.assets.find((a) => String(a?.id) === cleanId) as SdpAssetItem | undefined;
+    if (cachedAsset) {
+      const classifiedErr = classifySdpConnectionError(err, connector.baseUrl);
+      const events: SdpAssetCustodyEvent[] = dbEvents.map((e) => ({
+        id: e.id,
+        timestamp: e.timestamp,
+        timestampMs: e.timestampMs,
+        displayTime: e.displayTime,
+        action: e.action,
+        changedBy: e.changedBy,
+        fieldName: e.fieldName,
+        fromValue: e.fromValue,
+        toValue: e.toValue,
+        isOwnershipChange: e.isOwnershipChange,
+        source: e.source,
+        details: e.details,
+      }));
+      const custodyTimeline = events.filter((ev) => ev.isOwnershipChange);
+      return {
+        asset: cachedAsset,
+        currentHolder: cachedAsset.assignedUser.isAssigned ? cachedAsset.assignedUser.name : 'Unassigned',
+        currentHolderEmail: cachedAsset.assignedUser.email || '',
+        previousHolders: deriveHolderSpansFromTimeline(custodyTimeline, cachedAsset),
+        custodyTimeline,
+        allHistoryEvents: events,
+        historySource: events.length > 0 ? 'panel_sync_diff' : 'unavailable',
+        historySupported: events.length > 0,
+        rawFields: [],
+        warnings: [
+          `ManageEngine SDP live lookup unavailable (${classifiedErr.message}); showing preserved database record and saved custody history.`,
+        ],
+      };
+    }
     throw classifySdpConnectionError(err, connector.baseUrl);
   }
 
@@ -2560,6 +3437,14 @@ export async function fetchSdpAssetDetail(params: {
 
   const asset = normalizeSdpAsset(rawAsset);
 
+  // Also record any custodian transition detected vs cached DB snapshot right away!
+  try {
+    await recordCustodyDiffsAndUpsertAssets(connector.id, [asset], {
+      markMissingInactive: false,
+      sourceTag: 'asset_inspect',
+    });
+  } catch {}
+
   const pickHistoryArray = (resp: InvokeExternalApiResponse<any> | null): any[] => {
     if (!resp || !resp.ok || !resp.data || extractSdpResponseError(resp.data, resp.httpCode, resp.rawText)) {
       return [];
@@ -2567,6 +3452,7 @@ export async function fetchSdpAssetDetail(params: {
     const d = resp.data;
     const candidates = [
       d.audit_history,
+      d.audit_histories,
       d.asset_audit_history,
       d.history,
       d.histories,
@@ -2590,10 +3476,31 @@ export async function fetchSdpAssetDetail(params: {
     }
   }
 
+  // Try pluralized audit_histories / histories if SDP build uses plural paths
+  if (rawHistoryRows.length === 0) {
+    const [pluralAudit, pluralHist] = await Promise.all([
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/audit_histories`),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/histories`),
+    ]);
+    const pa = pickHistoryArray(pluralAudit);
+    const ph = pickHistoryArray(pluralHist);
+    if (pa.length > 0) {
+      rawHistoryRows = pa;
+      historySource = 'audit_history';
+    } else if (ph.length > 0) {
+      rawHistoryRows = ph;
+      historySource = 'history';
+    }
+  }
+
   // Inline history fallback if embedded on rawAsset
   if (rawHistoryRows.length === 0) {
     const inlineCandidate =
-      rawAsset.audit_history ?? rawAsset.history ?? rawAsset.ownership_history ?? null;
+      rawAsset.audit_history ??
+      rawAsset.history ??
+      rawAsset.ownership_history ??
+      rawAsset.associated_users ??
+      null;
     if (Array.isArray(inlineCandidate) && inlineCandidate.length > 0) {
       rawHistoryRows = inlineCandidate;
       historySource = 'inline';
@@ -2602,74 +3509,119 @@ export async function fetchSdpAssetDetail(params: {
 
   // CMDB CI history fallback if asset references a CI ID
   if (rawHistoryRows.length === 0 && asset.ciId) {
-    try {
-      const ciHistResp = await invokeExternalApiConnector<any>(connector.id, {
-        method: 'GET',
-        relativePath: `/api/v3/cmdb/cis/${encodeURIComponent(asset.ciId)}/audit_history`,
-        query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
-        headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 9000,
-      });
-      const ciRows = pickHistoryArray(ciHistResp);
-      if (ciRows.length > 0) {
-        rawHistoryRows = ciRows;
-        historySource = 'cmdb_history';
-      }
-    } catch {
-      // keep existing status cleanly
+    const ciHistResp = await fetchHistoryEndpointWithFallback(
+      `/api/v3/cmdb/cis/${encodeURIComponent(asset.ciId)}/audit_history`
+    );
+    const ciRows = pickHistoryArray(ciHistResp);
+    if (ciRows.length > 0) {
+      rawHistoryRows = ciRows;
+      historySource = 'cmdb_history';
     }
   }
 
-  const auditHttpOk = Boolean(auditResp && auditResp.ok && !extractSdpResponseError(auditResp.data, auditResp.httpCode, auditResp.rawText));
-  const histHttpOk = Boolean(historyResp && historyResp.ok && !extractSdpResponseError(historyResp.data, historyResp.httpCode, historyResp.rawText));
-  const historySupported = historySource !== 'unavailable' || auditHttpOk || histHttpOk;
+  const parsedLiveEvents = parseAssetHistoryItems(rawHistoryRows).map((ev) => ({
+    ...ev,
+    source: historySource === 'unavailable' ? 'sdp_audit' : historySource,
+  }));
+
+  // Persist live SDP audit history rows deterministically to internal DB
+  if (parsedLiveEvents.length > 0) {
+    try {
+      const dbRecords: ManageEngineAssetCustodyHistoryRecord[] = parsedLiveEvents.map((ev) => ({
+        id: makeCustodyEventHashId(connector.id, cleanId, [
+          ev.timestampMs ?? ev.displayTime,
+          ev.action,
+          ev.fieldName,
+          ev.fromValue,
+          ev.toValue,
+          ev.changedBy,
+        ]),
+        connectorId: connector.id,
+        assetId: cleanId,
+        assetTag: asset.assetTag || asset.barcode || '',
+        assetName: asset.name || '',
+        timestamp: ev.timestamp,
+        timestampMs: ev.timestampMs,
+        displayTime: ev.displayTime,
+        action: ev.action,
+        changedBy: ev.changedBy,
+        fieldName: ev.fieldName,
+        fromValue: ev.fromValue,
+        toValue: ev.toValue,
+        isOwnershipChange: ev.isOwnershipChange,
+        source: ev.source || 'sdp_audit',
+        details: ev.details,
+      }));
+      await appendManageEngineAssetCustodyEventsInDb(connector.id, dbRecords);
+    } catch {}
+  }
+
+  // Merge live SDP events + persisted DB custody transitions (e.g. panel_sync_diff + earlier saved SDP history)
+  const storedDbEvents = await getManageEngineAssetCustodyEventsFromDb(connector.id, cleanId).catch(
+    () => [] as ManageEngineAssetCustodyHistoryRecord[]
+  );
+
+  const mergedEventMap = new Map<string, SdpAssetCustodyEvent>();
+  const makeSignatureKey = (e: {
+    timestampMs: number | null;
+    fieldName: string;
+    fromValue: string;
+    toValue: string;
+    action: string;
+  }) =>
+    `${e.timestampMs ?? 0}|${e.fieldName.toLowerCase()}|${e.fromValue.toLowerCase()}|${e.toValue.toLowerCase()}|${e.action.toLowerCase()}`;
+
+  for (const ev of parsedLiveEvents) {
+    mergedEventMap.set(makeSignatureKey(ev), ev);
+  }
+  for (const dbEv of storedDbEvents) {
+    const key = makeSignatureKey(dbEv);
+    if (!mergedEventMap.has(key)) {
+      mergedEventMap.set(key, {
+        id: dbEv.id,
+        timestamp: dbEv.timestamp,
+        timestampMs: dbEv.timestampMs,
+        displayTime: dbEv.displayTime,
+        action: dbEv.action,
+        changedBy: dbEv.changedBy,
+        fieldName: dbEv.fieldName,
+        fromValue: dbEv.fromValue,
+        toValue: dbEv.toValue,
+        isOwnershipChange: dbEv.isOwnershipChange,
+        source: dbEv.source,
+        details: dbEv.details,
+      });
+    }
+  }
+
+  const allHistoryEvents = Array.from(mergedEventMap.values()).sort(
+    (a, b) => (b.timestampMs ?? 0) - (a.timestampMs ?? 0)
+  );
+  const custodyTimeline = allHistoryEvents.filter((ev) => ev.isOwnershipChange);
+  const previousHolders = deriveHolderSpansFromTimeline(custodyTimeline, asset);
+
+  const auditHttpOk = Boolean(
+    auditResp &&
+      auditResp.ok &&
+      !extractSdpResponseError(auditResp.data, auditResp.httpCode, auditResp.rawText)
+  );
+  const histHttpOk = Boolean(
+    historyResp &&
+      historyResp.ok &&
+      !extractSdpResponseError(historyResp.data, historyResp.httpCode, historyResp.rawText)
+  );
+  if (historySource === 'unavailable' && allHistoryEvents.length > 0) {
+    historySource = 'panel_sync_diff';
+  }
+  const historySupported =
+    historySource !== 'unavailable' || auditHttpOk || histHttpOk || allHistoryEvents.length > 0;
 
   if (!historySupported) {
     const code = auditResp?.httpCode || historyResp?.httpCode || 404;
     warnings.push(
-      `ManageEngine ServiceDesk Plus did not expose an Asset Audit History endpoint for this instance/role (HTTP ${code}). Current holder information is live, while past custody transitions require SDP Audit History API access.`
+      `ManageEngine ServiceDesk Plus did not expose an Asset Audit History endpoint (HTTP ${code}). The panel automatically tracks future custodian transfers cleanly across syncs.`
     );
   }
-
-  const allHistoryEvents = parseAssetHistoryItems(rawHistoryRows);
-  const custodyTimeline = allHistoryEvents.filter((ev) => ev.isOwnershipChange);
-
-  // Derive chronological previous holders list from custodyTimeline (oldest -> newest)
-  const chronologicalCustody = [...custodyTimeline].sort(
-    (a, b) => (a.timestampMs ?? 0) - (b.timestampMs ?? 0)
-  );
-  const holderSpans: SdpAssetCustodyHolderSpan[] = [];
-  for (let i = 0; i < chronologicalCustody.length; i++) {
-    const ev = chronologicalCustody[i];
-    const nextEv = chronologicalCustody[i + 1];
-    const fromClean = ev.fromValue.trim();
-    const toClean = ev.toValue.trim();
-    if (
-      fromClean &&
-      !/^(none|unassigned|-|null)$/i.test(fromClean) &&
-      holderSpans.length === 0
-    ) {
-      holderSpans.push({
-        holderName: fromClean,
-        fromDisplay: '',
-        untilDisplay: ev.displayTime || ev.timestamp || '',
-        changedBy: ev.changedBy,
-        details: ev.details,
-      });
-    }
-    if (toClean && !/^(none|unassigned|-|null)$/i.test(toClean)) {
-      holderSpans.push({
-        holderName: toClean,
-        fromDisplay: ev.displayTime || ev.timestamp || '',
-        untilDisplay: nextEv ? nextEv.displayTime || nextEv.timestamp || '' : 'CURRENT',
-        changedBy: ev.changedBy,
-        details: ev.details,
-      });
-    }
-  }
-
-  // Reverse so newest holder comes first, and deduplicate exact consecutive repeats if needed
-  const previousHolders = [...holderSpans].reverse();
 
   // Extract additional hardware/inventory metadata from rawAsset safely
   const rawFields: Array<{ label: string; value: string }> = [];

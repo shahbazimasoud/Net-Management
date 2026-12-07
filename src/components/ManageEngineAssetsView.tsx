@@ -31,12 +31,14 @@ import {
   ArrowRightLeft,
   ServerCog,
   Clock,
+  Database,
 } from 'lucide-react';
 import {
   AccessPolicy,
   SdpAssetDetailPayload,
   SdpAssetItem,
   SdpAssetsOverviewPayload,
+  SdpAssetsSyncStatus,
   SdpConnectorSummary,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -44,9 +46,12 @@ import { isTabAllowed } from '../services/settingsStorage';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import {
+  fetchManageEngineAssetSyncStatus,
   fetchManageEngineSdpAssetDetail,
   fetchManageEngineSdpAssetsOverview,
   fetchManageEngineSdpConnectors,
+  triggerManageEngineAssetManualSync,
+  updateManageEngineAssetSyncSettings,
 } from '../services/api';
 import {
   buildAssetsInventoryHtmlReport,
@@ -256,6 +261,8 @@ function recomputeAssetsOverview(
     connector: latestBatch.connector,
     fetchedAt: latestBatch.fetchedAt,
     latencyMs: cumulativeLatencyMs,
+    dataSource: latestBatch.dataSource,
+    syncStatus: latestBatch.syncStatus,
     totalAvailableInSdp,
     loadedCount: mergedAssets.length,
     startIndex: 1,
@@ -321,6 +328,12 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [streamStatus, setStreamStatus] = useState<AssetStreamStatus>('idle');
   const [streamError, setStreamError] = useState<string | null>(null);
 
+  // Persistent DB Sync & Scheduler State
+  const [syncStatus, setSyncStatus] = useState<SdpAssetsSyncStatus | null>(null);
+  const [savingSyncSettings, setSavingSyncSettings] = useState(false);
+  const [syncTriggerLoading, setSyncTriggerLoading] = useState(false);
+  const [auditFilterMode, setAuditFilterMode] = useState<'all' | 'custody'>('all');
+
   // Interactive Search & Filters
   const [searchMode, setSearchMode] = useState<SearchFocusMode>('all');
   const [searchText, setSearchText] = useState('');
@@ -352,6 +365,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   isEnRef.current = isEn;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
+  const syncPollTimerRef = useRef<number | null>(null);
+  const wasSyncingRef = useRef(false);
 
   // Streaming refs (keep cancellation & chunk accumulation immune to renders/tab switches)
   const streamGenRef = useRef(0);
@@ -395,11 +410,15 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     }, 4500);
   }, []);
 
-  // Cleanup active stream on unmount
+  // Cleanup active stream and sync poll timer on unmount
   useEffect(() => {
     return () => {
       streamGenRef.current += 1;
       streamAbortRef.current?.abort();
+      if (syncPollTimerRef.current !== null) {
+        window.clearInterval(syncPollTimerRef.current);
+        syncPollTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -577,6 +596,9 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
         if (gen !== streamGenRef.current || controller.signal.aborted) return;
 
         const firstBatch = res.overview;
+        if (firstBatch.syncStatus) {
+          setSyncStatus(firstBatch.syncStatus);
+        }
         for (const item of firstBatch.assets) {
           if (!streamSeenIdsRef.current.has(item.id)) {
             streamSeenIdsRef.current.add(item.id);
@@ -643,6 +665,17 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     [canAccessView, continueAssetStream, selectedConnectorId, serverSearchQuery]
   );
 
+  const refreshSyncStatus = useCallback(async (connectorId: string) => {
+    if (!connectorId) return null;
+    try {
+      const res = await fetchManageEngineAssetSyncStatus(connectorId);
+      setSyncStatus(res.syncStatus);
+      return res.syncStatus;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const handlePauseStream = useCallback(() => {
     streamGenRef.current += 1;
     streamAbortRef.current?.abort();
@@ -667,9 +700,134 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
 
   useEffect(() => {
     if (!selectedConnectorId || !canAccessView) return;
-    void loadAssets();
+    wasSyncingRef.current = false;
+    void loadAssets({ force: false });
+    void refreshSyncStatus(selectedConnectorId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedConnectorId, canAccessView]);
+
+  // Poll sync status cleanly only while a background/manual DB sync is actively running
+  useEffect(() => {
+    if (syncPollTimerRef.current !== null) {
+      window.clearInterval(syncPollTimerRef.current);
+      syncPollTimerRef.current = null;
+    }
+    if (!selectedConnectorId || !canAccessView) return;
+
+    if (syncStatus?.isSyncing) {
+      wasSyncingRef.current = true;
+      syncPollTimerRef.current = window.setInterval(async () => {
+        const latest = await refreshSyncStatus(selectedConnectorId);
+        if (latest && !latest.isSyncing) {
+          if (syncPollTimerRef.current !== null) {
+            window.clearInterval(syncPollTimerRef.current);
+            syncPollTimerRef.current = null;
+          }
+          wasSyncingRef.current = false;
+          await loadAssets({ force: false, silent: true });
+          if (latest.lastSyncStatus === 'error') {
+            showTimedNotice(
+              isEnRef.current
+                ? `Sync finished with warning: ${latest.lastSyncError || 'check SDP connectivity'}`
+                : `همگام‌سازی با خطا مواجه شد: ${latest.lastSyncError || 'اتصال SDP را بررسی کنید'}`
+            );
+          } else {
+            showTimedNotice(
+              isEnRef.current
+                ? `Database synced (${latest.cachedAssetsCount} assets saved).`
+                : `همگام‌سازی کامل شد (${latest.cachedAssetsCount} دارایی در دیتابیس ذخیره شد).`
+            );
+          }
+        }
+      }, 2200);
+    }
+
+    return () => {
+      if (syncPollTimerRef.current !== null) {
+        window.clearInterval(syncPollTimerRef.current);
+        syncPollTimerRef.current = null;
+      }
+    };
+  }, [
+    canAccessView,
+    loadAssets,
+    refreshSyncStatus,
+    selectedConnectorId,
+    showTimedNotice,
+    syncStatus?.isSyncing,
+  ]);
+
+  const handleManualSync = useCallback(async () => {
+    if (!selectedConnectorId || syncTriggerLoading || syncStatus?.isSyncing) return;
+    setSyncTriggerLoading(true);
+    try {
+      const res = await triggerManageEngineAssetManualSync(selectedConnectorId);
+      setSyncStatus(res.syncStatus);
+      if (res.syncStatus.isSyncing) {
+        wasSyncingRef.current = true;
+        showTimedNotice(
+          isEnRef.current
+            ? 'Background database sync started — polling progress automatically...'
+            : 'همگام‌سازی دستی در پس‌زمینه شروع شد — پس از پایان به‌طور خودکار بارگذاری می‌شود...'
+        );
+      } else {
+        await loadAssets({ force: false, silent: true });
+        if (res.syncStatus.lastSyncStatus === 'error') {
+          showTimedNotice(
+            isEnRef.current
+              ? `Sync error: ${res.syncStatus.lastSyncError || 'failed'}`
+              : `خطای همگام‌سازی: ${res.syncStatus.lastSyncError || 'ناموفق'}`
+          );
+        } else {
+          showTimedNotice(
+            isEnRef.current
+              ? `Manual sync complete (${res.syncStatus.cachedAssetsCount} assets in DB).`
+              : `همگام‌سازی دستی با موفقیت انجام شد (${res.syncStatus.cachedAssetsCount} دارایی در دیتابیس).`
+          );
+        }
+      }
+    } catch (err: any) {
+      showTimedNotice(
+        isEnRef.current
+          ? err?.message || 'Failed to start ManageEngine assets manual sync.'
+          : err?.errorFa || err?.message || 'خطا در اجرای همگام‌سازی دستی دارایی‌ها.'
+      );
+    } finally {
+      setSyncTriggerLoading(false);
+    }
+  }, [loadAssets, selectedConnectorId, showTimedNotice, syncStatus?.isSyncing, syncTriggerLoading]);
+
+  const handleUpdateSyncSchedule = useCallback(
+    async (patch: { autoSyncEnabled?: boolean; syncIntervalMinutes?: number }) => {
+      if (!selectedConnectorId || savingSyncSettings) return;
+      setSavingSyncSettings(true);
+      try {
+        const res = await updateManageEngineAssetSyncSettings({
+          connectorId: selectedConnectorId,
+          ...patch,
+        });
+        setSyncStatus(res.syncStatus);
+        showTimedNotice(
+          isEnRef.current
+            ? res.syncStatus.autoSyncEnabled && res.syncStatus.syncIntervalMinutes > 0
+              ? `Auto-sync saved: every ${res.syncStatus.syncIntervalMinutes} min.`
+              : 'Auto-sync schedule disabled (manual sync mode).'
+            : res.syncStatus.autoSyncEnabled && res.syncStatus.syncIntervalMinutes > 0
+            ? `همگام‌سازی خودکار ذخیره شد: هر ${res.syncStatus.syncIntervalMinutes} دقیقه.`
+            : 'همگام‌سازی خودکار غیرفعال شد (حالت دستی).'
+        );
+      } catch (err: any) {
+        showTimedNotice(
+          isEnRef.current
+            ? err?.message || 'Failed to save auto-sync schedule.'
+            : err?.errorFa || err?.message || 'خطا در ذخیره تنظیمات همگام‌سازی خودکار.'
+        );
+      } finally {
+        setSavingSyncSettings(false);
+      }
+    },
+    [savingSyncSettings, selectedConnectorId, showTimedNotice]
+  );
 
   // Open Asset Detail & Fetch Custody History
   const handleInspectAsset = useCallback(
@@ -778,11 +936,13 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       }
 
       if (!q) return true;
+      const pastHoldersText = (a.pastHolders || []).join(' ').toLowerCase();
       if (searchMode === 'user') {
         return (
           a.assignedUser.name.toLowerCase().includes(q) ||
           (a.assignedUser.email || '').toLowerCase().includes(q) ||
-          a.department.toLowerCase().includes(q)
+          a.department.toLowerCase().includes(q) ||
+          pastHoldersText.includes(q)
         );
       }
       if (searchMode === 'type') {
@@ -799,7 +959,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
           a.barcode.toLowerCase().includes(q) ||
           a.serialNumber.toLowerCase().includes(q) ||
           a.id.toLowerCase().includes(q) ||
-          a.name.toLowerCase().includes(q)
+          a.name.toLowerCase().includes(q) ||
+          pastHoldersText.includes(q)
         );
       }
       return (
@@ -815,7 +976,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
         (a.assignedUser.email || '').toLowerCase().includes(q) ||
         a.department.toLowerCase().includes(q) ||
         a.site.toLowerCase().includes(q) ||
-        a.ipAddress.toLowerCase().includes(q)
+        a.ipAddress.toLowerCase().includes(q) ||
+        pastHoldersText.includes(q)
       );
     });
 
@@ -1283,14 +1445,50 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void loadAssets({ force: true, silent: Boolean(overview) })}
+              onClick={() => void loadAssets({ force: false, silent: Boolean(overview) })}
               disabled={!selectedConnectorId || loading || refreshing}
+              title={
+                isEn
+                  ? 'Reload saved snapshot from panel internal database (no repeated SDP fetch)'
+                  : 'بارگذاری سریع از دیتابیس داخلی پنل بدون درخواست تکراری به سرور SDP'
+              }
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${btnSecondaryCls}`}
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin text-teal-500' : ''}`}
               />
-              <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
+              <span>{isEn ? 'Reload DB' : 'تازه‌سازی'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleManualSync()}
+              disabled={!selectedConnectorId || syncTriggerLoading || Boolean(syncStatus?.isSyncing)}
+              title={
+                isEn
+                  ? 'Manually sync latest assets and custody changes from ManageEngine SDP into internal DB'
+                  : 'اجرای همگام‌سازی دستی و دریافت آخرین تغییرات اقلام و تحویل‌گیرندگان به دیتابیس پنل'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                syncStatus?.isSyncing || syncTriggerLoading
+                  ? 'bg-teal-600/20 border border-teal-500/40 text-teal-500'
+                  : btnSecondaryCls
+              }`}
+            >
+              <Database
+                className={`w-3.5 h-3.5 text-teal-500 ${
+                  syncStatus?.isSyncing || syncTriggerLoading ? 'animate-pulse' : ''
+                }`}
+              />
+              <span>
+                {syncStatus?.isSyncing || syncTriggerLoading
+                  ? isEn
+                    ? 'Syncing...'
+                    : 'در حال همگام‌سازی...'
+                  : isEn
+                  ? 'Sync Now'
+                  : 'همگام‌سازی دستی'}
+              </span>
             </button>
 
             {overview && filteredAssets.length > 0 && (
@@ -1343,6 +1541,150 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Persistent Database Cache & Background Auto-Sync Bar */}
+        {selectedConnectorId && (
+          <div
+            className={`mt-3.5 pt-3 border-t flex flex-wrap items-center justify-between gap-2.5 text-xs ${
+              isLightMode ? 'border-slate-200/80' : 'border-slate-800/80'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+              <span
+                className={`inline-flex items-center gap-1.5 font-semibold ${
+                  syncStatus?.isSyncing
+                    ? 'text-teal-500'
+                    : syncStatus?.lastSyncStatus === 'error'
+                    ? 'text-amber-500'
+                    : overview?.dataSource === 'database_cache'
+                    ? isLightMode
+                      ? 'text-emerald-700'
+                      : 'text-emerald-400'
+                    : textMuted
+                }`}
+              >
+                {syncStatus?.isSyncing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Database className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {syncStatus?.isSyncing
+                    ? isEn
+                      ? 'Background Syncing to Panel DB...'
+                      : 'در حال همگام‌سازی پس‌زمینه با دیتابیس پنل...'
+                    : overview?.dataSource === 'database_cache'
+                    ? isEn
+                      ? `Loaded from Internal DB (${overview.loadedCount.toLocaleString('en-US')})`
+                      : `خوانده‌شده از دیتابیس داخلی پنل (${overview.loadedCount.toLocaleString('fa-IR')})`
+                    : isEn
+                    ? 'Internal Database Sync'
+                    : 'همگام‌سازی دیتابیس داخلی'}
+                </span>
+              </span>
+
+              {syncStatus?.lastSyncCompletedAt && (
+                <span className={`font-mono text-[11px] ${textMuted}`}>
+                  {isEn ? 'Last sync:' : 'آخرین همگام‌سازی:'}{' '}
+                  {formatDisplayDateTime(syncStatus.lastSyncCompletedAt, '', isEn)}
+                </span>
+              )}
+
+              {syncStatus?.autoSyncEnabled &&
+                syncStatus.syncIntervalMinutes > 0 &&
+                syncStatus.nextSyncAt && (
+                  <span className={`font-mono text-[11px] ${textMuted}`}>
+                    {isEn ? 'Next:' : 'بعدی:'}{' '}
+                    {formatDisplayDateTime(syncStatus.nextSyncAt, '', isEn)}
+                  </span>
+                )}
+
+              {syncStatus?.lastSyncStatus === 'error' && syncStatus.lastSyncError && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-rose-500">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-[320px]">{syncStatus.lastSyncError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleManualSync()}
+                    className="underline font-semibold cursor-pointer hover:opacity-80"
+                  >
+                    {isEn ? 'Retry' : 'تلاش مجدد'}
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <FieldInfoTooltip
+                title={isEn ? 'Persistent Database Sync & Custody Tracker' : 'همگام‌سازی دیتابیس و ردیابی تحویل'}
+                infoWhatEn="Stores ManageEngine assets and ownership transitions inside the panel's internal PostgreSQL database so login, logout, browser refresh, and server restarts never require re-fetching."
+                infoWhatFa="لیست اقلام و سوابق تغییر تحویل‌گیرنده در دیتابیس داخلی پنل ذخیره می‌شود تا پس از خروج، ورود مجدد، Refresh مرورگر یا ریستارت سرور، اطلاعات بدون معطلی نمایش داده شوند."
+                infoWhyEn="Eliminates waiting after login, protects against temporary SDP downtime, and automatically logs user-to-user custody transfers on every sync."
+                infoWhyFa="از انتظار مجدد کاربران پس از لاگین جلوگیری می‌کند و با هر همگام‌سازی، جابجایی اقلام بین نفرات را در تاریخچه تحویل ثبت می‌نماید."
+                infoExampleEn="Set interval to Every 15 min for automatic background updates, or click Sync Now anytime."
+                infoExampleFa="بازه را روی «هر ۱۵ دقیقه» بگذارید یا هر زمان خواستید دکمه «همگام‌سازی دستی» را بزنید."
+                isEn={isEn}
+                isLightMode={isLightMode}
+              />
+
+              <button
+                type="button"
+                disabled={savingSyncSettings}
+                onClick={() =>
+                  void handleUpdateSyncSchedule({
+                    autoSyncEnabled: !(syncStatus?.autoSyncEnabled ?? true),
+                    syncIntervalMinutes:
+                      !(syncStatus?.autoSyncEnabled ?? true) &&
+                      (syncStatus?.syncIntervalMinutes || 0) === 0
+                        ? 15
+                        : syncStatus?.syncIntervalMinutes,
+                  })
+                }
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                  syncStatus?.autoSyncEnabled && (syncStatus?.syncIntervalMinutes ?? 15) > 0
+                    ? 'bg-teal-600/15 border-teal-500/40 text-teal-500'
+                    : btnSecondaryCls
+                }`}
+              >
+                {syncStatus?.autoSyncEnabled && (syncStatus?.syncIntervalMinutes ?? 15) > 0
+                  ? isEn
+                    ? 'Auto-Sync: ON'
+                    : 'خودکار: فعال'
+                  : isEn
+                  ? 'Auto-Sync: OFF'
+                  : 'خودکار: غیرفعال'}
+              </button>
+
+              <select
+                aria-label={isEn ? 'Auto-sync interval (minutes)' : 'بازه همگام‌سازی خودکار (دقیقه)'}
+                disabled={savingSyncSettings}
+                value={
+                  syncStatus?.autoSyncEnabled === false
+                    ? 0
+                    : syncStatus?.syncIntervalMinutes ?? 15
+                }
+                onChange={(e) => {
+                  const mins = Number(e.target.value);
+                  void handleUpdateSyncSchedule({
+                    autoSyncEnabled: mins > 0,
+                    syncIntervalMinutes: mins,
+                  });
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${inputCls}`}
+              >
+                <option value={0}>{isEn ? 'Manual only (0m)' : 'فقط دستی (۰ دقیقه)'}</option>
+                <option value={5}>{isEn ? 'Every 5 min' : 'هر ۵ دقیقه'}</option>
+                <option value={10}>{isEn ? 'Every 10 min' : 'هر ۱۰ دقیقه'}</option>
+                <option value={15}>{isEn ? 'Every 15 min' : 'هر ۱۵ دقیقه'}</option>
+                <option value={30}>{isEn ? 'Every 30 min' : 'هر ۳۰ دقیقه'}</option>
+                <option value={60}>{isEn ? 'Every 1 hour' : 'هر ۱ ساعت'}</option>
+                <option value={240}>{isEn ? 'Every 4 hours' : 'هر ۴ ساعت'}</option>
+                <option value={720}>{isEn ? 'Every 12 hours' : 'هر ۱۲ ساعت'}</option>
+                <option value={1440}>{isEn ? 'Every 24 hours' : 'هر ۲۴ ساعت'}</option>
+              </select>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Timed Feedback Notice */}
@@ -2154,6 +2496,12 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                   {isEn ? 'Unassigned' : 'بدون تحویل‌گیرنده'}
                                 </span>
                               )}
+                              {asset.pastHolders && asset.pastHolders.length > 0 && (
+                                <div className={`text-[10.5px] mt-0.5 truncate max-w-[200px] ${textMuted}`}>
+                                  {isEn ? 'Prior:' : 'قبلی:'} {asset.pastHolders.slice(0, 2).join(', ')}
+                                  {asset.pastHolders.length > 2 ? ` (+${asset.pastHolders.length - 2})` : ''}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <div>{asset.department || '—'}</div>
@@ -2195,6 +2543,11 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                               >
                                 <History className="w-3 h-3 text-teal-500" />
                                 <span>{isEn ? 'Custody & Details' : 'سوابق تحویل'}</span>
+                                {(asset.transferCount || 0) > 0 && (
+                                  <span className="font-mono text-[10px] px-1 rounded bg-teal-500/15 text-teal-500">
+                                    {asset.transferCount}
+                                  </span>
+                                )}
                               </button>
                             </td>
                           </tr>
@@ -2844,7 +3197,20 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                             </span>
                           </div>
                           <span className={`text-[11px] font-mono ${textMuted}`}>
-                            {isEn ? 'Source:' : 'منبع:'} {assetDetail.historySource}
+                            {isEn ? 'Source:' : 'منبع:'}{' '}
+                            {assetDetail.historySource === 'panel_sync_diff'
+                              ? isEn
+                                ? 'Panel DB Sync Custody Tracker'
+                                : 'ردیاب همگام‌سازی دیتابیس پنل'
+                              : assetDetail.historySource === 'audit_history'
+                              ? isEn
+                                ? 'ManageEngine Audit History'
+                                : 'تاریخچه ممیزی ManageEngine'
+                              : assetDetail.historySource === 'cmdb_history'
+                              ? isEn
+                                ? 'ManageEngine CMDB History'
+                                : 'تاریخچه CMDB در ManageEngine'
+                              : assetDetail.historySource}
                           </span>
                         </div>
 
@@ -2855,8 +3221,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                 ? 'No previous user reassignment events recorded in ManageEngine SDP for this asset.'
                                 : 'هیچ سابقه تغییر تحویل‌گیرنده قبلی برای این دارایی در تاریخچه ManageEngine ثبت نشده است.'
                               : isEn
-                              ? 'Live audit history could not be retrieved from this SDP endpoint/role; only current custodian information is shown above.'
-                              : 'سرور SDP دسترسی یا مسیر Audit History را برای این توکن/نسخه بازنگرداند؛ اطلاعات تحویل‌گیرنده فعلی در کادر بالا نمایش داده شده است.'}
+                              ? 'Live audit history could not be retrieved from this SDP endpoint/role; future custodian changes across syncs are automatically recorded here.'
+                              : 'سرور SDP دسترسی یا مسیر Audit History را بازنگرداند؛ از این پس تمام جابجایی‌های کاربر در همگام‌سازی‌های بعدی به‌طور خودکار در این جدول ثبت می‌شوند.'}
                           </div>
                         ) : (
                           <div className="overflow-x-auto">
@@ -2885,7 +3251,16 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                 {assetDetail.previousHolders.map((h, i) => (
                                   <tr key={`${h.holderName}-${i}`} className={rowHoverCls}>
                                     <td className="py-2 px-2.5 font-mono">{i + 1}</td>
-                                    <td className="py-2 px-2.5 font-semibold">{h.holderName}</td>
+                                    <td className="py-2 px-2.5 font-semibold">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span>{h.holderName}</span>
+                                        {h.source === 'panel_sync_diff' && (
+                                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-500">
+                                            {isEn ? 'Sync Diff' : 'همگام‌سازی'}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
                                     <td className="py-2 px-2.5 font-mono whitespace-nowrap">
                                       {h.fromDisplay || '—'}
                                     </td>
@@ -2931,13 +3306,44 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                       {/* Full Audit Events Timeline */}
                       {assetDetail.allHistoryEvents.length > 0 && (
                         <div className={`rounded-xl border p-4 space-y-2.5 ${subSurfaceBg}`}>
-                          <div className={`text-xs font-bold flex items-center gap-2 ${textPrimary}`}>
-                            <Clock className="w-4 h-4 text-indigo-400" />
-                            <span>
-                              {isEn
-                                ? `Full Audit Log (${assetDetail.allHistoryEvents.length})`
-                                : `گزارش کامل تغییرات ثبت‌شده (${assetDetail.allHistoryEvents.length})`}
-                            </span>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className={`text-xs font-bold flex items-center gap-2 ${textPrimary}`}>
+                              <Clock className="w-4 h-4 text-indigo-400" />
+                              <span>
+                                {isEn
+                                  ? `Full Audit Log (${assetDetail.allHistoryEvents.length})`
+                                  : `گزارش کامل تغییرات ثبت‌شده (${assetDetail.allHistoryEvents.length})`}
+                              </span>
+                            </div>
+
+                            <div className="inline-flex items-center gap-1 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => setAuditFilterMode('custody')}
+                                className={`px-2 py-1 rounded-md border font-semibold cursor-pointer ${
+                                  auditFilterMode === 'custody'
+                                    ? 'bg-teal-600 border-teal-600 text-white'
+                                    : btnSecondaryCls
+                                }`}
+                              >
+                                {isEn
+                                  ? `Custody Only (${assetDetail.custodyTimeline.length})`
+                                  : `فقط تغییرات تحویل (${assetDetail.custodyTimeline.length})`}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setAuditFilterMode('all')}
+                                className={`px-2 py-1 rounded-md border font-semibold cursor-pointer ${
+                                  auditFilterMode === 'all'
+                                    ? 'bg-teal-600 border-teal-600 text-white'
+                                    : btnSecondaryCls
+                                }`}
+                              >
+                                {isEn
+                                  ? `All Events (${assetDetail.allHistoryEvents.length})`
+                                  : `همه رویدادها (${assetDetail.allHistoryEvents.length})`}
+                              </button>
+                            </div>
                           </div>
                           <div className="overflow-x-auto max-h-64">
                             <table className="w-full text-xs border-collapse">
@@ -2951,12 +3357,22 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                 </tr>
                               </thead>
                               <tbody>
-                                {assetDetail.allHistoryEvents.map((ev) => (
+                                {(auditFilterMode === 'custody'
+                                  ? assetDetail.custodyTimeline
+                                  : assetDetail.allHistoryEvents
+                                ).map((ev) => (
                                   <tr key={ev.id} className={rowHoverCls}>
                                     <td className="py-2 px-2.5 font-mono whitespace-nowrap">
                                       {formatDisplayDateTime(ev.timestamp, ev.displayTime, isEn)}
                                     </td>
-                                    <td className="py-2 px-2.5 font-medium">{ev.fieldName}</td>
+                                    <td className="py-2 px-2.5 font-medium">
+                                      <span>{ev.fieldName}</span>
+                                      {ev.isOwnershipChange && (
+                                        <span className="ms-1.5 text-[10px] px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-500 font-semibold">
+                                          {isEn ? 'Custody' : 'تحویل'}
+                                        </span>
+                                      )}
+                                    </td>
                                     <td className="py-2 px-2.5">{ev.fromValue || '—'}</td>
                                     <td className="py-2 px-2.5 font-semibold">{ev.toValue || '—'}</td>
                                     <td className="py-2 px-2.5">{ev.changedBy}</td>

@@ -791,6 +791,10 @@ import {
   createSdpTicket,
   fetchSdpAssetsOverview,
   fetchSdpAssetDetail,
+  getManageEngineAssetsOverviewFromDb,
+  getManageEngineAssetSyncStatus,
+  updateManageEngineAssetSyncSettings,
+  triggerManageEngineAssetsSync,
   SdpApiServiceError,
 } from './manageEngineSdpService';
 import {
@@ -33142,6 +33146,20 @@ apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) =>
       connectorId = list[0].id;
     }
 
+    // Read directly from internal PostgreSQL / DB store by default so login/logout/F5 never re-fetch SDP
+    if (!forceRefresh && startIndex === 1) {
+      const dbOverview = await getManageEngineAssetsOverviewFromDb({
+        connectorId,
+        search: search || undefined,
+      });
+      if (dbOverview) {
+        return res.json({
+          success: true,
+          overview: dbOverview,
+        });
+      }
+    }
+
     const overview = await fetchSdpAssetsOverview({
       connectorId,
       startIndex,
@@ -33149,9 +33167,17 @@ apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) =>
       search: search || undefined,
       forceRefresh,
     });
+
+    const syncStatus = await getManageEngineAssetSyncStatus(connectorId).catch(() => undefined);
+
+    // If catalog has more pages and no filtered search is active, populate full DB in background
+    if (!search && overview.hasMore && !syncStatus?.isSyncing) {
+      void triggerManageEngineAssetsSync({ connectorId, trigger: 'startup' }).catch(() => {});
+    }
+
     return res.json({
       success: true,
-      overview,
+      overview: syncStatus ? { ...overview, syncStatus } : overview,
     });
   } catch (err: any) {
     const status = err instanceof SdpApiServiceError ? err.status : 500;
@@ -33166,6 +33192,221 @@ apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) =>
         err instanceof SdpApiServiceError
           ? err.errorFa
           : errMsg || 'خطا در دریافت لیست دارایی‌ها از ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/assets/sync/status', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_assets');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const syncStatus = await getManageEngineAssetSyncStatus(connectorId);
+    return res.json({
+      success: true,
+      syncStatus,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to read ManageEngine asset sync status';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa: 'خطا در دریافت وضعیت همگام‌سازی دارایی‌های ManageEngine.',
+    });
+  }
+});
+
+apiRouter.put('/manageengine-sdp/assets/sync/settings', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_assets');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.body?.connectorId || req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const autoSyncEnabled =
+      req.body?.autoSyncEnabled !== undefined ? Boolean(req.body.autoSyncEnabled) : undefined;
+    let syncIntervalMinutes: number | undefined;
+    if (req.body?.syncIntervalMinutes !== undefined) {
+      const parsed = Number(req.body.syncIntervalMinutes);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1440) {
+        return res.status(400).json({
+          success: false,
+          error: 'syncIntervalMinutes must be between 0 and 1440.',
+          error_en: 'syncIntervalMinutes must be between 0 and 1440.',
+          errorFa: 'بازه همگام‌سازی باید عددی بین ۰ تا ۱۴۴۰ دقیقه باشد.',
+        });
+      }
+      syncIntervalMinutes = Math.round(parsed);
+    }
+
+    let maxRetryAttempts: number | undefined;
+    if (req.body?.maxRetryAttempts !== undefined) {
+      const parsedRetry = Number(req.body.maxRetryAttempts);
+      if (!Number.isFinite(parsedRetry) || parsedRetry < 1 || parsedRetry > 5) {
+        return res.status(400).json({
+          success: false,
+          error: 'maxRetryAttempts must be between 1 and 5.',
+          error_en: 'maxRetryAttempts must be between 1 and 5.',
+          errorFa: 'تعداد تلاش مجدد باید بین ۱ تا ۵ باشد.',
+        });
+      }
+      maxRetryAttempts = Math.round(parsedRetry);
+    }
+
+    const syncStatus = await updateManageEngineAssetSyncSettings({
+      connectorId,
+      autoSyncEnabled,
+      syncIntervalMinutes,
+      maxRetryAttempts,
+      updatedBy: auth.actorName,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'manageengine_assets_sync_settings_updated',
+      title: 'بروزرسانی زمان‌بندی همگام‌سازی دارایی‌های ManageEngine',
+      title_en: 'Updated ManageEngine Assets Auto-Sync Schedule',
+      description: `اپراتور ${auth.actorName} همگام‌سازی خودکار دارایی‌ها را ${syncStatus.autoSyncEnabled ? `فعال (${syncStatus.syncIntervalMinutes} دقیقه)` : 'غیرفعال'} تنظیم کرد.`,
+      description_en: `Operator ${auth.actorName} updated assets auto-sync: ${syncStatus.autoSyncEnabled ? `enabled (${syncStatus.syncIntervalMinutes}m)` : 'disabled'}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: connectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        connectorId,
+        autoSyncEnabled: syncStatus.autoSyncEnabled,
+        syncIntervalMinutes: syncStatus.syncIntervalMinutes,
+        maxRetryAttempts: syncStatus.maxRetryAttempts,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      syncStatus,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to update ManageEngine asset sync settings';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : 'خطا در ذخیره تنظیمات زمان‌بندی همگام‌سازی دارایی‌ها.',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/assets/sync', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_assets');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.body?.connectorId || req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const syncPromise = triggerManageEngineAssetsSync({
+      connectorId,
+      trigger: 'manual',
+    });
+    syncPromise.catch(() => {});
+
+    const settled = await Promise.race([
+      syncPromise.then((syncStatus) => ({ done: true as const, syncStatus })),
+      new Promise<{ done: false }>((resolve) => setTimeout(() => resolve({ done: false }), 450)),
+    ]);
+
+    const syncStatus = settled.done
+      ? settled.syncStatus
+      : await getManageEngineAssetSyncStatus(connectorId);
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'manageengine_assets_manual_sync_triggered',
+      title: 'اجرای همگام‌سازی دستی دارایی‌های ManageEngine',
+      title_en: 'Triggered Manual ManageEngine Assets Database Sync',
+      description: `اپراتور ${auth.actorName} همگام‌سازی دستی دارایی‌ها از ServiceDesk Plus به دیتابیس پنل را اجرا کرد.`,
+      description_en: `Operator ${auth.actorName} triggered manual ManageEngine assets sync to internal DB.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: syncStatus.lastSyncStatus === 'error' ? 'failed' : 'success',
+      severity: syncStatus.lastSyncStatus === 'error' ? 'warning' : 'info',
+      targetName: connectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        connectorId,
+        isSyncing: syncStatus.isSyncing,
+        lastSyncedCount: syncStatus.lastSyncedCount,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      syncStatus,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg = String(err?.message || '').trim() || 'Failed to trigger ManageEngine asset sync';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : 'خطا در اجرای همگام‌سازی دستی دارایی‌های ManageEngine.',
     });
   }
 });

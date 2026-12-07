@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.567.0';
+export const APP_VERSION = '1.568.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.568.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'ذخیره‌سازی ماندگار دارایی‌های ManageEngine در دیتابیس داخلی، همگام‌سازی زمان‌بندی‌شده و دستی، و ردیابی تاریخچه انتقال تحویل‌گیرندگان',
+    title_en: 'Persistent Database Cache, Scheduled/Manual Sync & Multi-Source Custody Transfer History for ManageEngine Assets',
+    changes: [
+      'افزودن مهاجرت امن دیتابیس (**`manageengine_asset_sync_settings`**، **`manageengine_assets_cache`** و **`manageengine_asset_custody_history`** در **`backend/schema.sql`** و **`server/db.ts`**) جهت نگهداری دائمی اقلام دارایی، زمان‌بندی همگام‌سازی و تاریخچه تغییر تحویل‌گیرنده بدون تغییر یا پاک کردن داده‌های قبلی.',
+      'خواندن فوری داده‌ها از دیتابیس داخلی در **`GET /api/manageengine-sdp/assets`** تا با خروج و ورود مجدد کاربر، Refresh مرورگر یا Restart شدن سرور هیچ فچ تکراری و معطلی مجددی رخ ندهد.',
+      'افزودن دیمن همگام‌سازی خودکار پس‌زمینه (**`startManageEngineAssetsSyncDaemon`**) با قابلیت تنظیم بازه زمانی به دقیقه، دکمه **همگام‌سازی دستی**، قفل تک‌اجرا (Single-Flight)، تلاش مجدد خودکار هنگام خطا (**Exponential Backoff Retry**) و پاکسازی ایمن خطاها.',
+      'رفع مشکل نمایش نیافتن تاریخچه جابجایی اقلام بین نفرات از طریق پشتیبانی کامل از پاسخ‌های نقشه تغییرات (**`changes`/`diff` object-map**) و مسیرهای بدون پارامتر SDP به همراه ثبت خودکار تغییرات تحویل‌گیرنده بین همگام‌سازی‌ها (**`panel_sync_diff`**) و امکان فیلتر و جستجو بر اساس مالکین قبلی در **`ManageEngineAssetsView.tsx`**.'
+    ],
+    changes_en: [
+      'Added idempotent internal database tables (**`manageengine_asset_sync_settings`**, **`manageengine_assets_cache`**, and **`manageengine_asset_custody_history`** in **`backend/schema.sql`** and **`server/db.ts`**) with zero disruption to existing schema or stored data.',
+      'Switched **`GET /api/manageengine-sdp/assets`** and **`ManageEngineAssetsView.tsx`** to read directly from the panel internal database by default so logout/login, browser refresh, and server restarts render saved assets immediately without redundant SDP re-fetching.',
+      'Added configurable minute-based background auto-sync daemon (**`startManageEngineAssetsSyncDaemon`**), **Manual Sync (`Sync Now`)** trigger, single-flight concurrency lock, automatic exponential-backoff error retries, and sanitized error reporting with zero credentials exposed to the frontend.',
+      'Resolved missing item custody transfer history by upgrading ManageEngine SDP history endpoint/format parsing (object-map `changes`/`diff`, bare GET history paths, CMDB history) and merging panel-observed snapshot custody diffs (**`panel_sync_diff`**) across syncs with past-holder search and filter controls.'
+    ]
+  },
   {
     version: '1.567.0',
     releaseDate: '2026-12-07',

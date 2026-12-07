@@ -877,3 +877,89 @@ CREATE TABLE IF NOT EXISTS user_dashboard_telemetry_cache (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 34. ManageEngine SDP Assets Background Sync Settings & Status
+CREATE TABLE IF NOT EXISTS manageengine_asset_sync_settings (
+    connector_id VARCHAR(128) PRIMARY KEY,
+    auto_sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+    max_retry_attempts INTEGER NOT NULL DEFAULT 3,
+    last_sync_started_at TIMESTAMP WITH TIME ZONE,
+    last_sync_completed_at TIMESTAMP WITH TIME ZONE,
+    last_sync_status VARCHAR(32) NOT NULL DEFAULT 'idle',
+    last_sync_trigger VARCHAR(32) NOT NULL DEFAULT 'auto',
+    last_sync_error TEXT,
+    last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+    last_synced_count INTEGER NOT NULL DEFAULT 0,
+    total_available_in_sdp INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    next_sync_at TIMESTAMP WITH TIME ZONE,
+    updated_by VARCHAR(128),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 35. Persistent ManageEngine SDP Assets Inventory Cache (Survives Logout/Refresh/Restart)
+CREATE TABLE IF NOT EXISTS manageengine_assets_cache (
+    id VARCHAR(256) PRIMARY KEY,
+    connector_id VARCHAR(128) NOT NULL,
+    asset_id VARCHAR(128) NOT NULL,
+    name TEXT NOT NULL,
+    asset_tag TEXT NOT NULL DEFAULT '',
+    barcode TEXT NOT NULL DEFAULT '',
+    serial_number TEXT NOT NULL DEFAULT '',
+    asset_type TEXT NOT NULL DEFAULT '',
+    product_name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    state_name TEXT NOT NULL DEFAULT '',
+    state_bucket VARCHAR(32) NOT NULL DEFAULT 'other',
+    assigned_user_id VARCHAR(160) NOT NULL DEFAULT '__unassigned__',
+    assigned_user_name TEXT NOT NULL DEFAULT 'Unassigned',
+    assigned_user_email TEXT NOT NULL DEFAULT '',
+    is_assigned BOOLEAN NOT NULL DEFAULT FALSE,
+    department TEXT NOT NULL DEFAULT '',
+    site TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    mac_address TEXT NOT NULL DEFAULT '',
+    updated_at_ms BIGINT,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    first_seen_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_me_assets_cache_conn_active
+    ON manageengine_assets_cache(connector_id, is_active, updated_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_me_assets_cache_user
+    ON manageengine_assets_cache(connector_id, LOWER(assigned_user_name));
+CREATE INDEX IF NOT EXISTS idx_me_assets_cache_type
+    ON manageengine_assets_cache(connector_id, LOWER(asset_type));
+CREATE INDEX IF NOT EXISTS idx_me_assets_cache_tag
+    ON manageengine_assets_cache(connector_id, LOWER(asset_tag));
+
+-- 36. Persistent ManageEngine SDP Asset Custody & Ownership Transition History
+CREATE TABLE IF NOT EXISTS manageengine_asset_custody_history (
+    id VARCHAR(256) PRIMARY KEY,
+    connector_id VARCHAR(128) NOT NULL,
+    asset_id VARCHAR(128) NOT NULL,
+    asset_tag TEXT NOT NULL DEFAULT '',
+    asset_name TEXT NOT NULL DEFAULT '',
+    event_time TIMESTAMP WITH TIME ZONE,
+    event_time_ms BIGINT,
+    display_time TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'Updated',
+    changed_by TEXT NOT NULL DEFAULT 'System',
+    field_name TEXT NOT NULL DEFAULT '',
+    from_value TEXT NOT NULL DEFAULT '',
+    to_value TEXT NOT NULL DEFAULT '',
+    is_ownership_change BOOLEAN NOT NULL DEFAULT FALSE,
+    source VARCHAR(48) NOT NULL DEFAULT 'sdp_audit',
+    details TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_me_asset_custody_lookup
+    ON manageengine_asset_custody_history(connector_id, asset_id, event_time_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_me_asset_custody_ownership
+    ON manageengine_asset_custody_history(connector_id, is_ownership_change, event_time_ms DESC);
+
+

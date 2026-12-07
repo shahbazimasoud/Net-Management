@@ -22,6 +22,7 @@ import {
   SdpTicketDetailPayload,
   SdpTicketItem,
   SdpAssetsOverviewPayload,
+  SdpAssetsSyncStatus,
   SdpAssetDetailPayload,
   ManageEngineSdpUserPreferences,
   SslCertificateItem,
@@ -15601,6 +15602,67 @@ export async function fetchManageEngineSdpAssetDetail(
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to load asset details & custody history');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineAssetSyncStatus(
+  connectorId?: string
+): Promise<{
+  success: boolean;
+  syncStatus: SdpAssetsSyncStatus;
+}> {
+  const qs = connectorId ? `?connectorId=${encodeURIComponent(connectorId)}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/assets/sync/status${qs}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to read ManageEngine assets sync status');
+  }
+  return res.json();
+}
+
+export async function updateManageEngineAssetSyncSettings(params: {
+  connectorId: string;
+  autoSyncEnabled?: boolean;
+  syncIntervalMinutes?: number;
+  maxRetryAttempts?: number;
+}): Promise<{
+  success: boolean;
+  syncStatus: SdpAssetsSyncStatus;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/assets/sync/settings`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to save ManageEngine assets auto-sync schedule');
+  }
+  return res.json();
+}
+
+export async function triggerManageEngineAssetManualSync(connectorId?: string): Promise<{
+  success: boolean;
+  syncStatus: SdpAssetsSyncStatus;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/assets/sync`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(connectorId ? { connectorId } : {}),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to trigger ManageEngine assets manual sync');
   }
   return res.json();
 }
