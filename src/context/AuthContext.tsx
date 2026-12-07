@@ -22,10 +22,24 @@ interface AuthContextType {
   effectivePolicy: AccessPolicy | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (token: string, user: AuthUser, rememberMe?: boolean, policy?: AccessPolicy) => void;
+  sessionTimeoutMinutes: number | null;
+  sessionTimeoutMode: 'idle' | 'fixed';
+  sessionExpiresAt: string | null;
+  login: (
+    token: string,
+    user: AuthUser,
+    rememberMe?: boolean,
+    policy?: AccessPolicy,
+    sessionMeta?: {
+      sessionTimeoutMinutes?: number | null;
+      sessionTimeoutMode?: 'idle' | 'fixed';
+      sessionExpiresAt?: string | null;
+    }
+  ) => void;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   refreshEffectivePolicy: () => Promise<AccessPolicy | null>;
+  refreshSessionStatus: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -73,10 +87,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [effectivePolicy, setEffectivePolicy] = useState<AccessPolicy | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState<number | null>(null);
+  const [sessionTimeoutMode, setSessionTimeoutMode] = useState<'idle' | 'fixed'>('idle');
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
 
   useEffect(() => {
     syncClientAuthToken(token);
   }, [token]);
+
+  const forceClearAuthState = useCallback(() => {
+    clearStoredSession();
+    syncClientAuthToken(null);
+    setUser(null);
+    setEffectivePolicy(null);
+    setToken(null);
+    setSessionTimeoutMinutes(null);
+    setSessionTimeoutMode('idle');
+    setSessionExpiresAt(null);
+  }, []);
 
   // Authenticate session via backend PostgreSQL token verification
   const checkAuth = useCallback(async () => {
@@ -84,15 +112,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const storedToken = token || readStoredToken();
 
       if (!storedToken) {
-        syncClientAuthToken(null);
-        setUser(null);
-        setEffectivePolicy(null);
-        setToken(null);
+        forceClearAuthState();
         setIsLoading(false);
         return;
       }
 
-      // Verify token with backend PostgreSQL database
+      // Verify token with backend PostgreSQL database (passive to preserve idle accuracy on reload)
       const res = await fetch('/api/auth/me', {
         headers: {
           Authorization: `Bearer ${storedToken}`,
@@ -106,6 +131,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(data.user);
           setEffectivePolicy(data.effectivePolicy || null);
           setToken(storedToken);
+          if (typeof data.sessionTimeoutMinutes === 'number') {
+            setSessionTimeoutMinutes(data.sessionTimeoutMinutes);
+          }
+          if (data.sessionTimeoutMode === 'fixed' || data.sessionTimeoutMode === 'idle') {
+            setSessionTimeoutMode(data.sessionTimeoutMode);
+          }
+          if (data.sessionExpiresAt !== undefined) {
+            setSessionExpiresAt(data.sessionExpiresAt || null);
+          }
 
           // Store light user identity reference for non-React audit loggers
           try {
@@ -128,21 +162,87 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       // If token verification was rejected by server, purge invalid session
-      clearStoredSession();
-      syncClientAuthToken(null);
-      setUser(null);
-      setEffectivePolicy(null);
-      setToken(null);
+      forceClearAuthState();
     } catch (e) {
       console.warn('[Auth] Server verification check deferred:', e);
     } finally {
       setIsLoading(false);
     }
-  }, [token]);
+  }, [token, forceClearAuthState]);
 
   useEffect(() => {
     checkAuth();
   }, [checkAuth]);
+
+  const refreshSessionStatus = useCallback(async () => {
+    const currentToken = token || readStoredToken();
+    if (!currentToken) return;
+    try {
+      const res = await fetch('/api/auth/session-status', {
+        headers: {
+          Authorization: `Bearer ${currentToken}`,
+        },
+        cache: 'no-store',
+      });
+      if (res.status === 401 || res.status === 403) {
+        forceClearAuthState();
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.authenticated === false || data?.sessionInvalidated) {
+          forceClearAuthState();
+          return;
+        }
+        if (typeof data?.timeoutMinutes === 'number') {
+          setSessionTimeoutMinutes(data.timeoutMinutes);
+        }
+        if (data?.timeoutMode === 'fixed' || data?.timeoutMode === 'idle') {
+          setSessionTimeoutMode(data.timeoutMode);
+        }
+        if (data?.expiresAt !== undefined) {
+          setSessionExpiresAt(data.expiresAt || null);
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [token, forceClearAuthState]);
+
+  // Listen for remote session invalidation (from WS close 4001 or API 401 sessionInvalidated)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleInvalidated = () => {
+      forceClearAuthState();
+    };
+    const handlePrefsUpdated = () => {
+      void refreshSessionStatus();
+    };
+    window.addEventListener('nettopology_session_invalidated', handleInvalidated);
+    window.addEventListener('nettopology_user_session_prefs_changed', handlePrefsUpdated);
+    window.addEventListener('nettopology_general_settings_changed', handlePrefsUpdated);
+    return () => {
+      window.removeEventListener('nettopology_session_invalidated', handleInvalidated);
+      window.removeEventListener('nettopology_user_session_prefs_changed', handlePrefsUpdated);
+      window.removeEventListener('nettopology_general_settings_changed', handlePrefsUpdated);
+    };
+  }, [forceClearAuthState, refreshSessionStatus]);
+
+  // Passive periodic session verification & policy sync every 30s (never touches idle activity)
+  useEffect(() => {
+    if (!user || !token) return;
+    const pollId = setInterval(() => {
+      void refreshSessionStatus();
+    }, 30_000);
+    const onFocus = () => {
+      void refreshSessionStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(pollId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [user, token, refreshSessionStatus]);
 
   const refreshEffectivePolicy = useCallback(async (): Promise<AccessPolicy | null> => {
     const currentToken = token || readStoredToken();
@@ -162,29 +262,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return data.effectivePolicy;
         }
       } else if (res.status === 401 || res.status === 403) {
-        clearStoredSession();
-        syncClientAuthToken(null);
-        setUser(null);
-        setEffectivePolicy(null);
-        setToken(null);
+        forceClearAuthState();
       }
     } catch (err) {
       console.error('[Auth] Failed to refresh effective policy from database', err);
     }
     return null;
-  }, [token]);
+  }, [token, forceClearAuthState]);
 
   const login = (
     newToken: string,
     newUser: AuthUser,
     rememberMe: boolean = false,
-    policy?: AccessPolicy
+    policy?: AccessPolicy,
+    sessionMeta?: {
+      sessionTimeoutMinutes?: number | null;
+      sessionTimeoutMode?: 'idle' | 'fixed';
+      sessionExpiresAt?: string | null;
+    }
   ) => {
     syncClientAuthToken(newToken);
     setToken(newToken);
     setUser(newUser);
     if (policy) {
       setEffectivePolicy(policy);
+    }
+    if (sessionMeta && typeof sessionMeta.sessionTimeoutMinutes === 'number') {
+      setSessionTimeoutMinutes(sessionMeta.sessionTimeoutMinutes);
+    }
+    if (sessionMeta && (sessionMeta.sessionTimeoutMode === 'fixed' || sessionMeta.sessionTimeoutMode === 'idle')) {
+      setSessionTimeoutMode(sessionMeta.sessionTimeoutMode);
+    }
+    if (sessionMeta && sessionMeta.sessionExpiresAt !== undefined) {
+      setSessionExpiresAt(sessionMeta.sessionExpiresAt || null);
     }
 
     // Persist only the cryptographic bearer token, never plain user or permissions
@@ -215,32 +325,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch {}
 
-    // Fetch authoritative database policy immediately if not provided
-    if (!policy) {
-      fetch('/api/auth/me', {
-        headers: { Authorization: `Bearer ${newToken}` },
+    // Fetch authoritative database policy & session timeout metadata immediately if not provided
+    fetch('/api/auth/me?passive=1', {
+      headers: { Authorization: `Bearer ${newToken}` },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (typeof data?.sessionTimeoutMinutes === 'number') {
+          setSessionTimeoutMinutes(data.sessionTimeoutMinutes);
+        }
+        if (data?.sessionTimeoutMode === 'fixed' || data?.sessionTimeoutMode === 'idle') {
+          setSessionTimeoutMode(data.sessionTimeoutMode);
+        }
+        if (data?.sessionExpiresAt !== undefined) {
+          setSessionExpiresAt(data.sessionExpiresAt || null);
+        }
+        if (!policy && data?.effectivePolicy) {
+          setEffectivePolicy(data.effectivePolicy);
+          try {
+            const storage = rememberMe ? localStorage : sessionStorage;
+            storage.setItem(
+              'nettopology_active_user_v1',
+              JSON.stringify({
+                username: newUser.username,
+                fullName: newUser.fullName,
+                email: newUser.email,
+                role: data.effectivePolicy.name || newUser.role,
+                userType: newUser.userType,
+              })
+            );
+          } catch {}
+        }
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.effectivePolicy) {
-            setEffectivePolicy(data.effectivePolicy);
-            try {
-              const storage = rememberMe ? localStorage : sessionStorage;
-              storage.setItem(
-                'nettopology_active_user_v1',
-                JSON.stringify({
-                  username: newUser.username,
-                  fullName: newUser.fullName,
-                  email: newUser.email,
-                  role: data.effectivePolicy.name || newUser.role,
-                  userType: newUser.userType,
-                })
-              );
-            } catch {}
-          }
-        })
-        .catch(() => {});
-    }
+      .catch(() => {});
   };
 
   const logout = async () => {
@@ -258,11 +375,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     } finally {
-      clearStoredSession();
-      syncClientAuthToken(null);
-      setUser(null);
-      setEffectivePolicy(null);
-      setToken(null);
+      forceClearAuthState();
     }
   };
 
@@ -274,10 +387,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         effectivePolicy,
         isAuthenticated: !!user && !!token,
         isLoading,
+        sessionTimeoutMinutes,
+        sessionTimeoutMode,
+        sessionExpiresAt,
         login,
         logout,
         checkAuth,
         refreshEffectivePolicy,
+        refreshSessionStatus,
       }}
     >
       {children}

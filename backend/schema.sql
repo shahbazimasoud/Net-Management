@@ -817,3 +817,63 @@ CREATE TABLE IF NOT EXISTS session_recording_markers (
 
 CREATE INDEX IF NOT EXISTS idx_session_rec_markers_rec ON session_recording_markers(recording_id, offset_ms ASC);
 
+-- 31. Per-User Profile, 2FA TOTP Enrollment, Notification & Session Timeout Preferences
+CREATE TABLE IF NOT EXISTS user_security_profiles (
+    user_id VARCHAR(128) PRIMARY KEY,
+    username VARCHAR(128) NOT NULL,
+    display_title VARCHAR(255),
+    phone_ext VARCHAR(64),
+    preferred_2fa_method VARCHAR(32) DEFAULT 'none',
+    totp_secret_enc TEXT,
+    totp_verified BOOLEAN DEFAULT FALSE,
+    backup_codes_hash JSONB NOT NULL DEFAULT '[]'::jsonb,
+    notify_channels JSONB NOT NULL DEFAULT '{}'::jsonb,
+    email_channels JSONB NOT NULL DEFAULT '{}'::jsonb,
+    quiet_hours JSONB NOT NULL DEFAULT '{}'::jsonb,
+    session_timeout_minutes INTEGER,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE user_security_profiles ADD COLUMN IF NOT EXISTS email_channels JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE user_security_profiles ADD COLUMN IF NOT EXISTS session_timeout_minutes INTEGER;
+CREATE INDEX IF NOT EXISTS idx_user_sec_profiles_username ON user_security_profiles(username);
+
+-- 32. Authoritative Panel User Sessions & Lifecycle Management
+CREATE TABLE IF NOT EXISTS panel_user_sessions (
+    session_id VARCHAR(128) PRIMARY KEY,
+    session_key VARCHAR(32) NOT NULL,
+    user_id VARCHAR(128) NOT NULL,
+    username VARCHAR(128) NOT NULL,
+    full_name VARCHAR(255),
+    role VARCHAR(128),
+    user_type VARCHAR(32) DEFAULT 'local',
+    ip_address VARCHAR(128) DEFAULT '127.0.0.1',
+    user_agent TEXT,
+    device_type VARCHAR(32) DEFAULT 'unknown',
+    browser_label VARCHAR(128) DEFAULT 'Unknown',
+    os_label VARCHAR(128) DEFAULT 'Unknown',
+    remember_me BOOLEAN DEFAULT FALSE,
+    timeout_minutes INTEGER DEFAULT 60,
+    timeout_mode VARCHAR(16) DEFAULT 'idle',
+    status VARCHAR(24) NOT NULL DEFAULT 'active',
+    logged_in_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    last_activity_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    closed_at TIMESTAMP WITH TIME ZONE,
+    closed_by VARCHAR(128),
+    close_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_user ON panel_user_sessions(LOWER(username), logged_in_at DESC);
+CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_uid ON panel_user_sessions(LOWER(user_id), logged_in_at DESC);
+CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_status ON panel_user_sessions(status, expires_at);
+
+-- 33. Per-User Home Dashboard Collected Telemetry Snapshot Cache (Persistent across Logins)
+CREATE TABLE IF NOT EXISTS user_dashboard_telemetry_cache (
+    user_key VARCHAR(160) PRIMARY KEY,
+    policy_signature VARCHAR(128) NOT NULL DEFAULT '',
+    results JSONB NOT NULL DEFAULT '{}'::jsonb,
+    collected_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+

@@ -755,7 +755,7 @@ function exportHomeDashboardHtmlReport(params: {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-const INSTANT_LOCAL_WIDGET_IDS = new Set<string>([
+const FAST_LOCAL_WIDGET_IDS = new Set<string>([
   'panel_host_resources',
   'devices_status',
   'servers_fleet',
@@ -763,24 +763,56 @@ const INSTANT_LOCAL_WIDGET_IDS = new Set<string>([
   'contracts_overview',
   'licenses_overview',
   'panel_active_sessions',
+]);
+
+const AUDIT_LOGIN_WIDGET_IDS = new Set<string>([
   'panel_login_activity_24h',
   'panel_failed_logins_blocked',
 ]);
 
-function splitWidgetTiers(widgets: HomeWidgetConfig[]): {
-  instantWidgets: HomeWidgetConfig[];
-  externalWidgets: HomeWidgetConfig[];
+function splitWidgetExecutionBatches(widgets: HomeWidgetConfig[]): {
+  fastLocalBatch: HomeWidgetConfig[];
+  auditLoginBatch: HomeWidgetConfig[];
+  externalBatches: HomeWidgetConfig[][];
 } {
-  const instantWidgets: HomeWidgetConfig[] = [];
-  const externalWidgets: HomeWidgetConfig[] = [];
+  const fastLocalBatch: HomeWidgetConfig[] = [];
+  const auditLoginBatch: HomeWidgetConfig[] = [];
+  const externalGroups = new Map<string, HomeWidgetConfig[]>();
+
   for (const w of widgets) {
-    if (INSTANT_LOCAL_WIDGET_IDS.has(w.widgetId)) {
-      instantWidgets.push(w);
+    if (FAST_LOCAL_WIDGET_IDS.has(w.widgetId)) {
+      fastLocalBatch.push(w);
+    } else if (AUDIT_LOGIN_WIDGET_IDS.has(w.widgetId)) {
+      auditLoginBatch.push(w);
     } else {
-      externalWidgets.push(w);
+      let groupKey = `single:${w.instanceId}`;
+      if (
+        w.widgetId === 'ad_locked_users' ||
+        w.widgetId === 'ad_password_expiring' ||
+        w.widgetId === 'ad_password_expired'
+      ) {
+        groupKey = 'ext:ad_directory';
+      } else if (w.widgetId === 'exchange_mailboxes_over_5gb') {
+        groupKey = `ext:exchange:${String(w.exchangeServer || '').trim().toLowerCase()}`;
+      } else if (w.widgetId.startsWith('forti')) {
+        groupKey = `ext:fortigate:${String(w.connectorId || '__default__').trim()}`;
+      } else if (w.widgetId === 'sdp_technician_ticket_load') {
+        groupKey = `ext:sdp:${String(w.connectorId || '__default__').trim()}`;
+      }
+      const bucket = externalGroups.get(groupKey);
+      if (bucket) {
+        bucket.push(w);
+      } else {
+        externalGroups.set(groupKey, [w]);
+      }
     }
   }
-  return { instantWidgets, externalWidgets };
+
+  return {
+    fastLocalBatch,
+    auditLoginBatch,
+    externalBatches: Array.from(externalGroups.values()),
+  };
 }
 
 const DashboardWidgetShimmerBody: React.FC<{
@@ -982,7 +1014,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         activeTelemetryBatchesRef.current += 1;
         setLoadingTelemetry(true);
       }
-      const { instantWidgets, externalWidgets } = splitWidgetTiers(widgets);
+      const { fastLocalBatch, auditLoginBatch, externalBatches } =
+        splitWidgetExecutionBatches(widgets);
       const targetIds = widgets.map((w) => w.instanceId);
 
       setErrorInfo(null);
@@ -994,12 +1027,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         return next;
       });
 
-      const fetchSingleWidgetWithRetry = async (
-        widget: HomeWidgetConfig,
+      const fetchBatchWithRetry = async (
+        batchWidgets: HomeWidgetConfig[],
         timeoutMs: number
       ) => {
         try {
-          return await fetchHomeDashboardTelemetry([widget], {
+          return await fetchHomeDashboardTelemetry(batchWidgets, {
             timeoutMs,
             maxRetries: 1,
             signal: controller.signal,
@@ -1009,7 +1042,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           if (err?.status === 401 && !authRecoveryAttemptedRef.current && !controller.signal.aborted) {
             authRecoveryAttemptedRef.current = true;
             await checkAuthRef.current().catch(() => {});
-            return await fetchHomeDashboardTelemetry([widget], {
+            return await fetchHomeDashboardTelemetry(batchWidgets, {
               timeoutMs,
               maxRetries: 1,
               signal: controller.signal,
@@ -1020,11 +1053,15 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         }
       };
 
-      const runOneWidget = async (w: HomeWidgetConfig, timeoutMs: number) => {
-        widgetInFlightRef.current.add(w.instanceId);
-        widgetLastFetchedMsRef.current[w.instanceId] = Date.now();
+      const runWidgetBatch = async (batchWidgets: HomeWidgetConfig[], timeoutMs: number) => {
+        if (batchWidgets.length === 0) return;
+        const nowStart = Date.now();
+        for (const w of batchWidgets) {
+          widgetInFlightRef.current.add(w.instanceId);
+          widgetLastFetchedMsRef.current[w.instanceId] = nowStart;
+        }
         try {
-          const resp = await fetchSingleWidgetWithRetry(w, timeoutMs);
+          const resp = await fetchBatchWithRetry(batchWidgets, timeoutMs);
           if (!isMountedRef.current || controller.signal.aborted) return;
 
           if (resp.results) {
@@ -1053,40 +1090,51 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             setErrorInfo(parsed);
           }
           const failedAt = new Date().toISOString();
-          setTelemetry((prev) => ({
-            ...prev,
-            [w.instanceId]: {
-              instanceId: w.instanceId,
-              widgetId: w.widgetId,
-              status: 'error',
-              collectedAt: failedAt,
-              errorEn: parsed.en,
-              errorFa: parsed.fa,
-            },
-          }));
+          setTelemetry((prev) => {
+            const next = { ...prev };
+            for (const w of batchWidgets) {
+              next[w.instanceId] = {
+                instanceId: w.instanceId,
+                widgetId: w.widgetId,
+                status: 'error',
+                collectedAt: failedAt,
+                errorEn: parsed.en,
+                errorFa: parsed.fa,
+              };
+            }
+            return next;
+          });
         } finally {
-          widgetInFlightRef.current.delete(w.instanceId);
-          widgetLastFetchedMsRef.current[w.instanceId] = Date.now();
+          const nowDone = Date.now();
+          for (const w of batchWidgets) {
+            widgetInFlightRef.current.delete(w.instanceId);
+            widgetLastFetchedMsRef.current[w.instanceId] = nowDone;
+          }
           if (isMountedRef.current) {
             setLoadingWidgetIds((prev) => {
-              if (!prev[w.instanceId]) return prev;
+              let changed = false;
               const next = { ...prev };
-              delete next[w.instanceId];
-              return next;
+              for (const w of batchWidgets) {
+                if (next[w.instanceId]) {
+                  delete next[w.instanceId];
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
             });
           }
         }
       };
 
       const runExternalPool = async () => {
-        if (externalWidgets.length === 0) return;
-        const CONCURRENCY = Math.min(4, externalWidgets.length);
+        if (externalBatches.length === 0) return;
+        const CONCURRENCY = Math.min(2, externalBatches.length);
         let cursor = 0;
         const workers = Array.from({ length: CONCURRENCY }, async () => {
           while (!controller.signal.aborted && isMountedRef.current) {
             const idx = cursor++;
-            if (idx >= externalWidgets.length) break;
-            await runOneWidget(externalWidgets[idx], 26_000);
+            if (idx >= externalBatches.length) break;
+            await runWidgetBatch(externalBatches[idx], 38_000);
           }
         });
         await Promise.all(workers);
@@ -1094,7 +1142,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
       try {
         await Promise.all([
-          Promise.all(instantWidgets.map((w) => runOneWidget(w, 12_000))),
+          runWidgetBatch(fastLocalBatch, 28_000),
+          runWidgetBatch(auditLoginBatch, 32_000),
           runExternalPool(),
         ]);
       } finally {
@@ -1119,6 +1168,44 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     (widget: HomeWidgetConfig) => {
       if (!widget || widgetInFlightRef.current.has(widget.instanceId)) return;
       void loadTelemetry([widget], { quietGlobalSpinner: true, forceRefresh: true });
+    },
+    [loadTelemetry]
+  );
+
+  const hydrateAndFetchMissingWidgets = useCallback(
+    (
+      loadedLayout: UserHomeDashboardLayout,
+      cachedMap?: Record<string, HomeWidgetTelemetryResult>,
+      cachedCollectedAt?: string | null
+    ) => {
+      const validCached = cachedMap && typeof cachedMap === 'object' ? cachedMap : {};
+      const widgets = loadedLayout.widgets || [];
+      const hydrated: Record<string, HomeWidgetTelemetryResult> = {};
+      const missingWidgets: HomeWidgetConfig[] = [];
+      const nowMs = Date.now();
+
+      for (const w of widgets) {
+        const hit = validCached[w.instanceId];
+        if (hit && (hit.status === 'ok' || hit.status === 'unconfigured')) {
+          hydrated[w.instanceId] = hit;
+          widgetLastFetchedMsRef.current[w.instanceId] = nowMs;
+        } else {
+          missingWidgets.push(w);
+        }
+      }
+
+      if (Object.keys(hydrated).length > 0) {
+        setTelemetry(hydrated);
+        if (cachedCollectedAt) {
+          setLastCollectedAt(cachedCollectedAt);
+        }
+      } else {
+        setTelemetry({});
+      }
+
+      if (missingWidgets.length > 0) {
+        void loadTelemetry(missingWidgets, { replaceAll: false });
+      }
     },
     [loadTelemetry]
   );
@@ -1148,7 +1235,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       authRecoveryAttemptedRef.current = false;
       hasLoadedInitialRef.current = true;
       setLoadingLayout(false);
-      void loadTelemetry(resp.layout.widgets, { replaceAll: true });
+      hydrateAndFetchMissingWidgets(
+        resp.layout,
+        resp.cachedTelemetry,
+        resp.cachedCollectedAt
+      );
     } catch (err: any) {
       if (!isMountedRef.current) return;
       if (err?.status === 401 && !authRecoveryAttemptedRef.current) {
@@ -1163,7 +1254,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           setPermissions(retryResp.permissions || DEFAULT_PERMS);
           hasLoadedInitialRef.current = true;
           setLoadingLayout(false);
-          void loadTelemetry(retryResp.layout.widgets, { replaceAll: true });
+          hydrateAndFetchMissingWidgets(
+            retryResp.layout,
+            retryResp.cachedTelemetry,
+            retryResp.cachedCollectedAt
+          );
           return;
         } catch (retryErr: any) {
           if (!isMountedRef.current) return;
@@ -1190,7 +1285,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         setLoadingLayout(false);
       }
     }
-  }, [authToken, canAccessHome, loadTelemetry]);
+  }, [authToken, canAccessHome, hydrateAndFetchMissingWidgets]);
 
   useEffect(() => {
     if (!canAccessHome) {
@@ -1236,7 +1331,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const widgetCount = layout?.widgets?.length ?? 0;
 
   useEffect(() => {
-    if (!canAccessHome || widgetCount === 0 || isEditMode || isCatalogOpen) {
+    if (!isActive || !canAccessHome || widgetCount === 0 || isEditMode || isCatalogOpen) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -1249,18 +1344,19 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
 
       const dueWidgets = widgets.filter((w) => {
         if (widgetInFlightRef.current.has(w.instanceId)) return false;
+        const intervalSec = resolveWidgetRefreshSeconds(w);
+        if (intervalSec <= 0) return false;
         const lastMs = widgetLastFetchedMsRef.current[w.instanceId];
         if (!lastMs) return false;
-        const intervalSec = resolveWidgetRefreshSeconds(w);
         return now - lastMs >= intervalSec * 1000;
       });
 
       if (dueWidgets.length > 0) {
-        void loadTelemetry(dueWidgets);
+        void loadTelemetry(dueWidgets, { quietGlobalSpinner: true, forceRefresh: true });
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [canAccessHome, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
+  }, [isActive, canAccessHome, widgetCount, isEditMode, isCatalogOpen, loadTelemetry]);
 
   const persistUpdatedLayout = useCallback(
     async (
@@ -1277,7 +1373,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         if (shouldFetchTelemetry) {
           const toFetch =
             targetWidgets && targetWidgets.length > 0 ? targetWidgets : saved.layout.widgets;
-          void loadTelemetry(toFetch);
+          void loadTelemetry(toFetch, { forceRefresh: true });
         }
       } catch (err: any) {
         setErrorInfo(
@@ -1494,9 +1590,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     setSavingLayout(true);
     try {
       const resp = await resetHomeDashboardLayout();
+      widgetLastFetchedMsRef.current = {};
+      widgetInFlightRef.current.clear();
       setLayout(resp.layout);
       if (resp.permissions) setPermissions(resp.permissions);
-      void loadTelemetry(resp.layout.widgets, { replaceAll: true });
+      void loadTelemetry(resp.layout.widgets, { replaceAll: true, forceRefresh: true });
     } catch (err: any) {
       setErrorInfo(
         buildDashboardError(
@@ -5396,7 +5494,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             type="button"
             onClick={() =>
               layout
-                ? void loadTelemetry(layout.widgets, { replaceAll: true, forceRefresh: true })
+                ? void loadTelemetry(layout.widgets, { replaceAll: false, forceRefresh: true })
                 : void loadInitial()
             }
             disabled={loadingTelemetry || loadingLayout}

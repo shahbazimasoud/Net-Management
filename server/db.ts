@@ -324,6 +324,8 @@ export interface FallbackStore {
   helpdesk_exceptions?: HelpdeskExceptionRecord[];
   external_api_integrations?: ExternalApiIntegrationRecord[];
   user_dashboard_layouts?: Record<string, any>;
+  user_dashboard_telemetry_cache?: Record<string, any>;
+  panel_user_sessions?: any[];
 }
 
 export type ExternalApiProvider =
@@ -1925,6 +1927,12 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!Array.isArray(store.external_api_integrations)) {
     store.external_api_integrations = [];
+  }
+  if (!Array.isArray(store.panel_user_sessions)) {
+    store.panel_user_sessions = [];
+  }
+  if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
+    store.user_dashboard_telemetry_cache = {};
   }
 
   if (readSucceeded && currentStat) {
@@ -3643,6 +3651,7 @@ export async function initDatabase(): Promise<void> {
         )
       `);
       await client.query("ALTER TABLE user_security_profiles ADD COLUMN IF NOT EXISTS email_channels JSONB NOT NULL DEFAULT '{}'::jsonb");
+      await client.query("ALTER TABLE user_security_profiles ADD COLUMN IF NOT EXISTS session_timeout_minutes INTEGER");
       await client.query("CREATE INDEX IF NOT EXISTS idx_user_sec_profiles_username ON user_security_profiles(username)");
 
       // 29. Two-Step / Multi-Stage Action Approval Requests Queue
@@ -3830,6 +3839,17 @@ export async function initDatabase(): Promise<void> {
         )
       `);
 
+      // 36e. Per-User Home Dashboard Collected Telemetry Snapshot Cache (Persistent across Logins)
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS user_dashboard_telemetry_cache (
+          user_key VARCHAR(160) PRIMARY KEY,
+          policy_signature VARCHAR(128) NOT NULL DEFAULT '',
+          results JSONB NOT NULL DEFAULT '{}'::jsonb,
+          collected_at TIMESTAMP WITH TIME ZONE,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
       await client.query(`
         CREATE TABLE IF NOT EXISTS external_api_integrations (
@@ -3877,6 +3897,37 @@ export async function initDatabase(): Promise<void> {
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_external_api_integrations_provider ON external_api_integrations(provider)"
       );
+
+      // 38. Authoritative Panel User Sessions & Lifecycle Management
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS panel_user_sessions (
+          session_id VARCHAR(128) PRIMARY KEY,
+          session_key VARCHAR(32) NOT NULL,
+          user_id VARCHAR(128) NOT NULL,
+          username VARCHAR(128) NOT NULL,
+          full_name VARCHAR(255),
+          role VARCHAR(128),
+          user_type VARCHAR(32) DEFAULT 'local',
+          ip_address VARCHAR(128) DEFAULT '127.0.0.1',
+          user_agent TEXT,
+          device_type VARCHAR(32) DEFAULT 'unknown',
+          browser_label VARCHAR(128) DEFAULT 'Unknown',
+          os_label VARCHAR(128) DEFAULT 'Unknown',
+          remember_me BOOLEAN DEFAULT FALSE,
+          timeout_minutes INTEGER DEFAULT 60,
+          timeout_mode VARCHAR(16) DEFAULT 'idle',
+          status VARCHAR(24) NOT NULL DEFAULT 'active',
+          logged_in_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          last_activity_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          expires_at TIMESTAMP WITH TIME ZONE,
+          closed_at TIMESTAMP WITH TIME ZONE,
+          closed_by VARCHAR(128),
+          close_reason TEXT
+        )
+      `);
+      await client.query("CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_user ON panel_user_sessions(LOWER(username), logged_in_at DESC)");
+      await client.query("CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_uid ON panel_user_sessions(LOWER(user_id), logged_in_at DESC)");
+      await client.query("CREATE INDEX IF NOT EXISTS idx_panel_user_sessions_status ON panel_user_sessions(status, expires_at)");
     } catch {}
 
     // Synchronize all fallback records into PostgreSQL
@@ -8669,6 +8720,9 @@ export interface PanelGeneralSettings {
   defaultLanguage: 'fa' | 'en';
   telemetryRefreshIntervalSec: number;
   sessionInactivityTimeoutMin: number;
+  sessionTimeoutMode?: 'idle' | 'fixed';
+  allowUserSessionTimeoutOverride?: boolean;
+  maxUserSessionTimeoutMin?: number;
   defaultDeviceProtocol: 'ssh' | 'telnet' | 'https';
   systemDebugLogging: boolean;
   twoFactorEnabled?: boolean;
@@ -8701,6 +8755,9 @@ export const DEFAULT_GENERAL_SETTINGS: PanelGeneralSettings = {
   defaultLanguage: 'fa',
   telemetryRefreshIntervalSec: 10,
   sessionInactivityTimeoutMin: 60,
+  sessionTimeoutMode: 'idle',
+  allowUserSessionTimeoutOverride: true,
+  maxUserSessionTimeoutMin: 10080,
   defaultDeviceProtocol: 'ssh',
   systemDebugLogging: false,
   twoFactorEnabled: false,
@@ -8719,30 +8776,60 @@ export const DEFAULT_GENERAL_SETTINGS: PanelGeneralSettings = {
   updatedBy: 'admin',
 };
 
+function sanitizeSessionMinutesSetting(rawVal: unknown, fallback: number): number {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return fallback;
+  const num = Math.round(Number(rawVal));
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  if (num === 0) return 0;
+  return Math.max(5, Math.min(43200, num));
+}
+
+function normalizeGeneralSettingsOnRead(raw: Partial<PanelGeneralSettings> | null | undefined): PanelGeneralSettings {
+  const merged = {
+    ...DEFAULT_GENERAL_SETTINGS,
+    ...(raw || {}),
+  };
+  return {
+    ...merged,
+    sessionInactivityTimeoutMin: sanitizeSessionMinutesSetting(
+      raw?.sessionInactivityTimeoutMin,
+      DEFAULT_GENERAL_SETTINGS.sessionInactivityTimeoutMin
+    ),
+    maxUserSessionTimeoutMin: sanitizeSessionMinutesSetting(
+      raw?.maxUserSessionTimeoutMin,
+      DEFAULT_GENERAL_SETTINGS.maxUserSessionTimeoutMin
+    ),
+    sessionTimeoutMode: merged.sessionTimeoutMode === 'fixed' ? 'fixed' : 'idle',
+    allowUserSessionTimeoutOverride: merged.allowUserSessionTimeoutOverride !== false,
+  };
+}
+
 export async function getGeneralSettings(): Promise<PanelGeneralSettings> {
   if (isPostgresReady && pool) {
     try {
       const res = await pool.query(`SELECT settings FROM panel_general_settings WHERE id = 'default'`);
       if (res.rows.length > 0 && res.rows[0].settings) {
-        return {
-          ...DEFAULT_GENERAL_SETTINGS,
-          ...res.rows[0].settings,
-        };
+        return normalizeGeneralSettingsOnRead(res.rows[0].settings);
       }
     } catch (e) {
       console.warn('[DB] Fallback to file store for general_settings:', e);
     }
   }
   const store = loadFallbackStore();
-  return {
-    ...DEFAULT_GENERAL_SETTINGS,
-    ...(store.general_settings || {}),
-  };
+  return normalizeGeneralSettingsOnRead(store.general_settings || {});
 }
 
 export async function saveGeneralSettings(settings: Partial<PanelGeneralSettings>, updatedBy: string = 'admin'): Promise<PanelGeneralSettings> {
   const current = await getGeneralSettings();
   const store = loadFallbackStore();
+  const resolvedDefaultSessionMin = sanitizeSessionMinutesSetting(
+    settings.sessionInactivityTimeoutMin,
+    current.sessionInactivityTimeoutMin ?? 60
+  );
+  const resolvedMaxUserSessionMin = sanitizeSessionMinutesSetting(
+    settings.maxUserSessionTimeoutMin,
+    current.maxUserSessionTimeoutMin ?? 10080
+  );
   const updated: PanelGeneralSettings = {
     ...current,
     ...settings,
@@ -8757,8 +8844,17 @@ export async function saveGeneralSettings(settings: Partial<PanelGeneralSettings
     faviconPreset: (settings.faviconPreset as any) || current.faviconPreset || 'network',
     defaultTheme: (settings.defaultTheme as any) || current.defaultTheme || 'obsidian',
     defaultLanguage: (settings.defaultLanguage as any) || current.defaultLanguage || 'fa',
-    telemetryRefreshIntervalSec: Number(settings.telemetryRefreshIntervalSec) || current.telemetryRefreshIntervalSec || 10,
-    sessionInactivityTimeoutMin: Number(settings.sessionInactivityTimeoutMin) !== undefined ? Number(settings.sessionInactivityTimeoutMin) : current.sessionInactivityTimeoutMin,
+    telemetryRefreshIntervalSec: settings.telemetryRefreshIntervalSec !== undefined && Number.isFinite(Number(settings.telemetryRefreshIntervalSec))
+      ? Math.max(0, Number(settings.telemetryRefreshIntervalSec))
+      : (current.telemetryRefreshIntervalSec ?? 10),
+    sessionInactivityTimeoutMin: resolvedDefaultSessionMin,
+    sessionTimeoutMode: (settings.sessionTimeoutMode === 'fixed' || settings.sessionTimeoutMode === 'idle')
+      ? settings.sessionTimeoutMode
+      : (current.sessionTimeoutMode === 'fixed' ? 'fixed' : 'idle'),
+    allowUserSessionTimeoutOverride: settings.allowUserSessionTimeoutOverride !== undefined
+      ? Boolean(settings.allowUserSessionTimeoutOverride)
+      : (current.allowUserSessionTimeoutOverride ?? true),
+    maxUserSessionTimeoutMin: resolvedMaxUserSessionMin,
     defaultDeviceProtocol: (settings.defaultDeviceProtocol as any) || current.defaultDeviceProtocol || 'ssh',
     systemDebugLogging: Boolean(settings.systemDebugLogging !== undefined ? settings.systemDebugLogging : current.systemDebugLogging),
     twoFactorEnabled: Boolean(settings.twoFactorEnabled !== undefined ? settings.twoFactorEnabled : (current.twoFactorEnabled || false)),
@@ -19214,4 +19310,293 @@ export async function deleteUserDashboardLayoutFromDb(userKey: string): Promise<
   }
   return removedPg || removedLocal;
 }
+
+// ============================================================================
+// PER-USER HOME DASHBOARD COLLECTED TELEMETRY SNAPSHOT CACHE
+// ============================================================================
+
+export interface UserDashboardTelemetryCacheEntry {
+  policySignature: string;
+  results: Record<string, any>;
+  collectedAt: string | null;
+  updatedAt: string;
+}
+
+const dashboardTelemetryRamCache = new Map<string, UserDashboardTelemetryCacheEntry>();
+const dashboardTelemetryWriteQueue = new Map<string, Promise<void>>();
+
+async function ensureUserDashboardTelemetryCacheTable(): Promise<void> {
+  if (!isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_dashboard_telemetry_cache (
+      user_key VARCHAR(160) PRIMARY KEY,
+      policy_signature VARCHAR(128) NOT NULL DEFAULT '',
+      results JSONB NOT NULL DEFAULT '{}'::jsonb,
+      collected_at TIMESTAMP WITH TIME ZONE,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+function enqueueDashboardTelemetryWrite(cleanKey: string, task: () => Promise<void>): Promise<void> {
+  const prev = dashboardTelemetryWriteQueue.get(cleanKey) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      if (dashboardTelemetryWriteQueue.get(cleanKey) === next) {
+        dashboardTelemetryWriteQueue.delete(cleanKey);
+      }
+    });
+  dashboardTelemetryWriteQueue.set(cleanKey, next);
+  return next;
+}
+
+export async function getUserDashboardTelemetryCacheFromDb(
+  userKey: string
+): Promise<UserDashboardTelemetryCacheEntry | null> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) return null;
+
+  const pending = dashboardTelemetryWriteQueue.get(cleanKey);
+  if (pending) {
+    await pending.catch(() => {});
+  }
+
+  const ramHit = dashboardTelemetryRamCache.get(cleanKey);
+  if (ramHit) {
+    return ramHit;
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureUserDashboardTelemetryCacheTable();
+      const res = await pool.query(
+        `SELECT policy_signature, results, collected_at, updated_at FROM user_dashboard_telemetry_cache WHERE user_key = $1 LIMIT 1`,
+        [cleanKey]
+      );
+      if (res.rows.length > 0) {
+        const row = res.rows[0];
+        const parsedResults =
+          typeof row.results === 'string'
+            ? JSON.parse(row.results)
+            : row.results && typeof row.results === 'object'
+            ? row.results
+            : {};
+        const entry: UserDashboardTelemetryCacheEntry = {
+          policySignature: String(row.policy_signature || ''),
+          results: parsedResults,
+          collectedAt: row.collected_at ? new Date(row.collected_at).toISOString() : null,
+          updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+        };
+        dashboardTelemetryRamCache.set(cleanKey, entry);
+        return entry;
+      }
+      return null;
+    } catch (e: any) {
+      console.warn('[DB] getUserDashboardTelemetryCacheFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const raw = store.user_dashboard_telemetry_cache?.[cleanKey];
+  if (raw && typeof raw === 'object') {
+    const entry: UserDashboardTelemetryCacheEntry = {
+      policySignature: String(raw.policySignature || ''),
+      results: raw.results && typeof raw.results === 'object' ? raw.results : {},
+      collectedAt: raw.collectedAt ? String(raw.collectedAt) : null,
+      updatedAt: raw.updatedAt ? String(raw.updatedAt) : new Date().toISOString(),
+    };
+    dashboardTelemetryRamCache.set(cleanKey, entry);
+    return entry;
+  }
+  return null;
+}
+
+export async function mergeUserDashboardTelemetryCacheInDb(
+  userKey: string,
+  policySignature: string,
+  newResults: Record<string, any>,
+  collectedAt: string
+): Promise<void> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey || !newResults || typeof newResults !== 'object') return;
+  const entries = Object.entries(newResults).filter(([, v]) => v && typeof v === 'object');
+  if (entries.length === 0) return;
+
+  await enqueueDashboardTelemetryWrite(cleanKey, async () => {
+    const existing = await (async (): Promise<UserDashboardTelemetryCacheEntry | null> => {
+      const ram = dashboardTelemetryRamCache.get(cleanKey);
+      if (ram) return ram;
+      await ensurePostgresConnection();
+      if (isPostgresReady && pool) {
+        try {
+          await ensureUserDashboardTelemetryCacheTable();
+          const res = await pool.query(
+            `SELECT policy_signature, results, collected_at, updated_at FROM user_dashboard_telemetry_cache WHERE user_key = $1 LIMIT 1`,
+            [cleanKey]
+          );
+          if (res.rows.length > 0) {
+            const row = res.rows[0];
+            return {
+              policySignature: String(row.policy_signature || ''),
+              results:
+                typeof row.results === 'string'
+                  ? JSON.parse(row.results)
+                  : row.results && typeof row.results === 'object'
+                  ? row.results
+                  : {},
+              collectedAt: row.collected_at ? new Date(row.collected_at).toISOString() : null,
+              updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+            };
+          }
+        } catch {}
+      }
+      const store = loadFallbackStore();
+      const raw = store.user_dashboard_telemetry_cache?.[cleanKey];
+      if (raw && typeof raw === 'object') {
+        return {
+          policySignature: String(raw.policySignature || ''),
+          results: raw.results && typeof raw.results === 'object' ? raw.results : {},
+          collectedAt: raw.collectedAt ? String(raw.collectedAt) : null,
+          updatedAt: raw.updatedAt ? String(raw.updatedAt) : new Date().toISOString(),
+        };
+      }
+      return null;
+    })();
+
+    const samePolicy = Boolean(existing && existing.policySignature === policySignature);
+    const mergedResults: Record<string, any> = samePolicy && existing?.results ? { ...existing.results } : {};
+    let changed = !samePolicy;
+
+    for (const [instanceId, widgetResult] of entries) {
+      if (widgetResult.status === 'ok' || widgetResult.status === 'unconfigured') {
+        mergedResults[instanceId] = widgetResult;
+        changed = true;
+      }
+    }
+
+    if (!changed && existing) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextEntry: UserDashboardTelemetryCacheEntry = {
+      policySignature,
+      results: mergedResults,
+      collectedAt: collectedAt || existing?.collectedAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    dashboardTelemetryRamCache.set(cleanKey, nextEntry);
+
+    try {
+      const store = loadFallbackStore();
+      if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
+        store.user_dashboard_telemetry_cache = {};
+      }
+      store.user_dashboard_telemetry_cache[cleanKey] = nextEntry;
+      saveFallbackStore(store);
+    } catch (e: any) {
+      console.warn('[DB] mergeUserDashboardTelemetryCacheInDb fallback warning:', e?.message || e);
+    }
+
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureUserDashboardTelemetryCacheTable();
+        await pool.query(
+          `INSERT INTO user_dashboard_telemetry_cache (user_key, policy_signature, results, collected_at, updated_at)
+           VALUES ($1, $2, $3::jsonb, $4::timestamptz, CURRENT_TIMESTAMP)
+           ON CONFLICT (user_key)
+           DO UPDATE SET policy_signature = EXCLUDED.policy_signature,
+                         results = EXCLUDED.results,
+                         collected_at = EXCLUDED.collected_at,
+                         updated_at = CURRENT_TIMESTAMP`,
+          [cleanKey, policySignature, JSON.stringify(mergedResults), nextEntry.collectedAt]
+        );
+      } catch (e: any) {
+        console.warn('[DB] mergeUserDashboardTelemetryCacheInDb pg warning:', e?.message || e);
+      }
+    }
+  });
+}
+
+export async function pruneUserDashboardTelemetryCacheInDb(
+  userKey: string,
+  keepInstanceIds: string[]
+): Promise<void> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) return;
+  const keepSet = new Set(keepInstanceIds);
+
+  await enqueueDashboardTelemetryWrite(cleanKey, async () => {
+    const existing = dashboardTelemetryRamCache.get(cleanKey) || loadFallbackStore().user_dashboard_telemetry_cache?.[cleanKey] || null;
+    if (!existing || !existing.results) return;
+    const nextResults: Record<string, any> = {};
+    let removedAny = false;
+    for (const [k, v] of Object.entries(existing.results)) {
+      if (keepSet.has(k)) {
+        nextResults[k] = v;
+      } else {
+        removedAny = true;
+      }
+    }
+    if (!removedAny) return;
+
+    const nextEntry: UserDashboardTelemetryCacheEntry = {
+      policySignature: String(existing.policySignature || ''),
+      results: nextResults,
+      collectedAt: existing.collectedAt || null,
+      updatedAt: new Date().toISOString(),
+    };
+    dashboardTelemetryRamCache.set(cleanKey, nextEntry);
+
+    try {
+      const store = loadFallbackStore();
+      if (!store.user_dashboard_telemetry_cache || typeof store.user_dashboard_telemetry_cache !== 'object') {
+        store.user_dashboard_telemetry_cache = {};
+      }
+      store.user_dashboard_telemetry_cache[cleanKey] = nextEntry;
+      saveFallbackStore(store);
+    } catch {}
+
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureUserDashboardTelemetryCacheTable();
+        await pool.query(
+          `UPDATE user_dashboard_telemetry_cache SET results = $2::jsonb, updated_at = CURRENT_TIMESTAMP WHERE user_key = $1`,
+          [cleanKey, JSON.stringify(nextResults)]
+        );
+      } catch {}
+    }
+  });
+}
+
+export async function deleteUserDashboardTelemetryCacheFromDb(userKey: string): Promise<void> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().slice(0, 160);
+  if (!cleanKey) return;
+
+  await enqueueDashboardTelemetryWrite(cleanKey, async () => {
+    dashboardTelemetryRamCache.delete(cleanKey);
+    try {
+      const store = loadFallbackStore();
+      if (store.user_dashboard_telemetry_cache && Object.prototype.hasOwnProperty.call(store.user_dashboard_telemetry_cache, cleanKey)) {
+        delete store.user_dashboard_telemetry_cache[cleanKey];
+        saveFallbackStore(store);
+      }
+    } catch {}
+
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureUserDashboardTelemetryCacheTable();
+        await pool.query(`DELETE FROM user_dashboard_telemetry_cache WHERE user_key = $1`, [cleanKey]);
+      } catch {}
+    }
+  });
+}
+
 

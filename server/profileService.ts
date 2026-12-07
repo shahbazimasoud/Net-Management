@@ -25,6 +25,10 @@ import {
   UserQuietHours,
   UserSecurityProfile,
 } from '../src/types';
+import {
+  computeEffectiveSessionMinutes,
+  onUserTimeoutPreferenceUpdated,
+} from './panelSessionService';
 
 export interface ProfileActor {
   userId: string;
@@ -53,6 +57,7 @@ interface StoredSecurityProfileRow {
   notify_channels: UserNotifyChannelPrefs;
   email_channels: UserEmailNotifyPrefs;
   quiet_hours: UserQuietHours;
+  session_timeout_minutes: number | null;
   updated_at: string;
 }
 
@@ -320,6 +325,15 @@ function mapRawRow(row: any, fallbackActor?: Partial<ProfileActor>): StoredSecur
   const methodRaw = String(row?.preferred_2fa_method || 'none').toLowerCase();
   const method: TwoFactorMethod =
     methodRaw === 'totp' || methodRaw === 'email' ? methodRaw : 'none';
+  const rawTimeout = row?.session_timeout_minutes;
+  const parsedTimeout =
+    rawTimeout === null || rawTimeout === undefined || rawTimeout === ''
+      ? null
+      : (() => {
+          const n = Math.round(Number(rawTimeout));
+          return Number.isFinite(n) && n >= 0 ? n : null;
+        })();
+
   return {
     user_id: row?.user_id || fallbackActor?.userId || '',
     username: row?.username || fallbackActor?.username || '',
@@ -332,6 +346,7 @@ function mapRawRow(row: any, fallbackActor?: Partial<ProfileActor>): StoredSecur
     notify_channels: normalizeNotifyChannels(row?.notify_channels),
     email_channels: normalizeEmailChannels(row?.email_channels),
     quiet_hours: normalizeQuietHours(row?.quiet_hours),
+    session_timeout_minutes: parsedTimeout,
     updated_at: row?.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
   };
 }
@@ -410,8 +425,8 @@ async function saveRawSecurityProfile(row: StoredSecurityProfileRow): Promise<St
         `INSERT INTO user_security_profiles (
            user_id, username, display_title, phone_ext,
            preferred_2fa_method, totp_secret_enc, totp_verified,
-           backup_codes_hash, notify_channels, email_channels, quiet_hours, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           backup_codes_hash, notify_channels, email_channels, quiet_hours, session_timeout_minutes, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
          ON CONFLICT (user_id) DO UPDATE SET
            username = EXCLUDED.username,
            display_title = EXCLUDED.display_title,
@@ -423,6 +438,7 @@ async function saveRawSecurityProfile(row: StoredSecurityProfileRow): Promise<St
            notify_channels = EXCLUDED.notify_channels,
            email_channels = EXCLUDED.email_channels,
            quiet_hours = EXCLUDED.quiet_hours,
+           session_timeout_minutes = EXCLUDED.session_timeout_minutes,
            updated_at = CURRENT_TIMESTAMP`,
         [
           normalized.user_id,
@@ -436,6 +452,7 @@ async function saveRawSecurityProfile(row: StoredSecurityProfileRow): Promise<St
           JSON.stringify(normalized.notify_channels),
           JSON.stringify(normalized.email_channels),
           JSON.stringify(normalized.quiet_hours),
+          normalized.session_timeout_minutes ?? null,
           nowIso,
         ]
       );
@@ -460,6 +477,7 @@ function buildDefaultRawRow(actor: ProfileActor): StoredSecurityProfileRow {
     notify_channels: { ...DEFAULT_NOTIFY_CHANNELS },
     email_channels: { ...DEFAULT_EMAIL_CHANNELS },
     quiet_hours: { ...DEFAULT_QUIET_HOURS },
+    session_timeout_minutes: null,
     updated_at: new Date().toISOString(),
   };
 }
@@ -472,6 +490,10 @@ async function toSafeProfileDto(
     getGeneralSettings().catch(() => ({
       twoFactorEnabled: false,
       twoFactorRememberDeviceEnabled: true,
+      sessionInactivityTimeoutMin: 60,
+      sessionTimeoutMode: 'idle' as const,
+      allowUserSessionTimeoutOverride: true,
+      maxUserSessionTimeoutMin: 10080,
     })),
     getEmailConfig().catch(() => null),
   ]);
@@ -480,6 +502,30 @@ async function toSafeProfileDto(
     actor.userType !== 'ad'
       ? (await findUserById(actor.userId)) || (await findUserByUsername(actor.username))
       : null;
+
+  const rawGlobalTimeout = general?.sessionInactivityTimeoutMin as unknown;
+  const globalSessionTimeoutMinutes =
+    rawGlobalTimeout !== null && rawGlobalTimeout !== undefined && rawGlobalTimeout !== '' && Number.isFinite(Number(rawGlobalTimeout))
+      ? Math.max(0, Math.round(Number(rawGlobalTimeout)))
+      : 60;
+  const globalSessionTimeoutMode: 'idle' | 'fixed' =
+    general?.sessionTimeoutMode === 'fixed' ? 'fixed' : 'idle';
+  const allowUserSessionTimeoutOverride = general?.allowUserSessionTimeoutOverride !== false;
+  const rawMaxTimeout = general?.maxUserSessionTimeoutMin as unknown;
+  const maxUserSessionTimeoutMin =
+    rawMaxTimeout !== null && rawMaxTimeout !== undefined && rawMaxTimeout !== '' && Number.isFinite(Number(rawMaxTimeout))
+      ? Math.max(0, Math.round(Number(rawMaxTimeout)))
+      : 10080;
+  const sessionTimeoutMinutes =
+    row.session_timeout_minutes === null || row.session_timeout_minutes === undefined
+      ? null
+      : Math.max(0, Math.round(Number(row.session_timeout_minutes)));
+  const effectiveSessionTimeoutMinutes = computeEffectiveSessionMinutes({
+    globalTimeoutMinutes: globalSessionTimeoutMinutes,
+    userCustomMinutes: sessionTimeoutMinutes,
+    allowUserOverride: allowUserSessionTimeoutOverride,
+    maxUserTimeoutMinutes: maxUserSessionTimeoutMin,
+  });
 
   return {
     userId: row.user_id || actor.userId,
@@ -500,6 +546,12 @@ async function toSafeProfileDto(
     notifyChannels: normalizeNotifyChannels(row.notify_channels),
     emailChannels: normalizeEmailChannels(row.email_channels),
     quietHours: normalizeQuietHours(row.quiet_hours),
+    sessionTimeoutMinutes,
+    effectiveSessionTimeoutMinutes,
+    globalSessionTimeoutMinutes,
+    globalSessionTimeoutMode,
+    allowUserSessionTimeoutOverride,
+    maxUserSessionTimeoutMin,
     updatedAt: row.updated_at || null,
   };
 }
@@ -522,9 +574,54 @@ export async function updateUserProfileAndPrefs(
     notifyChannels?: Partial<UserNotifyChannelPrefs>;
     emailChannels?: Partial<UserEmailNotifyPrefs>;
     quietHours?: Partial<UserQuietHours>;
+    sessionTimeoutMinutes?: number | null;
   }
 ): Promise<UserSecurityProfile> {
   const existing = (await loadRawSecurityProfile(actor)) || buildDefaultRawRow(actor);
+  const general = await getGeneralSettings().catch(() => null);
+
+  let nextSessionTimeoutMinutes = existing.session_timeout_minutes;
+  let sessionTimeoutUpdated = false;
+
+  if (updates.sessionTimeoutMinutes !== undefined) {
+    const allowOverride = general?.allowUserSessionTimeoutOverride !== false;
+    const maxCap = Number.isFinite(Number(general?.maxUserSessionTimeoutMin))
+      ? Math.max(0, Math.round(Number(general?.maxUserSessionTimeoutMin)))
+      : 10080;
+
+    if (updates.sessionTimeoutMinutes === null) {
+      nextSessionTimeoutMinutes = null;
+      sessionTimeoutUpdated = true;
+    } else {
+      if (!allowOverride) {
+        throw new Error(
+          'Personal session duration customization is disabled by the system administrator.'
+        );
+      }
+      const parsed = Math.round(Number(updates.sessionTimeoutMinutes));
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new Error('Session duration must be a non-negative number of minutes.');
+      }
+      if (parsed === 0) {
+        if (maxCap > 0) {
+          throw new Error(
+            `Unlimited session duration is restricted by panel policy (maximum allowed: ${maxCap} minutes).`
+          );
+        }
+        nextSessionTimeoutMinutes = 0;
+      } else {
+        if (parsed < 5) {
+          throw new Error('Minimum custom session duration is 5 minutes.');
+        }
+        const effectiveMax = maxCap > 0 ? maxCap : 43200;
+        if (parsed > effectiveMax) {
+          throw new Error(`Maximum allowed session duration is ${effectiveMax} minutes.`);
+        }
+        nextSessionTimeoutMinutes = parsed;
+      }
+      sessionTimeoutUpdated = true;
+    }
+  }
 
   const nextRow: StoredSecurityProfileRow = {
     ...existing,
@@ -550,15 +647,26 @@ export async function updateUserProfileAndPrefs(
       updates.quietHours !== undefined
         ? normalizeQuietHours({ ...existing.quiet_hours, ...updates.quietHours })
         : existing.quiet_hours,
+    session_timeout_minutes: nextSessionTimeoutMinutes,
   };
 
   const saved = await saveRawSecurityProfile(nextRow);
 
+  if (sessionTimeoutUpdated) {
+    await onUserTimeoutPreferenceUpdated(actor, general).catch((err) => {
+      console.warn('[ProfileService] Session timeout sync notice:', err?.message || err);
+    });
+  }
+
   await addPortalAuditLog({
-    category: 'user_management',
-    action: 'USER_PROFILE_UPDATED',
-    title: `به‌روزرسانی پروفایل و تنظیمات اعلان کاربر ${actor.username}`,
-    title_en: `Updated Profile & Notification Preferences for ${actor.username}`,
+    category: sessionTimeoutUpdated ? 'system_auth' : 'user_management',
+    action: sessionTimeoutUpdated ? 'USER_SESSION_TIMEOUT_UPDATED' : 'USER_PROFILE_UPDATED',
+    title: sessionTimeoutUpdated
+      ? `به‌روزرسانی مدت‌زمان نشست کاربری ${actor.username}`
+      : `به‌روزرسانی پروفایل و تنظیمات اعلان کاربر ${actor.username}`,
+    title_en: sessionTimeoutUpdated
+      ? `Updated Personal Session Timeout for ${actor.username}`
+      : `Updated Profile & Notification Preferences for ${actor.username}`,
     actor: {
       username: actor.username,
       role: actor.role || 'Operator',
@@ -571,8 +679,12 @@ export async function updateUserProfileAndPrefs(
     },
     severity: 'info',
     status: 'success',
-    details: `کاربر ${actor.username} مشخصات فردی، کانال‌های اعلان یا ساعات سکوت خود را به‌روزرسانی کرد.`,
-    details_en: `User ${actor.username} updated personal metadata, notification channel toggles, or quiet hours.`,
+    details: sessionTimeoutUpdated
+      ? `کاربر ${actor.username} مدت باز ماندن نشست خود را روی ${nextSessionTimeoutMinutes === null ? 'پیش‌فرض سازمان' : nextSessionTimeoutMinutes === 0 ? 'نامحدود (تا خروج دستی)' : `${nextSessionTimeoutMinutes} دقیقه`} تنظیم کرد.`
+      : `کاربر ${actor.username} مشخصات فردی، کانال‌های اعلان یا ساعات سکوت خود را به‌روزرسانی کرد.`,
+    details_en: sessionTimeoutUpdated
+      ? `User ${actor.username} updated personal session duration to ${nextSessionTimeoutMinutes === null ? 'Organization Default' : nextSessionTimeoutMinutes === 0 ? 'Unlimited (until logout)' : `${nextSessionTimeoutMinutes} minutes`}.`
+      : `User ${actor.username} updated personal metadata, notification channel toggles, or quiet hours.`,
   }).catch(() => {});
 
   return toSafeProfileDto(actor, saved);

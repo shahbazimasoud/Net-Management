@@ -210,7 +210,16 @@ const TAB_PRELOADERS: Partial<Record<ActiveTab, () => Promise<any>>> = {
 
 export default function App() {
   const { t, isRtl, isEn, language, setLanguage } = useLanguage();
-  const { isAuthenticated, isLoading: isAuthLoading, user, effectivePolicy: authEffectivePolicy, logout } = useAuth();
+  const {
+    isAuthenticated,
+    isLoading: isAuthLoading,
+    user,
+    effectivePolicy: authEffectivePolicy,
+    sessionTimeoutMinutes,
+    sessionTimeoutMode,
+    sessionExpiresAt,
+    logout,
+  } = useAuth();
   const {
     dockedModals,
     restoreAllModals,
@@ -621,25 +630,37 @@ export default function App() {
     const allPreloadableTabs = Object.keys(TAB_PRELOADERS) as ActiveTab[];
     const queuedLoaders = new Set<() => Promise<any>>();
 
-    const preloadQueue = (tabs: ActiveTab[]) => {
+    const preloadQueue = async (tabs: ActiveTab[]) => {
+      const loaders: Array<() => Promise<any>> = [];
       for (const tab of tabs) {
         if (cancelled) return;
         if (!isTabAllowed(tab, effectivePolicy, user)) continue;
         const loader = TAB_PRELOADERS[tab];
         if (!loader || queuedLoaders.has(loader)) continue;
         queuedLoaders.add(loader);
-        loader().catch(() => {});
+        loaders.push(loader);
       }
+      const CONCURRENCY = 3;
+      let cursor = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, loaders.length) }, async () => {
+          while (!cancelled) {
+            const idx = cursor++;
+            if (idx >= loaders.length) break;
+            await loaders[idx]().catch(() => {});
+          }
+        })
+      );
     };
 
     const t1 = window.setTimeout(() => {
-      if (!cancelled) preloadQueue(priorityTabs);
-    }, 350);
+      if (!cancelled) void preloadQueue(priorityTabs);
+    }, 1200);
 
     const scheduleIdle =
       typeof (window as any).requestIdleCallback === 'function'
-        ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 2200 })
-        : (cb: () => void) => window.setTimeout(cb, 1400);
+        ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 3000 })
+        : (cb: () => void) => window.setTimeout(cb, 2200);
 
     const cancelIdle =
       typeof (window as any).cancelIdleCallback === 'function'
@@ -649,10 +670,10 @@ export default function App() {
     const t2 = window.setTimeout(() => {
       if (!cancelled) {
         idleId = scheduleIdle(() => {
-          if (!cancelled) preloadQueue(allPreloadableTabs);
+          if (!cancelled) void preloadQueue(allPreloadableTabs);
         });
       }
-    }, 1100);
+    }, 2800);
 
     return () => {
       cancelled = true;
@@ -1024,13 +1045,33 @@ export default function App() {
     }
   }, [isAuthenticated, user, effectivePolicy]);
 
-  // Session Inactivity Auto-Logout across entire panel
+  // Effective Session Timeout Auto-Logout (per-user custom duration or org default; supports idle & fixed modes and 0=unlimited)
   useEffect(() => {
     if (!isAuthenticated) return;
-    const timeoutMin = generalSettings.sessionInactivityTimeoutMin || 60;
-    const timeoutMs = timeoutMin * 60 * 1000;
+    const rawTimeoutMin = sessionTimeoutMinutes ?? generalSettings.sessionInactivityTimeoutMin ?? 60;
+    if (!Number.isFinite(rawTimeoutMin) || rawTimeoutMin <= 0) {
+      return;
+    }
+    const mode: 'idle' | 'fixed' = sessionTimeoutMode || generalSettings.sessionTimeoutMode || 'idle';
+    const timeoutMs = rawTimeoutMin * 60 * 1000;
 
     let timer: ReturnType<typeof setTimeout>;
+
+    if (mode === 'fixed') {
+      const parsedExp = sessionExpiresAt ? Date.parse(sessionExpiresAt) : NaN;
+      const delayMs = Number.isFinite(parsedExp)
+        ? Math.max(1000, parsedExp - Date.now())
+        : timeoutMs;
+      timer = setTimeout(() => {
+        showToast(
+          isEn
+            ? 'Maximum session duration reached. Logging out...'
+            : 'حداکثر مدت مجاز باز ماندن نشست به پایان رسید. در حال خروج...'
+        );
+        logout();
+      }, delayMs);
+      return () => clearTimeout(timer);
+    }
 
     const resetTimer = () => {
       clearTimeout(timer);
@@ -1053,7 +1094,17 @@ export default function App() {
       clearTimeout(timer);
       activityEvents.forEach((ev) => window.removeEventListener(ev, resetTimer));
     };
-  }, [isAuthenticated, generalSettings.sessionInactivityTimeoutMin, logout, isEn, showToast]);
+  }, [
+    isAuthenticated,
+    sessionTimeoutMinutes,
+    sessionTimeoutMode,
+    sessionExpiresAt,
+    generalSettings.sessionInactivityTimeoutMin,
+    generalSettings.sessionTimeoutMode,
+    logout,
+    isEn,
+    showToast,
+  ]);
 
   const sidebarUserScopeKey = useMemo(() => {
     const rawId = String(user?.id || user?.username || 'default').trim().toLowerCase();

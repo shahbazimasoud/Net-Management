@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -133,6 +134,7 @@ const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut'
 const VALID_SIZES = new Set<HomeWidgetSize>(['1', '2', '3', '4']);
 export const DEFAULT_WIDGET_REFRESH_SECONDS = 30;
 export const ALLOWED_WIDGET_REFRESH_INTERVALS = new Set<number>([
+  0,
   15,
   30,
   60,
@@ -149,6 +151,85 @@ export const ALLOWED_WIDGET_REFRESH_INTERVALS = new Set<number>([
   43200,
   86400,
 ]);
+
+export function computeHomeDashboardPolicySignature(
+  permissions: HomeDashboardPermissions,
+  allowedDeviceIds: string[] | null,
+  allowedServerIds: string[] | null
+): string {
+  const normList = (arr: string[] | null) =>
+    arr === null ? null : [...arr].map((x) => String(x)).sort();
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        permissions,
+        allowedDeviceIds: normList(allowedDeviceIds),
+        allowedServerIds: normList(allowedServerIds),
+      })
+    )
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
+  return JSON.stringify({
+    widgetId: w.widgetId,
+    connectorId: w.connectorId || '',
+    selectedInterfaces: Array.isArray(w.selectedInterfaces) ? [...w.selectedInterfaces].sort() : [],
+    expiryDays: w.expiryDays ?? null,
+    timeframe: w.timeframe || '',
+    topLimit: w.topLimit ?? null,
+    exchangeServer: w.exchangeServer || '',
+  });
+}
+
+export function extractAuthorizedCachedTelemetry(params: {
+  cachedEntry: { policySignature: string; results: Record<string, any>; collectedAt: string | null } | null;
+  layout: UserHomeDashboardLayout;
+  permissions: HomeDashboardPermissions;
+  policySignature: string;
+}): {
+  cachedTelemetry: Record<string, any>;
+  cachedCollectedAt: string | null;
+} {
+  const { cachedEntry, layout, permissions, policySignature } = params;
+  if (!cachedEntry || !cachedEntry.results || cachedEntry.policySignature !== policySignature) {
+    return { cachedTelemetry: {}, cachedCollectedAt: null };
+  }
+
+  const cachedTelemetry: Record<string, any> = {};
+  let latestMs = 0;
+
+  for (const w of layout.widgets || []) {
+    if (!w || !isWidgetPermitted(w.widgetId, permissions)) continue;
+    const rawEntry = cachedEntry.results[w.instanceId];
+    if (!rawEntry || typeof rawEntry !== 'object') continue;
+    if (rawEntry.widgetId !== w.widgetId) continue;
+    if (rawEntry.status !== 'ok' && rawEntry.status !== 'unconfigured') continue;
+    if (rawEntry._configSig && rawEntry._configSig !== computeWidgetConfigSignature(w)) {
+      continue;
+    }
+
+    const { _configSig, ...cleanResult } = rawEntry;
+    cachedTelemetry[w.instanceId] = cleanResult;
+
+    const ts = cleanResult.collectedAt ? Date.parse(cleanResult.collectedAt) : 0;
+    if (Number.isFinite(ts) && ts > latestMs) {
+      latestMs = ts;
+    }
+  }
+
+  return {
+    cachedTelemetry,
+    cachedCollectedAt:
+      latestMs > 0
+        ? new Date(latestMs).toISOString()
+        : Object.keys(cachedTelemetry).length > 0
+        ? cachedEntry.collectedAt
+        : null,
+  };
+}
 
 export function resolveHomeDashboardUserKey(user: any): string {
   const id = String(user?.id || '').trim();
@@ -978,6 +1059,45 @@ export async function collectPanelHostResources(): Promise<PanelHostResourcesWid
   }
 }
 
+const HOME_LOGIN_REPORT_TTL_MS = 25_000;
+const homeLoginReportCache = new Map<
+  HomeAuditWidgetTimeframe,
+  { data: Awaited<ReturnType<typeof getUserLoginReports>>; cachedAt: number }
+>();
+const homeLoginReportInFlight = new Map<
+  HomeAuditWidgetTimeframe,
+  Promise<Awaited<ReturnType<typeof getUserLoginReports>>>
+>();
+
+async function getCachedHomeLoginReport(
+  tf: HomeAuditWidgetTimeframe,
+  forceRefresh: boolean
+): Promise<Awaited<ReturnType<typeof getUserLoginReports>>> {
+  if (!forceRefresh) {
+    const cached = homeLoginReportCache.get(tf);
+    if (cached && Date.now() - cached.cachedAt < HOME_LOGIN_REPORT_TTL_MS) {
+      return cached.data;
+    }
+  }
+  const existing = homeLoginReportInFlight.get(tf);
+  if (existing) {
+    return existing;
+  }
+  const runPromise = (async () => {
+    const rep = await getUserLoginReports({ timeframe: tf, limit: 2500 });
+    homeLoginReportCache.set(tf, { data: rep, cachedAt: Date.now() });
+    return rep;
+  })();
+  homeLoginReportInFlight.set(tf, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (homeLoginReportInFlight.get(tf) === runPromise) {
+      homeLoginReportInFlight.delete(tf);
+    }
+  }
+}
+
 export async function collectHomeDashboardTelemetry(params: {
   requestedWidgets: HomeWidgetConfig[];
   allowedDeviceIds: string[] | null;
@@ -1280,7 +1400,7 @@ export async function collectHomeDashboardTelemetry(params: {
               collectFortigateMonitorSnapshot({
                 connectorId: cid,
                 window: 'live',
-                allowShortCache: true,
+                allowShortCache: !forceRefresh,
               }),
               22_000,
               'FortiGate telemetry request timed out.',
@@ -1477,8 +1597,8 @@ export async function collectHomeDashboardTelemetry(params: {
       ...distinctTimeframes.map(async (tf) => {
         try {
           const rep = await withCollectorTimeout(
-            getUserLoginReports({ timeframe: tf, limit: 2500 }),
-            15_000,
+            getCachedHomeLoginReport(tf, forceRefresh),
+            24_000,
             'Panel login audit query timed out.',
             'زمان دریافت گزارشات ورود کاربران پنل به پایان رسید.'
           );

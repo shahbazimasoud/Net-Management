@@ -1785,6 +1785,44 @@ export interface TrustedDeviceEntry {
   isCurrent?: boolean;
 }
 
+export type UserPanelSessionStatus = 'active' | 'logged_out' | 'revoked' | 'expired';
+
+export interface UserPanelSessionItem {
+  sessionId: string;
+  sessionKey: string;
+  userId: string;
+  username: string;
+  ipAddress: string;
+  userAgent?: string | null;
+  deviceType: 'desktop' | 'mobile' | 'tablet' | 'api_client' | 'unknown';
+  browserLabel: string;
+  osLabel: string;
+  authMethod: 'local' | 'ad' | string;
+  rememberMe: boolean;
+  status: UserPanelSessionStatus;
+  isOnlineNow: boolean;
+  livePresence: 'online' | 'idle' | 'offline';
+  activeTabsCount: number;
+  timeoutMinutes: number;
+  timeoutMode: 'idle' | 'fixed';
+  loggedInAt: string;
+  lastActivityAt: string;
+  expiresAt: string | null;
+  closedAt?: string | null;
+  closedBy?: string | null;
+  closeReason?: string | null;
+  durationSec: number;
+  isCurrentSession: boolean;
+}
+
+export interface UserPanelSessionsSummary {
+  totalCount: number;
+  activeCount: number;
+  onlineNowCount: number;
+  openTabsCount: number;
+  uniqueIpsCount: number;
+}
+
 export interface UserSecurityProfile {
   userId: string;
   username: string;
@@ -1804,6 +1842,12 @@ export interface UserSecurityProfile {
   notifyChannels: UserNotifyChannelPrefs;
   emailChannels: UserEmailNotifyPrefs;
   quietHours: UserQuietHours;
+  sessionTimeoutMinutes: number | null;
+  effectiveSessionTimeoutMinutes?: number;
+  globalSessionTimeoutMinutes?: number;
+  globalSessionTimeoutMode?: 'idle' | 'fixed';
+  allowUserSessionTimeoutOverride?: boolean;
+  maxUserSessionTimeoutMin?: number;
   updatedAt?: string | null;
 }
 
@@ -8727,6 +8771,9 @@ export interface PanelGeneralSettings {
   defaultLanguage: 'fa' | 'en';
   telemetryRefreshIntervalSec: number;
   sessionInactivityTimeoutMin: number;
+  sessionTimeoutMode?: 'idle' | 'fixed';
+  allowUserSessionTimeoutOverride?: boolean;
+  maxUserSessionTimeoutMin?: number;
   defaultDeviceProtocol: 'ssh' | 'telnet' | 'https';
   systemDebugLogging: boolean;
   twoFactorEnabled?: boolean;
@@ -9413,6 +9460,7 @@ export const HOME_WIDGET_REFRESH_OPTIONS: ReadonlyArray<{
   shortEn: string;
   shortFa: string;
 }> = [
+  { seconds: 0, labelEn: 'Manual only (stay cached)', labelFa: 'فقط دستی (حفظ کش)', shortEn: 'Manual', shortFa: 'دستی' },
   { seconds: 15, labelEn: '15 seconds', labelFa: '۱۵ ثانیه', shortEn: '15s', shortFa: '۱۵ث' },
   { seconds: 30, labelEn: '30 seconds', labelFa: '۳۰ ثانیه', shortEn: '30s', shortFa: '۳۰ث' },
   { seconds: 60, labelEn: '60 seconds (1 min)', labelFa: '۶۰ ثانیه (۱ دقیقه)', shortEn: '60s', shortFa: '۶۰ث' },

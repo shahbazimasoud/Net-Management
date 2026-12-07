@@ -4,6 +4,8 @@ import {
   TwoFactorMethod,
   UserEmailNotifyPrefs,
   UserNotifyChannelPrefs,
+  UserPanelSessionItem,
+  UserPanelSessionsSummary,
   UserQuietHours,
   UserSecurityProfile,
 } from '../types';
@@ -44,6 +46,13 @@ function buildHeaders(usernameHint?: string): Record<string, string> {
 
 async function handleJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data?.sessionInvalidated && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('nettopology_session_invalidated', {
+        detail: { code: 4001, reason: data?.error || 'Session closed or expired' },
+      })
+    );
+  }
   if (!res.ok || data?.success === false) {
     throw new Error(data?.error || data?.message || `HTTP ${res.status}`);
   }
@@ -71,6 +80,7 @@ export async function updateUserSecurityProfile(payload: {
   notifyChannels?: Partial<UserNotifyChannelPrefs>;
   emailChannels?: Partial<UserEmailNotifyPrefs>;
   quietHours?: Partial<UserQuietHours>;
+  sessionTimeoutMinutes?: number | null;
 }): Promise<{ profile: UserSecurityProfile }> {
   const res = await fetch('/api/profile/security', {
     method: 'PUT',
@@ -172,4 +182,59 @@ export async function revokeAllTrustedDevices(): Promise<{
     headers: buildHeaders(),
   });
   return handleJson<{ success: boolean; trustedDevices: TrustedDeviceEntry[] }>(res);
+}
+
+export async function fetchUserPanelSessions(passive: boolean = false): Promise<{
+  currentSessionId: string | null;
+  sessions: UserPanelSessionItem[];
+  summary: UserPanelSessionsSummary;
+}> {
+  const url = passive ? '/api/profile/sessions?passive=1' : '/api/profile/sessions';
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: buildHeaders(),
+  });
+  return handleJson<{
+    success: boolean;
+    currentSessionId: string | null;
+    sessions: UserPanelSessionItem[];
+    summary: UserPanelSessionsSummary;
+  }>(res);
+}
+
+export async function revokeUserPanelSession(sessionId: string): Promise<{
+  terminatedSessionId: string;
+  terminatedCurrent: boolean;
+  sessions: UserPanelSessionItem[];
+  summary: UserPanelSessionsSummary;
+}> {
+  const res = await fetch(`/api/profile/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: buildHeaders(),
+  });
+  return handleJson<{
+    success: boolean;
+    terminatedSessionId: string;
+    terminatedCurrent: boolean;
+    sessions: UserPanelSessionItem[];
+    summary: UserPanelSessionsSummary;
+  }>(res);
+}
+
+export async function revokeAllOtherUserPanelSessionsApi(includeCurrent: boolean = false): Promise<{
+  closedCount: number;
+  sessions: UserPanelSessionItem[];
+  summary: UserPanelSessionsSummary;
+}> {
+  const url = includeCurrent ? '/api/profile/sessions?includeCurrent=true' : '/api/profile/sessions';
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: buildHeaders(),
+  });
+  return handleJson<{
+    success: boolean;
+    closedCount: number;
+    sessions: UserPanelSessionItem[];
+    summary: UserPanelSessionsSummary;
+  }>(res);
 }

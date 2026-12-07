@@ -45,6 +45,7 @@ import { setupCommsWebSocket } from './server/commsWs';
 import { commsRouter } from './server/commsRoutes';
 import { initCommsIntegration } from './server/commsService';
 import { profileRouter } from './server/profileRoutes';
+import { initPanelSessionsService } from './server/panelSessionService';
 import { approvalRouter } from './server/approvalRoutes';
 import { startApprovalJitExpiryDaemon } from './server/approvalService';
 import { registerRemoteDesktopRoutes, setupRemoteDesktopWebSocket, ensureGuacdServiceRunning } from './server/remoteDesktopGateway';
@@ -1677,6 +1678,7 @@ async function startServer() {
   ensureStaticErrorPages(projectRoot);
   // Initialize Database (PostgreSQL or fallback store)
   await initDatabase();
+  await initPanelSessionsService();
   await initServerTime();
 
   const isProd = process.env.NODE_ENV === 'production' || path.basename(currentDir) === 'dist';

@@ -41,6 +41,8 @@ import {
   Trash2,
   Binary,
   Webhook,
+  Timer,
+  Users,
 } from 'lucide-react';
 import { ApiIntegrationsTab } from './ApiIntegrationsTab';
 import { useLanguage } from '../../i18n';
@@ -127,6 +129,7 @@ export type GeneralSettingsTabId =
   | 'appearance'
   | 'login_visual'
   | 'security'
+  | 'session'
   | 'network'
   | 'api'
   | 'time'
@@ -177,8 +180,18 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
     labelEn: 'Security & Auth',
     labelFa: 'امنیت و دسترسی',
     icon: KeyRound,
-    descEn: 'Set allowed authentication methods (Local only, Active Directory only, or Both), 2FA Email OTP, and inactivity session timeouts.',
-    descFa: 'تعیین روش‌های مجاز ورود به سامانه (محلی، اکتیودایرکتوری یا هر دو)، تایید دو مرحله‌ای (2FA) و زمان انقضای نشست کاربری.',
+    descEn: 'Set allowed authentication methods (Local only, Active Directory only, or Both) and Two-Factor Authentication (2FA) policy.',
+    descFa: 'تعیین روش‌های مجاز ورود به سامانه (محلی، اکتیودایرکتوری یا هر دو) و سیاست احراز هویت دو مرحله‌ای (2FA).',
+  },
+  {
+    id: 'session',
+    labelEn: 'Session Settings',
+    labelFa: 'تنظیمات نشست',
+    icon: Timer,
+    badgeEn: 'Timeout',
+    badgeFa: 'مدت نشست',
+    descEn: 'Set default user session duration, expiration mode (inactivity vs fixed lifetime), per-user override permissions, and maximum cap.',
+    descFa: 'تنظیم مدت زمان پیش‌فرض باز ماندن نشست‌ها، نوع انقضا (عدم فعالیت یا سقف ثابت)، مجوز تنظیم شخصی برای هر کاربر و سقف حداکثری.',
   },
   {
     id: 'network',
@@ -1601,6 +1614,353 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             </div>
             )}
 
+            {/* Card 5.2: Session Policy & Duration Governance */}
+            {(activeTab === 'session' || activeTab === 'all') && (
+            <div
+              className={`p-6 rounded-2xl border backdrop-blur-xl shadow-lg space-y-6 lg:col-span-2 ${
+                isLightMode
+                  ? 'bg-white/90 border-slate-200 shadow-slate-200/50'
+                  : 'bg-slate-950/60 border-white/10'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
+                    <Timer className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className={`text-base font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                      {isEn
+                        ? 'Panel Session Duration & Timeout Policy'
+                        : 'سیاست زمان‌بندی و مدیریت باز ماندن نشست‌های پنل'}
+                    </h3>
+                    <p className={`text-xs ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                      {isEn
+                        ? 'Configure initial default session duration for users, timeout counting mode, and whether individuals may set custom session lifetimes.'
+                        : 'تنظیم مدت اولیه باز ماندن نشست برای کاربران، نحوه محاسبه انقضا و مجوز شخصی‌سازی زمان نشست توسط هر کاربر.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono text-cyan-400 font-bold uppercase px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20">
+                    {formData.sessionInactivityTimeoutMin === 0
+                      ? (isEn ? 'UNLIMITED' : 'نامحدود')
+                      : formData.sessionInactivityTimeoutMin >= 1440 && formData.sessionInactivityTimeoutMin % 1440 === 0
+                      ? `${formData.sessionInactivityTimeoutMin / 1440} ${isEn ? 'DAY(S)' : 'روز'}`
+                      : formData.sessionInactivityTimeoutMin >= 60 && formData.sessionInactivityTimeoutMin % 60 === 0
+                      ? `${formData.sessionInactivityTimeoutMin / 60} ${isEn ? 'HR(S)' : 'ساعت'}`
+                      : `${formData.sessionInactivityTimeoutMin} ${isEn ? 'MIN' : 'دقیقه'}`}
+                    {' · '}
+                    {(formData.sessionTimeoutMode || 'idle') === 'fixed'
+                      ? (isEn ? 'FIXED' : 'ثابت')
+                      : (isEn ? 'IDLE' : 'بیکاری')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Control A: Default Session Duration */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className={`text-xs font-semibold flex items-center gap-1.5 ${isLightMode ? 'text-slate-700' : 'text-slate-300'}`}>
+                    <span>
+                      {isEn
+                        ? 'Default Session Open Duration for Users'
+                        : 'مدت زمان پیش‌فرض باز ماندن نشست برای کاربران'}
+                    </span>
+                    <FieldInfoTooltip
+                      isEn={isEn}
+                      isLightMode={isLightMode}
+                      title={isEn ? 'Default Session Duration' : 'مدت زمان پیش‌فرض نشست'}
+                      infoWhatEn="Sets the baseline time (in minutes) before a panel session automatically expires for users who have not set a personal override."
+                      infoWhatFa="تعیین مدت زمان پایه (به دقیقه) برای باز ماندن نشست کاربری در پنل، پیش از خروج خودکار برای کاربرانی که زمان اختصاصی ثبت نکرده‌اند."
+                      infoWhyEn="Protects unattended terminals from unauthorized access while allowing operational teams to match session lifetime to shift schedules."
+                      infoWhyFa="محافظت از سیستم‌های رهاشده در برابر دسترسی غیرمجاز و همگام‌سازی طول نشست با ساعات شیفت تیم عملیات شبکه."
+                      infoExampleEn="60 min (1 hour standard), 480 min (8-hour shift), 10080 min (7 days), or 0 (No auto-expiry)"
+                      infoExampleFa="۶۰ دقیقه (۱ ساعت استاندارد)، ۴۸۰ دقیقه (شیفت ۸ ساعته)، ۱۰۰۸۰ دقیقه (۷ روز) یا ۰ (بدون انقضای خودکار)"
+                    />
+                  </label>
+                  <span className={`text-[11px] font-mono ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                    {formData.sessionInactivityTimeoutMin === 0
+                      ? (isEn ? '0 min (Until manual sign-out)' : '۰ دقیقه (تا زمان خروج دستی)')
+                      : formData.sessionInactivityTimeoutMin >= 1440
+                      ? `${formData.sessionInactivityTimeoutMin} ${isEn ? 'min' : 'دقیقه'} (${(formData.sessionInactivityTimeoutMin / 1440).toFixed(formData.sessionInactivityTimeoutMin % 1440 === 0 ? 0 : 1)} ${isEn ? 'd' : 'روز'})`
+                      : formData.sessionInactivityTimeoutMin >= 60
+                      ? `${formData.sessionInactivityTimeoutMin} ${isEn ? 'min' : 'دقیقه'} (${(formData.sessionInactivityTimeoutMin / 60).toFixed(formData.sessionInactivityTimeoutMin % 60 === 0 ? 0 : 1)} ${isEn ? 'h' : 'ساعت'})`
+                      : `${formData.sessionInactivityTimeoutMin} ${isEn ? 'minutes' : 'دقیقه'}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {[
+                    { mins: 15, en: '15 min', fa: '۱۵ دقیقه' },
+                    { mins: 30, en: '30 min', fa: '۳۰ دقیقه' },
+                    { mins: 60, en: '1 hour', fa: '۱ ساعت' },
+                    { mins: 120, en: '2 hours', fa: '۲ ساعت' },
+                    { mins: 240, en: '4 hours', fa: '۴ ساعت' },
+                    { mins: 480, en: '8 hours', fa: '۸ ساعت' },
+                    { mins: 720, en: '12 hours', fa: '۱۲ ساعت' },
+                    { mins: 1440, en: '24 hours', fa: '۲۴ ساعت' },
+                    { mins: 10080, en: '7 days', fa: '۷ روز' },
+                    { mins: 0, en: 'Unlimited (0)', fa: 'نامحدود (۰)' },
+                  ].map((opt) => {
+                    const isSelected = formData.sessionInactivityTimeoutMin === opt.mins;
+                    return (
+                      <button
+                        key={opt.mins}
+                        type="button"
+                        onClick={() => setFormData({ ...formData, sessionInactivityTimeoutMin: opt.mins })}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-mono transition cursor-pointer text-center ${
+                          isSelected
+                            ? 'bg-cyan-600/25 border-cyan-500 text-cyan-300 font-bold shadow-sm'
+                            : isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-900 border-white/5 text-slate-400 hover:text-white hover:border-white/15'
+                        }`}
+                      >
+                        {isEn ? opt.en : opt.fa}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom Duration Input */}
+                <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/50 border-white/5'
+                }`}>
+                  <div className="text-xs">
+                    <span className={`font-semibold block ${isLightMode ? 'text-slate-800' : 'text-slate-200'}`}>
+                      {isEn ? 'Custom Duration (Minutes)' : 'مدت زمان دلخواه (بر حسب دقیقه)'}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {isEn
+                        ? 'Enter 5 to 43,200 minutes (30 days), or 0 to keep sessions open until manual sign-out.'
+                        : 'عدد بین ۵ تا ۴۳,۲۰۰ دقیقه (۳۰ روز) وارد کنید، یا ۰ را برای نامحدود قرار دهید.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="number"
+                      min={0}
+                      max={43200}
+                      step={5}
+                      value={formData.sessionInactivityTimeoutMin ?? 60}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        if (!Number.isFinite(raw)) return;
+                        const clamped = raw <= 0 ? 0 : Math.min(43200, Math.round(raw));
+                        setFormData({ ...formData, sessionInactivityTimeoutMin: clamped });
+                      }}
+                      className={`w-28 px-3 py-1.5 rounded-xl border text-xs font-mono text-center focus:outline-none ${
+                        isLightMode
+                          ? 'bg-white border-slate-300 text-slate-900 focus:border-cyan-500'
+                          : 'bg-slate-950 border-slate-700 text-white focus:border-cyan-500'
+                      }`}
+                    />
+                    <span className="text-xs font-mono text-slate-400">
+                      {isEn ? 'min' : 'دقیقه'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Control B: Expiration Counting Mode */}
+              <div className="pt-4 border-t border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className={`text-xs font-semibold flex items-center gap-1.5 ${isLightMode ? 'text-slate-700' : 'text-slate-300'}`}>
+                    <span>{isEn ? 'Session Timeout Counting Mode' : 'نحوه محاسبه زمان انقضای نشست'}</span>
+                    <FieldInfoTooltip
+                      isEn={isEn}
+                      isLightMode={isLightMode}
+                      title={isEn ? 'Timeout Counting Mode' : 'حالت شمارش زمان نشست'}
+                      infoWhatEn="Determines whether session expiration resets on every user action (Idle/Sliding) or strictly counts from initial sign-in timestamp (Fixed)."
+                      infoWhatFa="مشخص می‌کند که شمارنده انقضا با هر فعالیت کاربر در پنل تمدید شود (عدم فعالیت) یا صرفاً از لحظه ورود کاربر محاسبه گردد (ثابت)."
+                      infoWhyEn="Sliding inactivity prevents interrupting active operators during long troubleshooting sessions; Fixed lifetime enforces periodic re-authentication."
+                      infoWhyFa="حالت بیکاری مانع قطع دسترسی اپراتور حین کار مداوم می‌شود، در حالی که حالت ثابت احراز هویت دوره‌ای اجباری را تضمین می‌کند."
+                      infoExampleEn="Idle Timeout (Recommended for NOC) or Fixed Lifetime (High-Security Audit Compliance)"
+                      infoExampleFa="بر اساس عدم فعالیت (پیشنهادی برای NOC) یا سقف ثابت از ورود (سخت‌گیرانه امنیتی)"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, sessionTimeoutMode: 'idle' })}
+                    className={`p-3.5 rounded-xl border text-left rtl:text-right transition cursor-pointer flex flex-col justify-between ${
+                      (formData.sessionTimeoutMode || 'idle') === 'idle'
+                        ? 'bg-cyan-600/20 border-cyan-500 text-cyan-200 shadow-md ring-1 ring-cyan-500/40'
+                        : isLightMode
+                        ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        : 'bg-slate-900 border-white/5 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                        {isEn ? 'Inactivity Window (Sliding)' : 'بر اساس عدم فعالیت (تمدید خودکار)'}
+                      </span>
+                      {(formData.sessionTimeoutMode || 'idle') === 'idle' && (
+                        <Check className="w-4 h-4 text-cyan-400" />
+                      )}
+                    </div>
+                    <p className={`text-[11px] leading-relaxed ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                      {isEn
+                        ? 'Timer resets automatically whenever the user interacts with the panel or sends API requests. Ideal for continuous monitoring.'
+                        : 'تا زمانی که کاربر در پنل فعال باشد، زمان نشست به صورت خودکار تمدید می‌شود و تنها در صورت بیکاری کامل منقضی می‌گردد.'}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, sessionTimeoutMode: 'fixed' })}
+                    className={`p-3.5 rounded-xl border text-left rtl:text-right transition cursor-pointer flex flex-col justify-between ${
+                      formData.sessionTimeoutMode === 'fixed'
+                        ? 'bg-cyan-600/20 border-cyan-500 text-cyan-200 shadow-md ring-1 ring-cyan-500/40'
+                        : isLightMode
+                        ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        : 'bg-slate-900 border-white/5 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                        {isEn ? 'Fixed Maximum Lifetime (From Login)' : 'مدت ثابت از لحظه ورود (بدون تمدید)'}
+                      </span>
+                      {formData.sessionTimeoutMode === 'fixed' && (
+                        <Check className="w-4 h-4 text-cyan-400" />
+                      )}
+                    </div>
+                    <p className={`text-[11px] leading-relaxed ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                      {isEn
+                        ? 'Sessions expire strictly after the configured duration from initial login time, regardless of user activity.'
+                        : 'نشست دقیقاً پس از گذشت مدت مشخص‌شده از زمان لاگین بسته می‌شود و کاربر باید مجدداً احراز هویت شود.'}
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* Control C: User Self-Service Override & Maximum Ceiling */}
+              <div className="pt-4 border-t border-white/10 space-y-3">
+                <div className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  formData.allowUserSessionTimeoutOverride !== false
+                    ? isLightMode
+                      ? 'bg-indigo-50/70 border-indigo-200'
+                      : 'bg-indigo-950/25 border-indigo-500/35'
+                    : isLightMode
+                    ? 'bg-slate-50 border-slate-200'
+                    : 'bg-slate-900/60 border-white/5'
+                }`}>
+                  <div className="flex items-start gap-3">
+                    <div className={`p-2 rounded-xl border mt-0.5 shrink-0 ${
+                      formData.allowUserSessionTimeoutOverride !== false
+                        ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-400'
+                        : 'bg-slate-800/60 border-white/10 text-slate-400'
+                    }`}>
+                      <Users className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`text-xs font-bold ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                          {isEn
+                            ? 'Allow Each User to Set Their Own Session Duration'
+                            : 'اجازه تنظیم جداگانه مدت نشست توسط هر کاربر در پروفایل'}
+                        </span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Personal Session Override' : 'تنظیم اختصاصی نشست کاربر'}
+                          infoWhatEn="Permits individual users to define a custom session timeout in Profile & 2FA Security, overriding the organization baseline."
+                          infoWhatFa="به هر کاربر اجازه می‌دهد در بخش پروفایل و امنیت (Profile & 2FA Security) زمان دلخواه باز ماندن نشست خود را جداگانه تعریف کند."
+                          infoWhyEn="Balances security governance with operator convenience while respecting the administrator maximum ceiling."
+                          infoWhyFa="ایجاد تعادل میان سیاست امنیتی سازمان و راحتی کار هر اپراتور در عین رعایت سقف حداکثری تعیین‌شده توسط مدیر."
+                          infoExampleEn="Enabled with 7-day ceiling (10,080 min) or Disabled to enforce uniform org policy"
+                          infoExampleFa="فعال با سقف حداکثری ۷ روز (۱۰۰۸۰ دقیقه) یا غیرفعال برای اعمال اجباری زمان واحد"
+                        />
+                      </div>
+                      <p className={`text-[11px] mt-1 leading-relaxed ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                        {isEn
+                          ? 'When enabled, users can choose "Use Organization Default" or pick their own session duration in Profile & 2FA Security (up to the cap below).'
+                          : 'در صورت فعال بودن، هر کاربر می‌تواند در صفحه پروفایل بین «استفاده از پیش‌فرض سازمان» یا تعیین زمان اختصاصی خود (تا سقف مجاز زیر) انتخاب کند.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0 self-end sm:self-center">
+                    <input
+                      type="checkbox"
+                      checked={formData.allowUserSessionTimeoutOverride !== false}
+                      onChange={(e) =>
+                        setFormData({ ...formData, allowUserSessionTimeoutOverride: e.target.checked })
+                      }
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] rtl:after:left-auto rtl:after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+
+                {formData.allowUserSessionTimeoutOverride !== false && (
+                  <div className={`p-4 rounded-xl border space-y-3 ${
+                    isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/50 border-white/5'
+                  }`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className={`text-xs font-semibold flex items-center gap-1.5 ${isLightMode ? 'text-slate-700' : 'text-slate-300'}`}>
+                        <span>
+                          {isEn
+                            ? 'Maximum Allowed User Session Duration Ceiling'
+                            : 'حداکثر سقف مجاز برای تنظیم شخصی کاربران'}
+                        </span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Maximum Session Ceiling' : 'سقف حداکثری نشست'}
+                          infoWhatEn="Caps how long users can keep their custom sessions open so no individual account exceeds corporate security boundaries."
+                          infoWhatFa="حداکثر زمانی را مشخص می‌کند که یک کاربر اجازه دارد برای نشست اختصاصی خود انتخاب کند."
+                          infoWhyEn="Prevents users from setting excessively long or unlimited sessions when organization policy requires periodic rotation."
+                          infoWhyFa="جلوگیری از انتخاب زمان‌های بیش‌ازحد طولانی یا نامحدود توسط کاربران در محیط‌های نیازمند چرخش دوره نشست."
+                          infoExampleEn="1440 min (24 hours), 10080 min (7 days), 43200 min (30 days), or 0 (No cap)"
+                          infoExampleFa="۱۴۴۰ دقیقه (۲۴ ساعت)، ۱۰۰۸۰ دقیقه (۷ روز)، ۴۳۲۰۰ دقیقه (۳۰ روز) یا ۰ (بدون محدودیت سقف)"
+                        />
+                      </label>
+                      <span className="text-[11px] font-mono text-indigo-400 font-semibold">
+                        {(formData.maxUserSessionTimeoutMin ?? 10080) === 0
+                          ? (isEn ? 'No Cap (Unlimited allowed)' : 'بدون سقف (آزاد)')
+                          : `${formData.maxUserSessionTimeoutMin ?? 10080} ${isEn ? 'min' : 'دقیقه'}`}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                      {[
+                        { mins: 60, en: '1h', fa: '۱ ساعت' },
+                        { mins: 480, en: '8h', fa: '۸ ساعت' },
+                        { mins: 1440, en: '24h', fa: '۲۴ ساعت' },
+                        { mins: 10080, en: '7 days', fa: '۷ روز' },
+                        { mins: 43200, en: '30 days', fa: '۳۰ روز' },
+                        { mins: 0, en: 'No Cap (0)', fa: 'بدون سقف' },
+                      ].map((opt) => {
+                        const selected = (formData.maxUserSessionTimeoutMin ?? 10080) === opt.mins;
+                        return (
+                          <button
+                            key={opt.mins}
+                            type="button"
+                            onClick={() => setFormData({ ...formData, maxUserSessionTimeoutMin: opt.mins })}
+                            className={`py-1.5 px-2 rounded-xl border text-xs font-mono transition cursor-pointer text-center ${
+                              selected
+                                ? 'bg-indigo-600/25 border-indigo-500 text-indigo-300 font-bold'
+                                : isLightMode
+                                ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {isEn ? opt.en : opt.fa}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+            )}
+
             {/* Card 2: Networking & Listening Port */}
             {(activeTab === 'network' || activeTab === 'all') && (
             <div
@@ -1901,51 +2261,39 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Inactivity Session Timeout */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className={`text-xs font-semibold flex items-center gap-1.5 ${isLightMode ? 'text-slate-700' : 'text-slate-300'}`}>
-                    <span>{isEn ? 'Session Inactivity Auto-Logout' : 'مدت زمان انقضای نشست در حالت بی‌کار بودن'}</span>
-                    <FieldInfoTooltip
-                      isEn={isEn}
-                      isLightMode={isLightMode}
-                      title={isEn ? 'Inactivity Timeout' : 'انقضای نشست'}
-                      infoWhatEn="Automatically logs out idle administrative sessions after the specified inactivity duration."
-                      infoWhatFa="خروج خودکار نشست‌های کاربری پس از عدم فعالیت در پنل طی زمان مشخص‌شده."
-                      infoWhyEn="Mitigates unauthorized physical workstation access in accordance with ISO 27001."
-                      infoWhyFa="جلوگیری از دسترسی غیرمجاز در صورت رها شدن سیستم کاربر و رعایت الزامات ISO 27001."
-                      infoExampleEn="60 minutes (standard) or 15 minutes (high security)"
-                      infoExampleFa="۶۰ دقیقه (استاندارد) یا ۱۵ دقیقه (امنیت بالا)"
-                    />
-                  </label>
-                  <span className="text-[10px] text-slate-500 font-mono">
-                    {formData.sessionInactivityTimeoutMin === 0
-                      ? (isEn ? 'Disabled' : 'غیرفعال')
-                      : `${formData.sessionInactivityTimeoutMin} min`}
-                  </span>
+              {/* Session Timeout Summary Link (moved to dedicated Session tab) */}
+              {activeTab !== 'all' && (
+                <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                  isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/60 border-white/5'
+                }`}>
+                  <div className="min-w-0">
+                    <span className={`text-xs font-semibold block ${isLightMode ? 'text-slate-800' : 'text-slate-200'}`}>
+                      {isEn ? 'Default Session Open Duration' : 'تنظیمات پیش‌فرض زمان نشست‌ها'}
+                    </span>
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      {formData.sessionInactivityTimeoutMin === 0
+                        ? (isEn ? 'Unlimited · Manual Logout' : 'نامحدود · خروج دستی')
+                        : `${formData.sessionInactivityTimeoutMin} ${isEn ? 'min' : 'دقیقه'} · ${
+                            (formData.sessionTimeoutMode || 'idle') === 'fixed'
+                              ? (isEn ? 'Fixed' : 'ثابت')
+                              : (isEn ? 'Inactivity' : 'عدم فعالیت')
+                          }`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('session')}
+                    className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                      isLightMode
+                        ? 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50'
+                        : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25'
+                    }`}
+                  >
+                    <Timer className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Configure in Session Tab' : 'پیکربندی در تب نشست'}</span>
+                  </button>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[15, 30, 60, 240].map((mins) => {
-                    const isSelected = formData.sessionInactivityTimeoutMin === mins;
-                    return (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => setFormData({ ...formData, sessionInactivityTimeoutMin: mins })}
-                        className={`py-1.5 px-2 rounded-xl border text-xs font-mono transition cursor-pointer text-center ${
-                          isSelected
-                            ? 'bg-emerald-600/25 border-emerald-500 text-emerald-300 font-bold'
-                            : isLightMode
-                            ? 'bg-slate-50 border-slate-200 text-slate-600'
-                            : 'bg-slate-900 border-white/5 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {mins}m
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              )}
 
               {/* System Debug Logging Toggle */}
               <div className={`p-3 rounded-xl border flex items-center justify-between ${isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/60 border-white/5'}`}>

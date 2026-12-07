@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   AlertTriangle,
   Bell,
   Check,
@@ -10,16 +11,22 @@ import {
   Download,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Laptop,
   Lock,
+  LogOut,
   Mail,
+  Monitor,
   Moon,
   Phone,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Tablet,
+  Timer,
   Trash2,
   User,
   UserCog,
@@ -32,16 +39,21 @@ import {
   TwoFactorMethod,
   UserEmailNotifyPrefs,
   UserNotifyChannelPrefs,
+  UserPanelSessionItem,
+  UserPanelSessionsSummary,
   UserQuietHours,
   UserSecurityProfile,
 } from '../../types';
 import {
   beginTotpSetup,
   changeOwnPassword,
+  fetchUserPanelSessions,
   fetchUserSecurityProfile,
   regenerateBackupCodes,
+  revokeAllOtherUserPanelSessionsApi,
   revokeAllTrustedDevices,
   revokeSingleTrustedDevice,
+  revokeUserPanelSession,
   updateTwoFactorPreference,
   updateUserSecurityProfile,
   verifyTotpSetup,
@@ -57,7 +69,7 @@ interface UserProfileSecurityViewProps {
   onConsumeInitialSubTab?: () => void;
 }
 
-export type ProfileSubTab = 'profile' | 'security' | 'devices' | 'notifications';
+export type ProfileSubTab = 'profile' | 'security' | 'sessions' | 'devices' | 'notifications';
 
 const COMMON_TIMEZONES = [
   'Asia/Tehran',
@@ -93,6 +105,39 @@ function summarizeUserAgent(ua?: string | null, isEn = true): string {
   return `${browser} · ${os}`;
 }
 
+function formatSessionMinutesLabel(mins: number, isEn: boolean): string {
+  if (!Number.isFinite(mins) || mins <= 0) {
+    return isEn ? 'Unlimited (Until Manual Logout)' : 'نامحدود (تا خروج دستی)';
+  }
+  if (mins >= 1440 && mins % 1440 === 0) {
+    const days = mins / 1440;
+    return isEn ? `${days} day${days > 1 ? 's' : ''} (${mins} min)` : `${days} روز (${mins} دقیقه)`;
+  }
+  if (mins >= 60 && mins % 60 === 0) {
+    const hrs = mins / 60;
+    return isEn ? `${hrs} hour${hrs > 1 ? 's' : ''} (${mins} min)` : `${hrs} ساعت (${mins} دقیقه)`;
+  }
+  return isEn ? `${mins} minutes` : `${mins} دقیقه`;
+}
+
+function formatDurationSeconds(totalSec: number, isEn: boolean): string {
+  const sec = Math.max(0, Math.floor(totalSec || 0));
+  const days = Math.floor(sec / 86400);
+  const hours = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  if (days > 0) {
+    return isEn ? `${days}d ${hours}h ${mins}m` : `${days} روز و ${hours} ساعت و ${mins} دقیقه`;
+  }
+  if (hours > 0) {
+    return isEn ? `${hours}h ${mins}m` : `${hours} ساعت و ${mins} دقیقه`;
+  }
+  if (mins > 0) {
+    return isEn ? `${mins}m ${remSec}s` : `${mins} دقیقه و ${remSec} ثانیه`;
+  }
+  return isEn ? `${remSec}s` : `${remSec} ثانیه`;
+}
+
 export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = ({
   isLightMode = false,
   onNavigateToCommunications,
@@ -100,7 +145,7 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
   onConsumeInitialSubTab,
 }) => {
   const { isEn, isRtl } = useLanguage();
-  const { user } = useAuth();
+  const { user, refreshSessionStatus, logout } = useAuth();
 
   const [subTab, setSubTab] = useState<ProfileSubTab>(initialSubTab || 'profile');
   const [loading, setLoading] = useState<boolean>(true);
@@ -110,6 +155,22 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
 
   const [profile, setProfile] = useState<UserSecurityProfile | null>(null);
   const [trustedDevices, setTrustedDevices] = useState<TrustedDeviceEntry[]>([]);
+
+  // Panel Sessions & Personal Timeout State
+  const [sessions, setSessions] = useState<UserPanelSessionItem[]>([]);
+  const [sessionsSummary, setSessionsSummary] = useState<UserPanelSessionsSummary>({
+    totalCount: 0,
+    activeCount: 0,
+    onlineNowCount: 0,
+    openTabsCount: 0,
+    uniqueIpsCount: 0,
+  });
+  const [sessionsLoading, setSessionsLoading] = useState<boolean>(false);
+  const [sessionFilter, setSessionFilter] = useState<'all' | 'active' | 'history'>('all');
+  const [sessionSearchQuery, setSessionSearchQuery] = useState<string>('');
+  const [personalTimeoutMode, setPersonalTimeoutMode] = useState<'org_default' | 'custom'>('org_default');
+  const [personalTimeoutMin, setPersonalTimeoutMin] = useState<number>(60);
+  const [savingSessionTimeout, setSavingSessionTimeout] = useState<boolean>(false);
 
   // Editable Profile Metadata
   const [displayTitle, setDisplayTitle] = useState<string>('');
@@ -160,11 +221,21 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
   const [generatedBackupCodes, setGeneratedBackupCodes] = useState<string[]>([]);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
-  // Verification / Confirmation Dialog (for disabling TOTP, regenerating backup codes, or revoking trusted devices)
+  // Verification / Confirmation Dialog (for disabling TOTP, regenerating backup codes, revoking trusted devices, or closing active sessions)
   const [securityPrompt, setSecurityPrompt] = useState<{
-    kind: 'disable_totp' | 'switch_to_email' | 'regen_backup' | 'revoke_one' | 'revoke_all';
+    kind:
+      | 'disable_totp'
+      | 'switch_to_email'
+      | 'regen_backup'
+      | 'revoke_one'
+      | 'revoke_all'
+      | 'close_session'
+      | 'close_other_sessions';
     deviceId?: string;
     deviceLabel?: string;
+    sessionId?: string;
+    sessionLabel?: string;
+    isCurrentSession?: boolean;
   } | null>(null);
   const [securityPromptInput, setSecurityPromptInput] = useState('');
   const [securityPromptMinimized, setSecurityPromptMinimized] = useState(false);
@@ -174,6 +245,21 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
     setErrorMsg(null);
     setSuccessMsg(null);
   };
+
+  const loadSessions = useCallback(async (passive: boolean = false) => {
+    if (!passive) setSessionsLoading(true);
+    try {
+      const res = await fetchUserPanelSessions(passive);
+      setSessions(res.sessions || []);
+      if (res.summary) {
+        setSessionsSummary(res.summary);
+      }
+    } catch {
+      // Non-fatal if background poll
+    } finally {
+      if (!passive) setSessionsLoading(false);
+    }
+  }, []);
 
   const loadProfileData = useCallback(async () => {
     setLoading(true);
@@ -195,6 +281,15 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
         }
       );
       setQuietHours(res.profile.quietHours);
+
+      if (res.profile.sessionTimeoutMinutes !== null && res.profile.sessionTimeoutMinutes !== undefined) {
+        setPersonalTimeoutMode('custom');
+        setPersonalTimeoutMin(res.profile.sessionTimeoutMinutes);
+      } else {
+        setPersonalTimeoutMode('org_default');
+        setPersonalTimeoutMin(res.profile.globalSessionTimeoutMinutes ?? 60);
+      }
+      await loadSessions(true);
     } catch (err: any) {
       setErrorMsg(
         err?.message ||
@@ -203,11 +298,21 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
     } finally {
       setLoading(false);
     }
-  }, [user?.username, isEn]);
+  }, [user?.username, isEn, loadSessions]);
 
   useEffect(() => {
     loadProfileData();
   }, [loadProfileData]);
+
+  // Background refresh every 15s while user is inspecting the Sessions tab
+  useEffect(() => {
+    if (subTab !== 'sessions') return;
+    void loadSessions(true);
+    const id = setInterval(() => {
+      void loadSessions(true);
+    }, 15_000);
+    return () => clearInterval(id);
+  }, [subTab, loadSessions]);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -444,6 +549,30 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
             ? 'All trusted devices revoked across your account.'
             : 'تمامی دستگاه‌های مورد اعتماد حساب شما لغو شدند.'
         );
+      } else if (securityPrompt.kind === 'close_session' && securityPrompt.sessionId) {
+        const res = await revokeUserPanelSession(securityPrompt.sessionId);
+        setSessions(res.sessions || []);
+        if (res.summary) setSessionsSummary(res.summary);
+        if (res.terminatedCurrent) {
+          setSecurityPrompt(null);
+          setSecurityPromptInput('');
+          await logout();
+          return;
+        }
+        setSuccessMsg(
+          isEn
+            ? 'Selected session terminated and disconnected.'
+            : 'نشست انتخاب‌شده با موفقیت بسته شد و ارتباط آن قطع گردید.'
+        );
+      } else if (securityPrompt.kind === 'close_other_sessions') {
+        const res = await revokeAllOtherUserPanelSessionsApi(false);
+        setSessions(res.sessions || []);
+        if (res.summary) setSessionsSummary(res.summary);
+        setSuccessMsg(
+          isEn
+            ? `Closed ${res.closedCount} other active session(s).`
+            : `تعداد ${res.closedCount} نشست فعال دیگر با موفقیت بسته شد.`
+        );
       }
       setSecurityPrompt(null);
       setSecurityPromptInput('');
@@ -453,6 +582,58 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
       setTotpBusy(false);
     }
   };
+
+  const handleSavePersonalSessionTimeout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearAlerts();
+    setSavingSessionTimeout(true);
+    try {
+      const payloadVal =
+        personalTimeoutMode === 'org_default' ? null : Math.max(0, Math.round(personalTimeoutMin));
+      const res = await updateUserSecurityProfile({
+        sessionTimeoutMinutes: payloadVal,
+      });
+      setProfile(res.profile);
+      if (res.profile.sessionTimeoutMinutes !== null && res.profile.sessionTimeoutMinutes !== undefined) {
+        setPersonalTimeoutMode('custom');
+        setPersonalTimeoutMin(res.profile.sessionTimeoutMinutes);
+      } else {
+        setPersonalTimeoutMode('org_default');
+        setPersonalTimeoutMin(res.profile.globalSessionTimeoutMinutes ?? 60);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nettopology_user_session_prefs_changed'));
+      }
+      await Promise.all([refreshSessionStatus(), loadSessions(true)]);
+      setSuccessMsg(
+        isEn
+          ? 'Your personal session duration preference has been saved.'
+          : 'تنظیمات شخصی مدت باز ماندن نشست شما با موفقیت ذخیره و اعمال شد.'
+      );
+    } catch (err: any) {
+      setErrorMsg(
+        err?.message ||
+          (isEn ? 'Failed to save personal session duration' : 'خطا در ذخیره مدت زمان نشست')
+      );
+    } finally {
+      setSavingSessionTimeout(false);
+    }
+  };
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearchQuery.trim().toLowerCase();
+    return sessions.filter((s) => {
+      if (sessionFilter === 'active' && s.status !== 'active') return false;
+      if (sessionFilter === 'history' && s.status === 'active') return false;
+      if (!q) return true;
+      return (
+        (s.ipAddress || '').toLowerCase().includes(q) ||
+        (s.browserLabel || '').toLowerCase().includes(q) ||
+        (s.osLabel || '').toLowerCase().includes(q) ||
+        (s.deviceType || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sessions, sessionFilter, sessionSearchQuery]);
 
   const handleCopyText = (val: string, kind: 'secret' | 'backup') => {
     navigator.clipboard?.writeText(val).then(() => {
@@ -494,6 +675,7 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
   const subTabs: { id: ProfileSubTab; labelEn: string; labelFa: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'profile', labelEn: 'Account & Profile', labelFa: 'پروفایل و رمز عبور', icon: UserCog },
     { id: 'security', labelEn: '2FA & Authenticator', labelFa: 'احراز هویت دو مرحله‌ای', icon: ShieldCheck },
+    { id: 'sessions', labelEn: 'Active Sessions & Timeout', labelFa: 'مدیریت نشست‌ها و زمان خروج', icon: Timer },
     { id: 'devices', labelEn: 'Trusted Devices', labelFa: 'دستگاه‌های مورد اعتماد', icon: Laptop },
     { id: 'notifications', labelEn: 'Notifications & Quiet Hours', labelFa: 'اعلانات و ساعات سکوت', icon: Bell },
   ];
@@ -604,6 +786,19 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
             >
               <Icon className="w-4 h-4 shrink-0" />
               <span>{isEn ? tab.labelEn : tab.labelFa}</span>
+              {tab.id === 'sessions' && sessionsSummary.activeCount > 0 && (
+                <span
+                  className={`font-mono text-[10px] px-1.5 py-0.2 rounded ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : isLightMode
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                  }`}
+                >
+                  {sessionsSummary.activeCount}
+                </span>
+              )}
               {tab.id === 'devices' && trustedDevices.length > 0 && (
                 <span
                   className={`font-mono text-[10px] px-1.5 py-0.2 rounded ${
@@ -1315,6 +1510,581 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
             </div>
           )}
 
+          {/* TAB 2.5: ACTIVE SESSIONS & PERSONAL SESSION DURATION */}
+          {subTab === 'sessions' && profile && (
+            <div className="space-y-5">
+              {/* Card A: Personal Session Duration Override */}
+              <form onSubmit={handleSavePersonalSessionTimeout} className={`rounded-2xl border p-5 space-y-4 ${cardSurface}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-700/20">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-500">
+                      <Timer className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold flex items-center gap-1.5">
+                        <span>{isEn ? 'My Session Open Duration' : 'مدت زمان باز ماندن نشست من'}</span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Personal Session Timeout' : 'مدت زمان نشست شخصی'}
+                          infoWhatEn="Configures how long your own browser sessions remain open before automatic logout, overriding the organization baseline if allowed."
+                          infoWhatFa="مدت زمانی را تعیین می‌کند که نشست‌های مرورگر خودتان پیش از خروج خودکار باز می‌مانند و در صورت مجاز بودن، پیش‌فرض سازمان را شخصی‌سازی می‌کند."
+                          infoWhyEn="Lets you keep sessions open during long shifts or tighten auto-logout on shared workstations."
+                          infoWhyFa="به شما امکان می‌دهد متناسب با محیط کاری خود (سیستم شخصی امن یا سیستم مشترک) مدت باز ماندن نشست را دقیقاً کنترل کنید."
+                          infoExampleEn="Organization Default (60 min) or Custom (e.g. 240 min / 8 hours)"
+                          infoExampleFa="پیش‌فرض سازمان (۶۰ دقیقه) یا زمان دلخواه شخصی (مثلاً ۲۴۰ دقیقه / ۸ ساعت)"
+                        />
+                      </h2>
+                      <p className={`text-[11px] ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                        {isEn
+                          ? 'Follow organization policy or set a custom duration for your account.'
+                          : 'پیروی از تنظیمات پیش‌فرض سازمان یا تعیین مدت زمان اختصاصی برای حساب کاربری شما.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`text-[11px] font-mono px-2.5 py-1 rounded-lg border font-semibold ${
+                        isLightMode
+                          ? 'bg-cyan-50 border-cyan-200 text-cyan-800'
+                          : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                      }`}
+                    >
+                      {isEn ? 'Effective:' : 'موثر فعلی:'}{' '}
+                      {formatSessionMinutesLabel(profile.effectiveSessionTimeoutMinutes ?? 60, isEn)}
+                      {' · '}
+                      {(profile.globalSessionTimeoutMode || 'idle') === 'fixed'
+                        ? isEn ? 'Fixed' : 'ثابت'
+                        : isEn ? 'Idle' : 'بیکاری'}
+                    </span>
+                  </div>
+                </div>
+
+                {profile.allowUserSessionTimeoutOverride === false ? (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                      isLightMode
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-amber-950/35 border-amber-500/30 text-amber-200'
+                    }`}
+                  >
+                    <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold">
+                        {isEn
+                          ? 'Session duration is locked by Organization Policy'
+                          : 'مدت زمان نشست توسط سیاست مدیر سیستم قفل شده است'}
+                      </p>
+                      <p className="opacity-90 leading-relaxed">
+                        {isEn
+                          ? `Super Administrator enforces ${formatSessionMinutesLabel(profile.globalSessionTimeoutMinutes ?? 60, true)} (${profile.globalSessionTimeoutMode === 'fixed' ? 'fixed lifetime' : 'inactivity timeout'}) across all accounts.`
+                          : `مدیر ارشد سیستم زمان ${formatSessionMinutesLabel(profile.globalSessionTimeoutMinutes ?? 60, false)} (${profile.globalSessionTimeoutMode === 'fixed' ? 'مدت ثابت از ورود' : 'بر اساس عدم فعالیت'}) را به صورت سراسری اعمال کرده است.`}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setPersonalTimeoutMode('org_default')}
+                        className={`p-3.5 rounded-xl border text-left rtl:text-right transition cursor-pointer ${
+                          personalTimeoutMode === 'org_default'
+                            ? isLightMode
+                              ? 'bg-indigo-50 border-indigo-400 text-indigo-900'
+                              : 'bg-indigo-950/40 border-indigo-500/60 text-indigo-100'
+                            : isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-bold">
+                            {isEn ? 'Use Organization Default' : 'استفاده از پیش‌فرض سازمان'}
+                          </span>
+                          {personalTimeoutMode === 'org_default' && <Check className="w-4 h-4 text-indigo-500" />}
+                        </div>
+                        <p className={`text-[11px] ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                          {isEn
+                            ? `Currently ${formatSessionMinutesLabel(profile.globalSessionTimeoutMinutes ?? 60, true)}`
+                            : `مقدار فعلی سازمان: ${formatSessionMinutesLabel(profile.globalSessionTimeoutMinutes ?? 60, false)}`}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPersonalTimeoutMode('custom')}
+                        className={`p-3.5 rounded-xl border text-left rtl:text-right transition cursor-pointer ${
+                          personalTimeoutMode === 'custom'
+                            ? isLightMode
+                              ? 'bg-cyan-50 border-cyan-400 text-cyan-900'
+                              : 'bg-cyan-950/40 border-cyan-500/60 text-cyan-100'
+                            : isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-bold">
+                            {isEn ? 'Set My Personal Duration' : 'تنظیم زمان اختصاصی برای من'}
+                          </span>
+                          {personalTimeoutMode === 'custom' && <Check className="w-4 h-4 text-cyan-500" />}
+                        </div>
+                        <p className={`text-[11px] ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                          {(profile.maxUserSessionTimeoutMin ?? 10080) > 0
+                            ? isEn
+                              ? `Maximum allowed by org: ${formatSessionMinutesLabel(profile.maxUserSessionTimeoutMin ?? 10080, true)}`
+                              : `حداکثر سقف مجاز سازمان: ${formatSessionMinutesLabel(profile.maxUserSessionTimeoutMin ?? 10080, false)}`
+                            : isEn
+                            ? 'Any custom duration (5 min up to unlimited)'
+                            : 'تنظیم دلخواه از ۵ دقیقه تا نامحدود'}
+                        </p>
+                      </button>
+                    </div>
+
+                    {personalTimeoutMode === 'custom' && (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                          {[
+                            { mins: 15, en: '15 min', fa: '۱۵ دقیقه' },
+                            { mins: 30, en: '30 min', fa: '۳۰ دقیقه' },
+                            { mins: 60, en: '1 hour', fa: '۱ ساعت' },
+                            { mins: 120, en: '2 hours', fa: '۲ ساعت' },
+                            { mins: 240, en: '4 hours', fa: '۴ ساعت' },
+                            { mins: 480, en: '8 hours', fa: '۸ ساعت' },
+                            { mins: 720, en: '12 hours', fa: '۱۲ ساعت' },
+                            { mins: 1440, en: '24 hours', fa: '۲۴ ساعت' },
+                            { mins: 10080, en: '7 days', fa: '۷ روز' },
+                            { mins: 0, en: 'Unlimited', fa: 'نامحدود' },
+                          ].map((opt) => {
+                            const maxCap = profile.maxUserSessionTimeoutMin ?? 10080;
+                            const isDisabledByCap =
+                              maxCap > 0 && (opt.mins === 0 || opt.mins > maxCap);
+                            const isSelected = personalTimeoutMin === opt.mins;
+                            return (
+                              <button
+                                key={opt.mins}
+                                type="button"
+                                disabled={isDisabledByCap}
+                                onClick={() => setPersonalTimeoutMin(opt.mins)}
+                                className={`py-2 px-2.5 rounded-xl border text-xs font-mono transition text-center ${
+                                  isDisabledByCap
+                                    ? 'opacity-35 cursor-not-allowed border-slate-700/30 text-slate-500'
+                                    : isSelected
+                                    ? 'bg-cyan-600/25 border-cyan-500 text-cyan-400 font-bold cursor-pointer'
+                                    : isLightMode
+                                    ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer'
+                                    : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600 cursor-pointer'
+                                }`}
+                              >
+                                {isEn ? opt.en : opt.fa}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div
+                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/60 border-slate-800'
+                          }`}
+                        >
+                          <div className="text-xs">
+                            <span className="font-semibold block">
+                              {isEn ? 'Exact Duration in Minutes' : 'مقدار دقیق بر حسب دقیقه'}
+                            </span>
+                            <span className={`text-[11px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                              {(profile.maxUserSessionTimeoutMin ?? 10080) > 0
+                                ? isEn
+                                  ? `Enter 5 to ${profile.maxUserSessionTimeoutMin} minutes`
+                                  : `عددی بین ۵ تا ${profile.maxUserSessionTimeoutMin} دقیقه وارد نمایید`
+                                : isEn
+                                ? 'Enter 5 to 43,200 minutes, or 0 for unlimited'
+                                : 'عددی بین ۵ تا ۴۳,۲۰۰ دقیقه، یا ۰ برای نامحدود وارد کنید'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              type="number"
+                              min={(profile.maxUserSessionTimeoutMin ?? 10080) > 0 ? 5 : 0}
+                              max={
+                                (profile.maxUserSessionTimeoutMin ?? 10080) > 0
+                                  ? profile.maxUserSessionTimeoutMin
+                                  : 43200
+                              }
+                              value={personalTimeoutMin}
+                              onChange={(e) => {
+                                const raw = Number(e.target.value);
+                                if (!Number.isFinite(raw)) return;
+                                const maxCap = profile.maxUserSessionTimeoutMin ?? 10080;
+                                if (maxCap > 0) {
+                                  setPersonalTimeoutMin(Math.min(maxCap, Math.max(5, Math.round(raw))));
+                                } else {
+                                  setPersonalTimeoutMin(raw <= 0 ? 0 : Math.min(43200, Math.round(raw)));
+                                }
+                              }}
+                              className={`w-28 px-3 py-1.5 rounded-xl border text-xs font-mono text-center focus:outline-none ${inputSurface}`}
+                            />
+                            <span className="text-xs font-mono text-slate-400">
+                              {isEn ? 'min' : 'دقیقه'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingSessionTimeout}
+                        className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                      >
+                        {savingSessionTimeout
+                          ? isEn ? 'Saving...' : 'در حال ذخیره...'
+                          : isEn ? 'Save My Session Duration' : 'ذخیره مدت زمان نشست'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </form>
+
+              {/* Card B: Active & Historical Sessions Manager */}
+              <div className={`rounded-2xl border p-5 space-y-4 ${cardSurface}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-700/20">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500">
+                      <Activity className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold flex items-center gap-1.5">
+                        <span>{isEn ? 'My Sessions & Live Connections' : 'نشست‌های من و مدیریت اتصالات آنلاین'}</span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Live Session Management' : 'مدیریت نشست‌های فعال'}
+                          infoWhatEn="Displays every active and recent login session on your account with IP address, browser/OS, open duration, live tab count, and instant remote close."
+                          infoWhatFa="تمامی نشست‌های فعال و اخیر حساب شما را به همراه آدرس IP، مرورگر/سیستم‌عامل، مدت باز بودن، تب‌های آنلاین و دکمه بستن فوری نمایش می‌دهد."
+                          infoWhyEn="Enables immediate detection and termination of forgotten or unrecognized logins from other computers or mobile devices."
+                          infoWhyFa="امکان شناسایی فوری و بستن از راه دور نشست‌های فراموش‌شده یا مشکوک در سیستم‌های دیگر را فراهم می‌کند."
+                          infoExampleEn="Close a session opened from a secondary workstation or mobile browser immediately."
+                          infoExampleFa="بستن فوری نشست بازمانده روی کامپیوتر دفتر یا مرورگر موبایل."
+                        />
+                      </h2>
+                      <p className={`text-[11px] ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                        {isEn
+                          ? 'Inspect source IPs, connection duration, and terminate any online session instantly.'
+                          : 'مشاهده آدرس‌های IP، زمان و مدت اتصال و بستن آنی هر نشست آنلاین.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => void loadSessions(false)}
+                      disabled={sessionsLoading}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                        isLightMode
+                          ? 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-800'
+                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${sessionsLoading ? 'animate-spin' : ''}`} />
+                      <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
+                    </button>
+                    {sessions.some((s) => s.status === 'active' && !s.isCurrentSession) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAlerts();
+                          setSecurityPromptMinimized(false);
+                          setSecurityPrompt({ kind: 'close_other_sessions' });
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>{isEn ? 'Close All Other Sessions' : 'بستن سایر نشست‌های فعال'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* KPI Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    {
+                      labelEn: 'Online Now',
+                      labelFa: 'آنلاین هم‌اکنون',
+                      value: sessionsSummary.onlineNowCount,
+                      colorClass: isLightMode ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-emerald-300 bg-emerald-950/30 border-emerald-500/30',
+                    },
+                    {
+                      labelEn: 'Open Sessions',
+                      labelFa: 'نشست‌های باز',
+                      value: sessionsSummary.activeCount,
+                      colorClass: isLightMode ? 'text-cyan-700 bg-cyan-50 border-cyan-200' : 'text-cyan-300 bg-cyan-950/30 border-cyan-500/30',
+                    },
+                    {
+                      labelEn: 'Open Browser Tabs',
+                      labelFa: 'تب‌های باز مرورگر',
+                      value: sessionsSummary.openTabsCount,
+                      colorClass: isLightMode ? 'text-indigo-700 bg-indigo-50 border-indigo-200' : 'text-indigo-300 bg-indigo-950/30 border-indigo-500/30',
+                    },
+                    {
+                      labelEn: 'Unique Source IPs',
+                      labelFa: 'آدرس‌های IP یکتا',
+                      value: sessionsSummary.uniqueIpsCount,
+                      colorClass: isLightMode ? 'text-amber-800 bg-amber-50 border-amber-200' : 'text-amber-300 bg-amber-950/30 border-amber-500/30',
+                    },
+                  ].map((kpi) => (
+                    <div key={kpi.labelEn} className={`p-3 rounded-xl border ${kpi.colorClass}`}>
+                      <span className="text-[11px] font-semibold block opacity-85">
+                        {isEn ? kpi.labelEn : kpi.labelFa}
+                      </span>
+                      <span className="text-lg font-mono font-bold mt-0.5 block">{kpi.value}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Filter & Search Bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(
+                      [
+                        { id: 'all', en: 'All Sessions', fa: 'همه نشست‌ها' },
+                        { id: 'active', en: 'Active & Online', fa: 'فعال و آنلاین' },
+                        { id: 'history', en: 'Closed & Expired', fa: 'بسته‌شده و منقضی' },
+                      ] as { id: 'all' | 'active' | 'history'; en: string; fa: string }[]
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSessionFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                          sessionFilter === f.id
+                            ? 'bg-indigo-600 border-indigo-500 text-white'
+                            : isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        {isEn ? f.en : f.fa}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                    <input
+                      type="text"
+                      value={sessionSearchQuery}
+                      onChange={(e) => setSessionSearchQuery(e.target.value)}
+                      placeholder={isEn ? 'Search IP, browser, OS...' : 'جستجوی IP، مرورگر یا سیستم...'}
+                      className={`w-full ps-8 pe-3 py-1.5 rounded-xl border text-xs focus:outline-none ${inputSurface}`}
+                    />
+                  </div>
+                </div>
+
+                {/* Sessions List */}
+                {sessionsLoading && sessions.length === 0 ? (
+                  <div className="py-10 text-center">
+                    <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-cyan-500" />
+                    <p className={`text-xs ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                      {isEn ? 'Loading session history...' : 'در حال بارگذاری نشست‌های کاربری...'}
+                    </p>
+                  </div>
+                ) : filteredSessions.length === 0 ? (
+                  <div className="py-10 text-center space-y-1.5">
+                    <Monitor className={`w-8 h-8 mx-auto ${isLightMode ? 'text-slate-400' : 'text-slate-600'}`} />
+                    <p className={`text-xs font-semibold ${isLightMode ? 'text-slate-700' : 'text-slate-300'}`}>
+                      {isEn ? 'No sessions match the selected filter.' : 'نشستی مطابق با فیلتر انتخاب‌شده یافت نشد.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSessions.map((sess) => {
+                      const DeviceIcon =
+                        sess.deviceType === 'mobile'
+                          ? Smartphone
+                          : sess.deviceType === 'tablet'
+                          ? Tablet
+                          : sess.deviceType === 'desktop'
+                          ? Monitor
+                          : Globe;
+                      const isActive = sess.status === 'active';
+                      const isOnline = isActive && sess.livePresence === 'online';
+
+                      return (
+                        <div
+                          key={sess.sessionId}
+                          className={`p-4 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition ${
+                            sess.isCurrentSession && isActive
+                              ? isLightMode
+                                ? 'bg-emerald-50/60 border-emerald-300'
+                                : 'bg-emerald-950/20 border-emerald-500/40'
+                              : isActive
+                              ? isLightMode
+                                ? 'bg-slate-50 border-slate-200'
+                                : 'bg-slate-950/65 border-slate-800'
+                              : isLightMode
+                              ? 'bg-slate-50/50 border-slate-200/70 opacity-85'
+                              : 'bg-slate-950/40 border-slate-800/60 opacity-85'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                            <div
+                              className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
+                                isOnline
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                                  : isActive
+                                  ? 'bg-cyan-500/15 border-cyan-500/30 text-cyan-500'
+                                  : isLightMode
+                                  ? 'bg-slate-200/70 border-slate-300 text-slate-500'
+                                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              <DeviceIcon className="w-5 h-5" />
+                            </div>
+
+                            <div className="space-y-2 min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-bold">
+                                  {sess.browserLabel} · {sess.osLabel}
+                                </span>
+
+                                {sess.isCurrentSession && isActive && (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 border border-emerald-500/40 font-bold">
+                                    {isEn ? 'Current Session' : 'نشست فعلی شما'}
+                                  </span>
+                                )}
+
+                                {isOnline ? (
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 font-bold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                    {isEn
+                                      ? `Online Now${sess.activeTabsCount > 0 ? ` (${sess.activeTabsCount} tab${sess.activeTabsCount > 1 ? 's' : ''})` : ''}`
+                                      : `آنلاین هم‌اکنون${sess.activeTabsCount > 0 ? ` (${sess.activeTabsCount} تب)` : ''}`}
+                                  </span>
+                                ) : isActive ? (
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/30 font-bold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                    {isEn ? 'Active (Idle)' : 'باز (بیکار)'}
+                                  </span>
+                                ) : sess.status === 'revoked' ? (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-500 border border-rose-500/30 font-bold">
+                                    {isEn ? 'Closed by User' : 'بسته‌شده توسط کاربر'}
+                                  </span>
+                                ) : sess.status === 'expired' ? (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-orange-500/15 text-orange-500 border border-orange-500/30 font-bold">
+                                    {isEn ? 'Expired' : 'منقضی‌شده'}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-500/15 text-slate-400 border border-slate-500/30 font-bold">
+                                    {isEn ? 'Signed Out' : 'خروج دستی'}
+                                  </span>
+                                )}
+
+                                <span
+                                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                    isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-600'
+                                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  {sess.authMethod === 'ad' ? 'AD' : 'LOCAL'}
+                                </span>
+                              </div>
+
+                              <div
+                                className={`text-[11px] font-mono grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-4 gap-y-1.5 ${
+                                  isLightMode ? 'text-slate-600' : 'text-slate-400'
+                                }`}
+                              >
+                                <div>
+                                  <span className="opacity-70">{isEn ? 'IP:' : 'آدرس IP:'}</span>{' '}
+                                  <span className={isLightMode ? 'text-slate-900 font-semibold' : 'text-slate-200 font-semibold'}>
+                                    {sess.ipAddress}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="opacity-70">{isEn ? 'Signed In:' : 'زمان ورود:'}</span>{' '}
+                                  <span>{new Date(sess.loggedInAt).toLocaleString(isEn ? 'en-US' : 'fa-IR')}</span>
+                                </div>
+                                <div>
+                                  <span className="opacity-70">{isEn ? 'Open Duration:' : 'مدت اتصال:'}</span>{' '}
+                                  <span className={isLightMode ? 'text-cyan-700 font-semibold' : 'text-cyan-300 font-semibold'}>
+                                    {formatDurationSeconds(sess.durationSec, isEn)}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="opacity-70">{isEn ? 'Last Activity:' : 'آخرین فعالیت:'}</span>{' '}
+                                  <span>{new Date(sess.lastActivityAt).toLocaleString(isEn ? 'en-US' : 'fa-IR')}</span>
+                                </div>
+                              </div>
+
+                              <div className={`text-[11px] font-mono flex flex-wrap gap-x-4 gap-y-1 ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                                {isActive ? (
+                                  <span>
+                                    {isEn ? 'Policy:' : 'سیاست نشست:'}{' '}
+                                    {sess.timeoutMinutes <= 0
+                                      ? isEn
+                                        ? 'Unlimited'
+                                        : 'نامحدود'
+                                      : `${sess.timeoutMinutes} ${isEn ? 'min' : 'دقیقه'} (${
+                                          sess.timeoutMode === 'fixed'
+                                            ? isEn ? 'Fixed' : 'ثابت'
+                                            : isEn ? 'Idle' : 'بیکاری'
+                                        })`}
+                                    {sess.expiresAt
+                                      ? ` · ${isEn ? 'Expires:' : 'انقضا:'} ${new Date(sess.expiresAt).toLocaleString(isEn ? 'en-US' : 'fa-IR')}`
+                                      : ''}
+                                  </span>
+                                ) : (
+                                  <span>
+                                    {sess.closedAt
+                                      ? `${isEn ? 'Closed:' : 'زمان بسته شدن:'} ${new Date(sess.closedAt).toLocaleString(isEn ? 'en-US' : 'fa-IR')}`
+                                      : ''}
+                                    {sess.closeReason ? ` · ${sess.closeReason}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {isActive && (
+                            <div className="shrink-0 flex items-center justify-end">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  clearAlerts();
+                                  setSecurityPromptMinimized(false);
+                                  setSecurityPrompt({
+                                    kind: 'close_session',
+                                    sessionId: sess.sessionId,
+                                    sessionLabel: `${sess.browserLabel} · ${sess.osLabel} (${sess.ipAddress})`,
+                                    isCurrentSession: sess.isCurrentSession,
+                                  });
+                                }}
+                                className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                                  isLightMode
+                                    ? 'bg-white hover:bg-rose-50 border-rose-300 text-rose-700'
+                                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                                }`}
+                              >
+                                <LogOut className="w-3.5 h-3.5" />
+                                <span>{isEn ? 'Close Session' : 'بستن نشست'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* TAB 4: NOTIFICATIONS, EMAIL ALERTS & QUIET HOURS */}
           {subTab === 'notifications' && (
             <div className="space-y-5">
@@ -1781,6 +2551,10 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
                       ? isEn ? 'Revoke Trusted Device' : 'لغو دستگاه مورد اعتماد'
                       : securityPrompt.kind === 'revoke_all'
                       ? isEn ? 'Revoke All Trusted Devices' : 'لغو همه دستگاه‌های مورد اعتماد'
+                      : securityPrompt.kind === 'close_session'
+                      ? isEn ? 'Close Active Panel Session' : 'بستن نشست فعال پنل'
+                      : securityPrompt.kind === 'close_other_sessions'
+                      ? isEn ? 'Close All Other Active Sessions' : 'بستن سایر نشست‌های فعال'
                       : securityPrompt.kind === 'regen_backup'
                       ? isEn ? 'Confirm Backup Code Regeneration' : 'تایید تولید مجدد کدهای پشتیبان'
                       : isEn ? 'Confirm Security Change' : 'تایید تغییر تنظیمات امنیتی'}
@@ -1811,6 +2585,22 @@ export const UserProfileSecurityView: React.FC<UserProfileSecurityViewProps> = (
                     {isEn
                       ? 'Revoke ALL trusted devices across your account? Every browser will require 2FA verification on next sign-in.'
                       : 'آیا تمام دستگاه‌های مورد اعتماد حساب شما لغو شوند؟ همه مرورگرها در ورود بعدی نیازمند کد تایید دو مرحله‌ای خواهند بود.'}
+                  </p>
+                ) : securityPrompt.kind === 'close_session' ? (
+                  <p className="text-xs leading-relaxed">
+                    {securityPrompt.isCurrentSession
+                      ? isEn
+                        ? `Close your CURRENT active session ("${securityPrompt.sessionLabel}")? This browser tab will be signed out immediately.`
+                        : `آیا نشست فعلی خود («${securityPrompt.sessionLabel}») را می‌بندید؟ همین مرورگر بلافاصله از پنل خارج خواهد شد.`
+                      : isEn
+                      ? `Close active session "${securityPrompt.sessionLabel}"? Its live connection and bearer token will be terminated immediately.`
+                      : `آیا نشست فعال «${securityPrompt.sessionLabel}» بسته شود؟ اتصال زنده و توکن آن بلافاصله باطل و قطع خواهد شد.`}
+                  </p>
+                ) : securityPrompt.kind === 'close_other_sessions' ? (
+                  <p className="text-xs leading-relaxed">
+                    {isEn
+                      ? 'Close ALL other active sessions on your account while keeping this current browser signed in?'
+                      : 'آیا تمامی نشست‌های فعال دیگر در سایر مرورگرها و دستگاه‌ها بسته شوند و فقط همین نشست فعلی باز بماند؟'}
                   </p>
                 ) : (
                   <div className="space-y-2.5">

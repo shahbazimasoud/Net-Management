@@ -16,6 +16,7 @@ import {
   HomeWidgetConfig,
   HomeDashboardPermissions,
   HomeDashboardTelemetryResponse,
+  HomeWidgetTelemetryResult,
   SdpConnectorSummary,
   SdpOverviewPayload,
   SdpTicketDetailPayload,
@@ -15162,6 +15163,9 @@ export async function fetchHomeDashboardLayout(): Promise<{
   layout: UserHomeDashboardLayout;
   isStarterDefault: boolean;
   permissions: HomeDashboardPermissions;
+  cachedTelemetry?: Record<string, HomeWidgetTelemetryResult>;
+  cachedCollectedAt?: string | null;
+  hasCachedTelemetry?: boolean;
 }> {
   const res = await fetchWithRetry(
     `${API_BASE}/dashboard/home/layout`,
@@ -15221,7 +15225,7 @@ export async function fetchHomeDashboardTelemetry(
   }
 ): Promise<{ success: boolean } & HomeDashboardTelemetryResponse> {
   const timeoutMs =
-    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 26_000;
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 35_000;
   const maxRetries =
     typeof options?.maxRetries === 'number' && options.maxRetries >= 1 ? options.maxRetries : 1;
 

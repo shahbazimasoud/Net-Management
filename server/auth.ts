@@ -24,8 +24,24 @@ export interface UserSessionPayload {
   userType: 'local' | 'ad';
   policyId?: string;
   groups?: string[];
+  sessionId?: string;
   issuedAt: number;
   expiresAt: number;
+}
+
+export interface TokenVerifyOptions {
+  skipActivityTouch?: boolean;
+}
+
+type SessionValidatorHook = (
+  payload: UserSessionPayload,
+  options?: TokenVerifyOptions
+) => boolean;
+
+let activeSessionValidator: SessionValidatorHook | null = null;
+
+export function registerSessionValidator(validator: SessionValidatorHook | null): void {
+  activeSessionValidator = validator;
 }
 
 /**
@@ -57,10 +73,18 @@ export function verifyPassword(password: string, storedHash: string, salt: strin
 /**
  * Generate cryptographically signed token
  */
-export function generateToken(payload: Omit<UserSessionPayload, 'issuedAt' | 'expiresAt'>, rememberMe: boolean = false): string {
+export function generateToken(
+  payload: Omit<UserSessionPayload, 'issuedAt' | 'expiresAt'>,
+  rememberMe: boolean = false,
+  customDurationMs?: number
+): string {
   const issuedAt = Date.now();
-  // 7 days if rememberMe, otherwise 12 hours
-  const duration = rememberMe ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+  // 7 days if rememberMe, otherwise 12 hours; allow custom override from session policy
+  const defaultDuration = rememberMe ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+  const duration =
+    typeof customDurationMs === 'number' && Number.isFinite(customDurationMs) && customDurationMs > 0
+      ? customDurationMs
+      : defaultDuration;
   const expiresAt = issuedAt + duration;
 
   const fullPayload: UserSessionPayload = {
@@ -78,7 +102,7 @@ export function generateToken(payload: Omit<UserSessionPayload, 'issuedAt' | 'ex
 /**
  * Verify and decode session token
  */
-export function verifyToken(token: string): UserSessionPayload | null {
+export function verifyToken(token: string, options?: TokenVerifyOptions): UserSessionPayload | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -98,6 +122,10 @@ export function verifyToken(token: string): UserSessionPayload | null {
 
     if (Date.now() > payload.expiresAt) {
       return null; // Expired
+    }
+
+    if (activeSessionValidator && !activeSessionValidator(payload, options)) {
+      return null;
     }
 
     return payload;

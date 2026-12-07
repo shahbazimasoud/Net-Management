@@ -910,10 +910,21 @@ export function connectCommsWebSocket(
       } catch {}
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
+      }
+      if (ev.code === 4001 || ev.code === 4003 || ev.code === 1008) {
+        stopped = true;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('nettopology_session_invalidated', {
+              detail: { code: ev.code, reason: ev.reason || 'Session closed' },
+            })
+          );
+        }
+        return;
       }
       if (!stopped) {
         scheduleReconnect();

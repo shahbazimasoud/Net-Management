@@ -947,6 +947,9 @@ export const DEFAULT_PANEL_GENERAL_SETTINGS: PanelGeneralSettings = {
   defaultLanguage: 'fa',
   telemetryRefreshIntervalSec: 0,
   sessionInactivityTimeoutMin: 60,
+  sessionTimeoutMode: 'idle',
+  allowUserSessionTimeoutOverride: true,
+  maxUserSessionTimeoutMin: 10080,
   defaultDeviceProtocol: 'ssh',
   systemDebugLogging: false,
   twoFactorEnabled: false,
@@ -1053,6 +1056,18 @@ export function loadGeneralSettings(): PanelGeneralSettings {
   if (settings.telemetryRefreshIntervalSec === 10 || settings.telemetryRefreshIntervalSec === 5) {
     settings.telemetryRefreshIntervalSec = 0;
   }
+  if (settings.sessionInactivityTimeoutMin === null || settings.sessionInactivityTimeoutMin === undefined || !Number.isFinite(Number(settings.sessionInactivityTimeoutMin))) {
+    settings.sessionInactivityTimeoutMin = 60;
+  }
+  if (settings.maxUserSessionTimeoutMin === null || settings.maxUserSessionTimeoutMin === undefined || !Number.isFinite(Number(settings.maxUserSessionTimeoutMin))) {
+    settings.maxUserSessionTimeoutMin = 10080;
+  }
+  if (settings.sessionTimeoutMode !== 'fixed' && settings.sessionTimeoutMode !== 'idle') {
+    settings.sessionTimeoutMode = 'idle';
+  }
+  if (typeof settings.allowUserSessionTimeoutOverride !== 'boolean') {
+    settings.allowUserSessionTimeoutOverride = true;
+  }
 
   // Synchronously overlay persistent dedicated login visual keys so frame 0 has exact user choice
   if (typeof window !== 'undefined') {
@@ -1157,6 +1172,9 @@ export function areSettingsEqual(a: PanelGeneralSettings | null | undefined, b: 
     a.loginSelectedImageId === b.loginSelectedImageId &&
     a.allowedAuthMethods === b.allowedAuthMethods &&
     a.sessionInactivityTimeoutMin === b.sessionInactivityTimeoutMin &&
+    a.sessionTimeoutMode === b.sessionTimeoutMode &&
+    a.allowUserSessionTimeoutOverride === b.allowUserSessionTimeoutOverride &&
+    a.maxUserSessionTimeoutMin === b.maxUserSessionTimeoutMin &&
     a.telemetryRefreshIntervalSec === b.telemetryRefreshIntervalSec
   );
 }

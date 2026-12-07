@@ -10,9 +10,43 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.565.0';
+export const APP_VERSION = '1.567.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.567.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'رفع خطای تایم‌اوت ۱۲ ثانیه‌ای ویجت‌های داشبورد و کش ماندگار تلمتری اختصاصی هر کاربر بین لاگین‌ها',
+    title_en: 'Home Dashboard 12s Timeout Elimination & Persistent Per-User Telemetry Snapshot Cache Across Logins',
+    changes: [
+      'افزودن جدول PostgreSQL **`user_dashboard_telemetry_cache`** (به‌همراه همگام‌سازی فایل‌بک و کش حافظه سروری در **`server/db.ts`**) جهت ذخیره ماندگار آخرین نتایج معتبر و واقعی جمع‌آوری‌شده ویجت‌های داشبورد خانه به ازای هر کاربر (`user_key`) و امضای سیاست دسترسی RBAC (**`policySignature`**) به‌همراه امضای تنظیمات هر ویجت (**`_configSig`**).',
+      'بازگردانی فوری تلمتری کش‌شده مجاز در **`GET /api/dashboard/home/layout`** و هیدراتاسیون آنی کارت‌ها در **`HomeDashboardView.tsx`** پس از ورود مجدد، به‌طوری‌که در لاگین‌های بعدی هیچ فچ تکراری انجام نمی‌شود و تنها ویجت‌های فاقد کش یا رفرش‌شده توسط کاربر/زمان‌بندی درخواست می‌گردند (به‌همراه گزینه جدید **«فقط دستی (حفظ کش)» / `0`** در تنظیمات بازه بروزرسانی ویجت).',
+      'حذف ترافیک همزمان ناشی از ارسال تکی ویجت‌ها و دانلود همزمان ده‌ها چانک جاوااسکریپت در لحظه ورود از طریق **دسته‌بندی هوشمند درخواست‌ها (`fastLocalBatch`، `auditLoginBatch` و استخر محدود `CONCURRENCY=2` برای منابع خارجی)**، کش اشتراکی ۲۵ ثانیه‌ای گزارش لاگین‌های ممیزی در **`homeDashboardService.ts`**، محدودسازی همزمانی پیش‌بارگذاری ماژول‌ها در **`App.tsx`** (`CONCURRENCY=3`) و ارتقای سقف تایم‌اوت کالکتور و کلاینت برای جلوگیری قطعی از خطای **`Widget telemetry request timed out after 12s`**. '
+    ],
+    changes_en: [
+      'Added PostgreSQL table **`user_dashboard_telemetry_cache`** (with serialized write queueing, file-backed fallback, and RAM cache in **`server/db.ts`**) to persistently store each user’s last authentic widget telemetry snapshot keyed by `user_key`, RBAC **`policySignature`**, and per-widget **`_configSig`**.',
+      'Returned authorized cached widget telemetry inline in **`GET /api/dashboard/home/layout`** so **`HomeDashboardView.tsx`** hydrates dashboard cards instantaneously upon subsequent logins without re-fetching all telemetry, querying only newly added/reconfigured uncached widgets or explicit/scheduled refreshes (plus a new **Manual only (stay cached) / `0s`** widget interval option).',
+      'Eliminated the login-time HTTP socket storm and 12s widget timeouts by batching fast local widgets and audit login report widgets into cohesive requests, gating external connector batches with a `CONCURRENCY=2` pool, adding 25s shared deduplication in **`getCachedHomeLoginReport`**, increasing server/client timeout margins, and throttling **`App.tsx`** background chunk preloading (`CONCURRENCY=3`).'
+    ]
+  },
+  {
+    version: '1.566.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'حاکمیت سشن‌های پنل، تنظیم مدت بازماندن سشن در تنظیمات و پروفایل و مدیریت آنلاین سشن‌ها',
+    title_en: 'Authoritative Panel Session Governance, Configurable Session Duration & Per-User Active Session Manager',
+    changes: [
+      'افزودن تب اختصاصی **تنظیمات سشن (`session`)** در **تنظیمات عمومی پنل (`GeneralSettingsView.tsx`)** شامل تعیین مدت بازماندن پیش‌فرض سازمان (از ۱۵ دقیقه تا ۷ روز، نامحدود `0` یا مقدار دلخواه)، حالت شمارش (**بیکاری `idle`** در برابر **محدودیت ثابت از ورود `fixed`**)، اجازه تغییر توسط کاربر و سقف حداکثری مجاز.',
+      'افزودن سرویس **`server/panelSessionService.ts`** و جدول PostgreSQL **`panel_user_sessions`** به‌همراه ستون **`session_timeout_minutes`** در **`user_security_profiles`** جهت ثبت و ردیابی تمامی سشن‌های فعال و تاریخچه کاربران (IP، مرورگر، سیستم‌عامل، نوع دستگاه، تعداد تب‌های آنلاین، زمان ورود، آخرین فعالیت و انقضا)، اعمال سیاست لغو سشن در لحظه و قطع فوری WebSocket.',
+      'افزودن تب جدید **سشن‌های فعال و زمان انقضا** در بخش **پروفایل و امنیت ۲FA (`UserProfileSecurityView.tsx`)** تا هر کاربر بتواند مدت بازماندن سشن شخصی خود را تعریف کند، فهرست سشن‌های آنلاین و قبلی خود را با جزئیات کامل و IP مشاهده نماید و هر سشن دلخواه یا سایر سشن‌های باز را ببندد (به‌همراه تایید مودال استاندارد، راهنمای سه‌گانه Info و هماهنگی کامل با **`AuthContext.tsx`** و **`App.tsx`**).'
+    ],
+    changes_en: [
+      'Added a dedicated **Session Settings (`session`)** tab in **Panel General Settings (`GeneralSettingsView.tsx`)** to configure organization default session duration (presets 15m–7d, Unlimited `0`, or custom 5–43,200 min), counting mode (**`idle` inactivity window** vs. **`fixed` lifetime from login**), user-override allowance, and maximum duration ceiling.',
+      'Implemented **`server/panelSessionService.ts`**, PostgreSQL table **`panel_user_sessions`**, and **`user_security_profiles.session_timeout_minutes`** alongside session verification hooks in **`server/auth.ts`**, WebSocket presence bridging in **`server/commsWs.ts`**, and session endpoints in **`server/routes.ts`** and **`server/profileRoutes.ts`**.',
+      'Added an **Active Sessions & Timeout** sub-tab in **Profile & 2FA Security (`UserProfileSecurityView.tsx`)** allowing each user to customize their personal session duration, inspect live/historical sessions (device, browser/OS, IP address, login time, active duration, last activity, live tab count), and close individual or all other active sessions with instant WebSocket & token revocation.'
+    ]
+  },
   {
     version: '1.565.0',
     releaseDate: '2026-12-07',

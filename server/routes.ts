@@ -19,6 +19,13 @@ import {
   clearRateLimit,
 } from './auth';
 import {
+  createIssuedUserSession,
+  getActiveSessionSnapshotById,
+  markPanelSessionLoggedOut,
+  onGlobalSessionSettingsUpdated,
+  resolveEffectiveUserSessionPolicy,
+} from './panelSessionService';
+import {
   exportDatabaseBackup,
   restoreDatabaseBackup,
   getLatestSafetySnapshot,
@@ -208,6 +215,9 @@ import { buildFortigateMonitorReportDocument } from './fortigateMonitorReportSer
 import {
   buildStarterHomeLayout,
   collectHomeDashboardTelemetry,
+  computeHomeDashboardPolicySignature,
+  computeWidgetConfigSignature,
+  extractAuthorizedCachedTelemetry,
   listHomeFortigateConnectors,
   listHomeSdpConnectors,
   resolveHomeDashboardPermissions,
@@ -380,6 +390,10 @@ import {
   getUserDashboardLayoutFromDb,
   saveUserDashboardLayoutInDb,
   deleteUserDashboardLayoutFromDb,
+  getUserDashboardTelemetryCacheFromDb,
+  mergeUserDashboardTelemetryCacheInDb,
+  pruneUserDashboardTelemetryCacheInDb,
+  deleteUserDashboardTelemetryCacheFromDb,
 } from './db';
 import { encryptVaultSecret, decryptVaultSecret, decryptVaultSecretWithMeta } from './vaultCrypto';
 import {
@@ -1411,18 +1425,19 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             userAgent: req.headers['user-agent'] as string,
           });
 
-          const token = generateToken(
-            {
-              userId: user.id,
-              username: user.username,
-              fullName: user.full_name,
-              email: user.email,
-              role: user.role,
-              userType: 'local',
-              policyId: effectivePolicy?.id,
-            },
-            rememberMe
-          );
+          const issued = await createIssuedUserSession({
+            userId: user.id,
+            username: user.username,
+            fullName: user.full_name,
+            email: user.email,
+            role: user.role,
+            userType: 'local',
+            policyId: effectivePolicy?.id,
+            rememberMe,
+            ipAddress: ip,
+            userAgent: req.headers['user-agent'] as string,
+          });
+          const token = issued.token;
 
           await addAuditLog({
             userName: user.username,
@@ -1438,6 +1453,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
           return res.json({
             success: true,
             token,
+            sessionId: issued.sessionId,
+            sessionTimeoutMinutes: issued.effectiveTimeoutMinutes,
+            sessionTimeoutMode: issued.timeoutMode,
+            sessionExpiresAt: issued.expiresAt,
             user,
             effectivePolicy,
             trustedDeviceActive: true,
@@ -1496,18 +1515,19 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
         });
       }
 
-      const token = generateToken(
-        {
-          userId: user.id,
-          username: user.username,
-          fullName: user.full_name,
-          email: user.email,
-          role: user.role,
-          userType: 'local',
-          policyId: effectivePolicy?.id,
-        },
-        rememberMe
-      );
+      const issued = await createIssuedUserSession({
+        userId: user.id,
+        username: user.username,
+        fullName: user.full_name,
+        email: user.email,
+        role: user.role,
+        userType: 'local',
+        policyId: effectivePolicy?.id,
+        rememberMe,
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'] as string,
+      });
+      const token = issued.token;
 
       await addAuditLog({
         userName: user.username,
@@ -1523,6 +1543,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       return res.json({
         success: true,
         token,
+        sessionId: issued.sessionId,
+        sessionTimeoutMinutes: issued.effectiveTimeoutMinutes,
+        sessionTimeoutMode: issued.timeoutMode,
+        sessionExpiresAt: issued.expiresAt,
         user: {
           id: user.id,
           username: user.username,
@@ -1817,19 +1841,20 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             userAgent: req.headers['user-agent'] as string,
           });
 
-          const token = generateToken(
-            {
-              userId: adUser.id,
-              username: adUser.username,
-              fullName: adUser.fullName,
-              email: adUser.email,
-              role: effectivePolicy?.name || adUser.role,
-              userType: 'ad',
-              policyId: effectivePolicy?.id,
-              groups: userGroups,
-            },
-            rememberMe
-          );
+          const issued = await createIssuedUserSession({
+            userId: adUser.id,
+            username: adUser.username,
+            fullName: adUser.fullName,
+            email: adUser.email,
+            role: effectivePolicy?.name || adUser.role,
+            userType: 'ad',
+            policyId: effectivePolicy?.id,
+            groups: userGroups,
+            rememberMe,
+            ipAddress: ip,
+            userAgent: req.headers['user-agent'] as string,
+          });
+          const token = issued.token;
 
           await addAuditLog({
             userName: adUser.username,
@@ -1845,6 +1870,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
           return res.json({
             success: true,
             token,
+            sessionId: issued.sessionId,
+            sessionTimeoutMinutes: issued.effectiveTimeoutMinutes,
+            sessionTimeoutMode: issued.timeoutMode,
+            sessionExpiresAt: issued.expiresAt,
             user: adUser,
             effectivePolicy,
             trustedDeviceActive: true,
@@ -1903,19 +1932,20 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
         });
       }
 
-      const token = generateToken(
-        {
-          userId: adUser.id,
-          username: adUser.username,
-          fullName: adUser.fullName,
-          email: adUser.email,
-          role: effectivePolicy?.name || adUser.role,
-          userType: 'ad',
-          policyId: effectivePolicy?.id,
-          groups: userGroups,
-        },
-        rememberMe
-      );
+      const issued = await createIssuedUserSession({
+        userId: adUser.id,
+        username: adUser.username,
+        fullName: adUser.fullName,
+        email: adUser.email,
+        role: effectivePolicy?.name || adUser.role,
+        userType: 'ad',
+        policyId: effectivePolicy?.id,
+        groups: userGroups,
+        rememberMe,
+        ipAddress: ip,
+        userAgent: req.headers['user-agent'] as string,
+      });
+      const token = issued.token;
 
       await addAuditLog({
         userName: adUser.username,
@@ -1931,6 +1961,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       return res.json({
         success: true,
         token,
+        sessionId: issued.sessionId,
+        sessionTimeoutMinutes: issued.effectiveTimeoutMinutes,
+        sessionTimeoutMode: issued.timeoutMode,
+        sessionExpiresAt: issued.expiresAt,
         user: adUser,
         effectivePolicy,
       });
@@ -2020,19 +2054,20 @@ apiRouter.post('/auth/verify-2fa', async (req: Request, res: Response) => {
       });
     }
 
-    const token = generateToken(
-      {
-        userId: user.id,
-        username: user.username,
-        fullName: user.fullName || user.username,
-        email: user.email,
-        role: user.role,
-        userType: user.userType || 'local',
-        policyId: effectivePolicy?.id,
-        groups: user.groups || user.groupIds,
-      },
-      rememberMe
-    );
+    const issued = await createIssuedUserSession({
+      userId: user.id,
+      username: user.username,
+      fullName: user.fullName || user.username,
+      email: user.email,
+      role: user.role,
+      userType: user.userType || 'local',
+      policyId: effectivePolicy?.id,
+      groups: user.groups || user.groupIds,
+      rememberMe,
+      ipAddress: ip,
+      userAgent: req.headers['user-agent'] as string,
+    });
+    const token = issued.token;
 
     // Issue 30-Day Trusted Device token if requested and enabled
     const generalSettings = await getGeneralSettings();
@@ -2062,6 +2097,10 @@ apiRouter.post('/auth/verify-2fa', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       token,
+      sessionId: issued.sessionId,
+      sessionTimeoutMinutes: issued.effectiveTimeoutMinutes,
+      sessionTimeoutMode: issued.timeoutMode,
+      sessionExpiresAt: issued.expiresAt,
       user,
       effectivePolicy,
       trustedDeviceToken: issuedTrustedDeviceToken,
@@ -2140,9 +2179,14 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
     return res.status(401).json({ authenticated: false, error: 'No token provided' });
   }
 
-  const payload = verifyToken(token);
+  const passive = req.query.passive === '1';
+  const payload = verifyToken(token, { skipActivityTouch: passive });
   if (!payload) {
-    return res.status(401).json({ authenticated: false, error: 'Invalid or expired token' });
+    return res.status(401).json({
+      authenticated: false,
+      sessionInvalidated: true,
+      error: 'Invalid or expired token',
+    });
   }
 
   try {
@@ -2165,10 +2209,22 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
       });
     }
 
-    const effectivePolicy = await getEffectivePolicyForUser(userRecord || payload);
+    const [effectivePolicy, sessionPolicy] = await Promise.all([
+      getEffectivePolicyForUser(userRecord || payload),
+      resolveEffectiveUserSessionPolicy({
+        userId: userRecord?.id || payload.userId,
+        username: userRecord?.username || payload.username,
+      }),
+    ]);
+    const snap = getActiveSessionSnapshotById(payload.sessionId);
 
     res.json({
       authenticated: true,
+      sessionId: payload.sessionId || null,
+      sessionTimeoutMinutes: snap ? snap.timeoutMinutes : sessionPolicy.effectiveTimeoutMinutes,
+      sessionTimeoutMode: snap ? snap.timeoutMode : sessionPolicy.timeoutMode,
+      sessionExpiresAt: snap ? snap.expiresAt : null,
+      userCustomSessionTimeoutMinutes: sessionPolicy.userCustomMinutes,
       user: {
         id: userRecord?.id || payload.userId,
         username: userRecord?.username || payload.username,
@@ -2189,6 +2245,71 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
   }
 });
 
+// Passive Session Health & Timeout Check (never bumps lastActivityAt)
+apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+
+  if (!token) {
+    return res.status(401).json({
+      authenticated: false,
+      sessionInvalidated: true,
+      error: 'No token provided',
+    });
+  }
+
+  const payload = verifyToken(token, { skipActivityTouch: true });
+  if (!payload) {
+    return res.status(401).json({
+      authenticated: false,
+      sessionInvalidated: true,
+      error: 'Session has been closed or expired',
+    });
+  }
+
+  try {
+    const userRecord = (await findUserById(payload.userId)) || (await findUserByUsername(payload.username));
+    if (userRecord && userRecord.status === 'disabled') {
+      return res.status(403).json({
+        authenticated: false,
+        sessionInvalidated: true,
+        error: 'Account disabled in database',
+      });
+    }
+
+    const reqIp = getClientIp(req);
+    const activeBlock = await checkAuthBlocklist(reqIp, userRecord?.username || payload.username, false);
+    if (activeBlock.blocked && activeBlock.entry) {
+      return res.status(403).json({
+        authenticated: false,
+        sessionInvalidated: true,
+        blocked: true,
+        error: 'Session terminated: User or IP has been blocked by administrator.',
+      });
+    }
+
+    const policy = await resolveEffectiveUserSessionPolicy({
+      userId: userRecord?.id || payload.userId,
+      username: userRecord?.username || payload.username,
+    });
+    const snap = getActiveSessionSnapshotById(payload.sessionId);
+
+    return res.json({
+      authenticated: true,
+      sessionId: payload.sessionId || null,
+      timeoutMinutes: snap ? snap.timeoutMinutes : policy.effectiveTimeoutMinutes,
+      timeoutMode: snap ? snap.timeoutMode : policy.timeoutMode,
+      expiresAt: snap ? snap.expiresAt : null,
+      userCustomMinutes: policy.userCustomMinutes,
+      globalTimeoutMinutes: policy.globalTimeoutMinutes,
+      allowUserOverride: policy.allowOverride,
+      maxUserTimeoutMinutes: policy.maxUserTimeoutMinutes,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ authenticated: false, error: err?.message || 'Status lookup failed' });
+  }
+});
+
 // Real-time Database-computed Effective Policy Endpoint
 apiRouter.get('/auth/effective-policy', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization || '';
@@ -2198,7 +2319,7 @@ apiRouter.get('/auth/effective-policy', async (req: Request, res: Response) => {
     return res.status(401).json({ success: false, error: 'No token provided' });
   }
 
-  const payload = verifyToken(token);
+  const payload = verifyToken(token, { skipActivityTouch: true });
   if (!payload) {
     return res.status(401).json({ success: false, error: 'Invalid or expired token' });
   }
@@ -2234,11 +2355,20 @@ apiRouter.post('/auth/logout', async (req: Request, res: Response) => {
   const ip = getClientIp(req);
   const authHeader = req.headers.authorization || '';
   const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  const payload = verifyToken(token);
+  const payload = verifyToken(token, { skipActivityTouch: true });
+
+  if (payload?.sessionId) {
+    await markPanelSessionLoggedOut(payload.sessionId).catch(() => {});
+  }
 
   if (token) {
     import('./commsWs')
-      .then((mod) => mod.disconnectCommsSocketsForToken(token))
+      .then((mod) => {
+        if (payload?.sessionId) {
+          mod.disconnectCommsSocketsForSessionId(payload.sessionId, 'User logged out');
+        }
+        mod.disconnectCommsSocketsForToken(token);
+      })
       .catch(() => {});
   }
 
@@ -2749,6 +2879,9 @@ apiRouter.post(['/settings/general', '/system/general-settings'], async (req: Re
       applySystemTimezone(settingsToSave.serverTimezone);
     }
     const saved = await saveGeneralSettings(settingsToSave, updatedBy);
+    await onGlobalSessionSettingsUpdated(saved).catch((err) => {
+      console.warn('[GeneralSettings] Failed to propagate session settings update:', err);
+    });
     res.json({ success: true, settings: saved, message: 'General settings saved successfully' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -32122,7 +32255,8 @@ apiRouter.post('/tools/mac-ip-tracker/validate', (req: Request, res: Response) =
 
 apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
   try {
-    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds, allowedServerIds } =
+      await resolveRequestContextPolicy(req);
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -32146,11 +32280,27 @@ apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
       ? sanitizeHomeDashboardLayout(saved, permissions)
       : buildStarterHomeLayout(permissions);
 
+    const policySignature = computeHomeDashboardPolicySignature(
+      permissions,
+      allowedDeviceIds,
+      allowedServerIds
+    );
+    const cachedEntry = userKey ? await getUserDashboardTelemetryCacheFromDb(userKey) : null;
+    const { cachedTelemetry, cachedCollectedAt } = extractAuthorizedCachedTelemetry({
+      cachedEntry,
+      layout,
+      permissions,
+      policySignature,
+    });
+
     return res.json({
       success: true,
       layout,
       isStarterDefault: !saved,
       permissions,
+      cachedTelemetry,
+      cachedCollectedAt,
+      hasCachedTelemetry: Object.keys(cachedTelemetry).length > 0,
     });
   } catch (err: any) {
     console.error('[API /dashboard/home/layout GET error]', err);
@@ -32195,6 +32345,10 @@ apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
 
     const sanitized = sanitizeHomeDashboardLayout(req.body?.layout ?? req.body, permissions);
     await saveUserDashboardLayoutInDb(userKey, sanitized);
+    await pruneUserDashboardTelemetryCacheInDb(
+      userKey,
+      (sanitized.widgets || []).map((w) => w.instanceId)
+    ).catch(() => {});
 
     return res.json({
       success: true,
@@ -32235,6 +32389,7 @@ apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) =
     const userKey = resolveHomeDashboardUserKey(user);
     if (userKey) {
       await deleteUserDashboardLayoutFromDb(userKey);
+      await deleteUserDashboardTelemetryCacheFromDb(userKey).catch(() => {});
     }
     const starter = buildStarterHomeLayout(permissions);
     return res.json({
@@ -32275,9 +32430,9 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
       });
     }
 
+    const userKey = resolveHomeDashboardUserKey(user);
     let requestedWidgets = Array.isArray(req.body?.widgets) ? req.body.widgets : null;
     if (!requestedWidgets) {
-      const userKey = resolveHomeDashboardUserKey(user);
       const saved = userKey ? await getUserDashboardLayoutFromDb(userKey) : null;
       const layout = saved
         ? sanitizeHomeDashboardLayout(saved, permissions)
@@ -32287,8 +32442,49 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
 
     const sanitizedList = sanitizeHomeDashboardLayout({ widgets: requestedWidgets }, permissions).widgets;
     const forceRefresh = req.body?.forceRefresh === true;
+    const policySignature = computeHomeDashboardPolicySignature(
+      permissions,
+      allowedDeviceIds,
+      allowedServerIds
+    );
+
+    const cachedResultsMap: Record<string, any> = {};
+    let widgetsToCollect = sanitizedList;
+
+    if (!forceRefresh && userKey && sanitizedList.length > 0) {
+      const cachedEntry = await getUserDashboardTelemetryCacheFromDb(userKey);
+      if (cachedEntry && cachedEntry.policySignature === policySignature && cachedEntry.results) {
+        const { cachedTelemetry } = extractAuthorizedCachedTelemetry({
+          cachedEntry,
+          layout: { version: 1, widgets: sanitizedList, updatedAt: '' },
+          permissions,
+          policySignature,
+        });
+        const remaining: typeof sanitizedList = [];
+        for (const w of sanitizedList) {
+          const hit = cachedTelemetry[w.instanceId];
+          if (hit && hit.status === 'ok') {
+            cachedResultsMap[w.instanceId] = hit;
+          } else {
+            remaining.push(w);
+          }
+        }
+        widgetsToCollect = remaining;
+      }
+    }
+
+    if (widgetsToCollect.length === 0) {
+      return res.json({
+        success: true,
+        collectedAt: new Date().toISOString(),
+        permissions,
+        results: cachedResultsMap,
+        fromCache: true,
+      });
+    }
+
     const telemetry = await collectHomeDashboardTelemetry({
-      requestedWidgets: sanitizedList,
+      requestedWidgets: widgetsToCollect,
       allowedDeviceIds,
       allowedServerIds,
       permissions,
@@ -32297,9 +32493,34 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
       forceRefresh,
     });
 
+    if (userKey && telemetry.results) {
+      const annotatedToCache: Record<string, any> = {};
+      for (const w of widgetsToCollect) {
+        const r = telemetry.results[w.instanceId];
+        if (r && (r.status === 'ok' || r.status === 'unconfigured')) {
+          annotatedToCache[w.instanceId] = {
+            ...r,
+            _configSig: computeWidgetConfigSignature(w),
+          };
+        }
+      }
+      if (Object.keys(annotatedToCache).length > 0) {
+        await mergeUserDashboardTelemetryCacheInDb(
+          userKey,
+          policySignature,
+          annotatedToCache,
+          telemetry.collectedAt
+        ).catch(() => {});
+      }
+    }
+
     return res.json({
       success: true,
       ...telemetry,
+      results: {
+        ...cachedResultsMap,
+        ...(telemetry.results || {}),
+      },
     });
   } catch (err: any) {
     console.error('[API /dashboard/home/telemetry POST error]', err);

@@ -14,6 +14,11 @@ import {
   PanelActiveSessionUserSummary,
   PanelActiveSessionsWidgetData,
 } from '../src/types';
+import {
+  LiveSocketSessionSummary,
+  registerCommsSessionBridge,
+  touchPanelSessionFromWs,
+} from './panelSessionService';
 
 interface RegisteredCommsSocket {
   ws: WebSocket;
@@ -30,6 +35,7 @@ interface RegisteredCommsSocket {
   tokenIssuedAt: number;
   tokenExpiresAt: number;
   sessionToken: string;
+  sessionId: string;
   sessionKey: string;
   ipAddress: string;
   deviceType: PanelActiveSessionDetail['deviceType'];
@@ -148,6 +154,103 @@ export function disconnectCommsSocketsForUser(username: string, reason: string =
   }
   return closed;
 }
+
+export function disconnectCommsSocketsForSessionId(
+  sessionId: string,
+  reason: string = 'Session closed by user'
+): number {
+  const clean = (sessionId || '').trim();
+  if (!clean) return 0;
+  let closed = 0;
+  for (const entry of Array.from(allActiveSockets)) {
+    if (entry.sessionId === clean) {
+      unregisterSocket(entry);
+      try {
+        entry.ws.close(4001, reason);
+      } catch {}
+      syncAndBroadcastUserPresence(entry);
+      closed += 1;
+    }
+  }
+  return closed;
+}
+
+export function disconnectCommsSocketsForSessionKey(
+  sessionKey: string,
+  reason: string = 'Session closed by user'
+): number {
+  const clean = (sessionKey || '').trim();
+  if (!clean) return 0;
+  let closed = 0;
+  for (const entry of Array.from(allActiveSockets)) {
+    if (entry.sessionKey === clean) {
+      unregisterSocket(entry);
+      try {
+        entry.ws.close(4001, reason);
+      } catch {}
+      syncAndBroadcastUserPresence(entry);
+      closed += 1;
+    }
+  }
+  return closed;
+}
+
+export function getLiveSocketsForUser(
+  user: { userId?: string; username?: string },
+  nowMs: number = Date.now()
+): LiveSocketSessionSummary[] {
+  const ids = normalizeIdentifiers(user);
+  if (ids.length === 0) return [];
+  const buckets = new Map<string, LiveSocketSessionSummary>();
+  const matched = new Set<RegisteredCommsSocket>();
+
+  for (const idKey of ids) {
+    const set = socketsByIdentifier.get(idKey);
+    if (!set) continue;
+    for (const entry of set) {
+      if (entry.ws.readyState !== WebSocket.OPEN) continue;
+      matched.add(entry);
+    }
+  }
+
+  for (const entry of matched) {
+    const bucketKey = entry.sessionId || entry.sessionKey;
+    const isActiveNow = isSocketActiveNow(entry, nowMs);
+    const existing = buckets.get(bucketKey);
+    if (!existing) {
+      buckets.set(bucketKey, {
+        sessionId: entry.sessionId,
+        sessionKey: entry.sessionKey,
+        isOnlineNow: true,
+        presence: isActiveNow ? 'online' : 'idle',
+        tabCount: 1,
+        lastActivityAtMs: entry.lastActivityAt,
+        connectedAtMs: entry.connectedAt,
+        ipAddress: entry.ipAddress,
+        deviceType: entry.deviceType,
+        browserLabel: entry.browserLabel,
+        osLabel: entry.osLabel,
+      });
+    } else {
+      existing.tabCount += 1;
+      if (isActiveNow) existing.presence = 'online';
+      if (entry.lastActivityAt > existing.lastActivityAtMs) existing.lastActivityAtMs = entry.lastActivityAt;
+      if (entry.connectedAt < existing.connectedAtMs) existing.connectedAtMs = entry.connectedAt;
+      if (existing.ipAddress === 'Unknown' && entry.ipAddress !== 'Unknown') existing.ipAddress = entry.ipAddress;
+      if (existing.deviceType === 'unknown' && entry.deviceType !== 'unknown') existing.deviceType = entry.deviceType;
+      if (existing.browserLabel === 'Unknown' && entry.browserLabel !== 'Unknown') existing.browserLabel = entry.browserLabel;
+      if (existing.osLabel === 'Unknown' && entry.osLabel !== 'Unknown') existing.osLabel = entry.osLabel;
+    }
+  }
+
+  return Array.from(buckets.values());
+}
+
+registerCommsSessionBridge({
+  getLiveSocketsForUser: (actor) => getLiveSocketsForUser(actor),
+  disconnectBySessionId: (sessionId, reason) => disconnectCommsSocketsForSessionId(sessionId, reason),
+  disconnectBySessionKey: (sessionKey, reason) => disconnectCommsSocketsForSessionKey(sessionKey, reason),
+});
 
 export function getCommsPresenceSnapshot(
   nowMs: number = Date.now()
@@ -615,6 +718,7 @@ export function setupCommsWebSocket(server: http.Server): void {
       tokenIssuedAt: Number.isFinite(payload.issuedAt) && payload.issuedAt > 0 ? payload.issuedAt : nowTs,
       tokenExpiresAt: Number.isFinite(payload.expiresAt) ? payload.expiresAt : nowTs,
       sessionToken: token,
+      sessionId: payload.sessionId || '',
       sessionKey: hashSessionKey(token),
       ipAddress: clientIp,
       deviceType: uaInfo.deviceType,
@@ -671,6 +775,9 @@ export function setupCommsWebSocket(server: http.Server): void {
           entry.activityState = nextState;
           if (nextState === 'active') {
             entry.lastActivityAt = Date.now();
+            if (entry.sessionId) {
+              touchPanelSessionFromWs(entry.sessionId);
+            }
           }
           syncAndBroadcastUserPresence(entry);
         } else if (parsed.type === 'sync' && syncProvider) {
