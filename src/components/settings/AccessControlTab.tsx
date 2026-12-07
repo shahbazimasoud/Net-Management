@@ -431,6 +431,9 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdeskFortigate: false,
       canViewHelpdeskFortigateMonitor: false,
       canExportHelpdeskFortigateReports: false,
+      canViewManageEngineSdp: false,
+      canViewManageEngineAssets: false,
+      canManageManageEngineSdpTickets: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -847,7 +850,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
   // Helper renderers aligned with all 8 AccessPolicyModal tabs
   const getPermittedViewsSummary = (policy: AccessPolicy) => {
     const isSuper = policy.id === 'policy-super-admin' || (policy.priority || 0) >= 100;
-    const total = 25;
+    const total = 29;
     if (isSuper) {
       return { count: total, total, isSuper: true };
     }
@@ -877,6 +880,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskFortigate === true) count++;
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
     if (policy.canViewManageEngineSdp === true) count++;
+    if (policy.canViewManageEngineAssets === true) count++;
     if (policy.canViewCommunications === true) count++;
     if (policy.canViewSessionRecordings === true) count++;
     if (policy.canViewSettings === true) count++;
@@ -1161,8 +1165,27 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasSwitchLocator = isSuper || Boolean(policy.canViewHelpdeskSwitchLocator);
     const hasFortigate = isSuper || Boolean(policy.canViewHelpdeskFortigate);
     const hasFortigateMonitor = isSuper || Boolean(policy.canViewHelpdeskFortigateMonitor);
+    const hasManageEngineSdp = isSuper || Boolean(policy.canViewManageEngineSdp);
+    const hasManageEngineAssets =
+      isSuper ||
+      (policy.canViewManageEngineAssets !== undefined
+        ? Boolean(policy.canViewManageEngineAssets)
+        : Boolean(policy.canViewManageEngineSdp));
 
-    if (!hasEndpoint && !hasAdUser && !hasAdGroup && !hasAdAudit && !hasAdInvestigator && !hasAdGpo && !hasAdComputers && !hasSwitchLocator && !hasFortigate && !hasFortigateMonitor) {
+    if (
+      !hasEndpoint &&
+      !hasAdUser &&
+      !hasAdGroup &&
+      !hasAdAudit &&
+      !hasAdInvestigator &&
+      !hasAdGpo &&
+      !hasAdComputers &&
+      !hasSwitchLocator &&
+      !hasFortigate &&
+      !hasFortigateMonitor &&
+      !hasManageEngineSdp &&
+      !hasManageEngineAssets
+    ) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
           {isEn ? 'Disabled' : 'غیرفعال'}
@@ -1290,6 +1313,27 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
             }`}>
               FGT-Exp
+            </span>
+          )}
+          {hasManageEngineSdp && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
+            }`}>
+              SDP-Tkt
+            </span>
+          )}
+          {hasManageEngineAssets && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
+            }`}>
+              SDP-Ast
+            </span>
+          )}
+          {(isSuper || (hasManageEngineSdp && policy.canManageManageEngineSdpTickets)) && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+            }`}>
+              SDP-Edit
             </span>
           )}
           {(isSuper || policy.canUnlockHelpdeskDomainUsers) && (
@@ -1542,7 +1586,17 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
           <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
             isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
           }`}>
-            SDP
+            SDP-Tkt
+          </span>
+        )}
+        {(isSuper ||
+          (policy.canViewManageEngineAssets !== undefined
+            ? policy.canViewManageEngineAssets
+            : policy.canViewManageEngineSdp)) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
+          }`}>
+            SDP-Ast
           </span>
         )}
         {(isSuper || policy.canViewHelpdeskSwitchLocator) && (

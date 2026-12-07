@@ -328,6 +328,15 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.canViewHelpdesk ||
             initialPolicy.canViewHelpdeskFortigate
         ),
+      canViewManageEngineAssets:
+        initialPolicy.canViewManageEngineAssets ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewManageEngineSdp ||
+            initialPolicy.canViewHelpdesk ||
+            initialPolicy.canViewHelpdeskFortigate
+        ),
       canManageManageEngineSdpTickets:
         initialPolicy.canManageManageEngineSdpTickets ??
         Boolean(
@@ -961,6 +970,30 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canExportHelpdeskFortigateReports:
           initialPolicy.canExportHelpdeskFortigateReports ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        canViewManageEngineSdp:
+          initialPolicy.canViewManageEngineSdp ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdesk ||
+              initialPolicy.canViewHelpdeskFortigate
+          ),
+        canViewManageEngineAssets:
+          initialPolicy.canViewManageEngineAssets ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewManageEngineSdp ||
+              initialPolicy.canViewHelpdesk ||
+              initialPolicy.canViewHelpdeskFortigate
+          ),
+        canManageManageEngineSdpTickets:
+          initialPolicy.canManageManageEngineSdpTickets ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canExecuteHelpdeskActions)
+          ),
         canRunHelpdeskDiagnostics:
           initialPolicy.canRunHelpdeskDiagnostics ??
           Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
@@ -2128,6 +2161,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
+        canViewManageEngineSdp: enabled,
+        canViewManageEngineAssets: enabled,
         canViewCommunications: enabled,
         canSendCommunications: enabled,
         canSendAnnouncements: enabled,
@@ -2225,6 +2260,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canInstallHelpdeskSoftware: enabled,
         canManageHelpdeskCertificates: enabled,
         canExportHelpdeskFortigateReports: enabled,
+        canManageManageEngineSdpTickets: enabled,
       };
     });
   };
@@ -2244,6 +2280,8 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskSwitchLocator: enabled,
         canViewHelpdeskFortigate: enabled,
         canViewHelpdeskFortigateMonitor: enabled,
+        canViewManageEngineSdp: enabled,
+        canViewManageEngineAssets: enabled,
       };
     });
   };
@@ -4750,21 +4788,35 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                       },
                       {
                         key: 'canViewManageEngineSdp',
-                        labelEn: 'ManageEngine (Ticketing & Assets)',
-                        labelFa: 'ManageEngine: مشاهده تیکتینگ و دارایی‌ها (Ticketing & Assets)',
-                        descEn: 'Access ManageEngine Ticketing and Assets inventory, custody history, technician workloads, and persistent filters',
-                        descFa: 'دسترسی به صفحات تیکتینگ و دارایی‌های ManageEngine برای مشاهده تیکت‌ها، آمار کارشناسان، لیست دارایی‌ها و سوابق تحویل',
+                        labelEn: 'ManageEngine: Ticketing (ServiceDesk Plus)',
+                        labelFa: 'ManageEngine: تیکتینگ (ServiceDesk Plus)',
+                        descEn: 'Access ManageEngine Ticketing workspace: live tickets, technician workload analytics & saved filter presets',
+                        descFa: 'دسترسی به صفحه تیکتینگ ManageEngine در سایدبار برای مشاهده تیکت‌ها، آمار کارشناسان و فیلترهای ذخیره‌شده',
                         icon: Headphones,
-                        whatIsItEn: 'Controls sidebar visibility and read access for the ManageEngine Ticketing & Assets workspaces.',
-                        whatIsItFa: 'مجوز مشاهده زیرمنوی ManageEngine (تیکتینگ و دارایی‌ها)، دریافت لیست تیکت‌ها، دارایی‌ها، سوابق تحویل و آمار کارشناسان.',
-                        whyNeededEn: 'Allows HelpDesk and operations staff to monitor SDP ticket queues and asset custody directly inside the portal without needing raw SDP API credentials.',
-                        whyNeededFa: 'به تیم پشتیبانی امکان می‌دهد صف تیکت‌ها و وضعیت/سوابق دارایی‌ها را مستقیماً در پنل بررسی کنند بدون آنکه کلید API افشا شود.',
-                        practicalExampleEn: 'Enable for HelpDesk Engineers, Team Leads, NOC Staff, and Administrators',
-                        practicalExampleFa: 'برای کارشناسان هلپ‌دسک، سرپرستان تیم پشتیبانی، NOC و مدیران سیستم فعال شود',
+                        whatIsItEn: 'Controls sidebar visibility and read access for the ManageEngine — Ticketing page.',
+                        whatIsItFa: 'مجوز مشاهده صفحه تیکتینگ در زیرمنوی Manage Engine و دریافت زنده لیست تیکت‌ها و آمار کارشناسان.',
+                        whyNeededEn: 'Separates ITSM Ticketing visibility from Assets inventory so ticket operators and asset auditors can be granted independent permissions.',
+                        whyNeededFa: 'دسترسی صفحه تیکتینگ را از بخش دارایی‌ها تفکیک می‌کند تا برای تیم پشتیبانی و واحد اموال مجوز مجزا تعریف شود.',
+                        practicalExampleEn: 'Enable for HelpDesk Engineers, Support Leads & NOC Staff',
+                        practicalExampleFa: 'برای کارشناسان هلپ‌دسک، سرپرستان پشتیبانی و تیم NOC فعال شود',
+                      },
+                      {
+                        key: 'canViewManageEngineAssets',
+                        labelEn: 'ManageEngine: Assets & Custody History',
+                        labelFa: 'ManageEngine: دارایی‌ها و سوابق تحویل (Assets)',
+                        descEn: 'Access ManageEngine Assets register: search by user/type/code, view custody history & print/HTML handover reports',
+                        descFa: 'دسترسی به صفحه دارایی‌ها در زیرمنوی Manage Engine برای جستجوی اموال کاربر، نوع دارایی، سوابق مالکیت و خروجی چاپی/HTML',
+                        icon: Boxes,
+                        whatIsItEn: 'Controls sidebar visibility and backend API authorization for the ManageEngine — Assets workspace and custody history trace.',
+                        whatIsItFa: 'مجوز مشاهده صفحه دارایی‌ها در زیرمنوی Manage Engine، ردیابی تحویل‌گیرندگان قبلی/فعلی و تهیه گزارش چاپی و HTML.',
+                        whyNeededEn: 'Lets IT Asset Management, audit, or HelpDesk staff inspect hardware custody records independently from ServiceDesk ticket queues.',
+                        whyNeededFa: 'امکان کنترل مستقل دسترسی واحد اموال، ممیزی یا پشتیبانی به سوابق تحویل دارایی‌ها را بدون نیاز به دسترسی تیکتینگ فراهم می‌کند.',
+                        practicalExampleEn: 'Enable for IT Asset Managers, HelpDesk Staff & Auditors',
+                        practicalExampleFa: 'برای واحد اموال IT، کارشناسان هلپ‌دسک و ممیزان فعال شود',
                       },
                       {
                         key: 'canManageManageEngineSdpTickets',
-                        labelEn: 'ManageEngine (Edit, Reply & Create SDP Tickets)',
+                        labelEn: 'ManageEngine: Edit, Reply & Create SDP Tickets',
                         labelFa: 'ManageEngine: ویرایش وضعیت، ارجاع، پاسخ و ثبت تیکت (ServiceDesk Plus)',
                         descEn: 'Update ticket status/technician/priority, send replies or private notes, and create new ServiceDesk Plus requests',
                         descFa: 'مجوز تغییر وضعیت یا کارشناس تیکت، ارسال پاسخ یا یادداشت داخلی و ایجاد تیکت جدید در ManageEngine ServiceDesk Plus',
@@ -10463,6 +10515,45 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'آمار کل ترافیک اینترنت، کاربران VPN و سایت‌های پربازدید را محدود به افراد مجاز نگه می‌دارد.',
                         example: 'Enabled for HelpDesk Leads, NOC & Security Analysts',
                         exampleFa: 'فعال برای سرپرستان هلپ‌دسک، تیم NOC و تحلیلگران امنیت',
+                      },
+                      {
+                        key: 'canViewManageEngineSdp',
+                        labelEn: 'ManageEngine: Ticketing Page',
+                        labelFa: 'ManageEngine: صفحه تیکتینگ (Ticketing)',
+                        descEn: 'View live ServiceDesk Plus tickets, technician stats & saved filter presets',
+                        descFa: 'مشاهده صفحه تیکتینگ زیرمنوی Manage Engine، لیست تیکت‌ها و آمار کارشناسان',
+                        what: 'Controls sidebar visibility and backend API access for ManageEngine — Ticketing.',
+                        whatFa: 'مجوز مشاهده صفحه تیکتینگ در زیرمنوی Manage Engine و دریافت لیست تیکت‌ها.',
+                        why: 'Grants read visibility into SDP ticket queues independently from Assets and ticket writes.',
+                        whyFa: 'امکان کنترل مستقل دسترسی تیکتینگ را جدا از صفحه دارایی‌ها و ویرایش تیکت فراهم می‌کند.',
+                        example: 'Enabled for HelpDesk Technicians, NOC Staff & Support Leads',
+                        exampleFa: 'فعال برای کارشناسان هلپ‌دسک، اپراتورهای NOC و سرپرستان پشتیبانی',
+                      },
+                      {
+                        key: 'canViewManageEngineAssets',
+                        labelEn: 'ManageEngine: Assets & Custody Page',
+                        labelFa: 'ManageEngine: صفحه دارایی‌ها و سوابق تحویل (Assets)',
+                        descEn: 'Browse all SDP assets, search by user/type/code, view custody timeline & HTML/Print reports',
+                        descFa: 'مشاهده تمام دارایی‌ها، جستجو بر اساس کاربر/نوع/کد، ردیابی سوابق تحویل و خروجی چاپی/HTML',
+                        what: 'Controls sidebar visibility and backend API access for ManageEngine — Assets.',
+                        whatFa: 'مجوز مشاهده صفحه دارایی‌ها در زیرمنوی Manage Engine و دریافت سوابق تحویل دارایی‌ها.',
+                        why: 'Separates IT Asset & custody audit visibility from ticket management queues.',
+                        whyFa: 'دسترسی واحد اموال و ممیزی به لیست و سوابق دارایی‌ها را مستقل از تیکتینگ کنترل می‌کند.',
+                        example: 'Enabled for IT Asset Managers, HelpDesk Staff & Auditors',
+                        exampleFa: 'فعال برای واحد اموال IT، کارشناسان هلپ‌دسک و ممیزان',
+                      },
+                      {
+                        key: 'canManageManageEngineSdpTickets',
+                        labelEn: 'ManageEngine: Edit, Reply & Create Tickets',
+                        labelFa: 'ManageEngine: ویرایش، ارجاع، پاسخ و ثبت تیکت',
+                        descEn: 'Modify ticket status/assignee/priority, post replies/notes & create new tickets',
+                        descFa: 'تغییر وضعیت/کارشناس تیکت، ارسال پاسخ یا یادداشت داخلی و ایجاد تیکت جدید در SDP',
+                        what: 'Controls write actions on ServiceDesk Plus tickets from the Ticketing workspace.',
+                        whatFa: 'مجوز تغییر وضعیت، ارجاع، ارسال پاسخ و ثبت تیکت جدید در ManageEngine SDP.',
+                        why: 'Prevents read-only observers from modifying tickets or replying to end users.',
+                        whyFa: 'مانع تغییر تیکت یا ارسال پیام به درخواست‌کنندگان توسط نقش‌های صرفاً مشاهده می‌شود.',
+                        example: 'Enabled for active Service Desk Technicians & Leads',
+                        exampleFa: 'فعال برای کارشناسان اجرایی میز خدمت و سرپرستان پشتیبانی',
                       },
                     ].map((item) => {
                       const isChecked = Boolean((draftPolicy as any)[item.key]);

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.563.0';
+export const APP_VERSION = '1.564.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.564.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'تکمیل و تفکیک کامل کنترل دسترسی RBAC برای زیرمنوی ManageEngine و صفحات تیکتینگ و دارایی‌ها',
+    title_en: 'Complete Granular RBAC Permissions for ManageEngine Menu, Ticketing, Assets & Ticket Write Actions',
+    changes: [
+      'تفکیک مجوزهای **`canViewManageEngineSdp`** (صفحه تیکتینگ)، **`canViewManageEngineAssets`** (صفحه دارایی‌ها و سوابق تحویل) و **`canManageManageEngineSdpTickets`** (ویرایش، ارجاع، پاسخ و ثبت تیکت) در **`server/db.ts`** و **`src/services/settingsStorage.ts`** همراه با مهاجرت خودکار پالیسی‌های قبلی در دیتابیس PostgreSQL.',
+      'افزودن مجوز ترکیبی **`manageengine_any`** روی مسیر **`GET /api/manageengine-sdp/connectors`** در **`server/routes.ts`** تا کاربرانی که فقط دسترسی **دارایی‌ها** دارند بدون خطای ۴۰۳ به لیست کانکتورها دسترسی داشته باشند و همزمان مسیرهای تیکت و دارایی به‌طور مجزا توسط سرور محافظت شوند.',
+      'افزودن کنترل‌های مجزا و دوزبانه (با کادر راهنمای سه‌گانه FieldInfoTooltip) در مودال ویرایش پالیسی (**`AccessPolicyModal.tsx`** — هر دو تب صفحات/ابزارها و مجوزهای هلپ‌دسک) و نمایش نشانگرهای **`SDP-Tkt`**، **`SDP-Ast`** و **`SDP-Edit`** در جدول کنترل دسترسی (**`AccessControlTab.tsx`**).'
+    ],
+    changes_en: [
+      'Separated and seeded **`canViewManageEngineSdp`** (Ticketing), **`canViewManageEngineAssets`** (Assets & Custody), and **`canManageManageEngineSdpTickets`** (Ticket Edit/Reply/Create) across PostgreSQL built-in/migrated policies in **`server/db.ts`** and client defaults in **`src/services/settingsStorage.ts`**.',
+      'Added **`manageengine_any`** check on **`GET /api/manageengine-sdp/connectors`** in **`server/routes.ts`** so Assets-only roles can list SDP connectors while strictly enforcing **`manageengine_sdp`**, **`manageengine_assets`**, and **`manageengine_sdp_manage`** on their respective endpoints.',
+      'Added independent bilingual permission toggles with 3-part FieldInfoTooltips in **`AccessPolicyModal.tsx`** (Navigation & Views tab and HelpDesk/ITSM tab) and distinct **`SDP-Tkt`**, **`SDP-Ast`**, and **`SDP-Edit`** badges plus updated view counts in **`AccessControlTab.tsx`**.'
+    ]
+  },
   {
     version: '1.563.0',
     releaseDate: '2026-12-07',

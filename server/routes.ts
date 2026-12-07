@@ -8100,6 +8100,7 @@ async function resolveHelpdeskAuth(
     | 'ad_computers'
     | 'manageengine_sdp'
     | 'manageengine_assets'
+    | 'manageengine_any'
     | 'manageengine_sdp_manage'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
@@ -8457,6 +8458,8 @@ async function resolveHelpdeskAuth(
       ? canManageEngineSdp
       : requiredPerm === 'manageengine_assets'
       ? canManageEngineAssets
+      : requiredPerm === 'manageengine_any'
+      ? canManageEngineSdp || canManageEngineAssets
       : requiredPerm === 'manageengine_sdp_manage'
       ? canManageEngineSdpManage
       : canPowerControl;
@@ -8758,6 +8761,10 @@ async function resolveHelpdeskAuth(
       manageengine_assets: {
         en: 'Access denied: Your policy does not permit accessing ManageEngine Assets (canViewManageEngineAssets / canViewManageEngineSdp).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش دارایی‌های ManageEngine است.',
+      },
+      manageengine_any: {
+        en: 'Access denied: Your policy does not permit accessing ManageEngine Ticketing or Assets modules.',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش‌های تیکتینگ یا دارایی‌های ManageEngine است.',
       },
       manageengine_sdp_manage: {
         en: 'Access denied: Your policy does not permit updating, replying to, or creating ServiceDesk Plus tickets (canManageManageEngineSdpTickets).',
@@ -32489,7 +32496,7 @@ apiRouter.put('/user/sidebar-preferences', async (req: Request, res: Response) =
 
 apiRouter.get('/manageengine-sdp/connectors', async (req: Request, res: Response) => {
   try {
-    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_any');
     if (!auth.ok) {
       return sendHelpdeskAuthFailure(res, auth);
     }
