@@ -1,4 +1,4 @@
-import { ComponentType, lazy, LazyExoticComponent } from 'react';
+import { ComponentProps, ComponentType, createElement, lazy } from 'react';
 
 const CHUNK_RELOAD_STORAGE_KEY = 'nettopology_chunk_reload_ts_v1';
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
@@ -14,6 +14,10 @@ const CHUNK_ERROR_PATTERNS = [
   'error resolving module specifier',
   'expected a javascript module script',
 ];
+
+export type PreloadableComponent<TProps = any> = ComponentType<TProps> & {
+  preload: () => Promise<ComponentType<TProps>>;
+};
 
 export function isChunkLoadError(error: unknown): boolean {
   if (!error) return false;
@@ -70,35 +74,73 @@ export function lazyWithRetry<
 >(
   importer: () => Promise<TModule>,
   exportName?: TKey
-): LazyExoticComponent<TModule[TKey] extends ComponentType<any> ? TModule[TKey] : ComponentType<any>> {
-  return lazy(async () => {
-    const retryDelays = [350, 900];
-    let lastError: unknown;
+): PreloadableComponent<
+  ComponentProps<TModule[TKey] extends ComponentType<any> ? TModule[TKey] : ComponentType<any>>
+> {
+  type TComponent = TModule[TKey] extends ComponentType<any> ? TModule[TKey] : ComponentType<any>;
+  type TProps = ComponentProps<TComponent>;
 
-    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-      try {
-        const mod = await importer();
-        const resolved = exportName ? mod[exportName] : mod.default;
-        if (!resolved) {
-          throw new Error(`Lazy module missing expected export "${String(exportName || 'default')}"`);
-        }
-        return { default: resolved };
-      } catch (err) {
-        lastError = err;
-        if (attempt < retryDelays.length) {
-          await wait(retryDelays[attempt]);
-        }
-      }
+  let cachedComponent: TComponent | null = null;
+  let pendingPromise: Promise<TComponent> | null = null;
+
+  const loadComponent = (): Promise<TComponent> => {
+    if (cachedComponent) {
+      return Promise.resolve(cachedComponent);
+    }
+    if (pendingPromise) {
+      return pendingPromise;
     }
 
-    if (isChunkLoadError(lastError)) {
-      const reloading = triggerChunkRecoveryReload();
-      if (reloading) {
-        // Wait briefly so navigation completes cleanly without flashing an intermediate 500 screen.
-        await wait(4000);
-      }
-    }
+    pendingPromise = (async () => {
+      const retryDelays = [350, 900];
+      let lastError: unknown;
 
-    throw lastError;
-  }) as LazyExoticComponent<TModule[TKey] extends ComponentType<any> ? TModule[TKey] : ComponentType<any>>;
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          const mod = await importer();
+          const resolved = (exportName ? mod[exportName] : mod.default) as TComponent | undefined;
+          if (!resolved) {
+            throw new Error(`Lazy module missing expected export "${String(exportName || 'default')}"`);
+          }
+          cachedComponent = resolved;
+          return resolved;
+        } catch (err) {
+          lastError = err;
+          if (attempt < retryDelays.length) {
+            await wait(retryDelays[attempt]);
+          }
+        }
+      }
+
+      if (isChunkLoadError(lastError)) {
+        const reloading = triggerChunkRecoveryReload();
+        if (reloading) {
+          // Wait briefly so navigation completes cleanly without flashing an intermediate 500 screen.
+          await wait(4000);
+        }
+      }
+
+      pendingPromise = null;
+      throw lastError;
+    })();
+
+    return pendingPromise;
+  };
+
+  const LazyInner = lazy(async () => {
+    const resolved = await loadComponent();
+    return { default: resolved };
+  });
+
+  const PreloadableLazyWrapper = ((props: TProps) => {
+    if (cachedComponent) {
+      return createElement(cachedComponent, props);
+    }
+    return createElement(LazyInner, props as any);
+  }) as PreloadableComponent<TProps>;
+
+  PreloadableLazyWrapper.displayName = `LazyWithRetry(${String(exportName || 'default')})`;
+  PreloadableLazyWrapper.preload = loadComponent;
+
+  return PreloadableLazyWrapper;
 }

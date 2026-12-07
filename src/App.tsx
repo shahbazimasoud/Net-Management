@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense, useTransition } from 'react';
 import { Navbar, ThemeType } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { HomeDashboardView } from './components/HomeDashboardView';
@@ -163,6 +163,51 @@ const ChannelHandoverModal = lazyWithRetry(() => import('./components/comms/Chan
 const ManageChannelMembersModal = lazyWithRetry(() => import('./components/comms/ManageChannelMembersModal'), 'ManageChannelMembersModal');
 import { HttpErrorPage } from './components/common/HttpErrorPage';
 
+const TAB_PRELOADERS: Partial<Record<ActiveTab, () => Promise<any>>> = {
+  dashboard: () => DashboardView.preload(),
+  devices: () => DeviceListView.preload(),
+  schematic: () => SchematicTopologyView.preload(),
+  templates: () => TemplateManagementView.preload(),
+  'remote-servers': () => RemoteServersView.preload(),
+  'remote-linux': () => RemoteServersView.preload(),
+  'remote-windows': () => RemoteServersView.preload(),
+  'remote-tags': () => RemoteServersView.preload(),
+  ports: () => PortManagementView.preload(),
+  scanner: () => CdpLldpScannerView.preload(),
+  logs: () => AuditLogsView.preload(),
+  communications: () => CommunicationsCenterView.preload(),
+  'profile-security': () => UserProfileSecurityView.preload(),
+  licenses: () => LicensesView.preload(),
+  contracts: () => ContractsView.preload(),
+  'ssl-certificates': () => SslCertificatesView.preload(),
+  helpdesk: () => HelpDeskView.preload(),
+  'helpdesk-users': () => HelpDeskUsersView.preload(),
+  'helpdesk-groups': () => HelpDeskGroupsView.preload(),
+  'helpdesk-ad-audit': () => HelpDeskAdAuditView.preload(),
+  'helpdesk-ad-investigator': () => HelpDeskAdInvestigatorView.preload(),
+  'helpdesk-ad-gpo': () => HelpDeskAdGpoView.preload(),
+  'helpdesk-ad-computers': () => HelpDeskAdComputersView.preload(),
+  'helpdesk-switch-locator': () => HelpDeskSwitchLocatorView.preload(),
+  'helpdesk-fortigate': () => HelpDeskFortigateView.preload(),
+  'helpdesk-fortigate-monitor': () => HelpDeskFortigateMonitorView.preload(),
+  'manageengine-sdp': () => ManageEngineSdpView.preload(),
+  'manageengine-assets': () => ManageEngineAssetsView.preload(),
+  settings: () => GeneralSettingsView.preload(),
+  'general-settings': () => GeneralSettingsView.preload(),
+  'settings-groups': () => SettingsView.preload(),
+  'settings-users': () => SettingsView.preload(),
+  'settings-rbac': () => SettingsView.preload(),
+  'settings-backup': () => SettingsView.preload(),
+  'settings-ad': () => ActiveDirectoryTab.preload(),
+  'settings-log-retention': () => LogRetentionSettingsView.preload(),
+  'settings-session-recording': () => SessionRecordingSettingsView.preload(),
+  'settings-services': () => PanelServicesView.preload(),
+  'settings-ldap': () => LdapConnectionSettingsView.preload(),
+  'settings-update': () => PanelUpdateSettingsView.preload(),
+  'settings-email': () => EmailSettingsView.preload(),
+  'settings-alerts': () => TelegramAlertsSettingsView.preload(),
+};
+
 export default function App() {
   const { t, isRtl, isEn, language, setLanguage } = useLanguage();
   const { isAuthenticated, isLoading: isAuthLoading, user, effectivePolicy: authEffectivePolicy, logout } = useAuth();
@@ -173,27 +218,39 @@ export default function App() {
     setActiveTabContext,
     registerTabNavigator,
   } = useModalDock();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
-  const [hasVisitedRemoteServers, setHasVisitedRemoteServers] = useState(false);
-  const [hasVisitedManageEngineSdp, setHasVisitedManageEngineSdp] = useState(false);
-  const [hasVisitedManageEngineAssets, setHasVisitedManageEngineAssets] = useState(false);
+  const [activeTab, setActiveTabState] = useState<ActiveTab>('home');
+  const [isTabTransitioning, startTabTransition] = useTransition();
+  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(() => new Set(['home']));
   const [lastRemoteFilter, setLastRemoteFilter] = useState<'all' | 'linux' | 'windows' | 'tags'>('all');
+
+  const preloadTab = useCallback((tab: ActiveTab) => {
+    TAB_PRELOADERS[tab]?.().catch(() => {});
+  }, []);
+
+  const setActiveTab = useCallback((nextTab: ActiveTab) => {
+    TAB_PRELOADERS[nextTab]?.().catch(() => {});
+    startTabTransition(() => {
+      setActiveTabState(nextTab);
+    });
+  }, []);
+
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
 
   useEffect(() => {
     setActiveTabContext(activeTab);
-    if (activeTab === 'manageengine-sdp') {
-      setHasVisitedManageEngineSdp(true);
-    }
-    if (activeTab === 'manageengine-assets') {
-      setHasVisitedManageEngineAssets(true);
-    }
     if (
       activeTab === 'remote-servers' ||
       activeTab === 'remote-linux' ||
       activeTab === 'remote-windows' ||
       activeTab === 'remote-tags'
     ) {
-      setHasVisitedRemoteServers(true);
       setLastRemoteFilter(
         activeTab === 'remote-linux'
           ? 'linux'
@@ -208,11 +265,19 @@ export default function App() {
 
   useEffect(() => {
     registerTabNavigator((tab) => setActiveTab(tab as ActiveTab));
-  }, [registerTabNavigator]);
+  }, [registerTabNavigator, setActiveTab]);
 
   const hasDockedForTabs = useCallback(
     (tabs: ActiveTab[]) => dockedModals.some((m) => !!m.ownerTab && tabs.includes(m.ownerTab as ActiveTab)),
     [dockedModals]
+  );
+
+  const shouldKeepTabMounted = useCallback(
+    (tabs: ActiveTab | ActiveTab[]) => {
+      const list = Array.isArray(tabs) ? tabs : [tabs];
+      return list.some((tab) => activeTab === tab || visitedTabs.has(tab)) || hasDockedForTabs(list);
+    },
+    [activeTab, visitedTabs, hasDockedForTabs]
   );
 
   const [devices, setDevices] = useState<Device[]>([]);
@@ -532,9 +597,70 @@ export default function App() {
     const wasAuth = wasAuthenticatedRef.current;
     wasAuthenticatedRef.current = isAuthenticated;
     if (isAuthenticated !== wasAuth) {
-      setActiveTab('home');
+      setActiveTabState('home');
+      setVisitedTabs(new Set(['home']));
     }
   }, [isAuthenticated]);
+
+  // Preload permitted sidebar view chunks silently in background waves after authentication
+  useEffect(() => {
+    if (!isAuthenticated || isAuthLoading || !user || !effectivePolicy) return;
+    let cancelled = false;
+    let idleId: number | null = null;
+    const priorityTabs: ActiveTab[] = [
+      'dashboard',
+      'devices',
+      'schematic',
+      'remote-servers',
+      'helpdesk',
+      'manageengine-sdp',
+      'manageengine-assets',
+      'communications',
+      'logs',
+    ];
+    const allPreloadableTabs = Object.keys(TAB_PRELOADERS) as ActiveTab[];
+    const queuedLoaders = new Set<() => Promise<any>>();
+
+    const preloadQueue = (tabs: ActiveTab[]) => {
+      for (const tab of tabs) {
+        if (cancelled) return;
+        if (!isTabAllowed(tab, effectivePolicy, user)) continue;
+        const loader = TAB_PRELOADERS[tab];
+        if (!loader || queuedLoaders.has(loader)) continue;
+        queuedLoaders.add(loader);
+        loader().catch(() => {});
+      }
+    };
+
+    const t1 = window.setTimeout(() => {
+      if (!cancelled) preloadQueue(priorityTabs);
+    }, 350);
+
+    const scheduleIdle =
+      typeof (window as any).requestIdleCallback === 'function'
+        ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 2200 })
+        : (cb: () => void) => window.setTimeout(cb, 1400);
+
+    const cancelIdle =
+      typeof (window as any).cancelIdleCallback === 'function'
+        ? (id: number) => (window as any).cancelIdleCallback(id)
+        : (id: number) => window.clearTimeout(id);
+
+    const t2 = window.setTimeout(() => {
+      if (!cancelled) {
+        idleId = scheduleIdle(() => {
+          if (!cancelled) preloadQueue(allPreloadableTabs);
+        });
+      }
+    }, 1100);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (idleId !== null) cancelIdle(idleId);
+    };
+  }, [isAuthenticated, isAuthLoading, user, effectivePolicy]);
 
   // Enforce access control: Automatically route authenticated user to an accessible tab only if current tab is denied
   useEffect(() => {
@@ -2187,6 +2313,7 @@ export default function App() {
               setIsTopologyFullscreen(false);
               setActiveTab(tab);
             }}
+            onPreloadTab={preloadTab}
             devicesCount={authorizedDevices.length}
             offlineCount={authorizedDevices.filter((d) => !d.is_online).length}
             isCollapsed={isSidebarCollapsed}
@@ -2204,7 +2331,12 @@ export default function App() {
         )}
 
         {/* View Port */}
-        <main className={`flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
+        <main className={`relative flex-1 min-h-0 min-w-0 ${isTopologyFullscreen ? 'overflow-hidden h-full w-full p-0 m-0' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
+          {isTabTransitioning && (
+            <div className="pointer-events-none absolute top-0 inset-x-0 h-0.5 z-40 overflow-hidden bg-transparent">
+              <div className={`h-full w-1/3 animate-pulse rounded-full ${isLightMode ? 'bg-indigo-600' : 'bg-cyan-400'}`} />
+            </div>
+          )}
           <div className={activeTab === 'home' ? 'contents' : 'hidden'}>
             <HomeDashboardView
               key={`home-view-${user?.id || user?.username || 'anon'}`}
@@ -2226,29 +2358,25 @@ export default function App() {
             />
           </div>
 
-          <Suspense
-            fallback={
-              <div className="flex-1 flex items-center justify-center p-12 min-h-[340px]">
-                <NetworkSocketLoader isEn={isEn} />
-              </div>
-            }
-          >
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              devices={authorizedDevices}
-              topology={authorizedTopology || topology}
-              onNavigate={(tab) => setActiveTab(tab)}
-              onOpenAddModal={handleOpenAddModal}
-              onScanCdpLldp={handleRunScan}
-              isScanning={isScanning}
-              onInspectPorts={handleInspectPorts}
-              onRefreshAll={handleRefreshAll}
-              onPingDevice={handlePingDevice}
-              isRefreshing={isRefreshing}
-            />
+          <Suspense fallback={null}>
+          {shouldKeepTabMounted('dashboard') && (
+            <div className={activeTab === 'dashboard' ? 'contents' : 'hidden'}>
+              <DashboardView
+                devices={authorizedDevices}
+                topology={authorizedTopology || topology}
+                onNavigate={(tab) => setActiveTab(tab)}
+                onOpenAddModal={handleOpenAddModal}
+                onScanCdpLldp={handleRunScan}
+                isScanning={isScanning}
+                onInspectPorts={handleInspectPorts}
+                onRefreshAll={handleRefreshAll}
+                onPingDevice={handlePingDevice}
+                isRefreshing={isRefreshing}
+              />
+            </div>
           )}
 
-          {(activeTab === 'devices' || hasDockedForTabs(['devices'])) && (
+          {shouldKeepTabMounted('devices') && (
             <div className={activeTab === 'devices' ? 'contents' : 'hidden'}>
               <DeviceListView
                 devices={authorizedDevices}
@@ -2274,7 +2402,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'templates' || hasDockedForTabs(['templates'])) && (
+          {shouldKeepTabMounted('templates') && (
             <div className={activeTab === 'templates' ? 'contents' : 'hidden'}>
               <TemplateManagementView
                 devices={authorizedDevices}
@@ -2286,7 +2414,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'schematic' || hasDockedForTabs(['schematic'])) && (
+          {shouldKeepTabMounted('schematic') && (
             <div className={activeTab === 'schematic' ? 'contents' : 'hidden'}>
               <SchematicTopologyView
                 topology={authorizedTopology || topology}
@@ -2306,17 +2434,19 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'ports' || hasDockedForTabs(['ports'])) && (
+          {shouldKeepTabMounted('ports') && (
             <div className={activeTab === 'ports' ? 'contents' : 'hidden'}>
               <PortManagementView devices={authorizedDevices} onConnectTerminal={openTerminal} />
             </div>
           )}
 
-          {activeTab === 'scanner' && (
-            <CdpLldpScannerView onNavigateToTopology={() => setActiveTab('schematic')} />
+          {shouldKeepTabMounted('scanner') && (
+            <div className={activeTab === 'scanner' ? 'contents' : 'hidden'}>
+              <CdpLldpScannerView onNavigateToTopology={() => setActiveTab('schematic')} />
+            </div>
           )}
 
-          {(activeTab === 'logs' || hasDockedForTabs(['logs'])) && (
+          {shouldKeepTabMounted('logs') && (
             <div className={activeTab === 'logs' ? 'contents' : 'hidden'}>
               <AuditLogsView
                 isLightMode={isLightMode}
@@ -2335,7 +2465,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'communications' || hasDockedForTabs(['communications'])) && (
+          {shouldKeepTabMounted('communications') && (
             <div className={activeTab === 'communications' ? 'contents' : 'hidden'}>
               <CommunicationsCenterView
                 isLightMode={isLightMode}
@@ -2357,21 +2487,18 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'profile-security' && (
-            <UserProfileSecurityView
-              isLightMode={isLightMode}
-              onNavigateToCommunications={() => setActiveTab('communications')}
-              initialSubTab={focusedProfileSubTab}
-              onConsumeInitialSubTab={() => setFocusedProfileSubTab(null)}
-            />
+          {shouldKeepTabMounted('profile-security') && (
+            <div className={activeTab === 'profile-security' ? 'contents' : 'hidden'}>
+              <UserProfileSecurityView
+                isLightMode={isLightMode}
+                onNavigateToCommunications={() => setActiveTab('communications')}
+                initialSubTab={focusedProfileSubTab}
+                onConsumeInitialSubTab={() => setFocusedProfileSubTab(null)}
+              />
+            </div>
           )}
 
-          {(hasVisitedRemoteServers ||
-            activeTab === 'remote-servers' ||
-            activeTab === 'remote-linux' ||
-            activeTab === 'remote-windows' ||
-            activeTab === 'remote-tags' ||
-            hasDockedForTabs(['remote-servers', 'remote-linux', 'remote-windows', 'remote-tags'])) && (
+          {shouldKeepTabMounted(['remote-servers', 'remote-linux', 'remote-windows', 'remote-tags']) && (
             <div
               className={
                 activeTab === 'remote-servers' ||
@@ -2392,7 +2519,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'licenses' || hasDockedForTabs(['licenses'])) && (
+          {shouldKeepTabMounted('licenses') && (
             <div className={activeTab === 'licenses' ? 'contents' : 'hidden'}>
               <LicensesView
                 devices={authorizedDevices}
@@ -2404,7 +2531,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'contracts' || hasDockedForTabs(['contracts'])) && (
+          {shouldKeepTabMounted('contracts') && (
             <div className={activeTab === 'contracts' ? 'contents' : 'hidden'}>
               <ContractsView
                 devices={authorizedDevices}
@@ -2416,7 +2543,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'ssl-certificates' || hasDockedForTabs(['ssl-certificates'])) && (
+          {shouldKeepTabMounted('ssl-certificates') && (
             <div className={activeTab === 'ssl-certificates' ? 'contents' : 'hidden'}>
               <SslCertificatesView
                 isLightMode={isLightMode}
@@ -2427,7 +2554,7 @@ export default function App() {
             </div>
           )}
 
-          {(activeTab === 'helpdesk' || hasDockedForTabs(['helpdesk'])) && (
+          {shouldKeepTabMounted('helpdesk') && (
             <div className={activeTab === 'helpdesk' ? 'contents' : 'hidden'}>
               <HelpDeskView
                 isLightMode={isLightMode}
@@ -2461,223 +2588,239 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'helpdesk-users' && (
-            <HelpDeskUsersView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
-              onNavigateToGroupHelpdesk={() => setActiveTab('helpdesk-groups')}
-            />
+          {shouldKeepTabMounted('helpdesk-users') && (
+            <div className={activeTab === 'helpdesk-users' ? 'contents' : 'hidden'}>
+              <HelpDeskUsersView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
+                onNavigateToGroupHelpdesk={() => setActiveTab('helpdesk-groups')}
+              />
+            </div>
           )}
 
-          {activeTab === 'helpdesk-groups' && (
-            <HelpDeskGroupsView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
-              onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
-            />
+          {shouldKeepTabMounted('helpdesk-groups') && (
+            <div className={activeTab === 'helpdesk-groups' ? 'contents' : 'hidden'}>
+              <HelpDeskGroupsView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
+                onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
+              />
+            </div>
           )}
 
-          {activeTab === 'helpdesk-ad-audit' && (
-            <HelpDeskAdAuditView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToEndpointHelpdesk={
-                isTabAllowed('helpdesk', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk')
-                  : undefined
-              }
-              onNavigateToUserHelpdesk={
-                isTabAllowed('helpdesk-users', effectivePolicy, user)
-                  ? (username) => {
-                      if (username) {
-                        patchHelpdeskUserRamSnapshot({ targetUsername: username });
-                      }
-                      setActiveTab('helpdesk-users');
-                    }
-                  : undefined
-              }
-              onNavigateToAdInvestigator={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? (username) => {
-                      setActiveTab('helpdesk-ad-investigator');
-                      if (username !== undefined) {
-                        handoffAndInvestigateFromAdAudit(username);
-                      }
-                    }
-                  : undefined
-              }
-            />
-          )}
-
-          {activeTab === 'helpdesk-ad-investigator' && (
-            <HelpDeskAdInvestigatorView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToAdAudit={
-                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-audit')
-                  : undefined
-              }
-              onNavigateToUserHelpdesk={
-                isTabAllowed('helpdesk-users', effectivePolicy, user)
-                  ? (username) => {
-                      if (username) {
-                        patchHelpdeskUserRamSnapshot({ targetUsername: username });
-                      }
-                      setActiveTab('helpdesk-users');
-                    }
-                  : undefined
-              }
-              onNavigateToGroupHelpdesk={
-                isTabAllowed('helpdesk-groups', effectivePolicy, user)
-                  ? (groupName) => {
-                      if (groupName) {
-                        patchHelpdeskGroupRamSnapshot({ targetGroup: groupName });
-                      }
-                      setActiveTab('helpdesk-groups');
-                    }
-                  : undefined
-              }
-              onNavigateToEndpointHelpdesk={
-                isTabAllowed('helpdesk', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk')
-                  : undefined
-              }
-            />
-          )}
-
-          {activeTab === 'helpdesk-ad-gpo' && (
-            <HelpDeskAdGpoView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToAdAudit={
-                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-audit')
-                  : undefined
-              }
-              onNavigateToAdInvestigator={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-investigator')
-                  : undefined
-              }
-              onNavigateToAdComputers={
-                isTabAllowed('helpdesk-ad-computers', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-computers')
-                  : undefined
-              }
-            />
-          )}
-
-          {activeTab === 'helpdesk-ad-computers' && (
-            <HelpDeskAdComputersView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToAdAudit={
-                isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-audit')
-                  : undefined
-              }
-              onNavigateToAdInvestigator={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-investigator')
-                  : undefined
-              }
-              onNavigateToAdGpo={
-                isTabAllowed('helpdesk-ad-gpo', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-ad-gpo')
-                  : undefined
-              }
-            />
-          )}
-
-          {activeTab === 'helpdesk-switch-locator' && (
-            <HelpDeskSwitchLocatorView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToDevices={
-                isTabAllowed('devices', effectivePolicy, user)
-                  ? () => setActiveTab('devices')
-                  : undefined
-              }
-              onInspectSwitchPorts={(switchId) => {
-                const targetDev = authorizedDevices.find(
-                  (d) => d.id.toLowerCase() === switchId.trim().toLowerCase()
-                );
-                if (targetDev) {
-                  handleInspectPorts(targetDev);
-                } else if (isTabAllowed('devices', effectivePolicy, user)) {
-                  setActiveTab('devices');
+          {shouldKeepTabMounted('helpdesk-ad-audit') && (
+            <div className={activeTab === 'helpdesk-ad-audit' ? 'contents' : 'hidden'}>
+              <HelpDeskAdAuditView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToEndpointHelpdesk={
+                  isTabAllowed('helpdesk', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk')
+                    : undefined
                 }
-              }}
-              onConnectSwitchTerminal={(switchId, port) => {
-                const targetDev = authorizedDevices.find(
-                  (d) => d.id.toLowerCase() === switchId.trim().toLowerCase()
-                );
-                if (targetDev) {
-                  void openTerminal(targetDev, port);
+                onNavigateToUserHelpdesk={
+                  isTabAllowed('helpdesk-users', effectivePolicy, user)
+                    ? (username) => {
+                        if (username) {
+                          patchHelpdeskUserRamSnapshot({ targetUsername: username });
+                        }
+                        setActiveTab('helpdesk-users');
+                      }
+                    : undefined
                 }
-              }}
-            />
+                onNavigateToAdInvestigator={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? (username) => {
+                        setActiveTab('helpdesk-ad-investigator');
+                        if (username !== undefined) {
+                          handoffAndInvestigateFromAdAudit(username);
+                        }
+                      }
+                    : undefined
+                }
+              />
+            </div>
           )}
 
-          {activeTab === 'helpdesk-fortigate' && (
-            <HelpDeskFortigateView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToApiSettings={
-                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
-              }
-              onNavigateToEndpointHelpdesk={
-                isTabAllowed('helpdesk', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk')
-                  : undefined
-              }
-            />
+          {shouldKeepTabMounted('helpdesk-ad-investigator') && (
+            <div className={activeTab === 'helpdesk-ad-investigator' ? 'contents' : 'hidden'}>
+              <HelpDeskAdInvestigatorView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToAdAudit={
+                  isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-audit')
+                    : undefined
+                }
+                onNavigateToUserHelpdesk={
+                  isTabAllowed('helpdesk-users', effectivePolicy, user)
+                    ? (username) => {
+                        if (username) {
+                          patchHelpdeskUserRamSnapshot({ targetUsername: username });
+                        }
+                        setActiveTab('helpdesk-users');
+                      }
+                    : undefined
+                }
+                onNavigateToGroupHelpdesk={
+                  isTabAllowed('helpdesk-groups', effectivePolicy, user)
+                    ? (groupName) => {
+                        if (groupName) {
+                          patchHelpdeskGroupRamSnapshot({ targetGroup: groupName });
+                        }
+                        setActiveTab('helpdesk-groups');
+                      }
+                    : undefined
+                }
+                onNavigateToEndpointHelpdesk={
+                  isTabAllowed('helpdesk', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk')
+                    : undefined
+                }
+              />
+            </div>
           )}
 
-          {activeTab === 'helpdesk-fortigate-monitor' && (
-            <HelpDeskFortigateMonitorView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToApiSettings={
-                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
-              }
-              onNavigateToEndpointHelpdesk={
-                isTabAllowed('helpdesk', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk')
-                  : undefined
-              }
-              onNavigateToFortigateInspector={
-                isTabAllowed('helpdesk-fortigate', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-fortigate')
-                  : undefined
-              }
-            />
+          {shouldKeepTabMounted('helpdesk-ad-gpo') && (
+            <div className={activeTab === 'helpdesk-ad-gpo' ? 'contents' : 'hidden'}>
+              <HelpDeskAdGpoView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToAdAudit={
+                  isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-audit')
+                    : undefined
+                }
+                onNavigateToAdInvestigator={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-investigator')
+                    : undefined
+                }
+                onNavigateToAdComputers={
+                  isTabAllowed('helpdesk-ad-computers', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-computers')
+                    : undefined
+                }
+              />
+            </div>
           )}
 
-          {(hasVisitedManageEngineSdp ||
-            activeTab === 'manageengine-sdp' ||
-            hasDockedForTabs(['manageengine-sdp'])) && (
+          {shouldKeepTabMounted('helpdesk-ad-computers') && (
+            <div className={activeTab === 'helpdesk-ad-computers' ? 'contents' : 'hidden'}>
+              <HelpDeskAdComputersView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToAdAudit={
+                  isTabAllowed('helpdesk-ad-audit', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-audit')
+                    : undefined
+                }
+                onNavigateToAdInvestigator={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-investigator')
+                    : undefined
+                }
+                onNavigateToAdGpo={
+                  isTabAllowed('helpdesk-ad-gpo', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-ad-gpo')
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('helpdesk-switch-locator') && (
+            <div className={activeTab === 'helpdesk-switch-locator' ? 'contents' : 'hidden'}>
+              <HelpDeskSwitchLocatorView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToDevices={
+                  isTabAllowed('devices', effectivePolicy, user)
+                    ? () => setActiveTab('devices')
+                    : undefined
+                }
+                onInspectSwitchPorts={(switchId) => {
+                  const targetDev = authorizedDevices.find(
+                    (d) => d.id.toLowerCase() === switchId.trim().toLowerCase()
+                  );
+                  if (targetDev) {
+                    handleInspectPorts(targetDev);
+                  } else if (isTabAllowed('devices', effectivePolicy, user)) {
+                    setActiveTab('devices');
+                  }
+                }}
+                onConnectSwitchTerminal={(switchId, port) => {
+                  const targetDev = authorizedDevices.find(
+                    (d) => d.id.toLowerCase() === switchId.trim().toLowerCase()
+                  );
+                  if (targetDev) {
+                    void openTerminal(targetDev, port);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('helpdesk-fortigate') && (
+            <div className={activeTab === 'helpdesk-fortigate' ? 'contents' : 'hidden'}>
+              <HelpDeskFortigateView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToEndpointHelpdesk={
+                  isTabAllowed('helpdesk', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk')
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('helpdesk-fortigate-monitor') && (
+            <div className={activeTab === 'helpdesk-fortigate-monitor' ? 'contents' : 'hidden'}>
+              <HelpDeskFortigateMonitorView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToEndpointHelpdesk={
+                  isTabAllowed('helpdesk', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk')
+                    : undefined
+                }
+                onNavigateToFortigateInspector={
+                  isTabAllowed('helpdesk-fortigate', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-fortigate')
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('manageengine-sdp') && (
             <div className={activeTab === 'manageengine-sdp' ? 'contents' : 'hidden'}>
               <ManageEngineSdpView
                 isLightMode={isLightMode}
@@ -2704,9 +2847,7 @@ export default function App() {
             </div>
           )}
 
-          {(hasVisitedManageEngineAssets ||
-            activeTab === 'manageengine-assets' ||
-            hasDockedForTabs(['manageengine-assets'])) && (
+          {shouldKeepTabMounted('manageengine-assets') && (
             <div className={activeTab === 'manageengine-assets' ? 'contents' : 'hidden'}>
               <ManageEngineAssetsView
                 isLightMode={isLightMode}
@@ -2752,74 +2893,88 @@ export default function App() {
               />
             )}
 
-          {(activeTab === 'general-settings' || activeTab === 'settings') && isSuperAdmin && (
-            <GeneralSettingsView
-              isLightMode={isLightMode}
-              panelTheme={panelTheme}
-              onChangeTheme={changeTheme}
-              onNavigateToTab={(tab) => setActiveTab(tab as any)}
-              onSettingsSaved={(newSettings) => {
-                applyGlobalSettings(newSettings);
-              }}
-            />
-          )}
-
-          {activeTab === 'settings-services' && isSuperAdmin && (
-            <PanelServicesView isLightMode={isLightMode} />
-          )}
-
-          {activeTab === 'settings-ldap' && isSuperAdmin && (
-            <LdapConnectionSettingsView
-              config={adConfig}
-              onSaveConfig={handleSaveAdConfig}
-              onNavigateToDirectory={() => setActiveTab('settings-ad')}
-              isLightMode={isLightMode}
-            />
-          )}
-
-          {activeTab === 'settings-update' && isSuperAdmin && (
-            <PanelUpdateSettingsView isLightMode={isLightMode} />
-          )}
-
-          {activeTab === 'settings-email' && isSuperAdmin && (
-            <EmailSettingsView isLightMode={isLightMode} />
-          )}
-
-          {activeTab === 'settings-alerts' && isSuperAdmin && (
-            <TelegramAlertsSettingsView isLightMode={isLightMode} />
-          )}
-
-          {activeTab === 'settings-log-retention' && isSuperAdmin && (
-            <LogRetentionSettingsView
-              isLightMode={isLightMode}
-              onNavigateToLogs={() => setActiveTab('logs')}
-            />
-          )}
-
-          {activeTab === 'settings-session-recording' &&
-            (isSuperAdmin || canUserManageSessionRecordingSettings(user, effectivePolicy)) && (
-              <SessionRecordingSettingsView
+          {shouldKeepTabMounted(['general-settings', 'settings']) && isSuperAdmin && (
+            <div className={activeTab === 'general-settings' || activeTab === 'settings' ? 'contents' : 'hidden'}>
+              <GeneralSettingsView
                 isLightMode={isLightMode}
-                onOpenRecordingsArchive={() => openServerRecordings('')}
+                panelTheme={panelTheme}
+                onChangeTheme={changeTheme}
+                onNavigateToTab={(tab) => setActiveTab(tab as any)}
+                onSettingsSaved={(newSettings) => {
+                  applyGlobalSettings(newSettings);
+                }}
               />
-            )}
+            </div>
+          )}
 
-          {activeTab === 'settings-ad' && isSuperAdmin && (
-            <div className="max-w-7xl mx-auto px-2 sm:px-4 py-3">
-              <ActiveDirectoryTab
+          {shouldKeepTabMounted('settings-services') && isSuperAdmin && (
+            <div className={activeTab === 'settings-services' ? 'contents' : 'hidden'}>
+              <PanelServicesView isLightMode={isLightMode} />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('settings-ldap') && isSuperAdmin && (
+            <div className={activeTab === 'settings-ldap' ? 'contents' : 'hidden'}>
+              <LdapConnectionSettingsView
                 config={adConfig}
                 onSaveConfig={handleSaveAdConfig}
-                onNavigateToConnectionSettings={() => setActiveTab('settings-ldap')}
+                onNavigateToDirectory={() => setActiveTab('settings-ad')}
                 isLightMode={isLightMode}
               />
             </div>
           )}
 
-          {(activeTab === 'settings-groups' ||
-            activeTab === 'settings-users' ||
-            activeTab === 'settings-rbac' ||
-            activeTab === 'settings-backup' ||
-            hasDockedForTabs(['settings-groups', 'settings-users', 'settings-rbac', 'settings-backup'])) && isSuperAdmin && (
+          {shouldKeepTabMounted('settings-update') && isSuperAdmin && (
+            <div className={activeTab === 'settings-update' ? 'contents' : 'hidden'}>
+              <PanelUpdateSettingsView isLightMode={isLightMode} />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('settings-email') && isSuperAdmin && (
+            <div className={activeTab === 'settings-email' ? 'contents' : 'hidden'}>
+              <EmailSettingsView isLightMode={isLightMode} />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('settings-alerts') && isSuperAdmin && (
+            <div className={activeTab === 'settings-alerts' ? 'contents' : 'hidden'}>
+              <TelegramAlertsSettingsView isLightMode={isLightMode} />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('settings-log-retention') && isSuperAdmin && (
+            <div className={activeTab === 'settings-log-retention' ? 'contents' : 'hidden'}>
+              <LogRetentionSettingsView
+                isLightMode={isLightMode}
+                onNavigateToLogs={() => setActiveTab('logs')}
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('settings-session-recording') &&
+            (isSuperAdmin || canUserManageSessionRecordingSettings(user, effectivePolicy)) && (
+              <div className={activeTab === 'settings-session-recording' ? 'contents' : 'hidden'}>
+                <SessionRecordingSettingsView
+                  isLightMode={isLightMode}
+                  onOpenRecordingsArchive={() => openServerRecordings('')}
+                />
+              </div>
+            )}
+
+          {shouldKeepTabMounted('settings-ad') && isSuperAdmin && (
+            <div className={activeTab === 'settings-ad' ? 'contents' : 'hidden'}>
+              <div className="max-w-7xl mx-auto px-2 sm:px-4 py-3">
+                <ActiveDirectoryTab
+                  config={adConfig}
+                  onSaveConfig={handleSaveAdConfig}
+                  onNavigateToConnectionSettings={() => setActiveTab('settings-ldap')}
+                  isLightMode={isLightMode}
+                />
+              </div>
+            </div>
+          )}
+
+          {shouldKeepTabMounted(['settings-groups', 'settings-users', 'settings-rbac', 'settings-backup']) && isSuperAdmin && (
             <div
               className={
                 activeTab === 'settings-groups' ||

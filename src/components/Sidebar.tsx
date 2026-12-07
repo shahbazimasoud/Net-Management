@@ -114,6 +114,7 @@ export type ActiveTab =
 interface SidebarProps {
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
+  onPreloadTab?: (tab: ActiveTab) => void;
   devicesCount: number;
   offlineCount: number;
   isCollapsed: boolean;
@@ -148,6 +149,7 @@ interface NavParentGroup {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
+  onPreloadTab,
   devicesCount,
   offlineCount,
   isCollapsed,
@@ -794,6 +796,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <button
         key={item.id}
+        onMouseEnter={() => onPreloadTab?.(item.id)}
+        onFocus={() => onPreloadTab?.(item.id)}
         onClick={() => {
           setActiveTab(item.id);
           if (isMobileOpen && onCloseMobile) {
@@ -994,6 +998,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             effectiveCollapsed ? (
               <button
                 type="button"
+                onMouseEnter={() => onPreloadTab?.('home')}
+                onFocus={() => onPreloadTab?.('home')}
                 onClick={() => {
                   closeFlyout();
                   setActiveTab('home');
@@ -1023,6 +1029,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ) : (
               <button
                 type="button"
+                onMouseEnter={() => onPreloadTab?.('home')}
+                onFocus={() => onPreloadTab?.('home')}
                 onClick={() => {
                   setActiveTab('home');
                   if (isMobileOpen && onCloseMobile) onCloseMobile();
@@ -1083,6 +1091,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setPinnedGroupId(null);
                     }
                     setHoveredGroupId(group.id);
+                    group.items.forEach((child) => onPreloadTab?.(child.id));
                   }}
                   onMouseLeave={scheduleHoverClose}
                   onClick={() => handleParentClick(group.id)}
@@ -1149,6 +1158,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 {/* Accordion Parent Header Button */}
                 <button
+                  onMouseEnter={() => {
+                    group.items.forEach((child) => onPreloadTab?.(child.id));
+                  }}
                   onClick={() => handleParentClick(group.id)}
                   className={`w-full flex items-center justify-between p-2 rounded-xl text-xs font-semibold transition-all cursor-pointer select-none ${
                     isExpanded
@@ -1348,6 +1360,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     key={item.id}
                     type="button"
                     role="menuitem"
+                    onMouseEnter={() => onPreloadTab?.(item.id)}
+                    onFocus={() => onPreloadTab?.(item.id)}
                     onClick={() => {
                       setActiveTab(item.id);
                       closeFlyout();

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.564.0';
+export const APP_VERSION = '1.565.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.565.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'حذف لودینگ تمام‌صفحه بین صفحات، پیش‌بارگذاری هوشمند ماژول‌ها و نگهداری صفحات بازدیدشده در کش',
+    title_en: 'Instant Zero-Spinner Page Switching, Smart Background/Hover Preloading & Persistent View Caching',
+    changes: [
+      'ارتقای **`lazyWithRetry.ts`** به کش سنکرون در حافظه و افزودن **`preload()`** یکتا تا پس از بارگذاری ماژول، رندر صفحه فوراً بدون مکث یا فعال‌سازی فالبک انجام شود.',
+      'حذف صفحه لودینگ سراسری **`NetworkSocketLoader`** هنگام جابه‌جایی بین تب‌های سایدبار در **`App.tsx`** و جایگزینی آن با **`useTransition`**، نوار پیشرفت ظریف بالای صفحه در صورت نیاز و مانت‌ماندن تمام تب‌های بازدیدشده (**`visitedTabs`**) برای جلوگیری از ریلود و دریافت مجدد داده در بازدیدهای بعدی.',
+      'افزودن پیش‌بارگذاری تدریجی پس‌زمینه (Idle Preload) پس از ورود برای تمام صفحات مجاز کاربر و پیش‌بارگذاری فوری با هاور/فوکوس روی آیتم‌ها و سرشاخه‌های منوی کناری (**`Sidebar.tsx`**).'
+    ],
+    changes_en: [
+      'Upgraded **`lazyWithRetry.ts`** with an in-memory synchronous fast-path and idempotent **`.preload()`** support so cached modules render immediately without Suspense flashes.',
+      'Removed the viewport-blocking **`NetworkSocketLoader`** Suspense fallback on tab navigation in **`App.tsx`**, replacing it with **`useTransition`**, a subtle top progress indicator, and persistent **`visitedTabs`** mounting so revisited views stay warm with zero reload.',
+      'Added staggered post-login idle preloading for all RBAC-permitted routes plus instant hover/focus preloading on **`Sidebar.tsx`** items and parent groups.'
+    ]
+  },
   {
     version: '1.564.0',
     releaseDate: '2026-12-07',
