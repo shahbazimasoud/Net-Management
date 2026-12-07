@@ -21,7 +21,10 @@ import {
   ExternalLink,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  Pause,
+  Play,
   RotateCcw,
   ShieldAlert,
   ArrowUpDown,
@@ -134,6 +137,159 @@ function stateIndicatorTone(bucket: SdpAssetItem['state']['bucket']): string {
   }
 }
 
+type AssetStreamStatus = 'idle' | 'initial' | 'streaming' | 'paused' | 'complete' | 'error';
+
+function recomputeAssetsOverview(
+  latestBatch: SdpAssetsOverviewPayload,
+  mergedAssets: SdpAssetItem[],
+  cumulativeLatencyMs: number,
+  warningsList: string[]
+): SdpAssetsOverviewPayload {
+  let inUse = 0;
+  let inStore = 0;
+  let underRepair = 0;
+  let disposed = 0;
+  let otherState = 0;
+  let assignedCount = 0;
+  let unassignedCount = 0;
+  let warrantyExpiringSoon = 0;
+  let warrantyExpired = 0;
+
+  const typeMap = new Map<string, { id: string; name: string; count: number }>();
+  const productMap = new Map<string, { id: string; name: string; count: number }>();
+  const stateMap = new Map<
+    string,
+    { id: string; name: string; count: number; bucket: SdpAssetItem['state']['bucket'] }
+  >();
+  const userMap = new Map<
+    string,
+    { id: string; name: string; email?: string; department?: string; count: number }
+  >();
+  const deptMap = new Map<string, { id: string; name: string; count: number }>();
+  const siteMap = new Map<string, { id: string; name: string; count: number }>();
+
+  for (const asset of mergedAssets) {
+    switch (asset.state.bucket) {
+      case 'in_use':
+        inUse++;
+        break;
+      case 'in_store':
+        inStore++;
+        break;
+      case 'repair':
+        underRepair++;
+        break;
+      case 'disposed':
+        disposed++;
+        break;
+      default:
+        otherState++;
+        break;
+    }
+
+    if (asset.assignedUser.isAssigned) assignedCount++;
+    else unassignedCount++;
+
+    if (asset.isWarrantyExpired) warrantyExpired++;
+    else if (asset.isWarrantyExpiringSoon) warrantyExpiringSoon++;
+
+    const tKey = (asset.assetType || 'Asset').toLowerCase();
+    const existingType = typeMap.get(tKey);
+    if (existingType) existingType.count++;
+    else typeMap.set(tKey, { id: tKey, name: asset.assetType || 'Asset', count: 1 });
+
+    if (asset.productName) {
+      const pKey = asset.productName.toLowerCase();
+      const existingProd = productMap.get(pKey);
+      if (existingProd) existingProd.count++;
+      else productMap.set(pKey, { id: pKey, name: asset.productName, count: 1 });
+    }
+
+    const sKey = (asset.state.name || 'Unknown').toLowerCase();
+    const existingState = stateMap.get(sKey);
+    if (existingState) existingState.count++;
+    else
+      stateMap.set(sKey, {
+        id: sKey,
+        name: asset.state.name || 'Unknown',
+        count: 1,
+        bucket: asset.state.bucket,
+      });
+
+    if (asset.assignedUser.isAssigned && asset.assignedUser.name) {
+      const uKey = asset.assignedUser.name.toLowerCase();
+      const existingUser = userMap.get(uKey);
+      if (existingUser) existingUser.count++;
+      else {
+        userMap.set(uKey, {
+          id: asset.assignedUser.id || uKey,
+          name: asset.assignedUser.name,
+          email: asset.assignedUser.email,
+          department: asset.department || asset.assignedUser.department,
+          count: 1,
+        });
+      }
+    }
+
+    if (asset.department) {
+      const dKey = asset.department.toLowerCase();
+      const existingDept = deptMap.get(dKey);
+      if (existingDept) existingDept.count++;
+      else deptMap.set(dKey, { id: dKey, name: asset.department, count: 1 });
+    }
+
+    if (asset.site) {
+      const stKey = asset.site.toLowerCase();
+      const existingSite = siteMap.get(stKey);
+      if (existingSite) existingSite.count++;
+      else siteMap.set(stKey, { id: stKey, name: asset.site, count: 1 });
+    }
+  }
+
+  const sortFacets = <T extends { name: string; count: number }>(arr: T[]) =>
+    arr.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+  const totalAvailableInSdp = Math.max(latestBatch.totalAvailableInSdp || 0, mergedAssets.length);
+  const hasMore = Boolean(latestBatch.hasMore);
+
+  return {
+    connector: latestBatch.connector,
+    fetchedAt: latestBatch.fetchedAt,
+    latencyMs: cumulativeLatencyMs,
+    totalAvailableInSdp,
+    loadedCount: mergedAssets.length,
+    startIndex: 1,
+    nextStartIndex: latestBatch.nextStartIndex ?? null,
+    hasMore,
+    truncated: hasMore,
+    searchApplied: latestBatch.searchApplied,
+    assets: mergedAssets,
+    summary: {
+      total: mergedAssets.length,
+      inUse,
+      inStore,
+      underRepair,
+      disposed,
+      otherState,
+      assignedCount,
+      unassignedCount,
+      uniqueUsersCount: userMap.size,
+      uniqueTypesCount: typeMap.size,
+      warrantyExpiringSoon,
+      warrantyExpired,
+    },
+    facets: {
+      types: sortFacets(Array.from(typeMap.values())),
+      products: sortFacets(Array.from(productMap.values())),
+      states: sortFacets(Array.from(stateMap.values())),
+      users: sortFacets(Array.from(userMap.values())),
+      departments: sortFacets(Array.from(deptMap.values())),
+      sites: sortFacets(Array.from(siteMap.values())),
+    },
+    warnings: warningsList,
+  };
+}
+
 export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   isLightMode,
   isEn,
@@ -154,13 +310,16 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [connectors, setConnectors] = useState<SdpConnectorSummary[]>([]);
   const [connectorsLoading, setConnectorsLoading] = useState(true);
   const [selectedConnectorId, setSelectedConnectorId] = useState('');
-  const [maxAssets, setMaxAssets] = useState<number>(500);
   const [serverSearchQuery, setServerSearchQuery] = useState('');
 
   const [overview, setOverview] = useState<SdpAssetsOverviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Progressive full-catalog streaming state
+  const [streamStatus, setStreamStatus] = useState<AssetStreamStatus>('idle');
+  const [streamError, setStreamError] = useState<string | null>(null);
 
   // Interactive Search & Filters
   const [searchMode, setSearchMode] = useState<SearchFocusMode>('all');
@@ -174,6 +333,12 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
+  // Responsive Table Pagination & Group Windowing
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState<number>(100);
+  const [visibleUserGroupsCount, setVisibleUserGroupsCount] = useState<number>(60);
+  const [visibleTypeGroupsCount, setVisibleTypeGroupsCount] = useState<number>(60);
+
   // Asset Detail & Custody History Modal state (Universal Modal compliant + dockable)
   const [selectedAsset, setSelectedAsset] = useState<SdpAssetItem | null>(null);
   const [assetDetail, setAssetDetail] = useState<SdpAssetDetailPayload | null>(null);
@@ -183,6 +348,21 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [isDetailMaximized, setIsDetailMaximized] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+
+  // Streaming refs (keep cancellation & chunk accumulation immune to renders/tab switches)
+  const streamGenRef = useRef(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const streamAssetsRef = useRef<SdpAssetItem[]>([]);
+  const streamSeenIdsRef = useRef<Set<string>>(new Set());
+  const streamWarningsRef = useRef<Set<string>>(new Set());
+  const streamStartMsRef = useRef<number>(0);
+  const streamNextStartIndexRef = useRef<number | null>(null);
+  const streamSearchRef = useRef<string>('');
+  const streamForceRef = useRef<boolean>(false);
 
   // Shared surface tokens
   const surfaceBg = isLightMode
@@ -215,7 +395,15 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     }, 4500);
   }, []);
 
-  // Load available ManageEngine SDP connectors
+  // Cleanup active stream on unmount
+  useEffect(() => {
+    return () => {
+      streamGenRef.current += 1;
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Load available ManageEngine SDP connectors once when allowed
   useEffect(() => {
     if (!canAccessView) return;
     let cancelled = false;
@@ -234,7 +422,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       .catch((err: any) => {
         if (cancelled) return;
         setLoadError(
-          isEn
+          isEnRef.current
             ? err?.message || 'Failed to load ManageEngine ServiceDesk Plus connectors.'
             : err?.errorFa || err?.message || 'خطا در دریافت لیست کانکتورهای ManageEngine.'
         );
@@ -245,43 +433,243 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [canAccessView, isEn]);
+  }, [canAccessView]);
+
+  const continueAssetStream = useCallback(
+    async (
+      gen: number,
+      controller: AbortController,
+      connectorId: string,
+      searchQuery: string,
+      force: boolean
+    ) => {
+      setStreamStatus('streaming');
+      setStreamError(null);
+
+      while (
+        streamNextStartIndexRef.current !== null &&
+        gen === streamGenRef.current &&
+        !controller.signal.aborted
+      ) {
+        const cursor = streamNextStartIndexRef.current;
+        try {
+          const res = await fetchManageEngineSdpAssetsOverview({
+            connectorId,
+            startIndex: cursor,
+            maxAssets: 400,
+            search: searchQuery || undefined,
+            force,
+            signal: controller.signal,
+          });
+          if (gen !== streamGenRef.current || controller.signal.aborted) return;
+
+          const batch = res.overview;
+          let addedCount = 0;
+          for (const item of batch.assets) {
+            if (!streamSeenIdsRef.current.has(item.id)) {
+              streamSeenIdsRef.current.add(item.id);
+              streamAssetsRef.current.push(item);
+              addedCount++;
+            }
+          }
+          for (const w of batch.warnings || []) {
+            streamWarningsRef.current.add(w);
+          }
+
+          const mergedCopy = [...streamAssetsRef.current];
+          const elapsedMs = Math.max(
+            batch.latencyMs,
+            Date.now() - streamStartMsRef.current
+          );
+          const nextCursor =
+            batch.hasMore &&
+            typeof batch.nextStartIndex === 'number' &&
+            batch.nextStartIndex > cursor &&
+            addedCount > 0
+              ? batch.nextStartIndex
+              : null;
+
+          const patchedBatch: SdpAssetsOverviewPayload = {
+            ...batch,
+            hasMore: Boolean(nextCursor),
+            nextStartIndex: nextCursor,
+          };
+
+          setOverview(
+            recomputeAssetsOverview(
+              patchedBatch,
+              mergedCopy,
+              elapsedMs,
+              Array.from(streamWarningsRef.current)
+            )
+          );
+
+          streamNextStartIndexRef.current = nextCursor;
+          if (!nextCursor) {
+            setStreamStatus('complete');
+            return;
+          }
+
+          // Yield frame so user input / filtering stays smooth
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 35));
+        } catch (err: any) {
+          if (gen !== streamGenRef.current || controller.signal.aborted || err?.name === 'AbortError') {
+            return;
+          }
+          setStreamStatus('error');
+          setStreamError(
+            isEnRef.current
+              ? err?.message || 'Background asset streaming interrupted; partial catalog loaded.'
+              : err?.errorFa ||
+                  err?.message ||
+                  'دریافت ادامه دارایی‌ها متوقف شد؛ داده‌های دریافت‌شده تا این لحظه در دسترس است.'
+          );
+          return;
+        }
+      }
+    },
+    []
+  );
 
   const loadAssets = useCallback(
     async (opts?: { force?: boolean; silent?: boolean; liveSearch?: string }) => {
       if (!selectedConnectorId || !canAccessView) return;
-      if (opts?.silent) setRefreshing(true);
-      else setLoading(true);
+
+      streamAbortRef.current?.abort();
+      const gen = streamGenRef.current + 1;
+      streamGenRef.current = gen;
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+
+      const resolvedSearch =
+        opts?.liveSearch !== undefined ? opts.liveSearch : serverSearchQuery;
+      const useForce = Boolean(opts?.force);
+
+      streamAssetsRef.current = [];
+      streamSeenIdsRef.current = new Set();
+      streamWarningsRef.current = new Set();
+      streamStartMsRef.current = Date.now();
+      streamNextStartIndexRef.current = null;
+      streamSearchRef.current = resolvedSearch;
+      streamForceRef.current = useForce;
+
+      if (opts?.silent && overviewRef.current) {
+        setRefreshing(true);
+      } else if (!overviewRef.current) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
       setLoadError(null);
+      setStreamError(null);
+      setStreamStatus('initial');
 
       try {
+        // First fast batch (200 items) for immediate interactive rendering
         const res = await fetchManageEngineSdpAssetsOverview({
           connectorId: selectedConnectorId,
-          maxAssets,
-          search: opts?.liveSearch !== undefined ? opts.liveSearch : serverSearchQuery || undefined,
-          force: opts?.force,
+          startIndex: 1,
+          maxAssets: 200,
+          search: resolvedSearch || undefined,
+          force: useForce,
+          signal: controller.signal,
         });
-        setOverview(res.overview);
+        if (gen !== streamGenRef.current || controller.signal.aborted) return;
+
+        const firstBatch = res.overview;
+        for (const item of firstBatch.assets) {
+          if (!streamSeenIdsRef.current.has(item.id)) {
+            streamSeenIdsRef.current.add(item.id);
+            streamAssetsRef.current.push(item);
+          }
+        }
+        for (const w of firstBatch.warnings || []) {
+          streamWarningsRef.current.add(w);
+        }
+
+        const mergedInitial = [...streamAssetsRef.current];
+        const nextCursor =
+          firstBatch.hasMore &&
+          typeof firstBatch.nextStartIndex === 'number' &&
+          firstBatch.nextStartIndex > 1 &&
+          mergedInitial.length > 0
+            ? firstBatch.nextStartIndex
+            : null;
+
+        setOverview(
+          recomputeAssetsOverview(
+            {
+              ...firstBatch,
+              hasMore: Boolean(nextCursor),
+              nextStartIndex: nextCursor,
+            },
+            mergedInitial,
+            firstBatch.latencyMs,
+            Array.from(streamWarningsRef.current)
+          )
+        );
+        setLoading(false);
+        setRefreshing(false);
+
+        if (!nextCursor) {
+          setStreamStatus('complete');
+          return;
+        }
+
+        streamNextStartIndexRef.current = nextCursor;
+        void continueAssetStream(
+          gen,
+          controller,
+          selectedConnectorId,
+          resolvedSearch,
+          useForce
+        );
       } catch (err: any) {
+        if (gen !== streamGenRef.current || controller.signal.aborted || err?.name === 'AbortError') {
+          return;
+        }
+        setLoading(false);
+        setRefreshing(false);
+        setStreamStatus('error');
         setLoadError(
-          isEn
+          isEnRef.current
             ? err?.message || 'Failed to fetch assets from ManageEngine ServiceDesk Plus.'
             : err?.errorFa ||
                 err?.message ||
                 'خطا در دریافت اطلاعات دارایی‌ها از ManageEngine ServiceDesk Plus.'
         );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
       }
     },
-    [canAccessView, isEn, maxAssets, selectedConnectorId, serverSearchQuery]
+    [canAccessView, continueAssetStream, selectedConnectorId, serverSearchQuery]
   );
+
+  const handlePauseStream = useCallback(() => {
+    streamGenRef.current += 1;
+    streamAbortRef.current?.abort();
+    setStreamStatus('paused');
+  }, []);
+
+  const handleResumeStream = useCallback(() => {
+    if (!selectedConnectorId || streamNextStartIndexRef.current === null) return;
+    streamAbortRef.current?.abort();
+    const gen = streamGenRef.current + 1;
+    streamGenRef.current = gen;
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    void continueAssetStream(
+      gen,
+      controller,
+      selectedConnectorId,
+      streamSearchRef.current,
+      streamForceRef.current
+    );
+  }, [continueAssetStream, selectedConnectorId]);
 
   useEffect(() => {
     if (!selectedConnectorId || !canAccessView) return;
     void loadAssets();
-  }, [selectedConnectorId, maxAssets, canAccessView, loadAssets]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedConnectorId, canAccessView]);
 
   // Open Asset Detail & Fetch Custody History
   const handleInspectAsset = useCallback(
@@ -578,6 +966,39 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     return Array.from(map.values()).sort((a, b) => b.total - a.total || a.typeName.localeCompare(b.typeName));
   }, [filteredAssets, isEn]);
 
+  // Reset pagination when filter criteria change
+  useEffect(() => {
+    setTablePage(1);
+    setVisibleUserGroupsCount(60);
+    setVisibleTypeGroupsCount(60);
+  }, [
+    searchMode,
+    searchText,
+    selectedTypeFilter,
+    selectedStateFilter,
+    selectedUserFilter,
+    selectedDeptFilter,
+    sortBy,
+    selectedConnectorId,
+  ]);
+
+  const totalTablePages = Math.max(1, Math.ceil(filteredAssets.length / tablePageSize));
+  const safeTablePage = Math.min(tablePage, totalTablePages);
+  const paginatedAssets = useMemo(() => {
+    const start = (safeTablePage - 1) * tablePageSize;
+    return filteredAssets.slice(start, start + tablePageSize);
+  }, [filteredAssets, safeTablePage, tablePageSize]);
+
+  const visibleUserGroups = useMemo(
+    () => groupedByUser.slice(0, visibleUserGroupsCount),
+    [groupedByUser, visibleUserGroupsCount]
+  );
+
+  const visibleTypeGroups = useMemo(
+    () => groupedByType.slice(0, visibleTypeGroupsCount),
+    [groupedByType, visibleTypeGroupsCount]
+  );
+
   const connectorDisplayName = overview?.connector?.name || 'ManageEngine SDP';
 
   const activeFilterDescription = useMemo(() => {
@@ -860,18 +1281,6 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
               )}
             </select>
 
-            <select
-              value={maxAssets}
-              onChange={(e) => setMaxAssets(Number(e.target.value) || 500)}
-              className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
-              aria-label={isEn ? 'Asset fetch window' : 'سقف دریافت دارایی'}
-            >
-              <option value={200}>{isEn ? 'Up to 200' : 'سقف ۲۰۰ مورد'}</option>
-              <option value={500}>{isEn ? 'Up to 500' : 'سقف ۵۰۰ مورد'}</option>
-              <option value={1000}>{isEn ? 'Up to 1000' : 'سقف ۱۰۰۰ مورد'}</option>
-              <option value={2000}>{isEn ? 'Up to 2000' : 'سقف ۲۰۰۰ مورد'}</option>
-            </select>
-
             <button
               type="button"
               onClick={() => void loadAssets({ force: true, silent: Boolean(overview) })}
@@ -1044,6 +1453,103 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       {/* Main Content When Overview Is Loaded */}
       {overview && (
         <>
+          {/* Progressive Full-Catalog Streaming Telemetry Bar */}
+          {(streamStatus === 'streaming' ||
+            streamStatus === 'paused' ||
+            (streamStatus === 'error' && overview.loadedCount > 0)) && (
+            <div
+              className={`rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 ${surfaceBg}`}
+            >
+              <div className="flex items-center gap-2.5 text-xs min-w-0 flex-1">
+                {streamStatus === 'streaming' ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-teal-500 shrink-0" />
+                ) : streamStatus === 'paused' ? (
+                  <Pause className="w-4 h-4 text-amber-500 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className={`font-semibold ${textPrimary}`}>
+                      {streamStatus === 'streaming'
+                        ? isEn
+                          ? 'Streaming remaining ManageEngine SDP assets in background — you can search & inspect immediately'
+                          : 'در حال دریافت تدریجی بقیه دارایی‌ها در پس‌زمینه — هم‌اکنون می‌توانید جستجو و بررسی کنید'
+                        : streamStatus === 'paused'
+                        ? isEn
+                          ? 'Background asset loading paused'
+                          : 'دریافت بقیه دارایی‌ها متوقف شد'
+                        : streamError ||
+                          (isEn
+                            ? 'Background loading interrupted'
+                            : 'دریافت ادامه دارایی‌ها دچار وقفه شد')}
+                    </span>
+                    <span className={`font-mono tabular-nums text-[11px] ${textMuted}`}>
+                      {overview.totalAvailableInSdp > overview.loadedCount
+                        ? `${overview.loadedCount.toLocaleString(
+                            isEn ? 'en-US' : 'fa-IR'
+                          )} / ${overview.totalAvailableInSdp.toLocaleString(
+                            isEn ? 'en-US' : 'fa-IR'
+                          )}`
+                        : `${overview.loadedCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')} ${
+                            isEn ? 'loaded' : 'دریافت شده'
+                          }`}
+                    </span>
+                  </div>
+                  {overview.totalAvailableInSdp > 0 && (
+                    <div
+                      className={`w-full h-1.5 rounded-full overflow-hidden ${
+                        isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                      }`}
+                    >
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          streamStatus === 'paused'
+                            ? 'bg-amber-500'
+                            : streamStatus === 'error'
+                            ? 'bg-rose-500'
+                            : 'bg-teal-500'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (overview.loadedCount / overview.totalAvailableInSdp) * 100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {streamStatus === 'streaming' ? (
+                  <button
+                    type="button"
+                    onClick={handlePauseStream}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                  >
+                    <Pause className="w-3 h-3" />
+                    <span>{isEn ? 'Pause' : 'توقف'}</span>
+                  </button>
+                ) : (
+                  streamNextStartIndexRef.current !== null && (
+                    <button
+                      type="button"
+                      onClick={handleResumeStream}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{isEn ? 'Resume' : 'ادامه دریافت'}</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Non-blocking Warnings */}
           {overview.warnings.length > 0 && (
             <div
@@ -1577,7 +2083,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredAssets.map((asset) => (
+                        {paginatedAssets.map((asset) => (
                           <tr
                             key={asset.id}
                             onClick={() => void handleInspectAsset(asset)}
@@ -1696,13 +2202,74 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Table Pagination Footer */}
+                  <div
+                    className={`px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono tabular-nums ${textMuted}`}>
+                        {isEn
+                          ? `Rows ${(safeTablePage - 1) * tablePageSize + 1}–${Math.min(
+                              filteredAssets.length,
+                              safeTablePage * tablePageSize
+                            )} of ${filteredAssets.length.toLocaleString('en-US')}`
+                          : `ردیف ${(safeTablePage - 1) * tablePageSize + 1} تا ${Math.min(
+                              filteredAssets.length,
+                              safeTablePage * tablePageSize
+                            )} از ${filteredAssets.length.toLocaleString('fa-IR')}`}
+                      </span>
+                      <select
+                        value={tablePageSize}
+                        onChange={(e) => {
+                          setTablePageSize(Number(e.target.value) || 100);
+                          setTablePage(1);
+                        }}
+                        className={`px-2 py-1 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                        aria-label={isEn ? 'Rows per page' : 'تعداد در صفحه'}
+                      >
+                        <option value={50}>50 / {isEn ? 'page' : 'صفحه'}</option>
+                        <option value={100}>100 / {isEn ? 'page' : 'صفحه'}</option>
+                        <option value={250}>250 / {isEn ? 'page' : 'صفحه'}</option>
+                        <option value={500}>500 / {isEn ? 'page' : 'صفحه'}</option>
+                      </select>
+                    </div>
+
+                    {totalTablePages > 1 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeTablePage <= 1}
+                          onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${btnSecondaryCls}`}
+                        >
+                          {isEn ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                          <span>{isEn ? 'Prev' : 'قبلی'}</span>
+                        </button>
+                        <span className={`px-2 font-mono tabular-nums ${textPrimary}`}>
+                          {safeTablePage} / {totalTablePages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeTablePage >= totalTablePages}
+                          onClick={() => setTablePage((p) => Math.min(totalTablePages, p + 1))}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${btnSecondaryCls}`}
+                        >
+                          <span>{isEn ? 'Next' : 'بعدی'}</span>
+                          {isEn ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
               {/* TAB 2: GROUPED BY USER (CUSTODIANS & ASSETS) */}
               {workspaceTab === 'by_user' && (
                 <div className="space-y-3">
-                  {groupedByUser.map((grp) => {
+                  {visibleUserGroups.map((grp) => {
                     const isOpen =
                       expandedGroups[`u:${grp.key}`] !== undefined
                         ? expandedGroups[`u:${grp.key}`]
@@ -1859,13 +2426,34 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                       </div>
                     );
                   })}
+
+                  {groupedByUser.length > visibleUserGroupsCount && (
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleUserGroupsCount((c) => c + 60)}
+                        className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                      >
+                        {isEn
+                          ? `Show 60 more users (${groupedByUser.length - visibleUserGroupsCount} remaining)`
+                          : `نمایش ۶۰ کاربر بعدی (${groupedByUser.length - visibleUserGroupsCount} مورد باقی‌مانده)`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleUserGroupsCount(groupedByUser.length)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                      >
+                        {isEn ? 'Show All' : 'نمایش همه'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* TAB 3: GROUPED BY ASSET TYPE (WHO HOLDS EACH ASSET TYPE) */}
               {workspaceTab === 'by_type' && (
                 <div className="space-y-3">
-                  {groupedByType.map((tp) => {
+                  {visibleTypeGroups.map((tp) => {
                     const isOpen =
                       expandedGroups[`t:${tp.key}`] !== undefined
                         ? expandedGroups[`t:${tp.key}`]
@@ -1994,6 +2582,27 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                       </div>
                     );
                   })}
+
+                  {groupedByType.length > visibleTypeGroupsCount && (
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTypeGroupsCount((c) => c + 60)}
+                        className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                      >
+                        {isEn
+                          ? `Show 60 more asset types (${groupedByType.length - visibleTypeGroupsCount} remaining)`
+                          : `نمایش ۶۰ نوع بعدی (${groupedByType.length - visibleTypeGroupsCount} مورد باقی‌مانده)`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTypeGroupsCount(groupedByType.length)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${btnSecondaryCls}`}
+                      >
+                        {isEn ? 'Show All' : 'نمایش همه'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </>

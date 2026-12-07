@@ -10407,6 +10407,9 @@ export interface SdpAssetsOverviewPayload {
   latencyMs: number;
   totalAvailableInSdp: number;
   loadedCount: number;
+  startIndex?: number;
+  nextStartIndex?: number | null;
+  hasMore?: boolean;
   truncated: boolean;
   searchApplied: string;
   assets: SdpAssetItem[];

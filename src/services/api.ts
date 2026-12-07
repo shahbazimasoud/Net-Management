@@ -15555,22 +15555,25 @@ export async function saveManageEngineSdpPreferences(
 
 export async function fetchManageEngineSdpAssetsOverview(params?: {
   connectorId?: string;
+  startIndex?: number;
   maxAssets?: number;
   search?: string;
   force?: boolean;
+  signal?: AbortSignal;
 }): Promise<{
   success: boolean;
   overview: SdpAssetsOverviewPayload;
 }> {
   const qs = new URLSearchParams();
   if (params?.connectorId) qs.set('connectorId', params.connectorId);
+  if (params?.startIndex && params.startIndex > 1) qs.set('startIndex', String(params.startIndex));
   if (params?.maxAssets) qs.set('maxAssets', String(params.maxAssets));
   if (params?.search) qs.set('search', params.search);
   if (params?.force) qs.set('force', '1');
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithRetry(
     `${API_BASE}/manageengine-sdp/assets${suffix}`,
-    { method: 'GET', cache: 'no-store' },
+    { method: 'GET', cache: 'no-store', signal: params?.signal },
     1
   );
   if (!res.ok) {

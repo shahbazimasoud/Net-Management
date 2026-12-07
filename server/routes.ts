@@ -32890,10 +32890,12 @@ apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) =>
       return sendHelpdeskAuthFailure(res, auth);
     }
     let connectorId = String(req.query.connectorId || '').trim();
-    const maxAssetsRaw = Number(req.query.maxAssets || 500);
+    const startIndexRaw = Number(req.query.startIndex || 1);
+    const startIndex = Number.isFinite(startIndexRaw) ? Math.max(1, Math.floor(startIndexRaw)) : 1;
+    const maxAssetsRaw = Number(req.query.maxAssets || 200);
     const maxAssets = Number.isFinite(maxAssetsRaw)
-      ? Math.min(2000, Math.max(50, Math.round(maxAssetsRaw)))
-      : 500;
+      ? Math.min(500, Math.max(50, Math.round(maxAssetsRaw)))
+      : 200;
     const search = String(req.query.search || '').trim();
     const forceRefresh = req.query.force === '1' || req.query.force === 'true';
 
@@ -32914,6 +32916,7 @@ apiRouter.get('/manageengine-sdp/assets', async (req: Request, res: Response) =>
 
     const overview = await fetchSdpAssetsOverview({
       connectorId,
+      startIndex,
       maxAssets,
       search: search || undefined,
       forceRefresh,

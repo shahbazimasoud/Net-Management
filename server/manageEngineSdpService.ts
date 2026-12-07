@@ -202,7 +202,8 @@ export class SdpApiServiceError extends Error {
 }
 
 const SDP_ACCEPT_HEADER = 'application/vnd.manageengine.sdp.v3+json, application/json;q=0.9, text/plain;q=0.8, */*;q=0.5';
-const OVERVIEW_CACHE_TTL_MS = 20_000;
+const OVERVIEW_CACHE_TTL_MS = 90_000;
+const ASSETS_BATCH_CACHE_TTL_MS = 120_000;
 const CATALOG_CACHE_TTL_MS = 5 * 60_000;
 
 const overviewCache = new Map<
@@ -1666,6 +1667,9 @@ export interface SdpAssetsOverviewPayload {
   latencyMs: number;
   totalAvailableInSdp: number;
   loadedCount: number;
+  startIndex: number;
+  nextStartIndex: number | null;
+  hasMore: boolean;
   truncated: boolean;
   searchApplied: string;
   assets: SdpAssetItem[];
@@ -1981,6 +1985,7 @@ function assetMatchesSearchQuery(asset: SdpAssetItem, query: string): boolean {
 
 export async function fetchSdpAssetsOverview(params: {
   connectorId: string;
+  startIndex?: number;
   maxAssets?: number;
   search?: string;
   forceRefresh?: boolean;
@@ -1988,9 +1993,10 @@ export async function fetchSdpAssetsOverview(params: {
   const startedAt = Date.now();
   const OVERALL_DEADLINE_MS = 22_000;
   const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
-  const maxAssets = Math.min(2000, Math.max(50, Number(params.maxAssets) || 500));
+  const startIndex = Math.max(1, Math.floor(Number(params.startIndex) || 1));
+  const maxAssets = Math.min(500, Math.max(50, Math.floor(Number(params.maxAssets) || 200)));
   const searchTerm = String(params.search || '').trim();
-  const cacheKey = `${params.connectorId}::${maxAssets}::${searchTerm.toLowerCase()}`;
+  const cacheKey = `${params.connectorId}::${startIndex}::${maxAssets}::${searchTerm.toLowerCase()}`;
 
   if (!params.forceRefresh) {
     const cached = assetsOverviewCache.get(cacheKey);
@@ -2017,15 +2023,23 @@ export async function fetchSdpAssetsOverview(params: {
   let totalAvailableInSdp = 0;
   let truncated = false;
 
-  type AssetQueryMode = 'search_multi' | 'minimal' | 'bare';
-  let activeMode: AssetQueryMode = searchTerm ? 'search_multi' : 'minimal';
+  type AssetQueryMode = 'search_multi' | 'with_count' | 'minimal' | 'bare';
+  let activeMode: AssetQueryMode = searchTerm
+    ? 'search_multi'
+    : startIndex === 1
+    ? 'with_count'
+    : 'minimal';
 
-  const runAssetsPage = async (mode: AssetQueryMode, startIndex: number, timeoutMs: number) => {
+  const runAssetsPage = async (
+    mode: AssetQueryMode,
+    cursorStart: number,
+    timeoutMs: number
+  ) => {
     let query: Record<string, string> | undefined;
     if (mode === 'search_multi' && searchTerm) {
       query = buildSdpInputQuery({
         row_count: pageSize,
-        start_index: startIndex,
+        start_index: cursorStart,
         search_criteria: [
           { field: 'name', condition: 'contains', value: searchTerm },
           { field: 'asset_tag', condition: 'contains', value: searchTerm, logical_operator: 'OR' },
@@ -2033,10 +2047,16 @@ export async function fetchSdpAssetsOverview(params: {
           { field: 'serial_number', condition: 'contains', value: searchTerm, logical_operator: 'OR' },
         ],
       });
+    } else if (mode === 'with_count') {
+      query = buildSdpInputQuery({
+        row_count: pageSize,
+        start_index: cursorStart,
+        get_total_count: true,
+      });
     } else if (mode === 'minimal') {
       query = buildSdpInputQuery({
         row_count: pageSize,
-        start_index: startIndex,
+        start_index: cursorStart,
       });
     }
 
@@ -2075,12 +2095,16 @@ export async function fetchSdpAssetsOverview(params: {
 
   let firstPageResp: InvokeExternalApiResponse<any>;
   try {
-    firstPageResp = await runAssetsPage(activeMode, 1, 14000);
+    firstPageResp = await runAssetsPage(activeMode, startIndex, 14000);
     if (activeMode === 'search_multi' && shouldFallbackQuery(firstPageResp)) {
-      activeMode = 'minimal';
-      firstPageResp = await runAssetsPage('minimal', 1, 12000);
+      activeMode = startIndex === 1 ? 'with_count' : 'minimal';
+      firstPageResp = await runAssetsPage(activeMode, startIndex, 12000);
     }
-    if (activeMode === 'minimal' && shouldFallbackQuery(firstPageResp)) {
+    if (activeMode === 'with_count' && shouldFallbackQuery(firstPageResp)) {
+      activeMode = 'minimal';
+      firstPageResp = await runAssetsPage('minimal', startIndex, 12000);
+    }
+    if (activeMode === 'minimal' && shouldFallbackQuery(firstPageResp) && startIndex === 1) {
       const bareResp = await runAssetsPage('bare', 1, 11000);
       firstPageResp = bareResp;
       activeMode = 'bare';
@@ -2104,10 +2128,14 @@ export async function fetchSdpAssetsOverview(params: {
     );
   }
 
+  // After page 1 obtains total_count, switch subsequent pages inside this batch to lightweight 'minimal'
+  const pageLoopMode: AssetQueryMode = activeMode === 'with_count' ? 'minimal' : activeMode;
+
   const firstList = extractAssetRows(firstPageResp.data);
   const firstListInfo = firstPageResp.data.list_info || {};
+  const parsedTotalCount = Number(firstListInfo.total_count || 0);
   totalAvailableInSdp =
-    Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
+    Number.isFinite(parsedTotalCount) && parsedTotalCount > 0 ? parsedTotalCount : 0;
 
   for (const r of firstList) {
     const aid = String(r?.id ?? r?.asset_id ?? r?.resource_id ?? '').trim();
@@ -2116,55 +2144,95 @@ export async function fetchSdpAssetsOverview(params: {
     rawAssets.push(r);
   }
 
+  let nextCursor = startIndex + firstList.length;
   let hasMore =
     activeMode !== 'bare' &&
-    (Boolean(firstListInfo.has_more_rows) ||
-      (firstList.length >= pageSize && rawAssets.length < maxAssets));
+    firstList.length > 0 &&
+    (firstListInfo.has_more_rows === true ||
+      (firstListInfo.has_more_rows !== false && firstList.length >= pageSize));
 
-  for (let page = 2; page <= maxPages && hasMore && rawAssets.length < maxAssets; page++) {
+  if (totalAvailableInSdp > 0 && nextCursor - 1 >= totalAvailableInSdp) {
+    hasMore = false;
+  }
+
+  // Fetch remaining pages inside this batch in pairs of 2 concurrently for fast throughput
+  let currentOffsetPage = 1;
+  while (currentOffsetPage < maxPages && hasMore && rawAssets.length < maxAssets) {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs < 3500) {
-      warnings.push(
-        `Loaded ${rawAssets.length} assets within fast-response budget (SDP exceeded page ${page} budget).`
-      );
       truncated = true;
       break;
     }
-    const startIndex = (page - 1) * pageSize + 1;
+
+    const pairStarts: number[] = [];
+    for (let k = 0; k < 2 && currentOffsetPage < maxPages; k++) {
+      const candidateStart = startIndex + currentOffsetPage * pageSize;
+      if (totalAvailableInSdp > 0 && candidateStart > totalAvailableInSdp) break;
+      pairStarts.push(candidateStart);
+      currentOffsetPage++;
+    }
+    if (pairStarts.length === 0) {
+      hasMore = false;
+      break;
+    }
+
     try {
-      const pageResp = await runAssetsPage(
-        activeMode,
-        startIndex,
-        Math.min(10000, Math.max(3000, remainingMs - 1500))
+      const perTimeout = Math.min(10000, Math.max(3000, remainingMs - 1000));
+      const pairResponses = await Promise.all(
+        pairStarts.map((cs) => runAssetsPage(pageLoopMode, cs, perTimeout))
       );
-      const pageRows = extractAssetRows(pageResp.data);
-      if (!pageResp.ok || pageRows.length === 0) {
-        if (!pageResp.ok) {
-          warnings.push(`Stopped asset pagination at page ${page} (HTTP ${pageResp.httpCode}).`);
+
+      let keepPaging = true;
+      for (let i = 0; i < pairResponses.length; i++) {
+        const pageResp = pairResponses[i];
+        const pageStart = pairStarts[i];
+        const pageRows = extractAssetRows(pageResp.data);
+        if (!pageResp.ok || pageRows.length === 0) {
+          if (!pageResp.ok) {
+            warnings.push(`Stopped batch at cursor ${pageStart} (HTTP ${pageResp.httpCode}).`);
+          }
+          keepPaging = false;
+          hasMore = false;
+          break;
         }
-        break;
+
+        let addedOnPage = 0;
+        for (const r of pageRows) {
+          const aid = String(r?.id ?? r?.asset_id ?? r?.resource_id ?? '').trim();
+          if (!aid || seenIds.has(aid)) continue;
+          seenIds.add(aid);
+          rawAssets.push(r);
+          addedOnPage++;
+        }
+
+        const pInfo = pageResp.data.list_info || {};
+        if (Number(pInfo.total_count || 0) > 0 && totalAvailableInSdp === 0) {
+          totalAvailableInSdp = Number(pInfo.total_count);
+        }
+        nextCursor = Math.max(nextCursor, pageStart + pageRows.length);
+
+        const pageHasMore =
+          addedOnPage > 0 &&
+          (pInfo.has_more_rows === true ||
+            (pInfo.has_more_rows !== false && pageRows.length >= pageSize));
+        if (!pageHasMore || (totalAvailableInSdp > 0 && nextCursor - 1 >= totalAvailableInSdp)) {
+          hasMore = false;
+          keepPaging = false;
+          break;
+        }
       }
-      let addedOnPage = 0;
-      for (const r of pageRows) {
-        const aid = String(r?.id ?? r?.asset_id ?? r?.resource_id ?? '').trim();
-        if (!aid || seenIds.has(aid)) continue;
-        seenIds.add(aid);
-        rawAssets.push(r);
-        addedOnPage++;
-        if (rawAssets.length >= maxAssets) break;
-      }
-      const pInfo = pageResp.data.list_info || {};
-      hasMore = addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || pageRows.length >= pageSize);
+      if (!keepPaging) break;
     } catch (pageErr: any) {
       const unwrapped = unwrapNetworkError(pageErr);
-      warnings.push(`Asset pagination notice on page ${page}: ${unwrapped.message || 'timeout'}`);
+      warnings.push(`Asset batch fetch notice: ${unwrapped.message || 'timeout'}`);
       break;
     }
   }
 
-  if (totalAvailableInSdp > rawAssets.length) {
+  if (hasMore) {
     truncated = true;
   }
+  const nextStartIndex = hasMore ? nextCursor : null;
 
   let assets = rawAssets.slice(0, maxAssets).map(normalizeSdpAsset);
   if (searchTerm && activeMode !== 'search_multi') {
@@ -2259,6 +2327,9 @@ export async function fetchSdpAssetsOverview(params: {
     latencyMs: Math.max(1, Date.now() - startedAt),
     totalAvailableInSdp,
     loadedCount: assets.length,
+    startIndex,
+    nextStartIndex,
+    hasMore,
     truncated,
     searchApplied: searchTerm,
     assets,
@@ -2288,7 +2359,7 @@ export async function fetchSdpAssetsOverview(params: {
   };
 
   assetsOverviewCache.set(cacheKey, {
-    expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+    expiresAt: Date.now() + ASSETS_BATCH_CACHE_TTL_MS,
     payload,
   });
 

@@ -498,6 +498,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
 
   // UI View States
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
@@ -661,7 +665,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       } catch (err: any) {
         if (!cancelled) {
           setErrorMsg(
-            isEn
+            isEnRef.current
               ? err?.message || 'Failed to load ManageEngine ServiceDesk Plus configuration.'
               : err?.errorFa || err?.message || 'خطا در بارگذاری تنظیمات سرویس‌دسک پلاس.'
           );
@@ -676,7 +680,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [canAccessView, isEn, storageKey]);
+  }, [canAccessView, storageKey]);
 
   const activeConnectorId = useMemo(() => {
     if (
@@ -692,7 +696,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const loadOverview = useCallback(
     async (options?: { force?: boolean; silent?: boolean }) => {
       if (!activeConnectorId) return;
-      if (options?.silent && overview) {
+      if (options?.silent && overviewRef.current) {
         setRefreshing(true);
       } else {
         setLoading(true);
@@ -708,7 +712,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         setServerCanManage(Boolean(res.canManageTickets));
       } catch (err: any) {
         setErrorMsg(
-          isEn
+          isEnRef.current
             ? err?.message || 'Failed to fetch tickets from ManageEngine ServiceDesk Plus.'
             : err?.errorFa ||
                 err?.message ||
@@ -719,12 +723,12 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         setRefreshing(false);
       }
     },
-    [activeConnectorId, prefs.maxTickets, isEn, overview]
+    [activeConnectorId, prefs.maxTickets]
   );
 
   useEffect(() => {
     if (!connectorsLoading && activeConnectorId) {
-      void loadOverview({ force: false, silent: Boolean(overview) });
+      void loadOverview({ force: false, silent: Boolean(overviewRef.current) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectorsLoading, activeConnectorId, prefs.maxTickets]);

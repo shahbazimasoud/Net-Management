@@ -175,10 +175,18 @@ export default function App() {
   } = useModalDock();
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [hasVisitedRemoteServers, setHasVisitedRemoteServers] = useState(false);
+  const [hasVisitedManageEngineSdp, setHasVisitedManageEngineSdp] = useState(false);
+  const [hasVisitedManageEngineAssets, setHasVisitedManageEngineAssets] = useState(false);
   const [lastRemoteFilter, setLastRemoteFilter] = useState<'all' | 'linux' | 'windows' | 'tags'>('all');
 
   useEffect(() => {
     setActiveTabContext(activeTab);
+    if (activeTab === 'manageengine-sdp') {
+      setHasVisitedManageEngineSdp(true);
+    }
+    if (activeTab === 'manageengine-assets') {
+      setHasVisitedManageEngineAssets(true);
+    }
     if (
       activeTab === 'remote-servers' ||
       activeTab === 'remote-linux' ||
@@ -2667,54 +2675,62 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'manageengine-sdp' && (
-            <ManageEngineSdpView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToApiSettings={
-                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
-              }
-              onNavigateToHelpdeskUsers={
-                isTabAllowed('helpdesk-users', effectivePolicy, user)
-                  ? () => setActiveTab('helpdesk-users')
-                  : undefined
-              }
-              onInvestigateAdUser={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? (username) => {
-                      setActiveTab('helpdesk-ad-investigator');
-                      handoffAndInvestigateFromAdAudit(username);
-                    }
-                  : undefined
-              }
-            />
+          {(hasVisitedManageEngineSdp ||
+            activeTab === 'manageengine-sdp' ||
+            hasDockedForTabs(['manageengine-sdp'])) && (
+            <div className={activeTab === 'manageengine-sdp' ? 'contents' : 'hidden'}>
+              <ManageEngineSdpView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToHelpdeskUsers={
+                  isTabAllowed('helpdesk-users', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-users')
+                    : undefined
+                }
+                onInvestigateAdUser={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? (username) => {
+                        setActiveTab('helpdesk-ad-investigator');
+                        handoffAndInvestigateFromAdAudit(username);
+                      }
+                    : undefined
+                }
+              />
+            </div>
           )}
 
-          {activeTab === 'manageengine-assets' && (
-            <ManageEngineAssetsView
-              isLightMode={isLightMode}
-              isEn={isEn}
-              effectivePolicy={effectivePolicy}
-              currentUser={user}
-              onNavigateToApiSettings={
-                isSuperAdmin ? () => setActiveTab('general-settings') : undefined
-              }
-              onNavigateToTicketing={
-                isTabAllowed('manageengine-sdp', effectivePolicy, user)
-                  ? () => setActiveTab('manageengine-sdp')
-                  : undefined
-              }
-              onInvestigateAdUser={
-                isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
-                  ? (username) => {
-                      setActiveTab('helpdesk-ad-investigator');
-                      handoffAndInvestigateFromAdAudit(username);
-                    }
-                  : undefined
-              }
-            />
+          {(hasVisitedManageEngineAssets ||
+            activeTab === 'manageengine-assets' ||
+            hasDockedForTabs(['manageengine-assets'])) && (
+            <div className={activeTab === 'manageengine-assets' ? 'contents' : 'hidden'}>
+              <ManageEngineAssetsView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToTicketing={
+                  isTabAllowed('manageengine-sdp', effectivePolicy, user)
+                    ? () => setActiveTab('manageengine-sdp')
+                    : undefined
+                }
+                onInvestigateAdUser={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? (username) => {
+                        setActiveTab('helpdesk-ad-investigator');
+                        handoffAndInvestigateFromAdAudit(username);
+                      }
+                    : undefined
+                }
+              />
+            </div>
           )}
 
           {/* Strict RBAC Guard: Settings menu and its sub-items are reserved for Super Admin (except delegated Session Recording Settings) */}

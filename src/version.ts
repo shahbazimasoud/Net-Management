@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.562.0';
+export const APP_VERSION = '1.563.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.563.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'تثبیت بارگذاری یک‌باره صفحات ManageEngine و دریافت تدریجی تمام دارایی‌ها بدون انتظار کاربر',
+    title_en: 'Persist ManageEngine Tab State (Single Load) & Stream Full Asset Catalog Without User Wait',
+    changes: [
+      'نگهداری پایدار مانت کامپوننت‌های **`ManageEngineSdpView`** (تیکتینگ) و **`ManageEngineAssetsView`** (دارایی‌ها) در **`src/App.tsx`** پس از اولین بازدید همراه با تثبیت وابستگی هوک‌ها تا جابجایی بین تب‌های پنل یا تغییر زبان رابط کاربری هیچ بارگذاری مجدد و تکراری ایجاد نکند.',
+      'ارتقای سرویس **`fetchSdpAssetsOverview`** در **`server/manageEngineSdpService.ts`** و **`server/routes.ts`** به صفحه\u200cبندی مکان\u200cنمای **`startIndex`** با کش ۱۲۰ ثانیه\u200cای، واکشی هم\u200cزمان دسته‌ها در سرور و حذف سقف قدیمی ۵۰۰ عددی برای پشتیبانی کامل از کل دیتابیس دارایی\u200cهای ManageEngine SDP.',
+      'پیاده\u200cسازی بارگذاری جریان تدریجی در **`ManageEngineAssetsView.tsx`**: نمایش فوری ۲۰۰ دارایی اول و واکشی خودکار ادامه دارایی\u200cها در بسته\u200cهای ۴۰۰تایی در پس\u200cزمینه با امکان توقف/ادامه (**Pause/Resume**)، بروزرسانی لحظه\u200cای شمارنده\u200cها و صفحه‌بندی سریع جدول و گروه\u200cها جهت عملکرد روان در مقیاس چند هزار دارایی.'
+    ],
+    changes_en: [
+      'Kept **`ManageEngineSdpView`** (Ticketing) and **`ManageEngineAssetsView`** (Assets) persistently mounted in **`src/App.tsx`** after first visit and stabilized effect dependencies so switching panel tabs or toggling UI language no longer triggers redundant reloads.',
+      'Enhanced **`fetchSdpAssetsOverview`** in **`server/manageEngineSdpService.ts`** and **`server/routes.ts`** with cursor pagination (**`startIndex`**), concurrent page batches, 120s cache TTL, and cursor metadata (**`nextStartIndex`**, **`hasMore`**) to load the entire ManageEngine SDP asset catalog without a 500-item ceiling.',
+      'Implemented progressive non-blocking background streaming in **`ManageEngineAssetsView.tsx`**: renders the first 200 assets immediately for instant search/inspection, streams remaining batches (400 per chunk) with **Pause/Resume** telemetry, and adds responsive table pagination and group windowing for smooth DOM performance on large inventories.'
+    ]
+  },
   {
     version: '1.562.0',
     releaseDate: '2026-12-06',
