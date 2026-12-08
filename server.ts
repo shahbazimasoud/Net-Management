@@ -85,6 +85,7 @@ import {
   buildGitAuthExtraHeader,
   sanitizeUpdateText,
 } from './server/updateChannelConfig';
+import { APP_VERSION, RELEASE_HISTORY } from './src/version';
 
 const app = express();
 
@@ -628,6 +629,20 @@ app.delete('/api/system/update-channel', async (req: Request, res: Response) => 
       errorFa: 'خطا در حذف کلید به‌روزرسانی.',
     });
   }
+});
+
+// Serve only the most recent panel releases (max 5) to keep client bundles and Panel Updates UI fast
+app.get('/api/system/releases', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  const rawLimit = Number(_req.query?.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.min(5, Math.max(1, Math.floor(rawLimit))) : 5;
+  return res.json({
+    success: true,
+    appVersion: APP_VERSION,
+    totalCount: RELEASE_HISTORY.length,
+    limit,
+    releases: RELEASE_HISTORY.slice(0, limit),
+  });
 });
 
 // Check release server for newer panel releases (supports encrypted private update channel)

@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.570.0';
+export const APP_VERSION = '1.571.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.571.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'بهینه‌سازی صفحه به‌روزرسانی و تاریخچه نسخه‌ها: دریافت و نمایش ۵ ریلیز آخر و حذف تاریخچه حجیم از باندل مرورگر',
+    title_en: 'Optimize Panel Updates & Releases: Fetch Only Last 5 Releases and Remove 2.5 MB History from Client Bundle',
+    changes: [
+      'افزودن اندپوینت اختصاصی **`GET /api/system/releases`** در **`server.ts`** با محدودیت حداکثر ۵ نگارش (`limit` محدود بین ۱ تا ۵ و پیش‌فرض ۵) برای ارسال سریع و سبک تنها ۵ ریلیز آخر بدون انتقال تاریخچه کامل نسخه‌ها.',
+      'بازطراحی **`PanelUpdateSettingsView.tsx`** و **`ReleaseNotesModal.tsx`** جهت واکشی پویا از **`/api/system/releases?limit=5`** و استفاده از **`src/appVersion.ts`** به جای ایمپورت مستقیم فایل حجیم **`src/version.ts`**، که ضمن حذف کامل تاریخچه ۲.۵ مگابایتی از باندل جاوااسکریپت مرورگر، بارگذاری صفحه به‌روزرسانی را آنی می‌کند.'
+    ],
+    changes_en: [
+      'Added **`GET /api/system/releases`** in **`server.ts`** clamping `limit` strictly between `1` and `5` (default `5`) so only the latest 5 release entries are serialized and returned.',
+      'Updated **`src/components/settings/PanelUpdateSettingsView.tsx`** and **`src/components/ReleaseNotesModal.tsx`** to fetch from **`/api/system/releases?limit=5`** and import **`src/appVersion.ts`** instead of **`src/version.ts`**, keeping the 2.5 MB `RELEASE_HISTORY` completely out of the browser JS bundle for instant rendering.'
+    ]
+  },
   {
     version: '1.570.0',
     releaseDate: '2026-12-07',

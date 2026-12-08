@@ -17,7 +17,7 @@ import {
   Minimize2,
   Lock,
 } from 'lucide-react';
-import { APP_VERSION, RELEASE_HISTORY } from '../version';
+import { APP_VERSION, ReleaseNote } from '../appVersion';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useUpdate } from '../context/UpdateContext';
 import { useAuth } from '../context/AuthContext';
@@ -70,6 +70,28 @@ export const ReleaseNotesModal: React.FC<ReleaseNotesModalProps> = ({
   );
 
   const [isMaximized, setIsMaximized] = React.useState(false);
+  const [recentReleases, setRecentReleases] = React.useState<ReleaseNote[]>([]);
+  const [loadingReleases, setLoadingReleases] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setLoadingReleases(true);
+    fetch(`/api/system/releases?limit=5&_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.releases)) {
+          setRecentReleases(data.releases.slice(0, 5));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingReleases(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -507,12 +529,18 @@ export const ReleaseNotesModal: React.FC<ReleaseNotesModalProps> = ({
               }`}
               style={{ color: isLight ? '#334155' : undefined }}
             >
-              {RELEASE_HISTORY.length} {isEn ? 'Releases' : 'نگارش ثبت‌شده'}
+              {recentReleases.length} {isEn ? 'Latest Releases' : 'نگارش اخیر'}
             </span>
           </div>
 
-          {/* Historical Releases */}
-          {RELEASE_HISTORY.map((rel, index) => {
+          {/* Historical Releases (Last 5 only) */}
+          {loadingReleases && recentReleases.length === 0 ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+              <span>{isEn ? 'Loading latest releases...' : 'در حال دریافت ۵ نسخه اخیر...'}</span>
+            </div>
+          ) : (
+            recentReleases.map((rel, index) => {
             const isLatest = index === 0;
             const title = isEn
               ? (rel.title_en || `Release v${rel.version}: System Enhancements & Fixes`)
@@ -603,7 +631,7 @@ export const ReleaseNotesModal: React.FC<ReleaseNotesModalProps> = ({
                 </ul>
               </div>
             );
-          })}
+          }))}
         </div>
 
         {/* Footer (Pinned) */}
