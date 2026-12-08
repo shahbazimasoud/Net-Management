@@ -32787,6 +32787,9 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       ? Math.min(1000, Math.max(50, Math.round(maxTicketsRaw)))
       : 100;
     const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+    const tzRaw = req.query.tz !== undefined ? Number(req.query.tz) : undefined;
+    const tzOffsetMinutes =
+      tzRaw !== undefined && Number.isFinite(tzRaw) ? Math.round(tzRaw) : undefined;
 
     if (!connectorId) {
       const list = await listAvailableSdpConnectors();
@@ -32807,6 +32810,7 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       connectorId,
       maxTickets,
       forceRefresh,
+      tzOffsetMinutes,
     });
     return res.json({
       success: true,
@@ -32877,6 +32881,10 @@ apiRouter.post('/manageengine-sdp/reports/tickets', async (req: Request, res: Re
       maxScanTickets: body.maxScanTickets ? Number(body.maxScanTickets) : undefined,
       ictHeadcountOverride:
         typeof body.ictHeadcountOverride === 'number' ? body.ictHeadcountOverride : null,
+      surveyQueryReportId:
+        typeof body.surveyQueryReportId === 'string'
+          ? body.surveyQueryReportId.trim().slice(0, 64)
+          : undefined,
       forceRefresh: Boolean(body.forceRefresh),
     });
 
@@ -33204,6 +33212,13 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
         ? rawPrefs.savedPresets.slice(0, 24)
         : [],
       activePresetId: rawPrefs.activePresetId ? String(rawPrefs.activePresetId).slice(0, 120) : null,
+      visibleDashboardTechnicians: Array.isArray(rawPrefs.visibleDashboardTechnicians)
+        ? rawPrefs.visibleDashboardTechnicians.map(String).filter(Boolean).slice(0, 200)
+        : [],
+      surveyQueryReportId:
+        typeof rawPrefs.surveyQueryReportId === 'string'
+          ? rawPrefs.surveyQueryReportId.trim().slice(0, 64)
+          : '',
       updatedAt: new Date().toISOString(),
     };
 

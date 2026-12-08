@@ -244,6 +244,7 @@ export function buildSdpTicketsReportHtml(
   const renderSurveyRow = (t: SdpReportTechnicianMetric) => `
     <tr>
       <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
+      <td class="num">${fmtNum(t.resolvedCount, isEn)}</td>
       <td class="num">${fmtNum(t.surveyCount, isEn)}</td>
       <td class="num" style="color:#047857;font-weight:700">${fmtNum(t.satisfiedPct, isEn, 1)}% (${fmtNum(t.satisfiedCount, isEn)})</td>
       <td class="mono">${t.satisfiedTicketIds.length ? t.satisfiedTicketIds.map((id) => `#${escapeHtml(id)}`).join(', ') : '—'}</td>
@@ -251,6 +252,22 @@ export function buildSdpTicketsReportHtml(
       <td class="mono">${t.dissatisfiedTicketIds.length ? t.dissatisfiedTicketIds.map((id) => `#${escapeHtml(id)}`).join(', ') : '—'}</td>
     </tr>
   `;
+
+  const tagChartSvg =
+    report.tagMetrics.length > 0
+      ? buildSvgDualBarChart({
+          items: report.tagMetrics.slice(0, 16).map((tg) => ({
+            label: tg.tagName.slice(0, 12),
+            primary: tg.ticketCount,
+            secondary: tg.resolvedCount,
+          })),
+          primaryColor: '#0284c7',
+          secondaryColor: '#10b981',
+          primaryLabel: isEn ? 'Tickets with Tag' : 'تیکت‌های دارای تگ',
+          secondaryLabel: isEn ? 'Resolved' : 'مرتفع‌شده',
+          height: 185,
+        })
+      : '';
 
   const wlLeader = report.worklogLeaderByEntries.leader;
   const wlRunner = report.worklogLeaderByEntries.runnerUp;
@@ -475,8 +492,8 @@ export function buildSdpTicketsReportHtml(
             <th class="num">${isEn ? 'Avg Resolution' : 'میانگین حل'}</th>
             <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
             <th class="num">${isEn ? '1st Status Chg' : 'تغییر وضعیت'}</th>
-            <th class="num">${isEn ? 'Worklogs' : 'تایم‌لاگ'}</th>
-            <th class="num">${isEn ? 'WL Coverage' : 'پوشش تایم‌لاگ'}</th>
+            <th class="num">${isEn ? 'Self Worklogs' : 'تایم‌لاگ (خود فرد)'}</th>
+            <th class="num">${isEn ? 'Self WL Coverage' : 'پوشش تایم‌لاگ'}</th>
             <th class="num">${isEn ? 'Reopened' : 'بازگشایی'}</th>
             <th class="num">${isEn ? 'Survey + / -' : 'نظرسنجی +/-'}</th>
           </tr>
@@ -488,12 +505,50 @@ export function buildSdpTicketsReportHtml(
     </div>
 
     <div class="section">
-      <h2>${isEn ? 'Customer Survey Breakdown by Technician (with Ticket IDs)' : 'جزئیات نظرسنجی کارشناسان (درصد رضایت، نارضایتی و شماره تیکت‌ها)'}</h2>
+      <h2>${isEn ? `Ticket Tags & Access Tracking Share (${report.tagMetrics.length} Tags)` : `تگ‌های تیکت و درصد فراوانی (${fmtNum(report.tagMetrics.length, isEn)} تگ · ${fmtNum(report.summary.taggedTicketsPct, isEn, 1)}٪ تیکت‌ها)`}</h2>
+      ${
+        report.tagMetrics.length === 0
+          ? `<p class="muted">${isEn ? 'No ticket tags found in this date window.' : 'تگی برای تیکت‌های این بازه زمانی ثبت نشده است.'}</p>`
+          : `${tagChartSvg}
+             <table style="margin-top:12px;">
+               <thead>
+                 <tr>
+                   <th>${isEn ? 'Tag' : 'نام تگ'}</th>
+                   <th class="num">${isEn ? 'Tickets' : 'تعداد تیکت'}</th>
+                   <th class="num">${isEn ? '% of All Tickets' : 'درصد از کل'}</th>
+                   <th class="num">${isEn ? '% of Tagged' : 'سهم بین تگ‌ها'}</th>
+                   <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+                   <th>${isEn ? 'Top Technicians' : 'کارشناسان مرتبط'}</th>
+                   <th>${isEn ? 'Ticket #IDs' : 'شماره تیکت‌ها'}</th>
+                 </tr>
+               </thead>
+               <tbody>
+                 ${report.tagMetrics
+                   .map(
+                     (tg) => `<tr>
+                       <td><strong>${escapeHtml(tg.tagName)}</strong></td>
+                       <td class="num">${fmtNum(tg.ticketCount, isEn)}</td>
+                       <td class="num" style="color:#0284c7;font-weight:700">${fmtNum(tg.shareOfAllTicketsPct, isEn, 1)}%</td>
+                       <td class="num">${fmtNum(tg.shareOfTaggedTicketsPct, isEn, 1)}%</td>
+                       <td class="num">${fmtNum(tg.resolvedCount, isEn)}</td>
+                       <td>${tg.topTechnicians.map((x) => `${escapeHtml(x.technicianName)} (${fmtNum(x.count, isEn)})`).join(', ') || '—'}</td>
+                       <td class="mono">${tg.ticketIds.map((id) => `#${escapeHtml(id)}`).join(', ') || '—'}</td>
+                     </tr>`
+                   )
+                   .join('')}
+               </tbody>
+             </table>`
+      }
+    </div>
+
+    <div class="section">
+      <h2>${isEn ? 'Customer Survey Breakdown on Resolved Tickets (with Ticket IDs)' : 'جزئیات نظرسنجی تیکت‌های مرتفع‌شده کارشناسان (درصد رضایت، نارضایتی و شماره تیکت‌ها)'}</h2>
       <table>
         <thead>
           <tr>
             <th>${isEn ? 'Technician' : 'کارشناس'}</th>
-            <th class="num">${isEn ? 'Rated' : 'تعداد نظرات'}</th>
+            <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+            <th class="num">${isEn ? 'Rated' : 'دارای نظر'}</th>
             <th class="num">${isEn ? 'Satisfied %' : 'درصد راضی'}</th>
             <th>${isEn ? 'Satisfied Ticket #IDs' : 'شماره تیکت‌های راضی'}</th>
             <th class="num">${isEn ? 'Dissatisfied %' : 'درصد ناراضی'}</th>
@@ -672,6 +727,30 @@ export function downloadSdpTicketsReportCsv(
       `${t.dissatisfiedPct}%`,
       t.dissatisfiedTicketIds.map((id) => `#${id}`).join('; '),
     ]);
+  }
+
+  if (report.tagMetrics.length > 0) {
+    rows.push([]);
+    rows.push([
+      isEn ? 'Tag Name' : 'نام تگ',
+      isEn ? 'Ticket Count' : 'تعداد تیکت',
+      isEn ? '% of All Tickets' : 'درصد از کل تیکت‌ها',
+      isEn ? '% of Tagged Tickets' : 'سهم از تیکت‌های تگ‌دار',
+      isEn ? 'Resolved Count' : 'تعداد مرتفع‌شده',
+      isEn ? 'Top Technicians' : 'کارشناسان مرتبط',
+      isEn ? 'Ticket IDs' : 'شماره تیکت‌ها',
+    ]);
+    for (const tg of report.tagMetrics) {
+      rows.push([
+        tg.tagName,
+        String(tg.ticketCount),
+        `${tg.shareOfAllTicketsPct}%`,
+        `${tg.shareOfTaggedTicketsPct}%`,
+        String(tg.resolvedCount),
+        tg.topTechnicians.map((x) => `${x.technicianName} (${x.count})`).join('; '),
+        tg.ticketIds.map((id) => `#${id}`).join('; '),
+      ]);
+    }
   }
 
   const csv = '\uFEFF' + rows.map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');

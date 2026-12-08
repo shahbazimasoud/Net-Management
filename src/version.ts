@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.575.0';
+export const APP_VERSION = '1.576.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.576.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'تکمیل نظرسنجی تیکت‌های مرتفع‌شده، تحلیل درصدی تگ‌های دسترسی، نمایش ورک‌تایم و یادداشت در سایدبار تیکت، محاسبه دقیق تایم‌لاگ خود کارشناس و کارتابل امروز داشبورد',
+    title_en: 'ManageEngine SDP Resolved-Ticket Surveys, Tag Frequency (%) Analytics, Ticket Drawer Worklogs & Notes, Strict Self-Logged Worklog Leaderboard & Today Cartable Dashboard Widget',
+    changes: [
+      'بهبود استخراج و نمایش **جزئیات نظرسنجی کارشناسان (تیکت‌های مرتفع‌شده)** در گزارش تیکتینگ (`server/manageEngineSdpService.ts`, `ManageEngineSdpReportTab.tsx`): اولویت‌بندی غنی‌سازی روی تیکت‌های مرتفع/بسته‌شده کارشناسان، کاوش چندمسیره نظرسنجی‌های REST v3، استخراج فیلدهای `udf_fields` رضایت، و افزودن قابلیت اتصال به **Query Report سرور SDP** (تشخیص خودکار یا ورود شناسه گزارش و قالب SQL آماده) برای نمایش دقیق درصد رضایت، عدم رضایت و شماره تیکت‌های قابل کلیک.',
+      'افزودن بخش و نمودار جدید **تحلیل تگ‌های تیکت و درصد فراوانی (پیگیری دسترسی)** در تب ریپورت و خروجی‌های HTML/PDF/CSV (`manageEngineSdpReportExport.ts`): استخراج خودکار تگ‌ها از صف و مسیر `/api/v3/requests/:id/tags`، نمایش سهم درصدی از کل تیکت‌ها و تیکت‌های تگ‌دار، تعداد مرتفع‌شده، کارشناسان مرتبط و شماره تیکت‌ها.',
+      'تکمیل **سایدبار جزئیات تیکت (`ManageEngineSdpView.tsx`, `fetchSdpTicketDetail`)**: افزودن بخش **ورک‌تایم ثبت‌شده توسط کارشناسان** (جمع کل، تفکیک کارشناس و لیست زمانی ورک‌تایم‌ها)، نمایش تگ‌های تیکت در هدر، و تکمیل دریافت و نمایش متن واقعی **یادداشت‌ها (Notes)** از طریق هیدراته‌سازی خودکار محتوای یادداشت.',
+      'اصلاح کامل منطق جدول **برترین‌های تایم‌لاگ و درصد ثبت تایم‌لاگ به نسبت تیکت**: انتساب ورک‌تایم‌ها **منحصراً بر اساس کارشناس ثبت‌کننده واقعی (`recorded_by` / `owner` / `created_by` / `technician`)** بدون نسبت‌دادن خودکار به مالک تیکت یا فالبک اشتباه، به‌همراه نمایش تیکت‌های مشترک ثبت‌شده.',
+      'ارتقای ویجت **تعداد تیکت‌های هر کارشناس و وضعیت تیکت‌ها** در داشبورد: افزودن **کارتابل امروز (`Today\'s Cartable`: کل، فعال و مرتفع‌شده امروز بر اساس منطقه زمانی مرورگر)** روی کارت‌ها و جدول ماتریسی، به‌همراه پنل **تنظیم کارشناسان قابل نمایش** ذخیره شده در PostgreSQL برای هر کاربر.'
+    ],
+    changes_en: [
+      'Upgraded **Technician Survey Breakdown on Resolved Tickets** (`server/manageEngineSdpService.ts`, `ManageEngineSdpReportTab.tsx`): prioritized enrichment toward selected technicians and resolved/closed tickets (`ENRICH_CAP = 120`), added multi-route SDP survey probing + `udf_fields` CSAT extraction, and added optional **SDP Query Report ID** execution & SQL template support for On-Premises SDP builds.',
+      'Added **Ticket Tags & Access Follow-Up Frequency (%)** analytics in the Report tab and styled HTML/PDF/CSV exports (`manageEngineSdpReportExport.ts`): collects ticket tags across list & `/tags` endpoints and computes `% of All Tickets`, `% of Tagged Tickets`, resolved count, top technicians, and clickable `#ID` ticket lists.',
+      'Enhanced **Ticket Detail Sidebar/Drawer (`ManageEngineSdpView.tsx`, `fetchSdpTicketDetail`)**: displays **Worklogs by Technician** (per-technician summary badges + chronological entries with duration and description), ticket tag pills, and full **Notes content** by hydrating sparse SDP note stubs.',
+      'Enforced **Strict Self-Logged Worklog Attribution** in the **Worklog Leaderboard & Coverage %** calculation: `worklogCount`, `totalWorklogTimeMs`, `ticketsWithWorklogCount`, and `worklogCoveragePct` credit strictly the technician who recorded each worklog (`owner`/`recorded_by`/`created_by`), never assigned ticket owners when another technician logged the entry.',
+      'Enhanced Dashboard **Ticket Load by Technician & Status** widget with timezone-aware **Today\'s Cartable** (`todayCount`, `todayActiveCount`, `todayResolvedCount`) across both Cards and Matrix Table views, plus a per-user PostgreSQL-persisted **Configure Technicians** visibility filter.'
+    ]
+  },
   {
     version: '1.575.0',
     releaseDate: '2026-12-08',

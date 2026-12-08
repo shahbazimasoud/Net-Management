@@ -32,10 +32,13 @@ import {
   Save,
   Search,
   Send,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   StickyNote,
+  Tag,
+  Timer,
   UserCheck,
   Users,
   UserX,
@@ -71,6 +74,7 @@ import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
+import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
 
 interface ManageEngineSdpViewProps {
   isLightMode: boolean;
@@ -107,6 +111,8 @@ const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
   activeFilters: DEFAULT_FILTERS,
   savedPresets: [],
   activePresetId: null,
+  visibleDashboardTechnicians: [],
+  surveyQueryReportId: '',
 };
 
 const VALID_DATE_RANGE_PRESETS = new Set<ManageEngineSdpDateRangePreset>([
@@ -214,6 +220,11 @@ function sanitizePrefs(raw: any): ManageEngineSdpUserPreferences {
     activeFilters: sanitizeFilterState(p.activeFilters),
     savedPresets,
     activePresetId: p.activePresetId ? String(p.activePresetId) : null,
+    visibleDashboardTechnicians: Array.isArray(p.visibleDashboardTechnicians)
+      ? Array.from(new Set<string>(p.visibleDashboardTechnicians.map((v: any) => String(v || '').trim()).filter(Boolean))).slice(0, 200)
+      : [],
+    surveyQueryReportId:
+      typeof p.surveyQueryReportId === 'string' ? p.surveyQueryReportId.trim().slice(0, 80) : '',
     updatedAt: p.updatedAt || null,
   };
 }
@@ -674,6 +685,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const reportRequestSeqRef = useRef(0);
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
   const [techSectionCollapsed, setTechSectionCollapsed] = useState(false);
+  const [showDashboardTechSettings, setShowDashboardTechSettings] = useState(false);
+  const [dashboardTechSearch, setDashboardTechSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
 
@@ -942,6 +955,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           unansweredOnly: f.unansweredOnly,
           maxScanTickets: Math.max(prefs.maxTickets, 500),
           ictHeadcountOverride,
+          surveyQueryReportId: prefs.surveyQueryReportId || undefined,
           forceRefresh: Boolean(force),
         });
         if (reqSeq !== reportRequestSeqRef.current) return;
@@ -961,7 +975,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         }
       }
     },
-    [activeConnectorId, prefs.activeFilters, prefs.maxTickets, ictHeadcountOverride]
+    [
+      activeConnectorId,
+      prefs.activeFilters,
+      prefs.maxTickets,
+      ictHeadcountOverride,
+      prefs.surveyQueryReportId,
+    ]
   );
 
   useEffect(() => {
@@ -1055,6 +1075,47 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     }
     return Array.from(opts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [overview]);
+
+  const visibleDashboardTechStats = useMemo(() => {
+    const allStats = overview?.technicianStats || [];
+    const customList = prefs.visibleDashboardTechnicians || [];
+    if (customList.length === 0) return allStats;
+    const allowed = new Set(customList);
+    return allStats.filter((st) =>
+      allowed.has(st.isUnassigned ? '__unassigned__' : st.technicianName)
+    );
+  }, [overview, prefs.visibleDashboardTechnicians]);
+
+  const handleToggleVisibleDashboardTech = useCallback(
+    (techKey: string) => {
+      const allKeys = (overview?.technicianStats || []).map((st) =>
+        st.isUnassigned ? '__unassigned__' : st.technicianName
+      );
+      updatePrefs((prev) => {
+        const current = prev.visibleDashboardTechnicians || [];
+        if (current.length === 0) {
+          // Currently showing all: unchecking one creates explicit list of remaining techs
+          const next = allKeys.filter((k) => k !== techKey);
+          return { ...prev, visibleDashboardTechnicians: next };
+        }
+        if (current.includes(techKey)) {
+          // If unchecking the last remaining one would make empty, keep at least 1 or let Show All reset
+          if (current.length <= 1) return prev;
+          return {
+            ...prev,
+            visibleDashboardTechnicians: current.filter((k) => k !== techKey),
+          };
+        }
+        const next = [...current, techKey];
+        // If user re-checked every technician, normalize back to [] ("Show All")
+        if (allKeys.length > 0 && allKeys.every((k) => next.includes(k))) {
+          return { ...prev, visibleDashboardTechnicians: [] };
+        }
+        return { ...prev, visibleDashboardTechnicians: next };
+      });
+    },
+    [overview, updatePrefs]
+  );
 
   // Filtered & Sorted Tickets
   const filteredTickets = useMemo(() => {
@@ -1884,7 +1945,26 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowDashboardTechSettings((s) => !s)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                    showDashboardTechSettings || (prefs.visibleDashboardTechnicians || []).length > 0
+                      ? 'bg-teal-600/15 border-teal-500/40 text-teal-500'
+                      : isLightMode
+                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Technicians' : 'تنظیم کارشناسان'}</span>
+                  {(prefs.visibleDashboardTechnicians || []).length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-teal-600 text-white text-[10px] font-mono tabular-nums">
+                      {visibleDashboardTechStats.length}/{overview.technicianStats.length}
+                    </span>
+                  )}
+                </button>
                 <div
                   className={`inline-flex rounded-lg border p-0.5 ${
                     isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
@@ -1937,11 +2017,114 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               </div>
             </div>
 
-            {!techSectionCollapsed && overview.technicianStats.length > 0 && (
+            {showDashboardTechSettings && overview.technicianStats.length > 0 && (
+              <div className={`rounded-xl border p-3.5 space-y-3 ${subSurfaceBg}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className={`text-xs font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Select Technicians Shown in Dashboard Widget (Saved Per User)'
+                        : 'انتخاب کارشناسان قابل نمایش در ویجت داشبورد (ذخیره دائمی)'}
+                    </div>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn
+                        ? 'Uncheck technicians to hide them from this widget, or click Show All to reset.'
+                        : 'کارشناسانی که می‌خواهید در ویجت بالا دیده شوند را انتخاب یا مخفی کنید.'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-2.5" />
+                      <input
+                        type="text"
+                        value={dashboardTechSearch}
+                        onChange={(e) => setDashboardTechSearch(e.target.value)}
+                        placeholder={isEn ? 'Search technician...' : 'جستجوی کارشناس...'}
+                        className={`ps-8 pe-2.5 py-1 rounded-lg text-xs ${inputCls}`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updatePrefs((prev) => ({ ...prev, visibleDashboardTechnicians: [] }))}
+                      className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {isEn ? 'Show All' : 'نمایش همه'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstActive = overview.technicianStats.find((s) => !s.isUnassigned);
+                        if (firstActive) {
+                          updatePrefs((prev) => ({
+                            ...prev,
+                            visibleDashboardTechnicians: [firstActive.technicianName],
+                          }));
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {isEn ? 'Pick 1st Only' : 'شروع انتخاب تکی'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 max-h-48 overflow-y-auto">
+                  {overview.technicianStats
+                    .filter((st) => {
+                      const q = dashboardTechSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        st.technicianName.toLowerCase().includes(q) ||
+                        (st.email || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((st) => {
+                      const key = st.isUnassigned ? '__unassigned__' : st.technicianName;
+                      const customList = prefs.visibleDashboardTechnicians || [];
+                      const checked = customList.length === 0 || customList.includes(key);
+                      return (
+                        <label
+                          key={`vis-${key}`}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
+                            checked
+                              ? isLightMode
+                                ? 'bg-teal-50/70 border-teal-400 text-slate-900'
+                                : 'bg-teal-500/10 border-teal-500/40 text-slate-100'
+                              : isLightMode
+                              ? 'bg-white border-slate-200 text-slate-500'
+                              : 'bg-slate-900 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleVisibleDashboardTech(key)}
+                              className="accent-teal-500 shrink-0"
+                            />
+                            <span className="truncate font-medium">
+                              {st.isUnassigned && !isEn ? 'بدون کارشناس' : st.technicianName}
+                            </span>
+                          </span>
+                          <span className={`font-mono text-[11px] shrink-0 ${textMuted}`}>
+                            {st.total}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {!techSectionCollapsed && visibleDashboardTechStats.length > 0 && (
               <>
                 {techViewMode === 'cards' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                    {overview.technicianStats.map((stat) => {
+                    {visibleDashboardTechStats.map((stat) => {
                       const filterKey = stat.isUnassigned ? '__unassigned__' : stat.technicianName;
                       const isSelected = prefs.activeFilters.technicians.includes(filterKey);
                       const activePct = stat.total > 0 ? Math.round((stat.activeCount / stat.total) * 100) : 0;
@@ -1991,6 +2174,32 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                 {isEn ? 'tickets' : 'تیکت'}
                               </div>
                             </div>
+                          </div>
+
+                          {/* Today's Cartable Strip */}
+                          <div
+                            className={`mt-2.5 rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums ${
+                              stat.todayCount > 0
+                                ? isLightMode
+                                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                                : isLightMode
+                                ? 'bg-white border-slate-200 text-slate-500'
+                                : 'bg-slate-900/80 border-slate-800 text-slate-400'
+                            }`}
+                          >
+                            <span className="font-sans font-semibold">
+                              {isEn ? "Today's Queue:" : 'کارتابل امروز:'}
+                            </span>
+                            <span>
+                              <strong>{stat.todayCount}</strong>
+                              {stat.todayCount > 0 && (
+                                <span className="opacity-80 ms-1.5">
+                                  ({isEn ? 'Open' : 'باز'}: {stat.todayActiveCount} ·{' '}
+                                  {isEn ? 'Done' : 'حل'}: {stat.todayResolvedCount})
+                                </span>
+                              )}
+                            </span>
                           </div>
 
                           {/* Active ratio bar */}
@@ -2052,6 +2261,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                           }`}
                         >
                           <th className="py-2.5 px-3 text-start">{isEn ? 'Technician' : 'کارشناس'}</th>
+                          <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'Today' : 'کارتابل امروز'}</th>
                           <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'Total' : 'کل'}</th>
                           <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'Open' : 'باز'}</th>
                           <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'In Progress' : 'در حال انجام'}</th>
@@ -2062,7 +2272,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/40">
-                        {overview.technicianStats.map((stat) => {
+                        {visibleDashboardTechStats.map((stat) => {
                           const filterKey = stat.isUnassigned ? '__unassigned__' : stat.technicianName;
                           const isSelected = prefs.activeFilters.technicians.includes(filterKey);
                           return (
@@ -2083,6 +2293,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                 <span className={stat.isUnassigned ? 'text-amber-500' : textPrimary}>
                                   {stat.isUnassigned && !isEn ? 'بدون کارشناس' : stat.technicianName}
                                 </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-end font-mono tabular-nums font-bold text-emerald-500">
+                                {stat.todayCount}
+                                {stat.todayCount > 0 && (
+                                  <span className={`font-normal text-[10px] ms-1 ${textMuted}`}>
+                                    ({stat.todayActiveCount}/{stat.todayResolvedCount})
+                                  </span>
+                                )}
                               </td>
                               <td className={`py-2.5 px-3 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
                                 {stat.total}
@@ -2553,6 +2771,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               technicianOptions={overview.facets.technicians}
               ictHeadcountOverride={ictHeadcountOverride}
               onChangeIctHeadcountOverride={setIctHeadcountOverride}
+              surveyQueryReportId={prefs.surveyQueryReportId || ''}
+              onChangeSurveyQueryReportId={(id) =>
+                updatePrefs((prev) => ({ ...prev, surveyQueryReportId: id }))
+              }
               onToggleTechnician={(techName) => {
                 const curr = prefs.activeFilters.technicians;
                 const next = curr.includes(techName)
@@ -2985,6 +3207,23 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                           <span>· {activeTicket.group.name}</span>
                         )}
                       </div>
+                      {activeTicket.tags && activeTicket.tags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <Tag className="w-3 h-3 text-sky-500 shrink-0" />
+                          {activeTicket.tags.map((tg) => (
+                            <span
+                              key={tg.id || tg.name}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                                isLightMode
+                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                  : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                              }`}
+                            >
+                              {tg.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -3379,6 +3618,95 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                 </div>
                               )}
 
+                              {/* Technician Worklogs / Self-Logged Work Time */}
+                              <div className="space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                                    <Timer className="w-3.5 h-3.5 text-teal-500" />
+                                    <span>
+                                      {isEn
+                                        ? `Worklogs by Technician (${ticketDetail.worklogs.length})`
+                                        : `ورک‌تایم ثبت‌شده توسط کارشناسان (${ticketDetail.worklogs.length})`}
+                                    </span>
+                                  </div>
+                                  {ticketDetail.totalWorklogTimeMs > 0 && (
+                                    <span className="text-xs font-mono font-bold text-teal-500">
+                                      {isEn ? 'Total:' : 'مجموع:'}{' '}
+                                      {formatReportDuration(ticketDetail.totalWorklogTimeMs, isEn)}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {ticketDetail.worklogError && (
+                                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
+                                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                                    <span>{ticketDetail.worklogError}</span>
+                                  </div>
+                                )}
+
+                                {ticketDetail.worklogs.length === 0 ? (
+                                  <div className={`rounded-xl border p-3.5 text-xs ${subSurfaceBg} ${textMuted}`}>
+                                    {isEn
+                                      ? 'No worklog entries recorded for this ticket yet.'
+                                      : 'هنوز هیچ کارکرد (Worklog) برای این تیکت ثبت نشده است.'}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2">
+                                    {ticketDetail.worklogSummaryByTech.length > 0 && (
+                                      <div className="flex flex-wrap gap-2">
+                                        {ticketDetail.worklogSummaryByTech.map((wsum) => (
+                                          <div
+                                            key={`wsum-${wsum.technicianId}-${wsum.technicianName}`}
+                                            className={`rounded-lg border px-3 py-1.5 text-xs flex items-center gap-2 ${
+                                              isLightMode
+                                                ? 'bg-teal-50/70 border-teal-200 text-teal-950'
+                                                : 'bg-teal-500/10 border-teal-500/30 text-teal-100'
+                                            }`}
+                                          >
+                                            <UserCheck className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                                            <span className="font-semibold">{wsum.technicianName}</span>
+                                            <span className="font-mono font-bold text-teal-500">
+                                              {formatReportDuration(wsum.totalDurationMs, isEn)}
+                                            </span>
+                                            <span className={`text-[11px] ${textMuted}`}>
+                                              ({wsum.entriesCount} {isEn ? 'logs' : 'ثبت'})
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    <div className="space-y-1.5">
+                                      {ticketDetail.worklogs.map((wl) => (
+                                        <div
+                                          key={`wl-${wl.id}`}
+                                          className={`rounded-xl border p-3 text-xs space-y-1 ${subSurfaceBg}`}
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                            <div className="flex items-center gap-2">
+                                              <span className={`font-semibold ${textPrimary}`}>
+                                                {wl.technicianName}
+                                              </span>
+                                              <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-500 font-mono font-bold">
+                                                {formatReportDuration(wl.durationMs, isEn)}
+                                              </span>
+                                            </div>
+                                            <span className={`font-mono tabular-nums ${textMuted}`}>
+                                              {formatDateTime(wl.startAt || wl.recordedAt, wl.startDisplay || wl.recordedDisplay, isEn)}
+                                            </span>
+                                          </div>
+                                          {wl.description && (
+                                            <div className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${textPrimary}`}>
+                                              {wl.description}
+                                            </div>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
                               {/* Conversations & Internal Notes Timeline */}
                               <div className="space-y-3">
                                 <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
@@ -3494,7 +3822,15 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                           </span>
                                         </div>
                                         <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                          {n.content}
+                                          {n.content ? (
+                                            n.content
+                                          ) : (
+                                            <span className={`italic ${textMuted}`}>
+                                              {isEn
+                                                ? '(No note body returned by ServiceDesk Plus)'
+                                                : '(متن یادداشت در خروجی ServiceDesk Plus خالی است)'}
+                                            </span>
+                                          )}
                                         </div>
                                       </div>
                                     ))}

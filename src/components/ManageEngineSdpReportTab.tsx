@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
   BarChart3,
+  Check,
   Clock,
+  Copy,
   Download,
   FileCode2,
   GitCompare,
@@ -12,6 +14,8 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
+  Settings2,
+  Tag,
   Timer,
   TrendingUp,
   UserCheck,
@@ -42,6 +46,8 @@ interface ManageEngineSdpReportTabProps {
   technicianOptions: SdpNamedOption[];
   ictHeadcountOverride: number | null;
   onChangeIctHeadcountOverride: (val: number | null) => void;
+  surveyQueryReportId?: string;
+  onChangeSurveyQueryReportId?: (id: string) => void;
   onToggleTechnician: (techName: string) => void;
   onClearTechnicians: () => void;
   onRefreshReport: (force?: boolean) => void;
@@ -426,6 +432,8 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   technicianOptions,
   ictHeadcountOverride,
   onChangeIctHeadcountOverride,
+  surveyQueryReportId = '',
+  onChangeSurveyQueryReportId,
   onToggleTechnician,
   onClearTechnicians,
   onRefreshReport,
@@ -435,6 +443,13 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const [techChartMetric, setTechChartMetric] = useState<
     'volume' | 'worklogs' | 'latency'
   >('volume');
+  const [showSurveyConfig, setShowSurveyConfig] = useState(false);
+  const [surveyReportIdDraft, setSurveyReportIdDraft] = useState(surveyQueryReportId);
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  useEffect(() => {
+    setSurveyReportIdDraft(surveyQueryReportId);
+  }, [surveyQueryReportId]);
 
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200 shadow-sm'
@@ -1301,16 +1316,136 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             </div>
           </div>
 
+          {/* Ticket Tags Frequency & Access Follow-Up Breakdown */}
+          <div className={`rounded-xl border p-4 sm:p-5 space-y-3 ${surfaceBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Tag className="w-5 h-5 text-sky-500 shrink-0" />
+                <div>
+                  <h3 className={`text-sm font-bold ${textPrimary}`}>
+                    {isEn
+                      ? 'Ticket Tags & Access Follow-Up Frequency (%)'
+                      : 'تحلیل تگ‌های تیکت و درصد فراوانی (پیگیری دسترسی و سایر موضوعات)'}
+                  </h3>
+                  <p className={`text-[11px] ${textMuted}`}>
+                    {isEn
+                      ? 'Percentage distribution of tags recorded on tickets within the active scope & date range.'
+                      : 'درصد تکرار هر تگ به نسبت کل تیکت‌ها و تیکت‌های دارای تگ در بازه و فیلتر انتخاب‌شده.'}
+                  </p>
+                </div>
+              </div>
+              <div className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                {fmt(report.summary.taggedTicketsCount)} / {fmt(report.inRangeSelectedCount)}{' '}
+                {isEn ? 'tagged' : 'دارای تگ'} ({fmt(report.summary.taggedTicketsPct, 1)}%) ·{' '}
+                {fmt(report.summary.distinctTagsCount)} {isEn ? 'tags' : 'تگ یکتا'}
+              </div>
+            </div>
+
+            {report.tagMetrics.length === 0 ? (
+              <div className={`rounded-lg border p-5 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                {isEn
+                  ? 'No tags were found on tickets in this date range.'
+                  : 'در این بازه زمانی تگی روی تیکت‌ها ثبت نشده است.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr
+                      className={`border-b text-[11px] font-semibold uppercase ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-500'
+                          : 'bg-slate-950/60 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <th className="py-2 px-2.5 text-start">{isEn ? 'Tag' : 'نام تگ'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Tickets' : 'تعداد'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? '% of All' : 'درصد از کل'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? '% of Tagged' : 'سهم تگ‌دار'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+                      <th className="py-2 px-2.5 text-start">{isEn ? 'Top Technicians' : 'کارشناسان مرتبط'}</th>
+                      <th className="py-2 px-2.5 text-start">{isEn ? 'Ticket #IDs' : 'شماره تیکت‌ها'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+                    {report.tagMetrics.map((tg) => (
+                      <tr key={tg.tagName}>
+                        <td className="py-2.5 px-2.5">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: tg.color || '#0ea5e9' }}
+                            />
+                            <span className={`font-semibold ${textPrimary}`}>{tg.tagName}</span>
+                          </div>
+                        </td>
+                        <td className={`py-2.5 px-2.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                          {fmt(tg.ticketCount)}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-end font-mono tabular-nums">
+                          <div className="inline-flex flex-col items-end gap-1 min-w-[78px]">
+                            <span className="text-sky-500 font-bold">{fmt(tg.shareOfAllTicketsPct, 1)}%</span>
+                            <div className={`h-1.5 w-16 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-200' : 'bg-slate-800'}`}>
+                              <div
+                                className="h-full rounded-full bg-sky-500"
+                                style={{ width: `${Math.min(100, Math.max(4, tg.shareOfAllTicketsPct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className={`py-2.5 px-2.5 text-end font-mono tabular-nums ${textMuted}`}>
+                          {fmt(tg.shareOfTaggedTicketsPct, 1)}%
+                        </td>
+                        <td className="py-2.5 px-2.5 text-end font-mono tabular-nums text-emerald-500 font-semibold">
+                          {fmt(tg.resolvedCount)}
+                        </td>
+                        <td className={`py-2.5 px-2.5 text-[11px] ${textMuted}`}>
+                          {tg.topTechnicians.length > 0
+                            ? tg.topTechnicians.map((x) => `${x.technicianName} (${fmt(x.count)})`).join(' · ')
+                            : '—'}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-[11px] font-mono">
+                          <div className="flex flex-wrap gap-1.5 max-w-[240px]">
+                            {tg.ticketIds.slice(0, 12).map((id) => (
+                              <button
+                                key={`${tg.tagName}-${id}`}
+                                type="button"
+                                onClick={() => onOpenTicketById(id)}
+                                className="text-teal-500 hover:underline cursor-pointer"
+                              >
+                                #{id}
+                              </button>
+                            ))}
+                            {tg.ticketIds.length > 12 && (
+                              <span className={textMuted}>+{fmt(tg.ticketIds.length - 12)}</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
           {/* Worklog Leaderboard & Coverage Ratio Ranking */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className={`rounded-xl border p-4 sm:p-5 space-y-3 ${surfaceBg}`}>
-              <div className="flex items-center gap-2">
-                <Award className="w-5 h-5 text-amber-500 shrink-0" />
-                <h3 className={`text-sm font-bold ${textPrimary}`}>
-                  {isEn
-                    ? 'Worklog Leaders & Coverage Ranking'
-                    : 'برترین‌های تایم‌لاگ و درصد ثبت تایم‌لاگ به نسبت تیکت'}
-                </h3>
+              <div className="flex items-start gap-2">
+                <Award className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className={`text-sm font-bold ${textPrimary}`}>
+                    {isEn
+                      ? 'Worklog Leaders & Coverage Ranking'
+                      : 'برترین‌های تایم‌لاگ و درصد ثبت تایم‌لاگ به نسبت تیکت'}
+                  </h3>
+                  <p className={`text-[11px] ${textMuted}`}>
+                    {isEn
+                      ? 'Calculated strictly from worklogs logged personally by each technician.'
+                      : 'محاسبه دقیقاً بر اساس ورک‌تایم‌هایی که خود کارشناس ثبت کرده است.'}
+                  </p>
+                </div>
               </div>
 
               <div className={`rounded-lg border p-3 text-xs space-y-1.5 ${subSurfaceBg}`}>
@@ -1372,7 +1507,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     >
                       <th className="py-2 px-2.5 text-start">{isEn ? 'Technician' : 'کارشناس'}</th>
                       <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Tickets' : 'تیکت'}</th>
-                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'With WL' : 'دارای تایم‌لاگ'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Self WL' : 'ثبت خودکارشناس'}</th>
                       <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Coverage %' : 'درصد ثبت'}</th>
                       <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Entries / Time' : 'تعداد / مدت'}</th>
                     </tr>
@@ -1386,6 +1521,19 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <td className={`py-2 px-2.5 text-end ${textMuted}`}>{fmt(t.totalTickets)}</td>
                         <td className={`py-2 px-2.5 text-end ${textPrimary}`}>
                           {fmt(t.ticketsWithWorklogCount)}
+                          {typeof t.selfLoggedDistinctTicketsCount === 'number' &&
+                            t.selfLoggedDistinctTicketsCount > t.ticketsWithWorklogCount && (
+                              <span
+                                className={`ms-1 text-[10px] ${textMuted}`}
+                                title={
+                                  isEn
+                                    ? 'Total distinct tickets where technician self-logged worktime (including shared tickets)'
+                                    : 'مجموع کل تیکت‌هایی که کارشناس شخصاً زمان ثبت کرده (شامل تیکت‌های همکاران)'
+                                }
+                              >
+                                (+{fmt(t.selfLoggedDistinctTicketsCount - t.ticketsWithWorklogCount)})
+                              </span>
+                            )}
                         </td>
                         <td className="py-2 px-2.5 text-end text-teal-500 font-bold">
                           {fmt(t.worklogCoveragePct, 1)}%
@@ -1409,20 +1557,137 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
 
             {/* Customer Satisfaction Survey Breakdown by Technician + Ticket IDs */}
             <div className={`rounded-xl border p-4 sm:p-5 space-y-3 ${surfaceBg}`}>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <UserCheck className="w-5 h-5 text-emerald-500 shrink-0" />
-                  <h3 className={`text-sm font-bold ${textPrimary}`}>
-                    {isEn
-                      ? 'Survey Satisfaction Breakdown & Ticket #IDs'
-                      : 'نظرسنجی کارشناسان (درصد راضی / ناراضی و شماره تیکت‌ها)'}
-                  </h3>
+                  <div>
+                    <h3 className={`text-sm font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Survey Satisfaction Breakdown (Resolved Tickets)'
+                        : 'جزئیات نظرسنجی کارشناسان (تیکت‌های مرتفع‌شده، درصد و شماره تیکت‌ها)'}
+                    </h3>
+                  </div>
                 </div>
-                <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
-                  {fmt(report.summary.surveyParticipationAllPct, 1)}%{' '}
-                  {isEn ? 'participation' : 'مشارکت'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                    {fmt(report.summary.surveyParticipationAllPct, 1)}%{' '}
+                    {isEn ? 'participation' : 'مشارکت'}
+                  </span>
+                  {onChangeSurveyQueryReportId && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSurveyConfig((s) => !s)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                        showSurveyConfig || surveyQueryReportId
+                          ? 'bg-teal-600/15 border-teal-500/40 text-teal-500'
+                          : isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                      title={isEn ? 'Configure SDP Survey Query Report ID' : 'تنظیم Query Report نظرسنجی SDP'}
+                    >
+                      <Settings2 className="w-3 h-3" />
+                      <span>{isEn ? 'Query Report' : 'منبع نظرسنجی'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {(showSurveyConfig || !report.capabilities.surveyApiSupported) && onChangeSurveyQueryReportId && (
+                <div className={`rounded-lg border p-3 text-xs space-y-2 ${subSurfaceBg}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`font-semibold ${textPrimary}`}>
+                      {isEn
+                        ? 'ManageEngine SDP Query Report ID (CSAT / Survey Results)'
+                        : 'شناسه Query Report نظرسنجی در ManageEngine SDP'}
+                    </span>
+                    {report.capabilities.surveyQueryReportIdUsed && (
+                      <span className="text-[11px] font-mono text-emerald-500 font-semibold">
+                        #{report.capabilities.surveyQueryReportIdUsed}
+                      </span>
+                    )}
+                  </div>
+                  {report.capabilities.detectedQueryReports &&
+                    report.capabilities.detectedQueryReports.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`text-[11px] ${textMuted}`}>
+                          {isEn ? 'Detected in SDP:' : 'گزارش‌های یافت‌شده در SDP:'}
+                        </span>
+                        {report.capabilities.detectedQueryReports.map((qr) => (
+                          <button
+                            key={qr.id}
+                            type="button"
+                            onClick={() => {
+                              setSurveyReportIdDraft(qr.id);
+                              onChangeSurveyQueryReportId(qr.id);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                              surveyQueryReportId === qr.id
+                                ? 'bg-teal-600 text-white border-teal-600'
+                                : isLightMode
+                                ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
+                                : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
+                            }`}
+                          >
+                            #{qr.id} — {qr.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={surveyReportIdDraft}
+                      onChange={(e) => setSurveyReportIdDraft(e.target.value)}
+                      placeholder={isEn ? 'SDP Report ID (e.g. 402)' : 'مثلاً 402 (شناسه Query Report در SDP)'}
+                      className={`w-48 px-2.5 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChangeSurveyQueryReportId(surveyReportIdDraft.trim())}
+                      className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {isEn ? 'Save & Fetch' : 'ذخیره و دریافت'}
+                    </button>
+                    {surveyQueryReportId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSurveyReportIdDraft('');
+                          onChangeSurveyQueryReportId('');
+                        }}
+                        className="text-[11px] text-rose-500 hover:underline cursor-pointer"
+                      >
+                        {isEn ? 'Clear' : 'حذف'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sql =
+                          'SELECT sr.WORKORDERID AS request_id, srr.RATING AS rating, srr.COMMENTS AS comments FROM SurveyPerRequest spr INNER JOIN Survey_Response srr ON spr.SURVEYID = srr.SURVEYID INNER JOIN WorkOrder sr ON spr.WORKORDERID = sr.WORKORDERID';
+                        if (navigator.clipboard) {
+                          void navigator.clipboard.writeText(sql);
+                          setCopiedSql(true);
+                          window.setTimeout(() => setCopiedSql(false), 2500);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {copiedSql ? (
+                        <Check className="w-3 h-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{isEn ? 'Copy SDP SQL Template' : 'کپی SQL راهنمای SDP'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-x-auto max-h-80 overflow-y-auto">
                 <table className="w-full text-xs">
@@ -1435,7 +1700,8 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                       }`}
                     >
                       <th className="py-2 px-2.5 text-start">{isEn ? 'Technician' : 'کارشناس'}</th>
-                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Rated' : 'تعداد'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Resolved' : 'مرتفع'}</th>
+                      <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Rated' : 'دارای نظر'}</th>
                       <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Satisfied' : 'راضی'}</th>
                       <th className="py-2 px-2.5 text-end font-mono">{isEn ? 'Dissatisfied' : 'ناراضی'}</th>
                       <th className="py-2 px-2.5 text-start">{isEn ? 'Ticket #IDs' : 'شماره تیکت‌ها'}</th>
@@ -1447,6 +1713,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <td className={`py-2 px-2.5 font-medium ${textPrimary}`}>
                           {t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName}
                         </td>
+                        <td className={`py-2 px-2.5 text-end font-mono tabular-nums ${textPrimary}`}>
+                          {fmt(t.resolvedCount)}
+                        </td>
                         <td className={`py-2 px-2.5 text-end font-mono tabular-nums ${textMuted}`}>
                           {fmt(t.surveyCount)}
                         </td>
@@ -1457,7 +1726,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                           {t.surveyCount > 0 ? `${fmt(t.dissatisfiedPct, 1)}% (${fmt(t.dissatisfiedCount)})` : '0%'}
                         </td>
                         <td className="py-2 px-2.5 text-[11px] font-mono">
-                          {t.satisfiedTicketIds.length === 0 && t.dissatisfiedTicketIds.length === 0 ? (
+                          {t.satisfiedTicketIds.length === 0 &&
+                          t.dissatisfiedTicketIds.length === 0 &&
+                          t.neutralTicketIds.length === 0 ? (
                             <span className={textMuted}>—</span>
                           ) : (
                             <div className="flex flex-wrap gap-1.5">
@@ -1470,6 +1741,17 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                                   title={isEn ? 'Satisfied — Click to inspect ticket' : 'راضی — کلیک برای مشاهده تیکت'}
                                 >
                                   #{id} (+)
+                                </button>
+                              ))}
+                              {t.neutralTicketIds.map((id) => (
+                                <button
+                                  key={`neu-${id}`}
+                                  type="button"
+                                  onClick={() => onOpenTicketById(id)}
+                                  className="text-amber-500 hover:underline cursor-pointer"
+                                  title={isEn ? 'Neutral — Click to inspect ticket' : 'متوسط — کلیک برای مشاهده تیکت'}
+                                >
+                                  #{id} (~)
                                 </button>
                               ))}
                               {t.dissatisfiedTicketIds.map((id) => (

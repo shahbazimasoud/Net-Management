@@ -15411,6 +15411,7 @@ export async function fetchManageEngineSdpOverview(params?: {
   if (params?.connectorId) qs.set('connectorId', params.connectorId);
   if (params?.maxTickets) qs.set('maxTickets', String(params.maxTickets));
   if (params?.force) qs.set('force', '1');
+  qs.set('tz', String(new Date().getTimezoneOffset()));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithRetry(
     `${API_BASE}/manageengine-sdp/tickets${suffix}`,
@@ -15582,6 +15583,7 @@ export async function fetchManageEngineSdpTicketsReport(payload: {
   unansweredOnly?: boolean;
   maxScanTickets?: number;
   ictHeadcountOverride?: number | null;
+  surveyQueryReportId?: string;
   forceRefresh?: boolean;
 }): Promise<{ success: boolean; report: SdpTicketsReportPayload }> {
   const res = await fetchWithRetry(

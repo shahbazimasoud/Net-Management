@@ -10294,6 +10294,7 @@ export interface SdpTicketItem {
   hasNotes: boolean;
   hasConversation: boolean;
   hasUnrepliedResponse: boolean;
+  tags?: Array<{ id: string; name: string; color?: string }>;
   approvalStatus?: {
     state: SdpApprovalState;
     label: string;
@@ -10320,6 +10321,9 @@ export interface SdpTechnicianStat {
   resolvedClosedCount: number;
   overdueCount: number;
   unansweredCount: number;
+  todayCount: number;
+  todayActiveCount: number;
+  todayResolvedCount: number;
   latestTicketAt: string | null;
   statusBreakdown: SdpTechnicianStatusCount[];
 }
@@ -10383,6 +10387,27 @@ export interface SdpNoteEntry {
   showToRequester: boolean;
 }
 
+export interface SdpTicketWorklogEntry {
+  id: string;
+  technicianId: string;
+  technicianName: string;
+  technicianEmail: string;
+  durationMs: number;
+  description: string;
+  startAt: string | null;
+  startDisplay: string;
+  recordedAt: string | null;
+  recordedDisplay: string;
+}
+
+export interface SdpTicketWorklogTechSummary {
+  technicianId: string;
+  technicianName: string;
+  technicianEmail: string;
+  entriesCount: number;
+  totalDurationMs: number;
+}
+
 export interface SdpTicketDetailPayload {
   ticket: SdpTicketItem;
   description: string;
@@ -10393,11 +10418,15 @@ export interface SdpTicketDetailPayload {
   } | null;
   conversations: SdpConversationEntry[];
   notes: SdpNoteEntry[];
+  worklogs: SdpTicketWorklogEntry[];
+  worklogSummaryByTech: SdpTicketWorklogTechSummary[];
+  totalWorklogTimeMs: number;
   approvals: SdpTicketApprovalItem[];
   approvalSummary: SdpTicketApprovalSummary;
   history: SdpTicketHistoryEntry[];
   approvalsError?: string;
   historyError?: string;
+  worklogError?: string;
   warnings: string[];
 }
 
@@ -10451,6 +10480,8 @@ export interface ManageEngineSdpUserPreferences {
   activeFilters: ManageEngineSdpFilterState;
   savedPresets: ManageEngineSdpSavedPreset[];
   activePresetId: string | null;
+  visibleDashboardTechnicians?: string[];
+  surveyQueryReportId?: string;
   updatedAt?: string | null;
 }
 
@@ -10485,6 +10516,7 @@ export interface SdpReportTicketMetric {
   effectiveTimeSpentMs: number;
   isReopened: boolean;
   reopenedCount: number;
+  tags: string[];
   surveySentiment: SdpSurveySentiment;
   surveyRating: number | null;
   surveyRatingMax: number | null;
@@ -10540,6 +10572,7 @@ export interface SdpReportTechnicianMetric {
   totalWorklogTimeMs: number;
   totalEffectiveTimeMs: number;
   ticketsWithWorklogCount: number;
+  selfLoggedDistinctTicketsCount?: number;
   worklogCoveragePct: number;
   surveyCount: number;
   satisfiedCount: number;
@@ -10551,6 +10584,17 @@ export interface SdpReportTechnicianMetric {
   neutralCount: number;
   neutralPct: number;
   neutralTicketIds: string[];
+}
+
+export interface SdpReportTagMetric {
+  tagName: string;
+  color?: string;
+  ticketCount: number;
+  shareOfAllTicketsPct: number;
+  shareOfTaggedTicketsPct: number;
+  resolvedCount: number;
+  ticketIds: string[];
+  topTechnicians: Array<{ technicianName: string; count: number }>;
 }
 
 export interface SdpTicketsReportPayload {
@@ -10609,6 +10653,9 @@ export interface SdpTicketsReportPayload {
     totalWorklogEntriesAll: number;
     totalWorklogTimeMsAll: number;
     worklogCoverageAllPct: number;
+    taggedTicketsCount: number;
+    taggedTicketsPct: number;
+    distinctTagsCount: number;
   };
   worklogLeaderByEntries: {
     leader: SdpReportTechnicianMetric | null;
@@ -10627,6 +10674,7 @@ export interface SdpTicketsReportPayload {
   monthlySeries: SdpReportMonthBucket[];
   technicianMetrics: SdpReportTechnicianMetric[];
   selectedTechnicianMetrics: SdpReportTechnicianMetric[];
+  tagMetrics: SdpReportTagMetric[];
   topTimeConsumingTickets: SdpReportTicketMetric[];
   reopenedTickets: SdpReportTicketMetric[];
   ticketMetrics: SdpReportTicketMetric[];
@@ -10634,6 +10682,8 @@ export interface SdpTicketsReportPayload {
     worklogApiSupported: boolean;
     historyApiSupported: boolean;
     surveyApiSupported: boolean;
+    surveyQueryReportIdUsed?: string;
+    detectedQueryReports?: Array<{ id: string; name: string }>;
     surveySourceNote: string;
     surveySourceNoteFa: string;
   };
