@@ -32,6 +32,9 @@ import {
   ServerCog,
   Clock,
   Database,
+  Building2,
+  Check,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -54,13 +57,18 @@ import {
   updateManageEngineAssetSyncSettings,
 } from '../services/api';
 import {
+  ASSET_EXPORT_COLUMN_DEFS,
   buildAssetsInventoryHtmlReport,
   buildAssetTypeAllocationHtmlReport,
   buildSingleAssetCustodyHtmlReport,
   buildUserHandoverHtmlReport,
   downloadAssetsCsv,
   downloadHtmlReport,
+  ESSENTIAL_ASSET_EXPORT_COLUMNS,
+  extractAssetUdfColumns,
   printHtmlViaHiddenFrame,
+  resolveAssetManufacturer,
+  resolveAssetModel,
 } from '../utils/manageEngineAssetsReportExport';
 
 interface ManageEngineAssetsViewProps {
@@ -340,7 +348,11 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [selectedTypeFilter, setSelectedTypeFilter] = useState('');
   const [selectedStateFilter, setSelectedStateFilter] = useState('');
   const [selectedUserFilter, setSelectedUserFilter] = useState('');
-  const [selectedDeptFilter, setSelectedDeptFilter] = useState('');
+  const [selectedDeptFilters, setSelectedDeptFilters] = useState<string[]>([]);
+  const [deptDropdownOpen, setDeptDropdownOpen] = useState(false);
+  const [deptSearchText, setDeptSearchText] = useState('');
+  const [selectedExportColumns, setSelectedExportColumns] = useState<string[] | null>(null);
+  const [exportColsOpen, setExportColsOpen] = useState(false);
   const [sortBy, setSortBy] = useState<AssetSortKey>('name_asc');
   const [workspaceTab, setWorkspaceTab] = useState<AssetWorkspaceTab>('register');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -361,6 +373,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   const [isDetailMaximized, setIsDetailMaximized] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const deptDropdownRef = useRef<HTMLDivElement | null>(null);
+  const exportColsRef = useRef<HTMLDivElement | null>(null);
   const isEnRef = useRef(isEn);
   isEnRef.current = isEn;
   const overviewRef = useRef(overview);
@@ -421,6 +435,32 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       }
     };
   }, []);
+
+  // Close multi-department & export-columns popovers on outside click / Escape
+  useEffect(() => {
+    if (!deptDropdownOpen && !exportColsOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (deptDropdownOpen && deptDropdownRef.current && !deptDropdownRef.current.contains(target)) {
+        setDeptDropdownOpen(false);
+      }
+      if (exportColsOpen && exportColsRef.current && !exportColsRef.current.contains(target)) {
+        setExportColsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDeptDropdownOpen(false);
+        setExportColsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [deptDropdownOpen, exportColsOpen]);
 
   // Load available ManageEngine SDP connectors once when allowed
   useEffect(() => {
@@ -701,6 +741,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
   useEffect(() => {
     if (!selectedConnectorId || !canAccessView) return;
     wasSyncingRef.current = false;
+    setSelectedDeptFilters([]);
+    setDeptDropdownOpen(false);
     void loadAssets({ force: false });
     void refreshSyncStatus(selectedConnectorId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -905,17 +947,66 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     setSelectedTypeFilter('');
     setSelectedStateFilter('');
     setSelectedUserFilter('');
-    setSelectedDeptFilter('');
+    setSelectedDeptFilters([]);
+    setDeptSearchText('');
     if (serverSearchQuery) {
       setServerSearchQuery('');
       void loadAssets({ force: false, silent: Boolean(overview), liveSearch: '' });
     }
   }, [loadAssets, overview, serverSearchQuery]);
 
+  const toggleDepartmentFilter = useCallback((deptName: string) => {
+    const clean = String(deptName || '').trim();
+    if (!clean) return;
+    setSelectedDeptFilters((prev) =>
+      prev.some((d) => d.toLowerCase() === clean.toLowerCase())
+        ? prev.filter((d) => d.toLowerCase() !== clean.toLowerCase())
+        : [...prev, clean]
+    );
+  }, []);
+
+  const noDeptAssetsCount = useMemo(() => {
+    const list = overview?.assets || [];
+    return list.filter((a) => !String(a.department || '').trim()).length;
+  }, [overview?.assets]);
+
+  const availableExportColumns = useMemo(() => {
+    const udfCols = extractAssetUdfColumns(overview?.assets || []);
+    return [...ASSET_EXPORT_COLUMN_DEFS, ...udfCols];
+  }, [overview?.assets]);
+
+  const activeExportColumnKeys = useMemo(() => {
+    if (selectedExportColumns === null) {
+      return availableExportColumns.map((c) => c.key);
+    }
+    const valid = new Set(availableExportColumns.map((c) => c.key));
+    const filtered = selectedExportColumns.filter((k) => valid.has(k));
+    return filtered.length > 0 ? filtered : availableExportColumns.map((c) => c.key);
+  }, [availableExportColumns, selectedExportColumns]);
+
+  const toggleExportColumn = useCallback(
+    (colKey: string) => {
+      const allKeys = availableExportColumns.map((c) => c.key);
+      setSelectedExportColumns((prev) => {
+        const current = prev === null ? allKeys : prev;
+        if (current.includes(colKey)) {
+          if (current.length <= 1) return current;
+          return current.filter((k) => k !== colKey);
+        }
+        return allKeys.filter((k) => current.includes(k) || k === colKey);
+      });
+    },
+    [availableExportColumns]
+  );
+
   // Client-side filtered & sorted assets
   const filteredAssets = useMemo(() => {
     const list = overview?.assets || [];
     const q = searchText.trim().toLowerCase();
+    const deptFilterSet =
+      selectedDeptFilters.length > 0
+        ? new Set(selectedDeptFilters.map((d) => d.toLowerCase()))
+        : null;
 
     const matched = list.filter((a) => {
       if (selectedTypeFilter && a.assetType.toLowerCase() !== selectedTypeFilter.toLowerCase()) {
@@ -931,12 +1022,17 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
           return false;
         }
       }
-      if (selectedDeptFilter && a.department.toLowerCase() !== selectedDeptFilter.toLowerCase()) {
-        return false;
+      if (deptFilterSet) {
+        const assetDept = (a.department || '').trim().toLowerCase();
+        const matchNoDept = deptFilterSet.has('__no_dept__') && !assetDept;
+        if (!matchNoDept && !deptFilterSet.has(assetDept)) {
+          return false;
+        }
       }
 
       if (!q) return true;
       const pastHoldersText = (a.pastHolders || []).join(' ').toLowerCase();
+      const resolvedModelLower = resolveAssetModel(a).toLowerCase();
       if (searchMode === 'user') {
         return (
           a.assignedUser.name.toLowerCase().includes(q) ||
@@ -950,7 +1046,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
           a.assetType.toLowerCase().includes(q) ||
           a.productName.toLowerCase().includes(q) ||
           a.category.toLowerCase().includes(q) ||
-          a.model.toLowerCase().includes(q)
+          resolvedModelLower.includes(q)
         );
       }
       if (searchMode === 'code') {
@@ -970,7 +1066,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
         a.serialNumber.toLowerCase().includes(q) ||
         a.assetType.toLowerCase().includes(q) ||
         a.productName.toLowerCase().includes(q) ||
-        a.model.toLowerCase().includes(q) ||
+        resolvedModelLower.includes(q) ||
         a.manufacturer.toLowerCase().includes(q) ||
         a.assignedUser.name.toLowerCase().includes(q) ||
         (a.assignedUser.email || '').toLowerCase().includes(q) ||
@@ -1000,7 +1096,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     overview?.assets,
     searchMode,
     searchText,
-    selectedDeptFilter,
+    selectedDeptFilters,
     selectedStateFilter,
     selectedTypeFilter,
     selectedUserFilter,
@@ -1139,7 +1235,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     selectedTypeFilter,
     selectedStateFilter,
     selectedUserFilter,
-    selectedDeptFilter,
+    selectedDeptFilters,
     sortBy,
     selectedConnectorId,
   ]);
@@ -1197,13 +1293,18 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     }
     if (selectedTypeFilter) parts.push(`${isEn ? 'Type' : 'نوع'}: ${selectedTypeFilter}`);
     if (selectedStateFilter) parts.push(`${isEn ? 'State' : 'وضعیت'}: ${selectedStateFilter}`);
-    if (selectedDeptFilter) parts.push(`${isEn ? 'Dept' : 'واحد'}: ${selectedDeptFilter}`);
+    if (selectedDeptFilters.length > 0) {
+      const deptLabels = selectedDeptFilters.map((d) =>
+        d === '__no_dept__' ? (isEn ? 'No Department' : 'بدون دپارتمان') : d
+      );
+      parts.push(`${isEn ? 'Departments' : 'دپارتمان‌ها'}: ${deptLabels.join('، ')}`);
+    }
     return parts.join(' · ');
   }, [
     isEn,
     searchMode,
     searchText,
-    selectedDeptFilter,
+    selectedDeptFilters,
     selectedStateFilter,
     selectedTypeFilter,
     selectedUserFilter,
@@ -1211,6 +1312,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
 
   // Context-aware HTML report builder for current view / filter
   const buildContextualHtmlReport = useCallback(() => {
+    const colsArg = selectedExportColumns ?? undefined;
     if (
       (selectedUserFilter && selectedUserFilter !== '__unassigned__') ||
       (searchMode === 'user' && groupedByUser.length === 1 && groupedByUser[0].isAssigned)
@@ -1227,6 +1329,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
             assets: targetGroup.assets,
             isEn,
             connectorName: connectorDisplayName,
+            selectedColumns: colsArg,
           }),
         };
       }
@@ -1244,6 +1347,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
           assets: filteredAssets,
           isEn,
           connectorName: connectorDisplayName,
+          selectedColumns: colsArg,
         }),
       };
     }
@@ -1255,6 +1359,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
         isEn,
         connectorName: connectorDisplayName,
         filterSummary: activeFilterDescription,
+        selectedColumns: colsArg,
       }),
     };
   }, [
@@ -1265,6 +1370,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     groupedByUser,
     isEn,
     searchMode,
+    selectedExportColumns,
     selectedTypeFilter,
     selectedUserFilter,
   ]);
@@ -1302,6 +1408,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       assets: userGroup.assets,
       isEn,
       connectorName: connectorDisplayName,
+      selectedColumns: selectedExportColumns ?? undefined,
     });
     if (mode === 'html') {
       const safe = userGroup.name.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48);
@@ -1325,6 +1432,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       assets: typeGroup.assets,
       isEn,
       connectorName: connectorDisplayName,
+      selectedColumns: selectedExportColumns ?? undefined,
     });
     if (mode === 'html') {
       const safe = typeGroup.typeName.replace(/[^a-z0-9_-]+/gi, '-').slice(0, 48);
@@ -1373,7 +1481,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
       selectedTypeFilter ||
       selectedStateFilter ||
       selectedUserFilter ||
-      selectedDeptFilter ||
+      selectedDeptFilters.length > 0 ||
       serverSearchQuery
   );
 
@@ -1493,6 +1601,98 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
 
             {overview && filteredAssets.length > 0 && (
               <>
+                {/* Export Columns Selector Popover */}
+                <div className="relative" ref={exportColsRef}>
+                  <button
+                    type="button"
+                    onClick={() => setExportColsOpen((v) => !v)}
+                    title={
+                      isEn
+                        ? 'Choose which columns to include in HTML, Print/PDF, and CSV reports'
+                        : 'انتخاب ستون‌های قابل نمایش در گزارش‌های HTML، چاپ/PDF و CSV'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      exportColsOpen
+                        ? 'bg-teal-600/15 border border-teal-500/50 text-teal-500'
+                        : btnSecondaryCls
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-teal-500" />
+                    <span>
+                      {isEn
+                        ? `Columns (${activeExportColumnKeys.length}/${availableExportColumns.length})`
+                        : `ستون‌ها (${activeExportColumnKeys.length}/${availableExportColumns.length})`}
+                    </span>
+                    <ChevronDown className="w-3 h-3 opacity-70" />
+                  </button>
+
+                  {exportColsOpen && (
+                    <div
+                      className={`absolute top-full mt-1.5 ${
+                        isEn ? 'right-0' : 'left-0'
+                      } z-50 w-72 sm:w-80 rounded-xl border shadow-2xl p-3 space-y-2.5 ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+                        <span className="text-xs font-bold">
+                          {isEn ? 'Export Report Columns' : 'ستون‌های گزارش خروجی'}
+                        </span>
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedExportColumns(null)}
+                            className="px-2 py-0.5 rounded bg-teal-500/15 text-teal-500 font-semibold cursor-pointer hover:bg-teal-500/25"
+                          >
+                            {isEn ? 'All' : 'همه'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedExportColumns([...ESSENTIAL_ASSET_EXPORT_COLUMNS])
+                            }
+                            className={`px-2 py-0.5 rounded border cursor-pointer ${btnSecondaryCls}`}
+                          >
+                            {isEn ? 'Essential' : 'اصلی'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="max-h-64 overflow-y-auto grid grid-cols-1 gap-1 pe-1">
+                        {availableExportColumns.map((col) => {
+                          const checked = activeExportColumnKeys.includes(col.key);
+                          return (
+                            <label
+                              key={col.key}
+                              className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
+                                isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800/70'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleExportColumn(col.key)}
+                                  className="rounded border-slate-400 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                                />
+                                <span className="truncate">
+                                  {isEn ? col.labelEn : col.labelFa}
+                                </span>
+                              </span>
+                              {col.isUdf && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 shrink-0">
+                                  UDF
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={handleDownloadContextualHtml}
@@ -1515,7 +1715,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                     downloadAssetsCsv(
                       `manageengine-assets-${new Date().toISOString().slice(0, 10)}`,
                       filteredAssets,
-                      isEn
+                      isEn,
+                      selectedExportColumns ?? undefined
                     );
                     showTimedNotice(
                       isEn ? 'CSV inventory exported.' : 'فایل اکسل CSV با موفقیت دانلود شد.'
@@ -2221,51 +2422,277 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
               </div>
             </div>
 
-            {/* Department & Quick Trace Shortcut Row */}
+            {/* Multi-Department Selector & Quick Trace Shortcut Row */}
             {(overview.facets.departments.length > 0 ||
+              noDeptAssetsCount > 0 ||
               (searchMode === 'code' && filteredAssets.length === 1)) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {overview.facets.departments.length > 0 && (
-                    <select
-                      value={selectedDeptFilter}
-                      onChange={(e) => setSelectedDeptFilter(e.target.value)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
-                      aria-label={isEn ? 'Filter by department' : 'فیلتر دپارتمان'}
+              <div className="flex flex-col gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {(overview.facets.departments.length > 0 || noDeptAssetsCount > 0) && (
+                      <div className="relative" ref={deptDropdownRef}>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDeptDropdownOpen((o) => !o)}
+                            aria-expanded={deptDropdownOpen}
+                            aria-label={
+                              isEn ? 'Filter by departments (multi-select)' : 'انتخاب چند دپارتمان'
+                            }
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                              selectedDeptFilters.length > 0
+                                ? 'bg-teal-600/15 border border-teal-500/50 text-teal-600 dark:text-teal-300'
+                                : inputCls
+                            }`}
+                          >
+                            <Building2 className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                            <span>
+                              {selectedDeptFilters.length === 0
+                                ? isEn
+                                  ? `All Departments (${overview.facets.departments.length})`
+                                  : `همه دپارتمان‌ها (${overview.facets.departments.length})`
+                                : selectedDeptFilters.length === 1
+                                ? selectedDeptFilters[0] === '__no_dept__'
+                                  ? isEn
+                                    ? 'No Department'
+                                    : 'بدون دپارتمان'
+                                  : selectedDeptFilters[0]
+                                : isEn
+                                ? `${selectedDeptFilters.length} Departments Selected`
+                                : `${selectedDeptFilters.length} دپارتمان انتخاب‌شده`}
+                            </span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 opacity-70 transition-transform ${
+                                deptDropdownOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {selectedDeptFilters.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedDeptFilters([])}
+                              title={isEn ? 'Clear selected departments' : 'حذف فیلتر دپارتمان‌ها'}
+                              className={`p-1.5 rounded-lg border cursor-pointer ${btnSecondaryCls}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {deptDropdownOpen && (
+                          <div
+                            className={`absolute top-full mt-1.5 ${
+                              isEn ? 'left-0' : 'right-0'
+                            } z-40 w-80 rounded-xl border shadow-2xl p-2.5 space-y-2 ${
+                              isLightMode
+                                ? 'bg-white border-slate-200 text-slate-900'
+                                : 'bg-slate-900 border-slate-700 text-slate-100'
+                            }`}
+                          >
+                            <div className="relative">
+                              <Search
+                                className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 ${
+                                  isEn ? 'left-2.5' : 'right-2.5'
+                                } ${textMuted}`}
+                              />
+                              <input
+                                type="text"
+                                value={deptSearchText}
+                                onChange={(e) => setDeptSearchText(e.target.value)}
+                                placeholder={
+                                  isEn ? 'Search departments...' : 'جستجو در نام دپارتمان‌ها...'
+                                }
+                                className={`w-full py-1.5 rounded-lg text-xs ${
+                                  isEn ? 'pl-8 pr-2.5' : 'pr-8 pl-2.5'
+                                } ${inputCls}`}
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-[11px] px-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const allNames = overview.facets.departments.map((d) => d.name);
+                                  if (noDeptAssetsCount > 0) allNames.push('__no_dept__');
+                                  setSelectedDeptFilters(allNames);
+                                }}
+                                className="text-teal-500 hover:underline font-semibold cursor-pointer"
+                              >
+                                {isEn ? 'Select All' : 'انتخاب همه'}
+                              </button>
+                              <span className={textMuted}>
+                                {isEn
+                                  ? `${selectedDeptFilters.length} selected`
+                                  : `${selectedDeptFilters.length} انتخاب‌شده`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedDeptFilters([])}
+                                className="text-rose-500 hover:underline font-semibold cursor-pointer"
+                              >
+                                {isEn ? 'Clear All' : 'پاک کردن همه'}
+                              </button>
+                            </div>
+
+                            <div className="max-h-60 overflow-y-auto space-y-0.5 pe-0.5">
+                              {overview.facets.departments
+                                .filter((d) =>
+                                  deptSearchText.trim()
+                                    ? d.name
+                                        .toLowerCase()
+                                        .includes(deptSearchText.trim().toLowerCase())
+                                    : true
+                                )
+                                .map((d) => {
+                                  const checked = selectedDeptFilters.some(
+                                    (x) => x.toLowerCase() === d.name.toLowerCase()
+                                  );
+                                  return (
+                                    <button
+                                      key={d.name}
+                                      type="button"
+                                      onClick={() => toggleDepartmentFilter(d.name)}
+                                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-start transition cursor-pointer ${
+                                        checked
+                                          ? isLightMode
+                                            ? 'bg-teal-50 text-teal-900 font-semibold'
+                                            : 'bg-teal-500/15 text-teal-200 font-semibold'
+                                          : isLightMode
+                                          ? 'hover:bg-slate-100'
+                                          : 'hover:bg-slate-800/70'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-2 min-w-0">
+                                        <span
+                                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                            checked
+                                              ? 'bg-teal-600 border-teal-600 text-white'
+                                              : isLightMode
+                                              ? 'border-slate-300 bg-white'
+                                              : 'border-slate-600 bg-slate-950'
+                                          }`}
+                                        >
+                                          {checked && <Check className="w-3 h-3" />}
+                                        </span>
+                                        <span className="truncate">{d.name}</span>
+                                      </span>
+                                      <span
+                                        className={`font-mono text-[11px] tabular-nums shrink-0 ${textMuted}`}
+                                      >
+                                        {d.count}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+
+                              {noDeptAssetsCount > 0 &&
+                                (!deptSearchText.trim() ||
+                                  (isEn ? 'no department' : 'بدون دپارتمان').includes(
+                                    deptSearchText.trim().toLowerCase()
+                                  )) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleDepartmentFilter('__no_dept__')}
+                                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-start transition cursor-pointer ${
+                                      selectedDeptFilters.includes('__no_dept__')
+                                        ? isLightMode
+                                          ? 'bg-teal-50 text-teal-900 font-semibold'
+                                          : 'bg-teal-500/15 text-teal-200 font-semibold'
+                                        : isLightMode
+                                        ? 'hover:bg-slate-100'
+                                        : 'hover:bg-slate-800/70'
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                          selectedDeptFilters.includes('__no_dept__')
+                                            ? 'bg-teal-600 border-teal-600 text-white'
+                                            : isLightMode
+                                            ? 'border-slate-300 bg-white'
+                                            : 'border-slate-600 bg-slate-950'
+                                        }`}
+                                      >
+                                        {selectedDeptFilters.includes('__no_dept__') && (
+                                          <Check className="w-3 h-3" />
+                                        )}
+                                      </span>
+                                      <span className="truncate italic">
+                                        {isEn ? 'No Department Assigned' : 'بدون دپارتمان'}
+                                      </span>
+                                    </span>
+                                    <span
+                                      className={`font-mono text-[11px] tabular-nums shrink-0 ${textMuted}`}
+                                    >
+                                      {noDeptAssetsCount}
+                                    </span>
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <span className={`font-mono tabular-nums ${textMuted}`}>
+                      {isEn
+                        ? `Showing ${filteredAssets.length} of ${overview.loadedCount} loaded assets`
+                        : `نمایش ${filteredAssets.length} از ${overview.loadedCount} دارایی`}
+                      {serverSearchQuery
+                        ? isEn
+                          ? ` · SDP Server Filter: "${serverSearchQuery}"`
+                          : ` · جستجوی سرور SDP: «${serverSearchQuery}»`
+                        : ''}
+                    </span>
+                  </div>
+
+                  {searchMode === 'code' && filteredAssets.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleInspectAsset(filteredAssets[0])}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
                     >
-                      <option value="">{isEn ? 'All Departments' : 'همه دپارتمان‌ها'}</option>
-                      {overview.facets.departments.map((d) => (
-                        <option key={d.name} value={d.name}>
-                          {d.name} ({d.count})
-                        </option>
-                      ))}
-                    </select>
+                      <History className="w-3.5 h-3.5" />
+                      <span>
+                        {isEn
+                          ? `Inspect Custody History (${filteredAssets[0].assetTag || filteredAssets[0].name})`
+                          : `مشاهده زنجیره تحویل و مالکین قبلی (${filteredAssets[0].assetTag || filteredAssets[0].name})`}
+                      </span>
+                    </button>
                   )}
-                  <span className={`font-mono tabular-nums ${textMuted}`}>
-                    {isEn
-                      ? `Showing ${filteredAssets.length} of ${overview.loadedCount} loaded assets`
-                      : `نمایش ${filteredAssets.length} از ${overview.loadedCount} دارایی`}
-                    {serverSearchQuery
-                      ? isEn
-                        ? ` · SDP Server Filter: "${serverSearchQuery}"`
-                        : ` · جستجوی سرور SDP: «${serverSearchQuery}»`
-                      : ''}
-                  </span>
                 </div>
 
-                {searchMode === 'code' && filteredAssets.length === 1 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleInspectAsset(filteredAssets[0])}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <History className="w-3.5 h-3.5" />
-                    <span>
-                      {isEn
-                        ? `Inspect Custody History (${filteredAssets[0].assetTag || filteredAssets[0].name})`
-                        : `مشاهده زنجیره تحویل و مالکین قبلی (${filteredAssets[0].assetTag || filteredAssets[0].name})`}
+                {/* Active Selected Departments Chip Strip */}
+                {selectedDeptFilters.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className={`font-medium ${textMuted}`}>
+                      {isEn ? 'Selected departments:' : 'دپارتمان‌های انتخاب‌شده:'}
                     </span>
-                  </button>
+                    {selectedDeptFilters.map((dept) => {
+                      const label =
+                        dept === '__no_dept__'
+                          ? isEn
+                            ? 'No Department'
+                            : 'بدون دپارتمان'
+                          : dept;
+                      return (
+                        <button
+                          key={dept}
+                          type="button"
+                          onClick={() => toggleDepartmentFilter(dept)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium cursor-pointer transition ${
+                            isLightMode
+                              ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                              : 'bg-teal-500/15 border-teal-500/35 text-teal-300 hover:bg-teal-500/25'
+                          }`}
+                        >
+                          <span>{label}</span>
+                          <X className="w-3 h-3" />
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
@@ -2402,7 +2829,10 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                             </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
-                            {isEn ? 'Asset Name & Model' : 'نام دارایی و مدل'}
+                            {isEn ? 'Asset Name' : 'نام دارایی'}
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            {isEn ? 'Model / Brand' : 'مدل / سازنده'}
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
                             {isEn ? 'Type / Product' : 'نوع / محصول'}
@@ -2425,48 +2855,61 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {paginatedAssets.map((asset) => (
-                          <tr
-                            key={asset.id}
-                            onClick={() => void handleInspectAsset(asset)}
-                            className={`transition cursor-pointer ${rowHoverCls}`}
-                          >
-                            <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap font-semibold">
-                              <span className="text-teal-500">
-                                {asset.assetTag || asset.barcode || `#${asset.id}`}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 max-w-[260px]">
-                              <div className={`font-semibold truncate ${textPrimary}`}>
-                                {asset.name}
-                              </div>
-                              {(asset.manufacturer || asset.model) && (
-                                <div className={`text-[11px] truncate ${textMuted}`}>
-                                  {[asset.manufacturer, asset.model].filter(Boolean).join(' · ')}
+                        {paginatedAssets.map((asset) => {
+                          const resolvedModel = resolveAssetModel(asset);
+                          const resolvedMfg = resolveAssetManufacturer(asset);
+                          return (
+                            <tr
+                              key={asset.id}
+                              onClick={() => void handleInspectAsset(asset)}
+                              className={`transition cursor-pointer ${rowHoverCls}`}
+                            >
+                              <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap font-semibold">
+                                <span className="text-teal-500">
+                                  {asset.assetTag || asset.barcode || `#${asset.id}`}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 max-w-[230px]">
+                                <div className={`font-semibold truncate ${textPrimary}`}>
+                                  {asset.name}
                                 </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedTypeFilter(asset.assetType);
-                                  setWorkspaceTab('by_type');
-                                }}
-                                className="text-start hover:text-teal-500 cursor-pointer"
-                                title={
-                                  isEn
-                                    ? `See everyone holding "${asset.assetType}"`
-                                    : `مشاهده تمام دارندگان «${asset.assetType}»`
-                                }
-                              >
-                                <div className="font-medium">{asset.assetType}</div>
-                                {asset.productName && asset.productName !== asset.assetType && (
-                                  <div className={`text-[11px] ${textMuted}`}>{asset.productName}</div>
+                                {asset.barcode && asset.barcode !== asset.assetTag && (
+                                  <div className={`text-[10.5px] font-mono truncate ${textMuted}`}>
+                                    {asset.barcode}
+                                  </div>
                                 )}
-                              </button>
-                            </td>
+                              </td>
+                              <td className="py-2.5 px-3 max-w-[210px]">
+                                <div className={`font-medium truncate ${textPrimary}`}>
+                                  {resolvedModel || '—'}
+                                </div>
+                                {resolvedMfg && (
+                                  <div className={`text-[11px] truncate ${textMuted}`}>
+                                    {resolvedMfg}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedTypeFilter(asset.assetType);
+                                    setWorkspaceTab('by_type');
+                                  }}
+                                  className="text-start hover:text-teal-500 cursor-pointer"
+                                  title={
+                                    isEn
+                                      ? `See everyone holding "${asset.assetType}"`
+                                      : `مشاهده تمام دارندگان «${asset.assetType}»`
+                                  }
+                                >
+                                  <div className="font-medium">{asset.assetType}</div>
+                                  {asset.productName && asset.productName !== asset.assetType && (
+                                    <div className={`text-[11px] ${textMuted}`}>{asset.productName}</div>
+                                  )}
+                                </button>
+                              </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               {asset.assignedUser.isAssigned ? (
                                 <button
@@ -2532,26 +2975,27 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                 <span>{asset.state.name}</span>
                               </span>
                             </td>
-                            <td
-                              className="py-2.5 px-3 text-end whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => void handleInspectAsset(asset)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                              <td
+                                className="py-2.5 px-3 text-end whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                <History className="w-3 h-3 text-teal-500" />
-                                <span>{isEn ? 'Custody & Details' : 'سوابق تحویل'}</span>
-                                {(asset.transferCount || 0) > 0 && (
-                                  <span className="font-mono text-[10px] px-1 rounded bg-teal-500/15 text-teal-500">
-                                    {asset.transferCount}
-                                  </span>
-                                )}
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleInspectAsset(asset)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${btnSecondaryCls}`}
+                                >
+                                  <History className="w-3 h-3 text-teal-500" />
+                                  <span>{isEn ? 'Custody & Details' : 'سوابق تحویل'}</span>
+                                  {(asset.transferCount || 0) > 0 && (
+                                    <span className="font-mono text-[10px] px-1 rounded bg-teal-500/15 text-teal-500">
+                                      {asset.transferCount}
+                                    </span>
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -2724,31 +3168,35 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                 <tr className={tableHeaderCls}>
                                   <th className="py-2 px-3 text-start">{isEn ? 'Code / Tag' : 'کد / تگ'}</th>
                                   <th className="py-2 px-3 text-start">{isEn ? 'Asset Name' : 'نام دارایی'}</th>
-                                  <th className="py-2 px-3 text-start">{isEn ? 'Type / Model' : 'نوع / مدل'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Type' : 'نوع'}</th>
+                                  <th className="py-2 px-3 text-start">{isEn ? 'Model' : 'مدل'}</th>
                                   <th className="py-2 px-3 text-start">{isEn ? 'Serial / IP' : 'سریال / IP'}</th>
                                   <th className="py-2 px-3 text-start">{isEn ? 'State' : 'وضعیت'}</th>
                                   <th className="py-2 px-3 text-end">{isEn ? 'Custody' : 'سوابق'}</th>
                                 </tr>
                               </thead>
                               <tbody>
-                                {grp.assets.map((item) => (
-                                  <tr
-                                    key={item.id}
-                                    onClick={() => void handleInspectAsset(item)}
-                                    className={`cursor-pointer ${rowHoverCls}`}
-                                  >
-                                    <td className="py-2 px-3 font-mono font-semibold text-teal-500 whitespace-nowrap">
-                                      {item.assetTag || item.barcode || `#${item.id}`}
-                                    </td>
-                                    <td className="py-2 px-3 font-semibold">{item.name}</td>
-                                    <td className="py-2 px-3">
-                                      {item.assetType}
-                                      {item.model ? ` · ${item.model}` : ''}
-                                    </td>
-                                    <td className="py-2 px-3 font-mono">
-                                      {item.serialNumber || '—'}
-                                      {item.ipAddress ? ` · ${item.ipAddress}` : ''}
-                                    </td>
+                                {grp.assets.map((item) => {
+                                  const itemModel = resolveAssetModel(item);
+                                  const itemMfg = resolveAssetManufacturer(item);
+                                  return (
+                                    <tr
+                                      key={item.id}
+                                      onClick={() => void handleInspectAsset(item)}
+                                      className={`cursor-pointer ${rowHoverCls}`}
+                                    >
+                                      <td className="py-2 px-3 font-mono font-semibold text-teal-500 whitespace-nowrap">
+                                        {item.assetTag || item.barcode || `#${item.id}`}
+                                      </td>
+                                      <td className="py-2 px-3 font-semibold">{item.name}</td>
+                                      <td className="py-2 px-3">{item.assetType}</td>
+                                      <td className="py-2 px-3">
+                                        {[itemMfg, itemModel].filter(Boolean).join(' · ') || '—'}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono">
+                                        {item.serialNumber || '—'}
+                                        {item.ipAddress ? ` · ${item.ipAddress}` : ''}
+                                      </td>
                                     <td className="py-2 px-3 whitespace-nowrap">
                                       <span
                                         className={`inline-flex items-center gap-1.5 font-semibold ${stateTextTone(
@@ -2771,7 +3219,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                                       </span>
                                     </td>
                                   </tr>
-                                ))}
+                                );
+                              })}
                               </tbody>
                             </table>
                           </div>

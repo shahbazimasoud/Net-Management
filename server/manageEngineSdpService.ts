@@ -2993,8 +2993,28 @@ function normalizeSdpAsset(raw: any): SdpAssetItem {
   ).trim();
   const barcode = String(raw?.barcode ?? raw?.asset_tag ?? '').trim();
   const serialNumber = String(
-    raw?.serial_number ?? raw?.serial_no ?? raw?.serial ?? raw?.service_tag ?? ''
+    raw?.serial_number ??
+      raw?.serial_no ??
+      raw?.serial ??
+      raw?.service_tag ??
+      raw?.workstation?.serial_number ??
+      raw?.workstation?.service_tag ??
+      ''
   ).trim();
+
+  const udfPairs: Array<{ key: string; label: string; value: string }> = [];
+  if (raw?.udf_fields && typeof raw.udf_fields === 'object') {
+    for (const [k, v] of Object.entries(raw.udf_fields)) {
+      const formatted = extractSdpNamedValue(v);
+      if (formatted) {
+        udfPairs.push({
+          key: k,
+          label: prettifyUdfKey(k) || k,
+          value: formatted,
+        });
+      }
+    }
+  }
 
   const productName = extractSdpNamedValue(raw?.product) || String(raw?.product_name || '').trim();
   const productTypeName =
@@ -3008,13 +3028,33 @@ function normalizeSdpAsset(raw: any): SdpAssetItem {
     productTypeName;
 
   const assetType = (productTypeName || categoryName || productName || 'Unclassified').trim();
+  const udfManufacturer = udfPairs.find((u) =>
+    /\b(manufacturer|make|brand|سازنده|برند)\b/i.test(`${u.key} ${u.label}`)
+  );
   const manufacturer =
     extractSdpNamedValue(raw?.manufacturer) ||
     extractSdpNamedValue(raw?.product?.manufacturer) ||
+    extractSdpNamedValue(raw?.workstation?.manufacturer) ||
+    extractSdpNamedValue(raw?.hardware?.manufacturer) ||
+    udfManufacturer?.value ||
     extractSdpNamedValue(raw?.vendor);
+
+  const udfModel = udfPairs.find((u) => /\b(model|مدل)\b/i.test(`${u.key} ${u.label}`));
+  const distinctProductModel =
+    productName && productName.toLowerCase() !== assetType.toLowerCase() ? productName : '';
   const model =
     extractSdpNamedValue(raw?.model) ||
-    String(raw?.product?.part_no ?? '').trim();
+    extractSdpNamedValue(raw?.model_no) ||
+    extractSdpNamedValue(raw?.model_name) ||
+    extractSdpNamedValue(raw?.product_model) ||
+    extractSdpNamedValue(raw?.workstation?.model) ||
+    extractSdpNamedValue(raw?.workstation?.model_no) ||
+    extractSdpNamedValue(raw?.hardware?.model) ||
+    extractSdpNamedValue(raw?.computer?.model) ||
+    String(raw?.product?.part_no ?? '').trim() ||
+    distinctProductModel ||
+    udfModel?.value ||
+    '';
 
   const stateObj =
     raw?.state && typeof raw.state === 'object'
@@ -3104,20 +3144,6 @@ function normalizeSdpAsset(raw: any): SdpAssetItem {
   ).trim();
   const ciId = String(raw?.ci?.id ?? raw?.ci_id ?? '').trim();
   const description = htmlToSafePlainText(raw?.description ?? raw?.comments ?? '', 2000);
-
-  const udfPairs: Array<{ key: string; label: string; value: string }> = [];
-  if (raw?.udf_fields && typeof raw.udf_fields === 'object') {
-    for (const [k, v] of Object.entries(raw.udf_fields)) {
-      const formatted = extractSdpNamedValue(v);
-      if (formatted) {
-        udfPairs.push({
-          key: k,
-          label: prettifyUdfKey(k) || k,
-          value: formatted,
-        });
-      }
-    }
-  }
 
   return {
     id,
@@ -4140,8 +4166,23 @@ export async function getManageEngineAssetsOverviewFromDb(params: {
     const pastHolders = cs
       ? cs.pastHolders.filter((h) => h.toLowerCase() !== currentHolderLower)
       : [];
+    const udfList = Array.isArray(a.udfPairs) ? a.udfPairs : [];
+    const resolvedModel =
+      String(a.model || '').trim() ||
+      (a.productName && a.productName.toLowerCase() !== String(a.assetType || '').toLowerCase()
+        ? String(a.productName).trim()
+        : '') ||
+      udfList.find((u) => /\b(model|مدل)\b/i.test(`${u.key} ${u.label}`))?.value ||
+      '';
+    const resolvedManufacturer =
+      String(a.manufacturer || '').trim() ||
+      udfList.find((u) => /\b(manufacturer|make|brand|سازنده|برند)\b/i.test(`${u.key} ${u.label}`))?.value ||
+      String(a.vendor || '').trim() ||
+      '';
     return {
       ...a,
+      model: resolvedModel,
+      manufacturer: resolvedManufacturer,
       pastHolders,
       transferCount: cs?.transferCount ?? 0,
     };

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.573.1';
+export const APP_VERSION = '1.574.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.574.0',
+    releaseDate: '2026-12-08',
+    type: 'minor',
+    title: 'پشتیبانی از انتخاب چند دپارتمان همزمان و تکمیل ستون‌های گزارش خروجی دارایی‌ها (مدل، برند، بارکد، سریال و فیلدهای سفارشی)',
+    title_en: 'Add Multi-Department Filter and Complete Customizable Export Columns (Model, Manufacturer, Barcode, Serial & UDFs) in ManageEngine Assets',
+    changes: [
+      'افزودن فیلتر **انتخاب چند دپارتمان همزمان** در صفحه **`ManageEngine Assets`** (`ManageEngineAssetsView.tsx`) با قابلیت جستجوی سریع دپارتمان، انتخاب همه / پاک کردن، فیلتر اقلام بدون دپارتمان و نمایش چیپ‌های قابل حذف در نوار فیلترها و گزارش‌های خروجی.',
+      'استخراج جامع **مدل (`Model`)**، **سازنده (`Manufacturer`)** و **شماره سریال** تجهیزات در **`server/manageEngineSdpService.ts`** و کش دیتابیس (`raw.model`, `workstation.model`, `hardware.model`, `product.name`, `udf_fields`) و افزودن ستون اختصاصی مدل/برند در جداول ثبت دارایی و نمای کاربران.',
+      'توسعه موتور خروجی **HTML / چاپ PDF / CSV** در **`manageEngineAssetsReportExport.ts`** به ۲۶ ستون استاندارد کامل (کد دارایی، بارکد، نام، نوع، دسته‌بندی، محصول، سازنده، **مدل**، شماره سریال، وضعیت، تحویل‌گیرنده فعلی، ایمیل، دپارتمان، سایت، مکان، فروشنده، IP، MAC، تاریخ خرید، پایان گارانتی، قیمت، دارندگان قبلی، تعداد جابجایی، آخرین تغییر، توضیحات و شناسه) به همراه فیلدهای سفارشی (UDF) و منوی تعاملی انتخاب ستون‌های خروجی.'
+    ],
+    changes_en: [
+      'Replaced the single-department dropdown in **`ManageEngineAssetsView.tsx`** with a searchable **Multi-Department filter** supporting simultaneous selection of multiple departments, Select All / Clear All, unassigned department filtering, and removable active chips.',
+      'Enhanced **Model**, **Manufacturer**, and **Serial Number** extraction in **`server/manageEngineSdpService.ts`** (including live normalization and cached database hydration from `workstation.model`, `hardware.model`, `product.name`, and SDP custom UDFs) and surfaced dedicated Model/Brand columns in Asset Register and By User tables.',
+      'Upgraded **`manageEngineAssetsReportExport.ts`** (HTML, Print/PDF, and CSV exports) to include 26 comprehensive standard columns (Asset Tag, Barcode, Name, Asset Type, Category, Product, Manufacturer, **Model**, Serial Number, State, Current Holder, Custodian Email, Department, Site, Location, Vendor, IP, MAC, Acquisition Date, Warranty Expiry, Cost, Previous Holders, Transfers, Last Updated, Description, Asset ID) plus dynamic SDP UDF fields and an interactive **Export Columns** selector popover.'
+    ]
+  },
   {
     version: '1.573.1',
     releaseDate: '2026-12-08',
