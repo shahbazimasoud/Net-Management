@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.573.0';
+export const APP_VERSION = '1.573.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.573.1',
+    releaseDate: '2026-12-08',
+    type: 'patch',
+    title: 'رفع خطای 500 هنگام ورود به صفحه VoIP Imagicle و اصلاح اتصال داک مودال بازرس کاربر',
+    title_en: 'Fix HTTP 500 Render Crash on VoIP Imagicle Page and Align User Inspector Modal Docking',
+    changes: [
+      'رفع خطای رندر **`VoipImagicleView.tsx`** (علت کرش بلافاصله پس از ورود به صفحه **`VOIP -> Imagicle`** و نمایش صفحه خطای ۵۰۰): اصلاح فراخوانی **`useModalDock()`** جهت استفاده از متدهای واقعی کانتکست (**`dockModal`، `undockModal`، `isDocked` و `restoreModal`**) به‌جای ویژگی‌های تعریف‌نشده (`minimizedModals`، `minimizeModal`، `closeDockedModal` و `restoreRequest`).',
+      'همگام‌سازی کامل بستن، مینیمایز و بازیابی مودال بررسی ۳۶۰ درجه کاربر ایمجیکل با نوار داک پایین صفحه (`ToolsDock`).'
+    ],
+    changes_en: [
+      'Fixed the immediate render crash (triggering ErrorBoundary 500 page) when navigating to **`VOIP -> Imagicle`** in **`src/components/VoipImagicleView.tsx`**: updated **`useModalDock()`** destructuring and lifecycle handlers to use the actual context API (**`dockModal`**, **`undockModal`**, **`isDocked`**, **`restoreModal`**) instead of non-existent properties.',
+      'Aligned closing, minimizing, and restoring of the Imagicle Single-User 360° Inspector modal with **`ToolsDock`**.'
+    ]
+  },
   {
     version: '1.573.0',
     releaseDate: '2026-12-08',

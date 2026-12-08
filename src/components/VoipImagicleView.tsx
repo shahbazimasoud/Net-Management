@@ -497,7 +497,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   currentUser,
   onNavigateToApiSettings,
 }) => {
-  const { minimizedModals, minimizeModal, closeDockedModal, restoreRequest } = useModalDock();
+  const { dockModal, undockModal, isDocked, restoreModal } = useModalDock();
 
   const [cacheState, setCacheState] = useState(() => getImagicleSessionSnapshot());
   useEffect(() => subscribeImagicleCache(() => setCacheState(getImagicleSessionSnapshot())), []);
@@ -612,12 +612,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     cacheState.pollIntervalMs,
   ]);
 
-  // Restore User Inspector modal from ToolsDock if minimized
+  // Ensure docked entry is cleared whenever the inspector modal is open
   useEffect(() => {
-    if (restoreRequest && restoreRequest.id === 'voip-imagicle-user-inspector') {
-      setIsUserModalOpen(true);
+    if (isUserModalOpen) {
+      undockModal('voip-imagicle-user-inspector');
     }
-  }, [restoreRequest]);
+  }, [isUserModalOpen, undockModal]);
 
   // Keep user detail synced when selectedUserKey changes
   const activeUserBucketKey = useMemo(
@@ -639,7 +639,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       setImagicleSelection({ selectedUserKey: cleanKey });
       setUserCallFilter('');
       setIsUserModalOpen(true);
-      closeDockedModal('voip-imagicle-user-inspector');
+      undockModal('voip-imagicle-user-inspector');
       void fetchImagicleUserBucket({
         connectorId: cacheState.selectedConnectorId,
         userKey: cleanKey,
@@ -655,19 +655,27 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       cacheState.customFrom,
       cacheState.customTo,
       cacheState.endpointOverride,
-      closeDockedModal,
+      undockModal,
     ]
   );
 
   const handleMinimizeUserModal = () => {
     const label = userDetail?.user.displayName || cacheState.selectedUserKey || 'User';
-    minimizeModal({
+    setIsUserModalOpen(false);
+    dockModal({
       id: 'voip-imagicle-user-inspector',
-      title: isEn ? `VoIP User: ${label}` : `گزارش کاربر VoIP: ${label}`,
+      labelEn: `VoIP User: ${label}`,
+      labelFa: `گزارش کاربر VoIP: ${label}`,
       category: 'tools',
       ownerTab: 'voip-imagicle',
+      onRestore: () => setIsUserModalOpen(true),
+      onClose: () => setIsUserModalOpen(false),
     });
+  };
+
+  const handleCloseUserModal = () => {
     setIsUserModalOpen(false);
+    undockModal('voip-imagicle-user-inspector');
   };
 
   const handleRefresh = () => {
@@ -1017,9 +1025,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     }
   };
 
-  const isMinimizedUserInspector = minimizedModals.some(
-    (m) => m.id === 'voip-imagicle-user-inspector'
-  );
+  const isMinimizedUserInspector = isDocked('voip-imagicle-user-inspector');
 
   return (
     <div
@@ -2421,8 +2427,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              closeDockedModal('voip-imagicle-user-inspector');
-              setIsUserModalOpen(true);
+              restoreModal('voip-imagicle-user-inspector');
             }}
             className="text-sky-500 font-semibold hover:underline cursor-pointer"
           >
@@ -2439,7 +2444,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               isUserModalMaximized ? 'p-0' : 'p-3 sm:p-6'
             } ${isLightMode ? 'bg-slate-900/45' : 'bg-black/70'} backdrop-blur-xs`}
             dir={isEn ? 'ltr' : 'rtl'}
-            onClick={() => setIsUserModalOpen(false)}
+            onClick={handleCloseUserModal}
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -2567,7 +2572,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsUserModalOpen(false)}
+                      onClick={handleCloseUserModal}
                       title={isEn ? 'Close' : 'بستن'}
                       className={`p-1.5 rounded-lg border cursor-pointer transition ${
                         isLightMode

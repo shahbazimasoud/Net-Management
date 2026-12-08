@@ -1,7 +1,7 @@
 {
   "name": "nettopology",
   "private": true,
-  "version": "1.573.0",
+  "version": "1.573.1",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
