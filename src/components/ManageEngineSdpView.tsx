@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   Bookmark,
   Calendar,
   Check,
@@ -8,14 +10,18 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   ExternalLink,
   Filter,
   FolderKanban,
   Headphones,
+  History,
   Layers,
   Loader2,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Pin,
   Plus,
   Printer,
@@ -25,6 +31,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   StickyNote,
   UserCheck,
@@ -47,6 +54,7 @@ import {
   ManageEngineSdpFilterState,
   ManageEngineSdpSavedPreset,
   ManageEngineSdpUserPreferences,
+  SdpApprovalState,
   SdpConnectorSummary,
   SdpOverviewPayload,
   SdpStatusBucket,
@@ -223,6 +231,82 @@ function getStatusBadgeClasses(bucket: SdpStatusBucket, isLightMode: boolean): s
       return isLightMode
         ? 'bg-teal-50 text-teal-700 border-teal-200'
         : 'bg-teal-500/15 text-teal-300 border-teal-500/30';
+  }
+}
+
+function getApprovalVisualMeta(
+  state: SdpApprovalState | undefined,
+  rawLabel: string | undefined,
+  isLightMode: boolean,
+  isEn: boolean
+): {
+  label: string;
+  dotColor: string;
+  pingColor: string;
+  pillCls: string;
+  shouldBlink: boolean;
+} {
+  switch (state) {
+    case 'approved':
+      return {
+        label: rawLabel || (isEn ? 'Approved' : 'تایید شده'),
+        dotColor: 'bg-emerald-500',
+        pingColor: 'bg-emerald-400',
+        pillCls: isLightMode
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
+        shouldBlink: true,
+      };
+    case 'pending':
+      return {
+        label: rawLabel || (isEn ? 'Pending Approval' : 'در انتظار تایید'),
+        dotColor: 'bg-amber-500',
+        pingColor: 'bg-amber-400',
+        pillCls: isLightMode
+          ? 'bg-amber-50 border-amber-300 text-amber-800'
+          : 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+        shouldBlink: true,
+      };
+    case 'rejected':
+      return {
+        label: rawLabel || (isEn ? 'Rejected' : 'رد شده / عدم تایید'),
+        dotColor: 'bg-rose-500',
+        pingColor: 'bg-rose-400',
+        pillCls: isLightMode
+          ? 'bg-rose-50 border-rose-300 text-rose-800'
+          : 'bg-rose-500/15 border-rose-500/40 text-rose-300',
+        shouldBlink: true,
+      };
+    case 'not_sent':
+      return {
+        label: rawLabel || (isEn ? 'Not Sent for Approval' : 'ارسال نشده برای تایید'),
+        dotColor: 'bg-sky-500',
+        pingColor: 'bg-sky-400',
+        pillCls: isLightMode
+          ? 'bg-sky-50 border-sky-200 text-sky-800'
+          : 'bg-sky-500/15 border-sky-500/35 text-sky-300',
+        shouldBlink: true,
+      };
+    case 'none':
+      return {
+        label: rawLabel || (isEn ? 'No Approval Required' : 'بدون نیاز به تایید'),
+        dotColor: 'bg-slate-400',
+        pingColor: 'bg-slate-400',
+        pillCls: isLightMode
+          ? 'bg-slate-100 border-slate-200 text-slate-700'
+          : 'bg-slate-800 border-slate-700 text-slate-300',
+        shouldBlink: true,
+      };
+    default:
+      return {
+        label: rawLabel || (isEn ? 'Checking approval...' : 'در حال بررسی وضعیت تایید...'),
+        dotColor: 'bg-slate-400',
+        pingColor: 'bg-slate-400',
+        pillCls: isLightMode
+          ? 'bg-slate-100 border-slate-200 text-slate-600'
+          : 'bg-slate-800 border-slate-700 text-slate-400',
+        shouldBlink: false,
+      };
   }
 }
 
@@ -519,6 +603,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const [ticketDetail, setTicketDetail] = useState<SdpTicketDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'details' | 'approvals' | 'history'>('details');
+  const [isDrawerMaximized, setIsDrawerMaximized] = useState(false);
 
   // Ticket Triage Mutation State inside Drawer
   const [editStatusName, setEditStatusName] = useState('');
@@ -1016,6 +1102,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       setTicketDetail(null);
       setDetailError(null);
       setDrawerFeedback(null);
+      setDrawerTab('details');
       setReplyContent('');
       setEditStatusName(ticket.status.name);
       setEditTechId(ticket.technician.isUnassigned ? '__unassigned__' : ticket.technician.id);
@@ -1024,6 +1111,17 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       try {
         const res = await fetchManageEngineSdpTicketDetail(ticket.id, activeConnectorId);
         setTicketDetail(res.detail);
+        setSelectedTicketSummary(res.detail.ticket);
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                tickets: prev.tickets.map((row) =>
+                  row.id === res.detail.ticket.id ? res.detail.ticket : row
+                ),
+              }
+            : prev
+        );
         setEditStatusName(res.detail.ticket.status.name);
         setEditTechId(
           res.detail.ticket.technician.isUnassigned ? '__unassigned__' : res.detail.ticket.technician.id
@@ -2456,8 +2554,21 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                 </div>
                               )}
                             </>
+                          ) : tk.hasConversation || tk.hasNotes ? (
+                            <span className="inline-flex items-center gap-1 text-teal-500 font-sans text-[11px] font-medium">
+                              <MessageSquare className="w-3 h-3 shrink-0" />
+                              <span>
+                                {tk.hasConversation
+                                  ? isEn
+                                    ? 'Has conversation'
+                                    : 'دارای مکاتبه'
+                                  : isEn
+                                  ? 'Has notes'
+                                  : 'دارای یادداشت'}
+                              </span>
+                            </span>
                           ) : (
-                            <span className="text-amber-500 text-[11px]">
+                            <span className="text-amber-500 font-sans text-[11px]">
                               {isEn ? 'No response yet' : 'بدون پاسخ'}
                             </span>
                           )}
@@ -2526,653 +2637,1195 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         </>
       )}
 
-      {/* Ticket Detail & Response Slide-Over Drawer */}
-      {selectedTicketSummary && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-[2px]"
-          onClick={() => setSelectedTicketSummary(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-2xl h-full overflow-y-auto border-s shadow-2xl flex flex-col ${
-              isLightMode
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-slate-900 border-slate-800 text-slate-100'
-            }`}
-          >
-            {/* Drawer Header */}
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 sticky top-0 z-10 bg-inherit">
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-xs font-bold text-teal-500">
-                    #{selectedTicketSummary.displayId}
-                  </span>
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
-                      selectedTicketSummary.status.bucket,
-                      isLightMode
-                    )}`}
-                  >
-                    {selectedTicketSummary.status.name}
-                  </span>
-                  {selectedTicketSummary.isOverdue && !selectedTicketSummary.status.isClosed && (
-                    <span className="text-[11px] font-semibold text-rose-500">
-                      {isEn ? 'SLA Overdue' : 'تاخیر SLA'}
-                    </span>
-                  )}
-                </div>
-                <h3 className={`text-base font-bold leading-snug ${textPrimary}`}>
-                  {selectedTicketSummary.subject}
-                </h3>
-                <div className={`text-xs flex flex-wrap items-center gap-x-2 ${textMuted}`}>
-                  <span>
-                    {isEn ? 'Requester:' : 'درخواست‌کننده:'}{' '}
-                    <strong className={textPrimary}>{selectedTicketSummary.requester.name}</strong>
-                    {selectedTicketSummary.requester.email
-                      ? ` (${selectedTicketSummary.requester.email})`
-                      : ''}
-                  </span>
-                  {selectedTicketSummary.group.name !== '-' && (
-                    <span>· {selectedTicketSummary.group.name}</span>
-                  )}
-                </div>
-              </div>
+      {/* Ticket Detail & Response Slide-Over Drawer (Portaled above Navbar & respecting bottom-8 footer clearance) */}
+      {selectedTicketSummary &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          (() => {
+            const activeApprovalState =
+              ticketDetail?.approvalSummary?.state ?? selectedTicketSummary.approvalStatus?.state;
+            const activeApprovalLabel =
+              ticketDetail?.approvalSummary?.statusName ?? selectedTicketSummary.approvalStatus?.label;
+            const approvalMeta = getApprovalVisualMeta(
+              activeApprovalState,
+              activeApprovalLabel,
+              isLightMode,
+              isEn
+            );
+            const activeTicket = ticketDetail?.ticket ?? selectedTicketSummary;
 
-              <button
-                type="button"
+            return (
+              <div
+                dir={isEn ? 'ltr' : 'rtl'}
+                className="fixed top-0 left-0 right-0 bottom-8 z-[9999] flex justify-end bg-slate-950/65 backdrop-blur-[2px]"
                 onClick={() => setSelectedTicketSummary(null)}
-                className={`p-1.5 rounded-lg border transition cursor-pointer shrink-0 ${
-                  isLightMode
-                    ? 'border-slate-200 text-slate-500 hover:bg-slate-100'
-                    : 'border-slate-700 text-slate-400 hover:bg-slate-800'
-                }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-5 flex-1">
-              {/* Key Timestamps + Cross-Navigation */}
-              <div className={`grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl border p-3.5 ${subSurfaceBg}`}>
-                <div>
-                  <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Created' : 'تاریخ ایجاد'}</div>
-                  <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
-                    {formatDateTime(
-                      selectedTicketSummary.createdAt,
-                      selectedTicketSummary.createdDisplay,
-                      isEn
-                    )}
-                  </div>
-                </div>
-                <div>
-                  <div className={`text-[11px] ${textMuted}`}>
-                    {isEn ? 'Last Response' : 'آخرین پاسخ'}
-                  </div>
-                  <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
-                    {selectedTicketSummary.lastResponseAt || selectedTicketSummary.lastResponseDisplay
-                      ? formatDateTime(
-                          selectedTicketSummary.lastResponseAt,
-                          selectedTicketSummary.lastResponseDisplay,
-                          isEn
-                        )
-                      : isEn
-                      ? 'No response yet'
-                      : 'بدون پاسخ'}
-                  </div>
-                </div>
-                <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-2">
-                  {onInvestigateAdUser && selectedTicketSummary.requester.name !== '-' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const candidate =
-                          selectedTicketSummary.requester.email?.split('@')[0] ||
-                          selectedTicketSummary.requester.name;
-                        setSelectedTicketSummary(null);
-                        onInvestigateAdUser(candidate);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
-                          : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
-                      }`}
-                    >
-                      <ExternalLink className="w-3 h-3 text-teal-500" />
-                      <span>{isEn ? 'Check Requester AD' : 'بررسی کاربر در AD'}</span>
-                    </button>
-                  )}
-                  {onNavigateToHelpdeskUsers && !onInvestigateAdUser && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTicketSummary(null);
-                        onNavigateToHelpdeskUsers();
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
-                          : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
-                      }`}
-                    >
-                      <ExternalLink className="w-3 h-3 text-teal-500" />
-                      <span>{isEn ? 'AD Support' : 'پشتیبانی کاربران AD'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Feedback Banner */}
-              {drawerFeedback && (
                 <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
-                    drawerFeedback.ok
-                      ? isLightMode
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                      : isLightMode
-                      ? 'bg-rose-50 border-rose-200 text-rose-800'
-                      : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                  onClick={(e) => e.stopPropagation()}
+                  className={`w-full ${
+                    isDrawerMaximized ? 'max-w-full' : 'max-w-2xl'
+                  } h-full border-s shadow-2xl flex flex-col overflow-hidden transition-all duration-150 ${
+                    isLightMode
+                      ? 'bg-white border-slate-200 text-slate-900'
+                      : 'bg-slate-900 border-slate-800 text-slate-100'
                   }`}
                 >
-                  {drawerFeedback.ok ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
-                  )}
-                  <span>{drawerFeedback.text}</span>
-                </div>
-              )}
+                  {/* Solid Sticky Drawer Header */}
+                  <div
+                    className={`px-5 py-3.5 border-b flex items-start justify-between gap-3 shrink-0 ${
+                      isLightMode
+                        ? 'bg-white border-slate-200'
+                        : 'bg-slate-900 border-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-teal-500">
+                          #{activeTicket.displayId}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
+                            activeTicket.status.bucket,
+                            isLightMode
+                          )}`}
+                        >
+                          {activeTicket.status.name}
+                        </span>
+                        {activeTicket.isOverdue && !activeTicket.status.isClosed && (
+                          <span className="text-[11px] font-semibold text-rose-500">
+                            {isEn ? 'SLA Overdue' : 'تاخیر SLA'}
+                          </span>
+                        )}
+                        {/* Live Blinking Approval Status Indicator right in header strip */}
+                        <button
+                          type="button"
+                          onClick={() => setDrawerTab('approvals')}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-semibold cursor-pointer transition hover:opacity-90 ${approvalMeta.pillCls}`}
+                          title={isEn ? 'View Approvals tab' : 'مشاهده تب تاییدیه‌ها'}
+                        >
+                          <span className="relative flex h-2 w-2 shrink-0">
+                            {approvalMeta.shouldBlink && (
+                              <span
+                                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
+                              />
+                            )}
+                            <span
+                              className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
+                            />
+                          </span>
+                          <span>{approvalMeta.label}</span>
+                        </button>
+                      </div>
+                      <h3 className={`text-base font-bold leading-snug ${textPrimary}`}>
+                        {activeTicket.subject}
+                      </h3>
+                      <div className={`text-xs flex flex-wrap items-center gap-x-2 ${textMuted}`}>
+                        <span>
+                          {isEn ? 'Requester:' : 'درخواست‌کننده:'}{' '}
+                          <strong className={textPrimary}>{activeTicket.requester.name}</strong>
+                          {activeTicket.requester.email
+                            ? ` (${activeTicket.requester.email})`
+                            : ''}
+                        </span>
+                        {activeTicket.group.name !== '-' && (
+                          <span>· {activeTicket.group.name}</span>
+                        )}
+                      </div>
+                    </div>
 
-              {/* Quick Triage Assignment / Status / Priority Bar */}
-              {effectiveCanManage && overview && (
-                <div className={`rounded-xl border p-3.5 space-y-3 ${subSurfaceBg}`}>
-                  <div className={`text-xs font-semibold ${textPrimary}`}>
-                    {isEn ? 'Quick Ticket Update' : 'بروزرسانی سریع وضعیت و کارشناس'}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                        {isEn ? 'Status' : 'وضعیت'}
-                      </label>
-                      <select
-                        value={editStatusName}
-                        onChange={(e) => setEditStatusName(e.target.value)}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsDrawerMaximized((prev) => !prev)}
+                        title={
+                          isDrawerMaximized
+                            ? isEn
+                              ? 'Restore Drawer Size'
+                              : 'حالت عادی'
+                            : isEn
+                            ? 'Expand Full Width'
+                            : 'بزرگ‌نمایی تمام‌عرض'
+                        }
+                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                          isLightMode
+                            ? 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                        }`}
                       >
-                        {overview.facets.statuses.map((s) => (
-                          <option key={s.name} value={s.name}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                        {isEn ? 'Technician' : 'کارشناس'}
-                      </label>
-                      <select
-                        value={editTechId}
-                        onChange={(e) => setEditTechId(e.target.value)}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                        {isDrawerMaximized ? (
+                          <Minimize2 className="w-4 h-4" />
+                        ) : (
+                          <Maximize2 className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTicketSummary(null)}
+                        title={isEn ? 'Close' : 'بستن'}
+                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                          isLightMode
+                            ? 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                        }`}
                       >
-                        <option value="__unassigned__">
-                          {isEn ? 'Unassigned' : 'بدون کارشناس'}
-                        </option>
-                        {overview.facets.technicians.map((t) => (
-                          <option key={t.id || t.name} value={t.id || t.name}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                        {isEn ? 'Priority' : 'اولویت'}
-                      </label>
-                      <select
-                        value={editPriorityName}
-                        onChange={(e) => setEditPriorityName(e.target.value)}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
-                      >
-                        <option value="">{isEn ? 'Keep current' : 'بدون تغییر'}</option>
-                        {overview.facets.priorities.map((p) => (
-                          <option key={p.name} value={p.name}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex justify-end">
+
+                  {/* Drawer Sub-Navigation Tabs */}
+                  <div
+                    className={`px-5 border-b flex items-center gap-1.5 overflow-x-auto shrink-0 ${
+                      isLightMode
+                        ? 'bg-slate-50/90 border-slate-200'
+                        : 'bg-slate-950/70 border-slate-800'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => void handleSaveTicketChanges()}
-                      disabled={updatingTicket}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      onClick={() => setDrawerTab('details')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
+                        drawerTab === 'details'
+                          ? 'border-teal-500 text-teal-500'
+                          : isLightMode
+                          ? 'border-transparent text-slate-500 hover:text-slate-800'
+                          : 'border-transparent text-slate-400 hover:text-slate-200'
+                      }`}
                     >
-                      {updatingTicket ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      <span>{isEn ? 'Apply Changes' : 'اعمال تغییرات در SDP'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Full Ticket Description & Conversations */}
-              {detailLoading ? (
-                <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
-                  <span>
-                    {isEn ? 'Loading description, conversations & notes...' : 'در حال دریافت متن و تاریخچه مکاتبات...'}
-                  </span>
-                </div>
-              ) : detailError ? (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
-                  {detailError}
-                </div>
-              ) : (
-                ticketDetail && (
-                  <>
-                    {/* Initial Description */}
-                    <div className="space-y-1.5">
-                      <div className={`text-xs font-semibold ${textPrimary}`}>
-                        {isEn ? 'Description' : 'شرح درخواست'}
-                      </div>
-                      <div
-                        className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${subSurfaceBg}`}
-                      >
-                        {ticketDetail.description || (isEn ? 'No description provided.' : 'توضیحاتی ثبت نشده است.')}
-                      </div>
-                    </div>
-
-                    {/* Resolution (if present) */}
-                    {ticketDetail.resolution && ticketDetail.resolution.content && (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-semibold text-emerald-500 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{isEn ? 'Resolution' : 'راه‌حل ثبت‌شده'}</span>
-                          {ticketDetail.resolution.submittedBy && (
-                            <span className={`font-normal ${textMuted}`}>
-                              · {ticketDetail.resolution.submittedBy}
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Details & Conversations' : 'جزئیات و مکاتبات'}</span>
+                      {ticketDetail && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
                             isLightMode
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
+                              ? 'bg-slate-200/80 text-slate-700'
+                              : 'bg-slate-800 text-slate-300'
                           }`}
                         >
-                          {ticketDetail.resolution.content}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Conversations & Internal Notes Timeline */}
-                    <div className="space-y-3">
-                      <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
-                        <MessageSquare className="w-3.5 h-3.5 text-teal-500" />
-                        <span>
-                          {isEn
-                            ? `Conversations (${ticketDetail.conversations.length}) & Notes (${ticketDetail.notes.length})`
-                            : `مکاتبات (${ticketDetail.conversations.length}) و یادداشت‌ها (${ticketDetail.notes.length})`}
+                          {ticketDetail.conversations.length + ticketDetail.notes.length}
                         </span>
-                      </div>
-
-                      {ticketDetail.conversations.length === 0 && ticketDetail.notes.length === 0 ? (
-                        <div className={`rounded-xl border p-4 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                          {isEn
-                            ? 'No replies or internal notes recorded yet.'
-                            : 'هنوز هیچ پاسخ یا یادداشتی برای این تیکت ثبت نشده است.'}
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {ticketDetail.conversations.map((c) => (
-                            <div key={`conv-${c.id}`} className={`rounded-xl border p-3.5 space-y-1.5 ${subSurfaceBg}`}>
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className={`font-semibold ${textPrimary}`}>
-                                  {c.senderName}
-                                  {c.senderEmail ? ` (${c.senderEmail})` : ''}
-                                </span>
-                                <span className={`font-mono tabular-nums ${textMuted}`}>
-                                  {formatDateTime(c.createdAt, c.createdDisplay, isEn)}
-                                </span>
-                              </div>
-                              <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                {c.content}
-                              </div>
-                            </div>
-                          ))}
-
-                          {ticketDetail.notes.map((n) => (
-                            <div
-                              key={`note-${n.id}`}
-                              className={`rounded-xl border p-3.5 space-y-1.5 ${
-                                isLightMode
-                                  ? 'bg-amber-50/70 border-amber-200 text-amber-950'
-                                  : 'bg-amber-500/10 border-amber-500/25 text-amber-100'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-semibold flex items-center gap-1.5">
-                                  <StickyNote className="w-3.5 h-3.5 text-amber-500" />
-                                  <span>{n.addedBy}</span>
-                                  <span className="opacity-70">
-                                    ·{' '}
-                                    {n.showToRequester
-                                      ? isEn
-                                        ? 'Public Note'
-                                        : 'یادداشت عمومی'
-                                      : isEn
-                                      ? 'Internal Note'
-                                      : 'یادداشت داخلی'}
-                                  </span>
-                                </span>
-                                <span className="font-mono tabular-nums opacity-75">
-                                  {formatDateTime(n.createdAt, n.createdDisplay, isEn)}
-                                </span>
-                              </div>
-                              <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                {n.content}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
                       )}
-                    </div>
-                  </>
-                )
-              )}
+                    </button>
 
-              {/* Reply / Internal Note Composer */}
-              {effectiveCanManage && (
-                <form
-                  onSubmit={handlePostReplyOrNote}
-                  className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setReplyMode('reply')}
-                        className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                          replyMode === 'reply'
-                            ? 'bg-teal-600 text-white'
-                            : textMuted
-                        }`}
-                      >
-                        {isEn ? 'Reply to Requester' : 'ارسال پاسخ به کاربر'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReplyMode('note')}
-                        className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                          replyMode === 'note'
-                            ? 'bg-amber-600 text-white'
-                            : textMuted
-                        }`}
-                      >
-                        {isEn ? 'Add Note' : 'ثبت یادداشت'}
-                      </button>
-                    </div>
-
-                    {replyMode === 'note' && (
-                      <label className={`inline-flex items-center gap-1.5 text-[11px] cursor-pointer ${textMuted}`}>
-                        <input
-                          type="checkbox"
-                          checked={showNoteToRequester}
-                          onChange={(e) => setShowNoteToRequester(e.target.checked)}
-                          className="accent-amber-500"
-                        />
-                        <span>{isEn ? 'Visible to requester' : 'قابل مشاهده برای درخواست‌کننده'}</span>
-                      </label>
-                    )}
-                  </div>
-
-                  <textarea
-                    rows={3}
-                    value={replyContent}
-                    onChange={(e) => setReplyContent(e.target.value)}
-                    placeholder={
-                      replyMode === 'note'
-                        ? isEn
-                          ? 'Write an internal technician note...'
-                          : 'متن یادداشت فنی را بنویسید...'
-                        : isEn
-                        ? 'Write your reply to the requester...'
-                        : 'پاسخ خود به درخواست‌کننده تیکت را بنویسید...'
-                    }
-                    className={`w-full px-3 py-2 rounded-lg text-xs resize-y ${inputCls}`}
-                  />
-
-                  <div className="flex justify-end">
                     <button
-                      type="submit"
-                      disabled={sendingReply || !replyContent.trim()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      type="button"
+                      onClick={() => setDrawerTab('approvals')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
+                        drawerTab === 'approvals'
+                          ? 'border-teal-500 text-teal-500'
+                          : isLightMode
+                          ? 'border-transparent text-slate-500 hover:text-slate-800'
+                          : 'border-transparent text-slate-400 hover:text-slate-200'
+                      }`}
                     >
-                      {sendingReply ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Send className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {replyMode === 'note'
-                          ? isEn
-                            ? 'Save Note'
-                            : 'ثبت یادداشت'
-                          : isEn
-                          ? 'Send Reply'
-                          : 'ارسال پاسخ'}
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Approvals' : 'تاییدیه‌ها'}</span>
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        {approvalMeta.shouldBlink && (
+                          <span
+                            className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
+                          />
+                        )}
+                        <span
+                          className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
+                        />
                       </span>
+                      {ticketDetail && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                            isLightMode
+                              ? 'bg-slate-200/80 text-slate-700'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {ticketDetail.approvals.length}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('history')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
+                        drawerTab === 'history'
+                          ? 'border-teal-500 text-teal-500'
+                          : isLightMode
+                          ? 'border-transparent text-slate-500 hover:text-slate-800'
+                          : 'border-transparent text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'History' : 'تاریخچه تغییرات'}</span>
+                      {ticketDetail && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                            isLightMode
+                              ? 'bg-slate-200/80 text-slate-700'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {ticketDetail.history.length}
+                        </span>
+                      )}
                     </button>
                   </div>
-                </form>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* Create New Ticket Modal */}
-      {isCreateOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-[2px]"
-          onClick={() => setIsCreateOpen(false)}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleCreateTicket}
-            className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden ${
-              isLightMode
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-slate-900 border-slate-800 text-slate-100'
-            }`}
-          >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Plus className="w-4 h-4 text-teal-500" />
-                <h3 className={`text-sm font-bold ${textPrimary}`}>
-                  {isEn ? 'Create ServiceDesk Plus Ticket' : 'ثبت تیکت جدید در ServiceDesk Plus'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsCreateOpen(false)}
-                className={`p-1 rounded-lg ${textMuted} hover:text-rose-500 cursor-pointer`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+                  {/* Scrollable Tab Body */}
+                  <div className="p-5 space-y-5 flex-1 overflow-y-auto custom-scrollbar">
+                    {drawerTab === 'details' && (
+                      <>
+                        {/* Key Timestamps, Approval Status Card & Cross-Navigation */}
+                        <div className={`grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl border p-3.5 ${subSurfaceBg}`}>
+                          <div>
+                            <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Created' : 'تاریخ ایجاد'}</div>
+                            <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
+                              {formatDateTime(
+                                activeTicket.createdAt,
+                                activeTicket.createdDisplay,
+                                isEn
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <div className={`text-[11px] ${textMuted}`}>
+                              {isEn ? 'Last Response' : 'آخرین پاسخ'}
+                            </div>
+                            <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
+                              {activeTicket.lastResponseAt || activeTicket.lastResponseDisplay ? (
+                                formatDateTime(
+                                  activeTicket.lastResponseAt,
+                                  activeTicket.lastResponseDisplay,
+                                  isEn
+                                )
+                              ) : activeTicket.hasConversation || activeTicket.hasNotes ? (
+                                <span className="text-teal-500 font-sans">
+                                  {isEn ? 'Has conversation' : 'دارای مکاتبه'}
+                                </span>
+                              ) : (
+                                <span className="text-amber-500 font-sans">
+                                  {isEn ? 'No response yet' : 'بدون پاسخ'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <div className={`text-[11px] ${textMuted}`}>
+                              {isEn ? 'Approval Status' : 'وضعیت تایید'}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setDrawerTab('approvals')}
+                              className={`mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-semibold cursor-pointer transition hover:opacity-90 ${approvalMeta.pillCls}`}
+                            >
+                              <span className="relative flex h-2 w-2 shrink-0">
+                                {approvalMeta.shouldBlink && (
+                                  <span
+                                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
+                                  />
+                                )}
+                                <span
+                                  className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
+                                />
+                              </span>
+                              <span className="truncate max-w-[140px]">{approvalMeta.label}</span>
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            {onInvestigateAdUser && activeTicket.requester.name !== '-' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const candidate =
+                                    activeTicket.requester.email?.split('@')[0] ||
+                                    activeTicket.requester.name;
+                                  setSelectedTicketSummary(null);
+                                  onInvestigateAdUser(candidate);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                                  isLightMode
+                                    ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
+                                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
+                                }`}
+                              >
+                                <ExternalLink className="w-3 h-3 text-teal-500" />
+                                <span>{isEn ? 'Check Requester AD' : 'بررسی کاربر در AD'}</span>
+                              </button>
+                            )}
+                            {onNavigateToHelpdeskUsers && !onInvestigateAdUser && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTicketSummary(null);
+                                  onNavigateToHelpdeskUsers();
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                                  isLightMode
+                                    ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
+                                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
+                                }`}
+                              >
+                                <ExternalLink className="w-3 h-3 text-teal-500" />
+                                <span>{isEn ? 'AD Support' : 'پشتیبانی کاربران AD'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-            <div className="p-5 space-y-3.5 text-xs">
-              {createError && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-400">
-                  {createError}
+                        {/* Feedback Banner */}
+                        {drawerFeedback && (
+                          <div
+                            className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                              drawerFeedback.ok
+                                ? isLightMode
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                                : isLightMode
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                            }`}
+                          >
+                            {drawerFeedback.ok ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                            )}
+                            <span>{drawerFeedback.text}</span>
+                          </div>
+                        )}
+
+                        {/* Quick Triage Assignment / Status / Priority Bar */}
+                        {effectiveCanManage && overview && (
+                          <div className={`rounded-xl border p-3.5 space-y-3 ${subSurfaceBg}`}>
+                            <div className={`text-xs font-semibold ${textPrimary}`}>
+                              {isEn ? 'Quick Ticket Update' : 'بروزرسانی سریع وضعیت و کارشناس'}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
+                                  {isEn ? 'Status' : 'وضعیت'}
+                                </label>
+                                <select
+                                  value={editStatusName}
+                                  onChange={(e) => setEditStatusName(e.target.value)}
+                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                                >
+                                  {overview.facets.statuses.map((s) => (
+                                    <option key={s.name} value={s.name}>
+                                      {s.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
+                                  {isEn ? 'Technician' : 'کارشناس'}
+                                </label>
+                                <select
+                                  value={editTechId}
+                                  onChange={(e) => setEditTechId(e.target.value)}
+                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                                >
+                                  <option value="__unassigned__">
+                                    {isEn ? 'Unassigned' : 'بدون کارشناس'}
+                                  </option>
+                                  {overview.facets.technicians.map((t) => (
+                                    <option key={t.id || t.name} value={t.id || t.name}>
+                                      {t.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
+                                  {isEn ? 'Priority' : 'اولویت'}
+                                </label>
+                                <select
+                                  value={editPriorityName}
+                                  onChange={(e) => setEditPriorityName(e.target.value)}
+                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
+                                >
+                                  <option value="">{isEn ? 'Keep current' : 'بدون تغییر'}</option>
+                                  {overview.facets.priorities.map((p) => (
+                                    <option key={p.name} value={p.name}>
+                                      {p.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveTicketChanges()}
+                                disabled={updatingTicket}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {updatingTicket ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isEn ? 'Apply Changes' : 'اعمال تغییرات در SDP'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Full Ticket Description & Conversations */}
+                        {detailLoading ? (
+                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
+                            <span>
+                              {isEn
+                                ? 'Loading description, conversations, approvals & history...'
+                                : 'در حال دریافت متن، مکاتبات، تاییدیه‌ها و تاریخچه تیکت...'}
+                            </span>
+                          </div>
+                        ) : detailError ? (
+                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
+                            {detailError}
+                          </div>
+                        ) : (
+                          ticketDetail && (
+                            <>
+                              {/* Initial Description */}
+                              <div className="space-y-1.5">
+                                <div className={`text-xs font-semibold ${textPrimary}`}>
+                                  {isEn ? 'Description' : 'شرح درخواست'}
+                                </div>
+                                <div
+                                  className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${subSurfaceBg}`}
+                                >
+                                  {ticketDetail.description ||
+                                    (isEn ? 'No description provided.' : 'توضیحاتی ثبت نشده است.')}
+                                </div>
+                              </div>
+
+                              {/* Resolution (if present) */}
+                              {ticketDetail.resolution && ticketDetail.resolution.content && (
+                                <div className="space-y-1.5">
+                                  <div className="text-xs font-semibold text-emerald-500 flex items-center gap-1.5">
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>{isEn ? 'Resolution' : 'راه‌حل ثبت‌شده'}</span>
+                                    {ticketDetail.resolution.submittedBy && (
+                                      <span className={`font-normal ${textMuted}`}>
+                                        · {ticketDetail.resolution.submittedBy}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                                      isLightMode
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
+                                    }`}
+                                  >
+                                    {ticketDetail.resolution.content}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Conversations & Internal Notes Timeline */}
+                              <div className="space-y-3">
+                                <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
+                                  <MessageSquare className="w-3.5 h-3.5 text-teal-500" />
+                                  <span>
+                                    {isEn
+                                      ? `Conversations (${ticketDetail.conversations.length}) & Notes (${ticketDetail.notes.length})`
+                                      : `مکاتبات (${ticketDetail.conversations.length}) و یادداشت‌ها (${ticketDetail.notes.length})`}
+                                  </span>
+                                </div>
+
+                                {ticketDetail.conversations.length === 0 &&
+                                ticketDetail.notes.length === 0 ? (
+                                  <div className={`rounded-xl border p-4 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
+                                    {isEn
+                                      ? 'No replies or internal notes recorded yet.'
+                                      : 'هنوز هیچ پاسخ یا یادداشتی برای این تیکت ثبت نشده است.'}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2.5">
+                                    {ticketDetail.conversations.map((c) => (
+                                      <div
+                                        key={`conv-${c.id}`}
+                                        className={`rounded-xl border p-3.5 space-y-2 ${subSurfaceBg}`}
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                                c.isTechnician
+                                                  ? isLightMode
+                                                    ? 'bg-teal-100 text-teal-800'
+                                                    : 'bg-teal-500/20 text-teal-300'
+                                                  : isLightMode
+                                                  ? 'bg-slate-200 text-slate-700'
+                                                  : 'bg-slate-800 text-slate-300'
+                                              }`}
+                                            >
+                                              {c.type === 'notification'
+                                                ? isEn
+                                                  ? 'Notification'
+                                                  : 'اعلان'
+                                                : c.isTechnician
+                                                ? isEn
+                                                  ? 'Technician'
+                                                  : 'کارشناس'
+                                                : isEn
+                                                ? 'Reply'
+                                                : 'پاسخ'}
+                                            </span>
+                                            <span className={`font-semibold ${textPrimary}`}>
+                                              {c.senderName}
+                                              {c.senderEmail ? ` (${c.senderEmail})` : ''}
+                                            </span>
+                                          </div>
+                                          <span className={`font-mono tabular-nums ${textMuted}`}>
+                                            {formatDateTime(c.createdAt, c.createdDisplay, isEn)}
+                                          </span>
+                                        </div>
+
+                                        {c.toEmails.length > 0 && (
+                                          <div className={`text-[11px] truncate ${textMuted}`}>
+                                            {isEn ? 'To:' : 'به:'} {c.toEmails.join(', ')}
+                                          </div>
+                                        )}
+
+                                        {c.subject && (
+                                          <div className={`text-xs font-semibold ${textPrimary}`}>
+                                            {c.subject}
+                                          </div>
+                                        )}
+
+                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                          {c.content ? (
+                                            c.content
+                                          ) : (
+                                            <span className={`italic ${textMuted}`}>
+                                              {isEn
+                                                ? '(No plain-text message body returned by ServiceDesk Plus)'
+                                                : '(متن پیام در خروجی ServiceDesk Plus ثبت نشده است)'}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ))}
+
+                                    {ticketDetail.notes.map((n) => (
+                                      <div
+                                        key={`note-${n.id}`}
+                                        className={`rounded-xl border p-3.5 space-y-1.5 ${
+                                          isLightMode
+                                            ? 'bg-amber-50/70 border-amber-200 text-amber-950'
+                                            : 'bg-amber-500/10 border-amber-500/25 text-amber-100'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                                          <span className="font-semibold flex items-center gap-1.5">
+                                            <StickyNote className="w-3.5 h-3.5 text-amber-500" />
+                                            <span>{n.addedBy}</span>
+                                            <span className="opacity-70">
+                                              ·{' '}
+                                              {n.showToRequester
+                                                ? isEn
+                                                  ? 'Public Note'
+                                                  : 'یادداشت عمومی'
+                                                : isEn
+                                                ? 'Internal Note'
+                                                : 'یادداشت داخلی'}
+                                            </span>
+                                          </span>
+                                          <span className="font-mono tabular-nums opacity-75">
+                                            {formatDateTime(n.createdAt, n.createdDisplay, isEn)}
+                                          </span>
+                                        </div>
+                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                          {n.content}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )
+                        )}
+
+                        {/* Reply / Internal Note Composer */}
+                        {effectiveCanManage && (
+                          <form
+                            onSubmit={handlePostReplyOrNote}
+                            className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setReplyMode('reply')}
+                                  className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                                    replyMode === 'reply'
+                                      ? 'bg-teal-600 text-white'
+                                      : textMuted
+                                  }`}
+                                >
+                                  {isEn ? 'Reply to Requester' : 'ارسال پاسخ به کاربر'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReplyMode('note')}
+                                  className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                                    replyMode === 'note'
+                                      ? 'bg-amber-600 text-white'
+                                      : textMuted
+                                  }`}
+                                >
+                                  {isEn ? 'Add Note' : 'ثبت یادداشت'}
+                                </button>
+                              </div>
+
+                              {replyMode === 'note' && (
+                                <label
+                                  className={`inline-flex items-center gap-1.5 text-[11px] cursor-pointer ${textMuted}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={showNoteToRequester}
+                                    onChange={(e) => setShowNoteToRequester(e.target.checked)}
+                                    className="accent-amber-500"
+                                  />
+                                  <span>
+                                    {isEn ? 'Visible to requester' : 'قابل مشاهده برای درخواست‌کننده'}
+                                  </span>
+                                </label>
+                              )}
+                            </div>
+
+                            <textarea
+                              rows={3}
+                              value={replyContent}
+                              onChange={(e) => setReplyContent(e.target.value)}
+                              placeholder={
+                                replyMode === 'note'
+                                  ? isEn
+                                    ? 'Write an internal technician note...'
+                                    : 'متن یادداشت فنی را بنویسید...'
+                                  : isEn
+                                  ? 'Write your reply to the requester...'
+                                  : 'پاسخ خود به درخواست‌کننده تیکت را بنویسید...'
+                              }
+                              className={`w-full px-3 py-2 rounded-lg text-xs resize-y ${inputCls}`}
+                            />
+
+                            <div className="flex justify-end">
+                              <button
+                                type="submit"
+                                disabled={sendingReply || !replyContent.trim()}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {sendingReply ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Send className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {replyMode === 'note'
+                                    ? isEn
+                                      ? 'Save Note'
+                                      : 'ثبت یادداشت'
+                                    : isEn
+                                    ? 'Send Reply'
+                                    : 'ارسال پاسخ'}
+                                </span>
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </>
+                    )}
+
+                    {/* TAB 2: APPROVALS */}
+                    {drawerTab === 'approvals' && (
+                      <div className="space-y-4">
+                        {detailLoading ? (
+                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
+                            <span>
+                              {isEn ? 'Loading approval workflow from SDP...' : 'در حال دریافت وضعیت تاییدیه‌ها از SDP...'}
+                            </span>
+                          </div>
+                        ) : detailError ? (
+                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
+                            {detailError}
+                          </div>
+                        ) : (
+                          ticketDetail && (
+                            <>
+                              {/* Summary Banner with Blinking Status Dot */}
+                              <div className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="relative flex h-3 w-3 shrink-0">
+                                      {approvalMeta.shouldBlink && (
+                                        <span
+                                          className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
+                                        />
+                                      )}
+                                      <span
+                                        className={`relative inline-flex rounded-full h-3 w-3 ${approvalMeta.dotColor}`}
+                                      />
+                                    </span>
+                                    <div>
+                                      <div className={`text-[11px] ${textMuted}`}>
+                                        {isEn ? 'Overall Approval Status' : 'وضعیت کلی تاییدیه'}
+                                      </div>
+                                      <div className={`text-sm font-bold ${textPrimary}`}>
+                                        {approvalMeta.label}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold">
+                                      {isEn ? 'Approved:' : 'تایید:'} {ticketDetail.approvalSummary.approvedCount}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 font-semibold">
+                                      {isEn ? 'Pending:' : 'در انتظار:'} {ticketDetail.approvalSummary.pendingCount}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-500 font-semibold">
+                                      {isEn ? 'Rejected:' : 'رد شده:'} {ticketDetail.approvalSummary.rejectedCount}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {ticketDetail.approvalsError && (
+                                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
+                                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                                  <span>{ticketDetail.approvalsError}</span>
+                                </div>
+                              )}
+
+                              {ticketDetail.approvals.length === 0 ? (
+                                <div className={`rounded-xl border p-8 text-center space-y-2 ${subSurfaceBg}`}>
+                                  <ShieldCheck className="w-8 h-8 mx-auto text-slate-400 opacity-70" />
+                                  <div className={`text-xs font-semibold ${textPrimary}`}>
+                                    {isEn
+                                      ? 'No approval stages attached to this ticket'
+                                      : 'هیچ مرحله تاییدیه‌ای برای این تیکت ثبت نشده است'}
+                                  </div>
+                                  <div className={`text-[11px] ${textMuted}`}>
+                                    {isEn
+                                      ? `Reported status by ServiceDesk Plus: ${approvalMeta.label}`
+                                      : `وضعیت اعلام‌شده توسط ServiceDesk Plus: ${approvalMeta.label}`}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="space-y-2.5">
+                                  {ticketDetail.approvals.map((ap) => {
+                                    const rowMeta = getApprovalVisualMeta(
+                                      ap.state,
+                                      ap.statusName,
+                                      isLightMode,
+                                      isEn
+                                    );
+                                    return (
+                                      <div
+                                        key={`ap-${ap.id}`}
+                                        className={`rounded-xl border p-4 space-y-2.5 ${subSurfaceBg}`}
+                                      >
+                                        <div className="flex flex-wrap items-start justify-between gap-2">
+                                          <div className="space-y-0.5">
+                                            <div className="flex items-center gap-2">
+                                              <span className={`text-xs font-bold ${textPrimary}`}>
+                                                {ap.approverName}
+                                              </span>
+                                              {ap.stageName && (
+                                                <span
+                                                  className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                                                    isLightMode
+                                                      ? 'bg-slate-200/80 text-slate-700'
+                                                      : 'bg-slate-800 text-slate-300'
+                                                  }`}
+                                                >
+                                                  {ap.stageName}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {ap.approverEmail && (
+                                              <div className={`text-[11px] font-mono ${textMuted}`}>
+                                                {ap.approverEmail}
+                                              </div>
+                                            )}
+                                          </div>
+
+                                          <span
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${rowMeta.pillCls}`}
+                                          >
+                                            <span className="relative flex h-2 w-2 shrink-0">
+                                              {rowMeta.shouldBlink && (
+                                                <span
+                                                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${rowMeta.pingColor}`}
+                                                />
+                                              )}
+                                              <span
+                                                className={`relative inline-flex rounded-full h-2 w-2 ${rowMeta.dotColor}`}
+                                              />
+                                            </span>
+                                            <span>{rowMeta.label}</span>
+                                          </span>
+                                        </div>
+
+                                        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] ${textMuted}`}>
+                                          <div>
+                                            <span>{isEn ? 'Sent On:' : 'زمان ارسال:'} </span>
+                                            <span className={`font-mono ${textPrimary}`}>
+                                              {formatDateTime(ap.sentOn, ap.sentOnDisplay, isEn)}
+                                            </span>
+                                            {ap.sentBy && <span> ({ap.sentBy})</span>}
+                                          </div>
+                                          <div>
+                                            <span>{isEn ? 'Actioned On:' : 'زمان اقدام:'} </span>
+                                            <span className={`font-mono ${textPrimary}`}>
+                                              {ap.actedOn || ap.actedOnDisplay
+                                                ? formatDateTime(ap.actedOn, ap.actedOnDisplay, isEn)
+                                                : '—'}
+                                            </span>
+                                          </div>
+                                        </div>
+
+                                        {ap.comments && (
+                                          <div
+                                            className={`rounded-lg border px-3 py-2 text-xs whitespace-pre-wrap break-words ${
+                                              isLightMode
+                                                ? 'bg-white border-slate-200 text-slate-800'
+                                                : 'bg-slate-900 border-slate-800 text-slate-200'
+                                            }`}
+                                          >
+                                            {ap.comments}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB 3: HISTORY */}
+                    {drawerTab === 'history' && (
+                      <div className="space-y-4">
+                        {detailLoading ? (
+                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
+                            <span>
+                              {isEn ? 'Loading ticket history from SDP...' : 'در حال دریافت تاریخچه تیکت از SDP...'}
+                            </span>
+                          </div>
+                        ) : detailError ? (
+                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
+                            {detailError}
+                          </div>
+                        ) : (
+                          ticketDetail && (
+                            <>
+                              {ticketDetail.historyError && (
+                                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
+                                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                                  <span>{ticketDetail.historyError}</span>
+                                </div>
+                              )}
+
+                              {ticketDetail.history.length === 0 ? (
+                                <div className={`rounded-xl border p-8 text-center space-y-2 ${subSurfaceBg}`}>
+                                  <History className="w-8 h-8 mx-auto text-slate-400 opacity-70" />
+                                  <div className={`text-xs font-semibold ${textPrimary}`}>
+                                    {isEn
+                                      ? 'No history log entries returned by ServiceDesk Plus'
+                                      : 'هیچ رکورد تاریخچه‌ای توسط ServiceDesk Plus بازگردانده نشد'}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="space-y-2.5">
+                                  {ticketDetail.history.map((h) => (
+                                    <div
+                                      key={`hist-${h.id}`}
+                                      className={`rounded-xl border p-3.5 space-y-2 ${subSurfaceBg}`}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span
+                                            className={`px-2 py-0.5 rounded font-semibold uppercase tracking-wide text-[10px] ${
+                                              isLightMode
+                                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                                : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
+                                            }`}
+                                          >
+                                            {h.operation}
+                                          </span>
+                                          <span className={`font-semibold ${textPrimary}`}>
+                                            {h.performedBy}
+                                            {h.performedByEmail ? ` (${h.performedByEmail})` : ''}
+                                          </span>
+                                        </div>
+                                        <div className={`font-mono tabular-nums flex items-center gap-1.5 ${textMuted}`}>
+                                          <Clock className="w-3 h-3 opacity-70" />
+                                          <span>{formatDateTime(h.createdAt, h.createdDisplay, isEn)}</span>
+                                        </div>
+                                      </div>
+
+                                      {h.description && (
+                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                                          {h.description}
+                                        </div>
+                                      )}
+
+                                      {h.changes.length > 0 && (
+                                        <div className="space-y-1 pt-1">
+                                          {h.changes.map((chg, cIdx) => (
+                                            <div
+                                              key={`chg-${h.id}-${cIdx}`}
+                                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-1.5 ${
+                                                isLightMode
+                                                  ? 'bg-white border-slate-200'
+                                                  : 'bg-slate-900 border-slate-800'
+                                              }`}
+                                            >
+                                              <span className={`font-semibold ${textPrimary}`}>
+                                                {chg.field}:
+                                              </span>
+                                              {chg.oldValue && (
+                                                <span className="line-through text-rose-500/80">
+                                                  {chg.oldValue}
+                                                </span>
+                                              )}
+                                              <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                              <span className="font-semibold text-emerald-500">
+                                                {chg.newValue || '—'}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
+              </div>
+            );
+          })(),
+          document.body
+        )}
 
-              <div>
-                <label className={`block text-[11px] font-semibold mb-1 ${textPrimary}`}>
-                  {isEn ? 'Subject *' : 'موضوع تیکت *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newSubject}
-                  onChange={(e) => setNewSubject(e.target.value)}
-                  placeholder={isEn ? 'Brief summary of the issue' : 'عنوان کوتاه درخواست یا مشکل'}
-                  className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
-                />
+      {/* Create New Ticket Modal (Portaled above Navbar & respecting bottom-8 footer clearance) */}
+      {isCreateOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            dir={isEn ? 'ltr' : 'rtl'}
+            className="fixed top-0 left-0 right-0 bottom-8 z-[9999] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-[2px] overflow-y-auto"
+            onClick={() => setIsCreateOpen(false)}
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleCreateTicket}
+              className={`w-full max-w-lg max-h-full rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${
+                isLightMode
+                  ? 'bg-white border-slate-200 text-slate-900'
+                  : 'bg-slate-900 border-slate-800 text-slate-100'
+              }`}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-teal-500" />
+                  <h3 className={`text-sm font-bold ${textPrimary}`}>
+                    {isEn ? 'Create ServiceDesk Plus Ticket' : 'ثبت تیکت جدید در ServiceDesk Plus'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCreateOpen(false)}
+                  className={`p-1 rounded-lg ${textMuted} hover:text-rose-500 cursor-pointer`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-5 space-y-3.5 text-xs overflow-y-auto custom-scrollbar">
+                {createError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-400">
+                    {createError}
+                  </div>
+                )}
+
                 <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Requester Name' : 'نام درخواست‌کننده'}
+                  <label className={`block text-[11px] font-semibold mb-1 ${textPrimary}`}>
+                    {isEn ? 'Subject *' : 'موضوع تیکت *'}
                   </label>
                   <input
                     type="text"
-                    value={newRequesterName}
-                    onChange={(e) => setNewRequesterName(e.target.value)}
-                    placeholder={isEn ? 'Optional' : 'اختیاری'}
+                    required
+                    value={newSubject}
+                    onChange={(e) => setNewSubject(e.target.value)}
+                    placeholder={isEn ? 'Brief summary of the issue' : 'عنوان کوتاه درخواست یا مشکل'}
                     className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
                   />
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Requester Name' : 'نام درخواست‌کننده'}
+                    </label>
+                    <input
+                      type="text"
+                      value={newRequesterName}
+                      onChange={(e) => setNewRequesterName(e.target.value)}
+                      placeholder={isEn ? 'Optional' : 'اختیاری'}
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Requester Email' : 'ایمیل درخواست‌کننده'}
+                    </label>
+                    <input
+                      type="email"
+                      value={newRequesterEmail}
+                      onChange={(e) => setNewRequesterEmail(e.target.value)}
+                      placeholder="user@domain.local"
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Assign Technician' : 'ارجاع به کارشناس'}
+                    </label>
+                    <select
+                      value={newTechId}
+                      onChange={(e) => setNewTechId(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    >
+                      <option value="">{isEn ? 'Default / Unassigned' : 'پیش‌فرض / بدون کارشناس'}</option>
+                      {(overview?.facets.technicians || []).map((t) => (
+                        <option key={t.id || t.name} value={t.id || t.name}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Priority' : 'اولویت'}
+                    </label>
+                    <select
+                      value={newPriorityName}
+                      onChange={(e) => setNewPriorityName(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    >
+                      <option value="">{isEn ? 'Default' : 'پیش‌فرض'}</option>
+                      {(overview?.facets.priorities || []).map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Status' : 'وضعیت'}
+                    </label>
+                    <select
+                      value={newStatusName}
+                      onChange={(e) => setNewStatusName(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    >
+                      <option value="">{isEn ? 'Default (Open)' : 'پیش‌فرض (Open)'}</option>
+                      {(overview?.facets.statuses || []).map((s) => (
+                        <option key={s.name} value={s.name}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                      {isEn ? 'Support Group' : 'گروه پشتیبانی'}
+                    </label>
+                    <select
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                    >
+                      <option value="">{isEn ? 'Default' : 'پیش‌فرض'}</option>
+                      {(overview?.facets.groups || []).map((g) => (
+                        <option key={g.name} value={g.name}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Requester Email' : 'ایمیل درخواست‌کننده'}
+                  <label className={`block text-[11px] font-semibold mb-1 ${textPrimary}`}>
+                    {isEn ? 'Description' : 'شرح تیکت'}
                   </label>
-                  <input
-                    type="email"
-                    value={newRequesterEmail}
-                    onChange={(e) => setNewRequesterEmail(e.target.value)}
-                    placeholder="user@domain.local"
-                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
+                  <textarea
+                    rows={4}
+                    value={newDescription}
+                    onChange={(e) => setNewDescription(e.target.value)}
+                    placeholder={isEn ? 'Detailed ticket description...' : 'شرح کامل مشکل یا درخواست...'}
+                    className={`w-full px-3 py-2 rounded-lg text-xs resize-y ${inputCls}`}
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Assign Technician' : 'ارجاع به کارشناس'}
-                  </label>
-                  <select
-                    value={newTechId}
-                    onChange={(e) => setNewTechId(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
-                  >
-                    <option value="">{isEn ? 'Default / Unassigned' : 'پیش‌فرض / بدون کارشناس'}</option>
-                    {(overview?.facets.technicians || []).map((t) => (
-                      <option key={t.id || t.name} value={t.id || t.name}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Priority' : 'اولویت'}
-                  </label>
-                  <select
-                    value={newPriorityName}
-                    onChange={(e) => setNewPriorityName(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
-                  >
-                    <option value="">{isEn ? 'Default' : 'پیش‌فرض'}</option>
-                    {(overview?.facets.priorities || []).map((p) => (
-                      <option key={p.name} value={p.name}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateOpen(false)}
+                  className={`px-3.5 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                    isLightMode
+                      ? 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                      : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {isEn ? 'Cancel' : 'انصراف'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingTicket || !newSubject.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {creatingTicket ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isEn ? 'Create Ticket' : 'ثبت تیکت'}</span>
+                </button>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Status' : 'وضعیت'}
-                  </label>
-                  <select
-                    value={newStatusName}
-                    onChange={(e) => setNewStatusName(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
-                  >
-                    <option value="">{isEn ? 'Default (Open)' : 'پیش‌فرض (Open)'}</option>
-                    {(overview?.facets.statuses || []).map((s) => (
-                      <option key={s.name} value={s.name}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
-                    {isEn ? 'Support Group' : 'گروه پشتیبانی'}
-                  </label>
-                  <select
-                    value={newGroupName}
-                    onChange={(e) => setNewGroupName(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-xs ${inputCls}`}
-                  >
-                    <option value="">{isEn ? 'Default' : 'پیش‌فرض'}</option>
-                    {(overview?.facets.groups || []).map((g) => (
-                      <option key={g.name} value={g.name}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className={`block text-[11px] font-semibold mb-1 ${textPrimary}`}>
-                  {isEn ? 'Description' : 'شرح تیکت'}
-                </label>
-                <textarea
-                  rows={4}
-                  value={newDescription}
-                  onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder={isEn ? 'Detailed ticket description...' : 'شرح کامل مشکل یا درخواست...'}
-                  className={`w-full px-3 py-2 rounded-lg text-xs resize-y ${inputCls}`}
-                />
-              </div>
-            </div>
-
-            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsCreateOpen(false)}
-                className={`px-3.5 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
-                  isLightMode
-                    ? 'border-slate-300 text-slate-700 hover:bg-slate-50'
-                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                {isEn ? 'Cancel' : 'انصراف'}
-              </button>
-              <button
-                type="submit"
-                disabled={creatingTicket || !newSubject.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-              >
-                {creatingTicket ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5" />
-                )}
-                <span>{isEn ? 'Create Ticket' : 'ثبت تیکت'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -51,6 +51,57 @@ export interface SdpNamedOption {
   bucket?: SdpStatusBucket;
 }
 
+export type SdpApprovalState =
+  | 'approved'
+  | 'pending'
+  | 'rejected'
+  | 'not_sent'
+  | 'none'
+  | 'unknown';
+
+export interface SdpTicketApprovalItem {
+  id: string;
+  stageName: string;
+  approverName: string;
+  approverEmail: string;
+  statusName: string;
+  state: SdpApprovalState;
+  sentOn: string | null;
+  sentOnDisplay: string;
+  actedOn: string | null;
+  actedOnDisplay: string;
+  actedOnMs: number | null;
+  comments: string;
+  sentBy: string;
+}
+
+export interface SdpTicketApprovalSummary {
+  state: SdpApprovalState;
+  statusName: string;
+  totalCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+}
+
+export interface SdpTicketHistoryChange {
+  field: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface SdpTicketHistoryEntry {
+  id: string;
+  operation: string;
+  performedBy: string;
+  performedByEmail: string;
+  description: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  changes: SdpTicketHistoryChange[];
+}
+
 export interface SdpTicketItem {
   id: string;
   displayId: string;
@@ -94,7 +145,7 @@ export interface SdpTicketItem {
   lastResponseAt: string | null;
   lastResponseAtMs: number | null;
   lastResponseDisplay: string;
-  lastResponseSource: 'responded_time' | 'last_updated_time' | 'created_time' | 'none';
+  lastResponseSource: 'responded_time' | 'last_updated_time' | 'conversations' | 'notes' | 'created_time' | 'none';
   lastUpdatedAt: string | null;
   lastUpdatedAtMs: number | null;
   dueByAt: string | null;
@@ -104,6 +155,10 @@ export interface SdpTicketItem {
   hasNotes: boolean;
   hasConversation: boolean;
   hasUnrepliedResponse: boolean;
+  approvalStatus?: {
+    state: SdpApprovalState;
+    label: string;
+  };
 }
 
 export interface SdpTechnicianStatusCount {
@@ -199,6 +254,11 @@ export interface SdpTicketDetailPayload {
   } | null;
   conversations: SdpConversationEntry[];
   notes: SdpNoteEntry[];
+  approvals: SdpTicketApprovalItem[];
+  approvalSummary: SdpTicketApprovalSummary;
+  history: SdpTicketHistoryEntry[];
+  approvalsError?: string;
+  historyError?: string;
   warnings: string[];
 }
 
@@ -216,6 +276,7 @@ export class SdpApiServiceError extends Error {
 
 const SDP_ACCEPT_HEADER = 'application/vnd.manageengine.sdp.v3+json, application/json;q=0.9, text/plain;q=0.8, */*;q=0.5';
 const OVERVIEW_CACHE_TTL_MS = 90_000;
+const TICKET_ENRICH_CACHE_TTL_MS = 180_000;
 const ASSETS_BATCH_CACHE_TTL_MS = 120_000;
 const CATALOG_CACHE_TTL_MS = 5 * 60_000;
 
@@ -224,6 +285,21 @@ const overviewCache = new Map<
   {
     expiresAt: number;
     payload: SdpOverviewPayload;
+  }
+>();
+
+const ticketEnrichCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    lastResponseAt: string | null;
+    lastResponseAtMs: number | null;
+    lastResponseDisplay: string;
+    lastResponseSource: SdpTicketItem['lastResponseSource'];
+    hasConversation: boolean;
+    hasNotes: boolean;
+    hasUnrepliedResponse: boolean;
+    approvalStatus?: SdpTicketItem['approvalStatus'];
   }
 >();
 
@@ -249,6 +325,7 @@ const assetsOverviewCache = new Map<
 export function invalidateSdpOverviewCache(connectorId?: string): void {
   if (!connectorId) {
     overviewCache.clear();
+    ticketEnrichCache.clear();
     assetsOverviewCache.clear();
     catalogCache.clear();
     return;
@@ -256,6 +333,11 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
   for (const key of overviewCache.keys()) {
     if (key.startsWith(`${connectorId}::`)) {
       overviewCache.delete(key);
+    }
+  }
+  for (const key of ticketEnrichCache.keys()) {
+    if (key.startsWith(`${connectorId}::`)) {
+      ticketEnrichCache.delete(key);
     }
   }
   for (const key of assetsOverviewCache.keys()) {
@@ -341,6 +423,36 @@ export function htmlToSafePlainText(raw: unknown, maxLen = 8000): string {
   return text;
 }
 
+function parseDateStringLoose(text: string): number | null {
+  const s = text.trim();
+  if (!s) return null;
+  // Support common SDP formats like "07-12-2026 02:30 PM", "07/12/2026 14:30", "2026/12/07 14:30:10"
+  const dmyMatch = s.match(
+    /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i
+  );
+  if (dmyMatch) {
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+    let hour = Number(dmyMatch[4] || 0);
+    const min = Number(dmyMatch[5] || 0);
+    const sec = Number(dmyMatch[6] || 0);
+    const ampm = (dmyMatch[7] || '').toUpperCase();
+    if (ampm === 'PM' && hour < 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
+    // Heuristic: if p1 > 12 -> DD-MM-YYYY; else assume DD-MM when hyphenated (SDP default), or standard month/day
+    const isHyphenDmy = s.includes('-') || p1 > 12;
+    const day = isHyphenDmy ? p1 : p2 > 12 ? p2 : p1;
+    const month = isHyphenDmy ? p2 : p2 > 12 ? p1 : p2;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const ts = new Date(year, month - 1, day, hour, min, sec).getTime();
+      if (Number.isFinite(ts) && ts > 0) return ts;
+    }
+  }
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 function parseSdpTimestamp(raw: any): {
   iso: string | null;
   ms: number | null;
@@ -367,18 +479,12 @@ function parseSdpTimestamp(raw: any): {
         ms = n < 1e12 ? n * 1000 : n;
       }
     } else {
-      const parsed = Date.parse(trimmed);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        ms = parsed;
-      }
+      ms = parseDateStringLoose(trimmed);
     }
   }
 
   if (ms === null && displayVal) {
-    const parsed = Date.parse(displayVal);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      ms = parsed;
-    }
+    ms = parseDateStringLoose(displayVal);
   }
 
   const iso = ms !== null ? new Date(ms).toISOString() : null;
@@ -387,6 +493,60 @@ function parseSdpTimestamp(raw: any): {
     ms,
     display: displayVal || (iso ? iso.slice(0, 16).replace('T', ' ') : ''),
   };
+}
+
+function classifyApprovalState(rawStatus: any, pendingFlag?: unknown): SdpApprovalState {
+  const name = String(
+    typeof rawStatus === 'object' && rawStatus !== null
+      ? rawStatus.name ?? rawStatus.status ?? rawStatus.display_value ?? ''
+      : rawStatus ?? ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (pendingFlag === true) return 'pending';
+  if (!name) return 'unknown';
+  if (/(reject|denied|decline|disapprov|رد\s*شد|مخالفت)/i.test(name)) {
+    return 'rejected';
+  }
+  if (/(pending|wait|awaited|awaiting|in\s*progress|requested|approval\s*due|در\s*انتظار)/i.test(name)) {
+    return 'pending';
+  }
+  if (/(not\s*required|no\s*approval|none|بدون\s*نیاز)/i.test(name)) {
+    return 'none';
+  }
+  if (/(yet\s*to|not\s*sent|not\s*initiated|ارسال\s*نشده)/i.test(name)) {
+    return 'not_sent';
+  }
+  if (/(approv|granted|accepted|تایید\s*شد)/i.test(name)) {
+    return 'approved';
+  }
+  return 'unknown';
+}
+
+function extractConversationRawText(c: any): string {
+  if (!c || typeof c !== 'object') return '';
+  const candidates = [
+    c.description,
+    c.description_without_tags,
+    c.content,
+    c.body,
+    c.message,
+    c.comment,
+    c.text,
+    c.reply?.description,
+    c.reply?.content,
+    c.notification?.description,
+    c.notification?.content,
+    c.conversation?.description,
+    c.conversation?.content,
+    c.short_description,
+  ];
+  for (const cand of candidates) {
+    const plain = htmlToSafePlainText(cand, 8000);
+    if (plain) return plain;
+  }
+  return '';
 }
 
 function classifyStatusBucket(statusName: string, stopTimer?: boolean): SdpStatusBucket {
@@ -608,48 +768,108 @@ function normalizeSdpTicket(raw: any): SdpTicketItem {
   const site = String(raw?.site?.name ?? raw?.site ?? '').trim();
 
   const created = parseSdpTimestamp(raw?.created_time);
-  const responded = parseSdpTimestamp(raw?.responded_time);
-  const lastUpdated = parseSdpTimestamp(raw?.last_updated_time ?? raw?.updated_time);
+  const responded = parseSdpTimestamp(
+    raw?.responded_time ?? raw?.responded_date ?? raw?.first_response_time ?? raw?.last_response_time
+  );
+  const lastConvTs = parseSdpTimestamp(
+    raw?.last_conversation_time ?? raw?.last_reply_time ?? raw?.latest_conversation_time
+  );
+  const lastUpdated = parseSdpTimestamp(
+    raw?.last_updated_time ?? raw?.updated_time ?? raw?.last_updated_on ?? raw?.updated_on
+  );
   const dueBy = parseSdpTimestamp(raw?.due_by_time);
 
+  const inlineConvs = Array.isArray(raw?.conversations) ? raw.conversations : [];
+  let inlineLatestConv = { iso: null as string | null, ms: null as number | null, display: '' };
+  for (const c of inlineConvs) {
+    const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+    if (cts.ms && (!inlineLatestConv.ms || cts.ms > inlineLatestConv.ms)) {
+      inlineLatestConv = cts;
+    }
+  }
+
   // Last Response resolution order:
-  // 1) responded_time (first/latest response timestamp in SDP)
-  // 2) last_updated_time (updated when requester/tech replies or ticket updates)
-  // 3) none (explicitly show "No response yet" if neither differs or responded_time missing)
+  // 1) Pick the latest real parsed timestamp among responded_time, last_conversation_time, inline conversations, and last_updated_time (> created_time)
+  // 2) Fallback to display string if ms parsing failed on custom SDP locale strings
   let lastResponseAt: string | null = null;
   let lastResponseAtMs: number | null = null;
   let lastResponseDisplay = '';
   let lastResponseSource: SdpTicketItem['lastResponseSource'] = 'none';
 
-  if (responded.ms && lastUpdated.ms) {
-    if (lastUpdated.ms >= responded.ms) {
-      lastResponseAt = lastUpdated.iso;
-      lastResponseAtMs = lastUpdated.ms;
-      lastResponseDisplay = lastUpdated.display;
-      lastResponseSource = lastUpdated.ms === responded.ms ? 'responded_time' : 'last_updated_time';
-    } else {
-      lastResponseAt = responded.iso;
-      lastResponseAtMs = responded.ms;
-      lastResponseDisplay = responded.display;
-      lastResponseSource = 'responded_time';
+  const candidates: Array<{
+    ts: { iso: string | null; ms: number | null; display: string };
+    source: SdpTicketItem['lastResponseSource'];
+  }> = [];
+
+  if (responded.ms || responded.display) {
+    candidates.push({ ts: responded, source: 'responded_time' });
+  }
+  if (lastConvTs.ms || lastConvTs.display) {
+    candidates.push({ ts: lastConvTs, source: 'conversations' });
+  }
+  if (inlineLatestConv.ms || inlineLatestConv.display) {
+    candidates.push({ ts: inlineLatestConv, source: 'conversations' });
+  }
+  if (lastUpdated.ms && (!created.ms || lastUpdated.ms > created.ms)) {
+    candidates.push({ ts: lastUpdated, source: 'last_updated_time' });
+  } else if (!lastUpdated.ms && lastUpdated.display && lastUpdated.display !== created.display) {
+    candidates.push({ ts: lastUpdated, source: 'last_updated_time' });
+  }
+
+  for (const cand of candidates) {
+    if (cand.ts.ms) {
+      if (!lastResponseAtMs || cand.ts.ms > lastResponseAtMs) {
+        lastResponseAt = cand.ts.iso;
+        lastResponseAtMs = cand.ts.ms;
+        lastResponseDisplay = cand.ts.display;
+        lastResponseSource = cand.source;
+      }
+    } else if (!lastResponseAtMs && !lastResponseDisplay && cand.ts.display) {
+      lastResponseDisplay = cand.ts.display;
+      lastResponseSource = cand.source;
     }
-  } else if (responded.ms) {
-    lastResponseAt = responded.iso;
-    lastResponseAtMs = responded.ms;
-    lastResponseDisplay = responded.display;
-    lastResponseSource = 'responded_time';
-  } else if (lastUpdated.ms && (!created.ms || lastUpdated.ms > created.ms)) {
-    lastResponseAt = lastUpdated.iso;
-    lastResponseAtMs = lastUpdated.ms;
-    lastResponseDisplay = lastUpdated.display;
-    lastResponseSource = 'last_updated_time';
   }
 
   const isOverdue = Boolean(raw?.is_overdue);
   const isFirstResponseOverdue = Boolean(raw?.is_first_response_overdue);
-  const hasNotes = Boolean(raw?.has_notes);
-  const hasConversation = Boolean(raw?.has_conversation);
-  const hasUnrepliedResponse = !responded.ms && !isClosed;
+  const hasNotes = Boolean(raw?.has_notes || Number(raw?.notes_count || 0) > 0);
+  const hasConversation = Boolean(
+    raw?.has_conversation ||
+      Number(raw?.conversation_count || 0) > 0 ||
+      inlineConvs.length > 0
+  );
+  const hasAnyResponseEvidence = Boolean(
+    responded.ms ||
+      responded.display ||
+      lastResponseAtMs ||
+      lastResponseDisplay ||
+      hasConversation
+  );
+  const hasUnrepliedResponse = !hasAnyResponseEvidence && !isClosed;
+
+  const rawApprovalLabel = String(
+    typeof raw?.approval_status === 'object' && raw?.approval_status !== null
+      ? raw.approval_status.name ?? raw.approval_status.status ?? ''
+      : raw?.approval_status ?? ''
+  ).trim();
+  const rawApprovalState = classifyApprovalState(raw?.approval_status, raw?.is_approval_pending);
+  const approvalStatus =
+    rawApprovalState !== 'unknown' || rawApprovalLabel
+      ? {
+          state: rawApprovalState,
+          label:
+            rawApprovalLabel ||
+            (rawApprovalState === 'pending'
+              ? 'Pending Approval'
+              : rawApprovalState === 'approved'
+              ? 'Approved'
+              : rawApprovalState === 'rejected'
+              ? 'Rejected'
+              : rawApprovalState === 'none'
+              ? 'Not Required'
+              : ''),
+        }
+      : undefined;
 
   return {
     id,
@@ -687,6 +907,7 @@ function normalizeSdpTicket(raw: any): SdpTicketItem {
     hasNotes,
     hasConversation,
     hasUnrepliedResponse,
+    ...(approvalStatus ? { approvalStatus } : {}),
   };
 }
 
@@ -1024,6 +1245,140 @@ export async function fetchSdpOverview(params: {
 
   const tickets = rawRequests.slice(0, maxTickets).map(normalizeSdpTicket);
 
+  // Hydrate tickets from short-lived ticket detail cache first, then do bounded live enrichment
+  // when ManageEngine SDP list view omitted responded_time / last_updated_time on tickets with activity.
+  const nowMs = Date.now();
+  for (let i = 0; i < tickets.length; i++) {
+    const tk = tickets[i];
+    const cachedEnrich = ticketEnrichCache.get(`${connector.id}::${tk.id}`);
+    if (cachedEnrich && cachedEnrich.expiresAt > nowMs) {
+      if (!tk.lastResponseAtMs && (cachedEnrich.lastResponseAtMs || cachedEnrich.lastResponseDisplay)) {
+        tk.lastResponseAt = cachedEnrich.lastResponseAt;
+        tk.lastResponseAtMs = cachedEnrich.lastResponseAtMs;
+        tk.lastResponseDisplay = cachedEnrich.lastResponseDisplay;
+        tk.lastResponseSource = cachedEnrich.lastResponseSource;
+        tk.hasUnrepliedResponse = cachedEnrich.hasUnrepliedResponse;
+      }
+      if (cachedEnrich.hasConversation) tk.hasConversation = true;
+      if (cachedEnrich.hasNotes) tk.hasNotes = true;
+      if (cachedEnrich.approvalStatus && !tk.approvalStatus) {
+        tk.approvalStatus = cachedEnrich.approvalStatus;
+      }
+    }
+  }
+
+  const remainingForEnrich = deadlineAt - Date.now();
+  if (remainingForEnrich > 3200) {
+    // Prioritize tickets that SDP indicates have conversations/notes or are open without response timestamp
+    const candidatesToEnrich = tickets
+      .map((tk, idx) => ({ tk, idx }))
+      .filter(({ tk }) => !tk.lastResponseAtMs && !tk.lastResponseDisplay && (tk.hasConversation || tk.hasNotes || !tk.status.isClosed))
+      .sort((a, b) => {
+        const scoreA = (a.tk.hasConversation ? 4 : 0) + (a.tk.hasNotes ? 2 : 0) + (!a.tk.status.isClosed ? 1 : 0);
+        const scoreB = (b.tk.hasConversation ? 4 : 0) + (b.tk.hasNotes ? 2 : 0) + (!b.tk.status.isClosed ? 1 : 0);
+        return scoreB - scoreA;
+      })
+      .slice(0, 25);
+
+    if (candidatesToEnrich.length > 0) {
+      const enrichDeadline = Math.min(deadlineAt - 1200, Date.now() + 4200);
+      const CONCURRENCY = 5;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < candidatesToEnrich.length && Date.now() < enrichDeadline) {
+          const item = candidatesToEnrich[cursor++];
+          if (!item) break;
+          const tk = item.tk;
+          try {
+            const perCallTimeout = Math.min(3500, Math.max(1500, enrichDeadline - Date.now()));
+            if (perCallTimeout < 1200) break;
+
+            // Fetch single request detail (contains responded_time, last_updated_time, approval_status)
+            const detResp = await invokeExternalApiConnector<any>(connector.id, {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: perCallTimeout,
+            }).catch(() => null);
+
+            let enriched = detResp?.ok && detResp.data?.request ? normalizeSdpTicket(detResp.data.request) : tk;
+
+            // If ticket still lacks a response timestamp despite having conversations/notes, read latest conversation timestamp
+            if (
+              !enriched.lastResponseAtMs &&
+              !enriched.lastResponseDisplay &&
+              (enriched.hasConversation || tk.hasConversation) &&
+              Date.now() + 1200 < enrichDeadline
+            ) {
+              let convListResp = await invokeExternalApiConnector<any>(connector.id, {
+                method: 'GET',
+                relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+                query: buildSdpInputQuery({ row_count: 25, start_index: 1 }),
+                headers: { Accept: SDP_ACCEPT_HEADER },
+                timeoutMs: Math.min(3000, Math.max(1200, enrichDeadline - Date.now())),
+              }).catch(() => null);
+
+              if (
+                convListResp &&
+                (!convListResp.ok || !Array.isArray(convListResp.data?.conversations)) &&
+                (convListResp.httpCode === 400 || convListResp.httpCode === 404 || convListResp.httpCode === 406 || convListResp.httpCode === 412)
+              ) {
+                convListResp = await invokeExternalApiConnector<any>(connector.id, {
+                  method: 'GET',
+                  relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+                  headers: { Accept: SDP_ACCEPT_HEADER },
+                  timeoutMs: Math.min(2500, Math.max(1200, enrichDeadline - Date.now())),
+                }).catch(() => null);
+              }
+
+              const convArr: any[] = Array.isArray(convListResp?.data?.conversations)
+                ? convListResp.data.conversations
+                : [];
+              let bestTs = { iso: null as string | null, ms: null as number | null, display: '' };
+              for (const c of convArr) {
+                const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+                if (cts.ms && (!bestTs.ms || cts.ms > bestTs.ms)) {
+                  bestTs = cts;
+                } else if (!bestTs.ms && !bestTs.display && cts.display) {
+                  bestTs = cts;
+                }
+              }
+              if (bestTs.ms || bestTs.display) {
+                enriched = {
+                  ...enriched,
+                  lastResponseAt: bestTs.iso,
+                  lastResponseAtMs: bestTs.ms,
+                  lastResponseDisplay: bestTs.display,
+                  lastResponseSource: 'conversations',
+                  hasConversation: true,
+                  hasUnrepliedResponse: false,
+                };
+              }
+            }
+
+            tickets[item.idx] = enriched;
+            ticketEnrichCache.set(`${connector.id}::${tk.id}`, {
+              expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
+              lastResponseAt: enriched.lastResponseAt,
+              lastResponseAtMs: enriched.lastResponseAtMs,
+              lastResponseDisplay: enriched.lastResponseDisplay,
+              lastResponseSource: enriched.lastResponseSource,
+              hasConversation: enriched.hasConversation,
+              hasNotes: enriched.hasNotes,
+              hasUnrepliedResponse: enriched.hasUnrepliedResponse,
+              approvalStatus: enriched.approvalStatus,
+            });
+          } catch {
+            // Non-fatal per-ticket enrichment failure
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidatesToEnrich.length) }, () => worker()));
+    }
+  }
+
   // Build Per-Technician Statistics
   const techMap = new Map<
     string,
@@ -1270,6 +1625,74 @@ export async function fetchSdpOverview(params: {
   return payload;
 }
 
+async function fetchSdpGetWithFallback(
+  connectorId: string,
+  relativePath: string,
+  rowCount = 100,
+  timeoutMs = 10000
+): Promise<InvokeExternalApiResponse<any> | null> {
+  try {
+    let resp = await invokeExternalApiConnector<any>(connectorId, {
+      method: 'GET',
+      relativePath,
+      query: buildSdpInputQuery({ row_count: rowCount, start_index: 1 }),
+      headers: { Accept: SDP_ACCEPT_HEADER },
+      timeoutMs,
+    });
+    const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+    const needsBareFallback =
+      (!resp.ok && (resp.httpCode === 400 || resp.httpCode === 404 || resp.httpCode === 406 || resp.httpCode === 412 || resp.httpCode === 415)) ||
+      (Boolean(errMsg) && !/auth|token|unauthorized|permission/i.test(errMsg || ''));
+    if (needsBareFallback) {
+      const bareResp = await invokeExternalApiConnector<any>(connectorId, {
+        method: 'GET',
+        relativePath,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs,
+      });
+      if (bareResp.ok && !extractSdpResponseError(bareResp.data, bareResp.httpCode, bareResp.rawText)) {
+        return bareResp;
+      }
+    }
+    return resp;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSdpHistoryChanges(rawItem: any): SdpTicketHistoryChange[] {
+  const changes: SdpTicketHistoryChange[] = [];
+  const rawDiff = rawItem?.diff ?? rawItem?.field_changes ?? rawItem?.changes;
+  if (Array.isArray(rawDiff)) {
+    for (const d of rawDiff) {
+      const field = String(d?.field ?? d?.field_name ?? d?.name ?? '').trim();
+      const oldValue = htmlToSafePlainText(d?.old_value ?? d?.from ?? d?.old ?? '', 300);
+      const newValue = htmlToSafePlainText(d?.new_value ?? d?.to ?? d?.new ?? '', 300);
+      if (field || oldValue || newValue) {
+        changes.push({ field: field || 'Field', oldValue, newValue });
+      }
+    }
+  } else if (rawDiff && typeof rawDiff === 'object') {
+    for (const [key, val] of Object.entries(rawDiff)) {
+      if (val && typeof val === 'object') {
+        const v: any = val;
+        const oldValue = htmlToSafePlainText(
+          v?.old_value?.name ?? v?.old_value?.display_value ?? v?.old_value ?? v?.old ?? v?.from ?? '',
+          300
+        );
+        const newValue = htmlToSafePlainText(
+          v?.new_value?.name ?? v?.new_value?.display_value ?? v?.new_value ?? v?.new ?? v?.to ?? '',
+          300
+        );
+        if (oldValue || newValue) {
+          changes.push({ field: key, oldValue, newValue });
+        }
+      }
+    }
+  }
+  return changes;
+}
+
 export async function fetchSdpTicketDetail(params: {
   connectorId: string;
   requestId: string;
@@ -1279,32 +1702,26 @@ export async function fetchSdpTicketDetail(params: {
     throw new SdpApiServiceError('Invalid ServiceDesk Plus ticket ID.', 400, 'شناسه تیکت معتبر نیست.');
   }
 
+  const encodedId = encodeURIComponent(cleanId);
   const warnings: string[] = [];
   let reqResp: InvokeExternalApiResponse<any>;
   let convResp: InvokeExternalApiResponse<any> | null = null;
   let notesResp: InvokeExternalApiResponse<any> | null = null;
+  let approvalsResp: InvokeExternalApiResponse<any> | null = null;
+  let historyResp: InvokeExternalApiResponse<any> | null = null;
+
   try {
-    [reqResp, convResp, notesResp] = await Promise.all([
+    [reqResp, convResp, notesResp, approvalsResp, historyResp] = await Promise.all([
       invokeExternalApiConnector<any>(params.connectorId, {
         method: 'GET',
-        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}`,
+        relativePath: `/api/v3/requests/${encodedId}`,
         headers: { Accept: SDP_ACCEPT_HEADER },
         timeoutMs: 14000,
       }),
-      invokeExternalApiConnector<any>(params.connectorId, {
-        method: 'GET',
-        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/conversations`,
-        query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
-        headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 10000,
-      }).catch(() => null),
-      invokeExternalApiConnector<any>(params.connectorId, {
-        method: 'GET',
-        relativePath: `/api/v3/requests/${encodeURIComponent(cleanId)}/notes`,
-        query: buildSdpInputQuery({ row_count: 50, start_index: 1 }),
-        headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 10000,
-      }).catch(() => null),
+      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/conversations`, 100, 10000),
+      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/notes`, 100, 10000),
+      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/approvals`, 100, 9000),
+      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/history`, 150, 9000),
     ]);
   } catch (err: any) {
     throw classifySdpConnectionError(err, params.connectorId);
@@ -1335,36 +1752,156 @@ export async function fetchSdpTicketDetail(params: {
     };
   }
 
+  // Fallback to /replies if /conversations returned 404
+  if (convResp && convResp.httpCode === 404) {
+    const repliesAlt = await fetchSdpGetWithFallback(
+      params.connectorId,
+      `/api/v3/requests/${encodedId}/replies`,
+      100,
+      8000
+    );
+    if (repliesAlt?.ok) {
+      convResp = repliesAlt;
+    }
+  }
+
+  const rawConvList: any[] =
+    (convResp && convResp.ok
+      ? convResp.data?.conversations ??
+        convResp.data?.requests_conversations ??
+        convResp.data?.notifications ??
+        convResp.data?.replies
+      : null) ??
+    (Array.isArray(rawReq.conversations) ? rawReq.conversations : []);
+
   const conversations: SdpConversationEntry[] = [];
-  if (convResp && convResp.ok && Array.isArray(convResp.data?.conversations)) {
-    for (const c of convResp.data.conversations) {
-      const ts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
-      const fromObj = c?.from && typeof c.from === 'object' ? c.from : c?.sender || {};
+  const missingBodyItems: Array<{ idx: number; convId: string; contentUrl?: string; typeHint: string }> = [];
+
+  if (Array.isArray(rawConvList) && rawConvList.length > 0) {
+    for (const c of rawConvList) {
+      const ts = parseSdpTimestamp(c?.created_time ?? c?.sent_time ?? c?.updated_time);
+      const fromObj =
+        (c?.from && typeof c.from === 'object' ? c.from : null) ||
+        (c?.sender && typeof c.sender === 'object' ? c.sender : null) ||
+        (c?.created_by && typeof c.created_by === 'object' ? c.created_by : null) ||
+        (c?.added_by && typeof c.added_by === 'object' ? c.added_by : null) ||
+        {};
       const senderName = String(
-        fromObj?.name || c?.sender_name || fromObj?.email_id || 'System'
+        fromObj?.name || c?.sender_name || (typeof c?.from === 'string' ? c.from : '') || fromObj?.email_id || 'System'
       ).trim();
       const senderEmail = String(fromObj?.email_id || '').trim();
-      const toRaw = Array.isArray(c?.to) ? c.to : [];
+      const toRaw = Array.isArray(c?.to) ? c.to : Array.isArray(c?.to_email_ids) ? c.to_email_ids : [];
       const toEmails = toRaw
         .map((x: any) => String(typeof x === 'string' ? x : x?.email_id || x?.name || '').trim())
         .filter(Boolean);
 
+      const rawTypeStr = String(
+        typeof c?.type === 'object' && c?.type !== null
+          ? c.type.name ?? c.type.type ?? ''
+          : c?.type ?? c?.conversation_type?.name ?? c?.conversation_type ?? ''
+      ).toLowerCase();
+      const entryType: SdpConversationEntry['type'] = rawTypeStr.includes('notification')
+        ? 'notification'
+        : rawTypeStr.includes('reply')
+        ? 'reply'
+        : 'conversation';
+
+      const bodyText = extractConversationRawText(c);
+      const convId = String(c?.id || `${ts.ms || conversations.length}`).trim();
+      const contentUrl = typeof c?.content_url === 'string' ? c.content_url.trim() : undefined;
+
+      const idx = conversations.length;
       conversations.push({
-        id: String(c?.id || `${ts.ms || conversations.length}`),
-        type: String(c?.type || '').toLowerCase().includes('notification') ? 'notification' : 'reply',
+        id: convId,
+        type: entryType,
         senderName,
         senderEmail,
         toEmails,
         subject: htmlToSafePlainText(c?.subject || '', 240),
-        content: htmlToSafePlainText(c?.description ?? c?.content ?? '', 8000),
+        content: bodyText,
         createdAt: ts.iso,
         createdAtMs: ts.ms,
         createdDisplay: ts.display,
         isTechnician: Boolean(fromObj?.is_technician ?? c?.is_technician),
       });
+
+      if (!bodyText && c?.id) {
+        missingBodyItems.push({
+          idx,
+          convId: String(c.id).trim(),
+          contentUrl,
+          typeHint: entryType,
+        });
+      }
     }
   } else if (convResp && !convResp.ok) {
     warnings.push(`Conversations endpoint returned HTTP ${convResp.httpCode}`);
+  }
+
+  // Hydrate missing conversation message bodies from SDP single-conversation sub-endpoint
+  // (SDP /api/v3/requests/:id/conversations frequently returns stub summaries omitting `description`)
+  if (missingBodyItems.length > 0) {
+    const itemsToHydrate = missingBodyItems.slice(0, 30);
+    const CONCURRENCY = 5;
+    let cursor = 0;
+
+    const hydrateWorker = async () => {
+      while (cursor < itemsToHydrate.length) {
+        const job = itemsToHydrate[cursor++];
+        if (!job) break;
+        const candidatePaths: string[] = [];
+        if (job.contentUrl && job.contentUrl.startsWith('/api/v3/')) {
+          candidatePaths.push(job.contentUrl);
+        }
+        candidatePaths.push(`/api/v3/requests/${encodedId}/conversations/${encodeURIComponent(job.convId)}`);
+        if (job.typeHint === 'notification') {
+          candidatePaths.push(`/api/v3/requests/${encodedId}/notifications/${encodeURIComponent(job.convId)}`);
+        } else if (job.typeHint === 'reply') {
+          candidatePaths.push(`/api/v3/requests/${encodedId}/replies/${encodeURIComponent(job.convId)}`);
+        }
+
+        const tried = new Set<string>();
+        for (const relPath of candidatePaths) {
+          if (tried.has(relPath)) continue;
+          tried.add(relPath);
+          try {
+            const itemResp = await invokeExternalApiConnector<any>(params.connectorId, {
+              method: 'GET',
+              relativePath: relPath,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: 6000,
+            }).catch(() => null);
+            if (!itemResp?.ok || !itemResp.data) continue;
+            const dObj =
+              itemResp.data.conversation ??
+              itemResp.data.notification ??
+              itemResp.data.reply ??
+              itemResp.data.request_conversation ??
+              itemResp.data;
+            const fullText = extractConversationRawText(dObj);
+            if (fullText) {
+              conversations[job.idx].content = fullText;
+              if (!conversations[job.idx].subject && dObj?.subject) {
+                conversations[job.idx].subject = htmlToSafePlainText(dObj.subject, 240);
+              }
+              if (
+                (!conversations[job.idx].toEmails || conversations[job.idx].toEmails.length === 0) &&
+                Array.isArray(dObj?.to)
+              ) {
+                conversations[job.idx].toEmails = dObj.to
+                  .map((x: any) => String(typeof x === 'string' ? x : x?.email_id || x?.name || '').trim())
+                  .filter(Boolean);
+              }
+              break;
+            }
+          } catch {
+            // Try next candidate path
+          }
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, itemsToHydrate.length) }, () => hydrateWorker()));
   }
 
   const notes: SdpNoteEntry[] = [];
@@ -1385,22 +1922,259 @@ export async function fetchSdpTicketDetail(params: {
     warnings.push(`Notes endpoint returned HTTP ${notesResp.httpCode}`);
   }
 
-  // Refine lastResponseAt if conversation/note is newer than summary metadata
-  const latestConvMs = conversations.reduce(
-    (max, item) => (item.createdAtMs && item.createdAtMs > max ? item.createdAtMs : max),
-    0
-  );
-  if (latestConvMs > (ticket.lastResponseAtMs || 0)) {
-    ticket.lastResponseAtMs = latestConvMs;
-    ticket.lastResponseAt = new Date(latestConvMs).toISOString();
-    ticket.lastResponseDisplay =
-      conversations.find((c) => c.createdAtMs === latestConvMs)?.createdDisplay ||
-      ticket.lastResponseAt.slice(0, 16).replace('T', ' ');
+  // Normalize Approvals (try /approval_stages fallback if /approvals 404'd)
+  if (approvalsResp && approvalsResp.httpCode === 404) {
+    const stagesAlt = await fetchSdpGetWithFallback(
+      params.connectorId,
+      `/api/v3/requests/${encodedId}/approval_stages`,
+      100,
+      8000
+    );
+    if (stagesAlt?.ok) {
+      approvalsResp = stagesAlt;
+    }
+  }
+
+  const approvals: SdpTicketApprovalItem[] = [];
+  let approvalsError: string | undefined;
+  const approvalsErrText = approvalsResp
+    ? extractSdpResponseError(approvalsResp.data, approvalsResp.httpCode, approvalsResp.rawText)
+    : null;
+
+  if (approvalsResp && approvalsResp.ok && !approvalsErrText) {
+    const rawApprovalsTop: any[] =
+      (Array.isArray(approvalsResp.data?.approvals) ? approvalsResp.data.approvals : null) ??
+      (Array.isArray(approvalsResp.data?.approval_stages) ? approvalsResp.data.approval_stages : null) ??
+      (Array.isArray(approvalsResp.data?.stages) ? approvalsResp.data.stages : null) ??
+      [];
+
+    const pushApprovalRow = (a: any, fallbackStageName: string) => {
+      const statusObj = a?.status && typeof a.status === 'object' ? a.status : null;
+      const statusName = String(statusObj?.name ?? a?.status ?? a?.approval_status?.name ?? 'Pending').trim();
+      const approverObj = a?.approver && typeof a.approver === 'object' ? a.approver : null;
+      const approverName = String(
+        approverObj?.name ?? a?.approver_name ?? a?.email_id ?? a?.approver ?? '-'
+      ).trim();
+      const approverEmail = String(approverObj?.email_id ?? a?.approver_email ?? '').trim();
+      const sentTs = parseSdpTimestamp(a?.sent_on ?? a?.created_time ?? a?.sent_time);
+      const actedTs = parseSdpTimestamp(
+        a?.approval_action_time ?? a?.acted_on ?? a?.action_time ?? a?.responded_time
+      );
+      const stageName = String(
+        a?.stage?.name ?? a?.stage_name ?? fallbackStageName ?? 'Stage 1'
+      ).trim();
+
+      approvals.push({
+        id: String(a?.id ?? `${stageName}-${approverName}-${approvals.length}`),
+        stageName,
+        approverName: approverName || '-',
+        approverEmail,
+        statusName,
+        state: classifyApprovalState(statusName),
+        sentOn: sentTs.iso,
+        sentOnDisplay: sentTs.display,
+        actedOn: actedTs.iso,
+        actedOnDisplay: actedTs.display,
+        actedOnMs: actedTs.ms,
+        comments: htmlToSafePlainText(a?.comments ?? a?.description ?? '', 2000),
+        sentBy: String(a?.sent_by?.name ?? a?.sent_by ?? '').trim(),
+      });
+    };
+
+    for (const entry of rawApprovalsTop) {
+      if (Array.isArray(entry?.approvals)) {
+        const stgName = String(entry?.name ?? entry?.stage?.name ?? entry?.stage_name ?? 'Stage').trim();
+        for (const sub of entry.approvals) {
+          pushApprovalRow(sub, stgName);
+        }
+      } else {
+        pushApprovalRow(entry, String(entry?.stage?.name ?? entry?.stage_name ?? '').trim());
+      }
+    }
+  } else if (approvalsResp && approvalsResp.httpCode !== 404) {
+    approvalsError = approvalsErrText || `Approvals endpoint returned HTTP ${approvalsResp.httpCode}`;
+  }
+
+  let approvedCount = 0;
+  let pendingCount = 0;
+  let rejectedCount = 0;
+  for (const ap of approvals) {
+    if (ap.state === 'approved') approvedCount++;
+    else if (ap.state === 'pending') pendingCount++;
+    else if (ap.state === 'rejected') rejectedCount++;
+  }
+
+  const reqApprovalState = classifyApprovalState(rawReq?.approval_status, rawReq?.is_approval_pending);
+  const reqApprovalLabel = String(
+    typeof rawReq?.approval_status === 'object' && rawReq?.approval_status !== null
+      ? rawReq.approval_status.name ?? rawReq.approval_status.status ?? ''
+      : rawReq?.approval_status ?? ''
+  ).trim();
+
+  let overallApprovalState: SdpApprovalState = 'none';
+  if (rejectedCount > 0 || reqApprovalState === 'rejected') {
+    overallApprovalState = 'rejected';
+  } else if (pendingCount > 0 || reqApprovalState === 'pending') {
+    overallApprovalState = 'pending';
+  } else if (approvedCount > 0 || reqApprovalState === 'approved') {
+    overallApprovalState = 'approved';
+  } else if (reqApprovalState === 'not_sent') {
+    overallApprovalState = 'not_sent';
+  } else if (reqApprovalState === 'none') {
+    overallApprovalState = 'none';
+  } else if (approvals.length === 0) {
+    overallApprovalState = 'none';
+  }
+
+  const approvalSummary: SdpTicketApprovalSummary = {
+    state: overallApprovalState,
+    statusName:
+      reqApprovalLabel ||
+      (overallApprovalState === 'approved'
+        ? 'Approved'
+        : overallApprovalState === 'pending'
+        ? 'Pending Approval'
+        : overallApprovalState === 'rejected'
+        ? 'Rejected'
+        : overallApprovalState === 'not_sent'
+        ? 'Yet to be sent for Approval'
+        : 'No Approval Required'),
+    totalCount: approvals.length,
+    approvedCount,
+    pendingCount,
+    rejectedCount,
+  };
+  ticket.approvalStatus = {
+    state: approvalSummary.state,
+    label: approvalSummary.statusName,
+  };
+
+  // Normalize History (try /histories and /audit_history fallbacks if /history 404'd)
+  if (historyResp && historyResp.httpCode === 404) {
+    for (const altSuffix of ['histories', 'audit_history']) {
+      const altResp = await fetchSdpGetWithFallback(
+        params.connectorId,
+        `/api/v3/requests/${encodedId}/${altSuffix}`,
+        150,
+        8000
+      );
+      if (altResp?.ok) {
+        historyResp = altResp;
+        break;
+      }
+    }
+  }
+
+  const history: SdpTicketHistoryEntry[] = [];
+  let historyError: string | undefined;
+  const historyErrText = historyResp
+    ? extractSdpResponseError(historyResp.data, historyResp.httpCode, historyResp.rawText)
+    : null;
+
+  if (historyResp && historyResp.ok && !historyErrText) {
+    const rawHistoryList: any[] =
+      (Array.isArray(historyResp.data?.history) ? historyResp.data.history : null) ??
+      (Array.isArray(historyResp.data?.histories) ? historyResp.data.histories : null) ??
+      (Array.isArray(historyResp.data?.request_history) ? historyResp.data.request_history : null) ??
+      (Array.isArray(historyResp.data?.request_histories) ? historyResp.data.request_histories : null) ??
+      (Array.isArray(historyResp.data?.audit_history) ? historyResp.data.audit_history : null) ??
+      [];
+
+    for (const h of rawHistoryList) {
+      const ts = parseSdpTimestamp(h?.time ?? h?.history_time ?? h?.created_time ?? h?.performed_time);
+      const actorObj = h?.history_by ?? h?.performed_by ?? h?.by ?? h?.user ?? h?.created_by ?? {};
+      const performedBy = String(
+        typeof actorObj === 'string'
+          ? actorObj
+          : actorObj?.name || h?.performed_by_name || actorObj?.email_id || 'System'
+      ).trim();
+      const performedByEmail = String(typeof actorObj === 'object' ? actorObj?.email_id || '' : '').trim();
+      const operation = String(
+        h?.operation?.name ?? h?.operation ?? h?.action?.name ?? h?.action ?? h?.type ?? 'Update'
+      ).trim();
+      const desc = htmlToSafePlainText(h?.description ?? h?.comments ?? h?.summary ?? '', 2000);
+      const changes = normalizeSdpHistoryChanges(h);
+
+      history.push({
+        id: String(h?.id ?? `${ts.ms || '0'}-${history.length}`),
+        operation,
+        performedBy: performedBy || 'System',
+        performedByEmail,
+        description: desc,
+        createdAt: ts.iso,
+        createdAtMs: ts.ms,
+        createdDisplay: ts.display,
+        changes,
+      });
+    }
+  } else if (historyResp && historyResp.httpCode !== 404) {
+    historyError = historyErrText || `History endpoint returned HTTP ${historyResp.httpCode}`;
+  }
+
+  // Refine lastResponseAt if conversation or note is newer than summary metadata
+  let bestConvNoteMs = ticket.lastResponseAtMs || 0;
+  let bestConvNoteDisplay = ticket.lastResponseDisplay;
+  let bestConvNoteSource = ticket.lastResponseSource;
+
+  for (const item of conversations) {
+    if (item.createdAtMs && item.createdAtMs > bestConvNoteMs) {
+      bestConvNoteMs = item.createdAtMs;
+      bestConvNoteDisplay = item.createdDisplay || new Date(item.createdAtMs).toISOString().slice(0, 16).replace('T', ' ');
+      bestConvNoteSource = 'conversations';
+    } else if (!bestConvNoteMs && !bestConvNoteDisplay && item.createdDisplay) {
+      bestConvNoteDisplay = item.createdDisplay;
+      bestConvNoteSource = 'conversations';
+    }
+  }
+  if (conversations.length === 0) {
+    for (const item of notes) {
+      if (item.createdAtMs && item.createdAtMs > bestConvNoteMs) {
+        bestConvNoteMs = item.createdAtMs;
+        bestConvNoteDisplay = item.createdDisplay || new Date(item.createdAtMs).toISOString().slice(0, 16).replace('T', ' ');
+        bestConvNoteSource = 'notes';
+      } else if (!bestConvNoteMs && !bestConvNoteDisplay && item.createdDisplay) {
+        bestConvNoteDisplay = item.createdDisplay;
+        bestConvNoteSource = 'notes';
+      }
+    }
+  }
+
+  if (bestConvNoteMs > (ticket.lastResponseAtMs || 0)) {
+    ticket.lastResponseAtMs = bestConvNoteMs;
+    ticket.lastResponseAt = new Date(bestConvNoteMs).toISOString();
+    ticket.lastResponseDisplay = bestConvNoteDisplay;
+    ticket.lastResponseSource = bestConvNoteSource;
+    ticket.hasUnrepliedResponse = false;
+  } else if (!ticket.lastResponseDisplay && bestConvNoteDisplay) {
+    ticket.lastResponseDisplay = bestConvNoteDisplay;
+    ticket.lastResponseSource = bestConvNoteSource;
     ticket.hasUnrepliedResponse = false;
   }
 
+  if (conversations.length > 0) {
+    ticket.hasConversation = true;
+    ticket.hasUnrepliedResponse = false;
+  }
+  if (notes.length > 0) {
+    ticket.hasNotes = true;
+  }
+
+  // Keep ticket enrichment cache + cached overviews synchronized with authoritative detail metadata
+  ticketEnrichCache.set(`${params.connectorId}::${ticket.id}`, {
+    expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
+    lastResponseAt: ticket.lastResponseAt,
+    lastResponseAtMs: ticket.lastResponseAtMs,
+    lastResponseDisplay: ticket.lastResponseDisplay,
+    lastResponseSource: ticket.lastResponseSource,
+    hasConversation: ticket.hasConversation,
+    hasNotes: ticket.hasNotes,
+    hasUnrepliedResponse: ticket.hasUnrepliedResponse,
+    approvalStatus: ticket.approvalStatus,
+  });
+
   conversations.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
   notes.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  history.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
   return {
     ticket,
@@ -1408,6 +2182,11 @@ export async function fetchSdpTicketDetail(params: {
     resolution,
     conversations,
     notes,
+    approvals,
+    approvalSummary,
+    history,
+    ...(approvalsError ? { approvalsError } : {}),
+    ...(historyError ? { historyError } : {}),
     warnings,
   };
 }

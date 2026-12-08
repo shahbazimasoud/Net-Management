@@ -10187,6 +10187,57 @@ export interface SdpNamedOption {
   bucket?: SdpStatusBucket;
 }
 
+export type SdpApprovalState =
+  | 'approved'
+  | 'pending'
+  | 'rejected'
+  | 'not_sent'
+  | 'none'
+  | 'unknown';
+
+export interface SdpTicketApprovalItem {
+  id: string;
+  stageName: string;
+  approverName: string;
+  approverEmail: string;
+  statusName: string;
+  state: SdpApprovalState;
+  sentOn: string | null;
+  sentOnDisplay: string;
+  actedOn: string | null;
+  actedOnDisplay: string;
+  actedOnMs: number | null;
+  comments: string;
+  sentBy: string;
+}
+
+export interface SdpTicketApprovalSummary {
+  state: SdpApprovalState;
+  statusName: string;
+  totalCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+}
+
+export interface SdpTicketHistoryChange {
+  field: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface SdpTicketHistoryEntry {
+  id: string;
+  operation: string;
+  performedBy: string;
+  performedByEmail: string;
+  description: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  changes: SdpTicketHistoryChange[];
+}
+
 export interface SdpTicketItem {
   id: string;
   displayId: string;
@@ -10230,7 +10281,7 @@ export interface SdpTicketItem {
   lastResponseAt: string | null;
   lastResponseAtMs: number | null;
   lastResponseDisplay: string;
-  lastResponseSource: 'responded_time' | 'last_updated_time' | 'created_time' | 'none';
+  lastResponseSource: 'responded_time' | 'last_updated_time' | 'conversations' | 'notes' | 'created_time' | 'none';
   lastUpdatedAt: string | null;
   lastUpdatedAtMs: number | null;
   dueByAt: string | null;
@@ -10240,6 +10291,10 @@ export interface SdpTicketItem {
   hasNotes: boolean;
   hasConversation: boolean;
   hasUnrepliedResponse: boolean;
+  approvalStatus?: {
+    state: SdpApprovalState;
+    label: string;
+  };
 }
 
 export interface SdpTechnicianStatusCount {
@@ -10335,6 +10390,11 @@ export interface SdpTicketDetailPayload {
   } | null;
   conversations: SdpConversationEntry[];
   notes: SdpNoteEntry[];
+  approvals: SdpTicketApprovalItem[];
+  approvalSummary: SdpTicketApprovalSummary;
+  history: SdpTicketHistoryEntry[];
+  approvalsError?: string;
+  historyError?: string;
   warnings: string[];
 }
 

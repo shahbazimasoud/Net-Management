@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.569.0';
+export const APP_VERSION = '1.570.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.570.0',
+    releaseDate: '2026-12-07',
+    type: 'minor',
+    title: 'اصلاح ستون آخرین پاسخ و متن مکاتبات در تیکتینگ ManageEngine، رفع تداخل پنل کشویی با هدر، و افزودن تب‌های تاییدیه‌ها و تاریخچه تیکت',
+    title_en: 'Fix ManageEngine SDP Last Response & Conversation Body Hydration, Portal Ticket Drawer Above Header, and Add Approvals & History Tabs',
+    changes: [
+      'رفع ریشه‌ای مشکل نمایش همیشگی «بدون پاسخ / No response yet» در ستون آخرین پاسخ (**`server/manageEngineSdpService.ts`**): پشتیبانی از فیلدهای تکمیلی زمان پاسخ در SDP، پارسر تاریخ‌های محلی SDP، غنی‌سازی همزمان تیکت‌های دارای مکاتبه بدون زمان پاسخ، و همگام‌سازی خودکار وضعیت ردیف تیکت پس از باز کردن جزئیات.',
+      'رفع باگ نمایش تعداد مکاتبات بدون نمایش متن پیام‌ها: پیاده‌سازی دریافت خودکار متن کامل تک‌تک مکاتبات از اندپوینت **`/api/v3/requests/:id/conversations/:convId`** (به همراه فال‌بک `/notifications` و `/replies`) و نمایش عنوان، فرستنده، گیرندگان و متن پیام در پنل تیکت.',
+      'رندر کردن پنل کشویی جزئیات تیکت و مودال ثبت تیکت از طریق **`createPortal(..., document.body)`** با لایه **`z-[9999]`** و رعایت مرز پایینی **`bottom-8`** تا پنجره تیکت هیچ‌گاه زیر هدر بالایی نرود و فوتر پایین صفحه نیز کاملاً آزاد بماند، همراه با دکمه بزرگ‌نمایی تمام‌عرض.',
+      'افزودن وضعیت تاییدیه تیکت (**Approval Status**) همراه با نقطه چشمک‌زن رنگی (سبز برای تاییدشده، زرد/نارنجی برای در انتظار تایید، قرمز برای ردشده، آبی برای ارسال‌نشده و خاکستری برای بدون نیاز به تایید) در تب اصلی و افزودن تب اختصاصی **«تاییدیه‌ها (Approvals)»** و تب **«تاریخچه تغییرات (History)»** در **`ManageEngineSdpView.tsx`**.'
+    ],
+    changes_en: [
+      'Fixed the **Last Response** column falsely showing "No response yet" in **`server/manageEngineSdpService.ts`**: added multi-field response timestamp resolution, locale-safe SDP date parsing, bounded fast enrichment for list tickets with conversations/notes, accurate `hasConversation`/`hasNotes` table fallback, and live row sync after opening ticket details.',
+      'Fixed conversation entries showing count without message text by hydrating individual conversation payloads from **`/api/v3/requests/:id/conversations/:convId`** (with `/notifications` and `/replies` fallbacks) and displaying sender, recipients, subject, and body inside the drawer.',
+      'Moved the Ticket Detail Drawer and Create Ticket Modal into **`createPortal(..., document.body)`** with `fixed top-0 left-0 right-0 bottom-8 z-[9999]` in **`src/components/ManageEngineSdpView.tsx`** so the drawer sits cleanly above the sticky Navbar and clears the bottom Footer, plus added a full-width expand toggle.',
+      'Added live **Approval Status** indicator with a pulsing/blinking color-coded dot (`approved`, `pending`, `rejected`, `not_sent`, `none`) on the main ticket tab alongside dedicated **Approvals** and **History** drawer tabs backed by SDP `/approvals` and `/history` REST endpoints.'
+    ]
+  },
   {
     version: '1.569.0',
     releaseDate: '2026-12-07',
