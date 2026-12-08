@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.576.0';
+export const APP_VERSION = '1.576.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.576.1',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'حذف محدودیت تعداد تیکت اخیر از گزارش‌های دارای بازه تاریخ، اصلاح شناسایی تیکت‌های دوباره باز شده (Reopened) و رفع کامل نمایش و محاسبه Work Logs',
+    title_en: 'Uncap Date-Range Reports from Recent-Ticket Limit, Fix Reopened Ticket Detection & Upgrade Bulk/Hydrated Work Logs in ManageEngine SDP',
+    changes: [
+      'رفع قطعی محدودیت **«تعداد تیکت اخیر» (`maxTickets`)** هنگام تهیه گزارش برای بازه تاریخ مشخص (`ManageEngineSdpView.tsx`, `server/manageEngineSdpService.ts`): ارسال مستقیم فیلتر `search_criteria` روی `created_time` به سرور ManageEngine SDP همراه با صفحه‌بندی موازی تا پایان کامل بازه تاریخ (تا سقف ایمنی ۱۰٬۰۰۰ تیکت)، اصلاح کلید کش گزارش بر اساس `dateField` و تاریخ پایان (`maxDateMs`)، و نمایش نشانگر **«کل بازه تاریخ (بدون محدودیت اخیر)»** در هدر تب گزارش.',
+      'اصلاح اساسی **شناسایی تیکت‌های دوباره باز شده (`Reopened`)** در بازه زمانی (`server/manageEngineSdpService.ts`): تغییر اولویت غنی‌سازی از «فقط بسته‌شده‌ها» به پوشش عادلانه همه وضعیت‌ها (تا تیکت‌های بازگشایی‌شده که اکنون باز هستند از قلم نیفتند)، افزودن کاوش مستقیم سرور SDP با `search_criteria: is_reopened = true`، افزایش سقف غنی‌سازی (`ENRICH_CAP = 300`) با درخواست‌های موازی، پشتیبانی از مسیرهای `/audit_history` و `history_details`، و شناسایی انتقال‌های وضعیت فارسی و انگلیسی (مانند `مرتفع شده / تکمیل شده / بسته شده` به `باز / در دست اقدام / در انتظار / پیگیری / بازگشایی مجدد`) و متن توضیحات هیستوری.',
+      'رفع جامع **دریافت، نمایش و محاسبه Work Logs** در گزارش و سایدبار تیکت (`server/manageEngineSdpService.ts`, `ManageEngineSdpReportTab.tsx`): افزودن دریافت یکجای سریع `GET /api/v3/worklogs`، فالبک مسیرهای `/worklog` و `search_criteria=request.id`، هیدراته‌سازی خودکار رکوردهای ناقص ورک‌لاگ (`/worklogs/:id`) در جزئیات تیکت، پشتیبانی کامل از فیلدهای زمان (`hours`/`minutes`/`days` و `Hr(s) Min(s)`)، یکسان‌سازی حروف فارسی/عربی (`ی/ي`، `ک/ك`) و شناسه/ایمیل کارشناسان در انتساب دقیق تایم‌لاگ خود کارشناس، و نمایش کارشناسانی که روی تیکت همکاران ورک‌لاگ ثبت کرده‌اند.'
+    ],
+    changes_en: [
+      'Uncapped **Date-Range Ticketing Reports** from the **Recent Tickets Limit (`maxTickets`)** (`ManageEngineSdpView.tsx`, `server/manageEngineSdpService.ts`): queries SDP directly with adaptive `created_time` `search_criteria` and concurrent pagination until the full date window is fetched (up to 10,000 safety limit), fixed report cache keys to include `dateField` and `maxDateMs`, and displays a clear **Full Date Window (No Recent Cap)** badge in the header when a date range is active.',
+      'Fixed **Reopened Tickets Detection** across the active date range (`server/manageEngineSdpService.ts`): replaced closed-first enrichment starvation with fair all-status enrichment (`ENRICH_CAP = 300`, concurrent per-ticket sub-fetches), added server-side `is_reopened = true` probe with strict validation, added `/audit_history` & `history_details` parsing, and expanded Persian & English resolved-to-open transition and history text detection.',
+      'Fixed **Work Logs Retrieval, Display & Attribution** in both Report analytics and Ticket Detail Drawer (`server/manageEngineSdpService.ts`, `ManageEngineSdpReportTab.tsx`): added bulk `GET /api/v3/worklogs` fast-path, `/worklog` and `request.id` query fallbacks, sparse worklog hydration (`/worklogs/:id`) in ticket details, complete duration parsing (`days`/`hours`/`minutes` & `Hr(s) Min(s)`), canonical Persian/Arabic (`ی/ي`, `ک/ك`) & ID/email technician matching for strict self-logged attribution, and ensured technicians who logged worklogs on teammates\' tickets appear in the coverage ranking.'
+    ]
+  },
   {
     version: '1.576.0',
     releaseDate: '2026-12-09',

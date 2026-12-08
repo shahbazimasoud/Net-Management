@@ -683,6 +683,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const [reportError, setReportError] = useState<string | null>(null);
   const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(null);
   const reportRequestSeqRef = useRef(0);
+  const maxTicketsRef = useRef(prefs.maxTickets);
+  maxTicketsRef.current = prefs.maxTickets;
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
   const [techSectionCollapsed, setTechSectionCollapsed] = useState(false);
   const [showDashboardTechSettings, setShowDashboardTechSettings] = useState(false);
@@ -935,6 +937,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       try {
         const f = prefs.activeFilters;
         const { minDateMs, maxDateMs } = computeClientDateBounds(f);
+        const isDateBoundedReport = f.dateRangePreset !== 'all';
         const res = await fetchManageEngineSdpTicketsReport({
           connectorId: activeConnectorId,
           dateField: f.dateField,
@@ -953,7 +956,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           overdueOnly: f.overdueOnly,
           unassignedOnly: f.unassignedOnly,
           unansweredOnly: f.unansweredOnly,
-          maxScanTickets: Math.max(prefs.maxTickets, 500),
+          ...(isDateBoundedReport
+            ? {}
+            : { maxScanTickets: Math.max(maxTicketsRef.current, 1000) }),
           ictHeadcountOverride,
           surveyQueryReportId: prefs.surveyQueryReportId || undefined,
           forceRefresh: Boolean(force),
@@ -978,7 +983,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     [
       activeConnectorId,
       prefs.activeFilters,
-      prefs.maxTickets,
       ictHeadcountOverride,
       prefs.surveyQueryReportId,
     ]
@@ -1565,22 +1569,42 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               )}
             </select>
 
-            {/* Fetch Window Size */}
-            <select
-              value={prefs.maxTickets}
-              onChange={(e) =>
-                updatePrefs((prev) => ({ ...prev, maxTickets: Number(e.target.value) || 100 }))
-              }
-              className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
-              aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
-            >
-              <option value={50}>{isEn ? 'Latest 50' : '۵۰ تیکت اخیر'}</option>
-              <option value={100}>{isEn ? 'Latest 100' : '۱۰۰ تیکت اخیر'}</option>
-              <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
-              <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
-              <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
-              <option value={1000}>{isEn ? 'Latest 1000' : '۱۰۰۰ تیکت اخیر'}</option>
-            </select>
+            {/* Fetch Window Size (bypassed automatically for date-bounded reports) */}
+            {workspaceTab === 'report' && prefs.activeFilters.dateRangePreset !== 'all' ? (
+              <div
+                title={
+                  isEn
+                    ? 'When a date range is selected in Report mode, the recent-tickets limit is ignored and all tickets within the selected date window are fetched.'
+                    : 'در حالت گزارش با بازه تاریخ مشخص، محدودیت «تعداد تیکت اخیر» اعمال نمی‌شود و تمام تیکت‌های موجود در آن بازه تاریخ محاسبه می‌گردند.'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap ${
+                  isLightMode
+                    ? 'bg-teal-50 border-teal-200 text-teal-800'
+                    : 'bg-teal-950/40 border-teal-500/30 text-teal-300'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isEn ? 'Full Date Window (No Recent Cap)' : 'کل بازه تاریخ (بدون محدودیت اخیر)'}
+                </span>
+              </div>
+            ) : (
+              <select
+                value={prefs.maxTickets}
+                onChange={(e) =>
+                  updatePrefs((prev) => ({ ...prev, maxTickets: Number(e.target.value) || 100 }))
+                }
+                className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
+              >
+                <option value={50}>{isEn ? 'Latest 50' : '۵۰ تیکت اخیر'}</option>
+                <option value={100}>{isEn ? 'Latest 100' : '۱۰۰ تیکت اخیر'}</option>
+                <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
+                <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
+                <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
+                <option value={1000}>{isEn ? 'Latest 1000' : '۱۰۰۰ تیکت اخیر'}</option>
+              </select>
+            )}
 
             {/* Auto-Refresh Interval */}
             <select
@@ -1603,15 +1627,26 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             {/* Force Refresh */}
             <button
               type="button"
-              onClick={() => void loadOverview({ force: true, silent: Boolean(overview) })}
-              disabled={!activeConnectorId || loading || refreshing}
+              onClick={() => {
+                void loadOverview({ force: true, silent: Boolean(overview) });
+                if (workspaceTab === 'report') {
+                  void loadReport(true);
+                }
+              }}
+              disabled={!activeConnectorId || loading || refreshing || (workspaceTab === 'report' && reportLoading)}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                 isLightMode
                   ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                   : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
               }`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin text-teal-500' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  loading || refreshing || (workspaceTab === 'report' && reportLoading)
+                    ? 'animate-spin text-teal-500'
+                    : ''
+                }`}
+              />
               <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
             </button>
 

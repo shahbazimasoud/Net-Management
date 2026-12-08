@@ -573,11 +573,12 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const worklogCoverageRanking = useMemo(() => {
     if (!report) return [];
     return [...report.technicianMetrics]
-      .filter((t) => !t.isUnassigned && t.totalTickets > 0)
+      .filter((t) => !t.isUnassigned && (t.totalTickets > 0 || t.totalWorklogEntries > 0))
       .sort(
         (a, b) =>
           b.worklogCoveragePct - a.worklogCoveragePct ||
-          b.totalWorklogEntries - a.totalWorklogEntries
+          b.totalWorklogEntries - a.totalWorklogEntries ||
+          b.totalWorklogTimeMs - a.totalWorklogTimeMs
       );
   }, [report]);
 
@@ -615,8 +616,24 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             </div>
             <p className={`text-xs ${textMuted}`}>
               {isEn
-                ? `Active date filter: ${getDatePresetLabel(dateRangePreset, true)}. Select 2+ technicians below or in filters to compare side-by-side.`
-                : `بازه زمانی فعال: ${getDatePresetLabel(dateRangePreset, false)}. با انتخاب ۲ کارشناس یا بیشتر، حالت مقایسه‌ای خودکار فعال می‌شود.`}
+                ? `Active date filter: ${getDatePresetLabel(dateRangePreset, true)}.${
+                    report
+                      ? dateRangePreset !== 'all'
+                        ? report.truncated
+                          ? ` Scanned ${fmt(report.scannedCount)} tickets in window (reached safety cap).`
+                          : ` Full date window scanned (${fmt(report.inRangeAllCount)} matching tickets, no recent-ticket cap).`
+                        : ` Scanned ${fmt(report.scannedCount)} recent tickets.`
+                      : ''
+                  } Select 2+ technicians below or in filters to compare side-by-side.`
+                : `بازه زمانی فعال: ${getDatePresetLabel(dateRangePreset, false)}.${
+                    report
+                      ? dateRangePreset !== 'all'
+                        ? report.truncated
+                          ? ` تعداد ${fmt(report.scannedCount)} تیکت در بازه بررسی شد (سقف ایمنی اسکن).`
+                          : ` کل بازه تاریخ بدون محدودیت تعداد تیکت اخیر محاسبه شد (${fmt(report.inRangeAllCount)} تیکت مطابق).`
+                        : ` تعداد ${fmt(report.scannedCount)} تیکت اخیر بررسی شد.`
+                      : ''
+                  } با انتخاب ۲ کارشناس یا بیشتر، حالت مقایسه‌ای خودکار فعال می‌شود.`}
             </p>
           </div>
 
