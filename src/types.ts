@@ -1080,6 +1080,8 @@ export interface AccessPolicy {
   canViewManageEngineSdp?: boolean;
   canViewManageEngineAssets?: boolean;
   canManageManageEngineSdpTickets?: boolean;
+  canViewVoipImagicle?: boolean;
+  canExportVoipImagicleReports?: boolean;
   canRunHelpdeskDiagnostics?: boolean;
   canExecuteHelpdeskActions?: boolean;
   canViewHelpdeskEventViewer?: boolean;
@@ -9277,6 +9279,7 @@ export type ExternalApiProvider =
   | 'vmware_vcenter'
   | 'manageengine_sdp'
   | 'jira_itsm'
+  | 'imagicle'
   | 'custom_rest';
 
 export type ExternalApiAuthType =

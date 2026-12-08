@@ -235,6 +235,8 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewManageEngineSdp: true,
     canViewManageEngineAssets: true,
     canManageManageEngineSdpTickets: true,
+    canViewVoipImagicle: true,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -379,6 +381,8 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewManageEngineSdp: false,
     canViewManageEngineAssets: false,
     canManageManageEngineSdpTickets: false,
+    canViewVoipImagicle: false,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: true,
@@ -527,6 +531,8 @@ export const DEFAULT_ACCESS_POLICIES: AccessPolicy[] = [
     canViewManageEngineSdp: true,
     canViewManageEngineAssets: true,
     canManageManageEngineSdpTickets: true,
+    canViewVoipImagicle: true,
+    canExportVoipImagicleReports: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -1586,6 +1592,8 @@ export function getEffectiveUserPolicy(
         canViewManageEngineSdp: true,
         canViewManageEngineAssets: true,
         canManageManageEngineSdpTickets: true,
+        canViewVoipImagicle: true,
+        canExportVoipImagicleReports: true,
         canRunHelpdeskDiagnostics: true,
         canExecuteHelpdeskActions: true,
         canViewHelpdeskEventViewer: true,
@@ -1686,6 +1694,8 @@ export function getEffectiveUserPolicy(
     canViewManageEngineSdp: false,
     canViewManageEngineAssets: false,
     canManageManageEngineSdpTickets: false,
+    canViewVoipImagicle: false,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: false,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: false,
@@ -1879,6 +1889,13 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
           : Boolean(policy?.canViewHelpdesk) ||
             Boolean(policy?.canViewHelpdeskFortigate) ||
             Boolean(policy?.canViewHelpdeskUsers)) ||
+        isUserDomainAdmin(user)
+      );
+    case 'voip-imagicle':
+      return (
+        (policy?.canViewVoipImagicle !== undefined
+          ? Boolean(policy.canViewVoipImagicle)
+          : false) ||
         isUserDomainAdmin(user)
       );
     case 'communications':

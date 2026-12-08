@@ -1,0 +1,2791 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  BarChart3,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Filter,
+  Info,
+  LineChart as LineChartIcon,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Minus,
+  PhoneCall,
+  PhoneForwarded,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOff,
+  PhoneOutgoing,
+  Printer,
+  RefreshCw,
+  Search,
+  Sliders,
+  TrendingUp,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  exportImagicleReport,
+  ImagicleCallRecord,
+  ImagicleDepartmentSummary,
+  ImagicleEndpointDiagnostic,
+  ImagicleOverviewSnapshot,
+  ImagicleTimeRange,
+  ImagicleUserDetailPayload,
+  ImagicleUserSummary,
+  ImagicleWeeklyPoint,
+} from '../services/api';
+import {
+  bindImagicleCacheOwner,
+  ensureImagicleConnectors,
+  fetchImagicleOverviewBucket,
+  fetchImagicleUserBucket,
+  getImagicleSessionSnapshot,
+  ImagiclePollInterval,
+  makeImagicleBucketKey,
+  makeImagicleUserBucketKey,
+  setImagicleSelection,
+  subscribeImagicleCache,
+} from '../services/imagicleSessionCache';
+import { AccessPolicy } from '../types';
+import { AuthUser } from '../context/AuthContext';
+import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
+import { useModalDock } from '../context/ModalDockContext';
+import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+
+interface VoipImagicleViewProps {
+  isLightMode: boolean;
+  isEn: boolean;
+  effectivePolicy?: AccessPolicy | null;
+  currentUser?: AuthUser | null;
+  onNavigateToApiSettings?: () => void;
+}
+
+type LeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
+type ChartVisualMode = 'bar' | 'line';
+type DirectorySortKey =
+  | 'totalCalls'
+  | 'inboundCalls'
+  | 'missedInboundCalls'
+  | 'missedRatePct'
+  | 'internalOutboundCalls'
+  | 'externalOutboundCalls'
+  | 'totalDurationSec';
+
+function formatDuration(sec: number | null | undefined, isEn: boolean): string {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return isEn ? `${h}h ${m}m ${rem}s` : `${h} ساعت ${m} دقیقه`;
+  if (m > 0) return isEn ? `${m}m ${rem}s` : `${m} دقیقه ${rem} ثانیه`;
+  return isEn ? `${s}s` : `${s} ثانیه`;
+}
+
+function formatDateTime(iso: string | null | undefined, isEn: boolean): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return String(iso);
+  try {
+    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function csvCell(val: unknown): string {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function triggerCsvDownload(filename: string, rows: Array<Array<unknown>>): void {
+  const bom = '\uFEFF';
+  const body = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob([bom + body], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function triggerHtmlDownload(filename: string, html: string): void {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function triggerHiddenIframePrint(html: string): void {
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    iframe.remove();
+    return;
+  }
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  window.setTimeout(() => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      window.setTimeout(() => {
+        iframe.remove();
+      }, 2500);
+    }
+  }, 350);
+}
+
+interface TrendChartProps {
+  points: Array<{
+    key: string;
+    label: string;
+    subLabel?: string;
+    totalCalls: number;
+    answeredCalls: number;
+    missedCalls: number;
+    internalCalls: number;
+    externalCalls: number;
+    totalDurationSec: number;
+    isPeak?: boolean;
+    rank?: number;
+  }>;
+  mode: ChartVisualMode;
+  isLightMode: boolean;
+  isEn: boolean;
+  emptyText: string;
+}
+
+const InteractiveCallTrendChart: React.FC<TrendChartProps> = ({
+  points,
+  mode,
+  isLightMode,
+  isEn,
+  emptyText,
+}) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (!points || points.length === 0) {
+    return (
+      <div
+        className={`h-56 flex items-center justify-center rounded-xl border text-xs ${
+          isLightMode
+            ? 'bg-slate-50 border-slate-200 text-slate-500'
+            : 'bg-slate-950/40 border-white/10 text-slate-400'
+        }`}
+      >
+        {emptyText}
+      </div>
+    );
+  }
+
+  const width = 760;
+  const height = 240;
+  const padL = 46;
+  const padR = 18;
+  const padT = 22;
+  const padB = 46;
+  const chartW = width - padL - padR;
+  const chartH = height - padT - padB;
+  const maxVal = Math.max(1, ...points.map((p) => p.totalCalls));
+  const yTicks = [0, 0.25, 0.5, 0.75, 1];
+  const slotW = chartW / points.length;
+  const barW = Math.max(10, Math.min(34, slotW * 0.58));
+
+  const getX = (idx: number) => padL + idx * slotW + slotW / 2;
+  const getY = (val: number) => padT + chartH - (Math.max(0, val) / maxVal) * chartH;
+
+  const totalPath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${getX(idx).toFixed(1)} ${getY(p.totalCalls).toFixed(1)}`)
+    .join(' ');
+  const externalPath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${getX(idx).toFixed(1)} ${getY(p.externalCalls).toFixed(1)}`)
+    .join(' ');
+  const missedPath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${getX(idx).toFixed(1)} ${getY(p.missedCalls).toFixed(1)}`)
+    .join(' ');
+
+  const areaPath =
+    points.length > 1
+      ? `${totalPath} L ${getX(points.length - 1).toFixed(1)} ${(padT + chartH).toFixed(1)} L ${getX(0).toFixed(1)} ${(padT + chartH).toFixed(1)} Z`
+      : '';
+
+  const hovered = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : null;
+  const axisStroke = isLightMode ? '#cbd5e1' : 'rgba(255,255,255,0.12)';
+  const labelFill = isLightMode ? '#475569' : '#94a3b8';
+
+  return (
+    <div className="space-y-2.5">
+      <div className="relative">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-60 select-none overflow-visible">
+          {yTicks.map((ratio) => {
+            const val = Math.round(maxVal * ratio);
+            const y = padT + chartH - ratio * chartH;
+            return (
+              <g key={ratio}>
+                <line
+                  x1={padL}
+                  y1={y}
+                  x2={width - padR}
+                  y2={y}
+                  stroke={axisStroke}
+                  strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                  strokeWidth={1}
+                />
+                <text
+                  x={padL - 8}
+                  y={y + 3}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill={labelFill}
+                  className="font-mono tabular-nums"
+                >
+                  {val}
+                </text>
+              </g>
+            );
+          })}
+
+          {mode === 'bar' ? (
+            points.map((p, idx) => {
+              const cx = getX(idx);
+              const x = cx - barW / 2;
+              const totalH = (p.totalCalls / maxVal) * chartH;
+              const missedH = (p.missedCalls / maxVal) * chartH;
+              const yTotal = padT + chartH - totalH;
+              const yMissed = padT + chartH - missedH;
+              const isHovered = hoverIdx === idx;
+              const totalFill = p.isPeak
+                ? '#0284c7'
+                : isHovered
+                ? '#38bdf8'
+                : isLightMode
+                ? '#0ea5e9'
+                : '#38bdf8';
+
+              return (
+                <g
+                  key={p.key}
+                  onMouseEnter={() => setHoverIdx(idx)}
+                  onMouseLeave={() => setHoverIdx(null)}
+                  className="cursor-pointer"
+                >
+                  <rect
+                    x={padL + idx * slotW}
+                    y={padT}
+                    width={slotW}
+                    height={chartH}
+                    fill={isHovered ? (isLightMode ? 'rgba(14,165,233,0.06)' : 'rgba(56,189,248,0.08)') : 'transparent'}
+                  />
+                  <rect
+                    x={x}
+                    y={yTotal}
+                    width={barW}
+                    height={Math.max(1, totalH)}
+                    rx={4}
+                    fill={totalFill}
+                    opacity={p.isPeak ? 1 : 0.88}
+                  />
+                  {missedH > 0 && (
+                    <rect
+                      x={x}
+                      y={yMissed}
+                      width={barW}
+                      height={Math.max(2, missedH)}
+                      rx={2}
+                      fill="#f43f5e"
+                      opacity={0.92}
+                    />
+                  )}
+                  {(p.isPeak || isHovered || points.length <= 14) && (
+                    <text
+                      x={cx}
+                      y={Math.max(11, yTotal - 5)}
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fontWeight={p.isPeak ? '700' : '600'}
+                      fill={p.isPeak ? '#0284c7' : labelFill}
+                      className="font-mono tabular-nums"
+                    >
+                      {p.totalCalls}
+                    </text>
+                  )}
+                  {(points.length <= 16 || idx % Math.ceil(points.length / 12) === 0 || p.isPeak) && (
+                    <text
+                      x={cx}
+                      y={height - 16}
+                      textAnchor="middle"
+                      fontSize="9.5"
+                      fontWeight={p.isPeak ? '700' : '500'}
+                      fill={p.isPeak ? '#0284c7' : labelFill}
+                      className="font-mono"
+                    >
+                      {p.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })
+          ) : (
+            <g>
+              {areaPath && (
+                <path
+                  d={areaPath}
+                  fill={isLightMode ? 'rgba(14,165,233,0.12)' : 'rgba(56,189,248,0.14)'}
+                />
+              )}
+              <path
+                d={totalPath}
+                fill="none"
+                stroke="#0ea5e9"
+                strokeWidth={2.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={externalPath}
+                fill="none"
+                stroke="#8b5cf6"
+                strokeWidth={1.8}
+                strokeDasharray="4 3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={missedPath}
+                fill="none"
+                stroke="#f43f5e"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {points.map((p, idx) => {
+                const cx = getX(idx);
+                const cy = getY(p.totalCalls);
+                const isHovered = hoverIdx === idx;
+                return (
+                  <g
+                    key={p.key}
+                    onMouseEnter={() => setHoverIdx(idx)}
+                    onMouseLeave={() => setHoverIdx(null)}
+                    className="cursor-pointer"
+                  >
+                    <rect
+                      x={padL + idx * slotW}
+                      y={padT}
+                      width={slotW}
+                      height={chartH}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={p.isPeak || isHovered ? 5 : 3}
+                      fill={p.isPeak ? '#f59e0b' : '#0ea5e9'}
+                      stroke={isLightMode ? '#ffffff' : '#0f172a'}
+                      strokeWidth={1.5}
+                    />
+                    {(points.length <= 16 || idx % Math.ceil(points.length / 12) === 0 || p.isPeak) && (
+                      <text
+                        x={cx}
+                        y={height - 16}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight={p.isPeak ? '700' : '500'}
+                        fill={p.isPeak ? '#0284c7' : labelFill}
+                        className="font-mono"
+                      >
+                        {p.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+          )}
+        </svg>
+
+        {hovered && (
+          <div
+            className={`mt-1 px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-3 ${
+              isLightMode
+                ? 'bg-slate-50 border-slate-200 text-slate-800'
+                : 'bg-slate-900/85 border-slate-700 text-slate-100'
+            }`}
+          >
+            <div className="font-semibold">
+              {hovered.label}
+              {hovered.subLabel ? ` (${hovered.subLabel})` : ''}
+              {hovered.isPeak ? ` — ${isEn ? 'Peak Period' : 'بازه اوج تماس'}` : ''}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+              <span>{isEn ? 'Total' : 'کل'}: <b>{hovered.totalCalls}</b></span>
+              <span className="text-emerald-500">{isEn ? 'Answered' : 'پاسخ‌داده‌شده'}: <b>{hovered.answeredCalls}</b></span>
+              <span className="text-rose-500">{isEn ? 'Missed' : 'بی‌پاسخ'}: <b>{hovered.missedCalls}</b></span>
+              <span className="text-sky-500">{isEn ? 'Internal' : 'داخلی'}: <b>{hovered.internalCalls}</b></span>
+              <span className="text-violet-500">{isEn ? 'External' : 'بیرونی'}: <b>{hovered.externalCalls}</b></span>
+              <span>{isEn ? 'Duration' : 'مدت'}: <b>{formatDuration(hovered.totalDurationSec, isEn)}</b></span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className={`flex flex-wrap items-center gap-4 text-[11px] ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" />
+          {isEn ? 'Total Calls (Dark Blue = Peak)' : 'کل تماس‌ها (آبی پررنگ = اوج تماس)'}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
+          {isEn ? 'Missed Calls' : 'تماس‌های بی‌پاسخ'}
+        </span>
+        {mode === 'line' && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-0.5 bg-violet-500 inline-block" />
+            {isEn ? 'External Calls' : 'تماس‌های بیرون سازمان'}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
+  isLightMode,
+  isEn,
+  effectivePolicy,
+  currentUser,
+  onNavigateToApiSettings,
+}) => {
+  const { minimizedModals, minimizeModal, closeDockedModal, restoreRequest } = useModalDock();
+
+  const [cacheState, setCacheState] = useState(() => getImagicleSessionSnapshot());
+  useEffect(() => subscribeImagicleCache(() => setCacheState(getImagicleSessionSnapshot())), []);
+
+  useEffect(() => {
+    const ownerKey = String(currentUser?.id || currentUser?.username || '').trim();
+    if (ownerKey) {
+      bindImagicleCacheOwner(ownerKey);
+    }
+  }, [currentUser]);
+
+  const canExport = useMemo(() => {
+    if (typeof cacheState.canExportReports === 'boolean') return cacheState.canExportReports;
+    if (isUserSuperAdmin(currentUser, effectivePolicy) || isUserDomainAdmin(currentUser)) return true;
+    return Boolean(effectivePolicy?.canExportVoipImagicleReports);
+  }, [cacheState.canExportReports, currentUser, effectivePolicy]);
+
+  // Local interactive UI states (preserved across tab switches when sticky-mounted)
+  const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardTab>('callees');
+  const [weeklyChartMode, setWeeklyChartMode] = useState<ChartVisualMode>('bar');
+  const [dailyChartMode, setDailyChartMode] = useState<ChartVisualMode>('line');
+  const [minMissedDenominator, setMinMissedDenominator] = useState<number>(2);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [directionFilter, setDirectionFilter] = useState<'all' | 'internal' | 'outbound' | 'inbound'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'answered' | 'missed'>('all');
+  const [directorySortKey, setDirectorySortKey] = useState<DirectorySortKey>('totalCalls');
+  const [directorySortAsc, setDirectorySortAsc] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showEndpointOverrideBar, setShowEndpointOverrideBar] = useState(false);
+  const [endpointDraft, setEndpointDraft] = useState(cacheState.endpointOverride || '');
+  const [exportingType, setExportingType] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // User 360 Inspector Modal controls (following AGENTS.md Universal Modal Standard)
+  const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [isUserModalMaximized, setIsUserModalMaximized] = useState(false);
+  const [userDetailChartMode, setUserDetailChartMode] = useState<ChartVisualMode>('bar');
+  const [userCallFilter, setUserCallFilter] = useState('');
+
+  // Load connectors once
+  useEffect(() => {
+    void ensureImagicleConnectors(false);
+  }, []);
+
+  const activeBucketKey = useMemo(
+    () =>
+      makeImagicleBucketKey(
+        cacheState.selectedConnectorId,
+        cacheState.timeRange,
+        cacheState.customFrom,
+        cacheState.customTo,
+        cacheState.endpointOverride
+      ),
+    [
+      cacheState.selectedConnectorId,
+      cacheState.timeRange,
+      cacheState.customFrom,
+      cacheState.customTo,
+      cacheState.endpointOverride,
+    ]
+  );
+
+  const activeBucket = activeBucketKey ? cacheState.buckets[activeBucketKey] : undefined;
+  const snapshot: ImagicleOverviewSnapshot | null = activeBucket?.snapshot || null;
+  const isFetching = activeBucketKey ? cacheState.inFlightKeys.includes(activeBucketKey) : false;
+  const isInitialLoading =
+    cacheState.connectorsLoading ||
+    (activeBucketKey ? cacheState.initialLoadKeys.includes(activeBucketKey) && !snapshot : false);
+
+  // Initial fetch only if this bucket has not been fetched yet (keeps cached data across tab switches!)
+  useEffect(() => {
+    if (!cacheState.selectedConnectorId) return;
+    if (activeBucket?.snapshot || activeBucket?.lastFetchedAtMs) return;
+    void fetchImagicleOverviewBucket({
+      connectorId: cacheState.selectedConnectorId,
+      range: cacheState.timeRange,
+      from: cacheState.customFrom,
+      to: cacheState.customTo,
+      endpointOverride: cacheState.endpointOverride,
+      isInitial: true,
+    });
+  }, [
+    cacheState.selectedConnectorId,
+    cacheState.timeRange,
+    cacheState.customFrom,
+    cacheState.customTo,
+    cacheState.endpointOverride,
+    activeBucket?.snapshot,
+    activeBucket?.lastFetchedAtMs,
+  ]);
+
+  // Optional auto-refresh timer when configured
+  useEffect(() => {
+    if (!cacheState.selectedConnectorId || !cacheState.pollIntervalMs) return;
+    const timer = window.setInterval(() => {
+      void fetchImagicleOverviewBucket({
+        connectorId: cacheState.selectedConnectorId,
+        range: cacheState.timeRange,
+        from: cacheState.customFrom,
+        to: cacheState.customTo,
+        endpointOverride: cacheState.endpointOverride,
+        forceRefresh: true,
+      });
+    }, cacheState.pollIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [
+    cacheState.selectedConnectorId,
+    cacheState.timeRange,
+    cacheState.customFrom,
+    cacheState.customTo,
+    cacheState.endpointOverride,
+    cacheState.pollIntervalMs,
+  ]);
+
+  // Restore User Inspector modal from ToolsDock if minimized
+  useEffect(() => {
+    if (restoreRequest && restoreRequest.id === 'voip-imagicle-user-inspector') {
+      setIsUserModalOpen(true);
+    }
+  }, [restoreRequest]);
+
+  // Keep user detail synced when selectedUserKey changes
+  const activeUserBucketKey = useMemo(
+    () => makeImagicleUserBucketKey(activeBucketKey, cacheState.selectedUserKey),
+    [activeBucketKey, cacheState.selectedUserKey]
+  );
+  const activeUserBucket = activeUserBucketKey
+    ? cacheState.userBuckets[activeUserBucketKey]
+    : undefined;
+  const userDetail: ImagicleUserDetailPayload | null = activeUserBucket?.detail || null;
+  const isUserLoading = activeUserBucketKey
+    ? cacheState.inFlightUserKeys.includes(activeUserBucketKey)
+    : false;
+
+  const openUserInspector = useCallback(
+    (userKey: string) => {
+      const cleanKey = String(userKey || '').trim();
+      if (!cleanKey || !cacheState.selectedConnectorId) return;
+      setImagicleSelection({ selectedUserKey: cleanKey });
+      setUserCallFilter('');
+      setIsUserModalOpen(true);
+      closeDockedModal('voip-imagicle-user-inspector');
+      void fetchImagicleUserBucket({
+        connectorId: cacheState.selectedConnectorId,
+        userKey: cleanKey,
+        range: cacheState.timeRange,
+        from: cacheState.customFrom,
+        to: cacheState.customTo,
+        endpointOverride: cacheState.endpointOverride,
+      });
+    },
+    [
+      cacheState.selectedConnectorId,
+      cacheState.timeRange,
+      cacheState.customFrom,
+      cacheState.customTo,
+      cacheState.endpointOverride,
+      closeDockedModal,
+    ]
+  );
+
+  const handleMinimizeUserModal = () => {
+    const label = userDetail?.user.displayName || cacheState.selectedUserKey || 'User';
+    minimizeModal({
+      id: 'voip-imagicle-user-inspector',
+      title: isEn ? `VoIP User: ${label}` : `گزارش کاربر VoIP: ${label}`,
+      category: 'tools',
+      ownerTab: 'voip-imagicle',
+    });
+    setIsUserModalOpen(false);
+  };
+
+  const handleRefresh = () => {
+    if (!cacheState.selectedConnectorId) {
+      void ensureImagicleConnectors(true);
+      return;
+    }
+    void fetchImagicleOverviewBucket({
+      connectorId: cacheState.selectedConnectorId,
+      range: cacheState.timeRange,
+      from: cacheState.customFrom,
+      to: cacheState.customTo,
+      endpointOverride: cacheState.endpointOverride,
+      forceRefresh: true,
+    });
+    if (cacheState.selectedUserKey && isUserModalOpen) {
+      void fetchImagicleUserBucket({
+        connectorId: cacheState.selectedConnectorId,
+        userKey: cacheState.selectedUserKey,
+        range: cacheState.timeRange,
+        from: cacheState.customFrom,
+        to: cacheState.customTo,
+        endpointOverride: cacheState.endpointOverride,
+        forceRefresh: true,
+      });
+    }
+  };
+
+  // Filtered datasets
+  const selectedDepartment = cacheState.selectedDepartment;
+  const qLower = searchQuery.trim().toLowerCase();
+
+  const filteredUsers = useMemo(() => {
+    if (!snapshot) return [];
+    const list = snapshot.users.filter((u) => {
+      if (selectedDepartment && u.department !== selectedDepartment) return false;
+      if (!qLower) return true;
+      return (
+        u.displayName.toLowerCase().includes(qLower) ||
+        u.username.toLowerCase().includes(qLower) ||
+        u.primaryExtension.toLowerCase().includes(qLower) ||
+        u.department.toLowerCase().includes(qLower) ||
+        u.extensions.some((ex) => ex.toLowerCase().includes(qLower))
+      );
+    });
+    return [...list].sort((a, b) => {
+      const av = Number((a as any)[directorySortKey] || 0);
+      const bv = Number((b as any)[directorySortKey] || 0);
+      return directorySortAsc ? av - bv : bv - av;
+    });
+  }, [snapshot, selectedDepartment, qLower, directorySortKey, directorySortAsc]);
+
+  const filteredCalls = useMemo(() => {
+    if (!snapshot) return [];
+    return snapshot.recentCalls.filter((c) => {
+      if (selectedDepartment) {
+        const matchDept =
+          c.ownerDepartment === selectedDepartment ||
+          c.callerDepartment === selectedDepartment ||
+          c.calleeDepartment === selectedDepartment;
+        if (!matchDept) return false;
+      }
+      if (directionFilter !== 'all' && c.direction !== directionFilter) return false;
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (!qLower) return true;
+      return (
+        c.callerNumber.toLowerCase().includes(qLower) ||
+        c.callerName.toLowerCase().includes(qLower) ||
+        c.calleeNumber.toLowerCase().includes(qLower) ||
+        c.calleeName.toLowerCase().includes(qLower) ||
+        c.ownerDisplayName.toLowerCase().includes(qLower) ||
+        c.ownerDepartment.toLowerCase().includes(qLower) ||
+        c.trunk.toLowerCase().includes(qLower)
+      );
+    });
+  }, [snapshot, selectedDepartment, directionFilter, statusFilter, qLower]);
+
+  const activeLeaderboardRows = useMemo(() => {
+    if (!snapshot) return [];
+    let base: ImagicleUserSummary[] = [];
+    if (leaderboardTab === 'callees') {
+      base = selectedDepartment
+        ? snapshot.users
+            .filter((u) => u.department === selectedDepartment && u.inboundCalls > 0)
+            .sort((a, b) => b.inboundCalls - a.inboundCalls)
+        : snapshot.topCallees;
+    } else if (leaderboardTab === 'internal') {
+      base = selectedDepartment
+        ? snapshot.users
+            .filter((u) => u.department === selectedDepartment && u.internalOutboundCalls > 0)
+            .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls)
+        : snapshot.topInternalCallers;
+    } else if (leaderboardTab === 'external') {
+      base = selectedDepartment
+        ? snapshot.users
+            .filter((u) => u.department === selectedDepartment && u.externalOutboundCalls > 0)
+            .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls)
+        : snapshot.topExternalCallers;
+    } else {
+      base = snapshot.users
+        .filter((u) => {
+          if (selectedDepartment && u.department !== selectedDepartment) return false;
+          return u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0;
+        })
+        .sort(
+          (a, b) =>
+            b.missedRatePct - a.missedRatePct ||
+            b.missedInboundCalls - a.missedInboundCalls
+        );
+    }
+    if (!qLower) return base.slice(0, 15);
+    return base
+      .filter(
+        (u) =>
+          u.displayName.toLowerCase().includes(qLower) ||
+          u.primaryExtension.toLowerCase().includes(qLower) ||
+          u.department.toLowerCase().includes(qLower)
+      )
+      .slice(0, 15);
+  }, [snapshot, leaderboardTab, selectedDepartment, minMissedDenominator, qLower]);
+
+  const rankedWeeks = useMemo(() => {
+    if (!snapshot) return [];
+    return [...snapshot.weeklyTrend]
+      .sort((a, b) => a.rank - b.rank || b.totalCalls - a.totalCalls)
+      .slice(0, 12);
+  }, [snapshot]);
+
+  const weeklyChartPoints = useMemo(() => {
+    if (!snapshot) return [];
+    return snapshot.weeklyTrend.map((w) => ({
+      key: w.weekKey,
+      label: w.weekKey,
+      subLabel: `${w.startDate} .. ${w.endDate}`,
+      totalCalls: w.totalCalls,
+      answeredCalls: w.answeredCalls,
+      missedCalls: w.missedCalls,
+      internalCalls: w.internalCalls,
+      externalCalls: w.externalCalls,
+      totalDurationSec: w.totalDurationSec,
+      isPeak: w.isPeakWeek,
+      rank: w.rank,
+    }));
+  }, [snapshot]);
+
+  const dailyChartPoints = useMemo(() => {
+    if (!snapshot) return [];
+    const maxDaily = Math.max(0, ...snapshot.dailyTrend.map((d) => d.totalCalls));
+    return snapshot.dailyTrend.map((d) => ({
+      key: d.date,
+      label: d.date.slice(5),
+      subLabel: d.date,
+      totalCalls: d.totalCalls,
+      answeredCalls: d.answeredCalls,
+      missedCalls: d.missedCalls,
+      internalCalls: d.internalCalls,
+      externalCalls: d.externalCalls,
+      totalDurationSec: d.totalDurationSec,
+      isPeak: maxDaily > 0 && d.totalCalls === maxDaily,
+    }));
+  }, [snapshot]);
+
+  const filteredUserDetailCalls = useMemo(() => {
+    if (!userDetail) return [];
+    const uq = userCallFilter.trim().toLowerCase();
+    if (!uq) return userDetail.calls;
+    return userDetail.calls.filter(
+      (c) =>
+        c.callerNumber.toLowerCase().includes(uq) ||
+        c.callerName.toLowerCase().includes(uq) ||
+        c.calleeNumber.toLowerCase().includes(uq) ||
+        c.calleeName.toLowerCase().includes(uq) ||
+        c.direction.toLowerCase().includes(uq) ||
+        c.status.toLowerCase().includes(uq)
+    );
+  }, [userDetail, userCallFilter]);
+
+  // Exports
+  const handleOrgCsvExport = () => {
+    if (!snapshot || !canExport) return;
+    const rows: Array<Array<unknown>> = [
+      [
+        isEn ? 'Section' : 'بخش',
+        isEn ? 'Name / Key' : 'نام / کلید',
+        isEn ? 'Extension / Code' : 'داخلی / کد',
+        isEn ? 'Department' : 'واحد',
+        isEn ? 'Total Calls' : 'کل تماس‌ها',
+        isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده',
+        isEn ? 'Inbound Missed' : 'ورودی بی‌پاسخ',
+        isEn ? 'Missed Ratio %' : 'نرخ بی‌پاسخ ٪',
+        isEn ? 'Internal Outbound' : 'خروجی داخلی',
+        isEn ? 'External Outbound' : 'خروجی بیرون سازمان',
+        isEn ? 'Total Talk Duration' : 'مجموع زمان مکالمه',
+      ],
+      ...filteredUsers.map((u) => [
+        isEn ? 'User' : 'کاربر',
+        u.displayName,
+        u.primaryExtension,
+        u.department,
+        u.totalCalls,
+        u.answeredInboundCalls,
+        u.missedInboundCalls,
+        u.missedRatePct,
+        u.internalOutboundCalls,
+        u.externalOutboundCalls,
+        formatDuration(u.totalDurationSec, isEn),
+      ]),
+      [],
+      [
+        isEn ? 'Department Summary' : 'خلاصه واحدها',
+        isEn ? 'Department' : 'واحد',
+        isEn ? 'Users' : 'تعداد کاربران',
+        isEn ? 'Total Calls' : 'کل تماس‌ها',
+        isEn ? 'Internal' : 'داخلی',
+        isEn ? 'External Out' : 'خروجی بیرون',
+        isEn ? 'External In' : 'ورودی بیرون',
+        isEn ? 'Missed %' : 'نرخ بی‌پاسخ ٪',
+        isEn ? 'Total Duration' : 'مدت کل',
+      ],
+      ...snapshot.departmentStats.map((d) => [
+        'Department',
+        d.department,
+        d.userCount,
+        d.totalCalls,
+        d.internalCalls,
+        d.externalOutboundCalls,
+        d.externalInboundCalls,
+        d.missedRatePct,
+        formatDuration(d.totalDurationSec, isEn),
+      ]),
+      [],
+      [
+        isEn ? 'Weekly Trend' : 'روند هفتگی',
+        isEn ? 'Week' : 'هفته',
+        isEn ? 'Date Window' : 'بازه هفته',
+        isEn ? 'Rank' : 'رتبه اوج',
+        isEn ? 'Total Calls' : 'کل تماس‌ها',
+        isEn ? 'Answered' : 'پاسخ‌داده‌شده',
+        isEn ? 'Missed' : 'بی‌پاسخ',
+        isEn ? 'Internal' : 'داخلی',
+        isEn ? 'External' : 'بیرون سازمان',
+      ],
+      ...snapshot.weeklyTrend.map((w) => [
+        'Week',
+        w.weekKey,
+        `${w.startDate} .. ${w.endDate}`,
+        w.rank,
+        w.totalCalls,
+        w.answeredCalls,
+        w.missedCalls,
+        w.internalCalls,
+        w.externalCalls,
+      ]),
+    ];
+    triggerCsvDownload(`imagicle-voip-analytics-${snapshot.range}.csv`, rows);
+  };
+
+  const handleUserCsvExport = () => {
+    if (!userDetail || !canExport) return;
+    const u = userDetail.user;
+    const rows: Array<Array<unknown>> = [
+      [isEn ? 'Imagicle User Call Analytics' : 'گزارش جامع تماس کاربر Imagicle', u.displayName, u.primaryExtension, u.department],
+      [
+        isEn ? 'Total Calls' : 'کل تماس‌ها', u.totalCalls,
+        isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده', u.answeredInboundCalls,
+        isEn ? 'Inbound Missed' : 'ورودی بی‌پاسخ', u.missedInboundCalls,
+        isEn ? 'Missed Ratio %' : 'نرخ بی‌پاسخ ٪', u.missedRatePct,
+      ],
+      [
+        isEn ? 'Internal Outbound' : 'خروجی داخلی', u.internalOutboundCalls,
+        isEn ? 'External Outbound' : 'خروجی بیرون سازمان', u.externalOutboundCalls,
+        isEn ? 'Total Duration' : 'مجموع زمان مکالمه', formatDuration(u.totalDurationSec, isEn),
+      ],
+      [],
+      [
+        isEn ? 'Date/Time' : 'تاریخ و زمان',
+        isEn ? 'Direction' : 'جهت',
+        isEn ? 'Scope' : 'نوع',
+        isEn ? 'Caller' : 'تماس‌گیرنده',
+        isEn ? 'Callee' : 'مخاطب',
+        isEn ? 'Duration (sec)' : 'مدت (ثانیه)',
+        isEn ? 'Status' : 'وضعیت',
+      ],
+      ...userDetail.calls.map((c) => [
+        c.startedAt,
+        c.direction,
+        c.scope,
+        `${c.callerName ? `${c.callerName} ` : ''}(${c.callerNumber})`,
+        `${c.calleeName ? `${c.calleeName} ` : ''}(${c.calleeNumber})`,
+        c.durationSec,
+        c.status,
+      ]),
+    ];
+    triggerCsvDownload(`imagicle-user-${u.primaryExtension || u.key}.csv`, rows);
+  };
+
+  const handleServerExport = async (format: 'html' | 'pdf', focusUserKey?: string) => {
+    if (!snapshot || !canExport) return;
+    const exportTag = `${format}-${focusUserKey ? 'user' : 'org'}`;
+    setExportingType(exportTag);
+    setExportError(null);
+    try {
+      const res = await exportImagicleReport({
+        connectorId: cacheState.selectedConnectorId,
+        range: cacheState.timeRange,
+        from: cacheState.customFrom,
+        to: cacheState.customTo,
+        format,
+        language: isEn ? 'en' : 'fa',
+        focusUserKey,
+        snapshot,
+        userDetail: focusUserKey ? userDetail : null,
+      });
+      if (format === 'html') {
+        triggerHtmlDownload(res.filename, res.html);
+      } else {
+        triggerHiddenIframePrint(res.html);
+      }
+    } catch (err: any) {
+      setExportError(
+        err?.errorFa || err?.message || (isEn ? 'Failed to export report.' : 'خطا در تولید خروجی گزارش.')
+      );
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const surfaceCard = isLightMode
+    ? 'bg-white border-slate-200 text-slate-900'
+    : 'bg-slate-900/70 border-white/10 text-slate-100';
+  const subSurface = isLightMode
+    ? 'bg-slate-50 border-slate-200 text-slate-800'
+    : 'bg-slate-950/60 border-white/10 text-slate-200';
+  const mutedCls = isLightMode ? 'text-slate-500' : 'text-slate-400';
+  const inputCls = `px-3 py-2 rounded-xl border text-xs outline-none transition ${
+    isLightMode
+      ? 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
+      : 'bg-slate-950/80 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-sky-400'
+  }`;
+
+  const toggleSort = (key: DirectorySortKey) => {
+    if (directorySortKey === key) {
+      setDirectorySortAsc((p) => !p);
+    } else {
+      setDirectorySortKey(key);
+      setDirectorySortAsc(false);
+    }
+  };
+
+  const isMinimizedUserInspector = minimizedModals.some(
+    (m) => m.id === 'voip-imagicle-user-inspector'
+  );
+
+  return (
+    <div
+      className="p-4 sm:p-6 space-y-5 max-w-[1680px] mx-auto"
+      dir={isEn ? 'ltr' : 'rtl'}
+    >
+      {/* Top Workspace Bar */}
+      <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${surfaceCard}`}>
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
+              <PhoneCall className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg sm:text-xl font-bold tracking-tight">
+                  {isEn
+                    ? 'VOIP — Imagicle Call Analytics & User Insights'
+                    : 'VOIP — تحلیل جامع تماس‌های Imagicle و عملکرد کاربران'}
+                </h1>
+                <FieldInfoTooltip
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                  title={isEn ? 'Imagicle Call Analytics Engine' : 'موتور تحلیل تماس‌های Imagicle'}
+                  infoWhatEn="Connects directly to your Imagicle UCX Suite server (including rel. 2025.6.2, earlier REST WebAPIs, or legacy Billy Blue SOAP) to analyze real organization CDR and directory data."
+                  infoWhatFa="به‌صورت مستقیم به سرور Imagicle (از جمله rel. 2025.6.2 و سایر نسخه‌های REST و SOAP) متصل می‌شود و داده‌های واقعی CDR و دایرکتوری کاربران را تحلیل می‌کند."
+                  infoWhyEn="Surfaces organization call totals, peak weeks, top internal/external callers, highest unanswered ratios, department breakdowns, and per-user 360° reports with sticky tab caching."
+                  infoWhyFa="تعداد و زمان کل تماس‌ها، پرمخاطب‌ترین و پرتماس‌ترین کاربران داخلی/خروجی، نرخ بی‌پاسخ، تحلیل واحدها، اوج هفتگی و بررسی تک‌کاربر را بدون نیاز به فچ تکراری در جابه‌جایی تب‌ها نمایش می‌دهد."
+                  infoExampleEn="Configure Imagicle under Settings -> API Integrations (Provider: Imagicle UCX Suite)"
+                  infoExampleFa="ابتدا در بخش تنظیمات -> تب API یک کانکتور با نوع Imagicle تعریف نمایید"
+                />
+              </div>
+              <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedCls}`}>
+                <span>
+                  {snapshot
+                    ? `${snapshot.connectorName} · ${snapshot.apiSourceLabel}`
+                    : isEn
+                    ? 'Multi-Version UCX WebAPI / CallAnalytics / Billy Blue Connector'
+                    : 'سازگار با تمام نسخه‌های Imagicle (UCX 2025.6.2، CallAnalytics REST و SOAP)'}
+                </span>
+                {activeBucket?.lastFetchedAtMs ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      {isEn ? 'Cached:' : 'به‌روزرسانی:'}{' '}
+                      {formatDateTime(new Date(activeBucket.lastFetchedAtMs).toISOString(), isEn)}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {cacheState.connectors.length > 0 && (
+              <select
+                aria-label={isEn ? 'Imagicle Server Connector' : 'انتخاب سرور ایمجیکل'}
+                value={cacheState.selectedConnectorId}
+                onChange={(e) => setImagicleSelection({ selectedConnectorId: e.target.value })}
+                className={inputCls}
+              >
+                {cacheState.connectors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.baseUrl})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              aria-label={isEn ? 'Time Window' : 'بازه زمانی گزارش'}
+              value={cacheState.timeRange}
+              onChange={(e) => setImagicleSelection({ timeRange: e.target.value as ImagicleTimeRange })}
+              className={inputCls}
+            >
+              <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
+              <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
+              <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
+              <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
+              <option value="custom">{isEn ? 'Custom Range' : 'بازه دلخواه'}</option>
+            </select>
+
+            {cacheState.timeRange === 'custom' && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={cacheState.customFrom}
+                  onChange={(e) => setImagicleSelection({ customFrom: e.target.value })}
+                  dir="ltr"
+                  className={`${inputCls} font-mono`}
+                />
+                <span className={mutedCls}>–</span>
+                <input
+                  type="date"
+                  value={cacheState.customTo}
+                  onChange={(e) => setImagicleSelection({ customTo: e.target.value })}
+                  dir="ltr"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+            )}
+
+            <select
+              aria-label={isEn ? 'Auto Refresh' : 'به‌روزرسانی خودکار'}
+              value={cacheState.pollIntervalMs}
+              onChange={(e) =>
+                setImagicleSelection({
+                  pollIntervalMs: Number(e.target.value) as ImagiclePollInterval,
+                })
+              }
+              className={inputCls}
+            >
+              <option value={0}>{isEn ? 'Auto-Sync: Manual (Sticky)' : 'همگام‌سازی: دستی (حفظ کش)'}</option>
+              <option value={60000}>{isEn ? 'Every 1 min' : 'هر ۱ دقیقه'}</option>
+              <option value={300000}>{isEn ? 'Every 5 min' : 'هر ۵ دقیقه'}</option>
+              <option value={900000}>{isEn ? 'Every 15 min' : 'هر ۱۵ دقیقه'}</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isFetching}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+              <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowEndpointOverrideBar((p) => !p)}
+              title={isEn ? 'Custom CDR Endpoint Path' : 'تنظیم مسیر سفارشی CDR'}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>{isEn ? 'API Path' : 'مسیر API'}</span>
+            </button>
+
+            {canExport && snapshot && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleOrgCsvExport}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>{isEn ? 'CSV' : 'خروجی CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleServerExport('html')}
+                  disabled={Boolean(exportingType)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
+                >
+                  {exportingType === 'html-org' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-sky-500" />
+                  )}
+                  <span>{isEn ? 'HTML' : 'خروجی HTML'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleServerExport('pdf')}
+                  disabled={Boolean(exportingType)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
+                >
+                  {exportingType === 'pdf-org' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="w-3.5 h-3.5 text-indigo-500" />
+                  )}
+                  <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Optional Custom CDR Endpoint Bar */}
+        {showEndpointOverrideBar && (
+          <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center gap-2.5 text-xs ${subSurface}`}>
+            <span className="font-semibold shrink-0">
+              {isEn ? 'Custom Imagicle CDR Endpoint:' : 'مسیر سفارشی اندپوینت CDR ایمجیکل:'}
+            </span>
+            <input
+              type="text"
+              value={endpointDraft}
+              onChange={(e) => setEndpointDraft(e.target.value)}
+              placeholder="/fw/Apps/CallAnalytics/WebAPI/Calls"
+              dir="ltr"
+              className={`${inputCls} font-mono flex-1`}
+            />
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = endpointDraft.trim();
+                  setImagicleSelection({ endpointOverride: clean });
+                  if (cacheState.selectedConnectorId) {
+                    void fetchImagicleOverviewBucket({
+                      connectorId: cacheState.selectedConnectorId,
+                      range: cacheState.timeRange,
+                      from: cacheState.customFrom,
+                      to: cacheState.customTo,
+                      endpointOverride: clean,
+                      forceRefresh: true,
+                    });
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer"
+              >
+                {isEn ? 'Apply & Fetch' : 'اعمال و دریافت'}
+              </button>
+              {cacheState.endpointOverride && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEndpointDraft('');
+                    setImagicleSelection({ endpointOverride: '' });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border cursor-pointer ${subSurface}`}
+                >
+                  {isEn ? 'Reset Auto-Probe' : 'بازگشت به تشخیص خودکار'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quick Global Search & Filter Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-4 relative">
+            <Search className={`w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                isEn
+                  ? 'Search user, extension, phone number, department...'
+                  : 'جستجوی نام کاربر، داخلی، شماره خارجی یا واحد سازمانی...'
+              }
+              className={`${inputCls} w-full ps-9`}
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <select
+              aria-label={isEn ? 'Department Filter' : 'فیلتر واحد سازمانی'}
+              value={selectedDepartment}
+              onChange={(e) => setImagicleSelection({ selectedDepartment: e.target.value })}
+              className={`${inputCls} w-full`}
+            >
+              <option value="">{isEn ? 'All Departments' : 'همه واحدها'}</option>
+              {(snapshot?.departmentStats || []).map((d) => (
+                <option key={d.department} value={d.department}>
+                  {d.department} ({d.totalCalls})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <select
+              aria-label={isEn ? 'Direction Filter' : 'فیلتر جهت تماس'}
+              value={directionFilter}
+              onChange={(e) => setDirectionFilter(e.target.value as any)}
+              className={`${inputCls} w-full`}
+            >
+              <option value="all">{isEn ? 'All Directions' : 'همه مسیرها'}</option>
+              <option value="internal">{isEn ? 'Internal (Ext ↔ Ext)' : 'داخلی سازمان'}</option>
+              <option value="outbound">{isEn ? 'Outbound External' : 'خروجی بیرون سازمان'}</option>
+              <option value="inbound">{isEn ? 'Inbound Calls' : 'تماس‌های ورودی'}</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <select
+              aria-label={isEn ? 'Call Status Filter' : 'فیلتر وضعیت پاسخ'}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as any)}
+              className={`${inputCls} w-full`}
+            >
+              <option value="all">{isEn ? 'All Call Statuses' : 'همه وضعیت‌ها'}</option>
+              <option value="answered">{isEn ? 'Answered Only' : 'فقط پاسخ‌داده‌شده'}</option>
+              <option value="missed">{isEn ? 'Missed / Unanswered' : 'فقط بی‌پاسخ'}</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <select
+              aria-label={isEn ? 'Inspect Single User' : 'بررسی سریع کاربر'}
+              value=""
+              onChange={(e) => {
+                if (e.target.value) openUserInspector(e.target.value);
+              }}
+              className={`${inputCls} w-full font-semibold`}
+            >
+              <option value="">
+                {isEn
+                  ? `Inspect User (${snapshot?.users.length || 0})...`
+                  : `انتخاب و بررسی تک‌کاربر (${snapshot?.users.length || 0})...`}
+              </option>
+              {(snapshot?.users || []).map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.displayName} {u.primaryExtension ? `(${u.primaryExtension})` : ''} — {u.totalCalls}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {(selectedDepartment || searchQuery || directionFilter !== 'all' || statusFilter !== 'all') && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+            <div className={`flex flex-wrap items-center gap-2 ${mutedCls}`}>
+              <Filter className="w-3.5 h-3.5 text-sky-500" />
+              <span>
+                {isEn ? 'Active filters applied across leaderboards, users & call log' : 'فیلتر فعال روی جداول کاربران و مکالمات اعمال شده است'}
+              </span>
+              {selectedDepartment && (
+                <span className="font-semibold text-sky-500">· {selectedDepartment}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setImagicleSelection({ selectedDepartment: '' });
+                setSearchQuery('');
+                setDirectionFilter('all');
+                setStatusFilter('all');
+              }}
+              className="text-sky-500 hover:underline font-semibold cursor-pointer"
+            >
+              {isEn ? 'Clear All Filters' : 'پاک‌کردن فیلترها'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Export / Error Feedback */}
+      {(exportError || cacheState.connectorsErrorEn || activeBucket?.errorEn) && (
+        <div
+          className={`rounded-2xl border p-4 flex items-start justify-between gap-3 text-xs ${
+            isLightMode
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-rose-950/35 border-rose-500/35 text-rose-100'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold">
+                {isEn ? 'Imagicle Connection / Request Issue' : 'خطا در ارتباط یا دریافت داده از Imagicle'}
+              </div>
+              <div>
+                {exportError ||
+                  (isEn
+                    ? cacheState.connectorsErrorEn || activeBucket?.errorEn
+                    : cacheState.connectorsErrorFa || activeBucket?.errorFa)}
+              </div>
+            </div>
+          </div>
+          {exportError && (
+            <button
+              type="button"
+              onClick={() => setExportError(null)}
+              className="p-1 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* No Imagicle Connector Empty State */}
+      {cacheState.connectorsLoaded && cacheState.connectors.length === 0 && !cacheState.connectorsLoading && (
+        <div className={`rounded-2xl border p-8 sm:p-10 text-center space-y-4 ${surfaceCard}`}>
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500">
+            <PhoneCall className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-xl mx-auto">
+            <h2 className="text-base sm:text-lg font-bold">
+              {isEn ? 'No Imagicle VoIP API Connector Configured' : 'هنوز هیچ API سروری برای Imagicle ثبت نشده است'}
+            </h2>
+            <p className={`text-xs leading-relaxed ${mutedCls}`}>
+              {isEn
+                ? 'Register your Imagicle server (rel. 2025.6.2 or any version) under Settings -> API Integrations with Provider "Imagicle UCX Suite / Call Analytics", test connectivity, and return here to explore live call analytics.'
+                : 'ابتدا از مسیر تنظیمات -> تب API Integrations کانکتور سرور Imagicle خود (نسخه rel. 2025.6.2 یا هر نسخه دیگر) را با نوع سرویس Imagicle تعریف و تست کنید؛ سپس تمام آمار تماس‌ها و گزارش‌های کاربران در این صفحه نمایش داده خواهد شد.'}
+            </p>
+          </div>
+          {onNavigateToApiSettings && (
+            <button
+              type="button"
+              onClick={onNavigateToApiSettings}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer transition"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Open API Integrations Settings' : 'ورود به تنظیمات API'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Initial Loading Skeleton */}
+      {isInitialLoading && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className={`h-28 rounded-2xl border p-4 animate-pulse ${surfaceCard}`} />
+            ))}
+          </div>
+          <div className={`h-72 rounded-2xl border animate-pulse ${surfaceCard}`} />
+        </div>
+      )}
+
+      {/* Endpoint Discovery Warning (e.g., server reachable but CDR API path non-standard) */}
+      {snapshot && snapshot.noEndpointMatched && (
+        <div
+          className={`rounded-2xl border p-4 space-y-3 text-xs ${
+            isLightMode
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-amber-950/30 border-amber-500/35 text-amber-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                {isEn
+                  ? 'Connected to server, but no standard Imagicle CDR endpoint returned HTTP 200. Review endpoint probes below or enter your custom IIS CDR path in "API Path".'
+                  : 'ارتباط با سرور برقرار است اما هیچ‌یک از مسیرهای استاندارد CDR خروجی ۲۰۰ ندادند. وضعیت تست مسیرها را بررسی کنید یا مسیر سفارشی IIS را در دکمه «مسیر API» وارد نمایید.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics((p) => !p)}
+              className="font-semibold underline cursor-pointer"
+            >
+              {showDiagnostics
+                ? isEn
+                  ? 'Hide Probe Diagnostics'
+                  : 'مخفی کردن جزئیات تست'
+                : isEn
+                ? `Show Probe Diagnostics (${snapshot.diagnostics.length})`
+                : `نمایش وضعیت مسیرهای تست‌شده (${snapshot.diagnostics.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Analytics Content */}
+      {snapshot && (
+        <>
+          {/* 6 Executive KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Total Organization Calls' : 'کل تماس‌های سازمان'}</span>
+                <PhoneCall className="w-4 h-4 text-sky-500" />
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums">
+                {snapshot.summary.totalCalls.toLocaleString()}
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+                {snapshot.summary.uniqueUsersCount} {isEn ? 'users' : 'کاربر'} · {snapshot.summary.uniqueDepartmentsCount} {isEn ? 'depts' : 'واحد'}
+              </div>
+            </div>
+
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Answered vs. Missed' : 'پاسخ‌داده‌شده / بی‌پاسخ'}</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold font-mono tabular-nums text-emerald-500">
+                  {snapshot.summary.answerRatePct}%
+                </span>
+                <span className="text-xs font-mono tabular-nums text-rose-500 font-semibold">
+                  ({snapshot.summary.missedCalls.toLocaleString()} {isEn ? 'missed' : 'بی‌پاسخ'})
+                </span>
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+                {snapshot.summary.answeredCalls.toLocaleString()} {isEn ? 'answered' : 'موفق'} · {snapshot.summary.missedRatePct}% {isEn ? 'unanswered' : 'عدم پاسخ'}
+              </div>
+            </div>
+
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Total Talk Time' : 'مجموع زمان مکالمه'}</span>
+                <Clock className="w-4 h-4 text-indigo-500" />
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums truncate">
+                {formatDuration(snapshot.summary.totalDurationSec, isEn)}
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+                {isEn ? 'Avg' : 'میانگین'}: {formatDuration(snapshot.summary.avgDurationSec, isEn)} · {isEn ? 'Max' : 'طولانی‌ترین'}: {formatDuration(snapshot.summary.maxDurationSec, isEn)}
+              </div>
+            </div>
+
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Internal vs. External' : 'تماس داخلی / بیرون سازمان'}</span>
+                <PhoneForwarded className="w-4 h-4 text-violet-500" />
+              </div>
+              <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                <span className="text-xl font-bold text-sky-500">
+                  {snapshot.summary.internalCalls.toLocaleString()}
+                </span>
+                <span className={mutedCls}>/</span>
+                <span className="text-xl font-bold text-violet-500">
+                  {snapshot.summary.externalCalls.toLocaleString()}
+                </span>
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+                {isEn ? 'Out' : 'خروجی'}: {snapshot.summary.externalOutboundCalls.toLocaleString()} · {isEn ? 'In' : 'ورودی'}: {snapshot.summary.externalInboundCalls.toLocaleString()}
+              </div>
+            </div>
+
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Busiest Peak Week' : 'شلوغ‌ترین هفته (اوج تماس)'}</span>
+                <Calendar className="w-4 h-4 text-amber-500" />
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-amber-500">
+                {snapshot.summary.peakWeek ? snapshot.summary.peakWeek.weekKey : '—'}
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums truncate ${mutedCls}`}>
+                {snapshot.summary.peakWeek
+                  ? `${snapshot.summary.peakWeek.totalCalls.toLocaleString()} ${isEn ? 'calls' : 'تماس'} · ${snapshot.summary.peakWeek.startDate}`
+                  : isEn
+                  ? 'No weekly buckets'
+                  : 'بدون داده هفتگی'}
+              </div>
+            </div>
+
+            <div className={`rounded-2xl border p-4 space-y-1.5 ${surfaceCard}`}>
+              <div className={`text-[11px] font-medium flex items-center justify-between ${mutedCls}`}>
+                <span>{isEn ? 'Peak Call Hour' : 'ساعت اوج تماس‌ها'}</span>
+                <TrendingUp className="w-4 h-4 text-cyan-500" />
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-cyan-500">
+                {snapshot.summary.peakHour ? snapshot.summary.peakHour.label : '—'}
+              </div>
+              <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+                {snapshot.summary.peakHour
+                  ? `${snapshot.summary.peakHour.totalCalls.toLocaleString()} ${isEn ? 'calls in hour' : 'تماس در این ساعت'}`
+                  : snapshot.summary.totalCost > 0
+                  ? `${isEn ? 'Cost:' : 'هزینه:'} ${snapshot.summary.totalCost.toFixed(2)}`
+                  : isEn
+                  ? '24h hourly window'
+                  : 'الگوی ۲۴ ساعته'}
+              </div>
+            </div>
+          </div>
+
+          {/* Weekly Volume Chart + Busiest Weeks Ranking */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className={`xl:col-span-8 rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold">
+                    {isEn ? 'Weekly Call Volume & Peak Detection' : 'نمودار هفتگی تماس‌ها و شناسایی هفته‌های اوج'}
+                  </h2>
+                  <p className={`text-xs ${mutedCls}`}>
+                    {isEn
+                      ? 'ISO weekly call volume highlighting highest-traffic weeks and missed call share.'
+                      : 'توزیع تماس‌ها به تفکیک هفته همراه با برجسته‌سازی هفته‌های پرترافیک و سهم تماس‌های بی‌پاسخ.'}
+                  </p>
+                </div>
+                <div className={`flex items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyChartMode('bar')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                      weeklyChartMode === 'bar'
+                        ? 'bg-sky-600 text-white'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Bar' : 'میله‌ای'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyChartMode('line')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                      weeklyChartMode === 'line'
+                        ? 'bg-sky-600 text-white'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <LineChartIcon className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Line' : 'خطی'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <InteractiveCallTrendChart
+                points={weeklyChartPoints}
+                mode={weeklyChartMode}
+                isLightMode={isLightMode}
+                isEn={isEn}
+                emptyText={isEn ? 'No weekly call records available in this date window.' : 'در این بازه زمانی داده هفتگی یافت نشد.'}
+              />
+            </div>
+
+            {/* Busiest Weeks Ranking Table */}
+            <div className={`xl:col-span-4 rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn ? 'Highest Volume Weeks (Ranked)' : 'رتبه‌بندی پرکارترین هفته‌ها'}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn ? 'Weeks sorted from highest total calls' : 'مرتب‌سازی‌شده از بیشترین تعداد تماس'}
+                </p>
+              </div>
+              <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                      <th className="py-2 text-start font-semibold">#</th>
+                      <th className="py-2 text-start font-semibold">{isEn ? 'Week' : 'هفته'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Calls' : 'تماس'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Missed' : 'بی‌پاسخ'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'مدت'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/20">
+                    {rankedWeeks.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className={`py-6 text-center ${mutedCls}`}>
+                          {isEn ? 'No weekly data' : 'داده هفتگی موجود نیست'}
+                        </td>
+                      </tr>
+                    ) : (
+                      rankedWeeks.map((w: ImagicleWeeklyPoint) => (
+                        <tr
+                          key={w.weekKey}
+                          className={
+                            w.isPeakWeek
+                              ? isLightMode
+                                ? 'bg-sky-50/90 font-semibold'
+                                : 'bg-sky-500/10 font-semibold'
+                              : ''
+                          }
+                        >
+                          <td className="py-2 font-mono tabular-nums">{w.rank}</td>
+                          <td className="py-2">
+                            <div className="font-mono text-xs">{w.weekKey}</div>
+                            <div className={`text-[10px] font-mono ${mutedCls}`}>
+                              {w.startDate} .. {w.endDate}
+                            </div>
+                          </td>
+                          <td className="py-2 text-end font-mono tabular-nums font-bold text-sky-500">
+                            {w.totalCalls.toLocaleString()}
+                          </td>
+                          <td className="py-2 text-end font-mono tabular-nums text-rose-500">
+                            {w.missedCalls.toLocaleString()}
+                          </td>
+                          <td className="py-2 text-end font-mono tabular-nums">
+                            {formatDuration(w.totalDurationSec, isEn)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Daily Trend + 24h Distribution & Duration Buckets */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className={`xl:col-span-7 rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold">
+                    {isEn ? 'Daily Call Traffic Trend' : 'روند روزانه تماس‌ها'}
+                  </h2>
+                  <p className={`text-xs ${mutedCls}`}>
+                    {isEn ? 'Switch cleanly between Line and Bar view.' : 'قابل نمایش به‌صورت نمودار خطی و میله‌ای'}
+                  </p>
+                </div>
+                <div className={`flex items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
+                  <button
+                    type="button"
+                    onClick={() => setDailyChartMode('line')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      dailyChartMode === 'line' ? 'bg-sky-600 text-white' : ''
+                    }`}
+                  >
+                    <LineChartIcon className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Line' : 'خطی'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDailyChartMode('bar')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      dailyChartMode === 'bar' ? 'bg-sky-600 text-white' : ''
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Bar' : 'میله‌ای'}</span>
+                  </button>
+                </div>
+              </div>
+              <InteractiveCallTrendChart
+                points={dailyChartPoints}
+                mode={dailyChartMode}
+                isLightMode={isLightMode}
+                isEn={isEn}
+                emptyText={isEn ? 'No daily records in selected period.' : 'داده روزانه ثبت نشده است.'}
+              />
+            </div>
+
+            {/* 24h Hourly + Duration Distribution */}
+            <div className={`xl:col-span-5 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn ? '24h Hourly Load & Call Length Distribution' : 'الگوی ساعتی ۲۴ ساعته و بازه‌های زمان مکالمه'}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn ? 'Hourly load curve + talk-time duration breakdown' : 'توزیع تماس‌ها در ساعات شبانه‌روز و فراوانی مدت مکالمات'}
+                </p>
+              </div>
+
+              {/* 24h compact bars */}
+              <div className="space-y-1.5">
+                <div className="h-28 flex items-end gap-1 pt-2">
+                  {(() => {
+                    const maxH = Math.max(1, ...snapshot.hourlyDistribution.map((h) => h.totalCalls));
+                    return snapshot.hourlyDistribution.map((h) => {
+                      const pct = Math.max(4, Math.round((h.totalCalls / maxH) * 100));
+                      const isPeak = snapshot.summary.peakHour?.hour === h.hour && h.totalCalls > 0;
+                      return (
+                        <div
+                          key={h.hour}
+                          title={`${h.label}: ${h.totalCalls} (${h.missedCalls} ${isEn ? 'missed' : 'بی‌پاسخ'})`}
+                          className="flex-1 flex flex-col items-center justify-end h-full group"
+                        >
+                          <div
+                            style={{ height: `${h.totalCalls > 0 ? pct : 3}%` }}
+                            className={`w-full rounded-t transition-opacity ${
+                              isPeak
+                                ? 'bg-amber-500'
+                                : h.totalCalls > 0
+                                ? 'bg-sky-500/80 group-hover:bg-sky-400'
+                                : isLightMode
+                                ? 'bg-slate-200'
+                                : 'bg-slate-800'
+                            }`}
+                          />
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+                <div className={`flex justify-between text-[10px] font-mono tabular-nums ${mutedCls}`}>
+                  <span>00:00</span>
+                  <span>06:00</span>
+                  <span>12:00</span>
+                  <span>18:00</span>
+                  <span>23:00</span>
+                </div>
+              </div>
+
+              {/* Duration buckets */}
+              <div className="space-y-2 pt-1">
+                <div className={`text-xs font-semibold ${mutedCls}`}>
+                  {isEn ? 'Talk Duration Distribution' : 'توزیع مدت مکالمات'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {snapshot.durationBuckets.map((b) => {
+                    const label =
+                      b.bucketKey === 'lt1m'
+                        ? isEn
+                          ? '< 1 min'
+                          : 'کمتر از ۱ دقیقه'
+                        : b.bucketKey === '1to5m'
+                        ? isEn
+                          ? '1 – 5 min'
+                          : '۱ تا ۵ دقیقه'
+                        : b.bucketKey === '5to15m'
+                        ? isEn
+                          ? '5 – 15 min'
+                          : '۵ تا ۱۵ دقیقه'
+                        : isEn
+                        ? '> 15 min'
+                        : 'بیش از ۱۵ دقیقه';
+                    return (
+                      <div key={b.bucketKey} className={`p-2.5 rounded-xl border ${subSurface}`}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium">{label}</span>
+                          <span className="font-mono tabular-nums font-bold">{b.pct}%</span>
+                        </div>
+                        <div className={`mt-1.5 h-1.5 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-200' : 'bg-slate-800'}`}>
+                          <div className="h-full bg-indigo-500" style={{ width: `${Math.min(100, b.pct)}%` }} />
+                        </div>
+                        <div className={`mt-1 text-[10px] font-mono tabular-nums ${mutedCls}`}>
+                          {b.count.toLocaleString()} {isEn ? 'calls' : 'تماس'}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Executive Leaderboards (Most Called, Top Internal Callers, Top External Callers, Highest Missed Ratio) */}
+          <div className={`rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn
+                    ? 'User Performance Leaderboards (Click Any User for 360° Report)'
+                    : 'رتبه‌بندی عملکرد کاربران (برای مشاهده گزارش کامل و خروجی روی کاربر کلیک کنید)'}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn
+                    ? 'Compare who receives the most calls, places the most internal or external calls, and has the highest unanswered ratio.'
+                    : 'مقایسه پرمخاطب‌ترین افراد، بیشترین تماس داخلی و برون‌سازمانی و بیشترین درصد بی‌پاسخ نسبت به تماس‌های ورودی.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className={`flex flex-wrap items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
+                  {(
+                    [
+                      {
+                        id: 'callees',
+                        icon: PhoneIncoming,
+                        en: 'Most Called (Inbound)',
+                        fa: 'بیشترین تماس دریافتی',
+                      },
+                      {
+                        id: 'internal',
+                        icon: Users,
+                        en: 'Top Internal Callers',
+                        fa: 'بیشترین تماس داخلی',
+                      },
+                      {
+                        id: 'external',
+                        icon: PhoneOutgoing,
+                        en: 'Top External Callers',
+                        fa: 'بیشترین تماس بیرون سازمان',
+                      },
+                      {
+                        id: 'missed',
+                        icon: PhoneMissed,
+                        en: 'Highest Missed Ratio',
+                        fa: 'بیشترین نرخ بی‌پاسخ',
+                      },
+                    ] as const
+                  ).map((t) => {
+                    const Icon = t.icon;
+                    const active = leaderboardTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setLeaderboardTab(t.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
+                          active
+                            ? t.id === 'missed'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-sky-600 text-white'
+                            : isLightMode
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{isEn ? t.en : t.fa}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {leaderboardTab === 'missed' && (
+                  <select
+                    aria-label={isEn ? 'Minimum incoming calls' : 'حداقل تماس ورودی'}
+                    value={minMissedDenominator}
+                    onChange={(e) => setMinMissedDenominator(Number(e.target.value) || 1)}
+                    className={inputCls}
+                  >
+                    <option value={1}>{isEn ? 'Min Inbound ≥ 1' : 'حداقل ورودی ≥ ۱'}</option>
+                    <option value={2}>{isEn ? 'Min Inbound ≥ 2' : 'حداقل ورودی ≥ ۲'}</option>
+                    <option value={5}>{isEn ? 'Min Inbound ≥ 5' : 'حداقل ورودی ≥ ۵'}</option>
+                    <option value={10}>{isEn ? 'Min Inbound ≥ 10' : 'حداقل ورودی ≥ ۱۰'}</option>
+                  </select>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                    <th className="py-2.5 text-start font-semibold">#</th>
+                    <th className="py-2.5 text-start font-semibold">{isEn ? 'User / Extension' : 'کاربر و داخلی'}</th>
+                    <th className="py-2.5 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Inbound Total' : 'کل ورودی'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Answered' : 'پاسخ‌داده‌شده'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Internal Placed' : 'تماس داخلی گرفته'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'External Placed' : 'تماس بیرون گرفته'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Talk Duration' : 'زمان مکالمه'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Inspect' : 'بررسی'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/20">
+                  {activeLeaderboardRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className={`py-8 text-center ${mutedCls}`}>
+                        {isEn ? 'No matching users in this leaderboard view.' : 'کاربری با این شرایط در این رتبه‌بندی یافت نشد.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    activeLeaderboardRows.map((u, idx) => (
+                      <tr
+                        key={u.key}
+                        onClick={() => openUserInspector(u.key)}
+                        className={`cursor-pointer transition ${
+                          isLightMode ? 'hover:bg-sky-50/70' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <td className="py-2.5 font-mono tabular-nums font-semibold">{idx + 1}</td>
+                        <td className="py-2.5">
+                          <div className="font-semibold">{u.displayName}</div>
+                          <div className={`text-[11px] font-mono ${mutedCls}`}>
+                            {u.primaryExtension || u.username || u.key}
+                          </div>
+                        </td>
+                        <td className="py-2.5">{u.department}</td>
+                        <td className="py-2.5 text-end font-mono tabular-nums font-bold text-sky-500">
+                          {u.inboundCalls.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 text-end font-mono tabular-nums text-emerald-500">
+                          {u.answeredInboundCalls.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 text-end font-mono tabular-nums">
+                          <span className={u.missedInboundCalls > 0 ? 'text-rose-500 font-semibold' : mutedCls}>
+                            {u.missedInboundCalls.toLocaleString()} ({u.missedRatePct}%)
+                          </span>
+                        </td>
+                        <td className="py-2.5 text-end font-mono tabular-nums text-indigo-500 font-semibold">
+                          {u.internalOutboundCalls.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 text-end font-mono tabular-nums text-violet-500 font-semibold">
+                          {u.externalOutboundCalls.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 text-end font-mono tabular-nums">
+                          {formatDuration(u.totalDurationSec, isEn)}
+                        </td>
+                        <td className="py-2.5 text-end">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openUserInspector(u.key);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-500 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {isEn ? 'Inspect 360°' : 'جزئیات کامل'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Department / Organizational Unit Breakdown + Top External Numbers */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className={`xl:col-span-8 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-sky-500" />
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold">
+                      {isEn ? 'Department / Organizational Unit Analytics' : 'گزارش تماس‌ها بر اساس واحد سازمانی (Department)'}
+                    </h2>
+                    <p className={`text-xs ${mutedCls}`}>
+                      {isEn ? 'Click a department row to filter all dashboard tables.' : 'با کلیک روی هر واحد، جداول داشبورد روی همان واحد فیلتر می‌شوند.'}
+                    </p>
+                  </div>
+                </div>
+                {selectedDepartment && (
+                  <button
+                    type="button"
+                    onClick={() => setImagicleSelection({ selectedDepartment: '' })}
+                    className="text-xs font-semibold text-sky-500 hover:underline cursor-pointer"
+                  >
+                    {isEn ? 'Show All Departments' : 'نمایش همه واحدها'}
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                      <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد سازمانی'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Users' : 'کاربران'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Total' : 'کل تماس'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Internal' : 'داخلی'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Ext Out' : 'خروجی بیرون'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Ext In' : 'ورودی بیرون'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Missed %' : 'بی‌پاسخ ٪'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'زمان مکالمه'}</th>
+                      <th className="py-2 text-start font-semibold ps-3">{isEn ? 'Top User' : 'فعال‌ترین کاربر'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/20">
+                    {snapshot.departmentStats.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className={`py-8 text-center ${mutedCls}`}>
+                          {isEn ? 'No department records available' : 'اطلاعات واحد سازمانی یافت نشد'}
+                        </td>
+                      </tr>
+                    ) : (
+                      snapshot.departmentStats.map((d: ImagicleDepartmentSummary) => {
+                        const isSelected = selectedDepartment === d.department;
+                        const maxDept = Math.max(1, snapshot.departmentStats[0]?.totalCalls || 1);
+                        const barPct = Math.round((d.totalCalls / maxDept) * 100);
+                        return (
+                          <tr
+                            key={d.department}
+                            onClick={() =>
+                              setImagicleSelection({
+                                selectedDepartment: isSelected ? '' : d.department,
+                              })
+                            }
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? isLightMode
+                                  ? 'bg-sky-100/80'
+                                  : 'bg-sky-500/15'
+                                : isLightMode
+                                ? 'hover:bg-slate-50'
+                                : 'hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="py-2.5 min-w-[160px]">
+                              <div className="font-semibold">{d.department}</div>
+                              <div className={`mt-1 h-1.5 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-200' : 'bg-slate-800'}`}>
+                                <div className="h-full bg-sky-500" style={{ width: `${barPct}%` }} />
+                              </div>
+                            </td>
+                            <td className="py-2.5 text-end font-mono tabular-nums">{d.userCount}</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums font-bold">{d.totalCalls.toLocaleString()}</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums text-sky-500">{d.internalCalls.toLocaleString()}</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums text-violet-500">{d.externalOutboundCalls.toLocaleString()}</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums text-emerald-500">{d.externalInboundCalls.toLocaleString()}</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums text-rose-500">{d.missedRatePct}%</td>
+                            <td className="py-2.5 text-end font-mono tabular-nums">{formatDuration(d.totalDurationSec, isEn)}</td>
+                            <td className="py-2.5 ps-3">
+                              {d.topUserKey ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openUserInspector(d.topUserKey);
+                                  }}
+                                  className="text-sky-500 hover:underline font-medium cursor-pointer"
+                                >
+                                  {d.topUserName}
+                                </button>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Top External Numbers */}
+            <div className={`xl:col-span-4 rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn ? 'Most Contacted External Numbers' : 'پرتکرارترین شماره‌های بیرون سازمان'}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn ? 'Top outside phone numbers across outbound & inbound calls' : 'شماره‌های خارجی با بیشترین تماس ورودی و خروجی'}
+                </p>
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                      <th className="py-2 text-start font-semibold">{isEn ? 'External Number' : 'شماره خارجی'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Total' : 'کل'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Out/In' : 'خروجی/ورودی'}</th>
+                      <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'مدت'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/20">
+                    {snapshot.topExternalNumbers.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className={`py-8 text-center ${mutedCls}`}>
+                          {isEn ? 'No external numbers recorded' : 'تماس برون‌سازمانی ثبت نشده است'}
+                        </td>
+                      </tr>
+                    ) : (
+                      snapshot.topExternalNumbers.slice(0, 15).map((ext) => (
+                        <tr key={ext.number}>
+                          <td className="py-2">
+                            <div className="font-mono font-semibold" dir="ltr">{ext.number}</div>
+                            {ext.label && ext.label !== ext.number && (
+                              <div className={`text-[10px] truncate max-w-[160px] ${mutedCls}`}>{ext.label}</div>
+                            )}
+                          </td>
+                          <td className="py-2 text-end font-mono tabular-nums font-bold">{ext.totalCalls}</td>
+                          <td className="py-2 text-end font-mono tabular-nums">
+                            <span className="text-violet-500">{ext.outboundCalls}</span>
+                            <span className={mutedCls}> / </span>
+                            <span className="text-emerald-500">{ext.inboundCalls}</span>
+                          </td>
+                          <td className="py-2 text-end font-mono tabular-nums">
+                            {formatDuration(ext.totalDurationSec, isEn)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Searchable All Users Directory */}
+          <div className={`rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn
+                    ? `Organization Extensions & Users (${filteredUsers.length})`
+                    : `فهرست کامل کاربران و داخلی‌ها (${filteredUsers.length})`}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn
+                    ? 'Sort by any column and click any user row to view complete personal call status & export.'
+                    : 'با کلیک روی سرستون‌ها مرتب‌سازی کنید و برای مشاهده وضعیت کامل و خروجی یک کاربر روی ردیف او کلیک نمایید.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'User' : 'کاربر'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Ext' : 'داخلی'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('totalCalls')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Total' : 'کل تماس'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('inboundCalls')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Inbound' : 'ورودی'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('missedInboundCalls')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Missed' : 'بی‌پاسخ'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('missedRatePct')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Missed %' : 'نرخ بی‌پاسخ'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('internalOutboundCalls')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Int Out' : 'خروجی داخلی'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Ext Out' : 'خروجی بیرون'}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500">
+                        {isEn ? 'Talk Time' : 'زمان مکالمه'}
+                      </button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/20">
+                  {filteredUsers.slice(0, 120).map((u) => (
+                    <tr
+                      key={u.key}
+                      onClick={() => openUserInspector(u.key)}
+                      className={`cursor-pointer transition ${
+                        isLightMode ? 'hover:bg-sky-50/70' : 'hover:bg-white/5'
+                      }`}
+                    >
+                      <td className="py-2 font-semibold">{u.displayName}</td>
+                      <td className="py-2 font-mono">{u.primaryExtension || '—'}</td>
+                      <td className="py-2">{u.department}</td>
+                      <td className="py-2 text-end font-mono tabular-nums font-bold">{u.totalCalls}</td>
+                      <td className="py-2 text-end font-mono tabular-nums text-sky-500">{u.inboundCalls}</td>
+                      <td className="py-2 text-end font-mono tabular-nums text-rose-500">{u.missedInboundCalls}</td>
+                      <td className="py-2 text-end font-mono tabular-nums">{u.missedRatePct}%</td>
+                      <td className="py-2 text-end font-mono tabular-nums text-indigo-500">{u.internalOutboundCalls}</td>
+                      <td className="py-2 text-end font-mono tabular-nums text-violet-500">{u.externalOutboundCalls}</td>
+                      <td className="py-2 text-end font-mono tabular-nums">{formatDuration(u.totalDurationSec, isEn)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Searchable Recent Call Detail Records (CDR) */}
+          <div className={`rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {isEn
+                    ? `Detailed Call Records (Showing ${Math.min(filteredCalls.length, 200)} of ${filteredCalls.length})`
+                    : `ریز مکالمات اخیر (نمایش ${Math.min(filteredCalls.length, 200)} از ${filteredCalls.length})`}
+                </h2>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn ? 'Live CDR log fetched from Imagicle Call Analytics' : 'لاگ مکالمات استخراج‌شده از Imagicle'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDiagnostics((p) => !p)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subSurface}`}
+              >
+                <Activity className="w-3.5 h-3.5 text-sky-500" />
+                <span>
+                  {showDiagnostics
+                    ? isEn
+                      ? 'Hide API Probe Diagnostics'
+                      : 'بستن جزئیات تست اندپوینت‌ها'
+                    : isEn
+                    ? `API Probe Diagnostics (${snapshot.diagnostics.length})`
+                    : `جزئیات تست اندپوینت‌ها (${snapshot.diagnostics.length})`}
+                </span>
+              </button>
+            </div>
+
+            {showDiagnostics && (
+              <div className={`p-3.5 rounded-xl border overflow-x-auto ${subSurface}`}>
+                <table className="w-full text-[11px] font-mono">
+                  <thead>
+                    <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                      <th className="py-1.5 text-start">Category</th>
+                      <th className="py-1.5 text-start">Endpoint</th>
+                      <th className="py-1.5 text-end">HTTP</th>
+                      <th className="py-1.5 text-end">Records</th>
+                      <th className="py-1.5 text-end">Latency</th>
+                      <th className="py-1.5 text-start ps-3">Result / Error</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/20">
+                    {snapshot.diagnostics.map((d: ImagicleEndpointDiagnostic, idx: number) => (
+                      <tr key={`${d.endpoint}-${idx}`}>
+                        <td className="py-1.5">{d.category}</td>
+                        <td className="py-1.5" dir="ltr">{d.endpoint}</td>
+                        <td className={`py-1.5 text-end ${d.ok ? 'text-emerald-500 font-bold' : 'text-rose-500'}`}>
+                          {d.httpCode ?? 'ERR'}
+                        </td>
+                        <td className="py-1.5 text-end tabular-nums">{d.recordCount}</td>
+                        <td className="py-1.5 text-end tabular-nums">{d.latencyMs}ms</td>
+                        <td className="py-1.5 ps-3">{d.ok ? 'OK' : d.error || 'Failed'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Date / Time' : 'زمان تماس'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Direction' : 'مسیر'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Callee / Destination' : 'مخاطب / مقصد'}</th>
+                    <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
+                    <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'مدت'}</th>
+                    <th className="py-2 text-end font-semibold">{isEn ? 'Status' : 'وضعیت'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/20">
+                  {filteredCalls.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className={`py-8 text-center ${mutedCls}`}>
+                        {isEn ? 'No call records match the current filters.' : 'رکورد تماسی با فیلتر فعلی یافت نشد.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredCalls.slice(0, 200).map((c: ImagicleCallRecord) => (
+                      <tr key={c.id} className={isLightMode ? 'hover:bg-slate-50' : 'hover:bg-white/5'}>
+                        <td className="py-2 font-mono tabular-nums whitespace-nowrap">
+                          {formatDateTime(c.startedAt, isEn)}
+                        </td>
+                        <td className="py-2 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            {c.direction === 'outbound' ? (
+                              <ArrowUpRight className="w-3.5 h-3.5 text-violet-500" />
+                            ) : c.direction === 'inbound' ? (
+                              <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
+                            )}
+                            <span>
+                              {c.direction === 'internal'
+                                ? isEn
+                                  ? 'Internal'
+                                  : 'داخلی'
+                                : c.direction === 'outbound'
+                                ? isEn
+                                  ? 'External Out'
+                                  : 'خروجی بیرون'
+                                : c.scope === 'external'
+                                ? isEn
+                                  ? 'External In'
+                                  : 'ورودی بیرون'
+                                : isEn
+                                ? 'Inbound'
+                                : 'ورودی'}
+                            </span>
+                          </span>
+                        </td>
+                        <td className="py-2">
+                          <div className="font-medium">{c.callerName || c.callerNumber}</div>
+                          {c.callerName && (
+                            <div className={`text-[10px] font-mono ${mutedCls}`} dir="ltr">{c.callerNumber}</div>
+                          )}
+                        </td>
+                        <td className="py-2">
+                          <div className="font-medium">{c.calleeName || c.calleeNumber}</div>
+                          {c.calleeName && (
+                            <div className={`text-[10px] font-mono ${mutedCls}`} dir="ltr">{c.calleeNumber}</div>
+                          )}
+                        </td>
+                        <td className="py-2">{c.ownerDepartment}</td>
+                        <td className="py-2 text-end font-mono tabular-nums whitespace-nowrap">
+                          {formatDuration(c.durationSec, isEn)}
+                        </td>
+                        <td className="py-2 text-end whitespace-nowrap">
+                          <span
+                            className={`font-semibold ${
+                              c.status === 'answered' ? 'text-emerald-500' : 'text-rose-500'
+                            }`}
+                          >
+                            {c.status === 'answered'
+                              ? isEn
+                                ? 'Answered'
+                                : 'پاسخ‌داده‌شده'
+                              : isEn
+                              ? 'Missed'
+                              : 'بی‌پاسخ'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Minimized User Inspector Reminder */}
+      {isMinimizedUserInspector && !isUserModalOpen && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 flex items-center justify-between text-xs ${subSurface}`}
+        >
+          <span>
+            {isEn
+              ? 'Single-User 360° Inspector is minimized in the bottom dock.'
+              : 'پنجره گزارش کامل تک‌کاربر در نوار پایین مینیمایز شده است.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              closeDockedModal('voip-imagicle-user-inspector');
+              setIsUserModalOpen(true);
+            }}
+            className="text-sky-500 font-semibold hover:underline cursor-pointer"
+          >
+            {isEn ? 'Restore Inspector' : 'بازکردن مجدد'}
+          </button>
+        </div>
+      )}
+
+      {/* Single-User 360° Inspector Modal (Universal Footer-Safe Portal: bottom-8, Min/Max/Close, Light/Dark contrast) */}
+      {isUserModalOpen &&
+        createPortal(
+          <div
+            className={`fixed top-0 left-0 right-0 bottom-8 z-[9999] flex items-center justify-center ${
+              isUserModalMaximized ? 'p-0' : 'p-3 sm:p-6'
+            } ${isLightMode ? 'bg-slate-900/45' : 'bg-black/70'} backdrop-blur-xs`}
+            dir={isEn ? 'ltr' : 'rtl'}
+            onClick={() => setIsUserModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full flex flex-col overflow-hidden border shadow-2xl ${
+                isUserModalMaximized
+                  ? 'h-full max-w-none rounded-none'
+                  : 'max-w-6xl max-h-full rounded-2xl'
+              } ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-300 text-slate-900'
+                  : 'bg-slate-950 border-slate-800 text-slate-100'
+              }`}
+            >
+              {/* Modal Header */}
+              <div
+                className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+                  isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
+                    <UserCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm sm:text-base font-bold truncate">
+                        {userDetail
+                          ? userDetail.user.displayName
+                          : cacheState.selectedUserKey}
+                      </h3>
+                      <FieldInfoTooltip
+                        isEn={isEn}
+                        isLightMode={isLightMode}
+                        title={isEn ? 'Single-User Call Inspector' : 'بازرس جامع تماس‌های کاربر'}
+                        infoWhatEn="Shows full VoIP analytics for a single employee/extension: inbound answered vs. missed ratio, internal vs. external calls, weekly volume, top contacts, and exportable CDR history."
+                        infoWhatFa="آمار کامل مکالمات یک کاربر شامل تماس‌های ورودی پاسخ‌داده‌شده و بی‌پاسخ، تماس‌های داخلی و خروجی، نمودار هفتگی، مخاطبین پرتکرار و ریز مکالمات را نمایش می‌دهد."
+                        infoWhyEn="Helps HR, VoIP admins, and department managers evaluate individual communication workload and download standalone employee call reports."
+                        infoWhyFa="به مدیران واحدها و تیم VoIP امکان می‌دهد وضعیت پاسخگویی و حجم تماس هر کارمند را جداگانه بررسی و خروجی CSV/HTML/PDF تهیه کنند."
+                        infoExampleEn="Click Export CSV, HTML, or Print / PDF inside this inspector for a user-only dossier."
+                        infoExampleFa="از دکمه‌های CSV، HTML یا چاپ برای تهیه گزارش اختصاصی همین کاربر استفاده کنید."
+                      />
+                    </div>
+                    <div className={`text-xs font-mono truncate ${mutedCls}`}>
+                      {userDetail
+                        ? `${isEn ? 'Ext:' : 'داخلی:'} ${userDetail.user.primaryExtension || '—'} · ${userDetail.user.department}`
+                        : isEn
+                        ? 'Loading user dossier...'
+                        : 'در حال بارگذاری اطلاعات کاربر...'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* User Switcher + Exports + Min/Max/Close Controls */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {snapshot && snapshot.users.length > 0 && (
+                    <select
+                      aria-label={isEn ? 'Switch User' : 'تغییر کاربر'}
+                      value={cacheState.selectedUserKey}
+                      onChange={(e) => openUserInspector(e.target.value)}
+                      className={inputCls}
+                    >
+                      {snapshot.users.map((u) => (
+                        <option key={u.key} value={u.key}>
+                          {u.displayName} ({u.primaryExtension || u.username})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {canExport && userDetail && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleUserCsvExport}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleServerExport('html', userDetail.user.key)}
+                        disabled={Boolean(exportingType)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
+                      >
+                        <Download className="w-3.5 h-3.5 text-sky-500" />
+                        <span>HTML</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleServerExport('pdf', userDetail.user.key)}
+                        disabled={Boolean(exportingType)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
+                      >
+                        <Printer className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>PDF</span>
+                      </button>
+                    </>
+                  )}
+
+                  <div className="flex items-center gap-1 ps-1">
+                    <button
+                      type="button"
+                      onClick={handleMinimizeUserModal}
+                      title={isEn ? 'Minimize to Dock' : 'مینیمایز در نوار پایین'}
+                      className={`p-1.5 rounded-lg border cursor-pointer transition ${
+                        isLightMode
+                          ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsUserModalMaximized((p) => !p)}
+                      title={isUserModalMaximized ? (isEn ? 'Restore Size' : 'بازگردانی اندازه') : (isEn ? 'Maximize' : 'تمام‌صفحه')}
+                      className={`p-1.5 rounded-lg border cursor-pointer transition ${
+                        isLightMode
+                          ? 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {isUserModalMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsUserModalOpen(false)}
+                      title={isEn ? 'Close' : 'بستن'}
+                      className={`p-1.5 rounded-lg border cursor-pointer transition ${
+                        isLightMode
+                          ? 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                          : 'bg-rose-500/15 border-rose-500/30 text-rose-400 hover:bg-rose-500/25'
+                      }`}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Modal Scroll Body */}
+              <div className="p-5 overflow-y-auto space-y-5 flex-1">
+                {isUserLoading && !userDetail && (
+                  <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs">
+                    <Loader2 className="w-6 h-6 animate-spin text-sky-500" />
+                    <span className={mutedCls}>
+                      {isEn ? 'Loading complete call analytics for user...' : 'در حال دریافت وضعیت کامل تماس‌های کاربر...'}
+                    </span>
+                  </div>
+                )}
+
+                {activeUserBucket?.errorEn && !userDetail && (
+                  <div className="p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs">
+                    {isEn ? activeUserBucket.errorEn : activeUserBucket.errorFa}
+                  </div>
+                )}
+
+                {userDetail && (
+                  <>
+                    {/* User 6 KPI Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Total Calls' : 'کل تماس‌ها'}</div>
+                        <div className="text-xl font-bold font-mono tabular-nums mt-1">
+                          {userDetail.user.totalCalls.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده'}</div>
+                        <div className="text-xl font-bold font-mono tabular-nums text-emerald-500 mt-1">
+                          {userDetail.user.answeredInboundCalls.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Missed Inbound' : 'ورودی بی‌پاسخ'}</div>
+                        <div className="text-xl font-bold font-mono tabular-nums text-rose-500 mt-1">
+                          {userDetail.user.missedInboundCalls.toLocaleString()} ({userDetail.user.missedRatePct}%)
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Internal Outbound' : 'خروجی داخلی'}</div>
+                        <div className="text-xl font-bold font-mono tabular-nums text-indigo-500 mt-1">
+                          {userDetail.user.internalOutboundCalls.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'External Outbound' : 'خروجی بیرون'}</div>
+                        <div className="text-xl font-bold font-mono tabular-nums text-violet-500 mt-1">
+                          {userDetail.user.externalOutboundCalls.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Total Talk Time' : 'زمان کل مکالمه'}</div>
+                        <div className="text-base font-bold font-mono tabular-nums mt-1">
+                          {formatDuration(userDetail.user.totalDurationSec, isEn)}
+                        </div>
+                        <div className={`text-[10px] font-mono ${mutedCls}`}>
+                          {isEn ? 'Avg:' : 'میانگین:'} {formatDuration(userDetail.user.avgDurationSec, isEn)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* User Weekly Chart + Top Contacts */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      <div className={`lg:col-span-7 rounded-xl border p-4 space-y-3 ${surfaceCard}`}>
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-sm font-bold">
+                            {isEn ? 'User Weekly Activity' : 'روند هفتگی مکالمات کاربر'}
+                          </h4>
+                          <div className={`flex items-center gap-1 p-1 rounded-lg border ${subSurface}`}>
+                            <button
+                              type="button"
+                              onClick={() => setUserDetailChartMode('bar')}
+                              className={`px-2 py-0.5 rounded text-xs cursor-pointer ${
+                                userDetailChartMode === 'bar' ? 'bg-sky-600 text-white' : ''
+                              }`}
+                            >
+                              {isEn ? 'Bar' : 'میله‌ای'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setUserDetailChartMode('line')}
+                              className={`px-2 py-0.5 rounded text-xs cursor-pointer ${
+                                userDetailChartMode === 'line' ? 'bg-sky-600 text-white' : ''
+                              }`}
+                            >
+                              {isEn ? 'Line' : 'خطی'}
+                            </button>
+                          </div>
+                        </div>
+                        <InteractiveCallTrendChart
+                          points={userDetail.weeklyTrend.map((w) => ({
+                            key: w.weekKey,
+                            label: w.weekKey,
+                            subLabel: `${w.startDate} .. ${w.endDate}`,
+                            totalCalls: w.totalCalls,
+                            answeredCalls: w.answeredCalls,
+                            missedCalls: w.missedCalls,
+                            internalCalls: w.internalCalls,
+                            externalCalls: w.externalCalls,
+                            totalDurationSec: w.totalDurationSec,
+                            isPeak: w.isPeakWeek,
+                            rank: w.rank,
+                          }))}
+                          mode={userDetailChartMode}
+                          isLightMode={isLightMode}
+                          isEn={isEn}
+                          emptyText={isEn ? 'No weekly call points for this user.' : 'داده هفتگی برای این کاربر ثبت نشده است.'}
+                        />
+                      </div>
+
+                      <div className={`lg:col-span-5 rounded-xl border p-4 space-y-2.5 ${surfaceCard}`}>
+                        <h4 className="text-sm font-bold">
+                          {isEn ? 'Top Frequent Contacts' : 'پرتکرارترین مخاطبین این کاربر'}
+                        </h4>
+                        <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                          <table className="w-full text-xs">
+                            <thead>
+                              <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                                <th className="py-1.5 text-start">{isEn ? 'Party' : 'مخاطب'}</th>
+                                <th className="py-1.5 text-end">{isEn ? 'Calls' : 'تعداد'}</th>
+                                <th className="py-1.5 text-end">{isEn ? 'Out/In' : 'خروجی/ورودی'}</th>
+                                <th className="py-1.5 text-end">{isEn ? 'Duration' : 'مدت'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/20">
+                              {userDetail.topContacts.map((c) => (
+                                <tr key={c.partyNumber}>
+                                  <td className="py-1.5">
+                                    <div className="font-medium">{c.partyName || c.partyNumber}</div>
+                                    <div className={`text-[10px] font-mono ${mutedCls}`} dir="ltr">
+                                      {c.partyNumber} · {c.scope === 'external' ? (isEn ? 'External' : 'بیرونی') : (isEn ? 'Internal' : 'داخلی')}
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 text-end font-mono tabular-nums font-bold">{c.totalCalls}</td>
+                                  <td className="py-1.5 text-end font-mono tabular-nums">
+                                    {c.outboundCalls} / {c.inboundCalls}
+                                  </td>
+                                  <td className="py-1.5 text-end font-mono tabular-nums">
+                                    {formatDuration(c.totalDurationSec, isEn)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* User Complete Call Log */}
+                    <div className={`rounded-xl border p-4 space-y-3 ${surfaceCard}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-bold">
+                          {isEn
+                            ? `User Call History (${filteredUserDetailCalls.length})`
+                            : `تاریخچه تماس‌های کاربر (${filteredUserDetailCalls.length})`}
+                        </h4>
+                        <input
+                          type="text"
+                          value={userCallFilter}
+                          onChange={(e) => setUserCallFilter(e.target.value)}
+                          placeholder={isEn ? 'Filter calls by number/name...' : 'فیلتر شماره یا نام مخاطب...'}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                              <th className="py-1.5 text-start">{isEn ? 'Date/Time' : 'تاریخ و زمان'}</th>
+                              <th className="py-1.5 text-start">{isEn ? 'Direction' : 'جهت'}</th>
+                              <th className="py-1.5 text-start">{isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
+                              <th className="py-1.5 text-start">{isEn ? 'Callee' : 'مخاطب'}</th>
+                              <th className="py-1.5 text-end">{isEn ? 'Duration' : 'مدت'}</th>
+                              <th className="py-1.5 text-end">{isEn ? 'Status' : 'وضعیت'}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/20">
+                            {filteredUserDetailCalls.slice(0, 250).map((c) => (
+                              <tr key={c.id}>
+                                <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
+                                  {formatDateTime(c.startedAt, isEn)}
+                                </td>
+                                <td className="py-1.5">{c.direction} ({c.scope})</td>
+                                <td className="py-1.5">{c.callerName ? `${c.callerName} (${c.callerNumber})` : c.callerNumber}</td>
+                                <td className="py-1.5">{c.calleeName ? `${c.calleeName} (${c.calleeNumber})` : c.calleeNumber}</td>
+                                <td className="py-1.5 text-end font-mono tabular-nums">{formatDuration(c.durationSec, isEn)}</td>
+                                <td className={`py-1.5 text-end font-semibold ${c.status === 'answered' ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                  {c.status === 'answered' ? (isEn ? 'Answered' : 'پاسخ‌داده‌شده') : (isEn ? 'Missed' : 'بی‌پاسخ')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
+
+export default VoipImagicleView;

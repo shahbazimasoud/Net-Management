@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.572.0';
+export const APP_VERSION = '1.573.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.573.0',
+    releaseDate: '2026-12-08',
+    type: 'minor',
+    title: 'افزودن منوی VOIP و داشبورد جامع تحلیل تماس‌های Imagicle (نسخه 2025.6.2 و همه نسخه‌ها) به‌همراه تنظیمات API',
+    title_en: 'Add VOIP Menu, Imagicle UCX Call Analytics Dashboard (rel. 2025.6.2 & Multi-Version), and API Connector Preset',
+    changes: [
+      'افزودن سرویس **`imagicle`** در تب تنظیمات API (**`ApiIntegrationsTab.tsx`** و **`externalApiService.ts`**) با پشتیبانی تطبیقی از **`Imagicle UCX Suite rel. 2025.6.2`**، REST WebAPI (`UsersManagement` / `CallAnalytics` / `BillyBlue`)، سرویس قدیمی SOAP/ASMX (**`/fwbib/WsPublicServices.asmx`**) و Imagicle Cloud OAuth 2.0 بدون داده ساختگی.',
+      'ایجاد منوی **`VOIP`** و صفحه **`Imagicle`** در سایدبار با کش دائمی جلسه کاربر (**`imagicleSessionCache.ts`** و نگهداری وضعیت مشابه صفحه فورتی‌گیت هنگام جابه‌جایی تب‌ها)، نمایش کل تماس‌ها و زمان مکالمات، بیشترین تماس دریافتی، بیشترین تماس‌گیرندگان داخلی و برون‌سازمانی، بالاترین نسبت تماس بی‌پاسخ، تحلیل بر اساس واحد سازمانی، نمودار میله‌ای و خطی هفته‌های اوج تماس، جستجو و فیلتر پیشرفته، بررسی ۳۶۰ درجه تک‌کاربر و خروجی‌های **CSV / HTML / PDF** تحت کنترل دسترسی PostgreSQL RBAC (`canViewVoipImagicle` و `canExportVoipImagicleReports`).'
+    ],
+    changes_en: [
+      'Added the **`imagicle`** provider preset in Settings -> API Integrations (**`ApiIntegrationsTab.tsx`** and **`externalApiService.ts`**) with adaptive multi-version probing supporting **`Imagicle UCX Suite rel. 2025.6.2`** on-prem REST WebAPIs (`UsersManagement` / `CallAnalytics` / `BillyBlue`), legacy Billy Blue SOAP/ASMX (**`/fwbib/WsPublicServices.asmx`**), and Imagicle Cloud OAuth 2.0 with strict zero-mock error/diagnostic transparency.',
+      'Added **`VOIP -> Imagicle`** to the sidebar (**`VoipImagicleView.tsx`**, **`server/imagicleService.ts`**, **`server/imagicleReportService.ts`**) with sticky session caching (**`imagicleSessionCache.ts`**), organization call totals and duration analytics, top callees, top internal vs. external callers, highest unanswered call ratio, department breakdown, weekly peak call detection with interactive bar/line charts, global search & filtering, Single-User 360° Inspector modal, CSV/HTML/PDF exports, and PostgreSQL RBAC permissions (`canViewVoipImagicle`, `canExportVoipImagicleReports`).'
+    ]
+  },
   {
     version: '1.572.0',
     releaseDate: '2026-12-08',

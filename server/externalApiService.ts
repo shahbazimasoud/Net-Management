@@ -926,6 +926,69 @@ export async function invokeExternalApiConnector<T = any>(
   };
 }
 
+export async function invokeImagicleSoapEndpoint(params: {
+  connectorId: string;
+  relativePath: string;
+  soapAction?: string;
+  buildSoapXml: (creds: { username: string; password: string; apiToken: string }) => string;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  httpCode: number;
+  latencyMs: number;
+  rawText: string;
+}> {
+  const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
+  if (!connector) {
+    throw new Error(`External API connector "${params.connectorId}" was not found.`);
+  }
+  if (!connector.enabled) {
+    throw new Error(`External API connector "${connector.name}" is currently disabled.`);
+  }
+
+  const effectiveTimeoutMs = Math.min(60000, Math.max(1000, params.timeoutMs || connector.timeoutMs || 20000));
+  const { credentials } = resolveConnectorCredentialsServerSide(connector);
+
+  try {
+    const soapBody = params.buildSoapXml({
+      username: credentials.username || '',
+      password: credentials.secret || credentials.oauth?.accessToken || '',
+      apiToken: credentials.apiToken || '',
+    });
+
+    const targetUrl = buildTargetUrlWithPath(connector.baseUrl, params.relativePath);
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/xml; charset=utf-8',
+      Accept: 'text/xml, application/xml, */*',
+    };
+    if (params.soapAction) {
+      headers['SOAPAction'] = `"${params.soapAction}"`;
+    }
+    if (connector.authType === 'basic' && credentials.username && credentials.secret) {
+      headers['Authorization'] = `Basic ${Buffer.from(`${credentials.username}:${credentials.secret}`, 'utf8').toString('base64')}`;
+    } else if (connector.authType === 'bearer' && (credentials.secret || credentials.oauth?.accessToken)) {
+      headers['Authorization'] = `Bearer ${credentials.secret || credentials.oauth.accessToken}`;
+    }
+
+    const res = await executeNodeHttpAdaptive(targetUrl, {
+      method: 'POST',
+      headers,
+      body: soapBody,
+      verifySsl: connector.verifySsl,
+      timeoutMs: effectiveTimeoutMs,
+    });
+
+    return {
+      ok: res.httpCode >= 200 && res.httpCode < 300,
+      httpCode: res.httpCode,
+      latencyMs: res.latencyMs,
+      rawText: res.bodyText || '',
+    };
+  } finally {
+    scrubConnectorCredentialsMemory(credentials);
+  }
+}
+
 function extractFortiOsSummary(bodyText: string): {
   detectedError: boolean;
   summaryEn?: string;
@@ -963,6 +1026,92 @@ function extractFortiOsSummary(bodyText: string): {
   } catch {
     return { detectedError: false };
   }
+}
+
+function extractImagicleSummary(bodyText: string): {
+  detectedError: boolean;
+  summaryEn?: string;
+  summaryFa?: string;
+  errorDetail?: string;
+} {
+  if (!bodyText) return { detectedError: false };
+  const trimmed = bodyText.trim();
+  if (!trimmed) return { detectedError: false };
+
+  // Detect WSDL / SOAP response (Billy Blue WsPublicServices.asmx)
+  if (/<\s*(?:\w+:)?definitions\b/i.test(trimmed) && /WsPublicServices|GetCallList/i.test(trimmed)) {
+    return {
+      detectedError: false,
+      summaryEn: 'Imagicle Billy Blue Web Services (SOAP/ASMX WSDL)',
+      summaryFa: 'وب‌سرویس Imagicle Billy Blue (SOAP/ASMX WSDL)',
+    };
+  }
+  if (/<\s*(?:\w+:)?Fault\b/i.test(trimmed)) {
+    const faultMatch = trimmed.match(/<(?:faultstring|Reason|Text)[^>]*>([\s\S]*?)<\/(?:faultstring|Reason|Text)>/i);
+    return {
+      detectedError: true,
+      errorDetail: faultMatch?.[1]?.replace(/<[^>]+>/g, '').trim().slice(0, 220) || 'SOAP Fault from Imagicle',
+    };
+  }
+
+  // Try JSON payload (UCX Suite rel. 2025.6.2 / ApplicationSuite WebAPI / Cloud API)
+  try {
+    const json = JSON.parse(trimmed);
+    if (Array.isArray(json)) {
+      return {
+        detectedError: false,
+        summaryEn: `Imagicle REST API Ready (${json.length} records)`,
+        summaryFa: `رابط REST ایمجیکل آماده (${json.length} رکورد)`,
+      };
+    }
+    if (json && typeof json === 'object') {
+      if (json.error || json.Error || json.errorMessage || json.ExceptionMessage) {
+        return {
+          detectedError: true,
+          errorDetail: String(
+            json.error_description || json.errorMessage || json.ExceptionMessage || json.Message || json.error || 'Imagicle API Error'
+          ).slice(0, 220),
+        };
+      }
+      const list =
+        (Array.isArray(json.users) && json.users) ||
+        (Array.isArray(json.Users) && json.Users) ||
+        (Array.isArray(json.items) && json.items) ||
+        (Array.isArray(json.Items) && json.Items) ||
+        (Array.isArray(json.data) && json.data) ||
+        (Array.isArray(json.calls) && json.calls) ||
+        (Array.isArray(json.Calls) && json.Calls) ||
+        (Array.isArray(json.results) && json.results) ||
+        null;
+      const ver = json.version || json.Version || json.release || json.Release || '';
+      const total = typeof json.total === 'number' ? json.total : typeof json.totalCount === 'number' ? json.totalCount : list ? list.length : null;
+      const parts: string[] = [];
+      if (ver) parts.push(`v${String(ver)}`);
+      if (total !== null) parts.push(`${total} items`);
+      if (parts.length > 0) {
+        return {
+          detectedError: false,
+          summaryEn: `Imagicle UCX API (${parts.join(' • ')})`,
+          summaryFa: `رابط Imagicle UCX (${parts.join(' • ')})`,
+        };
+      }
+      return {
+        detectedError: false,
+        summaryEn: 'Imagicle REST API Connected',
+        summaryFa: 'اتصال موفق به رابط REST ایمجیکل',
+      };
+    }
+  } catch {
+    // Check non-JSON XML payloads (e.g. ArrayOfUser / DataSet)
+    if (trimmed.startsWith('<') && !/<html\b/i.test(trimmed)) {
+      return {
+        detectedError: false,
+        summaryEn: 'Imagicle XML WebAPI Ready',
+        summaryFa: 'رابط XML وب‌سرویس ایمجیکل آماده',
+      };
+    }
+  }
+  return { detectedError: false };
 }
 
 export interface TestExternalApiResult {
@@ -1061,6 +1210,8 @@ export async function testExternalApiConnector(params: {
       ? '/api/v2/monitor/system/status'
       : provider === 'manageengine_sdp'
       ? '/api/v3/requests'
+      : provider === 'imagicle'
+      ? '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users'
       : '');
   const rawDefaultHeaders = params.draft?.defaultHeaders ?? existing?.defaultHeaders ?? [];
 
@@ -1330,6 +1481,49 @@ export async function testExternalApiConnector(params: {
           res = zohoRes;
           usedZohoOAuthPrefix = true;
         }
+      } else if (
+        provider === 'imagicle' &&
+        !params.overrideHealthPath &&
+        (res.httpCode === 404 || res.httpCode === 405 || (res.httpCode === 200 && /<html\b[^>]*>[\s\S]*<(?:form|title)[^>]*(?:login|sign in|imagicle)/i.test(res.bodyText || '')))
+      ) {
+        // Multi-version Imagicle probing across UCX Suite rel. 2025.x, legacy ApplicationSuite, Billy Blue ASMX, and Cloud REST
+        const fallbackCandidates = [
+          '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users',
+          '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement',
+          '/fw/Apps/CallAnalytics/WebAPI/Calls?limit=1',
+          '/fw/Apps/BillyBlue/WebAPI/Calls?limit=1',
+          '/fwbib/WsPublicServices.asmx?WSDL',
+          '/api/v1/users',
+          '/api/v1/calls',
+        ];
+        for (const candidatePath of fallbackCandidates) {
+          if (candidatePath === healthPath) continue;
+          try {
+            const altBuilt = buildAuthenticatedHttpRequest({
+              baseUrl,
+              relativePath: candidatePath,
+              method: 'GET',
+              defaultHeaders: rawDefaultHeaders,
+              authConfig,
+              credentials,
+            });
+            const altRes = await executeNodeHttpAdaptive(altBuilt.url, {
+              method: 'GET',
+              headers: altBuilt.headers,
+              verifySsl,
+              timeoutMs: Math.min(timeoutMs, 8000),
+            });
+            const altSummary = extractImagicleSummary(altRes.bodyText);
+            const looksLikeHtmlLogin = /<html\b/i.test(altRes.bodyText || '') && /login|sign\s*in/i.test(altRes.bodyText || '');
+            if (altRes.httpCode >= 200 && altRes.httpCode < 300 && !altSummary.detectedError && !looksLikeHtmlLogin) {
+              res = altRes;
+              finalRedactedUrl = altBuilt.redactedUrl;
+              break;
+            }
+          } catch {
+            // Try next version endpoint
+          }
+        }
       }
     }
 
@@ -1340,12 +1534,17 @@ export async function testExternalApiConnector(params: {
       provider === 'manageengine_sdp'
         ? parseManageEngineResponseMeta(res.bodyText)
         : { detectedError: false };
+    const imagicleInfo =
+      provider === 'imagicle'
+        ? extractImagicleSummary(res.bodyText)
+        : { detectedError: false };
 
     const isOk =
       res.httpCode >= 200 &&
       res.httpCode < 400 &&
       !fortiInfo.detectedError &&
-      !sdpInfo.detectedError;
+      !sdpInfo.detectedError &&
+      !imagicleInfo.detectedError;
 
     const preview = redactSecretsFromString(
       res.bodyText ? res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 260) : '',
@@ -1356,7 +1555,7 @@ export async function testExternalApiConnector(params: {
     let errorDetail = '';
     let message: string;
     let messageFa: string;
-    const parsedSummary = fortiInfo.summaryEn || sdpInfo.summaryEn || undefined;
+    const parsedSummary = fortiInfo.summaryEn || sdpInfo.summaryEn || imagicleInfo.summaryEn || undefined;
 
     const usedSdpWebSession =
       sdpAuthMode === 'sdp_session' || sdpAuthMode === 'sdp_session_and_token';
@@ -1402,10 +1601,18 @@ export async function testExternalApiConnector(params: {
       } else if (sdpInfo.summaryEn) {
         message = `Connected to ManageEngine ServiceDesk Plus (${sdpInfo.summaryEn}) in ${res.latencyMs} ms.${modeTagEn}`;
         messageFa = `اتصال موفق به ManageEngine ServiceDesk Plus (${sdpInfo.summaryFa}) در ${res.latencyMs} میلی‌ثانیه.${modeTagFa}`;
+      } else if (imagicleInfo.summaryEn) {
+        message = `Connected to ${imagicleInfo.summaryEn} in ${res.latencyMs} ms.`;
+        messageFa = `اتصال موفق به ${imagicleInfo.summaryFa} در ${res.latencyMs} میلی‌ثانیه.`;
       } else {
         message = `Connected successfully (HTTP ${res.httpCode}${res.statusMessage ? ` ${res.statusMessage}` : ''}, ${res.latencyMs} ms).${modeTagEn}`;
         messageFa = `اتصال موفق (کد HTTP ${res.httpCode}، زمان پاسخ ${res.latencyMs} میلی‌ثانیه).${modeTagFa}`;
       }
+    } else if (provider === 'imagicle' && imagicleInfo.detectedError) {
+      errorCategory = 'api_error';
+      errorDetail = redactSecretsFromString(imagicleInfo.errorDetail || 'Imagicle API Error', secretsToScrub);
+      message = `Imagicle API returned an error (${res.latencyMs} ms): ${errorDetail}`;
+      messageFa = `سرور Imagicle خطای API برگرداند (${res.latencyMs} میلی‌ثانیه): ${errorDetail}`;
     } else if (provider === 'manageengine_sdp' && sdpInfo.detectedError) {
       errorCategory =
         res.httpCode === 403
@@ -1459,6 +1666,17 @@ export async function testExternalApiConnector(params: {
               ? `احراز هویت با ManageEngine ServiceDesk Plus انجام شد اما مجوز دسترسی کافی نیست (HTTP 403، ${res.latencyMs} میلی‌ثانیه).`
               : `خطای احراز هویت در ManageEngine ServiceDesk Plus (HTTP ${res.httpCode}، ${res.latencyMs} میلی‌ثانیه). نام هدر «${headerName || 'authtoken'}» و توکن تکنسین/Integration Key را بررسی کنید.`;
         }
+        errorDetail = message;
+      } else if (provider === 'imagicle' && (res.httpCode === 401 || res.httpCode === 403)) {
+        errorCategory = res.httpCode === 403 ? 'forbidden' : 'auth_failed';
+        message =
+          res.httpCode === 403
+            ? `Imagicle credentials accepted, but this user lacks Call Analytics / WebAPI permissions (HTTP 403, ${res.latencyMs} ms). Grant Administrator or Call Analytics WebAPI permissions in Imagicle UCX Suite.`
+            : `Imagicle authentication failed (HTTP 401, ${res.latencyMs} ms). Verify Basic Auth username/password (or Bearer/OAuth2 credentials) and IIS authentication settings.`;
+        messageFa =
+          res.httpCode === 403
+            ? `اطلاعات ورود به Imagicle تایید شد اما کاربر مجوز WebAPI یا Call Analytics ندارد (HTTP 403، ${res.latencyMs} میلی‌ثانیه). دسترسی کاربر را در Imagicle UCX Suite بررسی کنید.`
+            : `احراز هویت در سرور Imagicle ناموفق بود (HTTP 401، ${res.latencyMs} میلی‌ثانیه). نام کاربری/رمز Basic یا توکن Bearer/OAuth2 را بررسی کنید.`;
         errorDetail = message;
       } else if (provider === 'fortigate' && res.httpCode === 401) {
         const triedNoteEn = triedLegacyFortiQueryFallback

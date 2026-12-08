@@ -434,6 +434,8 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewManageEngineSdp: false,
       canViewManageEngineAssets: false,
       canManageManageEngineSdpTickets: false,
+      canViewVoipImagicle: false,
+      canExportVoipImagicleReports: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -881,6 +883,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdeskFortigateMonitor === true) count++;
     if (policy.canViewManageEngineSdp === true) count++;
     if (policy.canViewManageEngineAssets === true) count++;
+    if (policy.canViewVoipImagicle === true) count++;
     if (policy.canViewCommunications === true) count++;
     if (policy.canViewSessionRecordings === true) count++;
     if (policy.canViewSettings === true) count++;
@@ -1171,6 +1174,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       (policy.canViewManageEngineAssets !== undefined
         ? Boolean(policy.canViewManageEngineAssets)
         : Boolean(policy.canViewManageEngineSdp));
+    const hasVoipImagicle = isSuper || Boolean(policy.canViewVoipImagicle);
 
     if (
       !hasEndpoint &&
@@ -1184,7 +1188,8 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       !hasFortigate &&
       !hasFortigateMonitor &&
       !hasManageEngineSdp &&
-      !hasManageEngineAssets
+      !hasManageEngineAssets &&
+      !hasVoipImagicle
     ) {
       return (
         <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -1327,6 +1332,20 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
             }`}>
               SDP-Ast
+            </span>
+          )}
+          {hasVoipImagicle && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-sky-100 text-sky-800' : 'bg-sky-500/20 text-sky-300'
+            }`}>
+              VoIP
+            </span>
+          )}
+          {(isSuper || (hasVoipImagicle && policy.canExportVoipImagicleReports)) && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+            }`}>
+              VoIP-Exp
             </span>
           )}
           {(isSuper || (hasManageEngineSdp && policy.canManageManageEngineSdpTickets)) && (
@@ -1597,6 +1616,20 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
             isLight ? 'bg-teal-100 text-teal-800' : 'bg-teal-500/20 text-teal-300'
           }`}>
             SDP-Ast
+          </span>
+        )}
+        {(isSuper || policy.canViewVoipImagicle) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-sky-100 text-sky-800' : 'bg-sky-500/20 text-sky-300'
+          }`}>
+            VoIP
+          </span>
+        )}
+        {(isSuper || (policy.canViewVoipImagicle && policy.canExportVoipImagicleReports)) && (
+          <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+            isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+          }`}>
+            VoIP-Exp
           </span>
         )}
         {(isSuper || policy.canViewHelpdeskSwitchLocator) && (

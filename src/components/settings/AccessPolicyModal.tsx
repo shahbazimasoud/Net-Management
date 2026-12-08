@@ -70,6 +70,7 @@ import {
   ShieldBan,
   UserX,
   LayoutDashboard,
+  PhoneCall,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -337,6 +338,12 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             initialPolicy.canViewHelpdesk ||
             initialPolicy.canViewHelpdeskFortigate
         ),
+      canViewVoipImagicle:
+        initialPolicy.canViewVoipImagicle ??
+        Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+      canExportVoipImagicleReports:
+        initialPolicy.canExportVoipImagicleReports ??
+        Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
       canManageManageEngineSdpTickets:
         initialPolicy.canManageManageEngineSdpTickets ??
         Boolean(
@@ -987,6 +994,12 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
               initialPolicy.canViewHelpdesk ||
               initialPolicy.canViewHelpdeskFortigate
           ),
+        canViewVoipImagicle:
+          initialPolicy.canViewVoipImagicle ??
+          Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
+        canExportVoipImagicleReports:
+          initialPolicy.canExportVoipImagicleReports ??
+          Boolean(initialPolicy.id === 'policy-super-admin' || (initialPolicy.priority || 0) >= 100),
         canManageManageEngineSdpTickets:
           initialPolicy.canManageManageEngineSdpTickets ??
           Boolean(
@@ -2163,6 +2176,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskFortigateMonitor: enabled,
         canViewManageEngineSdp: enabled,
         canViewManageEngineAssets: enabled,
+        canViewVoipImagicle: enabled,
         canViewCommunications: enabled,
         canSendCommunications: enabled,
         canSendAnnouncements: enabled,
@@ -2260,6 +2274,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canInstallHelpdeskSoftware: enabled,
         canManageHelpdeskCertificates: enabled,
         canExportHelpdeskFortigateReports: enabled,
+        canExportVoipImagicleReports: enabled,
         canManageManageEngineSdpTickets: enabled,
       };
     });
@@ -2282,6 +2297,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdeskFortigateMonitor: enabled,
         canViewManageEngineSdp: enabled,
         canViewManageEngineAssets: enabled,
+        canViewVoipImagicle: enabled,
       };
     });
   };
@@ -4813,6 +4829,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'امکان کنترل مستقل دسترسی واحد اموال، ممیزی یا پشتیبانی به سوابق تحویل دارایی‌ها را بدون نیاز به دسترسی تیکتینگ فراهم می‌کند.',
                         practicalExampleEn: 'Enable for IT Asset Managers, HelpDesk Staff & Auditors',
                         practicalExampleFa: 'برای واحد اموال IT، کارشناسان هلپ‌دسک و ممیزان فعال شود',
+                      },
+                      {
+                        key: 'canViewVoipImagicle',
+                        labelEn: 'VOIP: Imagicle Call Analytics Dashboard',
+                        labelFa: 'VOIP: داشبورد تحلیل تماس‌های ایمجیکل (Imagicle)',
+                        descEn: 'Access VoIP -> Imagicle organization CDR KPIs, weekly trends, top internal/external callers, missed ratio, department analytics & single-user 360° inspector',
+                        descFa: 'دسترسی به صفحه VOIP -> Imagicle شامل آمار کل تماس‌ها، بیشترین تماس داخلی/خروجی، بیشترین تماس بی‌پاسخ، تحلیل واحدها، نمودار هفتگی و بررسی تکی کاربر',
+                        icon: PhoneCall,
+                        whatIsItEn: 'Controls sidebar visibility and backend API authorization for the VOIP -> Imagicle Call Analytics module.',
+                        whatIsItFa: 'مجوز مشاهده منوی VOIP و صفحه تحلیل تماس‌های Imagicle و دریافت گزارش‌های تماس سازمانی و کاربری از سرور ایمجیکل.',
+                        whyNeededEn: 'Restricts organization-wide telephony CDR records, call durations, external numbers, and user missed-call ratios exclusively to authorized VoIP/IT/Management roles.',
+                        whyNeededFa: 'دسترسی به سوابق مکالمات، زمان تماس‌ها، شماره‌های خارجی و نرخ بی‌پاسخ پرسنل را منحصراً برای مدیران مجاز و تیم VoIP/IT محفوظ نگه می‌دارد.',
+                        practicalExampleEn: 'Enable for VoIP Administrators, IT HelpDesk Leads, NOC & HR/Department Managers',
+                        practicalExampleFa: 'برای مدیران VoIP، سرپرستان هلپ‌دسک، تیم NOC و مدیران مجاز فعال شود',
                       },
                       {
                         key: 'canManageManageEngineSdpTickets',
@@ -10253,6 +10283,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         exampleFa: 'فعال برای مدیران امنیت، سرپرستان NOC و ادمین‌ها',
                       },
                       {
+                        key: 'canExportVoipImagicleReports',
+                        labelEn: 'VOIP: Export Imagicle HTML, PDF & CSV Call Reports',
+                        labelFa: 'VOIP: خروجی گزارش‌های HTML، PDF و CSV تماس‌های ایمجیکل',
+                        descEn: 'Download formatted organization or single-user VoIP call reports (HTML/PDF/CSV) with audit trail logging',
+                        descFa: 'دریافت خروجی گزارش‌های مدیریتی سازمان یا تک‌کاربر در قالب‌های HTML، PDF و CSV همراه با ثبت ممیزی',
+                        what: 'Authorizes exporting organization-wide and single-user Imagicle Call Analytics reports as HTML, printable PDF, or CSV.',
+                        whatFa: 'مجوز تولید و دانلود گزارش‌های تماس VoIP از صفحه Imagicle به صورت سازمانی یا تک‌کاربره.',
+                        why: 'Separates live dashboard inspection from bulk CDR and employee call-performance report exfiltration.',
+                        whyFa: 'امکان مشاهده داشبورد را از مجوز خروجی گرفتن فایل‌های گزارش مکالمات و عملکرد کاربران تفکیک می‌کند.',
+                        example: 'Enabled for VoIP Admins, Department Heads & Supervisors',
+                        exampleFa: 'فعال برای مدیران VoIP، مدیران واحدها و سرپرستان پشتیبانی',
+                      },
+                      {
                         key: 'canInstallHelpdeskSoftware',
                         labelEn: 'HelpDesk: Remote Software Install, Winget Upgrade & MSI/EXE Push (Tab 10)',
                         labelFa: 'هلپ‌دسک: نصب و ارتقای از راه دور نرم‌افزار (Winget / MSI / EXE - تب ۱۰)',
@@ -10554,6 +10597,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'مانع تغییر تیکت یا ارسال پیام به درخواست‌کنندگان توسط نقش‌های صرفاً مشاهده می‌شود.',
                         example: 'Enabled for active Service Desk Technicians & Leads',
                         exampleFa: 'فعال برای کارشناسان اجرایی میز خدمت و سرپرستان پشتیبانی',
+                      },
+                      {
+                        key: 'canViewVoipImagicle',
+                        labelEn: 'VOIP: Imagicle Call Analytics Page',
+                        labelFa: 'VOIP: صفحه تحلیل تماس‌های ایمجیکل (Imagicle)',
+                        descEn: 'View organization VoIP calls, top internal/external callers, unanswered ratios, weekly peaks, department analytics & user 360° lookup',
+                        descFa: 'مشاهده کل تماس‌ها، پرمصرف‌ترین تماس‌های داخلی/خارجی، نرخ بی‌پاسخ، اوج هفتگی، گزارش واحدها و بررسی تکی کاربر',
+                        what: 'Controls sidebar visibility and backend API authorization for VOIP -> Imagicle Call Analytics.',
+                        whatFa: 'مجوز مشاهده منوی VOIP و صفحه Imagicle و دریافت گزارش‌های تماس از سرور ایمجیکل.',
+                        why: 'Protects corporate call detail records and per-user missed/outbound telephony metrics via PostgreSQL RBAC.',
+                        whyFa: 'اطلاعات مکالمات سازمانی و آمار تماس کاربران را تحت کنترل دسترسی دقیق PostgreSQL نگه می‌دارد.',
+                        example: 'Enabled for VoIP Engineers, IT Managers & HelpDesk Leads',
+                        exampleFa: 'فعال برای مهندسان VoIP، مدیران فناوری اطلاعات و سرپرستان هلپ‌دسک',
                       },
                     ].map((item) => {
                       const isChecked = Boolean((draftPolicy as any)[item.key]);

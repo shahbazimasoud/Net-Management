@@ -1206,6 +1206,8 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdeskFortigate?: boolean;
     canViewHelpdeskFortigateMonitor?: boolean;
     canExportHelpdeskFortigateReports?: boolean;
+    canViewVoipImagicle?: boolean;
+    canExportVoipImagicleReports?: boolean;
     canRunHelpdeskDiagnostics: boolean;
     canExecuteHelpdeskActions: boolean;
     canViewHelpdeskEventViewer: boolean;
@@ -15666,6 +15668,365 @@ export async function triggerManageEngineAssetManualSync(connectorId?: string): 
   }
   return res.json();
 }
+
+// ============================================================================
+// VoIP / Imagicle UCX Suite & Call Analytics APIs
+// ============================================================================
+
+export type ImagicleTimeRange = '7d' | '30d' | '90d' | '180d' | 'custom';
+export type ImagicleCallDirection = 'internal' | 'outbound' | 'inbound';
+export type ImagicleCallScope = 'internal' | 'external';
+export type ImagicleCallStatus = 'answered' | 'missed';
+
+export interface ImagicleConnectorOption {
+  id: string;
+  slug: string;
+  name: string;
+  baseUrl: string;
+  authType: string;
+  healthPath: string;
+  tags: string[];
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestMessage: string;
+  lastTestedAt: string | null;
+}
+
+export interface ImagicleEndpointDiagnostic {
+  category: 'users' | 'cdr_rest' | 'cdr_soap';
+  endpoint: string;
+  ok: boolean;
+  httpCode: number | null;
+  latencyMs: number;
+  recordCount: number;
+  error?: string;
+}
+
+export interface ImagicleCallRecord {
+  id: string;
+  startedAt: string;
+  startedAtMs: number;
+  durationSec: number;
+  ringDurationSec: number;
+  callerNumber: string;
+  callerName: string;
+  callerDepartment: string;
+  calleeNumber: string;
+  calleeName: string;
+  calleeDepartment: string;
+  ownerKey: string;
+  ownerDisplayName: string;
+  ownerDepartment: string;
+  direction: ImagicleCallDirection;
+  scope: ImagicleCallScope;
+  status: ImagicleCallStatus;
+  cost: number;
+  currency: string;
+  trunk: string;
+  site: string;
+}
+
+export interface ImagicleUserSummary {
+  key: string;
+  displayName: string;
+  username: string;
+  primaryExtension: string;
+  extensions: string[];
+  department: string;
+  totalCalls: number;
+  outboundCalls: number;
+  internalOutboundCalls: number;
+  externalOutboundCalls: number;
+  inboundCalls: number;
+  internalInboundCalls: number;
+  externalInboundCalls: number;
+  answeredInboundCalls: number;
+  missedInboundCalls: number;
+  missedRatePct: number;
+  totalDurationSec: number;
+  outboundDurationSec: number;
+  inboundDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  totalCost: number;
+  lastCallAt: string | null;
+  lastMissedAt: string | null;
+}
+
+export interface ImagicleDepartmentSummary {
+  department: string;
+  userCount: number;
+  totalCalls: number;
+  internalCalls: number;
+  externalOutboundCalls: number;
+  externalInboundCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  missedRatePct: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  totalCost: number;
+  topUserKey: string;
+  topUserName: string;
+}
+
+export interface ImagicleWeeklyPoint {
+  weekKey: string;
+  weekLabel: string;
+  startDate: string;
+  endDate: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  externalOutboundCalls: number;
+  externalInboundCalls: number;
+  totalDurationSec: number;
+  rank: number;
+  isPeakWeek: boolean;
+}
+
+export interface ImagicleDailyPoint {
+  date: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+}
+
+export interface ImagicleHourlyPoint {
+  hour: number;
+  label: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+}
+
+export interface ImagicleWeekdayPoint {
+  dayIndex: number;
+  totalCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+}
+
+export interface ImagicleDurationBucket {
+  bucketKey: 'lt1m' | '1to5m' | '5to15m' | 'gt15m';
+  count: number;
+  pct: number;
+}
+
+export interface ImagicleExternalNumberStat {
+  number: string;
+  label: string;
+  totalCalls: number;
+  outboundCalls: number;
+  inboundCalls: number;
+  missedCalls: number;
+  totalDurationSec: number;
+  totalCost: number;
+}
+
+export interface ImagicleOverviewSummary {
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  answerRatePct: number;
+  missedRatePct: number;
+  internalCalls: number;
+  externalCalls: number;
+  externalOutboundCalls: number;
+  externalInboundCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  totalCost: number;
+  currency: string;
+  uniqueUsersCount: number;
+  uniqueDepartmentsCount: number;
+  peakWeek: {
+    weekKey: string;
+    weekLabel: string;
+    startDate: string;
+    endDate: string;
+    totalCalls: number;
+  } | null;
+  peakHour: {
+    hour: number;
+    label: string;
+    totalCalls: number;
+  } | null;
+}
+
+export interface ImagicleOverviewSnapshot {
+  connectorId: string;
+  connectorSlug: string;
+  connectorName: string;
+  connectorBaseUrl: string;
+  collectedAt: string;
+  range: ImagicleTimeRange;
+  fromIso: string;
+  toIso: string;
+  apiSourceLabel: string;
+  totalRawCallsFetched: number;
+  summary: ImagicleOverviewSummary;
+  topCallees: ImagicleUserSummary[];
+  topInternalCallers: ImagicleUserSummary[];
+  topExternalCallers: ImagicleUserSummary[];
+  topCallers: ImagicleUserSummary[];
+  highestMissedUsers: ImagicleUserSummary[];
+  departmentStats: ImagicleDepartmentSummary[];
+  weeklyTrend: ImagicleWeeklyPoint[];
+  dailyTrend: ImagicleDailyPoint[];
+  hourlyDistribution: ImagicleHourlyPoint[];
+  weekdayDistribution: ImagicleWeekdayPoint[];
+  durationBuckets: ImagicleDurationBucket[];
+  topExternalNumbers: ImagicleExternalNumberStat[];
+  users: ImagicleUserSummary[];
+  recentCalls: ImagicleCallRecord[];
+  diagnostics: ImagicleEndpointDiagnostic[];
+  noEndpointMatched: boolean;
+}
+
+export interface ImagicleUserContactStat {
+  partyNumber: string;
+  partyName: string;
+  department: string;
+  scope: ImagicleCallScope;
+  totalCalls: number;
+  outboundCalls: number;
+  inboundCalls: number;
+  missedCalls: number;
+  totalDurationSec: number;
+}
+
+export interface ImagicleUserDetailPayload {
+  connectorId: string;
+  connectorName: string;
+  collectedAt: string;
+  range: ImagicleTimeRange;
+  fromIso: string;
+  toIso: string;
+  user: ImagicleUserSummary;
+  weeklyTrend: ImagicleWeeklyPoint[];
+  dailyTrend: ImagicleDailyPoint[];
+  hourlyDistribution: ImagicleHourlyPoint[];
+  topContacts: ImagicleUserContactStat[];
+  calls: ImagicleCallRecord[];
+}
+
+export async function fetchImagicleConnectors(): Promise<{
+  success: boolean;
+  connectors: ImagicleConnectorOption[];
+  canExportReports?: boolean;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/connectors`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load Imagicle API connectors');
+  }
+  return res.json();
+}
+
+export async function fetchImagicleOverview(params: {
+  connectorId?: string;
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  forceRefresh?: boolean;
+}): Promise<{
+  success: boolean;
+  data: ImagicleOverviewSnapshot;
+  canExportReports?: boolean;
+}> {
+  const qs = new URLSearchParams();
+  if (params.connectorId) qs.set('connectorId', params.connectorId);
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
+  if (params.forceRefresh) qs.set('force', '1');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/overview${suffix}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to collect Imagicle Call Analytics');
+  }
+  return res.json();
+}
+
+export async function fetchImagicleUserDetail(params: {
+  connectorId?: string;
+  userKey: string;
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  forceRefresh?: boolean;
+}): Promise<{
+  success: boolean;
+  detail: ImagicleUserDetailPayload;
+}> {
+  const qs = new URLSearchParams();
+  if (params.connectorId) qs.set('connectorId', params.connectorId);
+  qs.set('userKey', params.userKey);
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
+  if (params.forceRefresh) qs.set('force', '1');
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/user?${qs.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to collect Imagicle user analytics');
+  }
+  return res.json();
+}
+
+export async function exportImagicleReport(params: {
+  connectorId?: string;
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  format: 'html' | 'pdf';
+  language: 'en' | 'fa';
+  focusUserKey?: string;
+  snapshot?: ImagicleOverviewSnapshot | null;
+  userDetail?: ImagicleUserDetailPayload | null;
+}): Promise<{
+  success: boolean;
+  filename: string;
+  html: string;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to export Imagicle VoIP call report');
+  }
+  return res.json();
+}
+
 
 
 

@@ -25,6 +25,10 @@ import {
   warmupFortigateMonitorOnLogin,
   wipeFortigateMonitorCacheOnLogout,
 } from './services/fortigateMonitorSessionCache';
+import {
+  warmupImagicleOnLogin,
+  wipeImagicleCacheOnLogout,
+} from './services/imagicleSessionCache';
 import { NetworkToolsMenu } from './components/tools/NetworkToolsMenu';
 import { ToolsDock, StandardModalId, MinimizedStandardModal } from './components/tools/ToolsDock';
 import { NetworkToolId, ActiveToolState } from './components/tools/types';
@@ -73,6 +77,7 @@ const HelpDeskFortigateView = lazyWithRetry(() => import('./components/HelpDeskF
 const HelpDeskFortigateMonitorView = lazyWithRetry(() => import('./components/HelpDeskFortigateMonitorView'), 'HelpDeskFortigateMonitorView');
 const ManageEngineSdpView = lazyWithRetry(() => import('./components/ManageEngineSdpView'), 'ManageEngineSdpView');
 const ManageEngineAssetsView = lazyWithRetry(() => import('./components/ManageEngineAssetsView'), 'ManageEngineAssetsView');
+const VoipImagicleView = lazyWithRetry(() => import('./components/VoipImagicleView'), 'VoipImagicleView');
 const IpSubnetModal = lazyWithRetry(() => import('./components/tools/IpSubnetModal'), 'IpSubnetModal');
 const PasswordGeneratorModal = lazyWithRetry(() => import('./components/tools/PasswordGeneratorModal'), 'PasswordGeneratorModal');
 const PortScannerModal = lazyWithRetry(() => import('./components/tools/PortScannerModal'), 'PortScannerModal');
@@ -193,6 +198,7 @@ const TAB_PRELOADERS: Partial<Record<ActiveTab, () => Promise<any>>> = {
   'helpdesk-fortigate-monitor': () => HelpDeskFortigateMonitorView.preload(),
   'manageengine-sdp': () => ManageEngineSdpView.preload(),
   'manageengine-assets': () => ManageEngineAssetsView.preload(),
+  'voip-imagicle': () => VoipImagicleView.preload(),
   settings: () => GeneralSettingsView.preload(),
   'general-settings': () => GeneralSettingsView.preload(),
   'settings-groups': () => SettingsView.preload(),
@@ -961,6 +967,7 @@ export default function App() {
       wipeHelpdeskSwitchLocatorRamOnLogout();
       wipeHelpdeskFortigateRamOnLogout();
       wipeFortigateMonitorCacheOnLogout();
+      wipeImagicleCacheOnLogout();
       return;
     }
 
@@ -975,6 +982,20 @@ export default function App() {
 
     if (canMonitor) {
       void warmupFortigateMonitorOnLogin(
+        String(user.id || user.username || ''),
+        true
+      );
+    }
+
+    const canVoipImagicle =
+      isUserSuperAdmin(user, effectivePolicy) ||
+      isUserDomainAdmin(user) ||
+      (Boolean(effectivePolicy) &&
+        (effectivePolicy.canViewVoipImagicle === true ||
+          isTabAllowed('voip-imagicle', effectivePolicy, user)));
+
+    if (canVoipImagicle) {
+      void warmupImagicleOnLogin(
         String(user.id || user.username || ''),
         true
       );
@@ -2863,6 +2884,20 @@ export default function App() {
                         handoffAndInvestigateFromAdAudit(username);
                       }
                     : undefined
+                }
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('voip-imagicle') && (
+            <div className={activeTab === 'voip-imagicle' ? 'contents' : 'hidden'}>
+              <VoipImagicleView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
                 }
               />
             </div>

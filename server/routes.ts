@@ -234,6 +234,13 @@ import {
   detectQueryType,
 } from './macIpTrackerService';
 import {
+  checkImagicleRateLimit,
+  collectImagicleOverview,
+  collectImagicleUserDetail,
+  listAvailableImagicleConnectors,
+} from './imagicleService';
+import { buildImagicleReportDocument } from './imagicleReportService';
+import {
   getDbStatus,
   findUserByUsername,
   findUserById,
@@ -8239,6 +8246,8 @@ async function resolveHelpdeskAuth(
     | 'manageengine_assets'
     | 'manageengine_any'
     | 'manageengine_sdp_manage'
+    | 'voip_imagicle'
+    | 'voip_imagicle_export'
 ) {
   const { user, effectivePolicy, isSuperAdmin, allowedDeviceIds } = await resolveRequestContextPolicy(req);
   if (!user) {
@@ -8417,6 +8426,14 @@ async function resolveHelpdeskAuth(
       ((effectivePolicy as any)?.canManageManageEngineSdpTickets !== undefined
         ? (effectivePolicy as any).canManageManageEngineSdpTickets === true
         : canRawActions));
+  const canVoipImagicle =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewVoipImagicle !== undefined
+      ? (effectivePolicy as any).canViewVoipImagicle === true
+      : canView || canManageEngineSdp);
+  const canExportVoipImagicleReports =
+    hasFullHelpdeskAccess ||
+    (canVoipImagicle && (effectivePolicy as any)?.canExportVoipImagicleReports === true);
   const canStatus =
     hasFullHelpdeskAccess ||
     canView ||
@@ -8426,7 +8443,8 @@ async function resolveHelpdeskAuth(
     canFortigate ||
     canFortigateMonitor ||
     canManageEngineSdp ||
-    canManageEngineAssets;
+    canManageEngineAssets ||
+    canVoipImagicle;
   const canManageExceptions = hasFullHelpdeskAccess || effectivePolicy?.canManageHelpdeskExceptions === true;
   const canViewAllHistory =
     hasFullHelpdeskAccess ||
@@ -8599,6 +8617,10 @@ async function resolveHelpdeskAuth(
       ? canManageEngineSdp || canManageEngineAssets
       : requiredPerm === 'manageengine_sdp_manage'
       ? canManageEngineSdpManage
+      : requiredPerm === 'voip_imagicle'
+      ? canVoipImagicle
+      : requiredPerm === 'voip_imagicle_export'
+      ? canExportVoipImagicleReports
       : canPowerControl;
 
   if (!allowed) {
@@ -8907,6 +8929,14 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit updating, replying to, or creating ServiceDesk Plus tickets (canManageManageEngineSdpTickets).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز ویرایش، پاسخ یا ثبت تیکت در ServiceDesk Plus (canManageManageEngineSdpTickets) است.',
       },
+      voip_imagicle: {
+        en: 'Access denied: Your policy does not permit viewing VoIP / Imagicle Call Analytics (canViewVoipImagicle).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش VoIP / Imagicle (canViewVoipImagicle) است.',
+      },
+      voip_imagicle_export: {
+        en: 'Access denied: Your policy does not permit exporting VoIP / Imagicle reports (canExportVoipImagicleReports).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز خروجی گرفتن از گزارش‌های VoIP / Imagicle (canExportVoipImagicleReports) است.',
+      },
     };
 
     return {
@@ -9059,6 +9089,8 @@ async function resolveHelpdeskAuth(
       canViewManageEngineSdp: canManageEngineSdp,
       canViewManageEngineAssets: canManageEngineAssets,
       canManageManageEngineSdpTickets: canManageEngineSdpManage,
+      canViewVoipImagicle: canVoipImagicle,
+      canExportVoipImagicleReports: canExportVoipImagicleReports,
       canRunHelpdeskDiagnostics: canDiagnostics,
       canExecuteHelpdeskActions: canActions,
       canViewHelpdeskEventViewer: canEventViewer,
@@ -33455,6 +33487,242 @@ apiRouter.get('/manageengine-sdp/assets/:id', async (req: Request, res: Response
     });
   }
 });
+
+// ============================================================================
+// VOIP — Imagicle UCX Suite / Call Analytics Routes (rel. 2025.6.2 & All Versions)
+// ============================================================================
+
+apiRouter.get('/voip/imagicle/connectors', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const connectors = await listAvailableImagicleConnectors();
+    return res.json({
+      success: true,
+      connectors,
+      canExportReports: Boolean((auth.permissions as any).canExportVoipImagicleReports),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to load Imagicle API connectors',
+      errorFa: 'خطا در دریافت لیست کانکتورهای API ایمجیکل (Imagicle).',
+    });
+  }
+});
+
+apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const connectorId = String(req.query.connectorId || '').trim();
+  const range = String(req.query.range || '30d').trim();
+  const from = req.query.from ? String(req.query.from).trim() : undefined;
+  const to = req.query.to ? String(req.query.to).trim() : undefined;
+  const endpointOverride = req.query.endpointOverride ? String(req.query.endpointOverride).trim() : undefined;
+  const forceRefresh = req.query.force === '1' || req.query.forceRefresh === '1';
+
+  const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'none');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_IMAGICLE_CONNECTOR',
+          error: 'No enabled Imagicle API connector found in Settings -> API Integrations.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const data = await collectImagicleOverview({
+      connectorId: targetConnectorId,
+      range,
+      from,
+      to,
+      endpointOverride,
+      forceRefresh,
+    });
+
+    return res.json({
+      success: true,
+      data,
+      canExportReports: Boolean((auth.permissions as any).canExportVoipImagicleReports),
+      rateLimit: rl,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to collect Imagicle Call Analytics');
+    return res.status(/401|403/.test(msg) ? 502 : /required|invalid|not found/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.get('/voip/imagicle/user', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const connectorId = String(req.query.connectorId || '').trim();
+  const userKey = String(req.query.userKey || '').trim();
+  const range = String(req.query.range || '30d').trim();
+  const from = req.query.from ? String(req.query.from).trim() : undefined;
+  const to = req.query.to ? String(req.query.to).trim() : undefined;
+  const endpointOverride = req.query.endpointOverride ? String(req.query.endpointOverride).trim() : undefined;
+  const forceRefresh = req.query.force === '1';
+
+  if (!userKey) {
+    return res.status(400).json({
+      success: false,
+      error: 'userKey parameter is required.',
+      errorFa: 'شناسه یا شماره داخلی کاربر (userKey) الزامی است.',
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: 'No enabled Imagicle API connector found.',
+          errorFa: 'هیچ کانکتور فعال Imagicle یافت نشد.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const detail = await collectImagicleUserDetail({
+      connectorId: targetConnectorId,
+      userKey,
+      range,
+      from,
+      to,
+      endpointOverride,
+      forceRefresh,
+    });
+
+    return res.json({
+      success: true,
+      detail,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to collect Imagicle user analytics');
+    return res.status(/required/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle_export');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+
+  try {
+    const format = req.body?.format === 'pdf' ? 'pdf' : 'html';
+    const language = req.body?.language === 'fa' ? 'fa' : 'en';
+    const connectorId = String(req.body?.connectorId || '').trim();
+    const range = String(req.body?.range || '30d').trim();
+    const from = req.body?.from ? String(req.body.from).trim() : undefined;
+    const to = req.body?.to ? String(req.body.to).trim() : undefined;
+    const focusUserKey = req.body?.focusUserKey ? String(req.body.focusUserKey).trim() : '';
+
+    let snapshotData = req.body?.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : null;
+    if (!snapshotData && connectorId) {
+      snapshotData = await collectImagicleOverview({
+        connectorId,
+        range,
+        from,
+        to,
+      });
+    }
+    if (!snapshotData) {
+      return res.status(400).json({
+        success: false,
+        error: 'No Imagicle call analytics data is available to export yet.',
+        errorFa: 'هنوز داده‌ای از Imagicle برای تولید گزارش دریافت نشده است.',
+      });
+    }
+
+    let userDetail = req.body?.userDetail && typeof req.body.userDetail === 'object' ? req.body.userDetail : null;
+    if (!userDetail && focusUserKey && connectorId) {
+      userDetail = await collectImagicleUserDetail({
+        connectorId,
+        userKey: focusUserKey,
+        range,
+        from,
+        to,
+      }).catch(() => null);
+    }
+
+    const { html, filenameBase } = buildImagicleReportDocument({
+      language,
+      format,
+      generatedBy: auth.actorName,
+      generatedByRole: auth.actorRole,
+      snapshot: snapshotData,
+      userDetail,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'voip_imagicle_report_exported',
+      title: `خروجی گزارش ${format.toUpperCase()} ایمجیکل (${focusUserKey ? `کاربر: ${focusUserKey}` : 'گزارش سازمانی'})`,
+      title_en: `Exported Imagicle VoIP ${format.toUpperCase()} Report (${focusUserKey ? `User: ${focusUserKey}` : 'Organization'})`,
+      description: `اپراتور ${auth.actorName} گزارش تماس‌های Imagicle را در قالب ${format.toUpperCase()} دریافت کرد.`,
+      description_en: `Operator ${auth.actorName} generated and exported a ${format.toUpperCase()} Imagicle VoIP call report.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: focusUserKey || connectorId || 'imagicle_voip_report',
+      clientIp: auth.clientIp,
+      metadata: {
+        format,
+        language,
+        range,
+        focusUserKey: focusUserKey || null,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      filename: `${filenameBase}.html`,
+      html,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to generate Imagicle VoIP report',
+      errorFa: 'خطا در تولید گزارش خروجی Imagicle.',
+    });
+  }
+});
+
 
 
 

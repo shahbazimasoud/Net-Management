@@ -38,6 +38,7 @@ import {
   Headphones,
   Boxes,
   Waypoints,
+  PhoneCall,
   X
 } from 'lucide-react';
 import { useLanguage } from '../i18n';
@@ -96,6 +97,7 @@ export type ActiveTab =
   | 'helpdesk-fortigate-monitor'
   | 'manageengine-sdp'
   | 'manageengine-assets'
+  | 'voip-imagicle'
   | 'settings'
   | 'settings-groups'
   | 'settings-users'
@@ -138,7 +140,7 @@ interface NavItem {
 }
 
 interface NavParentGroup {
-  id: 'infra' | 'servers' | 'helpdesk' | 'active_directory' | 'manageengine' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
+  id: 'infra' | 'servers' | 'helpdesk' | 'active_directory' | 'manageengine' | 'voip' | 'monitor' | 'contracts_licenses' | 'system' | 'settings';
   titleKey: string;
   tagKey: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -466,6 +468,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
+      id: 'voip',
+      titleKey: 'parent_voip_title',
+      tagKey: 'parent_voip_tag',
+      icon: PhoneCall,
+      colorClass: 'text-sky-400 border-sky-500/30 bg-sky-500/10',
+      items: [
+        {
+          id: 'voip-imagicle',
+          labelKey: 'tab_voip_imagicle',
+          icon: PhoneCall,
+          badge: 'UCX',
+        },
+      ],
+    },
+    {
       id: 'monitor',
       titleKey: 'parent_monitor_title',
       tagKey: 'parent_monitor_tag',
@@ -628,6 +645,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     'helpdesk',
     'active_directory',
     'manageengine',
+    'voip',
     'contracts_licenses',
   ]);
 

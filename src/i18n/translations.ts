@@ -106,6 +106,8 @@ export const translations = {
     parent_active_directory_tag: 'AD',
     parent_manageengine_title: 'Manage Engine',
     parent_manageengine_tag: 'ITSM',
+    parent_voip_title: 'VOIP',
+    parent_voip_tag: 'VOICE',
     parent_settings_title: 'Settings',
     parent_settings_tag: 'SETTINGS',
 
@@ -151,6 +153,7 @@ export const translations = {
     tab_helpdesk_fortigate_monitor: 'FortiGate Monitor',
     tab_manageengine_sdp: 'Ticketing',
     tab_manageengine_assets: 'Assets',
+    tab_voip_imagicle: 'Imagicle',
     tab_logs: 'Audit & Command Logs',
     tab_communications: 'Inbox & Notifications',
     tab_profile_security: 'Profile & 2FA Security',
@@ -827,6 +830,8 @@ export const translations = {
     parent_active_directory_tag: 'AD',
     parent_manageengine_title: 'Manage Engine',
     parent_manageengine_tag: 'ITSM',
+    parent_voip_title: 'VOIP (ویپ و تلفن‌گو)',
+    parent_voip_tag: 'VOICE',
     parent_settings_title: 'تنظیمات (Settings)',
     parent_settings_tag: 'SETTINGS',
 
@@ -872,6 +877,7 @@ export const translations = {
     tab_helpdesk_fortigate_monitor: 'فورتی‌گیت مانیتور',
     tab_manageengine_sdp: 'تیکتینگ',
     tab_manageengine_assets: 'دارایی‌ها',
+    tab_voip_imagicle: 'ایمجیکل (Imagicle)',
     tab_logs: 'لاگ',
     tab_communications: 'مرکز پیام‌ها و اعلانات',
     tab_profile_security: 'پروفایل و امنیت حساب',

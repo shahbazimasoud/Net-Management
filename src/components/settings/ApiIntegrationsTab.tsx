@@ -33,6 +33,7 @@ import {
   Loader2,
   Power,
   Ticket,
+  PhoneCall,
 } from 'lucide-react';
 import {
   ExternalApiAuthType,
@@ -194,6 +195,19 @@ const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     badgeColor: 'blue',
   },
   {
+    id: 'imagicle',
+    labelEn: 'Imagicle UCX Suite / Call Analytics (rel. 2025.6.2 & All Versions)',
+    labelFa: 'تلفن‌گو و گزارش تماس Imagicle (نسخه 2025.6.2 و همه نسخه‌ها)',
+    defaultAuthType: 'basic',
+    defaultHeaderName: 'Authorization',
+    defaultQueryParamName: 'access_token',
+    defaultHealthPath: '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users',
+    defaultHttpMethod: 'GET',
+    defaultHeaders: [{ key: 'Accept', value: 'application/json' }],
+    placeholderUrl: 'https://imagicle.company.local',
+    badgeColor: 'sky',
+  },
+  {
     id: 'custom_rest',
     labelEn: 'Custom REST / HTTPS API',
     labelFa: 'سرویس REST / HTTPS سفارشی',
@@ -228,6 +242,8 @@ function renderProviderIcon(provider: ExternalApiProvider, className = 'w-4 h-4'
       return <Ticket className={className} />;
     case 'jira_itsm':
       return <Sliders className={className} />;
+    case 'imagicle':
+      return <PhoneCall className={className} />;
     default:
       return <Globe className={className} />;
   }
@@ -360,7 +376,13 @@ function createEmptyDraft(provider: ExternalApiProvider = 'fortigate'): FormDraf
     oauthRefreshToken: '',
     hasExistingOauthRefreshToken: false,
     clearOauthRefreshToken: false,
-    verifySsl: provider === 'fortigate' || provider === 'fortimanager' || provider === 'vmware_vcenter' ? false : true,
+    verifySsl:
+      provider === 'fortigate' ||
+      provider === 'fortimanager' ||
+      provider === 'vmware_vcenter' ||
+      provider === 'imagicle'
+        ? false
+        : true,
     timeoutMs: 15000,
     enabled: true,
     healthPath: preset.defaultHealthPath,
@@ -582,7 +604,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
         verifySsl:
           nextProvider === 'fortigate' ||
           nextProvider === 'fortimanager' ||
-          nextProvider === 'vmware_vcenter'
+          nextProvider === 'vmware_vcenter' ||
+          nextProvider === 'imagicle'
             ? false
             : true,
       };
@@ -1087,6 +1110,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
               (p) =>
                 p.id === 'fortigate' ||
                 p.id === 'manageengine_sdp' ||
+                p.id === 'imagicle' ||
                 items.some((i) => i.provider === p.id)
             ).map((p) => {
               const count = items.filter((i) => i.provider === p.id).length;
@@ -1224,6 +1248,10 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                               ? isLightMode
                                 ? 'bg-teal-50 text-teal-800 border-teal-200'
                                 : 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+                              : item.provider === 'imagicle'
+                              ? isLightMode
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
                               : isLightMode
                               ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
                               : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
@@ -1754,7 +1782,13 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       type="text"
                       value={draft.slug}
                       onChange={(e) => setDraft({ ...draft, slug: e.target.value })}
-                      placeholder={draft.provider === 'manageengine_sdp' ? 'sdp-helpdesk' : 'fortigate-hq'}
+                      placeholder={
+                        draft.provider === 'manageengine_sdp'
+                          ? 'sdp-helpdesk'
+                          : draft.provider === 'imagicle'
+                          ? 'imagicle-ucx'
+                          : 'fortigate-hq'
+                      }
                       dir="ltr"
                       className={`${inputCls} font-mono`}
                     />
@@ -1818,6 +1852,43 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                         {isEn
                           ? 'Self-Signed SSL certs are accepted when "Verify SSL/TLS Certificate" is OFF.'
                           : 'گواهی‌های Self-Signed با خاموش بودن گزینه «بررسی گواهی SSL» پذیرفته می‌شوند.'}
+                      </li>
+                    </ul>
+                  </div>
+                )}
+
+                {/* Imagicle UCX Suite / Call Analytics (rel. 2025.6.2 & All Versions) Guidance Banner */}
+                {draft.provider === 'imagicle' && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-[11px] space-y-2 ${
+                      isLightMode
+                        ? 'bg-sky-50/80 border-sky-200 text-sky-950'
+                        : 'bg-sky-950/25 border-sky-500/30 text-sky-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold text-xs">
+                      <PhoneCall className="w-4 h-4 text-sky-500 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'Imagicle UCX Suite / Call Analytics Multi-Version Compatibility (rel. 2025.6.2 & Legacy/Cloud)'
+                          : 'سازگاری هوشمند با تمام نسخه‌های Imagicle (نسخه rel. 2025.6.2، نسخه‌های قدیمی‌تر و کلود)'}
+                      </span>
+                    </div>
+                    <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
+                      <li>
+                        {isEn
+                          ? 'UCX Suite On-Prem (rel. 2025.6.2 / IIS WebAPI): Select Basic Auth with an Imagicle Administrator or Call Analytics Reporting user. The panel auto-probes REST UsersManagement, CallAnalytics WebAPI, and Billy Blue endpoints.'
+                          : 'نسخه On-Prem (از جمله rel. 2025.6.2): روش Basic Auth را با نام کاربری ادمین یا کاربر گزارش‌گیری Call Analytics انتخاب کنید. پنل به‌صورت خودکار مسیرهای UsersManagement و CallAnalytics WebAPI را شناسایی می‌کند.'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'Legacy Billy Blue 4 / Older Imagicle Releases: Automatically falls back to SOAP/ASMX (/fwbib/WsPublicServices.asmx) when REST Call Analytics routes are unavailable.'
+                          : 'نسخه‌های قدیمی‌تر (Billy Blue 4 / IAS): در صورت نبود مسیر REST، به‌صورت خودکار به وب‌سرویس SOAP/ASMX (/fwbib/WsPublicServices.asmx) سوییچ می‌شود.'}
+                      </li>
+                      <li>
+                        {isEn
+                          ? 'Optional custom CDR path: Add a tag like cdr:/fw/Apps/CallAnalytics/WebAPI/Calls (or Bearer / OAuth 2.0 for Imagicle Cloud).'
+                          : 'مسیر سفارشی CDR (اختیاری): در صورت تغییر مسیر پیش‌فرض در IIS، می‌توانید تگ cdr:/custom/path اضافه کنید یا از Bearer / OAuth 2.0 برای نسخه کلود استفاده نمایید.'}
                       </li>
                     </ul>
                   </div>
@@ -2716,6 +2787,34 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                             }`}
                           >
                             {isEn ? opt.labelEn : opt.labelFa}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {draft.provider === 'imagicle' && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className={`text-[10px] ${textMuted}`}>
+                          {isEn ? 'Imagicle Endpoint Presets:' : 'مسیرهای آماده Imagicle:'}
+                        </span>
+                        {[
+                          { path: '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users', label: 'UCX Users (2025.x)' },
+                          { path: '/fw/Apps/CallAnalytics/WebAPI/Calls?limit=1', label: 'CallAnalytics REST' },
+                          { path: '/fw/Apps/BillyBlue/WebAPI/Calls?limit=1', label: 'BillyBlue REST' },
+                          { path: '/fwbib/WsPublicServices.asmx?WSDL', label: 'SOAP WSDL (Legacy)' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.path}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, healthPath: opt.path, healthMethod: 'GET' })}
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono cursor-pointer transition ${
+                              draft.healthPath === opt.path
+                                ? 'bg-sky-500/20 border-sky-500/40 text-sky-400 font-semibold'
+                                : isLightMode
+                                ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {opt.label}
                           </button>
                         ))}
                       </div>

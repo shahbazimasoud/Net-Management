@@ -340,6 +340,7 @@ export type ExternalApiProvider =
   | 'vmware_vcenter'
   | 'manageengine_sdp'
   | 'jira_itsm'
+  | 'imagicle'
   | 'custom_rest';
 
 export type ExternalApiAuthType =
@@ -853,6 +854,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewManageEngineSdp: true,
     canViewManageEngineAssets: true,
     canManageManageEngineSdpTickets: true,
+    canViewVoipImagicle: true,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -1000,6 +1003,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewManageEngineSdp: false,
     canViewManageEngineAssets: false,
     canManageManageEngineSdpTickets: false,
+    canViewVoipImagicle: false,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: true,
@@ -1152,6 +1157,8 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewManageEngineSdp: true,
     canViewManageEngineAssets: true,
     canManageManageEngineSdpTickets: true,
+    canViewVoipImagicle: true,
+    canExportVoipImagicleReports: true,
     canRunHelpdeskDiagnostics: true,
     canExecuteHelpdeskActions: true,
     canViewHelpdeskEventViewer: true,
@@ -2507,6 +2514,18 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
           isSuper ||
           isHelpdesk ||
           (Boolean(pData.canViewManageEngineSdp) && Boolean(pData.canExecuteHelpdeskActions));
+        changed = true;
+      }
+      if (pData.canViewVoipImagicle === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewVoipImagicle =
+          isSuper || isHelpdesk || Boolean(pData.canViewHelpdesk) || Boolean(pData.canViewManageEngineSdp);
+        changed = true;
+      }
+      if (pData.canExportVoipImagicleReports === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        pData.canExportVoipImagicleReports = isSuper;
         changed = true;
       }
       if (pData.canUnlockHelpdeskDomainUsers === undefined) {
@@ -6053,6 +6072,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewManageEngineSdp: false,
       canViewManageEngineAssets: false,
       canManageManageEngineSdpTickets: false,
+      canViewVoipImagicle: false,
+      canExportVoipImagicleReports: false,
       canRunHelpdeskDiagnostics: false,
       canExecuteHelpdeskActions: false,
       canViewHelpdeskEventViewer: false,
@@ -6476,6 +6497,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewManageEngineSdp: true,
       canViewManageEngineAssets: true,
       canManageManageEngineSdpTickets: true,
+      canViewVoipImagicle: true,
+      canExportVoipImagicleReports: true,
       canRunHelpdeskDiagnostics: true,
       canExecuteHelpdeskActions: true,
       canViewHelpdeskEventViewer: true,
@@ -6660,6 +6683,8 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewManageEngineSdp: false,
     canViewManageEngineAssets: false,
     canManageManageEngineSdpTickets: false,
+    canViewVoipImagicle: false,
+    canExportVoipImagicleReports: false,
     canRunHelpdeskDiagnostics: false,
     canExecuteHelpdeskActions: false,
     canViewHelpdeskEventViewer: false,
@@ -18441,6 +18466,7 @@ const VALID_API_PROVIDERS: ExternalApiProvider[] = [
   'vmware_vcenter',
   'manageengine_sdp',
   'jira_itsm',
+  'imagicle',
   'custom_rest',
 ];
 
@@ -18927,7 +18953,7 @@ export async function createExternalApiIntegrationInDb(input: {
     authType: input.authType,
     headerName: resolvedHeaderName,
     queryParamName: resolvedQueryParam,
-    username: input.authType === 'basic' || input.provider === 'fortigate' || input.provider === 'fortimanager'
+    username: input.authType === 'basic' || input.provider === 'fortigate' || input.provider === 'fortimanager' || input.provider === 'imagicle'
       ? String(input.username || '')
       : '',
     loginDomain: input.authType === 'basic' ? String(input.loginDomain || '').trim() : '',
