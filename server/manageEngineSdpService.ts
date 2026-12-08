@@ -1660,32 +1660,223 @@ async function fetchSdpGetWithFallback(
   }
 }
 
-function normalizeSdpHistoryChanges(rawItem: any): SdpTicketHistoryChange[] {
-  const changes: SdpTicketHistoryChange[] = [];
-  const rawDiff = rawItem?.diff ?? rawItem?.field_changes ?? rawItem?.changes;
-  if (Array.isArray(rawDiff)) {
-    for (const d of rawDiff) {
-      const field = String(d?.field ?? d?.field_name ?? d?.name ?? '').trim();
-      const oldValue = htmlToSafePlainText(d?.old_value ?? d?.from ?? d?.old ?? '', 300);
-      const newValue = htmlToSafePlainText(d?.new_value ?? d?.to ?? d?.new ?? '', 300);
-      if (field || oldValue || newValue) {
-        changes.push({ field: field || 'Field', oldValue, newValue });
+function formatSdpHistoryValue(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'boolean') return raw ? 'Yes' : 'No';
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return '';
+    // Format 13-digit epoch ms timestamps cleanly instead of raw numbers
+    if (raw > 1_000_000_000_000 && raw < 4_000_000_000_000) {
+      const d = new Date(raw);
+      if (Number.isFinite(d.getTime())) {
+        return d.toISOString().slice(0, 16).replace('T', ' ');
       }
     }
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || /^(null|undefined|\(null\))$/i.test(trimmed)) return '';
+    if (/^1[4-9]\d{11}$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) {
+        const d = new Date(n);
+        if (Number.isFinite(d.getTime())) {
+          return d.toISOString().slice(0, 16).replace('T', ' ');
+        }
+      }
+    }
+    return htmlToSafePlainText(trimmed, 400);
+  }
+  if (Array.isArray(raw)) {
+    return raw.map((item) => formatSdpHistoryValue(item)).filter(Boolean).join(', ');
+  }
+  if (typeof raw === 'object') {
+    const obj: any = raw;
+    const directCandidates = [
+      obj.display_value,
+      obj.displayValue,
+      obj.name,
+      obj.label,
+      obj.title,
+      obj.text,
+      obj.email_id,
+      obj.email,
+      obj.value,
+      obj.status,
+    ];
+    for (const cand of directCandidates) {
+      if (cand !== undefined && cand !== null && cand !== obj) {
+        const formatted = formatSdpHistoryValue(cand);
+        if (formatted) return formatted;
+      }
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === 'id' || v === null || v === undefined) continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        const formatted = formatSdpHistoryValue(v);
+        if (formatted) return formatted;
+      }
+    }
+    return '';
+  }
+  return '';
+}
+
+function normalizeHistoryFieldLabel(rawField: string): string {
+  const f = rawField.trim();
+  if (!f || /^(null|undefined|\(null\))$/i.test(f)) return '';
+  if (/^ISREAD$/i.test(f)) return 'Is Read (وضعیت خوانده‌شدن)';
+  return f;
+}
+
+function normalizeSdpHistoryChanges(rawItem: any): SdpTicketHistoryChange[] {
+  const changes: SdpTicketHistoryChange[] = [];
+  const rawDiff =
+    rawItem?.diff ??
+    rawItem?.edits ??
+    rawItem?.field_changes ??
+    rawItem?.changes ??
+    rawItem?.diff_details ??
+    rawItem?.field_updates ??
+    rawItem?.modifications;
+
+  const OLD_KEYS = [
+    'old_value',
+    'previous_value',
+    'prev_value',
+    'oldValue',
+    'oldvalue',
+    'prevValue',
+    'prev_val',
+    'old_val',
+    'from',
+    'old',
+    'previous',
+    'prev',
+    'before',
+    'old_display_value',
+    'previous_display_value',
+  ];
+  const NEW_KEYS = [
+    'new_value',
+    'current_value',
+    'curr_value',
+    'newValue',
+    'newvalue',
+    'currentValue',
+    'currValue',
+    'current_val',
+    'new_val',
+    'to',
+    'new',
+    'current',
+    'curr',
+    'after',
+    'value',
+    'new_display_value',
+    'current_display_value',
+    'details',
+    'detail',
+    'rule',
+    'action',
+  ];
+  const META_KEYS = new Set([
+    'id',
+    'field',
+    'field_name',
+    'column_name',
+    'columnname',
+    'name',
+    'label',
+    'key',
+    'type',
+    'is_html',
+    'operation',
+  ]);
+
+  const extractOldNewFromObject = (d: any): { oldValue: string; newValue: string } => {
+    let oldRaw: unknown = undefined;
+    for (const k of OLD_KEYS) {
+      if (d?.[k] !== undefined && d?.[k] !== null) {
+        oldRaw = d[k];
+        break;
+      }
+    }
+    let newRaw: unknown = undefined;
+    for (const k of NEW_KEYS) {
+      if (d?.[k] !== undefined && d?.[k] !== null) {
+        newRaw = d[k];
+        break;
+      }
+    }
+    // Dynamic key fallback in case SDP uses custom field diff property names
+    if (oldRaw === undefined || newRaw === undefined) {
+      for (const [k, v] of Object.entries(d || {})) {
+        if (META_KEYS.has(k) || v === null || v === undefined) continue;
+        if (oldRaw === undefined && /(old|prev|before|from|initial)/i.test(k)) {
+          oldRaw = v;
+        } else if (
+          newRaw === undefined &&
+          /(new|curr|after|to|updated|result|target|rule|action|val|msg|desc|comment|note)/i.test(k)
+        ) {
+          newRaw = v;
+        }
+      }
+    }
+    return {
+      oldValue: formatSdpHistoryValue(oldRaw),
+      newValue: formatSdpHistoryValue(newRaw),
+    };
+  };
+
+  if (Array.isArray(rawDiff)) {
+    for (const d of rawDiff) {
+      if (!d || typeof d !== 'object') continue;
+      const rawField = String(
+        d?.field ?? d?.field_name ?? d?.column_name ?? d?.columnname ?? d?.label ?? d?.name ?? ''
+      ).trim();
+      const field = normalizeHistoryFieldLabel(rawField);
+      const { oldValue, newValue } = extractOldNewFromObject(d);
+
+      // Skip meaningless empty rows where field is null or no values exist at all
+      if (!oldValue && !newValue) continue;
+      changes.push({
+        field: field || 'Field',
+        oldValue,
+        newValue,
+      });
+    }
   } else if (rawDiff && typeof rawDiff === 'object') {
-    for (const [key, val] of Object.entries(rawDiff)) {
-      if (val && typeof val === 'object') {
-        const v: any = val;
-        const oldValue = htmlToSafePlainText(
-          v?.old_value?.name ?? v?.old_value?.display_value ?? v?.old_value ?? v?.old ?? v?.from ?? '',
-          300
-        );
-        const newValue = htmlToSafePlainText(
-          v?.new_value?.name ?? v?.new_value?.display_value ?? v?.new_value ?? v?.new ?? v?.to ?? '',
-          300
-        );
+    // Handle { old: { request: {...} }, new: { request: {...} } } format
+    const oldReq = rawDiff.old?.request ?? rawDiff.old;
+    const newReq = rawDiff.new?.request ?? rawDiff.new;
+    if (
+      oldReq &&
+      newReq &&
+      typeof oldReq === 'object' &&
+      typeof newReq === 'object' &&
+      !Array.isArray(oldReq) &&
+      !Array.isArray(newReq)
+    ) {
+      const keys = new Set([...Object.keys(oldReq), ...Object.keys(newReq)]);
+      for (const key of keys) {
+        const field = normalizeHistoryFieldLabel(key);
+        if (!field) continue;
+        const oldValue = formatSdpHistoryValue(oldReq[key]);
+        const newValue = formatSdpHistoryValue(newReq[key]);
         if (oldValue || newValue) {
-          changes.push({ field: key, oldValue, newValue });
+          changes.push({ field, oldValue, newValue });
+        }
+      }
+    } else {
+      for (const [key, val] of Object.entries(rawDiff)) {
+        if (val && typeof val === 'object') {
+          const field = normalizeHistoryFieldLabel(key);
+          const { oldValue, newValue } = extractOldNewFromObject(val);
+          if ((oldValue || newValue) && field) {
+            changes.push({ field, oldValue, newValue });
+          }
         }
       }
     }
@@ -1707,11 +1898,11 @@ export async function fetchSdpTicketDetail(params: {
   let reqResp: InvokeExternalApiResponse<any>;
   let convResp: InvokeExternalApiResponse<any> | null = null;
   let notesResp: InvokeExternalApiResponse<any> | null = null;
-  let approvalsResp: InvokeExternalApiResponse<any> | null = null;
+  let approvalLevelsResp: InvokeExternalApiResponse<any> | null = null;
   let historyResp: InvokeExternalApiResponse<any> | null = null;
 
   try {
-    [reqResp, convResp, notesResp, approvalsResp, historyResp] = await Promise.all([
+    [reqResp, convResp, notesResp, approvalLevelsResp, historyResp] = await Promise.all([
       invokeExternalApiConnector<any>(params.connectorId, {
         method: 'GET',
         relativePath: `/api/v3/requests/${encodedId}`,
@@ -1720,7 +1911,7 @@ export async function fetchSdpTicketDetail(params: {
       }),
       fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/conversations`, 100, 10000),
       fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/notes`, 100, 10000),
-      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/approvals`, 100, 9000),
+      fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/approval_levels`, 100, 9000),
       fetchSdpGetWithFallback(params.connectorId, `/api/v3/requests/${encodedId}/history`, 150, 9000),
     ]);
   } catch (err: any) {
@@ -1922,86 +2113,231 @@ export async function fetchSdpTicketDetail(params: {
     warnings.push(`Notes endpoint returned HTTP ${notesResp.httpCode}`);
   }
 
-  // Normalize Approvals (try /approval_stages fallback if /approvals 404'd)
-  if (approvalsResp && approvalsResp.httpCode === 404) {
-    const stagesAlt = await fetchSdpGetWithFallback(
-      params.connectorId,
-      `/api/v3/requests/${encodedId}/approval_stages`,
-      100,
-      8000
-    );
-    if (stagesAlt?.ok) {
-      approvalsResp = stagesAlt;
-    }
-  }
-
+  // Normalize Approvals using SDP v3 canonical hierarchy:
+  // 1) GET /api/v3/requests/:id/approval_levels -> GET /api/v3/requests/:id/approval_levels/:levelId/approvals
+  // 2) Fallback to /approval_stages (+ /:stageId/approvals) or /approvals or inline request fields
   const approvals: SdpTicketApprovalItem[] = [];
   let approvalsError: string | undefined;
-  const approvalsErrText = approvalsResp
-    ? extractSdpResponseError(approvalsResp.data, approvalsResp.httpCode, approvalsResp.rawText)
+
+  const pushApprovalRow = (
+    a: any,
+    fallbackStageName: string,
+    fallbackSentBy = '',
+    fallbackSentRaw: any = null,
+    fallbackStatus = 'Pending'
+  ) => {
+    const statusObj =
+      (a?.status && typeof a.status === 'object' ? a.status : null) ||
+      (a?.approval_status && typeof a.approval_status === 'object' ? a.approval_status : null);
+    const statusName = String(
+      statusObj?.name ??
+        a?.status ??
+        a?.approval_status?.name ??
+        a?.approval_status ??
+        fallbackStatus
+    ).trim();
+    const approverObj =
+      (a?.approver && typeof a.approver === 'object' ? a.approver : null) ||
+      (a?.user && typeof a.user === 'object' ? a.user : null);
+    const approverName = String(
+      approverObj?.name ??
+        a?.approver_name ??
+        a?.user_name ??
+        approverObj?.email_id ??
+        a?.email_id ??
+        (typeof a?.approver === 'string' ? a.approver : '') ??
+        '-'
+    ).trim();
+    const approverEmail = String(
+      approverObj?.email_id ?? approverObj?.email ?? a?.approver_email ?? a?.email_id ?? ''
+    ).trim();
+    const sentTs = parseSdpTimestamp(
+      a?.sent_on ?? a?.sent_time ?? a?.created_time ?? fallbackSentRaw
+    );
+    const actedTs = parseSdpTimestamp(
+      a?.action_taken_on ??
+        a?.approval_action_time ??
+        a?.acted_on ??
+        a?.action_time ??
+        a?.responded_time ??
+        a?.updated_time
+    );
+    const stageName = String(
+      a?.stage?.name ??
+        a?.stage_name ??
+        (a?.approval_level?.level ? `Level ${a.approval_level.level}` : '') ??
+        fallbackStageName ??
+        'Stage 1'
+    ).trim();
+    const sentByName = String(
+      a?.sent_by?.name ??
+        (typeof a?.sent_by === 'string' ? a.sent_by : '') ??
+        a?.created_by?.name ??
+        fallbackSentBy ??
+        ''
+    ).trim();
+
+    approvals.push({
+      id: String(a?.id ?? `${stageName}-${approverName}-${approvals.length}`),
+      stageName,
+      approverName: approverName || '-',
+      approverEmail,
+      statusName,
+      state: classifyApprovalState(statusName),
+      sentOn: sentTs.iso,
+      sentOnDisplay: sentTs.display,
+      actedOn: actedTs.iso,
+      actedOnDisplay: actedTs.display,
+      actedOnMs: actedTs.ms,
+      comments: htmlToSafePlainText(a?.comments ?? a?.comment ?? a?.description ?? '', 2000),
+      sentBy: sentByName,
+    });
+  };
+
+  const approvalLevelsErr = approvalLevelsResp
+    ? extractSdpResponseError(approvalLevelsResp.data, approvalLevelsResp.httpCode, approvalLevelsResp.rawText)
     : null;
 
-  if (approvalsResp && approvalsResp.ok && !approvalsErrText) {
-    const rawApprovalsTop: any[] =
-      (Array.isArray(approvalsResp.data?.approvals) ? approvalsResp.data.approvals : null) ??
-      (Array.isArray(approvalsResp.data?.approval_stages) ? approvalsResp.data.approval_stages : null) ??
-      (Array.isArray(approvalsResp.data?.stages) ? approvalsResp.data.stages : null) ??
+  if (approvalLevelsResp && approvalLevelsResp.ok && !approvalLevelsErr) {
+    const levelsList: any[] =
+      (Array.isArray(approvalLevelsResp.data?.approval_levels)
+        ? approvalLevelsResp.data.approval_levels
+        : null) ??
+      (Array.isArray(approvalLevelsResp.data?.levels) ? approvalLevelsResp.data.levels : null) ??
       [];
 
-    const pushApprovalRow = (a: any, fallbackStageName: string) => {
-      const statusObj = a?.status && typeof a.status === 'object' ? a.status : null;
-      const statusName = String(statusObj?.name ?? a?.status ?? a?.approval_status?.name ?? 'Pending').trim();
-      const approverObj = a?.approver && typeof a.approver === 'object' ? a.approver : null;
-      const approverName = String(
-        approverObj?.name ?? a?.approver_name ?? a?.email_id ?? a?.approver ?? '-'
-      ).trim();
-      const approverEmail = String(approverObj?.email_id ?? a?.approver_email ?? '').trim();
-      const sentTs = parseSdpTimestamp(a?.sent_on ?? a?.created_time ?? a?.sent_time);
-      const actedTs = parseSdpTimestamp(
-        a?.approval_action_time ?? a?.acted_on ?? a?.action_time ?? a?.responded_time
-      );
-      const stageName = String(
-        a?.stage?.name ?? a?.stage_name ?? fallbackStageName ?? 'Stage 1'
-      ).trim();
+    const levelsToHydrate = levelsList.slice(0, 15);
+    const perLevelApprovals = await Promise.all(
+      levelsToHydrate.map(async (lvl) => {
+        const lvlNum = lvl?.level ? `Level ${lvl.level}` : '';
+        const lvlRule = String(lvl?.rule?.name ?? lvl?.name ?? lvl?.stage?.name ?? '').trim();
+        const stageLabel = [lvlNum, lvlRule].filter(Boolean).join(' · ') || 'Approval Level';
+        const lvlSentBy = String(lvl?.created_by?.name ?? '').trim();
+        const lvlSentTime = lvl?.created_time ?? null;
+        const lvlStatus = String(lvl?.status?.name ?? lvl?.status ?? 'Pending').trim();
 
-      approvals.push({
-        id: String(a?.id ?? `${stageName}-${approverName}-${approvals.length}`),
-        stageName,
-        approverName: approverName || '-',
-        approverEmail,
-        statusName,
-        state: classifyApprovalState(statusName),
-        sentOn: sentTs.iso,
-        sentOnDisplay: sentTs.display,
-        actedOn: actedTs.iso,
-        actedOnDisplay: actedTs.display,
-        actedOnMs: actedTs.ms,
-        comments: htmlToSafePlainText(a?.comments ?? a?.description ?? '', 2000),
-        sentBy: String(a?.sent_by?.name ?? a?.sent_by ?? '').trim(),
-      });
-    };
+        if (Array.isArray(lvl?.approvals) && lvl.approvals.length > 0) {
+          return { stageLabel, lvlSentBy, lvlSentTime, lvlStatus, lvl, rows: lvl.approvals };
+        }
+        if (!lvl?.id) {
+          return { stageLabel, lvlSentBy, lvlSentTime, lvlStatus, lvl, rows: [] };
+        }
 
-    for (const entry of rawApprovalsTop) {
-      if (Array.isArray(entry?.approvals)) {
-        const stgName = String(entry?.name ?? entry?.stage?.name ?? entry?.stage_name ?? 'Stage').trim();
-        for (const sub of entry.approvals) {
-          pushApprovalRow(sub, stgName);
+        const subResp = await fetchSdpGetWithFallback(
+          params.connectorId,
+          `/api/v3/requests/${encodedId}/approval_levels/${encodeURIComponent(String(lvl.id))}/approvals`,
+          100,
+          8000
+        );
+        const subErr = subResp
+          ? extractSdpResponseError(subResp.data, subResp.httpCode, subResp.rawText)
+          : 'empty';
+        const rows =
+          subResp && subResp.ok && !subErr
+            ? (Array.isArray(subResp.data?.approvals)
+                ? subResp.data.approvals
+                : Array.isArray(subResp.data?.approval_details)
+                ? subResp.data.approval_details
+                : [])
+            : [];
+        return { stageLabel, lvlSentBy, lvlSentTime, lvlStatus, lvl, rows };
+      })
+    );
+
+    for (const bundle of perLevelApprovals) {
+      if (bundle.rows.length > 0) {
+        for (const sub of bundle.rows) {
+          pushApprovalRow(
+            sub,
+            bundle.stageLabel,
+            bundle.lvlSentBy,
+            bundle.lvlSentTime,
+            bundle.lvlStatus
+          );
         }
       } else {
-        pushApprovalRow(entry, String(entry?.stage?.name ?? entry?.stage_name ?? '').trim());
+        // Level exists even though individual approver rows weren't returned (e.g., "To be Sent")
+        pushApprovalRow(
+          {
+            id: bundle.lvl?.id,
+            approver: bundle.lvl?.approver || {
+              name: bundle.lvl?.rule?.name || bundle.lvl?.created_by?.name || bundle.stageLabel,
+            },
+            status: bundle.lvl?.status || { name: bundle.lvlStatus },
+            sent_on: bundle.lvlSentTime,
+            sent_by: bundle.lvl?.created_by,
+          },
+          bundle.stageLabel,
+          bundle.lvlSentBy,
+          bundle.lvlSentTime,
+          bundle.lvlStatus
+        );
       }
     }
-  } else if (approvalsResp && approvalsResp.httpCode !== 404) {
-    approvalsError = approvalsErrText || `Approvals endpoint returned HTTP ${approvalsResp.httpCode}`;
+  } else {
+    // Fallback chain for older or customized SDP instances (/approval_stages or /approvals)
+    let altResp: InvokeExternalApiResponse<any> | null = null;
+    for (const altPath of [
+      `/api/v3/requests/${encodedId}/approval_stages`,
+      `/api/v3/requests/${encodedId}/approvals`,
+    ]) {
+      const candidate = await fetchSdpGetWithFallback(params.connectorId, altPath, 100, 8000);
+      const candErr = candidate
+        ? extractSdpResponseError(candidate.data, candidate.httpCode, candidate.rawText)
+        : 'failed';
+      if (candidate && candidate.ok && !candErr) {
+        altResp = candidate;
+        break;
+      }
+      if (!altResp) altResp = candidate;
+    }
+
+    const altErr = altResp
+      ? extractSdpResponseError(altResp.data, altResp.httpCode, altResp.rawText)
+      : null;
+
+    if (altResp && altResp.ok && !altErr) {
+      const rawApprovalsTop: any[] =
+        (Array.isArray(altResp.data?.approvals) ? altResp.data.approvals : null) ??
+        (Array.isArray(altResp.data?.approval_stages) ? altResp.data.approval_stages : null) ??
+        (Array.isArray(altResp.data?.stages) ? altResp.data.stages : null) ??
+        [];
+      for (const entry of rawApprovalsTop) {
+        if (Array.isArray(entry?.approvals)) {
+          const stgName = String(entry?.name ?? entry?.stage?.name ?? entry?.stage_name ?? 'Stage').trim();
+          for (const sub of entry.approvals) {
+            pushApprovalRow(sub, stgName);
+          }
+        } else {
+          pushApprovalRow(entry, String(entry?.stage?.name ?? entry?.stage_name ?? '').trim());
+        }
+      }
+    } else if (Array.isArray(rawReq?.approvals) && rawReq.approvals.length > 0) {
+      for (const entry of rawReq.approvals) {
+        pushApprovalRow(entry, String(entry?.stage?.name ?? entry?.stage_name ?? '').trim());
+      }
+    } else if (
+      approvalLevelsResp &&
+      approvalLevelsResp.httpCode !== 404 &&
+      approvalLevelsResp.httpCode !== 400 &&
+      !/no approval/i.test(approvalLevelsErr || '')
+    ) {
+      approvalsError =
+        approvalLevelsErr ||
+        altErr ||
+        `Approvals endpoint returned HTTP ${approvalLevelsResp.httpCode}`;
+    }
   }
 
   let approvedCount = 0;
   let pendingCount = 0;
   let rejectedCount = 0;
+  let notSentCount = 0;
   for (const ap of approvals) {
     if (ap.state === 'approved') approvedCount++;
     else if (ap.state === 'pending') pendingCount++;
     else if (ap.state === 'rejected') rejectedCount++;
+    else if (ap.state === 'not_sent') notSentCount++;
   }
 
   const reqApprovalState = classifyApprovalState(rawReq?.approval_status, rawReq?.is_approval_pending);
@@ -2018,27 +2354,29 @@ export async function fetchSdpTicketDetail(params: {
     overallApprovalState = 'pending';
   } else if (approvedCount > 0 || reqApprovalState === 'approved') {
     overallApprovalState = 'approved';
-  } else if (reqApprovalState === 'not_sent') {
+  } else if (notSentCount > 0 || reqApprovalState === 'not_sent') {
     overallApprovalState = 'not_sent';
-  } else if (reqApprovalState === 'none') {
-    overallApprovalState = 'none';
-  } else if (approvals.length === 0) {
+  } else if (reqApprovalState === 'none' || approvals.length === 0) {
     overallApprovalState = 'none';
   }
+
+  const computedSummaryLabel =
+    overallApprovalState === 'approved'
+      ? 'Approved'
+      : overallApprovalState === 'pending'
+      ? 'Pending Approval'
+      : overallApprovalState === 'rejected'
+      ? 'Rejected'
+      : overallApprovalState === 'not_sent'
+      ? 'Yet to be sent for Approval'
+      : 'No Approval Required';
 
   const approvalSummary: SdpTicketApprovalSummary = {
     state: overallApprovalState,
     statusName:
-      reqApprovalLabel ||
-      (overallApprovalState === 'approved'
-        ? 'Approved'
-        : overallApprovalState === 'pending'
-        ? 'Pending Approval'
-        : overallApprovalState === 'rejected'
-        ? 'Rejected'
-        : overallApprovalState === 'not_sent'
-        ? 'Yet to be sent for Approval'
-        : 'No Approval Required'),
+      reqApprovalLabel && !(approvals.length > 0 && reqApprovalState === 'none')
+        ? reqApprovalLabel
+        : computedSummaryLabel,
     totalCount: approvals.length,
     approvedCount,
     pendingCount,
@@ -2049,16 +2387,19 @@ export async function fetchSdpTicketDetail(params: {
     label: approvalSummary.statusName,
   };
 
-  // Normalize History (try /histories and /audit_history fallbacks if /history 404'd)
-  if (historyResp && historyResp.httpCode === 404) {
-    for (const altSuffix of ['histories', 'audit_history']) {
+  // Normalize History (try /_history, /histories, and /audit_history fallbacks if /history 404/400'd)
+  const historyInitialErr = historyResp
+    ? extractSdpResponseError(historyResp.data, historyResp.httpCode, historyResp.rawText)
+    : null;
+  if (historyResp && (!historyResp.ok || historyInitialErr) && (historyResp.httpCode === 404 || historyResp.httpCode === 400)) {
+    for (const altSuffix of ['_history', 'histories', 'audit_history']) {
       const altResp = await fetchSdpGetWithFallback(
         params.connectorId,
         `/api/v3/requests/${encodedId}/${altSuffix}`,
         150,
         8000
       );
-      if (altResp?.ok) {
+      if (altResp?.ok && !extractSdpResponseError(altResp.data, altResp.httpCode, altResp.rawText)) {
         historyResp = altResp;
         break;
       }
@@ -2074,6 +2415,7 @@ export async function fetchSdpTicketDetail(params: {
   if (historyResp && historyResp.ok && !historyErrText) {
     const rawHistoryList: any[] =
       (Array.isArray(historyResp.data?.history) ? historyResp.data.history : null) ??
+      (Array.isArray(historyResp.data?.history?.operations) ? historyResp.data.history.operations : null) ??
       (Array.isArray(historyResp.data?.histories) ? historyResp.data.histories : null) ??
       (Array.isArray(historyResp.data?.request_history) ? historyResp.data.request_history : null) ??
       (Array.isArray(historyResp.data?.request_histories) ? historyResp.data.request_histories : null) ??
@@ -2081,18 +2423,48 @@ export async function fetchSdpTicketDetail(params: {
       [];
 
     for (const h of rawHistoryList) {
-      const ts = parseSdpTimestamp(h?.time ?? h?.history_time ?? h?.created_time ?? h?.performed_time);
-      const actorObj = h?.history_by ?? h?.performed_by ?? h?.by ?? h?.user ?? h?.created_by ?? {};
+      const ts = parseSdpTimestamp(
+        h?.time ??
+          h?.logged_time ??
+          h?.operation_time ??
+          h?.history_time ??
+          h?.created_time ??
+          h?.performed_time ??
+          h?.updated_time
+      );
+      const actorObj =
+        h?.['-by'] ??
+        h?.history_by ??
+        h?.performed_by ??
+        h?.operation_owner ??
+        h?.by ??
+        h?.user ??
+        h?.created_by ??
+        h?.updated_by ??
+        h?.actor ??
+        {};
       const performedBy = String(
         typeof actorObj === 'string'
           ? actorObj
-          : actorObj?.name || h?.performed_by_name || actorObj?.email_id || 'System'
+          : actorObj?.name || h?.performed_by_name || actorObj?.email_id || actorObj?.email || 'System'
       ).trim();
-      const performedByEmail = String(typeof actorObj === 'object' ? actorObj?.email_id || '' : '').trim();
+      const performedByEmail = String(
+        typeof actorObj === 'object' ? actorObj?.email_id || actorObj?.email || '' : ''
+      ).trim();
       const operation = String(
         h?.operation?.name ?? h?.operation ?? h?.action?.name ?? h?.action ?? h?.type ?? 'Update'
       ).trim();
-      const desc = htmlToSafePlainText(h?.description ?? h?.comments ?? h?.summary ?? '', 2000);
+      const desc = htmlToSafePlainText(
+        h?.description ??
+          h?.comments ??
+          h?.comment ??
+          h?.summary ??
+          h?.operation_details ??
+          h?.details ??
+          h?.message ??
+          '',
+        2000
+      );
       const changes = normalizeSdpHistoryChanges(h);
 
       history.push({

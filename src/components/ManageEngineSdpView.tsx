@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Bookmark,
   Calendar,
@@ -295,7 +296,7 @@ function getApprovalVisualMeta(
         pillCls: isLightMode
           ? 'bg-slate-100 border-slate-200 text-slate-700'
           : 'bg-slate-800 border-slate-700 text-slate-300',
-        shouldBlink: true,
+        shouldBlink: false,
       };
     default:
       return {
@@ -308,6 +309,30 @@ function getApprovalVisualMeta(
         shouldBlink: false,
       };
   }
+}
+
+function formatSdpHistoryOperation(operation: string, isEn: boolean): string {
+  const op = operation.trim().toUpperCase();
+  if (!op) return isEn ? 'Update' : 'بروزرسانی';
+  if (op === 'STARTTIMER') return isEn ? 'Timer Started' : 'شروع تایمر SLA';
+  if (op === 'STOPTIMER') return isEn ? 'Timer Stopped' : 'توقف تایمر SLA';
+  if (op === 'WORKFLOW_APPLIED_BUSINESS_RULE') {
+    return isEn ? 'Business Rule Applied' : 'اعمال قانون خودکار (Business Rule)';
+  }
+  if (op.startsWith('WORKFLOW_')) {
+    return isEn ? op.replace(/_/g, ' ') : `گردش کار (${op.replace('WORKFLOW_', '').replace(/_/g, ' ')})`;
+  }
+  if (op === 'CREATE' || op === 'ADD') return isEn ? 'Ticket Created' : 'ایجاد تیکت';
+  if (op === 'UPDATE') return isEn ? 'Ticket Updated' : 'بروزرسانی تیکت';
+  if (op === 'ASSIGN') return isEn ? 'Assigned' : 'ارجاع کارشناس';
+  if (op === 'PICKUP' || op === 'PICK_UP') return isEn ? 'Picked Up' : 'برعهده‌گرفتن تیکت';
+  if (op === 'REPLY' || op === 'CONVERSATION') return isEn ? 'Reply' : 'ارسال پاسخ';
+  if (op === 'ADDNOTE' || op === 'NOTE_ADD' || op === 'NOTE') return isEn ? 'Note Added' : 'ثبت یادداشت';
+  if (op === 'RESOLVE' || op === 'RESOLVED') return isEn ? 'Resolved' : 'حل‌شده';
+  if (op === 'CLOSE' || op === 'CLOSED') return isEn ? 'Closed' : 'بسته‌شده';
+  if (op === 'REOPEN') return isEn ? 'Reopened' : 'بازگشایی مجدد';
+  if (op.includes('APPROVAL')) return isEn ? 'Approval Action' : 'تاییدیه';
+  return operation;
 }
 
 function escapeCsvCell(val: unknown): string {
@@ -3558,13 +3583,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                         <div className="flex flex-wrap items-center gap-2">
                                           <span
-                                            className={`px-2 py-0.5 rounded font-semibold uppercase tracking-wide text-[10px] ${
+                                            className={`px-2 py-0.5 rounded font-semibold tracking-wide text-[10px] ${
                                               isLightMode
                                                 ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                                                 : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
                                             }`}
+                                            title={h.operation}
                                           >
-                                            {h.operation}
+                                            {formatSdpHistoryOperation(h.operation, isEn)}
                                           </span>
                                           <span className={`font-semibold ${textPrimary}`}>
                                             {h.performedBy}
@@ -3597,17 +3623,47 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                               <span className={`font-semibold ${textPrimary}`}>
                                                 {chg.field}:
                                               </span>
-                                              {chg.oldValue && (
-                                                <span className="line-through text-rose-500/80">
-                                                  {chg.oldValue}
+                                              {chg.oldValue ? (
+                                                <>
+                                                  <span className="line-through text-rose-500/80 break-all">
+                                                    {chg.oldValue}
+                                                  </span>
+                                                  {isEn ? (
+                                                    <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                                  ) : (
+                                                    <ArrowLeft className="w-3 h-3 text-slate-400 shrink-0" />
+                                                  )}
+                                                  <span className="font-semibold text-emerald-500 break-all">
+                                                    {chg.newValue || (isEn ? '(Cleared)' : '(پاک شد)')}
+                                                  </span>
+                                                </>
+                                              ) : (
+                                                <span className="font-semibold text-teal-500 break-all">
+                                                  {chg.newValue}
                                                 </span>
                                               )}
-                                              <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
-                                              <span className="font-semibold text-emerald-500">
-                                                {chg.newValue || '—'}
-                                              </span>
                                             </div>
                                           ))}
+                                        </div>
+                                      )}
+
+                                      {!h.description && h.changes.length === 0 && (
+                                        <div className={`text-[11px] italic ${textMuted}`}>
+                                          {h.operation.toUpperCase() === 'STARTTIMER'
+                                            ? isEn
+                                              ? 'SLA response/resolution timer started.'
+                                              : 'تایمر زمان‌سنج SLA برای این تیکت آغاز شد.'
+                                            : h.operation.toUpperCase() === 'STOPTIMER'
+                                            ? isEn
+                                              ? 'SLA timer paused/stopped.'
+                                              : 'تایمر زمان‌سنج SLA متوقف شد.'
+                                            : h.operation.toUpperCase() === 'WORKFLOW_APPLIED_BUSINESS_RULE'
+                                            ? isEn
+                                              ? 'Automated ServiceDesk Plus business rule triggered on this ticket.'
+                                              : 'قانون خودکار (Business Rule) توسط ServiceDesk Plus روی این تیکت اعمال شد.'
+                                            : isEn
+                                            ? 'Event recorded in ServiceDesk Plus audit log.'
+                                            : 'رویداد در گزارش تاریخچه ServiceDesk Plus ثبت شد.'}
                                         </div>
                                       )}
                                     </div>

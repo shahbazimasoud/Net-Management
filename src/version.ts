@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.571.0';
+export const APP_VERSION = '1.572.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.572.0',
+    releaseDate: '2026-12-08',
+    type: 'minor',
+    title: 'اصلاح کامل تب تاریخچه تغییرات (History) و سلسله‌مراتب سطوح و تاییدکنندگان (Approval Levels & Approvers) در تیکتینگ ManageEngine',
+    title_en: 'Fix ManageEngine SDP Ticket History Diff Parsing and Approval Levels / Approvers Hydration',
+    changes: [
+      'رفع مشکل خطای `HTTP 400` و عدم نمایش لیست تاییدکنندگان در تب تاییدیه‌های **`server/manageEngineSdpService.ts`**: پیاده‌سازی واکشی سلسله‌مراتب رسمی SDP v3 از اندپوینت **`/api/v3/requests/:id/approval_levels`** و دریافت جزئیات تک‌تک افراد تاییدکننده از **`/api/v3/requests/:id/approval_levels/:levelId/approvals`** (شامل نام و ایمیل فرد، مرحله، زمان ارسال و زمان اقدام `action_taken_on`، توضیحات و وضعیت هر فرد با فال‌بک `/approval_stages`).',
+      'رفع مشکل نمایش مقادیر خالی (`—`)، برچسب‌های `null:` و نام عملیات خام در تب تاریخچه تیکت: پشتیبانی جامع از کلیدهای مختلف تغییر فیلد در SDP (`previous_value`، `prev_value`، `current_value`، `curr_value`، `edits`، مقادیر تو در تو `{ display_value, name }` و تایم‌استمپ)، فیلتر کردن ردیف‌های خالی `null`، انسانی‌سازی نام عملیات (`STARTTIMER`، `WORKFLOW_APPLIED_BUSINESS_RULE` و غیره) و اصلاح جهت فلش تغییرات در حالت راست‌به‌چپ در **`ManageEngineSdpView.tsx`**.'
+    ],
+    changes_en: [
+      'Fixed the `HTTP 400` failure and missing approver details in **`server/manageEngineSdpService.ts`**: implemented ManageEngine SDP v3 canonical approval hierarchy resolution via **`/api/v3/requests/:id/approval_levels`** followed by **`/api/v3/requests/:id/approval_levels/:levelId/approvals`** (capturing approver name/email, stage/rule label, `sent_on`, `action_taken_on`, comments, and status with `/approval_stages` fallback).',
+      'Fixed empty `—` diff rows, `null:` labels, and raw operation codes in the Ticket History tab: added comprehensive parsing for SDP diff payloads (`previous_value`, `prev_value`, `current_value`, `curr_value`, `edits`, nested `{ display_value, name }` objects, epoch timestamps, and `-by` actor), filtered empty `null` rows, localized operation badges (`STARTTIMER`, `WORKFLOW_APPLIED_BUSINESS_RULE`, etc.), and corrected RTL diff arrows in **`ManageEngineSdpView.tsx`**.'
+    ]
+  },
   {
     version: '1.571.0',
     releaseDate: '2026-12-07',
