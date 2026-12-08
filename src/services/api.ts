@@ -15890,6 +15890,7 @@ export interface ImagicleOverviewSnapshot {
   recentCalls: ImagicleCallRecord[];
   diagnostics: ImagicleEndpointDiagnostic[];
   noEndpointMatched: boolean;
+  isSummaryOnly?: boolean;
 }
 
 export interface ImagicleUserContactStat {

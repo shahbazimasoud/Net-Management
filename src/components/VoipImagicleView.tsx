@@ -1443,8 +1443,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         </div>
       )}
 
-      {/* Endpoint Discovery Warning (e.g., server reachable but CDR API path non-standard) */}
-      {snapshot && snapshot.noEndpointMatched && (
+      {/* Endpoint Discovery Warning (e.g., server reachable but CDR API path non-standard or empty result) */}
+      {snapshot && (snapshot.noEndpointMatched || (snapshot.summary.totalCalls === 0 && snapshot.diagnostics.length > 0)) && (
         <div
           className={`rounded-2xl border p-4 space-y-3 text-xs ${
             isLightMode
@@ -1456,24 +1456,75 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             <div className="flex items-center gap-2 font-bold">
               <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
               <span>
-                {isEn
-                  ? 'Connected to server, but no standard Imagicle CDR endpoint returned HTTP 200. Review endpoint probes below or enter your custom IIS CDR path in "API Path".'
-                  : 'ارتباط با سرور برقرار است اما هیچ‌یک از مسیرهای استاندارد CDR خروجی ۲۰۰ ندادند. وضعیت تست مسیرها را بررسی کنید یا مسیر سفارشی IIS را در دکمه «مسیر API» وارد نمایید.'}
+                {snapshot.noEndpointMatched
+                  ? isEn
+                    ? 'Connected to server, but no standard Imagicle REST/SOAP endpoint returned usable records. Review probe results below or configure a custom endpoint path.'
+                    : 'ارتباط با سرور برقرار است اما هیچ‌یک از مسیرهای استاندارد REST یا SOAP ایمجیکل رکورد معتبری برنگرداندند. جدول نتیجه تست مسیرها را در زیر بررسی کنید.'
+                  : isEn
+                  ? 'Imagicle endpoint responded, but returned 0 matching records for the selected range. Review probe details below.'
+                  : 'اندپوینت Imagicle پاسخ داد اما برای بازه انتخاب‌شده ۰ رکورد یافت شد. جزئیات تست اندپوینت‌ها را در زیر بررسی کنید.'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowDiagnostics((p) => !p)}
-              className="font-semibold underline cursor-pointer"
+          </div>
+
+          {snapshot.diagnostics.length > 0 && (
+            <div
+              className={`p-3 rounded-xl border overflow-x-auto max-h-64 overflow-y-auto ${
+                isLightMode ? 'bg-white/90 border-amber-200' : 'bg-slate-950/60 border-amber-500/20'
+              }`}
             >
-              {showDiagnostics
-                ? isEn
-                  ? 'Hide Probe Diagnostics'
-                  : 'مخفی کردن جزئیات تست'
-                : isEn
-                ? `Show Probe Diagnostics (${snapshot.diagnostics.length})`
-                : `نمایش وضعیت مسیرهای تست‌شده (${snapshot.diagnostics.length})`}
-            </button>
+              <table className="w-full text-[11px] font-mono">
+                <thead>
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-600' : 'border-white/10 text-slate-300'}`}>
+                    <th className="py-1.5 text-start">{isEn ? 'Category' : 'دسته'}</th>
+                    <th className="py-1.5 text-start">{isEn ? 'Endpoint' : 'مسیر اندپوینت'}</th>
+                    <th className="py-1.5 text-end">{isEn ? 'HTTP' : 'کد HTTP'}</th>
+                    <th className="py-1.5 text-end">{isEn ? 'Records' : 'رکورد'}</th>
+                    <th className="py-1.5 text-end">{isEn ? 'Latency' : 'تاخیر'}</th>
+                    <th className="py-1.5 text-start ps-3">{isEn ? 'Result / Error' : 'نتیجه / خطا'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/20">
+                  {snapshot.diagnostics.map((d: ImagicleEndpointDiagnostic, idx: number) => (
+                    <tr key={`inline-diag-${d.endpoint}-${idx}`}>
+                      <td className="py-1.5">{d.category}</td>
+                      <td className="py-1.5" dir="ltr">{d.endpoint}</td>
+                      <td className={`py-1.5 text-end ${d.ok ? 'text-emerald-500 font-bold' : 'text-rose-500'}`}>
+                        {d.httpCode ?? 'ERR'}
+                      </td>
+                      <td className="py-1.5 text-end tabular-nums">{d.recordCount}</td>
+                      <td className="py-1.5 text-end tabular-nums">{d.latencyMs}ms</td>
+                      <td className="py-1.5 ps-3">{d.ok ? 'OK' : d.error || (isEn ? 'Failed' : 'ناموفق')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Aggregated Summary-Only Operation Notice */}
+      {snapshot && snapshot.isSummaryOnly && snapshot.recentCalls.length === 0 && snapshot.summary.totalCalls > 0 && (
+        <div
+          className={`rounded-2xl border p-4 flex items-start gap-2.5 text-xs ${
+            isLightMode
+              ? 'bg-sky-50 border-sky-200 text-sky-950'
+              : 'bg-sky-950/30 border-sky-500/35 text-sky-100'
+          }`}
+        >
+          <Activity className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold">
+              {isEn
+                ? 'Aggregated Group / User Summary Loaded (No Per-Call Timestamps)'
+                : 'داده‌های تجمیعی گروه/کاربر از سرویس SOAP دریافت شد (بدون ریز زمانی مکالمات)'}
+            </div>
+            <p className="opacity-90 leading-relaxed">
+              {isEn
+                ? 'The configured Imagicle SOAP operation returned aggregated summary counters (e.g., WsGetGroupQueryByCondition / WsGetUserQueryByCondition). Organization totals, department breakdown, and rankings are populated from live data; hourly/weekly call-time charts and individual CDR rows require a per-call endpoint such as WsGetCallListByCondition or CallAnalytics REST.'
+                : 'عملیات SOAP پیکربندی‌شده آمار تجمیعی گروه‌ها یا کاربران (مانند WsGetGroupQueryByCondition یا WsGetUserQueryByCondition) را برگردانده است. شاخص‌های کل سازمان، تفکیک دپارتمان‌ها و رتبه‌بندی از داده‌های واقعی پر شده‌اند؛ برای نمودارهای ساعتی/هفتگی و ریز مکالمات، اندپوینت مبتنی بر تماس مانند WsGetCallListByCondition یا CallAnalytics REST مورد نیاز است.'}
+            </p>
           </div>
         </div>
       )}
@@ -2293,12 +2344,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 <table className="w-full text-[11px] font-mono">
                   <thead>
                     <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                      <th className="py-1.5 text-start">Category</th>
-                      <th className="py-1.5 text-start">Endpoint</th>
-                      <th className="py-1.5 text-end">HTTP</th>
-                      <th className="py-1.5 text-end">Records</th>
-                      <th className="py-1.5 text-end">Latency</th>
-                      <th className="py-1.5 text-start ps-3">Result / Error</th>
+                      <th className="py-1.5 text-start">{isEn ? 'Category' : 'دسته'}</th>
+                      <th className="py-1.5 text-start">{isEn ? 'Endpoint' : 'مسیر اندپوینت'}</th>
+                      <th className="py-1.5 text-end">{isEn ? 'HTTP' : 'کد HTTP'}</th>
+                      <th className="py-1.5 text-end">{isEn ? 'Records' : 'رکورد'}</th>
+                      <th className="py-1.5 text-end">{isEn ? 'Latency' : 'تاخیر'}</th>
+                      <th className="py-1.5 text-start ps-3">{isEn ? 'Result / Error' : 'نتیجه / خطا'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/20">
@@ -2311,7 +2362,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                         </td>
                         <td className="py-1.5 text-end tabular-nums">{d.recordCount}</td>
                         <td className="py-1.5 text-end tabular-nums">{d.latencyMs}ms</td>
-                        <td className="py-1.5 ps-3">{d.ok ? 'OK' : d.error || 'Failed'}</td>
+                        <td className="py-1.5 ps-3">{d.ok ? 'OK' : d.error || (isEn ? 'Failed' : 'ناموفق')}</td>
                       </tr>
                     ))}
                   </tbody>

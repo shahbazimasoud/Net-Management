@@ -926,17 +926,86 @@ export async function invokeExternalApiConnector<T = any>(
   };
 }
 
+export interface ImagicleUrlContext {
+  rootBaseUrl: string;
+  explicitAsmxPath: string | null;
+  explicitSoapOp: string | null;
+  isSoapUrl: boolean;
+}
+
+export function extractImagicleUrlContext(
+  baseUrl: string,
+  healthPath?: string,
+  endpointOverride?: string
+): ImagicleUrlContext {
+  let rootBaseUrl = String(baseUrl || '').trim();
+  let explicitAsmxPath: string | null = null;
+  let explicitSoapOp: string | null = null;
+  let isSoapUrl = false;
+
+  const inspectRaw = (raw: string, isFullUrl: boolean) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    if (/\.asmx\b|wspublicservices|wsdl/i.test(clean)) {
+      isSoapUrl = true;
+    }
+    try {
+      const parsed = isFullUrl
+        ? validateExternalApiUrl(clean)
+        : new URL(clean.startsWith('/') ? `https://placeholder.local${clean}` : `https://placeholder.local/${clean}`);
+      const opParam = parsed.searchParams.get('op') || parsed.searchParams.get('OP');
+      if (opParam && opParam.trim()) {
+        explicitSoapOp = opParam.trim();
+        isSoapUrl = true;
+      }
+      if (/\.asmx$/i.test(parsed.pathname) || /wspublicservices/i.test(parsed.pathname)) {
+        explicitAsmxPath = parsed.pathname.startsWith('/') ? parsed.pathname : `/${parsed.pathname}`;
+        isSoapUrl = true;
+      }
+      if (isFullUrl) {
+        const cleanRoot = new URL(parsed.toString());
+        cleanRoot.search = '';
+        cleanRoot.hash = '';
+        if (/\.asmx$/i.test(cleanRoot.pathname) || /\/fwbib\b/i.test(cleanRoot.pathname)) {
+          cleanRoot.pathname =
+            cleanRoot.pathname.replace(/\/(?:fwbib\/WsPublicServices\.asmx|fwbib|WsPublicServices\.asmx).*$/i, '') || '/';
+        } else if (/\/fw\/Apps\//i.test(cleanRoot.pathname)) {
+          cleanRoot.pathname = cleanRoot.pathname.replace(/\/fw\/Apps\/.*$/i, '') || '/';
+        }
+        rootBaseUrl = cleanRoot.toString().replace(/\/+$/, '');
+      }
+    } catch {
+      // Ignore unparseable fragment
+    }
+  };
+
+  inspectRaw(baseUrl, true);
+  if (healthPath) inspectRaw(healthPath, false);
+  if (endpointOverride) inspectRaw(endpointOverride, /^https?:\/\//i.test(endpointOverride));
+
+  return {
+    rootBaseUrl,
+    explicitAsmxPath,
+    explicitSoapOp,
+    isSoapUrl,
+  };
+}
+
 export async function invokeImagicleSoapEndpoint(params: {
   connectorId: string;
   relativePath: string;
+  method?: 'GET' | 'POST';
+  soapVersion?: '1.1' | '1.2';
   soapAction?: string;
-  buildSoapXml: (creds: { username: string; password: string; apiToken: string }) => string;
+  buildSoapXml?: (creds: { username: string; password: string; apiToken: string }) => string;
   timeoutMs?: number;
 }): Promise<{
   ok: boolean;
   httpCode: number;
   latencyMs: number;
+  headers: Record<string, string | string[] | undefined>;
   rawText: string;
+  testedUrl: string;
 }> {
   const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
   if (!connector) {
@@ -950,30 +1019,52 @@ export async function invokeImagicleSoapEndpoint(params: {
   const { credentials } = resolveConnectorCredentialsServerSide(connector);
 
   try {
-    const soapBody = params.buildSoapXml({
-      username: credentials.username || '',
-      password: credentials.secret || credentials.oauth?.accessToken || '',
-      apiToken: credentials.apiToken || '',
-    });
+    const ctx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath);
+    const targetUrl = buildTargetUrlWithPath(ctx.rootBaseUrl || connector.baseUrl, params.relativePath);
+    const httpMethod = params.method || 'POST';
+    const soapVer = params.soapVersion || '1.1';
 
-    const targetUrl = buildTargetUrlWithPath(connector.baseUrl, params.relativePath);
     const headers: Record<string, string> = {
-      'Content-Type': 'text/xml; charset=utf-8',
-      Accept: 'text/xml, application/xml, */*',
+      ...sanitizeApiHeaders(connector.defaultHeaders),
     };
-    if (params.soapAction) {
-      headers['SOAPAction'] = `"${params.soapAction}"`;
+    if (httpMethod === 'GET') {
+      headers['Accept'] = 'text/xml, application/xml, */*';
+    } else if (soapVer === '1.2') {
+      headers['Content-Type'] = params.soapAction
+        ? `application/soap+xml; charset=utf-8; action="${params.soapAction}"`
+        : 'application/soap+xml; charset=utf-8';
+      headers['Accept'] = 'application/soap+xml, text/xml, application/xml, */*';
+      delete headers['SOAPAction'];
+      delete headers['soapaction'];
+    } else {
+      headers['Content-Type'] = 'text/xml; charset=utf-8';
+      headers['Accept'] = 'text/xml, application/xml, */*';
+      if (params.soapAction) {
+        headers['SOAPAction'] = `"${params.soapAction}"`;
+      }
     }
+
     if (connector.authType === 'basic' && credentials.username && credentials.secret) {
       headers['Authorization'] = `Basic ${Buffer.from(`${credentials.username}:${credentials.secret}`, 'utf8').toString('base64')}`;
     } else if (connector.authType === 'bearer' && (credentials.secret || credentials.oauth?.accessToken)) {
       headers['Authorization'] = `Bearer ${credentials.secret || credentials.oauth.accessToken}`;
+    } else if (connector.authType === 'api_key_header' && connector.headerName && credentials.secret) {
+      headers[connector.headerName] = credentials.secret;
     }
 
+    const soapBody =
+      httpMethod === 'POST' && params.buildSoapXml
+        ? params.buildSoapXml({
+            username: credentials.username || '',
+            password: credentials.secret || credentials.oauth?.accessToken || '',
+            apiToken: credentials.apiToken || '',
+          })
+        : undefined;
+
     const res = await executeNodeHttpAdaptive(targetUrl, {
-      method: 'POST',
+      method: httpMethod,
       headers,
-      body: soapBody,
+      ...(soapBody !== undefined ? { body: soapBody } : {}),
       verifySsl: connector.verifySsl,
       timeoutMs: effectiveTimeoutMs,
     });
@@ -982,7 +1073,9 @@ export async function invokeImagicleSoapEndpoint(params: {
       ok: res.httpCode >= 200 && res.httpCode < 300,
       httpCode: res.httpCode,
       latencyMs: res.latencyMs,
+      headers: res.headers as Record<string, string | string[] | undefined>,
       rawText: res.bodyText || '',
+      testedUrl: targetUrl.toString(),
     };
   } finally {
     scrubConnectorCredentialsMemory(credentials);
@@ -1039,11 +1132,16 @@ function extractImagicleSummary(bodyText: string): {
   if (!trimmed) return { detectedError: false };
 
   // Detect WSDL / SOAP response (Billy Blue WsPublicServices.asmx)
-  if (/<\s*(?:\w+:)?definitions\b/i.test(trimmed) && /WsPublicServices|GetCallList/i.test(trimmed)) {
+  if (/<\s*(?:\w+:)?definitions\b/i.test(trimmed) && /WsPublicServices|WsGetCallList|WsGetGroupQuery|GetCallList/i.test(trimmed)) {
+    const opNames = Array.from(trimmed.matchAll(/<wsdl:operation\s+name=["']([^"']+)["']/gi))
+      .map((m) => m[1])
+      .filter((v, i, a) => v && a.indexOf(v) === i)
+      .slice(0, 6);
+    const opHint = opNames.length > 0 ? ` (${opNames.join(', ')})` : '';
     return {
       detectedError: false,
-      summaryEn: 'Imagicle Billy Blue Web Services (SOAP/ASMX WSDL)',
-      summaryFa: 'وب‌سرویس Imagicle Billy Blue (SOAP/ASMX WSDL)',
+      summaryEn: `Imagicle Billy Blue SOAP/ASMX WSDL${opHint}`,
+      summaryFa: `وب‌سرویس Imagicle Billy Blue (SOAP/ASMX WSDL)${opHint}`,
     };
   }
   if (/<\s*(?:\w+:)?Fault\b/i.test(trimmed)) {
@@ -1051,6 +1149,14 @@ function extractImagicleSummary(bodyText: string): {
     return {
       detectedError: true,
       errorDetail: faultMatch?.[1]?.replace(/<[^>]+>/g, '').trim().slice(0, 220) || 'SOAP Fault from Imagicle',
+    };
+  }
+  // Detect ASMX .NET Web Service HTML help page (e.g. ?op=WsGetGroupQueryByCondition)
+  if (/<html\b/i.test(trimmed) && /WsPublicServices|WsGetGroupQueryByCondition|WsGetCallList|SOAP\s*1\.1/i.test(trimmed)) {
+    return {
+      detectedError: false,
+      summaryEn: 'Imagicle ASMX SOAP Service Page Ready',
+      summaryFa: 'صفحه سرویس SOAP/ASMX ایمجیکل در دسترس است',
     };
   }
 
@@ -1200,6 +1306,9 @@ export async function testExternalApiConnector(params: {
   const configuredTimeoutMs = Number(params.draft?.timeoutMs ?? existing?.timeoutMs ?? 15000) || 15000;
   const timeoutMs = Math.min(25000, Math.max(1000, configuredTimeoutMs));
 
+  const imagicleCtx =
+    provider === 'imagicle' ? extractImagicleUrlContext(baseUrl, params.draft?.healthPath ?? existing?.healthPath ?? '') : null;
+
   const rawHealthPath =
     params.overrideHealthPath !== undefined
       ? params.overrideHealthPath
@@ -1211,13 +1320,19 @@ export async function testExternalApiConnector(params: {
       : provider === 'manageengine_sdp'
       ? '/api/v3/requests'
       : provider === 'imagicle'
-      ? '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users'
+      ? imagicleCtx?.isSoapUrl && imagicleCtx.explicitAsmxPath
+        ? `${imagicleCtx.explicitAsmxPath}?WSDL`
+        : '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users'
       : '');
+  const effectiveTestBaseUrl =
+    provider === 'imagicle' && imagicleCtx?.isSoapUrl && imagicleCtx.rootBaseUrl
+      ? imagicleCtx.rootBaseUrl
+      : baseUrl;
   const rawDefaultHeaders = params.draft?.defaultHeaders ?? existing?.defaultHeaders ?? [];
 
   let targetUrl: URL;
   try {
-    targetUrl = buildTargetUrlWithPath(baseUrl, healthPath);
+    targetUrl = buildTargetUrlWithPath(effectiveTestBaseUrl, healthPath);
   } catch (err: any) {
     const errMsg = err?.message || 'Invalid target URL';
     return {
@@ -1319,7 +1434,7 @@ export async function testExternalApiConnector(params: {
 
     // 3. Build authenticated HTTP request via centralized request builder
     const built = buildAuthenticatedHttpRequest({
-      baseUrl,
+      baseUrl: effectiveTestBaseUrl,
       relativePath: healthPath,
       method: httpMethod,
       defaultHeaders: rawDefaultHeaders,
@@ -1484,15 +1599,24 @@ export async function testExternalApiConnector(params: {
       } else if (
         provider === 'imagicle' &&
         !params.overrideHealthPath &&
-        (res.httpCode === 404 || res.httpCode === 405 || (res.httpCode === 200 && /<html\b[^>]*>[\s\S]*<(?:form|title)[^>]*(?:login|sign in|imagicle)/i.test(res.bodyText || '')))
+        (res.httpCode === 404 ||
+          res.httpCode === 405 ||
+          (res.httpCode === 200 &&
+            (/<html\b[^>]*>[\s\S]*<(?:form|title)[^>]*(?:login|sign in|imagicle)/i.test(res.bodyText || '') ||
+              (/<html\b/i.test(res.bodyText || '') && /WsPublicServices|SOAP\s*1\.1/i.test(res.bodyText || '')))))
       ) {
-        // Multi-version Imagicle probing across UCX Suite rel. 2025.x, legacy ApplicationSuite, Billy Blue ASMX, and Cloud REST
+        // Multi-version Imagicle probing across Billy Blue ASMX WSDL, UCX Suite rel. 2025.x, legacy ApplicationSuite, and Cloud REST
+        const soapWdslCandidate = imagicleCtx?.explicitAsmxPath
+          ? `${imagicleCtx.explicitAsmxPath}?WSDL`
+          : '/fwbib/WsPublicServices.asmx?WSDL';
         const fallbackCandidates = [
+          ...(imagicleCtx?.isSoapUrl ? [soapWdslCandidate, '/fwbib/WsPublicServices.asmx?WSDL'] : []),
           '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users',
           '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement',
           '/fw/Apps/CallAnalytics/WebAPI/Calls?limit=1',
           '/fw/Apps/BillyBlue/WebAPI/Calls?limit=1',
           '/fwbib/WsPublicServices.asmx?WSDL',
+          '/fw/Apps/BillyBlue/WsPublicServices.asmx?WSDL',
           '/api/v1/users',
           '/api/v1/calls',
         ];
@@ -1500,7 +1624,7 @@ export async function testExternalApiConnector(params: {
           if (candidatePath === healthPath) continue;
           try {
             const altBuilt = buildAuthenticatedHttpRequest({
-              baseUrl,
+              baseUrl: effectiveTestBaseUrl,
               relativePath: candidatePath,
               method: 'GET',
               defaultHeaders: rawDefaultHeaders,

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.574.0';
+export const APP_VERSION = '1.574.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.574.1',
+    releaseDate: '2026-12-08',
+    type: 'patch',
+    title: 'رفع مشکل دریافت نشدن داده از وب‌سرویس SOAP / ASMX ایمجیکل (WsPublicServices.asmx?op=WsGetGroupQueryByCondition) و تحلیل هوشمند WSDL',
+    title_en: 'Fix Imagicle ASMX / SOAP Data Fetching (WsPublicServices.asmx?op=WsGetGroupQueryByCondition), Dynamic WSDL Introspection & Aggregated Group Analytics',
+    changes: [
+      'اصلاح کامل ساخت URL در **`server/apiAuthProvider.ts`** (`buildTargetUrlWithPath`) و **`server/externalApiService.ts`** (`extractImagicleUrlContext` / `testExternalApiConnector`) برای پشتیبانی مستقیم از آدرس‌های حاوی `.asmx?op=...` (مانند **`https://.../fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition`**) و جلوگیری از چسبیدن مسیرهای اضافه پس از Query String هنگام تست یا جمع‌آوری داده.',
+      'افزودن موتور تحلیل زنده **WSDL (`fetchAndParseAsmxWsdl`)**، ساخت داینامیک پاکت‌های **SOAP 1.1 و SOAP 1.2** با تشخیص خودکار پارامترهای مجارستانی (`sUserName`/`sPassword`/`sCondition`)، سوییچ هوشمند به حالت **SOAP-First** برای کانکتورهای ASMX، رمزگشایی رشته‌های XML کدشده (`&lt;NewDataSet&gt;`) و بلوک‌های **`DiffGram / CDATA`** در **`server/imagicleService.ts`**.',
+      'پشتیبانی کامل از عملیات آمار تجمیعی گروه و کاربر (**`WsGetGroupQueryByCondition`** / **`WsGetUserQueryByCondition`**) جهت نمایش شاخص‌های کل سازمان، تفکیک دپارتمان‌ها و رتبه‌بندی‌ها (`isSummaryOnly`) به‌همراه نمایش خودکار جدول عیب‌یابی (**Probe Diagnostics**) در صفحه **`VoipImagicleView.tsx`** و افزودن پریست آماده در **`ApiIntegrationsTab.tsx`**.'
+    ],
+    changes_en: [
+      'Fixed URL composition in **`server/apiAuthProvider.ts`** (`buildTargetUrlWithPath`) and **`server/externalApiService.ts`** (`extractImagicleUrlContext` / `testExternalApiConnector`) so full ASMX URLs containing `?op=...` (e.g., **`WsPublicServices.asmx?op=WsGetGroupQueryByCondition`**) are parsed cleanly without appending duplicate paths or `.asmx` segments after the query string.',
+      'Implemented live ASP.NET **ASMX WSDL introspection** (`fetchAndParseAsmxWsdl`), adaptive **SOAP 1.1 & SOAP 1.2** execution with Hungarian parameter support (`sUserName`/`sPassword`/`sCondition`), SOAP-first routing for `.asmx` connectors, HTML-escaped XML payload decoding (`&lt;NewDataSet&gt;`), and **`DiffGram / CDATA`** record extraction in **`server/imagicleService.ts`**.',
+      'Added aggregated group/user summary normalization (`WsGetGroupQueryByCondition` / `WsGetUserQueryByCondition` -> `isSummaryOnly`), automatic inline **Probe Diagnostics** rendering on empty/unmatched responses in **`VoipImagicleView.tsx`**, and updated ASMX presets/guidance in **`ApiIntegrationsTab.tsx`**.'
+    ]
+  },
   {
     version: '1.574.0',
     releaseDate: '2026-12-08',

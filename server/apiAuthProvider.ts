@@ -185,15 +185,39 @@ export function buildTargetUrlWithPath(baseUrl: string, relativePath?: string): 
   if (/[\r\n\0]/.test(rel)) {
     throw new Error('Path contains disallowed characters.');
   }
+
+  // Query-only relative override (e.g. "?WSDL" or "?op=WsGetGroupQueryByCondition")
+  if (rel.startsWith('?')) {
+    const baseClean = new URL(baseParsed.toString());
+    baseClean.search = rel;
+    baseClean.hash = '';
+    return validateExternalApiUrl(baseClean.toString());
+  }
+
   const cleanRel = rel.startsWith('/') ? rel : `/${rel}`;
+  // Never leave trailing query params (?op=...) or fragments attached before appending a path
+  baseParsed.search = '';
+  baseParsed.hash = '';
+
+  // If Base URL points to a specific SOAP/service endpoint file (e.g. .../fwbib/WsPublicServices.asmx),
+  // strip the service file / overlapping Imagicle root before joining a new endpoint path.
+  if (/\.(?:asmx|ashx|svc)$/i.test(baseParsed.pathname)) {
+    if (/^\/(?:fwbib|fw|api|WsPublicServices\.asmx)/i.test(cleanRel)) {
+      baseParsed.pathname =
+        baseParsed.pathname.replace(/\/(?:fwbib\/WsPublicServices\.asmx|fw\/Apps\/.*|WsPublicServices\.asmx)$/i, '') ||
+        '/';
+    }
+    if (/\.(?:asmx|ashx|svc)$/i.test(baseParsed.pathname)) {
+      baseParsed.pathname = baseParsed.pathname.replace(/\/[^/]+\.(?:asmx|ashx|svc)$/i, '') || '/';
+    }
+  }
+
   // Deduplicate if Base URL already contains /api/v2 or /api/v3 (never mutate stored Base URL)
   if (/^\/api\/v2(?:\/|$)/i.test(cleanRel) && /\/api\/v2(?:\/.*)?$/i.test(baseParsed.pathname)) {
     baseParsed.pathname = baseParsed.pathname.replace(/\/api\/v2(?:\/.*)?$/i, '') || '/';
-    baseParsed.search = '';
   }
   if (/^\/api\/v3(?:\/|$)/i.test(cleanRel) && /\/api\/v3(?:\/.*)?$/i.test(baseParsed.pathname)) {
     baseParsed.pathname = baseParsed.pathname.replace(/\/api\/v3(?:\/.*)?$/i, '') || '/';
-    baseParsed.search = '';
   }
   const cleanBase = baseParsed.toString().replace(/\/+$/, '');
   return validateExternalApiUrl(`${cleanBase}${cleanRel}`);

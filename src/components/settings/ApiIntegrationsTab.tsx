@@ -1882,8 +1882,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       </li>
                       <li>
                         {isEn
-                          ? 'Legacy Billy Blue 4 / Older Imagicle Releases: Automatically falls back to SOAP/ASMX (/fwbib/WsPublicServices.asmx) when REST Call Analytics routes are unavailable.'
-                          : 'نسخه‌های قدیمی‌تر (Billy Blue 4 / IAS): در صورت نبود مسیر REST، به‌صورت خودکار به وب‌سرویس SOAP/ASMX (/fwbib/WsPublicServices.asmx) سوییچ می‌شود.'}
+                          ? 'Legacy Billy Blue 4 / SOAP WebService (ASMX): You may enter either the server root URL (e.g. https://172.17.17.10) or the full ASMX operation URL (e.g. https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition). The panel inspects WSDL dynamically, tries SOAP 1.1 & 1.2, and extracts DiffGram/XML records automatically.'
+                          : 'وب‌سرویس SOAP / ASMX (نسخه‌های دارای /fwbib/WsPublicServices.asmx): می‌توانید آدرس پایه سرور (مثلاً https://172.17.17.10) یا مستقیم آدرس کامل عملیات مثل https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition را وارد کنید. پنل به‌صورت خودکار WSDL را بررسی، SOAP 1.1/1.2 را ارسال و داده‌های XML/DiffGram را استخراج می‌کند.'}
                       </li>
                       <li>
                         {isEn
@@ -2800,7 +2800,8 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                           { path: '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users', label: 'UCX Users (2025.x)' },
                           { path: '/fw/Apps/CallAnalytics/WebAPI/Calls?limit=1', label: 'CallAnalytics REST' },
                           { path: '/fw/Apps/BillyBlue/WebAPI/Calls?limit=1', label: 'BillyBlue REST' },
-                          { path: '/fwbib/WsPublicServices.asmx?WSDL', label: 'SOAP WSDL (Legacy)' },
+                          { path: '/fwbib/WsPublicServices.asmx?WSDL', label: 'SOAP WSDL (/fwbib)' },
+                          { path: '/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition', label: 'SOAP Group Query' },
                         ].map((opt) => (
                           <button
                             key={opt.path}

@@ -4,6 +4,7 @@ import {
   listExternalApiIntegrationsRawFromDb,
 } from './db';
 import {
+  extractImagicleUrlContext,
   invokeExternalApiConnector,
   invokeImagicleSoapEndpoint,
 } from './externalApiService';
@@ -239,6 +240,7 @@ export interface ImagicleOverviewSnapshot {
   recentCalls: ImagicleCallRecord[];
   diagnostics: ImagicleEndpointDiagnostic[];
   noEndpointMatched: boolean;
+  isSummaryOnly?: boolean;
 }
 
 export interface ImagicleUserContactStat {
@@ -324,10 +326,18 @@ export function checkImagicleRateLimit(actor: string, connectorId: string): {
   };
 }
 
+export function isImagicleConnectorRecord(rec: Pick<ExternalApiIntegrationRecord, 'enabled' | 'provider' | 'baseUrl' | 'healthPath'>): boolean {
+  if (!rec.enabled) return false;
+  if (rec.provider === 'imagicle') return true;
+  return /wspublicservices\.asmx|\/fwbib\b|\/fw\/Apps\/(?:ApplicationSuite|CallAnalytics|BillyBlue)\b/i.test(
+    `${rec.baseUrl || ''} ${rec.healthPath || ''}`
+  );
+}
+
 export async function listAvailableImagicleConnectors(): Promise<ImagicleConnectorOption[]> {
   const all = await listExternalApiIntegrationsRawFromDb();
   return all
-    .filter((rec) => rec.enabled && rec.provider === 'imagicle')
+    .filter((rec) => isImagicleConnectorRecord(rec))
     .map((rec) => ({
       id: rec.id,
       slug: rec.slug,
@@ -417,44 +427,88 @@ function escapeXmlValue(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function unwrapCdataAndDecode(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  const cdataMatch = trimmed.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
+  if (cdataMatch) {
+    return cdataMatch[1].trim();
+  }
+  return decodeXmlEntities(trimmed).trim();
+}
+
 /**
  * Pure TypeScript XML repeating-record parser for Imagicle SOAP/ASMX responses
- * (Billy Blue WsPublicServices.asmx / ArrayOfUser / DataSet DiffGram).
+ * (Billy Blue WsPublicServices.asmx / ArrayOfUser / DataSet DiffGram / escaped XML <*Result>).
  */
 function parseXmlRecordNodes(xmlText: string, candidateRecordTags: string[]): Array<Record<string, string>> {
   const rows: Array<Record<string, string>> = [];
   if (!xmlText || !xmlText.includes('<')) return rows;
 
-  let blockRegex: RegExp | null = null;
+  // Some ASP.NET ASMX methods return an escaped XML DataSet string inside <*Result>&lt;...&gt;</*Result>
+  let workingXml = xmlText;
+  const escapedResultMatch = workingXml.match(/<(?:\w+:)?\w+Result\b[^>]*>\s*(&lt;[\s\S]*?&gt;)\s*<\/(?:\w+:)?\w+Result>/i);
+  if (escapedResultMatch?.[1]) {
+    workingXml = decodeXmlEntities(escapedResultMatch[1]);
+  }
+
+  let matchedTag: string | null = null;
   for (const tag of candidateRecordTags) {
-    const re = new RegExp(`<(?:\\w+:)?${tag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`, 'gi');
-    if (re.test(xmlText)) {
-      blockRegex = new RegExp(`<(?:\\w+:)?${tag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`, 'gi');
+    const re = new RegExp(`<(?:\\w+:)?${tag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`, 'i');
+    if (re.test(workingXml)) {
+      matchedTag = tag;
       break;
     }
   }
-  if (!blockRegex) return rows;
 
+  // Fallback: auto-discover repeating child block names inside <diffgr:diffgram>, <NewDataSet>, or <*Result>
+  if (!matchedTag) {
+    const scopeMatch =
+      workingXml.match(/<(?:diffgr:)?diffgram\b[^>]*>([\s\S]*?)<\/(?:diffgr:)?diffgram>/i) ||
+      workingXml.match(/<NewDataSet\b[^>]*>([\s\S]*?)<\/NewDataSet>/i) ||
+      workingXml.match(/<(?:\w+:)?\w+Result\b[^>]*>([\s\S]*?)<\/(?:\w+:)?\w+Result>/i);
+    const scopeText = scopeMatch?.[1] || workingXml;
+    const containerTags = scopeText.matchAll(/<(?:\w+:)?([A-Za-z_][\w.-]*)\b[^>]*>([\s\S]*?)<\/(?:\w+:)?\1>/g);
+    const ignoreNames = new Set(['NewDataSet', 'DataSet', 'diffgram', 'schema', 'element', 'complexType', 'sequence', 'Fault', 'detail']);
+    for (const m of containerTags) {
+      const tag = m[1];
+      const inner = m[2] || '';
+      if (ignoreNames.has(tag)) continue;
+      // Inspect inside NewDataSet if encountered at outer level
+      if (tag === 'NewDataSet' || tag === 'DataSet' || /Result$/i.test(tag)) continue;
+      const leafCount = (inner.match(/<(?:\w+:)?[\w.-]+\b[^>]*>(?:<!\[CDATA\[[\s\S]*?\]\]>|[^<]*)<\/(?:\w+:)?[\w.-]+>/g) || []).length;
+      if (leafCount >= 2) {
+        matchedTag = tag;
+        workingXml = scopeText;
+        break;
+      }
+    }
+  }
+
+  if (!matchedTag) return rows;
+
+  const blockRegex = new RegExp(`<(?:\\w+:)?${matchedTag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${matchedTag}>`, 'gi');
   let match: RegExpExecArray | null;
-  while ((match = blockRegex.exec(xmlText)) !== null) {
+  while ((match = blockRegex.exec(workingXml)) !== null) {
     const attrText = match[1] || '';
     const innerXml = match[2] || '';
     const record: Record<string, string> = {};
 
-    // Attributes on the node
+    // Attributes on the node (skip internal diffgr/msdata noise unless informative)
     const attrRe = /([\w:-]+)=["']([^"']*)["']/g;
     let attrMatch: RegExpExecArray | null;
     while ((attrMatch = attrRe.exec(attrText)) !== null) {
-      const k = attrMatch[1].split(':').pop()!;
+      const fullK = attrMatch[1];
+      if (/^(?:xmlns|diffgr:|msdata:)/i.test(fullK)) continue;
+      const k = fullK.split(':').pop()!;
       record[k] = decodeXmlEntities(attrMatch[2]).trim();
     }
 
-    // Leaf child elements
-    const childRe = /<(?:\w+:)?([\w.-]+)\b[^>]*>([^<]*)<\/(?:\w+:)?\1>/g;
+    // Leaf child elements (including CDATA-wrapped text)
+    const childRe = /<(?:\w+:)?([\w.-]+)\b[^>]*>(<!\[CDATA\[[\s\S]*?\]\]>|[^<]*)<\/(?:\w+:)?\1>/g;
     let childMatch: RegExpExecArray | null;
     while ((childMatch = childRe.exec(innerXml)) !== null) {
       const k = childMatch[1];
-      const v = decodeXmlEntities(childMatch[2]).trim();
+      const v = unwrapCdataAndDecode(childMatch[2]);
       if (v) {
         record[k] = v;
       } else if (!(k in record)) {
@@ -966,150 +1020,852 @@ async function fetchCdrViaRest(
   };
 }
 
-function buildSoapCallListEnvelope(params: {
-  operation: 'WsGetCallListByCondition' | 'WsGetCallList';
+// ============================================================================
+// Live ASP.NET ASMX WSDL Introspection & Adaptive SOAP 1.1 / 1.2 Engine
+// ============================================================================
+
+interface WsdlParamField {
+  name: string;
+  type: string;
+}
+
+interface WsdlOperationSchema {
+  name: string;
+  soapAction: string;
+  params: WsdlParamField[];
+  headerName?: string;
+  headerParams?: WsdlParamField[];
+}
+
+interface ParsedAsmxWsdl {
+  targetNamespace: string;
+  operations: Map<string, WsdlOperationSchema>;
+  enums: Map<string, string[]>;
+}
+
+const WSDL_SCHEMA_CACHE = new Map<string, { schema: ParsedAsmxWsdl; fetchedAtMs: number }>();
+const WSDL_SCHEMA_TTL_MS = 300_000;
+
+function extractWsdlSequenceFields(sequenceXml: string): WsdlParamField[] {
+  const fields: WsdlParamField[] = [];
+  const elRegex = /<(?:\w+:)?element\b([^>]*)\/?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = elRegex.exec(sequenceXml)) !== null) {
+    const attrs = m[1] || '';
+    const nameMatch = attrs.match(/\bname=["']([^"']+)["']/i);
+    if (!nameMatch?.[1]) continue;
+    const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    const rawType = (typeMatch?.[1] || 'string').split(':').pop() || 'string';
+    fields.push({ name: nameMatch[1].trim(), type: rawType.trim() });
+  }
+  return fields;
+}
+
+function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
+  if (!wsdlText || !/<(?:\w+:)?definitions\b/i.test(wsdlText)) return null;
+
+  const nsMatch =
+    wsdlText.match(/<(?:\w+:)?schema\b[^>]*\btargetNamespace=["']([^"']+)["']/i) ||
+    wsdlText.match(/<(?:\w+:)?definitions\b[^>]*\btargetNamespace=["']([^"']+)["']/i);
+  const targetNamespace = (nsMatch?.[1] || 'http://tempuri.org/').trim();
+
+  // 1. Parse simpleType enums (e.g. enPeriodType)
+  const enums = new Map<string, string[]>();
+  const enumTypeRegex = /<(?:\w+:)?simpleType\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?simpleType>/gi;
+  let enumMatch: RegExpExecArray | null;
+  while ((enumMatch = enumTypeRegex.exec(wsdlText)) !== null) {
+    const typeName = enumMatch[1].trim();
+    const vals = Array.from(enumMatch[2].matchAll(/<(?:\w+:)?enumeration\b[^>]*\bvalue=["']([^"']+)["']/gi)).map(
+      (v) => v[1].trim()
+    );
+    if (vals.length > 0) {
+      enums.set(typeName.toLowerCase(), vals);
+    }
+  }
+
+  // 2. Parse complexType / element parameter schemas
+  const elementParams = new Map<string, WsdlParamField[]>();
+  const topElRegex =
+    /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?complexType\b[^>]*>\s*<(?:\w+:)?sequence\b[^>]*>([\s\S]*?)<\/(?:\w+:)?sequence>/gi;
+  let topElMatch: RegExpExecArray | null;
+  while ((topElMatch = topElRegex.exec(wsdlText)) !== null) {
+    const elName = topElMatch[1].trim();
+    const fields = extractWsdlSequenceFields(topElMatch[2] || '');
+    if (elName && !/Response$/i.test(elName)) {
+      elementParams.set(elName.toLowerCase(), fields);
+    }
+  }
+
+  // Also check top-level <s:complexType name="AuthHeader"> definitions
+  const complexTypes = new Map<string, WsdlParamField[]>();
+  const ctRegex =
+    /<(?:\w+:)?complexType\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?sequence\b[^>]*>([\s\S]*?)<\/(?:\w+:)?sequence>/gi;
+  let ctMatch: RegExpExecArray | null;
+  while ((ctMatch = ctRegex.exec(wsdlText)) !== null) {
+    complexTypes.set(ctMatch[1].trim().toLowerCase(), extractWsdlSequenceFields(ctMatch[2] || ''));
+  }
+
+  // Also bind typed elements (e.g. <s:element name="AuthHeader" type="tns:AuthHeader" />)
+  const refElRegex = /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*\btype=["'](?:\w+:)?([^"']+)["'][^>]*\/?>/gi;
+  let refMatch: RegExpExecArray | null;
+  while ((refMatch = refElRegex.exec(wsdlText)) !== null) {
+    const nameLower = refMatch[1].trim().toLowerCase();
+    const typeFields = complexTypes.get(refMatch[2].trim().toLowerCase());
+    if (typeFields && !elementParams.has(nameLower)) {
+      elementParams.set(nameLower, typeFields);
+    }
+  }
+
+  // 3. Parse <wsdl:binding> operations for exact soapAction & optional soap:header
+  const operations = new Map<string, WsdlOperationSchema>();
+  const bindingOpRegex =
+    /<(?:\w+:)?operation\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?operation>/gi;
+  let opMatch: RegExpExecArray | null;
+  while ((opMatch = bindingOpRegex.exec(wsdlText)) !== null) {
+    const opName = opMatch[1].trim();
+    const inner = opMatch[2] || '';
+    const actionMatch = inner.match(/<(?:\w+:)?operation\b[^>]*\bsoapAction=["']([^"']*)["']/i);
+    if (!actionMatch) continue; // Skip portType entries that lack soapAction
+    const soapAction = actionMatch[1] || `${targetNamespace.replace(/\/+$/, '')}/${opName}`;
+
+    const headerMatch = inner.match(/<(?:\w+:)?header\b[^>]*\bpart=["']([^"']+)["']/i);
+    const headerName = headerMatch?.[1]?.trim();
+    const headerParams = headerName ? elementParams.get(headerName.toLowerCase()) || complexTypes.get(headerName.toLowerCase()) : undefined;
+    const params = elementParams.get(opName.toLowerCase()) || [];
+
+    if (!operations.has(opName.toLowerCase())) {
+      operations.set(opName.toLowerCase(), {
+        name: opName,
+        soapAction,
+        params,
+        ...(headerName ? { headerName, headerParams } : {}),
+      });
+    }
+  }
+
+  return { targetNamespace, operations, enums };
+}
+
+function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: Date): string {
+  const days = Math.max(1, Math.round((toDate.getTime() - fromDate.getTime()) / 86400000));
+  const candidates: RegExp[] =
+    days <= 1
+      ? [/today/i, /last24/i, /yesterday/i, /currentweek/i, /thisweek/i, /lastmonth/i, /all/i]
+      : days <= 7
+      ? [/lastweek|last7|currentweek|thisweek/i, /currentmonth|thismonth|last30|lastmonth/i, /all|custom/i]
+      : days <= 31
+      ? [/last30|lastmonth|currentmonth|thismonth/i, /last90|lastquarter|currentyear|thisyear/i, /all|custom/i]
+      : [/last90|last180|lastquarter|currentyear|thisyear|lastyear|all/i, /lastmonth|currentmonth/i];
+
+  for (const re of candidates) {
+    const hit = enumValues.find((v) => re.test(v));
+    if (hit) return hit;
+  }
+  return enumValues[0] || '';
+}
+
+function formatDateIsoCompact(d: Date): string {
+  return d.toISOString().slice(0, 19);
+}
+
+function resolveWsdlFieldValue(params: {
+  field: WsdlParamField;
+  enums: Map<string, string[]>;
   username: string;
   password: string;
   fromDate: Date;
   toDate: Date;
+  conditionStr: string;
+  groupByStr?: string;
 }): string {
+  const n = params.field.name.toLowerCase();
+  const t = params.field.type.toLowerCase();
+
+  if (/(?:user(?:name|id)?|login|admin(?:user)?|uid|suser)/i.test(n)) {
+    return params.username;
+  }
+  if (/(?:password|pass|pwd|spass|token)/i.test(n)) {
+    return params.password;
+  }
+  if (/(?:cond|where|filter)/i.test(n)) {
+    return params.conditionStr;
+  }
+  if (/(?:groupby|groupfield)/i.test(n)) {
+    return params.groupByStr ?? 'GroupName';
+  }
+  if (/(?:getallfields|allfields|includeall|allcolumns)/i.test(n) || t === 'boolean') {
+    return 'true';
+  }
+  if (/(?:start|from|begin)/i.test(n)) {
+    return t === 'datetime' ? formatDateIsoCompact(params.fromDate) : formatDateYmdHms(params.fromDate);
+  }
+  if (/(?:end|to|finish)/i.test(n)) {
+    return t === 'datetime' ? formatDateIsoCompact(params.toDate) : formatDateYmdHms(params.toDate);
+  }
+  const enumList = params.enums.get(t);
+  if (enumList && enumList.length > 0) {
+    return chooseEnumValueForWindow(enumList, params.fromDate, params.toDate);
+  }
+  if (/(?:period|range|timeframe|interval)/i.test(n)) {
+    return chooseEnumValueForWindow(
+      ['Last30Days', 'ThisMonth', 'LastMonth', 'LastWeek', 'CurrentMonth', 'Today'],
+      params.fromDate,
+      params.toDate
+    );
+  }
+  if (t === 'int' || t === 'integer' || t === 'long' || t === 'short') {
+    if (/limit|max|top|count|size|rows/i.test(n)) return '10000';
+    return '0';
+  }
+  return '';
+}
+
+function buildDynamicSoapEnvelopeFromWsdl(params: {
+  schema: ParsedAsmxWsdl;
+  op: WsdlOperationSchema;
+  soapVersion: '1.1' | '1.2';
+  username: string;
+  password: string;
+  fromDate: Date;
+  toDate: Date;
+  conditionStr: string;
+  groupByStr?: string;
+}): string {
+  const nsSoap =
+    params.soapVersion === '1.2'
+      ? 'http://www.w3.org/2003/05/soap-envelope'
+      : 'http://schemas.xmlsoap.org/soap/envelope/';
+  const targetNs = escapeXmlValue(params.schema.targetNamespace || 'http://tempuri.org/');
+
+  let headerXml = '';
+  if (params.op.headerName && params.op.headerParams && params.op.headerParams.length > 0) {
+    const headerFields = params.op.headerParams
+      .map((hf) => {
+        const val = resolveWsdlFieldValue({
+          field: hf,
+          enums: params.schema.enums,
+          username: params.username,
+          password: params.password,
+          fromDate: params.fromDate,
+          toDate: params.toDate,
+          conditionStr: params.conditionStr,
+          groupByStr: params.groupByStr,
+        });
+        return `      <${hf.name}>${escapeXmlValue(val)}</${hf.name}>`;
+      })
+      .join('\n');
+    headerXml = `  <soap:Header>\n    <${params.op.headerName} xmlns="${targetNs}">\n${headerFields}\n    </${params.op.headerName}>\n  </soap:Header>\n`;
+  }
+
+  const bodyFields = params.op.params
+    .map((f) => {
+      const val = resolveWsdlFieldValue({
+        field: f,
+        enums: params.schema.enums,
+        username: params.username,
+        password: params.password,
+        fromDate: params.fromDate,
+        toDate: params.toDate,
+        conditionStr: params.conditionStr,
+        groupByStr: params.groupByStr,
+      });
+      return `      <${f.name}>${escapeXmlValue(val)}</${f.name}>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="${nsSoap}">
+${headerXml}  <soap:Body>
+    <${params.op.name} xmlns="${targetNs}">
+${bodyFields}
+    </${params.op.name}>
+  </soap:Body>
+</soap:Envelope>`;
+}
+
+function buildFallbackSoapEnvelope(params: {
+  operation: string;
+  soapVersion: '1.1' | '1.2';
+  username: string;
+  password: string;
+  fromDate: Date;
+  toDate: Date;
+  conditionStr: string;
+  prefixHungarian?: boolean;
+}): string {
+  const nsSoap =
+    params.soapVersion === '1.2'
+      ? 'http://www.w3.org/2003/05/soap-envelope'
+      : 'http://schemas.xmlsoap.org/soap/envelope/';
+  const uTag = params.prefixHungarian ? 'sUserName' : 'UserName';
+  const pTag = params.prefixHungarian ? 'sPassword' : 'Password';
+  const cTag = params.prefixHungarian ? 'sCondition' : 'Condition';
   const userEsc = escapeXmlValue(params.username);
   const passEsc = escapeXmlValue(params.password);
+  const condEsc = escapeXmlValue(params.conditionStr);
   const fromStr = escapeXmlValue(formatDateYmdHms(params.fromDate));
   const toStr = escapeXmlValue(formatDateYmdHms(params.toDate));
 
-  if (params.operation === 'WsGetCallListByCondition') {
-    const cond = escapeXmlValue(`StartTime >= '${formatDateYmdHms(params.fromDate)}' AND StartTime <= '${formatDateYmdHms(params.toDate)}'`);
-    return `<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
-  <soap:Body>
-    <WsGetCallListByCondition xmlns="http://tempuri.org/">
-      <UserName>${userEsc}</UserName>
-      <Password>${passEsc}</Password>
-      <Condition>${cond}</Condition>
-    </WsGetCallListByCondition>
-  </soap:Body>
-</soap:Envelope>`;
+  let inner = '';
+  if (/ByCondition/i.test(params.operation)) {
+    inner = `      <${uTag}>${userEsc}</${uTag}>
+      <${pTag}>${passEsc}</${pTag}>
+      <${cTag}>${condEsc}</${cTag}>`;
+    if (/CallList/i.test(params.operation)) {
+      inner += `\n      <GetAllFields>true</GetAllFields>`;
+    }
+  } else if (/CallList/i.test(params.operation)) {
+    inner = `      <${uTag}>${userEsc}</${uTag}>
+      <${pTag}>${passEsc}</${pTag}>
+      <StartDate>${fromStr}</StartDate>
+      <EndDate>${toStr}</EndDate>
+      <GetAllFields>true</GetAllFields>`;
+  } else {
+    inner = `      <${uTag}>${userEsc}</${uTag}>
+      <${pTag}>${passEsc}</${pTag}>`;
   }
 
   return `<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="${nsSoap}">
   <soap:Body>
-    <WsGetCallList xmlns="http://tempuri.org/">
-      <UserName>${userEsc}</UserName>
-      <Password>${passEsc}</Password>
-      <StartDate>${fromStr}</StartDate>
-      <EndDate>${toStr}</EndDate>
-    </WsGetCallList>
+    <${params.operation} xmlns="http://tempuri.org/">
+${inner}
+    </${params.operation}>
   </soap:Body>
 </soap:Envelope>`;
+}
+
+function detectWindowsNtlmChallenge(headers: Record<string, string | string[] | undefined> | undefined): string {
+  if (!headers) return '';
+  const raw = headers['www-authenticate'];
+  const text = Array.isArray(raw) ? raw.join(', ') : String(raw || '');
+  if (/ntlm|negotiate/i.test(text) && !/\bbasic\b/i.test(text)) {
+    return text.trim();
+  }
+  return '';
+}
+
+async function fetchAndParseAsmxWsdl(
+  connector: ExternalApiIntegrationRecord,
+  asmxPath: string,
+  diagnostics: ImagicleEndpointDiagnostic[]
+): Promise<{
+  schema: ParsedAsmxWsdl | null;
+  authRejected: boolean;
+  authCode: number | null;
+  ntlmChallenge: string;
+}> {
+  const cacheKey = `${connector.id}::${asmxPath.toLowerCase()}`;
+  const cached = WSDL_SCHEMA_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAtMs < WSDL_SCHEMA_TTL_MS) {
+    return { schema: cached.schema, authRejected: false, authCode: null, ntlmChallenge: '' };
+  }
+
+  try {
+    const wsdlPath = `${asmxPath}?WSDL`;
+    const res = await invokeImagicleSoapEndpoint({
+      connectorId: connector.id,
+      relativePath: wsdlPath,
+      method: 'GET',
+      timeoutMs: Math.min(connector.timeoutMs || 15000, 12000),
+    });
+
+    const ntlmChallenge = detectWindowsNtlmChallenge(res.headers);
+    if (res.httpCode === 401 || res.httpCode === 403) {
+      diagnostics.push({
+        category: 'cdr_soap',
+        endpoint: wsdlPath,
+        ok: false,
+        httpCode: res.httpCode,
+        latencyMs: res.latencyMs,
+        recordCount: 0,
+        error: ntlmChallenge
+          ? `HTTP ${res.httpCode} (IIS Windows Auth: ${ntlmChallenge}; enable Basic Auth on IIS for /fwbib)`
+          : `HTTP ${res.httpCode}`,
+      });
+      return { schema: null, authRejected: true, authCode: res.httpCode, ntlmChallenge };
+    }
+
+    const parsed = res.ok ? parseAsmxWsdl(res.rawText) : null;
+    const opsCount = parsed ? parsed.operations.size : 0;
+    diagnostics.push({
+      category: 'cdr_soap',
+      endpoint: wsdlPath,
+      ok: Boolean(parsed),
+      httpCode: res.httpCode,
+      latencyMs: res.latencyMs,
+      recordCount: opsCount,
+      ...(parsed ? {} : { error: res.ok ? 'Non-WSDL response' : `HTTP ${res.httpCode}` }),
+    });
+
+    if (parsed) {
+      WSDL_SCHEMA_CACHE.set(cacheKey, { schema: parsed, fetchedAtMs: Date.now() });
+    }
+    return { schema: parsed, authRejected: false, authCode: null, ntlmChallenge: '' };
+  } catch (err: any) {
+    diagnostics.push({
+      category: 'cdr_soap',
+      endpoint: `${asmxPath}?WSDL`,
+      ok: false,
+      httpCode: null,
+      latencyMs: 0,
+      recordCount: 0,
+      error: String(err?.message || 'WSDL fetch error'),
+    });
+    return { schema: null, authRejected: false, authCode: null, ntlmChallenge: '' };
+  }
+}
+
+interface SoapExecutionOutcome {
+  ok: boolean;
+  operation: string;
+  asmxPath: string;
+  rows: Array<Record<string, string>>;
+  authRejected: boolean;
+  authCode: number | null;
+  ntlmChallenge: string;
+}
+
+async function executeSoapOperationWithAdaptation(params: {
+  connector: ExternalApiIntegrationRecord;
+  asmxPath: string;
+  opName: string;
+  schema: ParsedAsmxWsdl | null;
+  fromDate: Date;
+  toDate: Date;
+  conditions: string[];
+  diagnostics: ImagicleEndpointDiagnostic[];
+}): Promise<SoapExecutionOutcome> {
+  const opSchema = params.schema?.operations.get(params.opName.toLowerCase()) || null;
+  const soapAction = opSchema?.soapAction || `${params.schema?.targetNamespace?.replace(/\/+$/, '') || 'http://tempuri.org'}/${params.opName}`;
+
+  for (const cond of params.conditions) {
+    const envelopeVariants: Array<{ ver: '1.1' | '1.2'; hungarian: boolean }> = opSchema
+      ? [{ ver: '1.1', hungarian: false }]
+      : [
+          { ver: '1.1', hungarian: false },
+          { ver: '1.1', hungarian: true },
+        ];
+
+    for (let evIdx = 0; evIdx < envelopeVariants.length; evIdx++) {
+      let variant = envelopeVariants[evIdx];
+      let triedSoap12 = false;
+
+      while (true) {
+        try {
+          const res = await invokeImagicleSoapEndpoint({
+            connectorId: params.connector.id,
+            relativePath: params.asmxPath,
+            method: 'POST',
+            soapVersion: variant.ver,
+            soapAction,
+            timeoutMs: Math.max(params.connector.timeoutMs || 15000, 25000),
+            buildSoapXml: ({ username, password, apiToken }) => {
+              const effPass = password || apiToken || '';
+              if (params.schema && opSchema) {
+                return buildDynamicSoapEnvelopeFromWsdl({
+                  schema: params.schema,
+                  op: opSchema,
+                  soapVersion: variant.ver,
+                  username,
+                  password: effPass,
+                  fromDate: params.fromDate,
+                  toDate: params.toDate,
+                  conditionStr: cond,
+                });
+              }
+              return buildFallbackSoapEnvelope({
+                operation: params.opName,
+                soapVersion: variant.ver,
+                username,
+                password: effPass,
+                fromDate: params.fromDate,
+                toDate: params.toDate,
+                conditionStr: cond,
+                prefixHungarian: variant.hungarian,
+              });
+            },
+          });
+
+          const ntlmChallenge = detectWindowsNtlmChallenge(res.headers);
+          if (res.httpCode === 401 || res.httpCode === 403) {
+            params.diagnostics.push({
+              category: 'cdr_soap',
+              endpoint: `${params.asmxPath} [${params.opName}]`,
+              ok: false,
+              httpCode: res.httpCode,
+              latencyMs: res.latencyMs,
+              recordCount: 0,
+              error: ntlmChallenge
+                ? `HTTP ${res.httpCode} (IIS NTLM/Negotiate only — enable Basic Auth on IIS)`
+                : `HTTP ${res.httpCode}`,
+            });
+            return {
+              ok: false,
+              operation: params.opName,
+              asmxPath: params.asmxPath,
+              rows: [],
+              authRejected: true,
+              authCode: res.httpCode,
+              ntlmChallenge,
+            };
+          }
+
+          // Adaptive SOAP 1.1 -> SOAP 1.2 retry on protocol mismatch
+          const needsSoap12 =
+            !triedSoap12 &&
+            variant.ver === '1.1' &&
+            (res.httpCode === 415 || /Possible SOAP version mismatch|Unsupported Media Type/i.test(res.rawText || ''));
+          if (needsSoap12) {
+            triedSoap12 = true;
+            variant = { ...variant, ver: '1.2' };
+            continue;
+          }
+
+          const hasFault = /<\s*(?:\w+:)?Fault\b/i.test(res.rawText || '');
+          if (!res.ok || hasFault) {
+            const faultMsg =
+              res.rawText
+                .match(/<(?:faultstring|Reason|Text)[^>]*>([\s\S]*?)<\/(?:faultstring|Reason|Text)>/i)?.[1]
+                ?.replace(/<[^>]+>/g, '')
+                .trim() || `HTTP ${res.httpCode}`;
+            params.diagnostics.push({
+              category: 'cdr_soap',
+              endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}]`,
+              ok: false,
+              httpCode: res.httpCode,
+              latencyMs: res.latencyMs,
+              recordCount: 0,
+              error: faultMsg.slice(0, 140),
+            });
+            if (res.httpCode === 404 || /Server did not recognize the value of HTTP Header SOAPAction/i.test(faultMsg)) {
+              // Operation does not exist on this ASMX service; stop trying conditions for this op
+              return {
+                ok: false,
+                operation: params.opName,
+                asmxPath: params.asmxPath,
+                rows: [],
+                authRejected: false,
+                authCode: null,
+                ntlmChallenge: '',
+              };
+            }
+            break;
+          }
+
+          const rows = parseXmlRecordNodes(res.rawText, [
+            'CallRecord',
+            'Table',
+            'Table1',
+            'Call',
+            'CallInfo',
+            'Cdr',
+            'GroupQuery',
+            'UserQuery',
+            'Row',
+            'Record',
+            'item',
+            'User',
+            'UserData',
+          ]);
+
+          params.diagnostics.push({
+            category: 'cdr_soap',
+            endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}]`,
+            ok: true,
+            httpCode: res.httpCode,
+            latencyMs: res.latencyMs,
+            recordCount: rows.length,
+          });
+
+          if (rows.length > 0) {
+            return {
+              ok: true,
+              operation: params.opName,
+              asmxPath: params.asmxPath,
+              rows,
+              authRejected: false,
+              authCode: null,
+              ntlmChallenge: '',
+            };
+          }
+          // Succeeded with 0 rows for this condition -> try next condition / fallback
+          break;
+        } catch (err: any) {
+          params.diagnostics.push({
+            category: 'cdr_soap',
+            endpoint: `${params.asmxPath} [${params.opName}]`,
+            ok: false,
+            httpCode: null,
+            latencyMs: 0,
+            recordCount: 0,
+            error: String(err?.message || 'SOAP connection error'),
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    operation: params.opName,
+    asmxPath: params.asmxPath,
+    rows: [],
+    authRejected: false,
+    authCode: null,
+    ntlmChallenge: '',
+  };
+}
+
+async function fetchUsersViaSoap(
+  connector: ExternalApiIntegrationRecord,
+  asmxPaths: string[],
+  diagnostics: ImagicleEndpointDiagnostic[]
+): Promise<ImagicleDirectoryUser[]> {
+  const fromDate = new Date(Date.now() - 30 * 86400 * 1000);
+  const toDate = new Date();
+  for (const asmxPath of asmxPaths) {
+    const wsdlInfo = await fetchAndParseAsmxWsdl(connector, asmxPath, diagnostics);
+    const candidateOps = wsdlInfo.schema
+      ? Array.from(wsdlInfo.schema.operations.values())
+          .map((o) => o.name)
+          .filter((name) => /get.*user|userslist|userquery/i.test(name))
+      : ['WsGetUsers', 'WsGetUsersByCondition', 'WsGetUserList'];
+
+    for (const opName of candidateOps) {
+      const outcome = await executeSoapOperationWithAdaptation({
+        connector,
+        asmxPath,
+        opName,
+        schema: wsdlInfo.schema,
+        fromDate,
+        toDate,
+        conditions: ['', '1=1'],
+        diagnostics,
+      });
+      if (outcome.rows.length > 0) {
+        const users: ImagicleDirectoryUser[] = [];
+        for (const r of outcome.rows) {
+          const norm = normalizeUserRecord(r);
+          if (norm) users.push(norm);
+        }
+        if (users.length > 0) return users;
+      }
+      if (outcome.authRejected) return [];
+    }
+  }
+  return [];
 }
 
 async function fetchCdrViaSoap(
   connector: ExternalApiIntegrationRecord,
   fromDate: Date,
   toDate: Date,
-  diagnostics: ImagicleEndpointDiagnostic[]
-): Promise<{ ok: boolean; sourceLabel: string; authRejected: boolean; authCode: number | null; rawRows: any[] }> {
-  const asmxPaths = [
+  diagnostics: ImagicleEndpointDiagnostic[],
+  endpointOverride?: string
+): Promise<{
+  ok: boolean;
+  sourceLabel: string;
+  authRejected: boolean;
+  authCode: number | null;
+  ntlmChallenge: string;
+  rawRows: any[];
+  summaryRows: any[];
+  summarySourceLabel: string;
+}> {
+  const urlCtx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath, endpointOverride);
+  const rawAsmxPaths = [
+    ...(urlCtx.explicitAsmxPath ? [urlCtx.explicitAsmxPath] : []),
     '/fwbib/WsPublicServices.asmx',
     '/fw/Apps/BillyBlue/WsPublicServices.asmx',
     '/WsPublicServices.asmx',
   ];
-  const ops: Array<'WsGetCallListByCondition' | 'WsGetCallList'> = [
-    'WsGetCallListByCondition',
-    'WsGetCallList',
+  const asmxPaths: string[] = [];
+  const seenAsmx = new Set<string>();
+  for (const p of rawAsmxPaths) {
+    const clean = p.trim();
+    if (!clean || seenAsmx.has(clean.toLowerCase())) continue;
+    seenAsmx.add(clean.toLowerCase());
+    asmxPaths.push(clean);
+  }
+
+  // Optional custom SQL condition from connector tag: `condition:...`
+  const tagCondition = (connector.tags || [])
+    .map((t) => t.match(/^condition\s*:\s*(.+)$/i)?.[1]?.trim())
+    .find(Boolean);
+
+  const dateCondPrimary = `StartTime >= '${formatDateYmdHms(fromDate)}' AND StartTime <= '${formatDateYmdHms(toDate)}'`;
+  const callListConditions = [
+    ...(tagCondition ? [tagCondition] : []),
+    dateCondPrimary,
+    '',
+    '1=1',
+  ];
+  const queryConditions = [
+    ...(tagCondition ? [tagCondition] : []),
+    '',
+    '1=1',
+    dateCondPrimary,
   ];
 
   let sawAuthError = false;
   let authCode: number | null = null;
+  let ntlmChallenge = '';
+
+  let bestCallRows: any[] = [];
+  let bestCallLabel = '';
+  let bestSummaryRows: any[] = [];
+  let bestSummaryLabel = '';
 
   for (const asmxPath of asmxPaths) {
-    for (const op of ops) {
-      try {
-        const res = await invokeImagicleSoapEndpoint({
-          connectorId: connector.id,
-          relativePath: asmxPath,
-          soapAction: `http://tempuri.org/${op}`,
-          timeoutMs: Math.max(connector.timeoutMs || 15000, 25000),
-          buildSoapXml: ({ username, password, apiToken }) =>
-            buildSoapCallListEnvelope({
-              operation: op,
-              username,
-              password: password || apiToken,
-              fromDate,
-              toDate,
-            }),
-        });
+    const wsdlRes = await fetchAndParseAsmxWsdl(connector, asmxPath, diagnostics);
+    if (wsdlRes.authRejected) {
+      sawAuthError = true;
+      authCode = wsdlRes.authCode;
+      if (wsdlRes.ntlmChallenge) ntlmChallenge = wsdlRes.ntlmChallenge;
+      break;
+    }
 
-        if (res.httpCode === 401 || res.httpCode === 403) {
+    const schema = wsdlRes.schema;
+    const discoveredNames = schema ? Array.from(schema.operations.values()).map((o) => o.name) : [];
+
+    // Build prioritized list of Call List ops vs Group/User Query ops
+    const callOpsBase = ['WsGetCallListByCondition', 'WsGetCallList', 'GetCallListByCondition', 'GetCallList', 'WsGetCalls'];
+    const summaryOpsBase = [
+      ...(urlCtx.explicitSoapOp ? [urlCtx.explicitSoapOp] : []),
+      'WsGetGroupQueryByCondition',
+      'WsGetGroupQuery',
+      'WsGetUserQueryByCondition',
+      'WsGetUserQuery',
+    ];
+
+    const availableSet = new Set(discoveredNames.map((n) => n.toLowerCase()));
+    const filterByWsdlIfKnown = (list: string[]) => {
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const item of list) {
+        const clean = item.trim();
+        if (!clean || seen.has(clean.toLowerCase())) continue;
+        seen.add(clean.toLowerCase());
+        if (availableSet.size === 0 || availableSet.has(clean.toLowerCase())) {
+          // Use canonical case from WSDL if available
+          const canonical = discoveredNames.find((d) => d.toLowerCase() === clean.toLowerCase()) || clean;
+          deduped.push(canonical);
+        }
+      }
+      return deduped;
+    };
+
+    const callOps = filterByWsdlIfKnown([
+      ...callOpsBase,
+      ...discoveredNames.filter((n) => /call/i.test(n) && !/group|user/i.test(n)),
+    ]);
+    const summaryOps = filterByWsdlIfKnown([
+      ...summaryOpsBase,
+      ...discoveredNames.filter((n) => /groupquery|userquery|trafficsummary|summary/i.test(n)),
+    ]);
+
+    const explicitOpIsSummary = Boolean(
+      urlCtx.explicitSoapOp && /groupquery|userquery|summary|stat|traffic/i.test(urlCtx.explicitSoapOp)
+    );
+
+    // If the user explicitly passed ?op=WsGetGroupQueryByCondition, execute it immediately first!
+    if (explicitOpIsSummary && urlCtx.explicitSoapOp) {
+      const explicitOpName =
+        discoveredNames.find((d) => d.toLowerCase() === urlCtx.explicitSoapOp!.toLowerCase()) || urlCtx.explicitSoapOp;
+      const outcome = await executeSoapOperationWithAdaptation({
+        connector,
+        asmxPath,
+        opName: explicitOpName,
+        schema,
+        fromDate,
+        toDate,
+        conditions: queryConditions,
+        diagnostics,
+      });
+      if (outcome.authRejected) {
+        sawAuthError = true;
+        authCode = outcome.authCode;
+        if (outcome.ntlmChallenge) ntlmChallenge = outcome.ntlmChallenge;
+        break;
+      }
+      if (outcome.rows.length > 0) {
+        bestSummaryRows = outcome.rows;
+        bestSummaryLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+      }
+    }
+
+    // Try full per-call CDR operations when supported (provides rich timelines, hourly charts & recent CDR log)
+    for (const op of callOps) {
+      const outcome = await executeSoapOperationWithAdaptation({
+        connector,
+        asmxPath,
+        opName: op,
+        schema,
+        fromDate,
+        toDate,
+        conditions: /ByCondition/i.test(op) ? callListConditions : [''],
+        diagnostics,
+      });
+      if (outcome.authRejected) {
+        sawAuthError = true;
+        authCode = outcome.authCode;
+        if (outcome.ntlmChallenge) ntlmChallenge = outcome.ntlmChallenge;
+        break;
+      }
+      if (outcome.rows.length > 0) {
+        bestCallRows = outcome.rows;
+        bestCallLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+        break;
+      }
+    }
+
+    if (sawAuthError) break;
+
+    // If per-call CDR operations didn't yield rows (or weren't run for summary ops yet), probe remaining Group/User Query operations
+    if (bestCallRows.length === 0 && bestSummaryRows.length === 0) {
+      for (const op of summaryOps) {
+        const outcome = await executeSoapOperationWithAdaptation({
+          connector,
+          asmxPath,
+          opName: op,
+          schema,
+          fromDate,
+          toDate,
+          conditions: /ByCondition/i.test(op) ? queryConditions : [''],
+          diagnostics,
+        });
+        if (outcome.authRejected) {
           sawAuthError = true;
-          authCode = res.httpCode;
-          diagnostics.push({
-            category: 'cdr_soap',
-            endpoint: `${asmxPath} [${op}]`,
-            ok: false,
-            httpCode: res.httpCode,
-            latencyMs: res.latencyMs,
-            recordCount: 0,
-            error: `HTTP ${res.httpCode}`,
-          });
+          authCode = outcome.authCode;
+          if (outcome.ntlmChallenge) ntlmChallenge = outcome.ntlmChallenge;
           break;
         }
-
-        const hasFault = /<\s*(?:\w+:)?Fault\b/i.test(res.rawText || '');
-        if (!res.ok || hasFault) {
-          const faultMsg =
-            res.rawText.match(/<(?:faultstring|Reason|Text)[^>]*>([\s\S]*?)<\/(?:faultstring|Reason|Text)>/i)?.[1]
-              ?.replace(/<[^>]+>/g, '')
-              .trim() || `HTTP ${res.httpCode}`;
-          diagnostics.push({
-            category: 'cdr_soap',
-            endpoint: `${asmxPath} [${op}]`,
-            ok: false,
-            httpCode: res.httpCode,
-            latencyMs: res.latencyMs,
-            recordCount: 0,
-            error: faultMsg.slice(0, 140),
-          });
-          if (res.httpCode === 404) break;
-          continue;
+        if (outcome.rows.length > 0) {
+          bestSummaryRows = outcome.rows;
+          bestSummaryLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+          break;
         }
-
-        const rows = parseXmlRecordNodes(res.rawText, [
-          'CallRecord',
-          'Table',
-          'Call',
-          'Cdr',
-          'CallInfo',
-          'item',
-        ]);
-        diagnostics.push({
-          category: 'cdr_soap',
-          endpoint: `${asmxPath} [${op}]`,
-          ok: true,
-          httpCode: res.httpCode,
-          latencyMs: res.latencyMs,
-          recordCount: rows.length,
-        });
-        return {
-          ok: true,
-          sourceLabel: `Imagicle Billy Blue SOAP (${asmxPath} -> ${op})`,
-          authRejected: false,
-          authCode: null,
-          rawRows: rows,
-        };
-      } catch (err: any) {
-        diagnostics.push({
-          category: 'cdr_soap',
-          endpoint: `${asmxPath} [${op}]`,
-          ok: false,
-          httpCode: null,
-          latencyMs: 0,
-          recordCount: 0,
-          error: String(err?.message || 'SOAP connection error'),
-        });
       }
+    }
+
+    if (bestCallRows.length > 0 || bestSummaryRows.length > 0) {
+      return {
+        ok: true,
+        sourceLabel: bestCallLabel || bestSummaryLabel,
+        authRejected: false,
+        authCode: null,
+        ntlmChallenge: '',
+        rawRows: bestCallRows.length > 0 ? bestCallRows : bestSummaryRows,
+        summaryRows: bestSummaryRows,
+        summarySourceLabel: bestSummaryLabel,
+      };
+    }
+
+    // If WSDL succeeded on this asmxPath and returned 0 records across valid ops, don't wait probing non-existent paths
+    if (schema && schema.operations.size > 0) {
+      break;
     }
   }
 
@@ -1118,7 +1874,10 @@ async function fetchCdrViaSoap(
     sourceLabel: '',
     authRejected: sawAuthError,
     authCode,
+    ntlmChallenge,
     rawRows: [],
+    summaryRows: [],
+    summarySourceLabel: '',
   };
 }
 
@@ -2024,6 +2783,379 @@ function buildAnalyticsSnapshot(params: {
 }
 
 // ============================================================================
+// Aggregated Group / User Summary Normalization (WsGetGroupQueryByCondition etc.)
+// ============================================================================
+
+interface NormalizedSummaryRow {
+  department: string;
+  userKey: string;
+  userName: string;
+  extension: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalOutboundCalls: number;
+  externalInboundCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  totalCost: number;
+  currency: string;
+}
+
+function normalizeAggregatedSummaryRow(raw: any, idx: number): NormalizedSummaryRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const userName = asStr(
+    getFieldCI(raw, [
+      'userName',
+      'user',
+      'userDisplayName',
+      'fullName',
+      'displayName',
+      'owner',
+      'callerName',
+      'firstNameLastName',
+    ])
+  );
+  const extension = cleanPhoneDigits(
+    asStr(
+      getFieldCI(raw, [
+        'firstExtension',
+        'primaryExtension',
+        'extension',
+        'internalNumber',
+        'phoneNumber',
+        'ext',
+      ])
+    )
+  );
+  const department = asStr(
+    getFieldCI(raw, [
+      'groupName',
+      'group',
+      'departmentName',
+      'department',
+      'dept',
+      'costCenter',
+      'organizationUnit',
+      'description',
+      'name',
+      'label',
+    ])
+  );
+
+  const outboundCalls = Math.round(
+    parseImagicleNumber(
+      getFieldCI(raw, ['outboundCalls', 'outgoingCalls', 'externalOutboundCalls', 'placedCalls', 'outCalls'])
+    )
+  );
+  const inboundCalls = Math.round(
+    parseImagicleNumber(
+      getFieldCI(raw, ['inboundCalls', 'incomingCalls', 'externalInboundCalls', 'receivedCalls', 'inCalls'])
+    )
+  );
+  const internalCalls = Math.round(
+    parseImagicleNumber(getFieldCI(raw, ['internalCalls', 'intraCalls', 'localCalls', 'onNetCalls']))
+  );
+  const externalExplicit = Math.round(
+    parseImagicleNumber(getFieldCI(raw, ['externalCalls', 'offNetCalls']))
+  );
+  const answeredExplicit = Math.round(
+    parseImagicleNumber(getFieldCI(raw, ['answeredCalls', 'connectedCalls', 'completedCalls', 'okCalls']))
+  );
+  const missedCalls = Math.round(
+    parseImagicleNumber(
+      getFieldCI(raw, ['missedCalls', 'unansweredCalls', 'abandonedCalls', 'lostCalls', 'failedCalls', 'noAnswerCalls'])
+    )
+  );
+  const explicitTotal = Math.round(
+    parseImagicleNumber(
+      getFieldCI(raw, ['totalCalls', 'calls', 'callsCount', 'numCalls', 'numberOfCalls', 'callCount', 'count', 'totCalls'])
+    )
+  );
+
+  const totalCalls = Math.max(
+    0,
+    explicitTotal || internalCalls + outboundCalls + inboundCalls || externalExplicit + internalCalls || answeredExplicit + missedCalls
+  );
+  const totalDurationSec = parseImagicleDurationSec(
+    getFieldCI(raw, [
+      'totalDuration',
+      'totalDurationSec',
+      'duration',
+      'durationSec',
+      'talkTime',
+      'conversationDuration',
+      'totDuration',
+      'callDuration',
+    ])
+  );
+  const avgDurationSec = parseImagicleDurationSec(
+    getFieldCI(raw, ['avgDuration', 'averageDuration', 'meanDuration', 'avgCallDuration'])
+  );
+  const maxDurationSec = parseImagicleDurationSec(
+    getFieldCI(raw, ['maxDuration', 'longestCall', 'maxCallDuration'])
+  );
+  const totalCost = parseImagicleNumber(
+    getFieldCI(raw, ['totalCost', 'cost', 'totCost', 'amount', 'price'])
+  );
+  const currency = asStr(getFieldCI(raw, ['currency', 'currencyCode'])) || '';
+
+  if (!department && !userName && !extension && totalCalls === 0 && totalDurationSec === 0 && totalCost === 0) {
+    return null;
+  }
+
+  const answeredCalls =
+    answeredExplicit > 0
+      ? Math.min(totalCalls || answeredExplicit, answeredExplicit)
+      : Math.max(0, totalCalls - missedCalls);
+
+  const externalOut = outboundCalls;
+  const externalIn = inboundCalls > 0 ? inboundCalls : Math.max(0, externalExplicit - externalOut);
+  const resolvedDept = department || (userName ? 'General' : `Group #${idx + 1}`);
+  const userKey = (userName || extension || '').toLowerCase();
+
+  return {
+    department: resolvedDept,
+    userKey,
+    userName: userName || extension || '',
+    extension,
+    totalCalls,
+    answeredCalls,
+    missedCalls,
+    internalCalls,
+    externalOutboundCalls: externalOut,
+    externalInboundCalls: externalIn,
+    totalDurationSec: totalDurationSec || (avgDurationSec > 0 && totalCalls > 0 ? avgDurationSec * totalCalls : 0),
+    avgDurationSec: avgDurationSec || (totalCalls > 0 ? Math.round(totalDurationSec / totalCalls) : 0),
+    maxDurationSec,
+    totalCost,
+    currency,
+  };
+}
+
+function buildAnalyticsSnapshotFromSummaryRows(params: {
+  connector: ExternalApiIntegrationRecord;
+  range: ImagicleTimeRange;
+  fromDate: Date;
+  toDate: Date;
+  apiSourceLabel: string;
+  summaryRows: NormalizedSummaryRow[];
+  lookup: DirectoryLookup;
+  diagnostics: ImagicleEndpointDiagnostic[];
+}): ImagicleOverviewSnapshot {
+  const { summaryRows, lookup } = params;
+
+  let totalCalls = 0;
+  let answeredCalls = 0;
+  let missedCalls = 0;
+  let internalCalls = 0;
+  let externalOutboundCalls = 0;
+  let externalInboundCalls = 0;
+  let totalDurationSec = 0;
+  let maxDurationSec = 0;
+  let totalCost = 0;
+  let currency = '';
+
+  const deptAccum = new Map<
+    string,
+    {
+      department: string;
+      userKeys: Set<string>;
+      topUserKey: string;
+      topUserName: string;
+      topUserCalls: number;
+      totalCalls: number;
+      internalCalls: number;
+      externalOutboundCalls: number;
+      externalInboundCalls: number;
+      answeredCalls: number;
+      missedCalls: number;
+      totalDurationSec: number;
+      totalCost: number;
+    }
+  >();
+
+  const userMap = new Map<string, ImagicleUserSummary>();
+  for (const dir of lookup.users) {
+    ensureUserBucket(userMap, dir.key, dir.displayName, dir.primaryExtension, dir.department, lookup);
+  }
+
+  for (const row of summaryRows) {
+    totalCalls += row.totalCalls;
+    answeredCalls += row.answeredCalls;
+    missedCalls += row.missedCalls;
+    internalCalls += row.internalCalls;
+    externalOutboundCalls += row.externalOutboundCalls;
+    externalInboundCalls += row.externalInboundCalls;
+    totalDurationSec += row.totalDurationSec;
+    if (row.maxDurationSec > maxDurationSec) maxDurationSec = row.maxDurationSec;
+    totalCost += row.totalCost;
+    if (!currency && row.currency) currency = row.currency;
+
+    const deptKey = row.department || 'Unassigned';
+    let d = deptAccum.get(deptKey);
+    if (!d) {
+      d = {
+        department: deptKey,
+        userKeys: new Set<string>(),
+        topUserKey: '',
+        topUserName: '',
+        topUserCalls: -1,
+        totalCalls: 0,
+        internalCalls: 0,
+        externalOutboundCalls: 0,
+        externalInboundCalls: 0,
+        answeredCalls: 0,
+        missedCalls: 0,
+        totalDurationSec: 0,
+        totalCost: 0,
+      };
+      deptAccum.set(deptKey, d);
+    }
+    d.totalCalls += row.totalCalls;
+    d.internalCalls += row.internalCalls;
+    d.externalOutboundCalls += row.externalOutboundCalls;
+    d.externalInboundCalls += row.externalInboundCalls;
+    d.answeredCalls += row.answeredCalls;
+    d.missedCalls += row.missedCalls;
+    d.totalDurationSec += row.totalDurationSec;
+    d.totalCost += row.totalCost;
+
+    if (row.userKey) {
+      d.userKeys.add(row.userKey);
+      if (row.totalCalls > d.topUserCalls) {
+        d.topUserCalls = row.totalCalls;
+        d.topUserKey = row.userKey;
+        d.topUserName = row.userName;
+      }
+      const bucket = ensureUserBucket(
+        userMap,
+        row.userKey,
+        row.userName,
+        row.extension,
+        deptKey,
+        lookup
+      );
+      bucket.totalCalls += row.totalCalls;
+      bucket.outboundCalls += row.externalOutboundCalls + row.internalCalls;
+      bucket.internalOutboundCalls += row.internalCalls;
+      bucket.externalOutboundCalls += row.externalOutboundCalls;
+      bucket.inboundCalls += row.externalInboundCalls;
+      bucket.externalInboundCalls += row.externalInboundCalls;
+      bucket.answeredInboundCalls += Math.max(0, row.externalInboundCalls - row.missedCalls);
+      bucket.missedInboundCalls += row.missedCalls;
+      bucket.totalDurationSec += row.totalDurationSec;
+      bucket.outboundDurationSec += row.totalDurationSec;
+      if (row.maxDurationSec > bucket.maxDurationSec) bucket.maxDurationSec = row.maxDurationSec;
+      bucket.totalCost += row.totalCost;
+    }
+  }
+
+  const externalCalls = externalOutboundCalls + externalInboundCalls;
+  const usersList = Array.from(userMap.values())
+    .filter((u) => u.totalCalls > 0 || lookup.users.length > 0)
+    .map((u) => ({
+      ...u,
+      missedRatePct:
+        u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
+      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+    }));
+  const activeUsers = usersList.filter((u) => u.totalCalls > 0);
+
+  const departmentStats: ImagicleDepartmentSummary[] = Array.from(deptAccum.values())
+    .map((d) => ({
+      department: d.department,
+      userCount: d.userKeys.size,
+      totalCalls: d.totalCalls,
+      internalCalls: d.internalCalls,
+      externalOutboundCalls: d.externalOutboundCalls,
+      externalInboundCalls: d.externalInboundCalls,
+      answeredCalls: d.answeredCalls,
+      missedCalls: d.missedCalls,
+      missedRatePct: d.totalCalls > 0 ? Math.round((d.missedCalls / d.totalCalls) * 1000) / 10 : 0,
+      totalDurationSec: d.totalDurationSec,
+      avgDurationSec: d.totalCalls > 0 ? Math.round(d.totalDurationSec / d.totalCalls) : 0,
+      totalCost: Math.round(d.totalCost * 100) / 100,
+      topUserKey: d.topUserKey,
+      topUserName: d.topUserName,
+    }))
+    .sort((a, b) => b.totalCalls - a.totalCalls);
+
+  const hourBuckets: ImagicleHourlyPoint[] = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+    totalCalls: 0,
+    answeredCalls: 0,
+    missedCalls: 0,
+    internalCalls: 0,
+    externalCalls: 0,
+  }));
+  const weekdayBuckets: ImagicleWeekdayPoint[] = Array.from({ length: 7 }, (_, dayIndex) => ({
+    dayIndex,
+    totalCalls: 0,
+    missedCalls: 0,
+    internalCalls: 0,
+    externalCalls: 0,
+  }));
+  const durationBuckets: ImagicleDurationBucket[] = (['lt1m', '1to5m', '5to15m', 'gt15m'] as const).map(
+    (bucketKey) => ({ bucketKey, count: 0, pct: 0 })
+  );
+
+  return {
+    connectorId: params.connector.id,
+    connectorSlug: params.connector.slug,
+    connectorName: params.connector.name,
+    connectorBaseUrl: params.connector.baseUrl,
+    collectedAt: new Date().toISOString(),
+    range: params.range,
+    fromIso: params.fromDate.toISOString(),
+    toIso: params.toDate.toISOString(),
+    apiSourceLabel: params.apiSourceLabel,
+    totalRawCallsFetched: totalCalls,
+    isSummaryOnly: true,
+    summary: {
+      totalCalls,
+      answeredCalls,
+      missedCalls,
+      answerRatePct: totalCalls > 0 ? Math.round((answeredCalls / totalCalls) * 1000) / 10 : 0,
+      missedRatePct: totalCalls > 0 ? Math.round((missedCalls / totalCalls) * 1000) / 10 : 0,
+      internalCalls,
+      externalCalls,
+      externalOutboundCalls,
+      externalInboundCalls,
+      totalDurationSec,
+      avgDurationSec: totalCalls > 0 ? Math.round(totalDurationSec / totalCalls) : 0,
+      maxDurationSec,
+      totalCost: Math.round(totalCost * 100) / 100,
+      currency,
+      uniqueUsersCount: activeUsers.length,
+      uniqueDepartmentsCount: departmentStats.length,
+      peakWeek: null,
+      peakHour: null,
+    },
+    topCallees: [...activeUsers].filter((u) => u.inboundCalls > 0).sort((a, b) => b.inboundCalls - a.inboundCalls).slice(0, 25),
+    topInternalCallers: [...activeUsers].filter((u) => u.internalOutboundCalls > 0).sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls).slice(0, 25),
+    topExternalCallers: [...activeUsers].filter((u) => u.externalOutboundCalls > 0).sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls).slice(0, 25),
+    topCallers: [...activeUsers].filter((u) => u.outboundCalls > 0).sort((a, b) => b.outboundCalls - a.outboundCalls).slice(0, 25),
+    highestMissedUsers: [...activeUsers].filter((u) => u.missedInboundCalls > 0).sort((a, b) => b.missedRatePct - a.missedRatePct || b.missedInboundCalls - a.missedInboundCalls).slice(0, 30),
+    departmentStats,
+    weeklyTrend: [],
+    dailyTrend: [],
+    hourlyDistribution: hourBuckets,
+    weekdayDistribution: weekdayBuckets,
+    durationBuckets,
+    topExternalNumbers: [],
+    users: [...usersList].sort((a, b) => b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName)),
+    recentCalls: [],
+    diagnostics: params.diagnostics,
+    noEndpointMatched: false,
+  };
+}
+
+// ============================================================================
 // Public Service Functions
 // ============================================================================
 
@@ -2039,7 +3171,7 @@ async function collectImagicleBundleInternal(params: {
   if (!connector) {
     throw new Error(`Imagicle connector "${params.connectorId}" was not found.`);
   }
-  if (!connector.enabled || connector.provider !== 'imagicle') {
+  if (!isImagicleConnectorRecord(connector)) {
     throw new Error(`Connector "${connector.name}" is disabled or not an Imagicle provider.`);
   }
 
@@ -2056,46 +3188,131 @@ async function collectImagicleBundleInternal(params: {
   }
 
   const diagnostics: ImagicleEndpointDiagnostic[] = [];
+  const urlCtx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath, params.endpointOverride);
+  const prefersSoapFirst =
+    urlCtx.isSoapUrl ||
+    (connector.tags || []).some((t) => /^(?:soap|asmx|wsdl|billyblue)\b/i.test(t.trim())) ||
+    /SOAP\/ASMX/i.test(connector.lastTestMessage || '');
 
-  // 1. Fetch Users Directory in parallel or first for extension/department enrichment
-  const lookup = await fetchImagicleUsersDirectory(connector, diagnostics);
+  // 1. Fetch Users Directory (prefer SOAP on legacy ASMX endpoints; REST on UCX WebAPI endpoints)
+  let dirUsers: ImagicleDirectoryUser[] = [];
+  if (prefersSoapFirst) {
+    const soapAsmxList = [
+      ...(urlCtx.explicitAsmxPath ? [urlCtx.explicitAsmxPath] : []),
+      '/fwbib/WsPublicServices.asmx',
+      '/fw/Apps/BillyBlue/WsPublicServices.asmx',
+    ];
+    dirUsers = await fetchUsersViaSoap(connector, soapAsmxList, diagnostics);
+  }
+  const restLookup =
+    prefersSoapFirst && dirUsers.length > 0
+      ? null
+      : prefersSoapFirst
+      ? null // Avoid delaying 5x12s on legacy ASMX servers; REST directory tried below only if REST CDR fallback triggers
+      : await fetchImagicleUsersDirectory(connector, diagnostics);
 
-  // 2. Fetch Call Records (UCX Suite 2025.6.2 / Modern REST first -> Billy Blue SOAP fallback)
+  let lookup: DirectoryLookup = restLookup || {
+    users: dirUsers,
+    byExt: new Map(),
+    byUser: new Map(),
+    byName: new Map(),
+  };
+  if (!restLookup && dirUsers.length > 0) {
+    for (const u of dirUsers) {
+      if (u.username) lookup.byUser.set(u.username.toLowerCase(), u);
+      if (u.displayName) lookup.byName.set(u.displayName.toLowerCase(), u);
+      for (const ext of u.extensions) {
+        if (ext) lookup.byExt.set(ext.toLowerCase(), u);
+      }
+    }
+  }
+
+  // 2. Fetch Call Records (adaptive ordering: SOAP-first for .asmx URLs, REST-first for UCX Suite 2025.x)
   let rawRows: any[] = [];
+  let summaryRowsRaw: any[] = [];
   let sourceLabel = '';
   let noEndpointMatched = false;
 
-  const restResult = await fetchCdrViaRest(
-    connector,
-    win.fromDate,
-    win.toDate,
-    diagnostics,
-    params.endpointOverride
-  );
-
-  if (restResult.ok) {
-    rawRows = restResult.rawRows;
-    sourceLabel = restResult.sourceLabel;
-  } else {
+  if (prefersSoapFirst) {
     const soapResult = await fetchCdrViaSoap(
       connector,
       win.fromDate,
       win.toDate,
-      diagnostics
+      diagnostics,
+      params.endpointOverride
     );
     if (soapResult.ok) {
       rawRows = soapResult.rawRows;
+      summaryRowsRaw = soapResult.summaryRows;
       sourceLabel = soapResult.sourceLabel;
-    } else if (restResult.authRejected || soapResult.authRejected) {
-      const code = restResult.authCode || soapResult.authCode || 401;
+    } else if (soapResult.authRejected) {
+      const code = soapResult.authCode || 401;
+      const ntlmNote = soapResult.ntlmChallenge
+        ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS for ${urlCtx.explicitAsmxPath || '/fwbib/WsPublicServices.asmx'} or enter valid credentials.)`
+        : '';
       throw new Error(
         code === 403
-          ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics & WebAPI permissions enabled.`
-          : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.`
+          ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics / WebAPI permissions.${ntlmNote}`
+          : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
       );
     } else {
-      noEndpointMatched = true;
-      sourceLabel = 'No matching CDR endpoint responded (see diagnostics)';
+      // Fallback to REST in case IIS also exposes WebAPI on the same host
+      const restResult = await fetchCdrViaRest(
+        connector,
+        win.fromDate,
+        win.toDate,
+        diagnostics,
+        params.endpointOverride
+      );
+      if (restResult.ok) {
+        rawRows = restResult.rawRows;
+        sourceLabel = restResult.sourceLabel;
+        if (lookup.users.length === 0) {
+          lookup = await fetchImagicleUsersDirectory(connector, diagnostics);
+        }
+      } else {
+        noEndpointMatched = true;
+        sourceLabel = 'No matching CDR / SOAP endpoint responded (see diagnostics)';
+      }
+    }
+  } else {
+    const restResult = await fetchCdrViaRest(
+      connector,
+      win.fromDate,
+      win.toDate,
+      diagnostics,
+      params.endpointOverride
+    );
+
+    if (restResult.ok) {
+      rawRows = restResult.rawRows;
+      sourceLabel = restResult.sourceLabel;
+    } else {
+      const soapResult = await fetchCdrViaSoap(
+        connector,
+        win.fromDate,
+        win.toDate,
+        diagnostics,
+        params.endpointOverride
+      );
+      if (soapResult.ok) {
+        rawRows = soapResult.rawRows;
+        summaryRowsRaw = soapResult.summaryRows;
+        sourceLabel = soapResult.sourceLabel;
+      } else if (restResult.authRejected || soapResult.authRejected) {
+        const code = restResult.authCode || soapResult.authCode || 401;
+        const ntlmNote = soapResult.ntlmChallenge
+          ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS.)`
+          : '';
+        throw new Error(
+          code === 403
+            ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics & WebAPI permissions enabled.${ntlmNote}`
+            : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
+        );
+      } else {
+        noEndpointMatched = true;
+        sourceLabel = 'No matching CDR endpoint responded (see diagnostics)';
+      }
     }
   }
 
@@ -2117,17 +3334,51 @@ async function collectImagicleBundleInternal(params: {
 
   const normalizedCalls = Array.from(dedup.values()).sort((a, b) => b.startedAtMs - a.startedAtMs);
 
-  const snapshot = buildAnalyticsSnapshot({
-    connector,
-    range: win.range,
-    fromDate: win.fromDate,
-    toDate: win.toDate,
-    apiSourceLabel: sourceLabel,
-    calls: normalizedCalls,
-    lookup,
-    diagnostics,
-    noEndpointMatched,
-  });
+  let snapshot: ImagicleOverviewSnapshot;
+  if (normalizedCalls.length === 0 && (rawRows.length > 0 || summaryRowsRaw.length > 0)) {
+    // Endpoint (such as WsGetGroupQueryByCondition / WsGetUserQueryByCondition) returned aggregated summary rows without per-call StartTime
+    const sourceRows = summaryRowsRaw.length > 0 ? summaryRowsRaw : rawRows;
+    const parsedSummaryRows = sourceRows
+      .map((r, idx) => normalizeAggregatedSummaryRow(r, idx))
+      .filter((r): r is NormalizedSummaryRow => r !== null);
+
+    if (parsedSummaryRows.length > 0) {
+      snapshot = buildAnalyticsSnapshotFromSummaryRows({
+        connector,
+        range: win.range,
+        fromDate: win.fromDate,
+        toDate: win.toDate,
+        apiSourceLabel: sourceLabel,
+        summaryRows: parsedSummaryRows,
+        lookup,
+        diagnostics,
+      });
+    } else {
+      snapshot = buildAnalyticsSnapshot({
+        connector,
+        range: win.range,
+        fromDate: win.fromDate,
+        toDate: win.toDate,
+        apiSourceLabel: sourceLabel,
+        calls: [],
+        lookup,
+        diagnostics,
+        noEndpointMatched,
+      });
+    }
+  } else {
+    snapshot = buildAnalyticsSnapshot({
+      connector,
+      range: win.range,
+      fromDate: win.fromDate,
+      toDate: win.toDate,
+      apiSourceLabel: sourceLabel,
+      calls: normalizedCalls,
+      lookup,
+      diagnostics,
+      noEndpointMatched,
+    });
+  }
 
   const bundle: CachedImagicleBundle = {
     snapshot,
