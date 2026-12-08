@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.574.2';
+export const APP_VERSION = '1.575.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.575.0',
+    releaseDate: '2026-12-08',
+    type: 'minor',
+    title: 'افزودن بازه‌های زمانی جدید به Saved Filter Views و تب جامع ریپورت تیکتینگ (Report) با نمودارهای میله‌ای/خطی، مقایسه کارشناسان و خروجی HTML/PDF/CSV',
+    title_en: 'Add Extended Date Range Presets to Saved Filter Views & Comprehensive ManageEngine SDP Ticketing Report Tab with Charts, Multi-User Comparison & Styled Export',
+    changes: [
+      'افزودن بازه‌های زمانی **`دیروز`** (`yesterday`)، **`۱۴ روز گذشته`** (`14d`)، **`۹۰ روز گذشته`** (`90d`)، **`۱۸۰ روز گذشته`** (`180d`) و **`یک سال گذشته`** (`1y`) به بخش فیلتر تاریخ و **`Saved Filter Views`** در صفحه تیکتینگ (`ManageEngineSdpView.tsx`) همراه با همگام‌سازی کامل با PostgreSQL.',
+      'ایجاد تب جدید **`ریپورت` (`Report`)** در کنار **`صف تیکت‌ها` (`Tickets Queue`)** و اندپوینت **`POST /api/manageengine-sdp/reports/tickets`** در **`server/manageEngineSdpService.ts`** و **`server/routes.ts`** برای محاسبه دقیق و زنده شاخص‌ها از داده‌های واقعی ManageEngine SDP.',
+      'محاسبه و نمایش شاخص‌های کامل عملیاتی: تعداد کل تیکت‌های ورودی کل کارشناسان ICT، سرانه تیکت به ازای تعداد نفرات ICT (مبتنی بر تکنسین‌های انتخاب‌شده با امکان تنظیم دستی سرانه)، میانگین ورود روزانه و ساعتی (`00:00–23:00`)، تعداد و سهم تیکت‌های نفرات انتخاب‌شده، میانگین بستن تیکت در ماه، تعداد تیکت‌های مرتفع‌شده و میانگین زمان حل، زمان تا اولین پاسخ و اولین تغییر وضعیت، تیکت‌های دوباره باز شده (**Reopened**)، پرتایم‌ترین تیکت‌ها، برترین کارشناس تایم‌لاگ با اختلاف دقیق و درصد پوشش تایم‌لاگ.',
+      'استخراج و نمایش شاخص‌های نظرسنجی (**CSAT**): درصد مشارکت در نظرسنجی از کل تیکت‌ها و تفکیک درصد رضایت و عدم رضایت به‌همراه شماره تیکت‌های قابل کلیک (و شفاف‌سازی دقیق در صورت نبود مسیر REST نظرسنجی روی سرور بدون تولید هیچ داده جعلی).',
+      'افزودن نمودارهای تعاملی **میله‌ای و خطی SVG** (روند روزانه، توزیع ساعتی ۲۴ ساعته، بستن ماهانه و مقایسه تکنسین‌ها)، فعال‌سازی خودکار **حالت مقایسه‌ای چندکاربره** هنگام انتخاب ۲ یا چند تکنسین، و تولید و دانلود **گزارش زیبای HTML** (حاوی نمودارهای SVG و جداول کامل)، چاپ **PDF** و خروجی **CSV** در **`src/utils/manageEngineSdpReportExport.ts`**.'
+    ],
+    changes_en: [
+      'Added **`Yesterday`** (`yesterday`), **`Last 14 Days`** (`14d`), **`Last 90 Days`** (`90d`), **`Last 180 Days`** (`180d`), and **`Last 1 Year`** (`1y`) date range presets to the ManageEngine ServiceDesk Plus Ticketing filter toolbar and **`Saved Filter Views`** (`ManageEngineSdpView.tsx`) with persistent PostgreSQL filter state support.',
+      'Implemented the new **`Report`** workspace tab alongside **`Tickets Queue`** and the backend **`POST /api/manageengine-sdp/reports/tickets`** endpoint (`server/manageEngineSdpService.ts`, `server/routes.ts`) delivering authentic analytics strictly derived from live SDP tickets, conversations, worklogs, `_history`, and survey records.',
+      'Added full operational analytics: total incoming tickets across all ICT technicians, dynamic per-capita ticket ratio per ICT headcount, daily & 24-hour (`00:00–23:00`) incoming breakdown, selected-technician ticket share, monthly closure average, resolved count & mean resolution time, `Created -> First Response` and `Created -> First Status Change` latencies, reopened tickets list, top time-consuming tickets, worklog leader delta, and per-technician worklog coverage percentage.',
+      'Added authentic **CSAT survey analytics** (overall & resolved participation rate plus per-technician satisfied/dissatisfied percentages with clickable `#ID` ticket badges, transparently surfacing unsupported SDP builds with zero synthetic ratings).',
+      'Built interactive SVG **Bar & Line charts** (Daily, Hourly, Monthly, Technician comparison), automatic **Multi-Technician Comparison Mode** when 2 or more technicians are selected, and standalone styled **HTML Report** (with embedded SVG charts), **Print/PDF**, and UTF-8 BOM **CSV** exports in **`src/utils/manageEngineSdpReportExport.ts`**.'
+    ]
+  },
   {
     version: '1.574.2',
     releaseDate: '2026-12-08',

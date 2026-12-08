@@ -1,0 +1,687 @@
+import {
+  ManageEngineSdpDateRangePreset,
+  SdpReportTechnicianMetric,
+  SdpReportTicketMetric,
+  SdpTicketsReportPayload,
+} from '../types';
+import { printHtmlViaHiddenFrame } from './manageEngineAssetsReportExport';
+
+export function formatReportDuration(ms: number | null | undefined, isEn: boolean): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) {
+    return '—';
+  }
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec === 0) return isEn ? '0m' : '۰ دقیقه';
+  if (totalSec < 60) return isEn ? `${totalSec}s` : `${totalSec} ثانیه`;
+  const totalMin = Math.floor(totalSec / 60);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(isEn ? `${days}d` : `${days} روز`);
+  if (hours > 0) parts.push(isEn ? `${hours}h` : `${hours} ساعت`);
+  if (mins > 0 && days === 0) parts.push(isEn ? `${mins}m` : `${mins} دقیقه`);
+  return parts.join(' ') || (isEn ? '< 1m' : 'کمتر از ۱ دقیقه');
+}
+
+export function getDatePresetLabel(
+  preset: ManageEngineSdpDateRangePreset,
+  isEn: boolean
+): string {
+  switch (preset) {
+    case 'all':
+      return isEn ? 'All Dates' : 'همه تاریخ‌ها';
+    case 'today':
+      return isEn ? 'Today' : 'امروز';
+    case 'yesterday':
+      return isEn ? 'Yesterday' : 'دیروز';
+    case '7d':
+      return isEn ? 'Last 7 Days' : '۷ روز گذشته';
+    case '14d':
+      return isEn ? 'Last 14 Days' : '۱۴ روز گذشته';
+    case '30d':
+      return isEn ? 'Last 30 Days' : '۳۰ روز گذشته';
+    case '90d':
+      return isEn ? 'Last 90 Days' : '۹۰ روز گذشته';
+    case '180d':
+      return isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته';
+    case '1y':
+      return isEn ? 'Last 1 Year' : 'یک سال گذشته';
+    case 'custom':
+      return isEn ? 'Custom Range' : 'بازه دلخواه';
+    default:
+      return String(preset);
+  }
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeCsvCell(raw: unknown): string {
+  const s = String(raw ?? '').replace(/\r?\n/g, ' ');
+  if (/[",]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function fmtNum(val: number, isEn: boolean, decimals = 0): string {
+  if (!Number.isFinite(val)) return '0';
+  return val.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+function fmtIsoDateTime(iso: string | null | undefined, isEn: boolean): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(isEn ? 'en-US' : 'fa-IR', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function buildSvgDualBarChart(params: {
+  items: Array<{ label: string; primary: number; secondary?: number }>;
+  primaryColor: string;
+  secondaryColor?: string;
+  primaryLabel: string;
+  secondaryLabel?: string;
+  width?: number;
+  height?: number;
+}): string {
+  const width = params.width || 760;
+  const height = params.height || 210;
+  const padL = 38;
+  const padR = 14;
+  const padT = 16;
+  const padB = 34;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const items = params.items.slice(0, 48);
+  if (items.length === 0) {
+    return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="#64748b" font-size="12">—</text></svg>`;
+  }
+
+  const maxVal = Math.max(
+    1,
+    ...items.map((i) => Math.max(i.primary, i.secondary || 0))
+  );
+  const slotW = plotW / items.length;
+  const hasSecondary = items.some((i) => i.secondary !== undefined);
+  const barW = hasSecondary
+    ? Math.max(3, Math.min(18, (slotW * 0.68) / 2))
+    : Math.max(4, Math.min(26, slotW * 0.68));
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((ratio) => {
+      const y = padT + plotH * (1 - ratio);
+      const val = Math.round(maxVal * ratio);
+      return `<line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">${val}</text>`;
+    })
+    .join('');
+
+  const labelStep = Math.max(1, Math.ceil(items.length / 10));
+  const bars = items
+    .map((item, idx) => {
+      const cx = padL + idx * slotW + slotW / 2;
+      const h1 = (item.primary / maxVal) * plotH;
+      const y1 = padT + plotH - h1;
+      const x1 = hasSecondary ? cx - barW - 1 : cx - barW / 2;
+      let out = `<rect x="${x1.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h1).toFixed(1)}" rx="2" fill="${params.primaryColor}"/>`;
+      if (hasSecondary) {
+        const v2 = item.secondary || 0;
+        const h2 = (v2 / maxVal) * plotH;
+        const y2 = padT + plotH - h2;
+        const x2 = cx + 1;
+        out += `<rect x="${x2.toFixed(1)}" y="${y2.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h2).toFixed(1)}" rx="2" fill="${params.secondaryColor || '#10b981'}"/>`;
+      }
+      if (idx % labelStep === 0 || idx === items.length - 1) {
+        out += `<text x="${cx.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="#475569" font-size="9" font-family="monospace">${escapeHtml(item.label.slice(-5))}</text>`;
+      }
+      return out;
+    })
+    .join('');
+
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" xmlns="http://www.w3.org/2000/svg">${gridLines}${bars}</svg>`;
+}
+
+export function buildSdpTicketsReportHtml(
+  report: SdpTicketsReportPayload,
+  isEn: boolean
+): string {
+  const dir = isEn ? 'ltr' : 'rtl';
+  const lang = isEn ? 'en' : 'fa';
+  const title = isEn
+    ? `ManageEngine ServiceDesk Plus — Ticketing Analytics Report`
+    : `گزارش جامع تحلیلی تیکتینگ — ManageEngine ServiceDesk Plus`;
+
+  const techRows =
+    report.isComparisonMode || report.selectedTechnicians.length > 0
+      ? report.selectedTechnicianMetrics
+      : report.technicianMetrics;
+
+  const dailySvg = buildSvgDualBarChart({
+    items: report.dailySeries.map((d) => ({
+      label: d.label,
+      primary: report.selectedTechnicians.length > 0 ? d.selectedIncomingCount : d.incomingCount,
+      secondary: report.selectedTechnicians.length > 0 ? d.selectedResolvedCount : d.resolvedCount,
+    })),
+    primaryColor: '#0d9488',
+    secondaryColor: '#0284c7',
+    primaryLabel: isEn ? 'Incoming' : 'ورودی',
+    secondaryLabel: isEn ? 'Resolved' : 'حل‌شده',
+  });
+
+  const hourlySvg = buildSvgDualBarChart({
+    items: report.hourlySeries.map((h) => ({
+      label: h.label,
+      primary: report.selectedTechnicians.length > 0 ? h.selectedIncomingCount : h.incomingCount,
+    })),
+    primaryColor: '#6366f1',
+    primaryLabel: isEn ? 'Tickets/Hour' : 'تیکت در ساعت',
+  });
+
+  const monthlySvg = buildSvgDualBarChart({
+    items: report.monthlySeries.map((m) => ({
+      label: m.monthKey,
+      primary: m.incomingCount,
+      secondary:
+        report.selectedTechnicians.length > 0 ? m.selectedResolvedClosedCount : m.resolvedClosedCount,
+    })),
+    primaryColor: '#0f766e',
+    secondaryColor: '#16a34a',
+    primaryLabel: isEn ? 'Incoming' : 'ورودی ماهانه',
+    secondaryLabel: isEn ? 'Closed/Resolved' : 'بسته/حل‌شده',
+    height: 190,
+  });
+
+  const renderTechRow = (t: SdpReportTechnicianMetric) => `
+    <tr>
+      <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
+      <td class="num">${fmtNum(t.totalTickets, isEn)} <span class="muted">(${fmtNum(t.sharePct, isEn, 1)}%)</span></td>
+      <td class="num">${fmtNum(t.resolvedCount, isEn)} <span class="muted">(${fmtNum(t.resolutionRatePct, isEn, 1)}%)</span></td>
+      <td class="num">${escapeHtml(formatReportDuration(t.avgResolutionMs, isEn))}</td>
+      <td class="num">${escapeHtml(formatReportDuration(t.avgFirstResponseLatencyMs, isEn))}</td>
+      <td class="num">${escapeHtml(formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn))}</td>
+      <td class="num">${fmtNum(t.totalWorklogEntries, isEn)} (${escapeHtml(formatReportDuration(t.totalWorklogTimeMs, isEn))})</td>
+      <td class="num">${fmtNum(t.worklogCoveragePct, isEn, 1)}% <span class="muted">(${t.ticketsWithWorklogCount}/${t.totalTickets})</span></td>
+      <td class="num">${fmtNum(t.reopenedCount, isEn)}</td>
+      <td class="num">${t.surveyCount > 0 ? `${fmtNum(t.satisfiedPct, isEn, 1)}% / ${fmtNum(t.dissatisfiedPct, isEn, 1)}% (${t.surveyCount})` : '0 (—)'}</td>
+    </tr>
+  `;
+
+  const renderTopTimeRow = (tk: SdpReportTicketMetric) => `
+    <tr>
+      <td class="mono">#${escapeHtml(tk.displayId)}</td>
+      <td>${escapeHtml(tk.subject)}</td>
+      <td>${escapeHtml(tk.technicianName)}</td>
+      <td>${escapeHtml(tk.statusName)}</td>
+      <td class="num">${fmtNum(tk.worklogEntriesCount, isEn)}</td>
+      <td class="num"><strong>${escapeHtml(formatReportDuration(tk.effectiveTimeSpentMs, isEn))}</strong></td>
+      <td class="num">${escapeHtml(formatReportDuration(tk.resolutionDurationMs, isEn))}</td>
+      <td class="num">${escapeHtml(formatReportDuration(tk.firstResponseLatencyMs, isEn))}</td>
+      <td class="num">${escapeHtml(formatReportDuration(tk.firstStatusChangeLatencyMs, isEn))}</td>
+    </tr>
+  `;
+
+  const renderSurveyRow = (t: SdpReportTechnicianMetric) => `
+    <tr>
+      <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
+      <td class="num">${fmtNum(t.surveyCount, isEn)}</td>
+      <td class="num" style="color:#047857;font-weight:700">${fmtNum(t.satisfiedPct, isEn, 1)}% (${fmtNum(t.satisfiedCount, isEn)})</td>
+      <td class="mono">${t.satisfiedTicketIds.length ? t.satisfiedTicketIds.map((id) => `#${escapeHtml(id)}`).join(', ') : '—'}</td>
+      <td class="num" style="color:#be123c;font-weight:700">${fmtNum(t.dissatisfiedPct, isEn, 1)}% (${fmtNum(t.dissatisfiedCount, isEn)})</td>
+      <td class="mono">${t.dissatisfiedTicketIds.length ? t.dissatisfiedTicketIds.map((id) => `#${escapeHtml(id)}`).join(', ') : '—'}</td>
+    </tr>
+  `;
+
+  const wlLeader = report.worklogLeaderByEntries.leader;
+  const wlRunner = report.worklogLeaderByEntries.runnerUp;
+
+  return `<!DOCTYPE html>
+<html lang="${lang}" dir="${dir}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Vazirmatn", "Segoe UI", Tahoma, Arial, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      font-size: 12px;
+      line-height: 1.55;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    .header {
+      background: linear-gradient(135deg, #0f172a 0%, #134e4a 100%);
+      color: #f8fafc;
+      padding: 22px 26px;
+      border-radius: 14px;
+      margin-bottom: 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .header h1 { margin: 0 0 6px 0; font-size: 19px; font-weight: 800; }
+    .header .meta { font-size: 11px; color: #cbd5e1; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 900px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .kpi {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 13px 15px;
+    }
+    .kpi-label { font-size: 11px; color: #64748b; font-weight: 600; }
+    .kpi-value { font-size: 21px; font-weight: 800; margin-top: 4px; color: #0f172a; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 10.5px; color: #475569; margin-top: 4px; }
+    .section {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      break-inside: avoid;
+    }
+    .section h2 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      border-bottom: 1px solid #f1f5f9;
+      padding-bottom: 8px;
+    }
+    .charts-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 900px) {
+      .charts-row { grid-template-columns: 1fr; }
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    th, td {
+      padding: 7px 8px;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: start;
+      vertical-align: top;
+    }
+    th {
+      background: #f8fafc;
+      color: #475569;
+      font-weight: 700;
+      font-size: 10.5px;
+      text-transform: uppercase;
+    }
+    .num { text-align: end; font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }
+    .muted { color: #64748b; font-weight: 400; }
+    .note {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 11px;
+      margin-bottom: 16px;
+    }
+    @media print {
+      body { padding: 0; background: #fff; }
+      .section, .kpi { box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>${escapeHtml(title)}</h1>
+        <div class="meta">
+          ${escapeHtml(report.connector.name)} (${escapeHtml(report.connector.baseUrl)}) ·
+          ${isEn ? 'Date Range:' : 'بازه زمانی:'} <strong>${escapeHtml(getDatePresetLabel(report.dateRangePreset, isEn))}</strong>
+          (${fmtNum(report.rangeDays, isEn)} ${isEn ? 'days' : 'روز'} / ${fmtNum(report.rangeMonths, isEn, 1)} ${isEn ? 'months' : 'ماه'})
+          ${
+            report.selectedTechnicians.length > 0
+              ? ` · ${isEn ? 'Technicians:' : 'کارشناسان:'} <strong>${escapeHtml(report.selectedTechnicians.join(', '))}</strong>`
+              : ` · ${isEn ? 'Scope: All Technicians' : 'محدوده: همه کارشناسان'}`
+          }
+          ${report.isComparisonMode ? ` · <strong>${isEn ? 'Comparison Mode' : 'حالت مقایسه‌ای'}</strong>` : ''}
+        </div>
+      </div>
+      <div class="meta">
+        <div>${isEn ? 'Generated:' : 'زمان تهیه گزارش:'} ${escapeHtml(fmtIsoDateTime(report.generatedAt, isEn))}</div>
+        <div>${isEn ? 'Analyzed Tickets:' : 'تیکت‌های بررسی‌شده:'} ${fmtNum(report.inRangeAllCount, isEn)}</div>
+      </div>
+    </div>
+
+    ${
+      !report.capabilities.surveyApiSupported
+        ? `<div class="note">${escapeHtml(isEn ? report.capabilities.surveySourceNote : report.capabilities.surveySourceNoteFa)}</div>`
+        : ''
+    }
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Total Incoming (All Staff)' : 'کل تیکت‌های ورودی (همه)'}</div>
+        <div class="kpi-value">${fmtNum(report.summary.totalAllIncoming, isEn)}</div>
+        <div class="kpi-sub">${isEn ? 'Daily Avg:' : 'میانگین روزانه:'} ${fmtNum(report.summary.avgTicketsPerDay, isEn, 2)}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Per-Capita / ICT Staff' : 'سرانه به ازای نفر ICT'}</div>
+        <div class="kpi-value">${fmtNum(report.summary.perCapitaAllTickets, isEn, 2)}</div>
+        <div class="kpi-sub">${isEn ? `Staff count: ${report.ictStaffHeadcount}` : `تعداد نفرات ICT: ${fmtNum(report.ictStaffHeadcount, isEn)}`}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Selected Technician(s)' : 'تیکت‌های نفرات انتخاب‌شده'}</div>
+        <div class="kpi-value">${fmtNum(report.summary.selectedTechTotal, isEn)}</div>
+        <div class="kpi-sub">${fmtNum(report.summary.selectedTechSharePct, isEn, 1)}% ${isEn ? 'of incoming' : 'از کل ورودی'} · ${fmtNum(report.summary.totalResolvedClosedSelected, isEn)} ${isEn ? 'resolved' : 'مرتفع'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Monthly Closed Avg' : 'میانگین بستن در ماه'}</div>
+        <div class="kpi-value">${fmtNum(report.summary.avgMonthlyClosedAll, isEn, 1)}</div>
+        <div class="kpi-sub">${isEn ? 'Selected avg:' : 'میانگین انتخابی:'} ${fmtNum(report.summary.avgMonthlyClosedSelected, isEn, 1)}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Avg Resolution Time' : 'میانگین زمان حل تیکت'}</div>
+        <div class="kpi-value" style="font-size:16px">${escapeHtml(formatReportDuration(report.summary.avgResolutionMsSelected ?? report.summary.avgResolutionMsAll, isEn))}</div>
+        <div class="kpi-sub">${isEn ? 'All staff avg:' : 'میانگین کل:'} ${escapeHtml(formatReportDuration(report.summary.avgResolutionMsAll, isEn))}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Arrival -> First Response / Status' : 'ورود تا پاسخ / تغییر وضعیت'}</div>
+        <div class="kpi-value" style="font-size:15px">${escapeHtml(formatReportDuration(report.summary.avgFirstResponseLatencyMsSelected ?? report.summary.avgFirstResponseLatencyMsAll, isEn))} / ${escapeHtml(formatReportDuration(report.summary.avgFirstStatusChangeLatencyMsSelected ?? report.summary.avgFirstStatusChangeLatencyMsAll, isEn))}</div>
+        <div class="kpi-sub">${isEn ? 'Response vs Status change latency' : 'تاخیر اولین پاسخ / اولین تغییر وضعیت'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Survey Participation' : 'مشارکت در نظرسنجی'}</div>
+        <div class="kpi-value">${fmtNum(report.summary.surveyParticipationAllPct, isEn, 1)}%</div>
+        <div class="kpi-sub">${fmtNum(report.summary.surveyRespondedAll, isEn)} / ${fmtNum(report.summary.totalAllIncoming, isEn)} ${isEn ? 'tickets' : 'تیکت'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">${isEn ? 'Worklog Leader (#1 vs #2)' : 'برترین ثبت تایم‌لاگ (اختلاف)'}</div>
+        <div class="kpi-value" style="font-size:15px">${wlLeader ? escapeHtml(wlLeader.technicianName) : '—'}</div>
+        <div class="kpi-sub">${wlLeader ? `${fmtNum(wlLeader.totalWorklogEntries, isEn)} ${isEn ? 'logs' : 'ثبت'} (+${fmtNum(report.worklogLeaderByEntries.marginEntries, isEn)} ${isEn ? 'more vs' : 'بیشتر از'} ${wlRunner ? escapeHtml(wlRunner.technicianName) : '—'})` : (isEn ? 'No worklogs' : 'تایم‌لاگ ثبت نشده')}</div>
+      </div>
+    </div>
+
+    <div class="charts-row">
+      <div class="section">
+        <h2>${isEn ? 'Daily Incoming vs Resolved Tickets' : 'تعداد تیکت‌های روزانه (ورودی در برابر حل‌شده)'}</h2>
+        ${dailySvg}
+      </div>
+      <div class="section">
+        <h2>${isEn ? 'Hourly Distribution (00:00 – 23:00)' : 'پراکندگی ساعتی ورود تیکت‌ها (۰۰:۰۰ تا ۲۳:۰۰)'}</h2>
+        ${hourlySvg}
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>${isEn ? 'Monthly Closed & Incoming Trend' : 'روند ماهانه تیکت‌های ورودی و بسته‌شده'}</h2>
+      ${monthlySvg}
+    </div>
+
+    <div class="section">
+      <h2>${
+        report.isComparisonMode
+          ? isEn
+            ? `Multi-Technician Comparison Matrix (${techRows.length} Selected)`
+            : `جدول مقایسه‌ای عملکرد کارشناسان انتخاب‌شده (${fmtNum(techRows.length, isEn)} نفر)`
+          : isEn
+          ? 'Technician Performance, Worklog Coverage & Lifecycle Latencies'
+          : 'عملکرد کارشناسان، پوشش تایم‌لاگ و تاخیر پاسخ/تغییر وضعیت'
+      }</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+            <th class="num">${isEn ? 'Tickets' : 'تیکت‌ها'}</th>
+            <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+            <th class="num">${isEn ? 'Avg Resolution' : 'میانگین حل'}</th>
+            <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
+            <th class="num">${isEn ? '1st Status Chg' : 'تغییر وضعیت'}</th>
+            <th class="num">${isEn ? 'Worklogs' : 'تایم‌لاگ'}</th>
+            <th class="num">${isEn ? 'WL Coverage' : 'پوشش تایم‌لاگ'}</th>
+            <th class="num">${isEn ? 'Reopened' : 'بازگشایی'}</th>
+            <th class="num">${isEn ? 'Survey + / -' : 'نظرسنجی +/-'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${techRows.map(renderTechRow).join('')}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>${isEn ? 'Customer Survey Breakdown by Technician (with Ticket IDs)' : 'جزئیات نظرسنجی کارشناسان (درصد رضایت، نارضایتی و شماره تیکت‌ها)'}</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+            <th class="num">${isEn ? 'Rated' : 'تعداد نظرات'}</th>
+            <th class="num">${isEn ? 'Satisfied %' : 'درصد راضی'}</th>
+            <th>${isEn ? 'Satisfied Ticket #IDs' : 'شماره تیکت‌های راضی'}</th>
+            <th class="num">${isEn ? 'Dissatisfied %' : 'درصد ناراضی'}</th>
+            <th>${isEn ? 'Dissatisfied Ticket #IDs' : 'شماره تیکت‌های ناراضی'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${techRows.map(renderSurveyRow).join('')}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>${isEn ? 'Top Time-Consuming Tickets' : 'تیکت‌هایی که بیشترین زمان روی آن‌ها صرف شده است'}</h2>
+      ${
+        report.topTimeConsumingTickets.length === 0
+          ? `<p class="muted">${isEn ? 'No ticket worklog or resolution durations recorded in this range.' : 'در این بازه زمانی تیکت دارای زمان ثبت‌شده یافت نشد.'}</p>`
+          : `<table>
+              <thead>
+                <tr>
+                  <th>#ID</th>
+                  <th>${isEn ? 'Subject' : 'موضوع'}</th>
+                  <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+                  <th>${isEn ? 'Status' : 'وضعیت'}</th>
+                  <th class="num">${isEn ? 'Logs' : 'تایم‌لاگ'}</th>
+                  <th class="num">${isEn ? 'Time Spent' : 'زمان صرف‌شده'}</th>
+                  <th class="num">${isEn ? 'Resolution Time' : 'زمان کل حل'}</th>
+                  <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
+                  <th class="num">${isEn ? '1st Status' : 'تغییر وضعیت'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${report.topTimeConsumingTickets.map(renderTopTimeRow).join('')}
+              </tbody>
+            </table>`
+      }
+    </div>
+
+    <div class="section">
+      <h2>${isEn ? `Reopened Tickets (${report.reopenedTickets.length})` : `تیکت‌های دوباره بازشده (${fmtNum(report.reopenedTickets.length, isEn)})`}</h2>
+      ${
+        report.reopenedTickets.length === 0
+          ? `<p class="muted">${isEn ? 'No reopened tickets detected in this date window.' : 'در این بازه زمانی تیکت بازگشایی‌شده‌ای مشاهده نشد.'}</p>`
+          : `<table>
+              <thead>
+                <tr>
+                  <th>#ID</th>
+                  <th>${isEn ? 'Subject' : 'موضوع'}</th>
+                  <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+                  <th>${isEn ? 'Status' : 'وضعیت فعلی'}</th>
+                  <th class="num">${isEn ? 'Reopens' : 'دفعات بازگشایی'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${report.reopenedTickets
+                  .map(
+                    (tk) => `<tr>
+                      <td class="mono">#${escapeHtml(tk.displayId)}</td>
+                      <td>${escapeHtml(tk.subject)}</td>
+                      <td>${escapeHtml(tk.technicianName)}</td>
+                      <td>${escapeHtml(tk.statusName)}</td>
+                      <td class="num">${fmtNum(tk.reopenedCount, isEn)}</td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>`
+      }
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export function downloadSdpTicketsReportHtml(
+  report: SdpTicketsReportPayload,
+  isEn: boolean
+): void {
+  const html = buildSdpTicketsReportHtml(report, isEn);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `sdp-ticketing-report-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function printSdpTicketsReportPdf(
+  report: SdpTicketsReportPayload,
+  isEn: boolean
+): void {
+  const html = buildSdpTicketsReportHtml(report, isEn);
+  printHtmlViaHiddenFrame(html);
+}
+
+export function downloadSdpTicketsReportCsv(
+  report: SdpTicketsReportPayload,
+  isEn: boolean
+): void {
+  const rows: string[][] = [];
+  rows.push([
+    isEn ? 'Report Summary' : 'خلاصه گزارش',
+    report.connector.name,
+    getDatePresetLabel(report.dateRangePreset, isEn),
+  ]);
+  rows.push([
+    isEn ? 'Total Incoming (All)' : 'کل تیکت‌های ورودی',
+    String(report.summary.totalAllIncoming),
+  ]);
+  rows.push([
+    isEn ? 'ICT Staff Headcount' : 'تعداد نفرات ICT',
+    String(report.ictStaffHeadcount),
+  ]);
+  rows.push([
+    isEn ? 'Per-Capita Tickets (All / ICT Staff)' : 'سرانه تیکت به ازای نفر ICT',
+    String(report.summary.perCapitaAllTickets),
+  ]);
+  rows.push([
+    isEn ? 'Selected Technician(s) Tickets' : 'تیکت‌های نفرات انتخاب‌شده',
+    String(report.summary.selectedTechTotal),
+  ]);
+  rows.push([
+    isEn ? 'Avg Tickets Per Day' : 'میانگین تیکت در روز',
+    String(report.summary.avgTicketsPerDay),
+  ]);
+  rows.push([
+    isEn ? 'Avg Monthly Closed Tickets' : 'میانگین بستن تیکت در ماه',
+    String(report.summary.avgMonthlyClosedAll),
+  ]);
+  rows.push([
+    isEn ? 'Survey Participation %' : 'درصد مشارکت نظرسنجی',
+    `${report.summary.surveyParticipationAllPct}%`,
+  ]);
+  rows.push([]);
+
+  rows.push([
+    isEn ? 'Technician' : 'کارشناس',
+    isEn ? 'Total Tickets' : 'تعداد تیکت',
+    isEn ? 'Share %' : 'سهم %',
+    isEn ? 'Resolved' : 'مرتفع‌شده',
+    isEn ? 'Avg Resolution Time' : 'میانگین زمان حل',
+    isEn ? 'Avg First Response Latency' : 'میانگین اولین پاسخ',
+    isEn ? 'Avg First Status Change Latency' : 'میانگین تغییر وضعیت',
+    isEn ? 'Worklog Entries' : 'تعداد تایم‌لاگ',
+    isEn ? 'Worklog Duration' : 'مدت تایم‌لاگ',
+    isEn ? 'Worklog Coverage %' : 'درصد پوشش تایم‌لاگ',
+    isEn ? 'Reopened Count' : 'تعداد بازگشایی',
+    isEn ? 'Reopened Ticket IDs' : 'شماره تیکت‌های بازگشایی‌شده',
+    isEn ? 'Survey Count' : 'تعداد نظرسنجی',
+    isEn ? 'Satisfied %' : 'درصد راضی',
+    isEn ? 'Satisfied Ticket IDs' : 'شماره تیکت‌های راضی',
+    isEn ? 'Dissatisfied %' : 'درصد ناراضی',
+    isEn ? 'Dissatisfied Ticket IDs' : 'شماره تیکت‌های ناراضی',
+  ]);
+
+  for (const t of report.technicianMetrics) {
+    rows.push([
+      t.technicianName,
+      String(t.totalTickets),
+      `${t.sharePct}%`,
+      String(t.resolvedCount),
+      formatReportDuration(t.avgResolutionMs, isEn),
+      formatReportDuration(t.avgFirstResponseLatencyMs, isEn),
+      formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn),
+      String(t.totalWorklogEntries),
+      formatReportDuration(t.totalWorklogTimeMs, isEn),
+      `${t.worklogCoveragePct}%`,
+      String(t.reopenedCount),
+      t.reopenedTicketIds.map((id) => `#${id}`).join('; '),
+      String(t.surveyCount),
+      `${t.satisfiedPct}%`,
+      t.satisfiedTicketIds.map((id) => `#${id}`).join('; '),
+      `${t.dissatisfiedPct}%`,
+      t.dissatisfiedTicketIds.map((id) => `#${id}`).join('; '),
+    ]);
+  }
+
+  const csv = '\uFEFF' + rows.map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `sdp-ticketing-report-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}

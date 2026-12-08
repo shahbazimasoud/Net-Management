@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Bookmark,
   Calendar,
   Check,
@@ -46,12 +47,14 @@ import {
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
   fetchManageEngineSdpTicketDetail,
+  fetchManageEngineSdpTicketsReport,
   replyManageEngineSdpTicket,
   saveManageEngineSdpPreferences,
   updateManageEngineSdpTicket,
 } from '../services/api';
 import {
   AccessPolicy,
+  ManageEngineSdpDateRangePreset,
   ManageEngineSdpFilterState,
   ManageEngineSdpSavedPreset,
   ManageEngineSdpUserPreferences,
@@ -62,10 +65,12 @@ import {
   SdpTechnicianStat,
   SdpTicketDetailPayload,
   SdpTicketItem,
+  SdpTicketsReportPayload,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
+import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
 
 interface ManageEngineSdpViewProps {
   isLightMode: boolean;
@@ -104,8 +109,62 @@ const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
   activePresetId: null,
 };
 
+const VALID_DATE_RANGE_PRESETS = new Set<ManageEngineSdpDateRangePreset>([
+  'all',
+  'today',
+  'yesterday',
+  '7d',
+  '14d',
+  '30d',
+  '90d',
+  '180d',
+  '1y',
+  'custom',
+]);
+
+function computeClientDateBounds(
+  f: Pick<ManageEngineSdpFilterState, 'dateRangePreset' | 'dateFrom' | 'dateTo'>
+): { minDateMs: number | null; maxDateMs: number | null } {
+  const nowMs = Date.now();
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayStartMs = startOfToday.getTime();
+
+  let minDateMs: number | null = null;
+  let maxDateMs: number | null = null;
+  if (f.dateRangePreset === 'today') {
+    minDateMs = todayStartMs;
+  } else if (f.dateRangePreset === 'yesterday') {
+    minDateMs = todayStartMs - 86_400_000;
+    maxDateMs = todayStartMs - 1;
+  } else if (f.dateRangePreset === '7d') {
+    minDateMs = nowMs - 7 * 86_400_000;
+  } else if (f.dateRangePreset === '14d') {
+    minDateMs = nowMs - 14 * 86_400_000;
+  } else if (f.dateRangePreset === '30d') {
+    minDateMs = nowMs - 30 * 86_400_000;
+  } else if (f.dateRangePreset === '90d') {
+    minDateMs = nowMs - 90 * 86_400_000;
+  } else if (f.dateRangePreset === '180d') {
+    minDateMs = nowMs - 180 * 86_400_000;
+  } else if (f.dateRangePreset === '1y') {
+    minDateMs = nowMs - 365 * 86_400_000;
+  } else if (f.dateRangePreset === 'custom') {
+    if (f.dateFrom) {
+      const d = Date.parse(`${f.dateFrom}T00:00:00`);
+      if (Number.isFinite(d)) minDateMs = d;
+    }
+    if (f.dateTo) {
+      const d = Date.parse(`${f.dateTo}T23:59:59.999`);
+      if (Number.isFinite(d)) maxDateMs = d;
+    }
+  }
+  return { minDateMs, maxDateMs };
+}
+
 function sanitizeFilterState(raw: any): ManageEngineSdpFilterState {
   const f = raw && typeof raw === 'object' ? raw : {};
+  const presetRaw = String(f.dateRangePreset || '') as ManageEngineSdpDateRangePreset;
   return {
     search: typeof f.search === 'string' ? f.search : '',
     statuses: Array.isArray(f.statuses) ? f.statuses.map(String).filter(Boolean) : [],
@@ -117,13 +176,7 @@ function sanitizeFilterState(raw: any): ManageEngineSdpFilterState {
     unansweredOnly: Boolean(f.unansweredOnly),
     hideClosed: Boolean(f.hideClosed),
     dateField: f.dateField === 'lastResponse' ? 'lastResponse' : 'created',
-    dateRangePreset:
-      f.dateRangePreset === 'today' ||
-      f.dateRangePreset === '7d' ||
-      f.dateRangePreset === '30d' ||
-      f.dateRangePreset === 'custom'
-        ? f.dateRangePreset
-        : 'all',
+    dateRangePreset: VALID_DATE_RANGE_PRESETS.has(presetRaw) ? presetRaw : 'all',
     dateFrom: typeof f.dateFrom === 'string' ? f.dateFrom : '',
     dateTo: typeof f.dateTo === 'string' ? f.dateTo : '',
     sortBy:
@@ -613,6 +666,12 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   overviewRef.current = overview;
 
   // UI View States
+  const [workspaceTab, setWorkspaceTab] = useState<'queue' | 'report'>('queue');
+  const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(null);
+  const reportRequestSeqRef = useRef(0);
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
   const [techSectionCollapsed, setTechSectionCollapsed] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -853,6 +912,64 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => window.clearInterval(timer);
   }, [activeConnectorId, prefs.refreshIntervalSec, loadOverview]);
 
+  // Fetch Comprehensive Report Analytics when Report tab is active
+  const loadReport = useCallback(
+    async (force?: boolean) => {
+      if (!activeConnectorId) return;
+      const reqSeq = ++reportRequestSeqRef.current;
+      setReportLoading(true);
+      setReportError(null);
+      try {
+        const f = prefs.activeFilters;
+        const { minDateMs, maxDateMs } = computeClientDateBounds(f);
+        const res = await fetchManageEngineSdpTicketsReport({
+          connectorId: activeConnectorId,
+          dateField: f.dateField,
+          dateRangePreset: f.dateRangePreset,
+          dateFrom: f.dateFrom || undefined,
+          dateTo: f.dateTo || undefined,
+          clientRangeStartMs: minDateMs,
+          clientRangeEndMs: maxDateMs,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+          technicians: f.technicians,
+          statuses: f.statuses,
+          priorities: f.priorities,
+          groups: f.groups,
+          search: f.search,
+          hideClosed: f.hideClosed,
+          overdueOnly: f.overdueOnly,
+          unassignedOnly: f.unassignedOnly,
+          unansweredOnly: f.unansweredOnly,
+          maxScanTickets: Math.max(prefs.maxTickets, 500),
+          ictHeadcountOverride,
+          forceRefresh: Boolean(force),
+        });
+        if (reqSeq !== reportRequestSeqRef.current) return;
+        setReportData(res.report);
+      } catch (err: any) {
+        if (reqSeq !== reportRequestSeqRef.current) return;
+        setReportError(
+          isEnRef.current
+            ? err?.message || 'Failed to compute ticketing analytics report.'
+            : err?.errorFa ||
+                err?.message ||
+                'خطا در تهیه گزارش تحلیلی تیکت‌های ManageEngine ServiceDesk Plus.'
+        );
+      } finally {
+        if (reqSeq === reportRequestSeqRef.current) {
+          setReportLoading(false);
+        }
+      }
+    },
+    [activeConnectorId, prefs.activeFilters, prefs.maxTickets, ictHeadcountOverride]
+  );
+
+  useEffect(() => {
+    if (workspaceTab === 'report' && !connectorsLoading && activeConnectorId) {
+      void loadReport(false);
+    }
+  }, [workspaceTab, connectorsLoading, activeConnectorId, loadReport]);
+
   // Build facet option lists with live ticket counts
   const statusFilterOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -944,30 +1061,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     const list = overview?.tickets || [];
     const f = prefs.activeFilters;
     const q = f.search.trim().toLowerCase();
-
-    const nowMs = Date.now();
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const todayStartMs = startOfToday.getTime();
-
-    let minDateMs: number | null = null;
-    let maxDateMs: number | null = null;
-    if (f.dateRangePreset === 'today') {
-      minDateMs = todayStartMs;
-    } else if (f.dateRangePreset === '7d') {
-      minDateMs = nowMs - 7 * 86_400_000;
-    } else if (f.dateRangePreset === '30d') {
-      minDateMs = nowMs - 30 * 86_400_000;
-    } else if (f.dateRangePreset === 'custom') {
-      if (f.dateFrom) {
-        const d = Date.parse(`${f.dateFrom}T00:00:00`);
-        if (Number.isFinite(d)) minDateMs = d;
-      }
-      if (f.dateTo) {
-        const d = Date.parse(`${f.dateTo}T23:59:59.999`);
-        if (Number.isFinite(d)) maxDateMs = d;
-      }
-    }
+    const { minDateMs, maxDateMs } = computeClientDateBounds(f);
 
     const filtered = list.filter((tk) => {
       if (f.hideClosed && tk.status.isClosed) return false;
@@ -2374,8 +2468,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 >
                   <option value="all">{isEn ? 'All Dates' : 'همه تاریخ‌ها'}</option>
                   <option value="today">{isEn ? 'Today' : 'امروز'}</option>
+                  <option value="yesterday">{isEn ? 'Yesterday' : 'دیروز'}</option>
                   <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
+                  <option value="14d">{isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}</option>
                   <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
+                  <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
+                  <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
+                  <option value="1y">{isEn ? 'Last 1 Year' : 'یک سال گذشته'}</option>
                   <option value="custom">{isEn ? 'Custom Range' : 'بازه دلخواه'}</option>
                 </select>
 
@@ -2400,6 +2499,134 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </div>
           </div>
 
+          {/* Workspace View Switcher: Tickets Queue | Report */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              className={`inline-flex rounded-xl border p-1 ${
+                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('queue')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  workspaceTab === 'queue'
+                    ? isLightMode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'bg-teal-600 text-white'
+                    : textMuted
+                }`}
+              >
+                <FolderKanban className="w-4 h-4" />
+                <span>
+                  {isEn
+                    ? `Tickets Queue (${filteredTickets.length})`
+                    : `صف تیکت‌ها (${filteredTickets.length.toLocaleString('fa-IR')})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('report')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  workspaceTab === 'report'
+                    ? isLightMode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'bg-teal-600 text-white'
+                    : textMuted
+                }`}
+              >
+                <BarChart3 className="w-4 h-4" />
+                <span>{isEn ? 'Report' : 'ریپورت'}</span>
+              </button>
+            </div>
+          </div>
+
+          {workspaceTab === 'report' ? (
+            <ManageEngineSdpReportTab
+              report={reportData}
+              loading={reportLoading}
+              error={reportError}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              dateRangePreset={prefs.activeFilters.dateRangePreset}
+              selectedTechnicians={prefs.activeFilters.technicians}
+              technicianOptions={overview.facets.technicians}
+              ictHeadcountOverride={ictHeadcountOverride}
+              onChangeIctHeadcountOverride={setIctHeadcountOverride}
+              onToggleTechnician={(techName) => {
+                const curr = prefs.activeFilters.technicians;
+                const next = curr.includes(techName)
+                  ? curr.filter((x) => x !== techName)
+                  : [...curr, techName];
+                updateFilters({ technicians: next });
+              }}
+              onClearTechnicians={() => updateFilters({ technicians: [] })}
+              onRefreshReport={(force) => void loadReport(force)}
+              onOpenTicketById={(idOrDisplayId) => {
+                const existing = (overview?.tickets || []).find(
+                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
+                );
+                if (existing) {
+                  void openTicketDrawer(existing);
+                  return;
+                }
+                const repRow = (reportData?.ticketMetrics || []).find(
+                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
+                );
+                const fallbackItem: SdpTicketItem = {
+                  id: repRow?.id || idOrDisplayId,
+                  displayId: repRow?.displayId || idOrDisplayId,
+                  subject: repRow?.subject || `#${idOrDisplayId}`,
+                  shortDescription: '',
+                  status: {
+                    id: repRow?.statusName || 'open',
+                    name: repRow?.statusName || 'Open',
+                    isClosed: Boolean(repRow?.isClosed),
+                    bucket: repRow?.statusBucket || 'open',
+                  },
+                  technician: {
+                    id: repRow?.technicianId || '__unassigned__',
+                    name: repRow?.technicianName || 'Unassigned',
+                    isUnassigned: Boolean(repRow?.isUnassigned),
+                  },
+                  requester: {
+                    id: '',
+                    name: repRow?.requesterName || '-',
+                  },
+                  group: {
+                    id: repRow?.groupName || '-',
+                    name: repRow?.groupName || '-',
+                  },
+                  priority: {
+                    id: repRow?.priorityName || '-',
+                    name: repRow?.priorityName || '-',
+                  },
+                  category: repRow?.category || '',
+                  subcategory: '',
+                  requestType: '',
+                  site: '',
+                  createdAt: repRow?.createdAt || null,
+                  createdAtMs: repRow?.createdAtMs || null,
+                  createdDisplay: repRow?.createdDisplay || '',
+                  lastResponseAt: null,
+                  lastResponseAtMs: null,
+                  lastResponseDisplay: '',
+                  lastResponseSource: 'none',
+                  lastUpdatedAt: null,
+                  lastUpdatedAtMs: null,
+                  dueByAt: null,
+                  dueByAtMs: null,
+                  isOverdue: false,
+                  isFirstResponseOverdue: false,
+                  hasNotes: false,
+                  hasConversation: false,
+                  hasUnrepliedResponse: false,
+                };
+                void openTicketDrawer(fallbackItem);
+              }}
+            />
+          ) : (
+            <>
           {/* Tickets Data Grid Table */}
           <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
             <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -2659,6 +2886,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               </div>
             )}
           </div>
+            </>
+          )}
         </>
       )}
 

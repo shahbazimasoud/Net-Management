@@ -25,6 +25,8 @@ import {
   SdpAssetsSyncStatus,
   SdpAssetDetailPayload,
   ManageEngineSdpUserPreferences,
+  ManageEngineSdpDateRangePreset,
+  SdpTicketsReportPayload,
   SslCertificateItem,
   SslCertificatesSummary,
   SslCertificateProbeResult,
@@ -15556,6 +15558,44 @@ export async function saveManageEngineSdpPreferences(
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to save ServiceDesk Plus preferences');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpTicketsReport(payload: {
+  connectorId: string;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+  tzOffsetMinutes?: number;
+  technicians?: string[];
+  statuses?: string[];
+  priorities?: string[];
+  groups?: string[];
+  search?: string;
+  hideClosed?: boolean;
+  overdueOnly?: boolean;
+  unassignedOnly?: boolean;
+  unansweredOnly?: boolean;
+  maxScanTickets?: number;
+  ictHeadcountOverride?: number | null;
+  forceRefresh?: boolean;
+}): Promise<{ success: boolean; report: SdpTicketsReportPayload }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/reports/tickets`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus ticketing report');
   }
   return res.json();
 }

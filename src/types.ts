@@ -10401,6 +10401,18 @@ export interface SdpTicketDetailPayload {
   warnings: string[];
 }
 
+export type ManageEngineSdpDateRangePreset =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | '7d'
+  | '14d'
+  | '30d'
+  | '90d'
+  | '180d'
+  | '1y'
+  | 'custom';
+
 export interface ManageEngineSdpFilterState {
   search: string;
   statuses: string[];
@@ -10412,7 +10424,7 @@ export interface ManageEngineSdpFilterState {
   unansweredOnly: boolean;
   hideClosed: boolean;
   dateField: 'created' | 'lastResponse';
-  dateRangePreset: 'all' | 'today' | '7d' | '30d' | 'custom';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
   dateFrom: string;
   dateTo: string;
   sortBy:
@@ -10440,6 +10452,192 @@ export interface ManageEngineSdpUserPreferences {
   savedPresets: ManageEngineSdpSavedPreset[];
   activePresetId: string | null;
   updatedAt?: string | null;
+}
+
+export type SdpSurveySentiment = 'satisfied' | 'dissatisfied' | 'neutral' | 'none';
+
+export interface SdpReportTicketMetric {
+  id: string;
+  displayId: string;
+  subject: string;
+  statusName: string;
+  statusBucket: SdpStatusBucket;
+  isClosed: boolean;
+  technicianId: string;
+  technicianName: string;
+  isUnassigned: boolean;
+  requesterName: string;
+  groupName: string;
+  priorityName: string;
+  category: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  firstResponseAtMs: number | null;
+  firstStatusChangeAtMs: number | null;
+  resolvedAtMs: number | null;
+  firstResponseLatencyMs: number | null;
+  firstStatusChangeLatencyMs: number | null;
+  resolutionDurationMs: number | null;
+  worklogEntriesCount: number;
+  worklogTimeMs: number;
+  timeElapsedMs: number | null;
+  effectiveTimeSpentMs: number;
+  isReopened: boolean;
+  reopenedCount: number;
+  surveySentiment: SdpSurveySentiment;
+  surveyRating: number | null;
+  surveyRatingMax: number | null;
+  surveyRatingLabel: string;
+  surveySubmittedAtMs: number | null;
+}
+
+export interface SdpReportTimeBucket {
+  key: string;
+  label: string;
+  incomingCount: number;
+  resolvedCount: number;
+  selectedIncomingCount: number;
+  selectedResolvedCount: number;
+  worklogTimeMs: number;
+}
+
+export interface SdpReportHourBucket {
+  hour: number;
+  label: string;
+  incomingCount: number;
+  selectedIncomingCount: number;
+  avgPerDay: number;
+  sharePct: number;
+}
+
+export interface SdpReportMonthBucket {
+  monthKey: string;
+  label: string;
+  incomingCount: number;
+  resolvedClosedCount: number;
+  selectedResolvedClosedCount: number;
+}
+
+export interface SdpReportTechnicianMetric {
+  technicianId: string;
+  technicianName: string;
+  email: string;
+  isUnassigned: boolean;
+  totalTickets: number;
+  sharePct: number;
+  resolvedCount: number;
+  resolutionRatePct: number;
+  activeCount: number;
+  overdueCount: number;
+  reopenedCount: number;
+  reopenedRatePct: number;
+  reopenedTicketIds: string[];
+  avgResolutionMs: number | null;
+  avgFirstResponseLatencyMs: number | null;
+  avgFirstStatusChangeLatencyMs: number | null;
+  totalWorklogEntries: number;
+  totalWorklogTimeMs: number;
+  totalEffectiveTimeMs: number;
+  ticketsWithWorklogCount: number;
+  worklogCoveragePct: number;
+  surveyCount: number;
+  satisfiedCount: number;
+  satisfiedPct: number;
+  satisfiedTicketIds: string[];
+  dissatisfiedCount: number;
+  dissatisfiedPct: number;
+  dissatisfiedTicketIds: string[];
+  neutralCount: number;
+  neutralPct: number;
+  neutralTicketIds: string[];
+}
+
+export interface SdpTicketsReportPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  generatedAt: string;
+  latencyMs: number;
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateField: 'created' | 'lastResponse';
+  rangeStartIso: string | null;
+  rangeEndIso: string | null;
+  rangeDays: number;
+  rangeMonths: number;
+  selectedTechnicians: string[];
+  isComparisonMode: boolean;
+  totalAvailableInSdp: number;
+  scannedCount: number;
+  inRangeAllCount: number;
+  inRangeSelectedCount: number;
+  enrichedTicketsCount: number;
+  truncated: boolean;
+  ictStaffHeadcount: number;
+  ictStaffSource: 'selected' | 'active_catalog' | 'fallback';
+  summary: {
+    totalAllIncoming: number;
+    selectedTechTotal: number;
+    selectedTechSharePct: number;
+    perCapitaAllTickets: number;
+    perCapitaSelectedTickets: number;
+    avgTicketsPerDay: number;
+    avgTicketsPerDaySelected: number;
+    avgMonthlyClosedAll: number;
+    avgMonthlyClosedSelected: number;
+    totalResolvedClosedAll: number;
+    totalResolvedClosedSelected: number;
+    surveyRespondedAll: number;
+    surveyParticipationAllPct: number;
+    surveyParticipationResolvedPct: number;
+    surveyRespondedSelected: number;
+    surveySatisfiedSelectedCount: number;
+    surveySatisfiedSelectedPct: number;
+    surveyDissatisfiedSelectedCount: number;
+    surveyDissatisfiedSelectedPct: number;
+    avgResolutionMsAll: number | null;
+    avgResolutionMsSelected: number | null;
+    avgFirstResponseLatencyMsAll: number | null;
+    avgFirstResponseLatencyMsSelected: number | null;
+    avgFirstStatusChangeLatencyMsAll: number | null;
+    avgFirstStatusChangeLatencyMsSelected: number | null;
+    reopenedCountAll: number;
+    reopenedCountSelected: number;
+    totalWorklogEntriesAll: number;
+    totalWorklogTimeMsAll: number;
+    worklogCoverageAllPct: number;
+  };
+  worklogLeaderByEntries: {
+    leader: SdpReportTechnicianMetric | null;
+    runnerUp: SdpReportTechnicianMetric | null;
+    marginEntries: number;
+    marginDurationMs: number;
+  };
+  worklogLeaderByDuration: {
+    leader: SdpReportTechnicianMetric | null;
+    runnerUp: SdpReportTechnicianMetric | null;
+    marginEntries: number;
+    marginDurationMs: number;
+  };
+  dailySeries: SdpReportTimeBucket[];
+  hourlySeries: SdpReportHourBucket[];
+  monthlySeries: SdpReportMonthBucket[];
+  technicianMetrics: SdpReportTechnicianMetric[];
+  selectedTechnicianMetrics: SdpReportTechnicianMetric[];
+  topTimeConsumingTickets: SdpReportTicketMetric[];
+  reopenedTickets: SdpReportTicketMetric[];
+  ticketMetrics: SdpReportTicketMetric[];
+  capabilities: {
+    worklogApiSupported: boolean;
+    historyApiSupported: boolean;
+    surveyApiSupported: boolean;
+    surveySourceNote: string;
+    surveySourceNoteFa: string;
+  };
+  warnings: string[];
 }
 
 // ============================================================================

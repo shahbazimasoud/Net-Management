@@ -19,6 +19,16 @@ import {
   upsertManageEngineAssetsCacheInDb,
   upsertManageEngineAssetSyncSettingsInDb,
 } from './db';
+import type {
+  ManageEngineSdpDateRangePreset,
+  SdpReportHourBucket,
+  SdpReportMonthBucket,
+  SdpReportTechnicianMetric,
+  SdpReportTicketMetric,
+  SdpReportTimeBucket,
+  SdpSurveySentiment,
+  SdpTicketsReportPayload,
+} from '../src/types';
 
 export interface SdpConnectorSummary {
   id: string;
@@ -322,12 +332,60 @@ const assetsOverviewCache = new Map<
   }
 >();
 
+const reportRawRequestsCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    rawRequests: any[];
+    totalAvailableInSdp: number;
+    truncated: boolean;
+    warnings: string[];
+  }
+>();
+
+const reportTicketEnrichCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    resolvedAtMs: number | null;
+    firstResponseAtMs: number | null;
+    firstStatusChangeAtMs: number | null;
+    timeElapsedMs: number | null;
+    worklogEntriesCount: number;
+    worklogTimeMs: number;
+    worklogsByTech: Array<{ techName: string; techId: string; entries: number; durationMs: number }>;
+    isReopened: boolean;
+    reopenedCount: number;
+    surveySentiment: 'satisfied' | 'dissatisfied' | 'neutral' | 'none';
+    surveyRating: number | null;
+    surveyRatingMax: number | null;
+    surveyRatingLabel: string;
+    surveySubmittedAtMs: number | null;
+    hasWorklogApiData: boolean;
+    hasHistoryApiData: boolean;
+    hasSurveyApiData: boolean;
+  }
+>();
+
+const connectorReportProbeCache = new Map<
+  string,
+  {
+    historySuffix?: string;
+    worklogSupported?: boolean;
+    surveySupported?: boolean;
+    surveyRoute?: string;
+  }
+>();
+
 export function invalidateSdpOverviewCache(connectorId?: string): void {
   if (!connectorId) {
     overviewCache.clear();
     ticketEnrichCache.clear();
     assetsOverviewCache.clear();
     catalogCache.clear();
+    reportRawRequestsCache.clear();
+    reportTicketEnrichCache.clear();
+    connectorReportProbeCache.clear();
     return;
   }
   for (const key of overviewCache.keys()) {
@@ -339,6 +397,20 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
     if (key.startsWith(`${connectorId}::`)) {
       ticketEnrichCache.delete(key);
     }
+  }
+  for (const key of reportRawRequestsCache.keys()) {
+    if (key.startsWith(`${connectorId}::`)) {
+      reportRawRequestsCache.delete(key);
+    }
+  }
+  for (const key of reportTicketEnrichCache.keys()) {
+    if (key.startsWith(`${connectorId}::`)) {
+      reportTicketEnrichCache.delete(key);
+    }
+  }
+  connectorReportProbeCache.delete(connectorId);
+  for (const key of catalogCache.keys()) {
+    if (key === connectorId) catalogCache.delete(key);
   }
   for (const key of assetsOverviewCache.keys()) {
     if (key.startsWith(`${connectorId}::`)) {
@@ -1870,6 +1942,23 @@ function normalizeSdpHistoryChanges(rawItem: any): SdpTicketHistoryChange[] {
         }
       }
     } else {
+      const directOldNew = extractOldNewFromObject(rawDiff);
+      const directFieldRaw = String(
+        rawDiff?.field ??
+          rawDiff?.field_name ??
+          rawDiff?.column_name ??
+          rawDiff?.columnname ??
+          rawDiff?.label ??
+          rawDiff?.name ??
+          ''
+      ).trim();
+      if ((directOldNew.oldValue || directOldNew.newValue) && directFieldRaw) {
+        changes.push({
+          field: normalizeHistoryFieldLabel(directFieldRaw) || 'Field',
+          oldValue: directOldNew.oldValue,
+          newValue: directOldNew.newValue,
+        });
+      }
       for (const [key, val] of Object.entries(rawDiff)) {
         if (val && typeof val === 'object') {
           const field = normalizeHistoryFieldLabel(key);
@@ -5087,4 +5176,1900 @@ export async function fetchSdpAssetDetail(params: {
     warnings,
   };
 }
+
+// ============================================================================
+// ManageEngine ServiceDesk Plus — Ticketing Executive & Comparative Reports
+// ============================================================================
+
+function parseSdpDurationMs(raw: any): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    // SDP value >= 1000 is typically milliseconds; small positive numbers are ambiguous, treat >= 1000 as ms
+    return raw >= 1000 ? raw : raw * 60_000;
+  }
+
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return null;
+    if (/^\d+(\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      return n >= 1000 ? n : n * 60_000;
+    }
+    const hms = s.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
+    if (hms) {
+      const h = Number(hms[1] || 0);
+      const m = Number(hms[2] || 0);
+      const sec = Number(hms[3] || 0);
+      const total = (h * 3600 + m * 60 + sec) * 1000;
+      return total > 0 ? total : null;
+    }
+    let totalSec = 0;
+    const dMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:d|day|days|روز)/i);
+    const hMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|ساعت)/i);
+    const mMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes|دقیقه)/i);
+    const sMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds|ثانیه)/i);
+    if (dMatch) totalSec += Number(dMatch[1]) * 86400;
+    if (hMatch) totalSec += Number(hMatch[1]) * 3600;
+    if (mMatch) totalSec += Number(mMatch[1]) * 60;
+    if (sMatch) totalSec += Number(sMatch[1]);
+    return totalSec > 0 ? Math.round(totalSec * 1000) : null;
+  }
+
+  if (typeof raw === 'object') {
+    const hrs = Number(raw.hours ?? raw.hour ?? 0);
+    const mins = Number(raw.minutes ?? raw.minute ?? 0);
+    const secs = Number(raw.seconds ?? raw.second ?? 0);
+    if (
+      (Number.isFinite(hrs) && hrs > 0) ||
+      (Number.isFinite(mins) && mins > 0) ||
+      (Number.isFinite(secs) && secs > 0)
+    ) {
+      const total =
+        ((Number.isFinite(hrs) ? hrs : 0) * 3600 +
+          (Number.isFinite(mins) ? mins : 0) * 60 +
+          (Number.isFinite(secs) ? secs : 0)) *
+        1000;
+      if (total > 0) return Math.round(total);
+    }
+
+    const displayVal = String(raw.display_value ?? raw.displayValue ?? '').trim();
+    const numVal = Number(raw.value ?? raw.duration ?? raw.ms ?? NaN);
+    if (Number.isFinite(numVal) && numVal > 0) {
+      if (numVal >= 1000) return Math.round(numVal);
+      if (displayVal) {
+        const parsedDisplay = parseSdpDurationMs(displayVal);
+        if (parsedDisplay && parsedDisplay > 0) return parsedDisplay;
+      }
+      if (/min/i.test(displayVal)) return Math.round(numVal * 60_000);
+      if (/hr|hour/i.test(displayVal)) return Math.round(numVal * 3_600_000);
+      return Math.round(numVal * 1000);
+    }
+
+    if (displayVal) {
+      return parseSdpDurationMs(displayVal);
+    }
+  }
+
+  return null;
+}
+
+function classifySurveySentimentValue(
+  rawRating: unknown,
+  rawMaxRating: unknown,
+  rawLabel: string
+): {
+  sentiment: SdpSurveySentiment;
+  rating: number | null;
+  ratingMax: number | null;
+  label: string;
+} {
+  const cleanLabel = rawLabel.trim();
+  const lower = cleanLabel.toLowerCase();
+  const numRating =
+    typeof rawRating === 'number'
+      ? rawRating
+      : typeof rawRating === 'string' && /^\d+(\.\d+)?$/.test(rawRating.trim())
+      ? Number(rawRating.trim())
+      : null;
+  const numMax =
+    typeof rawMaxRating === 'number' && rawMaxRating > 0
+      ? rawMaxRating
+      : typeof rawMaxRating === 'string' && /^\d+(\.\d+)?$/.test(rawMaxRating.trim())
+      ? Number(rawMaxRating.trim())
+      : null;
+
+  // Check explicit negative text before positive text ("not satisfied" / "dissatisfied")
+  if (
+    lower &&
+    /(dissatisf|unsatisf|not\s*satisf|very\s*poor|poor|bad|unhappy|negative|disappoint|ناراضی|عدم\s*رضایت|ضعیف|بد)/i.test(
+      lower
+    )
+  ) {
+    return {
+      sentiment: 'dissatisfied',
+      rating: Number.isFinite(numRating as number) ? numRating : null,
+      ratingMax: Number.isFinite(numMax as number) ? numMax : null,
+      label: cleanLabel,
+    };
+  }
+  if (
+    lower &&
+    /(satisf|happy|excellent|great|good|positive|delight|pleased|راضی|خوب|عالی|مطلوب)/i.test(lower)
+  ) {
+    return {
+      sentiment: 'satisfied',
+      rating: Number.isFinite(numRating as number) ? numRating : null,
+      ratingMax: Number.isFinite(numMax as number) ? numMax : null,
+      label: cleanLabel,
+    };
+  }
+  if (lower && /(neutral|average|fair|moderate|okay|ok\b|متوسط|معمولی|خنثی)/i.test(lower)) {
+    return {
+      sentiment: 'neutral',
+      rating: Number.isFinite(numRating as number) ? numRating : null,
+      ratingMax: Number.isFinite(numMax as number) ? numMax : null,
+      label: cleanLabel,
+    };
+  }
+
+  if (numRating !== null && Number.isFinite(numRating) && numRating > 0) {
+    const inferredMax =
+      numMax && numMax >= numRating ? numMax : numRating > 10 ? 100 : numRating > 5 ? 10 : 5;
+    const ratio = numRating / inferredMax;
+    const sentiment: SdpSurveySentiment =
+      ratio >= 0.7 ? 'satisfied' : ratio <= 0.45 ? 'dissatisfied' : 'neutral';
+    return {
+      sentiment,
+      rating: numRating,
+      ratingMax: inferredMax,
+      label: cleanLabel || `${numRating}/${inferredMax}`,
+    };
+  }
+
+  return {
+    sentiment: 'none',
+    rating: null,
+    ratingMax: null,
+    label: cleanLabel,
+  };
+}
+
+function extractSdpSurveyFromPayload(rawObj: any): {
+  sentiment: SdpSurveySentiment;
+  rating: number | null;
+  ratingMax: number | null;
+  label: string;
+  submittedAtMs: number | null;
+  hasAnyField: boolean;
+} {
+  const empty = {
+    sentiment: 'none' as SdpSurveySentiment,
+    rating: null,
+    ratingMax: null,
+    label: '',
+    submittedAtMs: null,
+    hasAnyField: false,
+  };
+  if (!rawObj || typeof rawObj !== 'object') return empty;
+
+  const surveyCandidates: any[] = [];
+  for (const key of [
+    'survey_result',
+    'survey_results',
+    'survey',
+    'satisfaction_rating',
+    'customer_satisfaction',
+    'csat',
+  ]) {
+    const val = rawObj[key];
+    if (Array.isArray(val)) {
+      surveyCandidates.push(...val.filter((v) => v && typeof v === 'object'));
+    } else if (val && typeof val === 'object') {
+      surveyCandidates.push(val);
+    }
+  }
+  // If rawObj itself is a sub-endpoint survey response object
+  if (
+    rawObj.rating !== undefined ||
+    rawObj.satisfaction_rating !== undefined ||
+    rawObj.overall_rating !== undefined ||
+    rawObj.answers !== undefined ||
+    rawObj.survey_questions !== undefined
+  ) {
+    surveyCandidates.push(rawObj);
+  }
+
+  let hasAnyField =
+    surveyCandidates.length > 0 ||
+    rawObj.is_survey_taken === true ||
+    rawObj.survey_status !== undefined;
+
+  for (const cand of surveyCandidates) {
+    const answers = Array.isArray(cand.answers)
+      ? cand.answers
+      : Array.isArray(cand.survey_questions)
+      ? cand.survey_questions
+      : Array.isArray(cand.questions)
+      ? cand.questions
+      : [];
+
+    const ratingRaw =
+      cand.overall_rating ??
+      cand.rating?.value ??
+      cand.rating?.score ??
+      cand.rating ??
+      cand.score ??
+      cand.satisfaction_rating ??
+      cand.percentage ??
+      answers[0]?.rating ??
+      answers[0]?.score;
+
+    const maxRaw =
+      cand.max_rating ??
+      cand.max_score ??
+      cand.rating?.max_value ??
+      cand.scale ??
+      answers[0]?.max_rating;
+
+    const labelRaw = String(
+      cand.rating?.name ??
+        cand.rating?.display_value ??
+        cand.rating_label ??
+        cand.satisfaction_level?.name ??
+        cand.satisfaction_level ??
+        cand.result ??
+        cand.status?.name ??
+        cand.status ??
+        answers[0]?.answer?.name ??
+        answers[0]?.answer ??
+        answers[0]?.selected_option ??
+        (typeof ratingRaw === 'string' && !/^\d+(\.\d+)?$/.test(ratingRaw.trim()) ? ratingRaw : '')
+    ).trim();
+
+    const ts = parseSdpTimestamp(
+      cand.submitted_on ??
+        cand.submitted_time ??
+        cand.responded_time ??
+        cand.created_time ??
+        cand.updated_time
+    );
+
+    const classified = classifySurveySentimentValue(ratingRaw, maxRaw, labelRaw);
+    if (classified.sentiment !== 'none') {
+      return {
+        sentiment: classified.sentiment,
+        rating: classified.rating,
+        ratingMax: classified.ratingMax,
+        label: classified.label,
+        submittedAtMs: ts.ms,
+        hasAnyField: true,
+      };
+    }
+
+    // Check answers array if top-level didn't yield sentiment
+    for (const ans of answers) {
+      const aRating = ans?.rating ?? ans?.score ?? ans?.value;
+      const aLabel = String(
+        ans?.answer?.name ??
+          ans?.answer?.display_value ??
+          ans?.answer ??
+          ans?.rating_label ??
+          ans?.choice ??
+          ''
+      ).trim();
+      const aClassified = classifySurveySentimentValue(aRating, ans?.max_rating ?? maxRaw, aLabel);
+      if (aClassified.sentiment !== 'none') {
+        return {
+          sentiment: aClassified.sentiment,
+          rating: aClassified.rating,
+          ratingMax: aClassified.ratingMax,
+          label: aClassified.label,
+          submittedAtMs: ts.ms,
+          hasAnyField: true,
+        };
+      }
+    }
+  }
+
+  return { ...empty, hasAnyField };
+}
+
+function resolveReportDateWindow(params: {
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+}): { minDateMs: number | null; maxDateMs: number | null; presetDays: number | null } {
+  const { dateRangePreset, dateFrom, dateTo, clientRangeStartMs, clientRangeEndMs } = params;
+  if (
+    typeof clientRangeStartMs === 'number' &&
+    Number.isFinite(clientRangeStartMs) &&
+    clientRangeStartMs > 0
+  ) {
+    const end =
+      typeof clientRangeEndMs === 'number' &&
+      Number.isFinite(clientRangeEndMs) &&
+      clientRangeEndMs >= clientRangeStartMs
+        ? clientRangeEndMs
+        : null;
+    const spanDays =
+      end !== null
+        ? Math.max(1, Math.round((end - clientRangeStartMs) / 86_400_000))
+        : null;
+    return {
+      minDateMs: clientRangeStartMs,
+      maxDateMs: end,
+      presetDays:
+        dateRangePreset === 'today' || dateRangePreset === 'yesterday'
+          ? 1
+          : dateRangePreset === '7d'
+          ? 7
+          : dateRangePreset === '14d'
+          ? 14
+          : dateRangePreset === '30d'
+          ? 30
+          : dateRangePreset === '90d'
+          ? 90
+          : dateRangePreset === '180d'
+          ? 180
+          : dateRangePreset === '1y'
+          ? 365
+          : spanDays,
+    };
+  }
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const todayStartMs = startOfToday.getTime();
+
+  switch (dateRangePreset) {
+    case 'today':
+      return { minDateMs: todayStartMs, maxDateMs: null, presetDays: 1 };
+    case 'yesterday': {
+      const yStart = todayStartMs - 86_400_000;
+      const yEnd = todayStartMs - 1;
+      return { minDateMs: yStart, maxDateMs: yEnd, presetDays: 1 };
+    }
+    case '7d':
+      return { minDateMs: nowMs - 7 * 86_400_000, maxDateMs: null, presetDays: 7 };
+    case '14d':
+      return { minDateMs: nowMs - 14 * 86_400_000, maxDateMs: null, presetDays: 14 };
+    case '30d':
+      return { minDateMs: nowMs - 30 * 86_400_000, maxDateMs: null, presetDays: 30 };
+    case '90d':
+      return { minDateMs: nowMs - 90 * 86_400_000, maxDateMs: null, presetDays: 90 };
+    case '180d':
+      return { minDateMs: nowMs - 180 * 86_400_000, maxDateMs: null, presetDays: 180 };
+    case '1y':
+      return { minDateMs: nowMs - 365 * 86_400_000, maxDateMs: null, presetDays: 365 };
+    case 'custom': {
+      let minMs: number | null = null;
+      let maxMs: number | null = null;
+      if (dateFrom) {
+        const d = Date.parse(`${dateFrom}T00:00:00`);
+        if (Number.isFinite(d)) minMs = d;
+      }
+      if (dateTo) {
+        const d = Date.parse(`${dateTo}T23:59:59.999`);
+        if (Number.isFinite(d)) maxMs = d;
+      }
+      const days =
+        minMs !== null && maxMs !== null && maxMs >= minMs
+          ? Math.max(1, Math.ceil((maxMs - minMs) / 86_400_000))
+          : null;
+      return { minDateMs: minMs, maxDateMs: maxMs, presetDays: days };
+    }
+    case 'all':
+    default:
+      return { minDateMs: null, maxDateMs: null, presetDays: null };
+  }
+}
+
+function toLocalYmd(ms: number, tzOffsetMinutes?: number): string {
+  const adjusted =
+    typeof tzOffsetMinutes === 'number' && Number.isFinite(tzOffsetMinutes)
+      ? new Date(ms - tzOffsetMinutes * 60_000)
+      : new Date(ms);
+  const y = adjusted.getUTCFullYear();
+  const m = String(adjusted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(adjusted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function toLocalHour(ms: number, tzOffsetMinutes?: number): number {
+  const adjusted =
+    typeof tzOffsetMinutes === 'number' && Number.isFinite(tzOffsetMinutes)
+      ? new Date(ms - tzOffsetMinutes * 60_000)
+      : new Date(ms);
+  return adjusted.getUTCHours();
+}
+
+function pct(num: number, den: number): number {
+  if (!den || den <= 0 || !Number.isFinite(num)) return 0;
+  return Math.round((num / den) * 1000) / 10;
+}
+
+export async function fetchSdpTicketsReport(params: {
+  connectorId: string;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+  tzOffsetMinutes?: number;
+  technicians?: string[];
+  statuses?: string[];
+  priorities?: string[];
+  groups?: string[];
+  search?: string;
+  hideClosed?: boolean;
+  overdueOnly?: boolean;
+  unassignedOnly?: boolean;
+  unansweredOnly?: boolean;
+  maxScanTickets?: number;
+  ictHeadcountOverride?: number | null;
+  forceRefresh?: boolean;
+}): Promise<SdpTicketsReportPayload> {
+  const startedAt = Date.now();
+  const OVERALL_DEADLINE_MS = 25_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const dateRangePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || '30d';
+  const dateField: 'created' | 'lastResponse' =
+    params.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+  const { minDateMs, maxDateMs, presetDays } = resolveReportDateWindow({
+    dateRangePreset,
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    clientRangeStartMs: params.clientRangeStartMs,
+    clientRangeEndMs: params.clientRangeEndMs,
+  });
+
+  const maxScanTickets = Math.min(
+    1000,
+    Math.max(
+      100,
+      Number(params.maxScanTickets) ||
+        (['90d', '180d', '1y', 'all', 'custom'].includes(dateRangePreset) ? 1000 : 500)
+    )
+  );
+
+  const tzOffsetMinutes =
+    typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
+      ? params.tzOffsetMinutes
+      : new Date().getTimezoneOffset();
+
+  if (params.forceRefresh) {
+    for (const k of reportRawRequestsCache.keys()) {
+      if (k.startsWith(`${connector.id}::`)) reportRawRequestsCache.delete(k);
+    }
+    for (const k of reportTicketEnrichCache.keys()) {
+      if (k.startsWith(`${connector.id}::`)) reportTicketEnrichCache.delete(k);
+    }
+    connectorReportProbeCache.delete(connector.id);
+  }
+
+  const warnings: string[] = [];
+  let rawRequests: any[] = [];
+  let totalAvailableInSdp = 0;
+  let truncated = false;
+
+  const rawCacheKey = `${connector.id}::${maxScanTickets}::${dateRangePreset}::${minDateMs || 0}`;
+  const cachedRaw = !params.forceRefresh ? reportRawRequestsCache.get(rawCacheKey) : null;
+
+  if (cachedRaw && cachedRaw.expiresAt > Date.now()) {
+    rawRequests = cachedRaw.rawRequests;
+    totalAvailableInSdp = cachedRaw.totalAvailableInSdp;
+    truncated = cachedRaw.truncated;
+    warnings.push(...cachedRaw.warnings);
+  } else {
+    const pageSize = 100;
+    const maxPages = Math.ceil(maxScanTickets / pageSize);
+    const seenIds = new Set<string>();
+    type QueryMode = 'sorted' | 'minimal' | 'bare';
+    let activeQueryMode: QueryMode = 'sorted';
+
+    const runRequestsPage = async (mode: QueryMode, startIndex: number, timeoutMs: number) => {
+      const query =
+        mode === 'sorted'
+          ? buildSdpInputQuery({
+              row_count: pageSize,
+              start_index: startIndex,
+              sort_field: 'created_time',
+              sort_order: 'desc',
+            })
+          : mode === 'minimal'
+          ? buildSdpInputQuery({
+              row_count: pageSize,
+              start_index: startIndex,
+            })
+          : undefined;
+
+      return invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        ...(query ? { query } : {}),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs,
+      });
+    };
+
+    const shouldFallback = (resp: InvokeExternalApiResponse<any>): boolean => {
+      if (!resp.ok) {
+        return (
+          resp.httpCode === 400 ||
+          resp.httpCode === 404 ||
+          resp.httpCode === 406 ||
+          resp.httpCode === 412 ||
+          resp.httpCode === 415
+        );
+      }
+      const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+      return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
+    };
+
+    let firstResp: InvokeExternalApiResponse<any>;
+    try {
+      firstResp = await runRequestsPage('sorted', 1, 11000);
+      if (shouldFallback(firstResp)) {
+        const minResp = await runRequestsPage('minimal', 1, 9000);
+        if (
+          minResp.ok &&
+          !extractSdpResponseError(minResp.data, minResp.httpCode, minResp.rawText) &&
+          minResp.data
+        ) {
+          firstResp = minResp;
+          activeQueryMode = 'minimal';
+        } else if (shouldFallback(minResp)) {
+          firstResp = await runRequestsPage('bare', 1, 9000);
+          activeQueryMode = 'bare';
+        } else {
+          firstResp = minResp;
+        }
+      }
+    } catch (err: any) {
+      throw classifySdpConnectionError(err, connector.baseUrl);
+    }
+
+    const firstErr = extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText);
+    if (!firstResp.ok || firstErr || !firstResp.data) {
+      throw buildSdpResponseFailure(
+        firstResp,
+        connector.baseUrl,
+        'Failed to load tickets for ManageEngine ServiceDesk Plus report',
+        'خطای دریافت تیکت‌ها برای گزارش ManageEngine ServiceDesk Plus',
+        connector.authType
+      );
+    }
+
+    const firstList: any[] = Array.isArray(firstResp.data.requests)
+      ? firstResp.data.requests
+      : firstResp.data.request
+      ? [firstResp.data.request]
+      : [];
+    const firstInfo = firstResp.data.list_info || {};
+    totalAvailableInSdp = Number(firstInfo.total_count ?? firstList.length) || firstList.length;
+
+    let oldestCreatedOnLastPage: number | null = null;
+    for (const r of firstList) {
+      const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+      if (!rid || seenIds.has(rid)) continue;
+      seenIds.add(rid);
+      rawRequests.push(r);
+      const cMs = parseSdpTimestamp(r?.created_time).ms;
+      if (cMs && (oldestCreatedOnLastPage === null || cMs < oldestCreatedOnLastPage)) {
+        oldestCreatedOnLastPage = cMs;
+      }
+    }
+
+    let hasMore =
+      activeQueryMode !== 'bare' &&
+      (Boolean(firstInfo.has_more_rows) || (firstList.length >= pageSize && rawRequests.length < maxScanTickets));
+
+    // Stop early when sorted desc by created_time and oldest item on page is already well before minDateMs
+    if (
+      activeQueryMode === 'sorted' &&
+      dateField === 'created' &&
+      minDateMs !== null &&
+      oldestCreatedOnLastPage !== null &&
+      oldestCreatedOnLastPage < minDateMs - 86_400_000
+    ) {
+      hasMore = false;
+    }
+
+    const SCAN_STOP_AT = startedAt + 12_500; // Preserve budget for enrichment + history/worklog/survey probes
+    for (let page = 2; page <= maxPages && hasMore && rawRequests.length < maxScanTickets; page++) {
+      if (Date.now() > SCAN_STOP_AT || deadlineAt - Date.now() < 6000) {
+        warnings.push(
+          `Scanned ${rawRequests.length} most recent tickets within fast report budget (page ${page} paused to keep deep analytics responsive).`
+        );
+        truncated = true;
+        break;
+      }
+      const startIndex = (page - 1) * pageSize + 1;
+      try {
+        const pResp = await runRequestsPage(activeQueryMode, startIndex, 6500);
+        if (!pResp.ok || !Array.isArray(pResp.data?.requests)) {
+          break;
+        }
+        const rows = pResp.data.requests;
+        let added = 0;
+        let pageOldestCreated: number | null = null;
+        for (const r of rows) {
+          const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+          if (!rid || seenIds.has(rid)) continue;
+          seenIds.add(rid);
+          rawRequests.push(r);
+          added++;
+          const cMs = parseSdpTimestamp(r?.created_time).ms;
+          if (cMs && (pageOldestCreated === null || cMs < pageOldestCreated)) {
+            pageOldestCreated = cMs;
+          }
+          if (rawRequests.length >= maxScanTickets) break;
+        }
+        const pInfo = pResp.data.list_info || {};
+        hasMore = added > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+        if (
+          activeQueryMode === 'sorted' &&
+          dateField === 'created' &&
+          minDateMs !== null &&
+          pageOldestCreated !== null &&
+          pageOldestCreated < minDateMs - 86_400_000
+        ) {
+          hasMore = false;
+        }
+      } catch {
+        break;
+      }
+    }
+
+    if (totalAvailableInSdp > rawRequests.length && hasMore) {
+      truncated = true;
+    }
+
+    reportRawRequestsCache.set(rawCacheKey, {
+      expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+      rawRequests,
+      totalAvailableInSdp,
+      truncated,
+      warnings: [...warnings],
+    });
+  }
+
+  const catalogs = await fetchSdpCatalogsCached(connector.id, Math.min(deadlineAt, Date.now() + 4500));
+  const rawTechs = catalogs.techs || [];
+  const techEmailLookup = new Map<string, string>();
+  const catalogTechNames: Array<{ id: string; name: string; email: string }> = [];
+  for (const rt of rawTechs) {
+    const tName = String(rt?.name || '').trim();
+    const tId = String(rt?.id || tName).trim();
+    const tEmail = String(rt?.email_id || '').trim();
+    if (!tName || /^(unassigned|none|-|null)$/i.test(tName)) continue;
+    catalogTechNames.push({ id: tId, name: tName, email: tEmail });
+    if (tEmail) {
+      techEmailLookup.set(tName.toLowerCase(), tEmail);
+      techEmailLookup.set(tId, tEmail);
+    }
+  }
+
+  // Normalize all scanned tickets + retain raw reference for inline fields
+  const rawById = new Map<string, any>();
+  const normalizedAll: SdpTicketItem[] = [];
+  for (const r of rawRequests) {
+    const item = normalizeSdpTicket(r);
+    if (!item.id) continue;
+    rawById.set(item.id, r);
+    normalizedAll.push(item);
+  }
+
+  // Filter matching criteria WITHOUT technician restriction first (so "Total incoming for everyone" & per-capita work honestly!)
+  const statusesFilter = new Set((params.statuses || []).map(String).filter(Boolean));
+  const prioritiesFilter = new Set((params.priorities || []).map(String).filter(Boolean));
+  const groupsFilter = new Set((params.groups || []).map(String).filter(Boolean));
+  const selectedTechnicians = Array.from(
+    new Set((params.technicians || []).map(String).filter(Boolean))
+  );
+  const selectedTechSet = new Set(selectedTechnicians);
+  const searchQ = String(params.search || '').trim().toLowerCase();
+
+  const matchesNonTechFiltersAndDate = (tk: SdpTicketItem): boolean => {
+    if (params.hideClosed && tk.status.isClosed) return false;
+    if (params.overdueOnly && (!tk.isOverdue || tk.status.isClosed)) return false;
+    if (params.unassignedOnly && !tk.technician.isUnassigned) return false;
+    if (params.unansweredOnly && !tk.hasUnrepliedResponse) return false;
+    if (statusesFilter.size > 0 && !statusesFilter.has(tk.status.name)) return false;
+    if (prioritiesFilter.size > 0 && !prioritiesFilter.has(tk.priority.name)) return false;
+    if (groupsFilter.size > 0 && !groupsFilter.has(tk.group.name)) return false;
+
+    if (minDateMs !== null || maxDateMs !== null) {
+      const targetMs = dateField === 'lastResponse' ? tk.lastResponseAtMs : tk.createdAtMs;
+      if (!targetMs) return false;
+      if (minDateMs !== null && targetMs < minDateMs) return false;
+      if (maxDateMs !== null && targetMs > maxDateMs) return false;
+    }
+
+    if (searchQ) {
+      const hay = [
+        tk.displayId,
+        tk.id,
+        tk.subject,
+        tk.requester.name,
+        tk.requester.email || '',
+        tk.technician.name,
+        tk.status.name,
+        tk.priority.name,
+        tk.group.name,
+        tk.category,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    return true;
+  };
+
+  const inRangeAllTickets = normalizedAll.filter(matchesNonTechFiltersAndDate);
+  const isTicketSelectedTech = (tk: SdpTicketItem): boolean => {
+    if (selectedTechSet.size === 0) return true;
+    const key = tk.technician.isUnassigned ? '__unassigned__' : tk.technician.name;
+    return selectedTechSet.has(key);
+  };
+  const inRangeSelectedTickets = inRangeAllTickets.filter(isTicketSelectedTech);
+
+  // Per-ticket enrichment state (hydrated from inline raw fields + reportTicketEnrichCache + bounded parallel live enrichment)
+  const probeState = connectorReportProbeCache.get(connector.id) || {};
+  let worklogApiSupported = probeState.worklogSupported !== false;
+  let historyApiSupported = true;
+  let surveyApiSupported = probeState.surveySupported === true;
+  let detectedAnyWorklogApi = false;
+  let detectedAnyHistoryApi = false;
+  let detectedAnySurveyData = false;
+  let consecutiveWorklogUnsupported = 0;
+  let consecutiveSurveyUnsupported = 0;
+
+  type PerTicketEnrich = {
+    resolvedAtMs: number | null;
+    firstResponseAtMs: number | null;
+    firstStatusChangeAtMs: number | null;
+    timeElapsedMs: number | null;
+    worklogEntriesCount: number;
+    worklogTimeMs: number;
+    worklogsByTech: Array<{ techName: string; techId: string; entries: number; durationMs: number }>;
+    isReopened: boolean;
+    reopenedCount: number;
+    surveySentiment: SdpSurveySentiment;
+    surveyRating: number | null;
+    surveyRatingMax: number | null;
+    surveyRatingLabel: string;
+    surveySubmittedAtMs: number | null;
+  };
+
+  const enrichByTicketId = new Map<string, PerTicketEnrich>();
+
+  const extractInlineEnrich = (tk: SdpTicketItem, rawReq: any): PerTicketEnrich => {
+    const resolvedTs = parseSdpTimestamp(
+      rawReq?.resolved_time ?? rawReq?.completed_time ?? rawReq?.closed_time
+    );
+    const respondedTs = parseSdpTimestamp(
+      rawReq?.responded_time ?? rawReq?.first_response_time ?? rawReq?.responded_date
+    );
+    let firstRespMs = respondedTs.ms;
+    const inlineConvs = Array.isArray(rawReq?.conversations) ? rawReq.conversations : [];
+    if (!firstRespMs && inlineConvs.length > 0) {
+      for (const c of inlineConvs) {
+        const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+        if (cts.ms && (!tk.createdAtMs || cts.ms >= tk.createdAtMs)) {
+          if (!firstRespMs || cts.ms < firstRespMs) firstRespMs = cts.ms;
+        }
+      }
+    }
+
+    const timeElapsedMs = parseSdpDurationMs(rawReq?.time_elapsed ?? rawReq?.total_time_spent);
+    const inlineWorklogs = Array.isArray(rawReq?.worklogs) ? rawReq.worklogs : [];
+    let worklogEntriesCount = 0;
+    let worklogTimeMs = 0;
+    const techWlMap = new Map<string, { techName: string; techId: string; entries: number; durationMs: number }>();
+
+    for (const wl of inlineWorklogs) {
+      if (!wl || typeof wl !== 'object') continue;
+      worklogEntriesCount++;
+      const dur =
+        parseSdpDurationMs(wl.time_spent ?? wl.total_time_spent ?? wl.duration) ?? 0;
+      worklogTimeMs += dur;
+      const ownerObj = wl.owner ?? wl.technician ?? wl.recorded_by ?? wl.user ?? null;
+      const ownerName = String(
+        ownerObj?.name ?? (typeof ownerObj === 'string' ? ownerObj : '') ?? tk.technician.name
+      ).trim() || tk.technician.name;
+      const ownerId = String(ownerObj?.id ?? ownerName.toLowerCase()).trim();
+      const k = ownerName.toLowerCase();
+      const existing = techWlMap.get(k);
+      if (existing) {
+        existing.entries++;
+        existing.durationMs += dur;
+      } else {
+        techWlMap.set(k, { techName: ownerName, techId: ownerId, entries: 1, durationMs: dur });
+      }
+    }
+
+    const inlineSurvey = extractSdpSurveyFromPayload(rawReq);
+    if (inlineSurvey.sentiment !== 'none' || inlineSurvey.hasAnyField) {
+      detectedAnySurveyData = true;
+      surveyApiSupported = true;
+    }
+
+    const isReopenedFlag =
+      Boolean(rawReq?.is_reopened) ||
+      Number(rawReq?.reopen_count || 0) > 0 ||
+      /(reopen|بازگشایی)/i.test(tk.status.name);
+
+    return {
+      resolvedAtMs: resolvedTs.ms,
+      firstResponseAtMs: firstRespMs,
+      firstStatusChangeAtMs: null,
+      timeElapsedMs,
+      worklogEntriesCount,
+      worklogTimeMs,
+      worklogsByTech: Array.from(techWlMap.values()),
+      isReopened: isReopenedFlag,
+      reopenedCount: Number(rawReq?.reopen_count || 0) || (isReopenedFlag ? 1 : 0),
+      surveySentiment: inlineSurvey.sentiment,
+      surveyRating: inlineSurvey.rating,
+      surveyRatingMax: inlineSurvey.ratingMax,
+      surveyRatingLabel: inlineSurvey.label,
+      surveySubmittedAtMs: inlineSurvey.submittedAtMs,
+    };
+  };
+
+  // Prioritize selected-technician tickets first, then most recent tickets in range
+  const ticketsPrioritizedForEnrich = [
+    ...inRangeAllTickets.filter((tk) => selectedTechSet.size > 0 && isTicketSelectedTech(tk)),
+    ...inRangeAllTickets.filter((tk) => selectedTechSet.size === 0 || !isTicketSelectedTech(tk)),
+  ];
+
+  const toLiveEnrich: SdpTicketItem[] = [];
+  const cacheCheckNow = Date.now();
+  for (const tk of ticketsPrioritizedForEnrich) {
+    const rawReq = rawById.get(tk.id);
+    const cached = !params.forceRefresh
+      ? reportTicketEnrichCache.get(`${connector.id}::${tk.id}`)
+      : null;
+    if (cached && cached.expiresAt > cacheCheckNow) {
+      enrichByTicketId.set(tk.id, {
+        resolvedAtMs: cached.resolvedAtMs,
+        firstResponseAtMs: cached.firstResponseAtMs,
+        firstStatusChangeAtMs: cached.firstStatusChangeAtMs,
+        timeElapsedMs: cached.timeElapsedMs,
+        worklogEntriesCount: cached.worklogEntriesCount,
+        worklogTimeMs: cached.worklogTimeMs,
+        worklogsByTech: cached.worklogsByTech,
+        isReopened: cached.isReopened,
+        reopenedCount: cached.reopenedCount,
+        surveySentiment: cached.surveySentiment,
+        surveyRating: cached.surveyRating,
+        surveyRatingMax: cached.surveyRatingMax,
+        surveyRatingLabel: cached.surveyRatingLabel,
+        surveySubmittedAtMs: cached.surveySubmittedAtMs,
+      });
+      if (cached.hasWorklogApiData) detectedAnyWorklogApi = true;
+      if (cached.hasHistoryApiData) detectedAnyHistoryApi = true;
+      if (cached.hasSurveyApiData) {
+        detectedAnySurveyData = true;
+        surveyApiSupported = true;
+      }
+    } else {
+      enrichByTicketId.set(tk.id, extractInlineEnrich(tk, rawReq));
+      toLiveEnrich.push(tk);
+    }
+  }
+
+  // Enrich up to 80 uncached in-range tickets within remaining time budget
+  const ENRICH_CAP = 80;
+  const enrichQueue = toLiveEnrich.slice(0, ENRICH_CAP);
+  const ENRICH_DEADLINE = deadlineAt - 1800;
+
+  if (enrichQueue.length > 0 && Date.now() < ENRICH_DEADLINE - 1500) {
+    const CONCURRENCY = 5;
+    let cursor = 0;
+
+    const enrichWorker = async () => {
+      while (cursor < enrichQueue.length && Date.now() < ENRICH_DEADLINE) {
+        const tk = enrichQueue[cursor++];
+        if (!tk) break;
+        const encodedId = encodeURIComponent(tk.id);
+        const current = enrichByTicketId.get(tk.id)!;
+        let hasWorklogApiData = false;
+        let hasHistoryApiData = false;
+        let hasSurveyApiData = current.surveySentiment !== 'none';
+
+        try {
+          const perCallTimeout = Math.min(4000, Math.max(1500, ENRICH_DEADLINE - Date.now()));
+          if (perCallTimeout < 1400) break;
+
+          // 1) Detail fetch if resolved_time/time_elapsed/responded_time likely omitted by list view
+          let rawDetail: any = null;
+          if (
+            (tk.status.isClosed && !current.resolvedAtMs) ||
+            !current.firstResponseAtMs ||
+            current.timeElapsedMs === null
+          ) {
+            const detResp = await invokeExternalApiConnector<any>(connector.id, {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encodedId}`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: perCallTimeout,
+            }).catch(() => null);
+            if (detResp?.ok && detResp.data?.request) {
+              rawDetail = detResp.data.request;
+              const detInline = extractInlineEnrich(tk, rawDetail);
+              if (detInline.resolvedAtMs && !current.resolvedAtMs) {
+                current.resolvedAtMs = detInline.resolvedAtMs;
+              }
+              if (detInline.firstResponseAtMs && !current.firstResponseAtMs) {
+                current.firstResponseAtMs = detInline.firstResponseAtMs;
+              }
+              if (detInline.timeElapsedMs !== null && current.timeElapsedMs === null) {
+                current.timeElapsedMs = detInline.timeElapsedMs;
+              }
+              if (detInline.worklogEntriesCount > current.worklogEntriesCount) {
+                current.worklogEntriesCount = detInline.worklogEntriesCount;
+                current.worklogTimeMs = detInline.worklogTimeMs;
+                current.worklogsByTech = detInline.worklogsByTech;
+              }
+              if (detInline.isReopened) {
+                current.isReopened = true;
+                current.reopenedCount = Math.max(current.reopenedCount, detInline.reopenedCount);
+              }
+              if (detInline.surveySentiment !== 'none' && current.surveySentiment === 'none') {
+                current.surveySentiment = detInline.surveySentiment;
+                current.surveyRating = detInline.surveyRating;
+                current.surveyRatingMax = detInline.surveyRatingMax;
+                current.surveyRatingLabel = detInline.surveyRatingLabel;
+                current.surveySubmittedAtMs = detInline.surveySubmittedAtMs;
+                hasSurveyApiData = true;
+                detectedAnySurveyData = true;
+                surveyApiSupported = true;
+              }
+            }
+          }
+
+          // 2) Worklogs sub-endpoint
+          if (worklogApiSupported && Date.now() < ENRICH_DEADLINE - 800) {
+            const wlResp = await fetchSdpGetWithFallback(
+              connector.id,
+              `/api/v3/requests/${encodedId}/worklogs`,
+              50,
+              Math.min(3500, Math.max(1200, ENRICH_DEADLINE - Date.now()))
+            ).catch(() => null);
+
+            if (wlResp) {
+              const wlErr = extractSdpResponseError(wlResp.data, wlResp.httpCode, wlResp.rawText);
+              const wlRows: any[] | null =
+                wlResp.ok && !wlErr
+                  ? Array.isArray(wlResp.data?.worklogs)
+                    ? wlResp.data.worklogs
+                    : Array.isArray(wlResp.data?.worklog)
+                    ? wlResp.data.worklog
+                    : []
+                  : null;
+              if (wlRows !== null) {
+                hasWorklogApiData = true;
+                detectedAnyWorklogApi = true;
+                consecutiveWorklogUnsupported = 0;
+                if (wlRows.length > 0) {
+                  let wlCount = 0;
+                  let wlTotalMs = 0;
+                  const techMap = new Map<
+                    string,
+                    { techName: string; techId: string; entries: number; durationMs: number }
+                  >();
+                  for (const wl of wlRows) {
+                    if (!wl || typeof wl !== 'object') continue;
+                    wlCount++;
+                    const dur =
+                      parseSdpDurationMs(wl.time_spent ?? wl.total_time_spent ?? wl.duration) ?? 0;
+                    wlTotalMs += dur;
+                    const ownerObj = wl.owner ?? wl.technician ?? wl.recorded_by ?? wl.user ?? null;
+                    const ownerName =
+                      String(
+                        ownerObj?.name ??
+                          (typeof ownerObj === 'string' ? ownerObj : '') ??
+                          tk.technician.name
+                      ).trim() || tk.technician.name;
+                    const ownerId = String(ownerObj?.id ?? ownerName.toLowerCase()).trim();
+                    const k = ownerName.toLowerCase();
+                    const prev = techMap.get(k);
+                    if (prev) {
+                      prev.entries++;
+                      prev.durationMs += dur;
+                    } else {
+                      techMap.set(k, {
+                        techName: ownerName,
+                        techId: ownerId,
+                        entries: 1,
+                        durationMs: dur,
+                      });
+                    }
+                  }
+                  current.worklogEntriesCount = wlCount;
+                  current.worklogTimeMs = wlTotalMs;
+                  current.worklogsByTech = Array.from(techMap.values());
+                }
+              } else if (wlResp.httpCode === 404 || wlResp.httpCode === 405) {
+                consecutiveWorklogUnsupported++;
+                if (consecutiveWorklogUnsupported >= 3 && !detectedAnyWorklogApi) {
+                  worklogApiSupported = false;
+                  probeState.worklogSupported = false;
+                }
+              }
+            }
+          }
+
+          // 3) History sub-endpoint (_history / history / histories) for first status change & reopen transitions
+          if (historyApiSupported && Date.now() < ENRICH_DEADLINE - 800) {
+            const suffixes = probeState.historySuffix
+              ? [
+                  probeState.historySuffix,
+                  ...['_history', 'history', 'histories'].filter((s) => s !== probeState.historySuffix),
+                ]
+              : ['_history', 'history', 'histories'];
+
+            let histResp: InvokeExternalApiResponse<any> | null = null;
+            for (const suffix of suffixes) {
+              const cand = await fetchSdpGetWithFallback(
+                connector.id,
+                `/api/v3/requests/${encodedId}/${suffix}`,
+                100,
+                Math.min(3500, Math.max(1200, ENRICH_DEADLINE - Date.now()))
+              ).catch(() => null);
+              if (
+                cand?.ok &&
+                !extractSdpResponseError(cand.data, cand.httpCode, cand.rawText)
+              ) {
+                histResp = cand;
+                probeState.historySuffix = suffix;
+                break;
+              }
+              if (cand && cand.httpCode !== 404 && cand.httpCode !== 400) {
+                break;
+              }
+            }
+
+            if (histResp?.ok && histResp.data) {
+              hasHistoryApiData = true;
+              detectedAnyHistoryApi = true;
+              const rawHist: any[] =
+                (Array.isArray(histResp.data?.history) ? histResp.data.history : null) ??
+                (Array.isArray(histResp.data?.history?.operations)
+                  ? histResp.data.history.operations
+                  : null) ??
+                (Array.isArray(histResp.data?.histories) ? histResp.data.histories : null) ??
+                (Array.isArray(histResp.data?.request_history)
+                  ? histResp.data.request_history
+                  : null) ??
+                (Array.isArray(histResp.data?.request_histories)
+                  ? histResp.data.request_histories
+                  : null) ??
+                [];
+
+              const parsedHist = rawHist
+                .map((h) => {
+                  const ts = parseSdpTimestamp(
+                    h?.time ??
+                      h?.logged_time ??
+                      h?.operation_time ??
+                      h?.history_time ??
+                      h?.created_time ??
+                      h?.performed_time
+                  );
+                  const operation = String(
+                    h?.operation?.name ?? h?.operation ?? h?.action?.name ?? h?.action ?? ''
+                  ).trim();
+                  const changes = normalizeSdpHistoryChanges(h);
+                  return { ms: ts.ms, operation, changes };
+                })
+                .filter((x) => x.ms !== null)
+                .sort((a, b) => (a.ms || 0) - (b.ms || 0));
+
+              let reopenHits = 0;
+              let firstStatusMs: number | null = null;
+              let firstReplyFromHistMs: number | null = null;
+
+              for (const entry of parsedHist) {
+                const opUp = entry.operation.toUpperCase();
+                if (opUp === 'REOPEN') {
+                  reopenHits++;
+                }
+                if (
+                  (opUp === 'REPLY' || opUp === 'CONVERSATION') &&
+                  entry.ms &&
+                  (!tk.createdAtMs || entry.ms >= tk.createdAtMs)
+                ) {
+                  if (!firstReplyFromHistMs || entry.ms < firstReplyFromHistMs) {
+                    firstReplyFromHistMs = entry.ms;
+                  }
+                }
+                for (const ch of entry.changes) {
+                  if (/status|وضعیت/i.test(ch.field)) {
+                    if (opUp !== 'CREATE' && opUp !== 'ADD' && entry.ms) {
+                      if (!tk.createdAtMs || entry.ms >= tk.createdAtMs) {
+                        if (!firstStatusMs || entry.ms < firstStatusMs) {
+                          firstStatusMs = entry.ms;
+                        }
+                      }
+                    }
+                    if (
+                      /(resolv|close|complet|done|cancel|حل|بسته|لغو)/i.test(ch.oldValue) &&
+                      /(open|reopen|progress|work|assign|hold|pending|wait|باز|جریان|تعلیق|بازگشایی)/i.test(
+                        ch.newValue
+                      )
+                    ) {
+                      reopenHits++;
+                    }
+                  }
+                }
+                if (
+                  firstStatusMs === null &&
+                  /RESOLVE|CLOSE|REOPEN|PICKUP|HOLD/i.test(opUp) &&
+                  entry.ms &&
+                  (!tk.createdAtMs || entry.ms >= tk.createdAtMs)
+                ) {
+                  firstStatusMs = entry.ms;
+                }
+              }
+
+              if (firstStatusMs !== null) {
+                current.firstStatusChangeAtMs = firstStatusMs;
+              }
+              if (firstReplyFromHistMs !== null && !current.firstResponseAtMs) {
+                current.firstResponseAtMs = firstReplyFromHistMs;
+              }
+              if (reopenHits > 0) {
+                current.isReopened = true;
+                current.reopenedCount = Math.max(current.reopenedCount, reopenHits);
+              }
+            }
+          }
+
+          // 4) Conversations earliest reply fallback if ticket has conversations but no responded_time yet
+          if (
+            !current.firstResponseAtMs &&
+            tk.hasConversation &&
+            Date.now() < ENRICH_DEADLINE - 800
+          ) {
+            const cResp = await fetchSdpGetWithFallback(
+              connector.id,
+              `/api/v3/requests/${encodedId}/conversations`,
+              25,
+              Math.min(3000, Math.max(1200, ENRICH_DEADLINE - Date.now()))
+            ).catch(() => null);
+            const cArr: any[] = cResp?.ok
+              ? cResp.data?.conversations ??
+                cResp.data?.requests_conversations ??
+                cResp.data?.replies ??
+                []
+              : [];
+            let earliestConvMs: number | null = null;
+            for (const c of cArr) {
+              const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+              if (cts.ms && (!tk.createdAtMs || cts.ms >= tk.createdAtMs)) {
+                if (!earliestConvMs || cts.ms < earliestConvMs) {
+                  earliestConvMs = cts.ms;
+                }
+              }
+            }
+            if (earliestConvMs !== null) {
+              current.firstResponseAtMs = earliestConvMs;
+            }
+          }
+
+          // 5) CSAT Survey sub-endpoint probe (bounded so unsupported SDP builds fail fast & never fabricate data)
+          if (
+            current.surveySentiment === 'none' &&
+            (probeState.surveySupported !== false || consecutiveSurveyUnsupported < 3) &&
+            (tk.status.isClosed || current.resolvedAtMs !== null) &&
+            Date.now() < ENRICH_DEADLINE - 800
+          ) {
+            const surveyRoutes = probeState.surveyRoute
+              ? [probeState.surveyRoute]
+              : [
+                  `/api/v3/requests/${encodedId}/survey`,
+                  `/api/v3/requests/${encodedId}/survey_results`,
+                ];
+            let gotSurveyEndpointOk = false;
+            for (const sr of surveyRoutes) {
+              const sPath = sr.includes(encodedId) ? sr : `/api/v3/requests/${encodedId}/${sr}`;
+              const sResp = await invokeExternalApiConnector<any>(connector.id, {
+                method: 'GET',
+                relativePath: sPath,
+                headers: { Accept: SDP_ACCEPT_HEADER },
+                timeoutMs: Math.min(3000, Math.max(1200, ENRICH_DEADLINE - Date.now())),
+              }).catch(() => null);
+
+              if (sResp?.ok && sResp.data && !extractSdpResponseError(sResp.data, sResp.httpCode, sResp.rawText)) {
+                gotSurveyEndpointOk = true;
+                surveyApiSupported = true;
+                probeState.surveySupported = true;
+                probeState.surveyRoute = sPath.endsWith('/survey_results')
+                  ? 'survey_results'
+                  : 'survey';
+                const parsedSurvey = extractSdpSurveyFromPayload(sResp.data);
+                if (parsedSurvey.sentiment !== 'none') {
+                  current.surveySentiment = parsedSurvey.sentiment;
+                  current.surveyRating = parsedSurvey.rating;
+                  current.surveyRatingMax = parsedSurvey.ratingMax;
+                  current.surveyRatingLabel = parsedSurvey.label;
+                  current.surveySubmittedAtMs = parsedSurvey.submittedAtMs;
+                  hasSurveyApiData = true;
+                  detectedAnySurveyData = true;
+                }
+                break;
+              }
+            }
+            if (!gotSurveyEndpointOk) {
+              consecutiveSurveyUnsupported++;
+              if (consecutiveSurveyUnsupported >= 3 && !detectedAnySurveyData) {
+                probeState.surveySupported = false;
+                surveyApiSupported = false;
+              }
+            }
+          }
+
+          reportTicketEnrichCache.set(`${connector.id}::${tk.id}`, {
+            expiresAt: Date.now() + 5 * 60_000,
+            resolvedAtMs: current.resolvedAtMs,
+            firstResponseAtMs: current.firstResponseAtMs,
+            firstStatusChangeAtMs: current.firstStatusChangeAtMs,
+            timeElapsedMs: current.timeElapsedMs,
+            worklogEntriesCount: current.worklogEntriesCount,
+            worklogTimeMs: current.worklogTimeMs,
+            worklogsByTech: current.worklogsByTech,
+            isReopened: current.isReopened,
+            reopenedCount: current.reopenedCount,
+            surveySentiment: current.surveySentiment,
+            surveyRating: current.surveyRating,
+            surveyRatingMax: current.surveyRatingMax,
+            surveyRatingLabel: current.surveyRatingLabel,
+            surveySubmittedAtMs: current.surveySubmittedAtMs,
+            hasWorklogApiData,
+            hasHistoryApiData,
+            hasSurveyApiData,
+          });
+        } catch {
+          // Non-fatal per-ticket report enrichment
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, enrichQueue.length) }, () => enrichWorker())
+    );
+    connectorReportProbeCache.set(connector.id, probeState);
+  }
+
+  if (toLiveEnrich.length > ENRICH_CAP) {
+    warnings.push(
+      `Deep analytics (worklogs, status-change history & surveys) enriched the prioritized ${ENRICH_CAP} tickets out of ${inRangeAllTickets.length} in-range tickets to stay fast.`
+    );
+  }
+
+  // Build final SdpReportTicketMetric rows
+  const ticketMetricsAll: SdpReportTicketMetric[] = inRangeAllTickets.map((tk) => {
+    const enr = enrichByTicketId.get(tk.id)!;
+    const resolvedAtMs =
+      enr.resolvedAtMs ??
+      (tk.status.isClosed ? tk.lastUpdatedAtMs || tk.lastResponseAtMs : null);
+    const firstResponseLatencyMs =
+      tk.createdAtMs && enr.firstResponseAtMs && enr.firstResponseAtMs >= tk.createdAtMs
+        ? enr.firstResponseAtMs - tk.createdAtMs
+        : null;
+    const firstStatusChangeLatencyMs =
+      tk.createdAtMs && enr.firstStatusChangeAtMs && enr.firstStatusChangeAtMs >= tk.createdAtMs
+        ? enr.firstStatusChangeAtMs - tk.createdAtMs
+        : null;
+    const resolutionDurationMs =
+      tk.createdAtMs && resolvedAtMs && resolvedAtMs >= tk.createdAtMs
+        ? resolvedAtMs - tk.createdAtMs
+        : null;
+    const effectiveTimeSpentMs =
+      enr.worklogTimeMs > 0
+        ? enr.worklogTimeMs
+        : enr.timeElapsedMs && enr.timeElapsedMs > 0
+        ? enr.timeElapsedMs
+        : 0;
+
+    return {
+      id: tk.id,
+      displayId: tk.displayId,
+      subject: tk.subject,
+      statusName: tk.status.name,
+      statusBucket: tk.status.bucket,
+      isClosed: tk.status.isClosed,
+      technicianId: tk.technician.id,
+      technicianName: tk.technician.name,
+      isUnassigned: tk.technician.isUnassigned,
+      requesterName: tk.requester.name,
+      groupName: tk.group.name,
+      priorityName: tk.priority.name,
+      category: tk.category,
+      createdAt: tk.createdAt,
+      createdAtMs: tk.createdAtMs,
+      createdDisplay: tk.createdDisplay,
+      firstResponseAtMs: enr.firstResponseAtMs,
+      firstStatusChangeAtMs: enr.firstStatusChangeAtMs,
+      resolvedAtMs,
+      firstResponseLatencyMs,
+      firstStatusChangeLatencyMs,
+      resolutionDurationMs,
+      worklogEntriesCount: enr.worklogEntriesCount,
+      worklogTimeMs: enr.worklogTimeMs,
+      timeElapsedMs: enr.timeElapsedMs,
+      effectiveTimeSpentMs,
+      isReopened: enr.isReopened,
+      reopenedCount: enr.reopenedCount,
+      surveySentiment: enr.surveySentiment,
+      surveyRating: enr.surveyRating,
+      surveyRatingMax: enr.surveyRatingMax,
+      surveyRatingLabel: enr.surveyRatingLabel,
+      surveySubmittedAtMs: enr.surveySubmittedAtMs,
+    };
+  });
+
+  const ticketMetricsSelected = ticketMetricsAll.filter((tm) => {
+    if (selectedTechSet.size === 0) return true;
+    const key = tm.isUnassigned ? '__unassigned__' : tm.technicianName;
+    return selectedTechSet.has(key);
+  });
+
+  // Derive span days & months for rates/averages
+  let observedMinMs: number | null = minDateMs;
+  let observedMaxMs: number | null = maxDateMs;
+  for (const tm of ticketMetricsAll) {
+    if (!tm.createdAtMs) continue;
+    if (observedMinMs === null || tm.createdAtMs < observedMinMs) observedMinMs = tm.createdAtMs;
+    if (observedMaxMs === null || tm.createdAtMs > observedMaxMs) observedMaxMs = tm.createdAtMs;
+  }
+  const effectiveEndMs = observedMaxMs ?? Date.now();
+  const effectiveStartMs = observedMinMs ?? effectiveEndMs;
+  const rangeDays =
+    presetDays ??
+    Math.max(1, Math.ceil(Math.max(1, effectiveEndMs - effectiveStartMs) / 86_400_000));
+
+  // Build Daily, Hourly, and Monthly time series
+  const dailyMap = new Map<string, SdpReportTimeBucket>();
+  if (rangeDays <= 95 && observedMinMs !== null) {
+    const startDay = new Date(effectiveStartMs);
+    startDay.setHours(0, 0, 0, 0);
+    const totalDaySteps = Math.min(95, Math.max(1, rangeDays + (maxDateMs ? 0 : 1)));
+    for (let i = 0; i < totalDaySteps; i++) {
+      const ts = startDay.getTime() + i * 86_400_000;
+      if (maxDateMs !== null && ts > maxDateMs) break;
+      if (!maxDateMs && ts > Date.now()) break;
+      const ymd = toLocalYmd(ts, tzOffsetMinutes);
+      if (!dailyMap.has(ymd)) {
+        dailyMap.set(ymd, {
+          key: ymd,
+          label: ymd,
+          incomingCount: 0,
+          resolvedCount: 0,
+          selectedIncomingCount: 0,
+          selectedResolvedCount: 0,
+          worklogTimeMs: 0,
+        });
+      }
+    }
+  }
+
+  const hourlySeries: SdpReportHourBucket[] = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+    incomingCount: 0,
+    selectedIncomingCount: 0,
+    avgPerDay: 0,
+    sharePct: 0,
+  }));
+
+  const monthMap = new Map<string, SdpReportMonthBucket>();
+
+  for (const tm of ticketMetricsAll) {
+    const isSel =
+      selectedTechSet.size === 0 ||
+      selectedTechSet.has(tm.isUnassigned ? '__unassigned__' : tm.technicianName);
+    if (tm.createdAtMs) {
+      const ymd = toLocalYmd(tm.createdAtMs, tzOffsetMinutes);
+      let dBucket = dailyMap.get(ymd);
+      if (!dBucket) {
+        dBucket = {
+          key: ymd,
+          label: ymd,
+          incomingCount: 0,
+          resolvedCount: 0,
+          selectedIncomingCount: 0,
+          selectedResolvedCount: 0,
+          worklogTimeMs: 0,
+        };
+        dailyMap.set(ymd, dBucket);
+      }
+      dBucket.incomingCount++;
+      dBucket.worklogTimeMs += tm.effectiveTimeSpentMs;
+      if (isSel) dBucket.selectedIncomingCount++;
+
+      const hr = toLocalHour(tm.createdAtMs, tzOffsetMinutes);
+      if (hr >= 0 && hr < 24) {
+        hourlySeries[hr].incomingCount++;
+        if (isSel) hourlySeries[hr].selectedIncomingCount++;
+      }
+
+      const ym = ymd.slice(0, 7);
+      let mBucket = monthMap.get(ym);
+      if (!mBucket) {
+        mBucket = {
+          monthKey: ym,
+          label: ym,
+          incomingCount: 0,
+          resolvedClosedCount: 0,
+          selectedResolvedClosedCount: 0,
+        };
+        monthMap.set(ym, mBucket);
+      }
+      mBucket.incomingCount++;
+    }
+
+    if (tm.isClosed) {
+      const closedMs = tm.resolvedAtMs || tm.createdAtMs;
+      if (closedMs) {
+        const cYmd = toLocalYmd(closedMs, tzOffsetMinutes);
+        const cDay = dailyMap.get(cYmd);
+        if (cDay) {
+          cDay.resolvedCount++;
+          if (isSel) cDay.selectedResolvedCount++;
+        }
+        const cYm = cYmd.slice(0, 7);
+        let cMonth = monthMap.get(cYm);
+        if (!cMonth) {
+          cMonth = {
+            monthKey: cYm,
+            label: cYm,
+            incomingCount: 0,
+            resolvedClosedCount: 0,
+            selectedResolvedClosedCount: 0,
+          };
+          monthMap.set(cYm, cMonth);
+        }
+        cMonth.resolvedClosedCount++;
+        if (isSel) cMonth.selectedResolvedClosedCount++;
+      }
+    }
+  }
+
+  for (const hb of hourlySeries) {
+    hb.avgPerDay = Math.round((hb.incomingCount / Math.max(1, rangeDays)) * 100) / 100;
+    hb.sharePct = pct(hb.incomingCount, ticketMetricsAll.length);
+  }
+
+  const dailySeries = Array.from(dailyMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const monthlySeries = Array.from(monthMap.values()).sort((a, b) =>
+    a.monthKey.localeCompare(b.monthKey)
+  );
+  const rangeMonths = Math.max(1, monthlySeries.length || Math.round((rangeDays / 30) * 10) / 10);
+
+  // Per-Technician Detailed Analytics Aggregation
+  type TechAgg = {
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    isUnassigned: boolean;
+    totalTickets: number;
+    resolvedCount: number;
+    activeCount: number;
+    overdueCount: number;
+    reopenedCount: number;
+    reopenedTicketIds: string[];
+    resDurations: number[];
+    respLatencies: number[];
+    statusLatencies: number[];
+    assignedWorklogEntries: number;
+    loggedWorklogEntries: number;
+    loggedWorklogDurationMs: number;
+    totalEffectiveTimeMs: number;
+    ticketsWithWorklogCount: number;
+    surveyCount: number;
+    satisfiedCount: number;
+    satisfiedTicketIds: string[];
+    dissatisfiedCount: number;
+    dissatisfiedTicketIds: string[];
+    neutralCount: number;
+    neutralTicketIds: string[];
+  };
+
+  const techAggMap = new Map<string, TechAgg>();
+  const ensureTechAgg = (key: string, name: string, id: string, isUnassigned: boolean): TechAgg => {
+    let agg = techAggMap.get(key);
+    if (!agg) {
+      agg = {
+        technicianId: id,
+        technicianName: name,
+        email: techEmailLookup.get(key) || techEmailLookup.get(id) || '',
+        isUnassigned,
+        totalTickets: 0,
+        resolvedCount: 0,
+        activeCount: 0,
+        overdueCount: 0,
+        reopenedCount: 0,
+        reopenedTicketIds: [],
+        resDurations: [],
+        respLatencies: [],
+        statusLatencies: [],
+        assignedWorklogEntries: 0,
+        loggedWorklogEntries: 0,
+        loggedWorklogDurationMs: 0,
+        totalEffectiveTimeMs: 0,
+        ticketsWithWorklogCount: 0,
+        surveyCount: 0,
+        satisfiedCount: 0,
+        satisfiedTicketIds: [],
+        dissatisfiedCount: 0,
+        dissatisfiedTicketIds: [],
+        neutralCount: 0,
+        neutralTicketIds: [],
+      };
+      techAggMap.set(key, agg);
+    }
+    return agg;
+  };
+
+  for (let i = 0; i < ticketMetricsAll.length; i++) {
+    const tm = ticketMetricsAll[i];
+    const tk = inRangeAllTickets[i];
+    const enr = enrichByTicketId.get(tk.id)!;
+    const key = tm.isUnassigned ? '__unassigned__' : tm.technicianName.toLowerCase();
+    const agg = ensureTechAgg(key, tm.technicianName, tm.technicianId, tm.isUnassigned);
+
+    agg.totalTickets++;
+    if (tm.isClosed) agg.resolvedCount++;
+    else agg.activeCount++;
+    if (tk.isOverdue && !tm.isClosed) agg.overdueCount++;
+
+    if (tm.isReopened) {
+      agg.reopenedCount++;
+      agg.reopenedTicketIds.push(tm.displayId);
+    }
+    if (tm.resolutionDurationMs !== null) agg.resDurations.push(tm.resolutionDurationMs);
+    if (tm.firstResponseLatencyMs !== null) agg.respLatencies.push(tm.firstResponseLatencyMs);
+    if (tm.firstStatusChangeLatencyMs !== null) {
+      agg.statusLatencies.push(tm.firstStatusChangeLatencyMs);
+    }
+
+    agg.totalEffectiveTimeMs += tm.effectiveTimeSpentMs;
+    if (enr.worklogEntriesCount > 0) {
+      agg.ticketsWithWorklogCount++;
+      agg.assignedWorklogEntries += enr.worklogEntriesCount;
+    }
+
+    // Credit worklog entries/duration to actual worklog owners when available
+    if (enr.worklogsByTech.length > 0) {
+      for (const wlt of enr.worklogsByTech) {
+        const wKey =
+          /^(unassigned|none|-|null)$/i.test(wlt.techName) || !wlt.techName
+            ? key
+            : wlt.techName.toLowerCase();
+        const wAgg = ensureTechAgg(
+          wKey,
+          wKey === '__unassigned__' ? 'Unassigned' : wlt.techName,
+          wlt.techId,
+          wKey === '__unassigned__'
+        );
+        wAgg.loggedWorklogEntries += wlt.entries;
+        wAgg.loggedWorklogDurationMs += wlt.durationMs;
+      }
+    } else if (enr.worklogEntriesCount > 0) {
+      agg.loggedWorklogEntries += enr.worklogEntriesCount;
+      agg.loggedWorklogDurationMs += enr.worklogTimeMs;
+    }
+
+    if (tm.surveySentiment !== 'none') {
+      agg.surveyCount++;
+      if (tm.surveySentiment === 'satisfied') {
+        agg.satisfiedCount++;
+        agg.satisfiedTicketIds.push(tm.displayId);
+      } else if (tm.surveySentiment === 'dissatisfied') {
+        agg.dissatisfiedCount++;
+        agg.dissatisfiedTicketIds.push(tm.displayId);
+      } else if (tm.surveySentiment === 'neutral') {
+        agg.neutralCount++;
+        agg.neutralTicketIds.push(tm.displayId);
+      }
+    }
+  }
+
+  // Ensure any explicitly selected technician with 0 tickets still appears in comparison matrix
+  for (const selName of selectedTechnicians) {
+    const key = selName === '__unassigned__' ? '__unassigned__' : selName.toLowerCase();
+    if (!techAggMap.has(key)) {
+      const catMatch = catalogTechNames.find(
+        (c) => c.name.toLowerCase() === selName.toLowerCase()
+      );
+      ensureTechAgg(
+        key,
+        selName === '__unassigned__' ? 'Unassigned' : catMatch?.name || selName,
+        catMatch?.id || key,
+        selName === '__unassigned__'
+      );
+    }
+  }
+
+  const avgNums = (arr: number[]): number | null => {
+    if (arr.length === 0) return null;
+    return Math.round(arr.reduce((s, v) => s + v, 0) / arr.length);
+  };
+
+  const technicianMetrics: SdpReportTechnicianMetric[] = Array.from(techAggMap.values())
+    .map((agg) => ({
+      technicianId: agg.technicianId,
+      technicianName: agg.technicianName,
+      email: agg.email,
+      isUnassigned: agg.isUnassigned,
+      totalTickets: agg.totalTickets,
+      sharePct: pct(agg.totalTickets, ticketMetricsAll.length),
+      resolvedCount: agg.resolvedCount,
+      resolutionRatePct: pct(agg.resolvedCount, agg.totalTickets),
+      activeCount: agg.activeCount,
+      overdueCount: agg.overdueCount,
+      reopenedCount: agg.reopenedCount,
+      reopenedRatePct: pct(agg.reopenedCount, agg.totalTickets),
+      reopenedTicketIds: agg.reopenedTicketIds,
+      avgResolutionMs: avgNums(agg.resDurations),
+      avgFirstResponseLatencyMs: avgNums(agg.respLatencies),
+      avgFirstStatusChangeLatencyMs: avgNums(agg.statusLatencies),
+      totalWorklogEntries: agg.loggedWorklogEntries,
+      totalWorklogTimeMs: agg.loggedWorklogDurationMs,
+      totalEffectiveTimeMs: agg.totalEffectiveTimeMs,
+      ticketsWithWorklogCount: agg.ticketsWithWorklogCount,
+      worklogCoveragePct: pct(agg.ticketsWithWorklogCount, agg.totalTickets),
+      surveyCount: agg.surveyCount,
+      satisfiedCount: agg.satisfiedCount,
+      satisfiedPct: pct(agg.satisfiedCount, agg.surveyCount),
+      satisfiedTicketIds: agg.satisfiedTicketIds,
+      dissatisfiedCount: agg.dissatisfiedCount,
+      dissatisfiedPct: pct(agg.dissatisfiedCount, agg.surveyCount),
+      dissatisfiedTicketIds: agg.dissatisfiedTicketIds,
+      neutralCount: agg.neutralCount,
+      neutralPct: pct(agg.neutralCount, agg.surveyCount),
+      neutralTicketIds: agg.neutralTicketIds,
+    }))
+    .sort((a, b) => {
+      if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      if (b.totalTickets !== a.totalTickets) return b.totalTickets - a.totalTickets;
+      return b.resolvedCount - a.resolvedCount;
+    });
+
+  const selectedTechnicianMetrics =
+    selectedTechSet.size > 0
+      ? technicianMetrics.filter((tm) =>
+          selectedTechSet.has(tm.isUnassigned ? '__unassigned__' : tm.technicianName)
+        )
+      : technicianMetrics.filter((tm) => !tm.isUnassigned);
+
+  // Determine ICT staff headcount based on selected technicians or active ICT catalog
+  const selectedNonUnassigned = selectedTechnicians.filter((t) => t !== '__unassigned__');
+  const activeTechMetricsNonUnassigned = technicianMetrics.filter(
+    (tm) => !tm.isUnassigned && tm.totalTickets > 0
+  );
+  let ictStaffHeadcount = 1;
+  let ictStaffSource: SdpTicketsReportPayload['ictStaffSource'] = 'fallback';
+  if (
+    typeof params.ictHeadcountOverride === 'number' &&
+    Number.isFinite(params.ictHeadcountOverride) &&
+    params.ictHeadcountOverride > 0
+  ) {
+    ictStaffHeadcount = Math.round(params.ictHeadcountOverride);
+    ictStaffSource = selectedNonUnassigned.length > 0 ? 'selected' : 'active_catalog';
+  } else if (selectedNonUnassigned.length > 0) {
+    ictStaffHeadcount = selectedNonUnassigned.length;
+    ictStaffSource = 'selected';
+  } else if (catalogTechNames.length > 0) {
+    ictStaffHeadcount = catalogTechNames.length;
+    ictStaffSource = 'active_catalog';
+  } else if (activeTechMetricsNonUnassigned.length > 0) {
+    ictStaffHeadcount = activeTechMetricsNonUnassigned.length;
+    ictStaffSource = 'active_catalog';
+  }
+
+  // Worklog Leaders (#1 vs #2 margin)
+  const nonUnassignedWithTicketsOrLogs = technicianMetrics.filter((t) => !t.isUnassigned);
+  const byWlEntries = [...nonUnassignedWithTicketsOrLogs].sort(
+    (a, b) =>
+      b.totalWorklogEntries - a.totalWorklogEntries ||
+      b.totalWorklogTimeMs - a.totalWorklogTimeMs
+  );
+  const wlEntryLeader =
+    byWlEntries[0] && byWlEntries[0].totalWorklogEntries > 0 ? byWlEntries[0] : null;
+  const wlEntryRunner =
+    wlEntryLeader && byWlEntries[1] && byWlEntries[1].totalWorklogEntries > 0
+      ? byWlEntries[1]
+      : null;
+
+  const byWlDuration = [...nonUnassignedWithTicketsOrLogs].sort(
+    (a, b) =>
+      b.totalWorklogTimeMs - a.totalWorklogTimeMs ||
+      b.totalWorklogEntries - a.totalWorklogEntries
+  );
+  const wlDurLeader =
+    byWlDuration[0] && byWlDuration[0].totalWorklogTimeMs > 0 ? byWlDuration[0] : null;
+  const wlDurRunner =
+    wlDurLeader && byWlDuration[1] && byWlDuration[1].totalWorklogTimeMs > 0
+      ? byWlDuration[1]
+      : null;
+
+  // Global & Selected Summary Metrics
+  const resolvedAll = ticketMetricsAll.filter((t) => t.isClosed);
+  const resolvedSelected = ticketMetricsSelected.filter((t) => t.isClosed);
+  const surveyedAll = ticketMetricsAll.filter((t) => t.surveySentiment !== 'none');
+  const surveyedSelected = ticketMetricsSelected.filter((t) => t.surveySentiment !== 'none');
+  const satSelected = surveyedSelected.filter((t) => t.surveySentiment === 'satisfied').length;
+  const dissatSelected = surveyedSelected.filter((t) => t.surveySentiment === 'dissatisfied').length;
+  const ticketsWithWlAll = ticketMetricsAll.filter((t) => t.worklogEntriesCount > 0).length;
+
+  const scopedForLists = selectedTechSet.size > 0 ? ticketMetricsSelected : ticketMetricsAll;
+  const topTimeConsumingTickets = [...scopedForLists]
+    .filter((t) => t.effectiveTimeSpentMs > 0 || (t.resolutionDurationMs ?? 0) > 0)
+    .sort((a, b) => {
+      const aPrimary = a.effectiveTimeSpentMs > 0 ? a.effectiveTimeSpentMs : 0;
+      const bPrimary = b.effectiveTimeSpentMs > 0 ? b.effectiveTimeSpentMs : 0;
+      if (bPrimary !== aPrimary) return bPrimary - aPrimary;
+      return (b.resolutionDurationMs || 0) - (a.resolutionDurationMs || 0);
+    })
+    .slice(0, 20);
+
+  const reopenedTickets = scopedForLists.filter((t) => t.isReopened);
+
+  const surveySourceNote = surveyApiSupported
+    ? `Survey metrics extracted directly from ManageEngine ServiceDesk Plus (${surveyedAll.length} rated ticket(s)).`
+    : 'ManageEngine ServiceDesk Plus REST API v3 on this server did not expose customer survey answers (returns 0%). No synthetic data is shown.';
+  const surveySourceNoteFa = surveyApiSupported
+    ? `داده‌های نظرسنجی مستقیماً از ManageEngine ServiceDesk Plus دریافت شدند (${surveyedAll.length} تیکت دارای نظر).`
+    : 'نسخه یا دسترسی REST API v3 در سرور ManageEngine ServiceDesk Plus پاسخ‌های نظرسنجی را ارائه نمی‌دهد (۰٪ واقعی نمایش داده می‌شود).';
+
+  return {
+    connector: {
+      id: connector.id,
+      name: connector.name,
+      slug: connector.slug,
+      baseUrl: connector.baseUrl,
+    },
+    generatedAt: new Date().toISOString(),
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    dateRangePreset,
+    dateField,
+    rangeStartIso: minDateMs ? new Date(minDateMs).toISOString() : null,
+    rangeEndIso: maxDateMs ? new Date(maxDateMs).toISOString() : null,
+    rangeDays,
+    rangeMonths: Math.round(rangeMonths * 10) / 10,
+    selectedTechnicians,
+    isComparisonMode: selectedTechnicians.length >= 2,
+    totalAvailableInSdp,
+    scannedCount: normalizedAll.length,
+    inRangeAllCount: ticketMetricsAll.length,
+    inRangeSelectedCount: ticketMetricsSelected.length,
+    enrichedTicketsCount: ticketMetricsAll.length,
+    truncated,
+    ictStaffHeadcount,
+    ictStaffSource,
+    summary: {
+      totalAllIncoming: ticketMetricsAll.length,
+      selectedTechTotal: ticketMetricsSelected.length,
+      selectedTechSharePct: pct(ticketMetricsSelected.length, ticketMetricsAll.length),
+      perCapitaAllTickets:
+        Math.round((ticketMetricsAll.length / Math.max(1, ictStaffHeadcount)) * 100) / 100,
+      perCapitaSelectedTickets:
+        Math.round((ticketMetricsSelected.length / Math.max(1, ictStaffHeadcount)) * 100) / 100,
+      avgTicketsPerDay:
+        Math.round((ticketMetricsAll.length / Math.max(1, rangeDays)) * 100) / 100,
+      avgTicketsPerDaySelected:
+        Math.round((ticketMetricsSelected.length / Math.max(1, rangeDays)) * 100) / 100,
+      avgMonthlyClosedAll:
+        Math.round((resolvedAll.length / Math.max(1, rangeMonths)) * 100) / 100,
+      avgMonthlyClosedSelected:
+        Math.round((resolvedSelected.length / Math.max(1, rangeMonths)) * 100) / 100,
+      totalResolvedClosedAll: resolvedAll.length,
+      totalResolvedClosedSelected: resolvedSelected.length,
+      surveyRespondedAll: surveyedAll.length,
+      surveyParticipationAllPct: pct(surveyedAll.length, ticketMetricsAll.length),
+      surveyParticipationResolvedPct: pct(surveyedAll.length, resolvedAll.length),
+      surveyRespondedSelected: surveyedSelected.length,
+      surveySatisfiedSelectedCount: satSelected,
+      surveySatisfiedSelectedPct: pct(satSelected, surveyedSelected.length),
+      surveyDissatisfiedSelectedCount: dissatSelected,
+      surveyDissatisfiedSelectedPct: pct(dissatSelected, surveyedSelected.length),
+      avgResolutionMsAll: avgNums(
+        ticketMetricsAll.map((t) => t.resolutionDurationMs).filter((v): v is number => v !== null)
+      ),
+      avgResolutionMsSelected: avgNums(
+        ticketMetricsSelected
+          .map((t) => t.resolutionDurationMs)
+          .filter((v): v is number => v !== null)
+      ),
+      avgFirstResponseLatencyMsAll: avgNums(
+        ticketMetricsAll
+          .map((t) => t.firstResponseLatencyMs)
+          .filter((v): v is number => v !== null)
+      ),
+      avgFirstResponseLatencyMsSelected: avgNums(
+        ticketMetricsSelected
+          .map((t) => t.firstResponseLatencyMs)
+          .filter((v): v is number => v !== null)
+      ),
+      avgFirstStatusChangeLatencyMsAll: avgNums(
+        ticketMetricsAll
+          .map((t) => t.firstStatusChangeLatencyMs)
+          .filter((v): v is number => v !== null)
+      ),
+      avgFirstStatusChangeLatencyMsSelected: avgNums(
+        ticketMetricsSelected
+          .map((t) => t.firstStatusChangeLatencyMs)
+          .filter((v): v is number => v !== null)
+      ),
+      reopenedCountAll: ticketMetricsAll.filter((t) => t.isReopened).length,
+      reopenedCountSelected: ticketMetricsSelected.filter((t) => t.isReopened).length,
+      totalWorklogEntriesAll: ticketMetricsAll.reduce(
+        (s, t) => s + t.worklogEntriesCount,
+        0
+      ),
+      totalWorklogTimeMsAll: ticketMetricsAll.reduce((s, t) => s + t.worklogTimeMs, 0),
+      worklogCoverageAllPct: pct(ticketsWithWlAll, ticketMetricsAll.length),
+    },
+    worklogLeaderByEntries: {
+      leader: wlEntryLeader,
+      runnerUp: wlEntryRunner,
+      marginEntries: wlEntryLeader
+        ? wlEntryLeader.totalWorklogEntries - (wlEntryRunner?.totalWorklogEntries || 0)
+        : 0,
+      marginDurationMs: wlEntryLeader
+        ? Math.max(0, wlEntryLeader.totalWorklogTimeMs - (wlEntryRunner?.totalWorklogTimeMs || 0))
+        : 0,
+    },
+    worklogLeaderByDuration: {
+      leader: wlDurLeader,
+      runnerUp: wlDurRunner,
+      marginEntries: wlDurLeader
+        ? Math.max(0, wlDurLeader.totalWorklogEntries - (wlDurRunner?.totalWorklogEntries || 0))
+        : 0,
+      marginDurationMs: wlDurLeader
+        ? Math.max(0, wlDurLeader.totalWorklogTimeMs - (wlDurRunner?.totalWorklogTimeMs || 0))
+        : 0,
+    },
+    dailySeries,
+    hourlySeries,
+    monthlySeries,
+    technicianMetrics,
+    selectedTechnicianMetrics,
+    topTimeConsumingTickets,
+    reopenedTickets,
+    ticketMetrics: scopedForLists.slice(0, 250),
+    capabilities: {
+      worklogApiSupported: worklogApiSupported || detectedAnyWorklogApi,
+      historyApiSupported: detectedAnyHistoryApi,
+      surveyApiSupported,
+      surveySourceNote,
+      surveySourceNoteFa,
+    },
+    warnings,
+  };
+}
+
 
