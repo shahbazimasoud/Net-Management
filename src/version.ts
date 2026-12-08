@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.574.1';
+export const APP_VERSION = '1.574.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.574.2',
+    releaseDate: '2026-12-08',
+    type: 'patch',
+    title: 'رفع خطای HTTP 400 در مودال سوابق تحویل دارایی (Custody & Details) در صفحه ManageEngine Assets و تکمیل مسیرهای _history',
+    title_en: 'Fix HTTP 400 Warning in ManageEngine Assets Custody & Details Modal and Expand _history / Typed Asset Endpoint Probing',
+    changes: [
+      'افزودن کاوش کامل مسیرهای استاندارد و نسخه‌های جدید **ManageEngine ServiceDesk Plus** در **`server/manageEngineSdpService.ts`** (`fetchSdpAssetDetail`): پشتیبانی از **`/_history`**، مسیرهای مبتنی بر نوع دارایی (**`/api/v3/asset_workstations/:id/_history`**، **`asset_{product_type}`** و **`/api/v3/workstations/:id/_history`**)، تاریخچه CMDB (**`/api/v3/cmdb/cis/:ciId/_history`**) و ارسال پارامترهای مرتب‌سازی **`sort_field: id` / `sort_order: desc`** همراه با فالبک خودکار در برابر خطای `HTTP 400`.',
+      'حذف پیام هشدار فنی و انگلیسی `HTTP 400` از بالای مودال **`Custody & Details`** در **`ManageEngineAssetsView.tsx`** و جایگزینی آن با وضعیت ساختاریافته **`historyProbeInfo`** کاملاً دوزبانه (تفکیک بین نبود مسیر REST در نسخه سرور SDP، عدم مجوز کلید API با کد 401/403، و حالت عادی ردیابی خودکار همگام‌سازی پنل بدون نمایش خطای گمراه‌کننده).'
+    ],
+    changes_en: [
+      'Upgraded asset history probing in **`server/manageEngineSdpService.ts`** (`fetchSdpAssetDetail`) to support ManageEngine ServiceDesk Plus v3 **`/_history`**, typed product/resource endpoints (**`/api/v3/asset_workstations/:id/_history`**, **`asset_{product_type}`**, **`/api/v3/workstations/:id/_history`**), CMDB CI history (**`/api/v3/cmdb/cis/:ciId/_history`**), and progressive `input_data` parameter fallback (`sort_field: id, sort_order: desc` -> minimal -> bare GET) to eliminate false `HTTP 400` failures.',
+      'Replaced the raw English `HTTP 400` top warning banner in **`ManageEngineAssetsView.tsx`** (`Custody & Details` modal) with structured bilingual **`historyProbeInfo`** states cleanly distinguishing API permission errors (`401`/`403`) from SDP builds that do not expose REST asset audit endpoints while highlighting panel sync diff custody tracking.'
+    ]
+  },
   {
     version: '1.574.1',
     releaseDate: '2026-12-08',

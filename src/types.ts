@@ -10613,6 +10613,12 @@ export interface SdpAssetDetailPayload {
     | 'panel_sync_diff'
     | 'unavailable';
   historySupported: boolean;
+  historyProbeInfo?: {
+    supported: boolean;
+    reason: 'supported' | 'permission_denied' | 'endpoint_not_exposed' | 'live_unavailable';
+    httpCode?: number | null;
+    matchedEndpoint?: string;
+  };
   rawFields: Array<{ label: string; value: string }>;
   warnings: string[];
 }

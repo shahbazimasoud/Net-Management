@@ -3628,7 +3628,11 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                           <div className="space-y-0.5">
                             {assetDetail.warnings.map((w, idx) => (
-                              <div key={idx}>{w}</div>
+                              <div key={idx}>
+                                {!isEn && w.startsWith('ManageEngine SDP live lookup unavailable')
+                                  ? 'ارتباط لحظه‌ای با سرور ManageEngine SDP برقرار نشد؛ اطلاعات و سوابق تحویل ذخیره‌شده از دیتابیس داخلی پنل نمایش داده می‌شوند.'
+                                  : w}
+                              </div>
                             ))}
                           </div>
                         </div>
@@ -3651,7 +3655,9 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                               ? isEn
                                 ? 'Panel DB Sync Custody Tracker'
                                 : 'ردیاب همگام‌سازی دیتابیس پنل'
-                              : assetDetail.historySource === 'audit_history'
+                              : assetDetail.historySource === 'audit_history' ||
+                                assetDetail.historySource === 'history' ||
+                                assetDetail.historySource === 'inline'
                               ? isEn
                                 ? 'ManageEngine Audit History'
                                 : 'تاریخچه ممیزی ManageEngine'
@@ -3659,19 +3665,35 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                               ? isEn
                                 ? 'ManageEngine CMDB History'
                                 : 'تاریخچه CMDB در ManageEngine'
-                              : assetDetail.historySource}
+                              : isEn
+                              ? 'Panel Sync Custody Tracker'
+                              : 'ردیاب همگام‌سازی پنل'}
                           </span>
                         </div>
 
                         {assetDetail.previousHolders.length === 0 ? (
-                          <div className={`text-xs py-3 ${textMuted}`}>
-                            {assetDetail.historySupported
+                          <div
+                            className={`rounded-lg border px-3 py-2.5 text-xs leading-relaxed ${
+                              assetDetail.historyProbeInfo?.reason === 'permission_denied'
+                                ? isLightMode
+                                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                  : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                                : isLightMode
+                                ? 'bg-slate-50 border-slate-200 text-slate-600'
+                                : 'bg-slate-900/60 border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {assetDetail.historyProbeInfo?.reason === 'permission_denied'
                               ? isEn
-                                ? 'No previous user reassignment events recorded in ManageEngine SDP for this asset.'
-                                : 'هیچ سابقه تغییر تحویل‌گیرنده قبلی برای این دارایی در تاریخچه ManageEngine ثبت نشده است.'
+                                ? `The configured ManageEngine API key does not have permission to read Asset Audit History (HTTP ${assetDetail.historyProbeInfo.httpCode || 403}). Future custodian changes detected across syncs are automatically recorded here.`
+                                : `کلید API تنظیم‌شده در ManageEngine فاقد مجوز خواندن سابقه ممیزی دارایی است (کد ${assetDetail.historyProbeInfo.httpCode || 403}). با این حال جابجایی‌های کاربر در همگام‌سازی‌های پنل به‌طور خودکار در اینجا ثبت می‌شوند.`
+                              : assetDetail.historySupported
+                              ? isEn
+                                ? 'No previous user reassignment events recorded for this asset.'
+                                : 'هیچ سابقه تغییر تحویل‌گیرنده قبلی برای این دارایی ثبت نشده است.'
                               : isEn
-                              ? 'Live audit history could not be retrieved from this SDP endpoint/role; future custodian changes across syncs are automatically recorded here.'
-                              : 'سرور SDP دسترسی یا مسیر Audit History را بازنگرداند؛ از این پس تمام جابجایی‌های کاربر در همگام‌سازی‌های بعدی به‌طور خودکار در این جدول ثبت می‌شوند.'}
+                              ? 'This ManageEngine ServiceDesk Plus build does not expose an Asset Audit History REST API endpoint. Any custodian transfers detected across background/manual syncs are automatically captured and preserved in the panel database.'
+                              : 'نسخه فعلی ManageEngine ServiceDesk Plus سابقه ممیزی دارایی (Audit History) را از طریق REST API ارائه نمی‌دهد. تمامی جابجایی‌ها و تغییرات تحویل‌گیرنده در همگام‌سازی‌های پنل به‌طور خودکار در دیتابیس داخلی ثبت و نگهداری می‌شوند.'}
                           </div>
                         ) : (
                           <div className="overflow-x-auto">

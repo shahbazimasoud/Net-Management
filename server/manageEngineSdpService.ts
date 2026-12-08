@@ -2910,6 +2910,12 @@ export interface SdpAssetDetailPayload {
     | 'panel_sync_diff'
     | 'unavailable';
   historySupported: boolean;
+  historyProbeInfo?: {
+    supported: boolean;
+    reason: 'supported' | 'permission_denied' | 'endpoint_not_exposed' | 'live_unavailable';
+    httpCode?: number | null;
+    matchedEndpoint?: string;
+  };
   rawFields: Array<{ label: string; value: string }>;
   warnings: string[];
 }
@@ -4531,49 +4537,111 @@ export async function fetchSdpAssetDetail(params: {
   }
 
   const warnings: string[] = [];
+  const encodedId = encodeURIComponent(cleanId);
+  let deniedCode: number | null = null;
+  let lastProbeHttpCode: number | null = null;
+  let matchedHistoryEndpoint = '';
 
-  const fetchHistoryEndpointWithFallback = async (relativePath: string) => {
-    const withQuery = await invokeExternalApiConnector<any>(connector.id, {
+  const trackProbeStatus = (resp: InvokeExternalApiResponse<any> | null) => {
+    if (!resp) return;
+    if (typeof resp.httpCode === 'number') {
+      lastProbeHttpCode = resp.httpCode;
+      if ((resp.httpCode === 401 || resp.httpCode === 403) && !deniedCode) {
+        deniedCode = resp.httpCode;
+      }
+    }
+  };
+
+  const fetchHistoryEndpointWithFallback = async (
+    relativePath: string,
+    timeoutMs = 6500
+  ): Promise<InvokeExternalApiResponse<any> | null> => {
+    // 1. Canonical SDP v3 _history spec includes sort_field + sort_order inside list_info
+    const sorted = await invokeExternalApiConnector<any>(connector.id, {
       method: 'GET',
       relativePath,
-      query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
+      query: buildSdpInputQuery({
+        row_count: 100,
+        start_index: 1,
+        sort_field: 'id',
+        sort_order: 'desc',
+      }),
       headers: { Accept: SDP_ACCEPT_HEADER },
-      timeoutMs: 9000,
+      timeoutMs,
     }).catch(() => null);
+    trackProbeStatus(sorted);
 
+    if (!sorted) return null;
+    const sortedErr = extractSdpResponseError(sorted.data, sorted.httpCode, sorted.rawText);
+    if (sorted.ok && !sortedErr) return sorted;
+
+    // Route itself does not exist or method/auth is flatly rejected: skip retrying query variants on this same path
     if (
-      withQuery &&
-      !withQuery.ok &&
-      (withQuery.httpCode === 400 ||
-        withQuery.httpCode === 404 ||
-        withQuery.httpCode === 406 ||
-        withQuery.httpCode === 412)
+      sorted.httpCode === 401 ||
+      sorted.httpCode === 403 ||
+      sorted.httpCode === 404 ||
+      sorted.httpCode === 405 ||
+      sorted.httpCode === 501 ||
+      (sortedErr && /auth|token|unauthorized|permission/i.test(sortedErr))
     ) {
+      return sorted;
+    }
+
+    // 2. Retry with minimal list_info (some SDP builds reject sort_field on sub-resources)
+    if (
+      sorted.httpCode === 400 ||
+      sorted.httpCode === 406 ||
+      sorted.httpCode === 412 ||
+      sorted.httpCode === 415 ||
+      Boolean(sortedErr)
+    ) {
+      const minimal = await invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath,
+        query: buildSdpInputQuery({ row_count: 100, start_index: 1 }),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: Math.min(timeoutMs, 5500),
+      }).catch(() => null);
+      trackProbeStatus(minimal);
+      if (minimal) {
+        const minErr = extractSdpResponseError(minimal.data, minimal.httpCode, minimal.rawText);
+        if (minimal.ok && !minErr) return minimal;
+      }
+
+      // 3. Retry bare request without input_data (builds that return EXTRA_PARAMETERS_NOT_ALLOWED)
       const bare = await invokeExternalApiConnector<any>(connector.id, {
         method: 'GET',
         relativePath,
         headers: { Accept: SDP_ACCEPT_HEADER },
-        timeoutMs: 9000,
+        timeoutMs: Math.min(timeoutMs, 5500),
       }).catch(() => null);
-      if (bare && bare.ok) return bare;
+      trackProbeStatus(bare);
+      if (bare) {
+        const bareErr = extractSdpResponseError(bare.data, bare.httpCode, bare.rawText);
+        if (bare.ok && !bareErr) return bare;
+      }
+      return bare || minimal || sorted;
     }
-    return withQuery;
+
+    return sorted;
   };
 
   let assetResp: InvokeExternalApiResponse<any> | null = null;
+  let underscoreHistResp: InvokeExternalApiResponse<any> | null = null;
   let auditResp: InvokeExternalApiResponse<any> | null = null;
   let historyResp: InvokeExternalApiResponse<any> | null = null;
 
   try {
-    [assetResp, auditResp, historyResp] = await Promise.all([
+    [assetResp, underscoreHistResp, auditResp, historyResp] = await Promise.all([
       invokeExternalApiConnector<any>(connector.id, {
         method: 'GET',
-        relativePath: `/api/v3/assets/${encodeURIComponent(cleanId)}`,
+        relativePath: `/api/v3/assets/${encodedId}`,
         headers: { Accept: SDP_ACCEPT_HEADER },
         timeoutMs: 14000,
       }),
-      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/audit_history`),
-      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/history`),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodedId}/_history`),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodedId}/audit_history`),
+      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodedId}/history`),
     ]);
   } catch (err: any) {
     // Fallback gracefully to internal DB snapshot + custody log if live SDP is temporarily unreachable
@@ -4608,6 +4676,10 @@ export async function fetchSdpAssetDetail(params: {
         allHistoryEvents: events,
         historySource: events.length > 0 ? 'panel_sync_diff' : 'unavailable',
         historySupported: events.length > 0,
+        historyProbeInfo: {
+          supported: events.length > 0,
+          reason: events.length > 0 ? 'supported' : 'live_unavailable',
+        },
         rawFields: [],
         warnings: [
           `ManageEngine SDP live lookup unavailable (${classifiedErr.message}); showing preserved database record and saved custody history.`,
@@ -4617,8 +4689,54 @@ export async function fetchSdpAssetDetail(params: {
     throw classifySdpConnectionError(err, connector.baseUrl);
   }
 
-  const assetErr = extractSdpResponseError(assetResp.data, assetResp.httpCode, assetResp.rawText);
-  const rawAsset = assetResp.data?.asset ?? assetResp.data?.cmdb_asset ?? null;
+  let assetErr = extractSdpResponseError(assetResp.data, assetResp.httpCode, assetResp.rawText);
+  let rawAsset =
+    assetResp.data?.asset ??
+    assetResp.data?.cmdb_asset ??
+    assetResp.data?.workstation ??
+    assetResp.data?.asset_workstation ??
+    assetResp.data?.asset_computer ??
+    null;
+
+  // Fallback for SDP v15+ (build 15100+) instances that serve individual items via /api/v3/asset_workstations/:id etc.
+  if (!assetResp.ok || assetErr || !rawAsset) {
+    const cachedHintDb = await getManageEngineAssetsCacheFromDb(connector.id).catch(() => ({
+      assets: [] as any[],
+      syncedAt: null,
+    }));
+    const cachedHint = cachedHintDb.assets.find((a) => String(a?.id) === cleanId) as
+      | SdpAssetItem
+      | undefined;
+    const altDetailPaths: string[] = [];
+    if (cachedHint?.ciId) {
+      altDetailPaths.push(`/api/v3/cmdb/cis/${encodeURIComponent(cachedHint.ciId)}`);
+    }
+    altDetailPaths.push(`/api/v3/asset_workstations/${encodedId}`, `/api/v3/workstations/${encodedId}`);
+    for (const altPath of altDetailPaths) {
+      const altResp = await invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath: altPath,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: 8000,
+      }).catch(() => null);
+      if (altResp && altResp.ok && !extractSdpResponseError(altResp.data, altResp.httpCode, altResp.rawText)) {
+        const candidateObj =
+          altResp.data?.asset ??
+          altResp.data?.workstation ??
+          altResp.data?.asset_workstation ??
+          altResp.data?.cmdb_asset ??
+          altResp.data?.ci ??
+          null;
+        if (candidateObj && typeof candidateObj === 'object') {
+          assetResp = altResp;
+          assetErr = null;
+          rawAsset = candidateObj;
+          break;
+        }
+      }
+    }
+  }
+
   if (!assetResp.ok || assetErr || !rawAsset) {
     throw buildSdpResponseFailure(
       assetResp,
@@ -4639,55 +4757,79 @@ export async function fetchSdpAssetDetail(params: {
     });
   } catch {}
 
-  const pickHistoryArray = (resp: InvokeExternalApiResponse<any> | null): any[] => {
+  const pickHistoryArray = (
+    resp: InvokeExternalApiResponse<any> | null
+  ): { rows: any[]; isValidEmptyArray: boolean } => {
     if (!resp || !resp.ok || !resp.data || extractSdpResponseError(resp.data, resp.httpCode, resp.rawText)) {
-      return [];
+      return { rows: [], isValidEmptyArray: false };
     }
     const d = resp.data;
+    if (Array.isArray(d)) {
+      return { rows: d, isValidEmptyArray: d.length === 0 };
+    }
     const candidates = [
       d.audit_history,
       d.audit_histories,
       d.asset_audit_history,
       d.history,
+      d._history,
       d.histories,
       d.asset_history,
+      d.asset_histories,
+      d.workstation_history,
       d.ci_history,
+      d.history_details,
+      d.audit_logs,
+      d.logs,
+      d.events,
+      d.history?.operations,
+      d.history?.rows,
+      d.asset?.audit_history,
+      d.asset?.history,
+      d.ci?.audit_history,
+      d.ci?.history,
     ];
+    let sawEmptyArray = false;
     for (const c of candidates) {
-      if (Array.isArray(c)) return c;
+      if (Array.isArray(c)) {
+        if (c.length > 0) return { rows: c, isValidEmptyArray: false };
+        sawEmptyArray = true;
+      }
     }
-    return [];
+    return { rows: [], isValidEmptyArray: sawEmptyArray };
   };
 
   let historySource: SdpAssetDetailPayload['historySource'] = 'unavailable';
-  let rawHistoryRows: any[] = pickHistoryArray(auditResp);
-  if (rawHistoryRows.length > 0) {
-    historySource = 'audit_history';
-  } else {
-    rawHistoryRows = pickHistoryArray(historyResp);
-    if (rawHistoryRows.length > 0) {
-      historySource = 'history';
+  let rawHistoryRows: any[] = [];
+  let endpointRespondedEmptyOk = false;
+
+  const inspectProbe = (
+    resp: InvokeExternalApiResponse<any> | null,
+    sourceLabel: SdpAssetDetailPayload['historySource'],
+    endpointLabel: string
+  ): boolean => {
+    const picked = pickHistoryArray(resp);
+    if (picked.rows.length > 0) {
+      rawHistoryRows = picked.rows;
+      historySource = sourceLabel;
+      matchedHistoryEndpoint = endpointLabel;
+      return true;
+    }
+    if (picked.isValidEmptyArray) {
+      endpointRespondedEmptyOk = true;
+      if (!matchedHistoryEndpoint) matchedHistoryEndpoint = endpointLabel;
+      if (historySource === 'unavailable') historySource = sourceLabel;
+    }
+    return false;
+  };
+
+  if (!inspectProbe(underscoreHistResp, 'history', `/api/v3/assets/${encodedId}/_history`)) {
+    if (!inspectProbe(auditResp, 'audit_history', `/api/v3/assets/${encodedId}/audit_history`)) {
+      inspectProbe(historyResp, 'history', `/api/v3/assets/${encodedId}/history`);
     }
   }
 
-  // Try pluralized audit_histories / histories if SDP build uses plural paths
-  if (rawHistoryRows.length === 0) {
-    const [pluralAudit, pluralHist] = await Promise.all([
-      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/audit_histories`),
-      fetchHistoryEndpointWithFallback(`/api/v3/assets/${encodeURIComponent(cleanId)}/histories`),
-    ]);
-    const pa = pickHistoryArray(pluralAudit);
-    const ph = pickHistoryArray(pluralHist);
-    if (pa.length > 0) {
-      rawHistoryRows = pa;
-      historySource = 'audit_history';
-    } else if (ph.length > 0) {
-      rawHistoryRows = ph;
-      historySource = 'history';
-    }
-  }
-
-  // Inline history fallback if embedded on rawAsset
+  // Inline history fallback if embedded directly on rawAsset
   if (rawHistoryRows.length === 0) {
     const inlineCandidate =
       rawAsset.audit_history ??
@@ -4701,15 +4843,86 @@ export async function fetchSdpAssetDetail(params: {
     }
   }
 
-  // CMDB CI history fallback if asset references a CI ID
-  if (rawHistoryRows.length === 0 && asset.ciId) {
-    const ciHistResp = await fetchHistoryEndpointWithFallback(
-      `/api/v3/cmdb/cis/${encodeURIComponent(asset.ciId)}/audit_history`
+  // Derive SDP v15+ product-type / resource-type / CMDB prefixes cleanly for fallback history probing
+  if (rawHistoryRows.length === 0) {
+    const typedPrefixSet = new Set<string>();
+    const pushApiName = (rawApiName: unknown) => {
+      const s = String(rawApiName || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      if (!s || s === 'assets' || s === 'asset') return;
+      if (s.startsWith('asset_')) {
+        typedPrefixSet.add(`/api/v3/${s}/${encodedId}`);
+      } else {
+        typedPrefixSet.add(`/api/v3/asset_${s}/${encodedId}`);
+        typedPrefixSet.add(`/api/v3/${s}/${encodedId}`);
+      }
+    };
+
+    pushApiName(rawAsset.product_type?.api_name);
+    pushApiName(rawAsset.product?.product_type?.api_name);
+    pushApiName(rawAsset.resource_type?.api_name);
+    pushApiName(rawAsset.asset_type?.api_name);
+    pushApiName(rawAsset.ci?.ci_type?.api_name);
+    if (
+      rawAsset.workstation ||
+      /\b(workstation|computer|laptop|desktop|server|pc)\b/i.test(asset.assetType)
+    ) {
+      typedPrefixSet.add(`/api/v3/asset_workstations/${encodedId}`);
+      typedPrefixSet.add(`/api/v3/asset_computers/${encodedId}`);
+      typedPrefixSet.add(`/api/v3/workstations/${encodedId}`);
+    }
+
+    const fallbackProbes: Array<{
+      path: string;
+      source: SdpAssetDetailPayload['historySource'];
+    }> = [];
+
+    if (asset.ciId) {
+      const encCi = encodeURIComponent(asset.ciId);
+      fallbackProbes.push(
+        { path: `/api/v3/cmdb/cis/${encCi}/_history`, source: 'cmdb_history' },
+        { path: `/api/v3/cmdb/cis/${encCi}/audit_history`, source: 'cmdb_history' },
+        { path: `/api/v3/cmdb/cis/${encCi}/history`, source: 'cmdb_history' }
+      );
+    }
+
+    for (const prefix of Array.from(typedPrefixSet).slice(0, 3)) {
+      fallbackProbes.push(
+        { path: `${prefix}/_history`, source: 'history' },
+        { path: `${prefix}/audit_history`, source: 'audit_history' },
+        { path: `${prefix}/history`, source: 'history' }
+      );
+    }
+
+    fallbackProbes.push(
+      { path: `/api/v3/assets/${encodedId}/histories`, source: 'history' },
+      { path: `/api/v3/assets/${encodedId}/audit_histories`, source: 'audit_history' }
     );
-    const ciRows = pickHistoryArray(ciHistResp);
-    if (ciRows.length > 0) {
-      rawHistoryRows = ciRows;
-      historySource = 'cmdb_history';
+
+    const probeDeadlineAt = Date.now() + 8500;
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < fallbackProbes.length && rawHistoryRows.length === 0; i += BATCH_SIZE) {
+      if (Date.now() >= probeDeadlineAt) break;
+      const batch = fallbackProbes.slice(i, i + BATCH_SIZE);
+      const batchTimeout = Math.min(4800, Math.max(2000, probeDeadlineAt - Date.now()));
+      const results = await Promise.all(
+        batch.map(async (probe) => ({
+          probe,
+          resp: await fetchHistoryEndpointWithFallback(probe.path, batchTimeout),
+        }))
+      );
+      for (const item of results) {
+        if (inspectProbe(item.resp, item.probe.source, item.probe.path)) {
+          break;
+        }
+      }
+      if (endpointRespondedEmptyOk && rawHistoryRows.length === 0) {
+        // Already confirmed a real history endpoint returned 200 OK with []
+        break;
+      }
     }
   }
 
@@ -4794,28 +5007,22 @@ export async function fetchSdpAssetDetail(params: {
   const custodyTimeline = allHistoryEvents.filter((ev) => ev.isOwnershipChange);
   const previousHolders = deriveHolderSpansFromTimeline(custodyTimeline, asset);
 
-  const auditHttpOk = Boolean(
-    auditResp &&
-      auditResp.ok &&
-      !extractSdpResponseError(auditResp.data, auditResp.httpCode, auditResp.rawText)
-  );
-  const histHttpOk = Boolean(
-    historyResp &&
-      historyResp.ok &&
-      !extractSdpResponseError(historyResp.data, historyResp.httpCode, historyResp.rawText)
-  );
   if (historySource === 'unavailable' && allHistoryEvents.length > 0) {
     historySource = 'panel_sync_diff';
   }
   const historySupported =
-    historySource !== 'unavailable' || auditHttpOk || histHttpOk || allHistoryEvents.length > 0;
+    historySource !== 'unavailable' || endpointRespondedEmptyOk || allHistoryEvents.length > 0;
 
-  if (!historySupported) {
-    const code = auditResp?.httpCode || historyResp?.httpCode || 404;
-    warnings.push(
-      `ManageEngine ServiceDesk Plus did not expose an Asset Audit History endpoint (HTTP ${code}). The panel automatically tracks future custodian transfers cleanly across syncs.`
-    );
-  }
+  const historyProbeInfo: SdpAssetDetailPayload['historyProbeInfo'] = {
+    supported: historySupported,
+    reason: historySupported
+      ? 'supported'
+      : deniedCode
+      ? 'permission_denied'
+      : 'endpoint_not_exposed',
+    httpCode: deniedCode ?? lastProbeHttpCode,
+    ...(matchedHistoryEndpoint ? { matchedEndpoint: matchedHistoryEndpoint } : {}),
+  };
 
   // Extract additional hardware/inventory metadata from rawAsset safely
   const rawFields: Array<{ label: string; value: string }> = [];
@@ -4833,11 +5040,21 @@ export async function fetchSdpAssetDetail(params: {
     ['po_number', 'PO Number'],
     ['lease_end_date', 'Lease End Date'],
     ['salvage_value', 'Salvage Value'],
+    ['last_audit', 'Last Inventory Audit'],
+    ['last_success_audit', 'Last Successful Audit'],
+    ['owned_by', 'Owned By'],
+    ['assigned_time', 'Assigned Time'],
+    ['created_time', 'Created Time'],
   ];
   for (const [key, label] of interestingKeys) {
     const val = rawAsset[key];
     if (val === null || val === undefined) continue;
     if (typeof val === 'object') {
+      if (val.display_value !== undefined) {
+        const dt = String(val.display_value).trim();
+        if (dt) rawFields.push({ label, value: dt });
+        continue;
+      }
       const subEntries = Object.entries(val)
         .map(([sk, sv]) => {
           const sText = extractSdpNamedValue(sv);
@@ -4865,6 +5082,7 @@ export async function fetchSdpAssetDetail(params: {
     allHistoryEvents,
     historySource,
     historySupported,
+    historyProbeInfo,
     rawFields,
     warnings,
   };
