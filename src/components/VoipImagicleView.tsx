@@ -1377,6 +1377,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               onChange={(e) => setImagicleSelection({ timeRange: e.target.value as ImagicleTimeRange })}
               className={inputCls}
             >
+              <option value="today">{isEn ? 'Today' : 'امروز'}</option>
+              <option value="yesterday">{isEn ? 'Yesterday' : 'دیروز'}</option>
               <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
               <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
               <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>

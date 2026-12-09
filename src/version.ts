@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.578.0';
+export const APP_VERSION = '1.579.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.579.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن بازه‌های زمانی «امروز» و «دیروز» به گزارش‌گیری تماس‌های ایمجیکل',
+    title_en: 'Add "Today" and "Yesterday" Time Range Options to Imagicle Call Analytics',
+    changes: [
+      'افزودن گزینه‌های `امروز (Today)` و `دیروز (Yesterday)` به منوی انتخاب بازه زمانی در صفحه تحلیل تماس‌های Imagicle.',
+      'پیاده‌سازی محاسبه دقیق بازه روز تقویمی برای `today` (از ۰۰:۰۰:۰۰ تا ۲۳:۵۹:۵۹ امروز) و `yesterday` (کل روز دیروز از ۰۰:۰۰:۰۰ تا ۲۳:۵۹:۵۹) در `resolveImagicleDateWindow` سمت بک‌اند.',
+      'بهبود انتخاب خودکار مقدار `PeriodType` در درخواست‌های SOAP ایمجیکل برای بازه دیروز تا هرگز به اشتباه به `Today` برنگردد.'
+    ],
+    changes_en: [
+      'Added "Today" and "Yesterday" options to the Time Window selector in the Imagicle Call Analytics dashboard.',
+      'Implemented exact local calendar-day boundaries for `today` and `yesterday` in `resolveImagicleDateWindow` on the backend.',
+      'Updated SOAP `BluesPeriod` enum selection to prefer `Yesterday` (or broader range) rather than `Today` when querying a past single-day window.'
+    ]
+  },
   {
     version: '1.578.0',
     releaseDate: '2026-12-09',

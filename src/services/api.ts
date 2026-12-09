@@ -15715,7 +15715,7 @@ export async function triggerManageEngineAssetManualSync(connectorId?: string): 
 // VoIP / Imagicle UCX Suite & Call Analytics APIs
 // ============================================================================
 
-export type ImagicleTimeRange = '7d' | '30d' | '90d' | '180d' | 'custom';
+export type ImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d' | 'custom';
 export type ImagicleCallDirection = 'internal' | 'outbound' | 'inbound';
 export type ImagicleCallScope = 'internal' | 'external';
 export type ImagicleCallStatus = 'answered' | 'missed';

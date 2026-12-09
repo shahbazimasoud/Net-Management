@@ -24,7 +24,7 @@ import {
 // Types
 // ============================================================================
 
-export type ImagicleTimeRange = '7d' | '30d' | '90d' | '180d' | 'custom';
+export type ImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d' | 'custom';
 export type ImagicleCallDirection = 'internal' | 'outbound' | 'inbound';
 export type ImagicleCallScope = 'internal' | 'external';
 export type ImagicleCallStatus = 'answered' | 'missed';
@@ -412,7 +412,13 @@ export function resolveImagicleDateWindow(params: {
 } {
   const rawRange = String(params.range || '30d').trim().toLowerCase();
   const range: ImagicleTimeRange =
-    rawRange === '7d' || rawRange === '30d' || rawRange === '90d' || rawRange === '180d' || rawRange === 'custom'
+    rawRange === 'today' ||
+    rawRange === 'yesterday' ||
+    rawRange === '7d' ||
+    rawRange === '30d' ||
+    rawRange === '90d' ||
+    rawRange === '180d' ||
+    rawRange === 'custom'
       ? rawRange
       : '30d';
 
@@ -420,7 +426,13 @@ export function resolveImagicleDateWindow(params: {
   let toDate = new Date(now.getTime());
   let fromDate: Date;
 
-  if (range === 'custom' && params.from) {
+  if (range === 'today') {
+    fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    toDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  } else if (range === 'yesterday') {
+    fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
+    toDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+  } else if (range === 'custom' && params.from) {
     const parsedFrom = Date.parse(params.from);
     const parsedTo = params.to ? Date.parse(params.to) : now.getTime();
     fromDate = Number.isFinite(parsedFrom)
@@ -1623,8 +1635,13 @@ function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: 
     if (customHit) return customHit;
   }
   const days = Math.max(1, Math.round((toDate.getTime() - fromDate.getTime()) / 86400000));
+  const now = new Date();
+  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  const isPastSingleDay = days <= 1 && toDate.getTime() < todayStartMs;
   const candidates: RegExp[] =
-    days <= 1
+    isPastSingleDay
+      ? [/yesterday/i, /last7|lastweek|currentweek|thisweek/i, /currentmonth|thismonth/i, /all/i]
+      : days <= 1
       ? [/today/i, /last24/i, /currentweek|thisweek/i, /currentmonth|thismonth/i, /yesterday/i, /all/i]
       : days <= 7
       ? [/last7|lastweek|currentweek|thisweek/i, /last30|currentmonth|thismonth/i, /lastmonth/i, /all|custom/i]
@@ -1636,9 +1653,9 @@ function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: 
     const hit = enumValues.find((v) => re.test(v));
     if (hit) return hit;
   }
-  // Never fall back to Today for multi-day windows if a broader enum value exists
-  if (days > 1) {
-    const nonToday = enumValues.find((v) => !/today|yesterday|last24/i.test(v));
+  // Never fall back to Today for multi-day or past-day windows if a broader enum value exists
+  if (days > 1 || isPastSingleDay) {
+    const nonToday = enumValues.find((v) => !/today|last24/i.test(v));
     if (nonToday) return nonToday;
   }
   return enumValues[0] || '';
