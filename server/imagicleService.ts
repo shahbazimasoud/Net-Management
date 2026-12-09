@@ -1486,7 +1486,7 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
 function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: Date, preferCustom?: boolean): string {
   if (preferCustom) {
     const customHit = enumValues.find((v) =>
-      /^(?:custom|fixed|period|interval|range|dates|between|userdefined|manual|free|bydate|customperiod|fixedperiod)/i.test(v)
+      /(?:custom|fixed|free|between|userdefined|manual|bydate|customperiod|fixedperiod|dates|interval|range)/i.test(v)
     );
     if (customHit) return customHit;
   }
@@ -1495,20 +1495,26 @@ function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: 
     days <= 1
       ? [/today/i, /last24/i, /currentweek|thisweek/i, /currentmonth|thismonth/i, /yesterday/i, /all/i]
       : days <= 7
-      ? [/last7|currentweek|thisweek|lastweek/i, /currentmonth|thismonth|last30/i, /lastmonth/i, /all|custom/i]
+      ? [/last7|lastweek|currentweek|thisweek/i, /last30|currentmonth|thismonth/i, /lastmonth/i, /all|custom/i]
       : days <= 31
-      ? [/last30|currentmonth|thismonth/i, /lastmonth/i, /currentyear|thisyear|last90|lastquarter/i, /all|custom/i]
-      : [/last90|last180|currentyear|thisyear|all/i, /lastquarter|last30|currentmonth|thismonth/i, /lastmonth|lastyear/i];
+      ? [/last30|currentmonth|thismonth/i, /lastmonth/i, /last90|lastquarter|currentyear|thisyear/i, /all|custom/i]
+      : [/last180|last90|currentyear|thisyear|all/i, /lastquarter|last30|currentmonth|thismonth/i, /lastmonth|lastyear/i];
 
   for (const re of candidates) {
     const hit = enumValues.find((v) => re.test(v));
     if (hit) return hit;
+  }
+  // Never fall back to Today for multi-day windows if a broader enum value exists
+  if (days > 1) {
+    const nonToday = enumValues.find((v) => !/today|yesterday|last24/i.test(v));
+    if (nonToday) return nonToday;
   }
   return enumValues[0] || '';
 }
 
 function chooseEnumValueForField(
   fieldName: string,
+  fieldType: string,
   enumValues: string[],
   fromDate: Date,
   toDate: Date,
@@ -1516,7 +1522,13 @@ function chooseEnumValueForField(
 ): string {
   if (enumValues.length === 0) return '';
   const n = fieldName.toLowerCase();
-  if (/(?:period|time|range|window|date|interval)/i.test(n)) {
+  const t = fieldType.toLowerCase();
+  const looksLikePeriodEnum =
+    Boolean(preferCustom) ||
+    /(?:period|time|range|window|date|interval)/i.test(n) ||
+    /(?:period|time|range|window|date|interval)/i.test(t) ||
+    enumValues.some((v) => /today|last7|last30|thismonth|currentmonth|customperiod/i.test(v));
+  if (looksLikePeriodEnum) {
     return chooseEnumValueForWindow(enumValues, fromDate, toDate, preferCustom);
   }
   if (/group/i.test(n)) {
@@ -1590,6 +1602,7 @@ function resolveWsdlPrimitiveValue(params: {
   if (enumList && enumList.length > 0) {
     return chooseEnumValueForField(
       params.field.name,
+      params.field.type,
       enumList,
       params.fromDate,
       params.toDate,
@@ -1994,8 +2007,16 @@ async function executeSoapOperationWithAdaptation(params: {
 
   const effectiveConditions = hasFreeTextConditionParam ? params.conditions : [''];
   const isPagedOp = /paged/i.test(params.opName);
-  const pageSize = 500;
-  const maxPages = isPagedOp ? 10 : 1;
+  const pageSize = 1000;
+  const maxPages = isPagedOp ? 30 : 1;
+
+  const hasExplicitDateParams =
+    Boolean(
+      opSchema?.params.some((f) => {
+        const t = f.type.toLowerCase();
+        return t === 'datetime' || t === 'date';
+      })
+    ) || /PeriodByConditions/i.test(params.opName);
 
   const paramSigSummary = opSchema
     ? opSchema.params.map((p) => `${p.name}:${p.type}`).join(', ').slice(0, 140)
@@ -2022,12 +2043,58 @@ async function executeSoapOperationWithAdaptation(params: {
     'UserData',
   ];
 
-  // For unpaged period queries over wide ranges, prepare a narrower fallback window if 30s+ times out
+  // For explicit date-range ops (like WsGetCallListPeriodByConditions) over wide spans (> 14 days),
+  // slice into chronological 14-day chunks so BB4 never truncates rows at its per-call row cap or times out.
   const windowDays = Math.max(1, (params.toDate.getTime() - params.fromDate.getTime()) / 86_400_000);
+  if (!isPagedOp && hasExplicitDateParams && windowDays > 14 && /calllist/i.test(params.opName)) {
+    const chunkMs = 14 * 86_400_000;
+    const chunks: Array<{ from: Date; to: Date }> = [];
+    let cursorEnd = params.toDate.getTime();
+    const minStart = params.fromDate.getTime();
+    while (cursorEnd > minStart && chunks.length < 16) {
+      const cursorStart = Math.max(minStart, cursorEnd - chunkMs);
+      chunks.push({ from: new Date(cursorStart), to: new Date(cursorEnd) });
+      cursorEnd = cursorStart - 1000;
+    }
+
+    const mergedChunkRows: Array<Record<string, string>> = [];
+    let anyChunkSucceeded = false;
+    for (const chunk of chunks) {
+      const subOutcome = await executeSoapOperationWithAdaptation({
+        ...params,
+        fromDate: chunk.from,
+        toDate: chunk.to,
+      });
+      if (subOutcome.authRejected) return subOutcome;
+      if (subOutcome.ok) {
+        anyChunkSucceeded = true;
+        if (subOutcome.rows.length > 0) {
+          mergedChunkRows.push(...subOutcome.rows);
+        }
+      } else if (!anyChunkSucceeded && chunks.indexOf(chunk) === 0) {
+        // First (most recent) chunk faulted/unsupported — abort chunking and let caller fall back to next op
+        return subOutcome;
+      }
+      if (mergedChunkRows.length >= 40000) break;
+    }
+    if (mergedChunkRows.length > 0) {
+      return {
+        ok: true,
+        operation: params.opName,
+        asmxPath: params.asmxPath,
+        rows: mergedChunkRows,
+        authRejected: false,
+        authCode: null,
+        ntlmChallenge: '',
+      };
+    }
+  }
+
+  // For single unpaged period queries (<= 14 days) that still time out, fall back to two 7-day halves
   const dateWindows: Array<{ from: Date; to: Date; tag: string }> = [
     { from: params.fromDate, to: params.toDate, tag: '' },
   ];
-  if (!isPagedOp && windowDays > 10) {
+  if (!isPagedOp && windowDays > 8 && windowDays <= 14) {
     dateWindows.push({
       from: new Date(params.toDate.getTime() - 7 * 86_400_000),
       to: params.toDate,
@@ -2200,7 +2267,7 @@ async function executeSoapOperationWithAdaptation(params: {
             }
           }
 
-          if (!pageSucceeded || !isPagedOp || pageRowsCount < pageSize || collectedRows.length >= 6000) {
+          if (!pageSucceeded || !isPagedOp || pageRowsCount < pageSize || collectedRows.length >= 30000) {
             break;
           }
         }
@@ -2360,11 +2427,12 @@ async function fetchCdrViaSoap(
     const schema = wsdlRes.schema;
     const discoveredNames = schema ? Array.from(schema.operations.values()).map((o) => o.name) : [];
 
-    // Build prioritized list of Call List ops vs Group/User Query ops (prefer fast Paged ops before unpaged dumps)
+    // Build prioritized list of Call List ops: prefer explicit dateTimeStart/dateTimeEnd
+    // (WsGetCallListPeriodByConditions) first so 7d/30d/90d/180d/custom windows fetch exact history!
     const callOpsBase = [
+      'WsGetCallListPeriodByConditions',
       'WsGetCallListPaged',
       'WsGetCallListPagedAdv',
-      'WsGetCallListPeriodByConditions',
       'WsGetCallListByConditions',
       'WsGetCallListByCondition',
       'WsGetCallList',
@@ -2457,7 +2525,25 @@ async function fetchCdrViaSoap(
       }
     }
 
-    // Try full per-call CDR operations when no explicit ?op= returned data (or bare ASMX URL was given)
+    // Try full per-call CDR operations when no explicit ?op= returned data (or bare ASMX URL was given).
+    // When requesting a multi-day range (>= 3 days), verify that the returned rows actually span > 24h;
+    // if an enum-based operation only returns Today's calls, keep it as fallback and probe explicit date-range ops!
+    const requestedSpanDays = Math.max(1, (toDate.getTime() - fromDate.getTime()) / 86_400_000);
+    let bestCallSpanMs = -1;
+
+    const measureRowSpanMs = (rows: any[]): number => {
+      let minTs = Infinity;
+      let maxTs = -Infinity;
+      for (const r of rows) {
+        const ts = extractCallStartTimestampMs(r);
+        if (Number.isFinite(ts) && ts > 946_684_800_000) {
+          if (ts < minTs) minTs = ts;
+          if (ts > maxTs) maxTs = ts;
+        }
+      }
+      return Number.isFinite(minTs) && Number.isFinite(maxTs) ? Math.max(0, maxTs - minTs) : 0;
+    };
+
     for (const op of callOps) {
       if (urlCtx.explicitSoapOp && op.toLowerCase() === urlCtx.explicitSoapOp.toLowerCase()) continue;
       const outcome = await executeSoapOperationWithAdaptation({
@@ -2477,9 +2563,21 @@ async function fetchCdrViaSoap(
         break;
       }
       if (outcome.rows.length > 0) {
-        bestCallRows = outcome.rows;
-        bestCallLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
-        break;
+        const spanMs = measureRowSpanMs(outcome.rows);
+        const isExplicitPeriodOp = /PeriodByConditions/i.test(op);
+        if (
+          bestCallRows.length === 0 ||
+          spanMs > bestCallSpanMs + 12 * 3600_000 ||
+          (Math.abs(spanMs - bestCallSpanMs) <= 12 * 3600_000 && outcome.rows.length > bestCallRows.length)
+        ) {
+          bestCallRows = outcome.rows;
+          bestCallSpanMs = spanMs;
+          bestCallLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
+        }
+        // Stop immediately if we got multi-day coverage (> 24h) or ran an explicit PeriodByConditions op or asked for <= 2 days
+        if (isExplicitPeriodOp || requestedSpanDays <= 2 || spanMs >= 24 * 3600_000) {
+          break;
+        }
       }
     }
 
@@ -4589,12 +4687,25 @@ async function executeImagicleBackendSyncInternal(params: {
         ? new Date(completedAtMs + settings.syncIntervalMinutes * 60_000).toISOString()
         : null;
 
-    // Remember the earliest date window already queried/covered so switching ranges within the
-    // backfilled span serves straight from PostgreSQL without re-fetching empty older intervals.
+    // Only mark the full fetchFromDate as covered when we actually queried via an explicit multi-day
+    // date-range method (or got rows spanning > 24h). Otherwise store the true earliestCallMs from DB
+    // so switching to 7d/30d/90d/180d never falsely skips historical backfill!
+    const fetchedSpanMs =
+      normalizedCalls.length >= 2
+        ? normalizedCalls[0].startedAtMs - normalizedCalls[normalizedCalls.length - 1].startedAtMs
+        : 0;
+    const requestedWideSpan = fetchToDate.getTime() - fetchFromDate.getTime() >= 3 * 86_400_000;
+    const usedExplicitDateRange =
+      /PeriodByConditions|REST|Custom/i.test(sourceLabel) ||
+      fetchedSpanMs >= 24 * 3600_000 ||
+      !requestedWideSpan;
+
     const earliestCandidates = [
       earliestCallMs,
-      settings.earliestCallMs,
-      effectiveMode === 'full' || params.explicitFromDate ? fetchFromDate.getTime() : null,
+      usedExplicitDateRange ? settings.earliestCallMs : null,
+      (effectiveMode === 'full' || params.explicitFromDate) && usedExplicitDateRange
+        ? fetchFromDate.getTime()
+        : null,
     ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
     const coveredEarliestMs =
       earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : earliestCallMs;
@@ -4789,10 +4900,25 @@ async function collectImagicleBundleInternal(params: {
     Boolean(existingSummarySnap && existingSummarySnap.rows.length > 0) &&
     !/calllist|getcalls/i.test(existingSummarySnap?.sourceLabel || '') &&
     existingSummarySnap!.rows.some((r, idx) => normalizeAggregatedSummaryRow(r, idx) !== null);
-  const coveredEarliestMs =
-    settingsBefore.earliestCallMs !== null && boundsBefore.earliestCallMs !== null
-      ? Math.min(settingsBefore.earliestCallMs, boundsBefore.earliestCallMs)
-      : settingsBefore.earliestCallMs ?? boundsBefore.earliestCallMs;
+  // Heal poisoned coveredEarliestMs from earlier Today-only syncs: if DB currently only has calls
+  // from the last 48 hours while settings.earliestCallMs claimed much older coverage without an
+  // explicit multi-day source, use the real DB earliestCallMs so 7d/30d/90d/180d triggers backfill!
+  const dbOnlyHasRecentTwoDays =
+    boundsBefore.earliestCallMs !== null &&
+    boundsBefore.earliestCallMs > Date.now() - 48 * 3600 * 1000;
+  const settingsClaimedMuchOlder =
+    settingsBefore.earliestCallMs !== null &&
+    boundsBefore.earliestCallMs !== null &&
+    boundsBefore.earliestCallMs - settingsBefore.earliestCallMs > 36 * 3600 * 1000;
+  const lastSourceWasExplicitPeriod = /PeriodByConditions|REST/i.test(settingsBefore.lastSourceLabel || '');
+  const staleTodayOnlyCoverage =
+    dbOnlyHasRecentTwoDays && settingsClaimedMuchOlder && !lastSourceWasExplicitPeriod;
+
+  const coveredEarliestMs = staleTodayOnlyCoverage
+    ? boundsBefore.earliestCallMs
+    : settingsBefore.earliestCallMs !== null && boundsBefore.earliestCallMs !== null
+    ? Math.min(settingsBefore.earliestCallMs, boundsBefore.earliestCallMs)
+    : settingsBefore.earliestCallMs ?? boundsBefore.earliestCallMs;
   const requestsOlderThanStored =
     hasStoredCalls &&
     coveredEarliestMs !== null &&

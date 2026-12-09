@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.4';
+export const APP_VERSION = '1.577.5';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.5',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'رفع باگ نمایش صرفاً تماس‌های امروز هنگام تغییر بازه زمانی (۷ روزه، ۳۰ روزه، ۹۰ روزه، ۱۸۰ روزه و سفارشی) در ایمجیکل',
+    title_en: 'Fix Imagicle Multi-Day Date Range Queries (7d, 30d, 90d, 180d, Custom) Showing Only Today\'s Calls',
+    changes: [
+      'رفع ریشه‌ای باگ انتخاب اشتباه مقدار `Today` برای پارامتر `BluesPeriod.Type` در سازنده پاکت SOAP (`chooseEnumValueForField` در `server/imagicleService.ts`): تطبیق بر اساس نوع XSD (`PeriodType`) و مقادیر Enum برای ارسال صحیح بازه سفارشی (`Custom`) همراه با تاریخ شروع و پایان واقعی.',
+      'اولویت‌دهی به متد **`WsGetCallListPeriodByConditions`** (با پارامترهای صریح `dateTimeStart` و `dateTimeEnd`) همراه با **تکه‌بندی خودکار بازه‌های بیش از ۱۴ روز** جهت جلوگیری از Timeout یا برش رکوردها در سرور Imagicle BB4، و افزایش سقف صفحه‌بندی به ۳۰٬۰۰۰ رکورد.',
+      'اصلاح و خودترمیمی `coveredEarliestMs` در پایگاه داده (`executeImagicleBackendSyncInternal` و `collectImagicleBundleInternal`) تا اگر پیش‌تر تنها تماس‌های امروز ذخیره شده باشد، با تغییر بازه به ۷ روزه/۳۰ روزه/۹۰ روزه بلافاصله داده‌های تاریخی واقعی واکشی و ذخیره شوند.'
+    ],
+    changes_en: [
+      'Fixed the root cause where `BluesPeriod.Type` fell back to `Today` (`enumValues[0]`) in `chooseEnumValueForField` (`server/imagicleService.ts`): period enums are now matched by XSD type and enum values so custom start/end date ranges are serialized accurately.',
+      'Prioritized **`WsGetCallListPeriodByConditions`** (explicit `dateTimeStart`/`dateTimeEnd`) with automatic **14-day chronological chunking** for wide windows (`> 14d`) to prevent BB4 row-cap truncation and timeouts, raised paged fetch capacity to 30,000 rows, and added real date-span verification across fallback SOAP ops.',
+      'Fixed `coveredEarliestMs` tracking and auto-healed stale today-only coverage markers in PostgreSQL sync settings so switching to 7d, 30d, 90d, 180d, or Custom immediately backfills historical records.'
+    ]
+  },
   {
     version: '1.577.4',
     releaseDate: '2026-12-09',
