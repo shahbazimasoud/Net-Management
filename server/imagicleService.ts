@@ -493,18 +493,45 @@ function parseXmlRecordNodes(xmlText: string, candidateRecordTags: string[]): Ar
     workingXml = decodeXmlEntities(escapedResultMatch[1]);
   }
 
+  // Strip embedded XML Schema (<xs:schema> / <s:schema>) blocks from .NET DataSets so schema elements never pollute parsing
+  workingXml = workingXml.replace(/<(?:\w+:)?schema\b[\s\S]*?<\/(?:\w+:)?schema>/gi, '');
+
+  // If a .NET DataSet DiffGram or <NewDataSet> container is present, scope directly to its payload
+  const dataSetScopeMatch =
+    workingXml.match(/<NewDataSet\b[^>]*>([\s\S]*?)<\/NewDataSet>/i) ||
+    workingXml.match(/<(?:diffgr:)?diffgram\b[^>]*>([\s\S]*?)<\/(?:diffgr:)?diffgram>/i);
+  if (dataSetScopeMatch?.[1]) {
+    const innerDs = dataSetScopeMatch[1].match(/<(?:NewDataSet|DataSet)\b[^>]*>([\s\S]*?)<\/(?:NewDataSet|DataSet)>/i);
+    workingXml = innerDs?.[1] || dataSetScopeMatch[1];
+  }
+
+  const pluralWrapperNames = new Set(['calls', 'users', 'records', 'rows', 'items', 'calllist', 'callrecords']);
   let matchedTag: string | null = null;
   for (const tag of candidateRecordTags) {
-    const re = new RegExp(`<(?:\\w+:)?${tag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`, 'i');
-    if (re.test(workingXml)) {
-      matchedTag = tag;
-      break;
+    const re = new RegExp(`<(?:\\w+:)?${tag}\\b([^>]*)>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`, 'gi');
+    const firstMatch = re.exec(workingXml);
+    if (!firstMatch) continue;
+    // Guard against matching a single plural wrapper like <Calls><Call>...</Call><Call>...</Call></Calls>
+    if (pluralWrapperNames.has(tag.toLowerCase())) {
+      const secondMatch = re.exec(workingXml);
+      if (!secondMatch) {
+        const inner = firstMatch[2] || '';
+        const directLeafCount = (
+          inner.match(/<(?:\w+:)?[\w.-]+\b[^>]*>(?:<!\[CDATA\[[\s\S]*?\]\]>|[^<]*)<\/(?:\w+:)?[\w.-]+>/g) || []
+        ).length;
+        const hasNestedBlocks = /<(?:\w+:)?([A-Za-z_][\w.-]*)\b[^>]*>\s*<(?:\w+:)?[\w.-]+\b/i.test(inner);
+        if (hasNestedBlocks && directLeafCount > 0) {
+          // Single outer wrapper containing nested child elements (e.g. <Calls><Call>...</Call></Calls>) -> skip wrapper
+          continue;
+        }
+      }
     }
+    matchedTag = tag;
+    break;
   }
 
   // Fallback: auto-discover repeating child block names inside <NewDataSet>, <diffgr:diffgram>, or <*Result>
   if (!matchedTag) {
-    // Check <NewDataSet> / <DataSet> FIRST so we inspect rows inside it instead of matching <NewDataSet> itself
     const scopeMatch =
       workingXml.match(/<NewDataSet\b[^>]*>([\s\S]*?)<\/NewDataSet>/i) ||
       workingXml.match(/<DataSet\b[^>]*>([\s\S]*?)<\/DataSet>/i) ||
@@ -616,26 +643,238 @@ function parseImagicleTimestampMs(raw: unknown): number {
   const s = asStr(raw);
   if (!s) return NaN;
 
+  // Reject .NET / OLE sentinel zero-dates (1899-12-30, 1900-01-01, 0001-01-01) used for time-only / unanswered values
+  if (/^(?:1899-12-30|1900-01-01|0001-01-01)(?:[T\s]|$)/.test(s)) {
+    return NaN;
+  }
+
   // Microsoft JSON /Date(1700000000000)/
   const msDate = s.match(/\/Date\((-?\d+)(?:[+-]\d+)?\)\//i);
   if (msDate) {
     return Number(msDate[1]);
   }
 
-  // DD/MM/YYYY HH:mm(:ss)
-  const dmyMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  // Pure numeric epoch string (seconds or milliseconds) or compact YYYYMMDD / YYYYMMDDHHmmss
+  if (/^\d+$/.test(s)) {
+    if (s.length === 8) {
+      const y = Number(s.slice(0, 4));
+      const m = Number(s.slice(4, 6)) - 1;
+      const d = Number(s.slice(6, 8));
+      if (y >= 2000 && y <= 2100 && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
+        return new Date(y, m, d, 0, 0, 0).getTime();
+      }
+    } else if (s.length === 14) {
+      const y = Number(s.slice(0, 4));
+      const m = Number(s.slice(4, 6)) - 1;
+      const d = Number(s.slice(6, 8));
+      const hh = Number(s.slice(8, 10));
+      const mm = Number(s.slice(10, 12));
+      const ss = Number(s.slice(12, 14));
+      if (y >= 2000 && y <= 2100 && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
+        return new Date(y, m, d, hh, mm, ss).getTime();
+      }
+    } else if (s.length >= 10 && s.length <= 13) {
+      const num = Number(s);
+      return num > 1e12 ? num : num > 1e9 ? num * 1000 : NaN;
+    }
+    return NaN;
+  }
+
+  // YYYY/MM/DD or YYYY-MM-DD with optional HH:mm(:ss) (space or T)
+  const ymdMatch = s.match(
+    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?$/i
+  );
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    if (year < 2000) return NaN;
+    // If ISO timezone suffix is present, defer to Date.parse for accurate offset conversion
+    if (ymdMatch[8]) {
+      const p = Date.parse(s);
+      return Number.isFinite(p) ? p : NaN;
+    }
+    const month = Number(ymdMatch[2]) - 1;
+    const day = Number(ymdMatch[3]);
+    let hour = Number(ymdMatch[4] || 0);
+    const min = Number(ymdMatch[5] || 0);
+    const sec = Number(ymdMatch[6] || 0);
+    const ampm = (ymdMatch[7] || '').toUpperCase();
+    if (ampm === 'PM' && hour < 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
+    return new Date(year, month, day, hour, min, sec).getTime();
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY with optional HH:mm(:ss)
+  const dmyMatch = s.match(
+    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
+  );
   if (dmyMatch) {
-    const day = Number(dmyMatch[1]);
-    const month = Number(dmyMatch[2]) - 1;
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
     const year = Number(dmyMatch[3]);
-    const hour = Number(dmyMatch[4] || 0);
+    if (year < 2000) return NaN;
+    // Standard Imagicle / European format is DD/MM/YYYY; flip only if second number > 12 (MM/DD/YYYY)
+    const day = p2 > 12 && p1 <= 12 ? p2 : p1;
+    const month = (p2 > 12 && p1 <= 12 ? p1 : p2) - 1;
+    let hour = Number(dmyMatch[4] || 0);
     const min = Number(dmyMatch[5] || 0);
     const sec = Number(dmyMatch[6] || 0);
+    const ampm = (dmyMatch[7] || '').toUpperCase();
+    if (ampm === 'PM' && hour < 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
     return new Date(year, month, day, hour, min, sec).getTime();
   }
 
   const parsed = Date.parse(s);
-  return Number.isFinite(parsed) ? parsed : NaN;
+  return Number.isFinite(parsed) && parsed > 946_684_800_000 ? parsed : NaN;
+}
+
+/**
+ * Extracts HH:MM:SS time-of-day components from BB4 TIME columns such as:
+ * - "14:25:10" / "14:25" / "142510"
+ * - "1899-12-30T14:25:10+03:30" (OLE / .NET DataSet zero-date time serialization)
+ */
+function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number } | null {
+  const str = asStr(raw);
+  if (!str) return null;
+  // .NET OLE zero-date time: 1899-12-30T14:25:10+03:30 or 1900-01-01T14:25:10
+  const oleMatch = str.match(/^(?:1899-12-30|1900-01-01|0001-01-01)[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (oleMatch) {
+    return {
+      h: Math.min(23, Number(oleMatch[1])),
+      m: Math.min(59, Number(oleMatch[2])),
+      s: Math.min(59, Number(oleMatch[3] || 0)),
+    };
+  }
+  // Plain HH:MM(:SS) with optional AM/PM
+  const hms = str.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?$/i);
+  if (hms) {
+    let h = Number(hms[1]);
+    const m = Number(hms[2]);
+    const s = Number(hms[3] || 0);
+    const ampm = (hms[4] || '').toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59) {
+      return { h, m, s };
+    }
+  }
+  // Compact HHMMSS (6 digits)
+  if (/^\d{6}$/.test(str)) {
+    const h = Number(str.slice(0, 2));
+    const m = Number(str.slice(2, 4));
+    const s = Number(str.slice(4, 6));
+    if (h <= 23 && m <= 59 && s <= 59) {
+      return { h, m, s };
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows,
+ * handling both combined timestamps (UTC_DT / StartTime / DateTimeOrigination) and
+ * split BB4 DATE + TIME columns (including .NET 1899-12-30THH:MM:SS TIME serialization).
+ */
+function extractCallStartTimestampMs(raw: any): number {
+  if (!raw || typeof raw !== 'object') return NaN;
+
+  // 1. Check dedicated combined date+time fields first (UTC_DT is Imagicle BB4's canonical combined timestamp)
+  const combinedRaw = getFieldCI(raw, [
+    'utc_dt',
+    'utcDt',
+    'utcStartTime',
+    'startTime',
+    'callStart',
+    'startDateTime',
+    'callDateTime',
+    'dateTimeOrigination',
+    'utcDateTimeOrigination',
+    'dateTimeConnect',
+    'dateTime',
+    'startedAt',
+    'originationTime',
+    'localStartTime',
+    'pabx_dt',
+    'pabxDt',
+    'dataOra',
+    'timestamp',
+    'eventTime',
+  ]);
+  const combinedMs = parseImagicleTimestampMs(combinedRaw);
+  if (Number.isFinite(combinedMs) && combinedMs > 946_684_800_000) {
+    // Check if combinedRaw had midnight 00:00:00 while a separate TIME column carries the actual time of day
+    const d = new Date(combinedMs);
+    const isMidnight = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+    if (isMidnight) {
+      const timeRaw = getFieldCI(raw, ['time', 'time_2', 'callTime', 'ora', 'oraChiamata', 'oraInizio']);
+      const tod = extractTimeOfDayParts(timeRaw);
+      if (tod && (tod.h > 0 || tod.m > 0 || tod.s > 0)) {
+        d.setHours(tod.h, tod.m, tod.s, 0);
+        return d.getTime();
+      }
+    }
+    return combinedMs;
+  }
+
+  // 2. Check separate DATE + TIME columns (standard Imagicle Billy Blue's 4 WsGetCallList DataTable format)
+  const dateRaw = getFieldCI(raw, [
+    'date',
+    'date_2',
+    'callDate',
+    'startDate',
+    'data',
+    'dataChiamata',
+    'dataInizio',
+    'callDay',
+  ]);
+  const timeRaw = getFieldCI(raw, [
+    'time',
+    'time_2',
+    'callTime',
+    'startTime',
+    'ora',
+    'oraChiamata',
+    'oraInizio',
+  ]);
+  const dateMs = parseImagicleTimestampMs(dateRaw);
+  if (Number.isFinite(dateMs) && dateMs > 946_684_800_000) {
+    const tod = extractTimeOfDayParts(timeRaw);
+    if (tod) {
+      const d = new Date(dateMs);
+      d.setHours(tod.h, tod.m, tod.s, 0);
+      return d.getTime();
+    }
+    return dateMs;
+  }
+
+  // 3. Heuristic fallback: scan all keys for any date/time field (excluding answer/disconnect/duration)
+  let fallbackDateMs = NaN;
+  let fallbackTod: { h: number; m: number; s: number } | null = null;
+  for (const key of Object.keys(raw)) {
+    const kl = key.toLowerCase();
+    if (/answer|disconn|end|durat|ring|wait|birth|modif|creat|update|expire/i.test(kl)) continue;
+    if (/(?:date|time|dt$|_dt|data|ora|start|orig|inizio)/i.test(kl)) {
+      const val = raw[key];
+      const ms = parseImagicleTimestampMs(val);
+      if (Number.isFinite(ms) && ms > 946_684_800_000) {
+        if (!Number.isFinite(fallbackDateMs)) fallbackDateMs = ms;
+      } else if (!fallbackTod) {
+        fallbackTod = extractTimeOfDayParts(val);
+      }
+    }
+  }
+  if (Number.isFinite(fallbackDateMs)) {
+    if (fallbackTod) {
+      const d = new Date(fallbackDateMs);
+      if (d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0) {
+        d.setHours(fallbackTod.h, fallbackTod.m, fallbackTod.s, 0);
+        return d.getTime();
+      }
+    }
+    return fallbackDateMs;
+  }
+
+  return NaN;
 }
 
 function parseImagicleDurationSec(raw: unknown): number {
@@ -645,6 +884,11 @@ function parseImagicleDurationSec(raw: unknown): number {
   }
   const s = asStr(raw);
   if (!s) return 0;
+  // .NET / OLE zero-date serialized duration (e.g. 1899-12-30T00:03:45+01:00)
+  const oleDurMatch = s.match(/^(?:1899-12-30|1900-01-01|0001-01-01)[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (oleDurMatch) {
+    return Number(oleDurMatch[1]) * 3600 + Number(oleDurMatch[2]) * 60 + Number(oleDurMatch[3] || 0);
+  }
   // HH:MM:SS or MM:SS
   const hmsMatch = s.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?(?:\.\d+)?$/);
   if (hmsMatch) {
@@ -1143,16 +1387,33 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
     }
   }
 
-  // 2. Parse top-level named <s:complexType name="..."> (supports <sequence>, <all>, and <complexContent><extension>)
+  // 2. Parse top-level named <s:complexType name="..."> (supports <sequence>, <all>, and <complexContent><extension base="...">)
   const complexTypes = new Map<string, WsdlParamField[]>();
+  const complexTypeBase = new Map<string, string>();
   const ctRegex =
     /<(?:\w+:)?complexType\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?complexType>/gi;
   let ctMatch: RegExpExecArray | null;
   while ((ctMatch = ctRegex.exec(wsdlText)) !== null) {
     const ctName = ctMatch[1].trim().toLowerCase();
     const body = ctMatch[2] || '';
+    const baseMatch = body.match(/<(?:\w+:)?extension\b[^>]*\bbase=["'](?:\w+:)?([^"']+)["']/i);
+    if (baseMatch?.[1]) {
+      complexTypeBase.set(ctName, baseMatch[1].trim().toLowerCase());
+    }
     const seqMatch = body.match(/<(?:\w+:)?(?:sequence|all)\b[^>]*>([\s\S]*?)<\/(?:\w+:)?(?:sequence|all)>/i);
     complexTypes.set(ctName, seqMatch ? extractWsdlSequenceFields(seqMatch[1] || '') : []);
+  }
+  // Resolve inherited base complexType fields (child inherits base sequence fields first)
+  for (const [ctName, baseName] of complexTypeBase.entries()) {
+    const baseFields = complexTypes.get(baseName);
+    const ownFields = complexTypes.get(ctName) || [];
+    if (baseFields && baseFields.length > 0) {
+      const seen = new Set(baseFields.map((f) => f.name.toLowerCase()));
+      complexTypes.set(ctName, [
+        ...baseFields,
+        ...ownFields.filter((f) => !seen.has(f.name.toLowerCase())),
+      ]);
+    }
   }
 
   // 3. Parse top-level operation <s:element name="OpName"> schemas (including empty <s:complexType />)
@@ -1222,16 +1483,22 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
   return { targetNamespace, operations, enums, complexTypes };
 }
 
-function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: Date): string {
+function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: Date, preferCustom?: boolean): string {
+  if (preferCustom) {
+    const customHit = enumValues.find((v) =>
+      /^(?:custom|fixed|period|interval|range|dates|between|userdefined|manual|free|bydate|customperiod|fixedperiod)/i.test(v)
+    );
+    if (customHit) return customHit;
+  }
   const days = Math.max(1, Math.round((toDate.getTime() - fromDate.getTime()) / 86400000));
   const candidates: RegExp[] =
     days <= 1
-      ? [/today/i, /last24/i, /yesterday/i, /currentweek/i, /thisweek/i, /lastmonth/i, /all/i]
+      ? [/today/i, /last24/i, /currentweek|thisweek/i, /currentmonth|thismonth/i, /yesterday/i, /all/i]
       : days <= 7
-      ? [/lastweek|last7|currentweek|thisweek/i, /currentmonth|thismonth|last30|lastmonth/i, /all|custom/i]
+      ? [/last7|currentweek|thisweek|lastweek/i, /currentmonth|thismonth|last30/i, /lastmonth/i, /all|custom/i]
       : days <= 31
-      ? [/last30|lastmonth|currentmonth|thismonth/i, /last90|lastquarter|currentyear|thisyear/i, /all|custom/i]
-      : [/last90|last180|lastquarter|currentyear|thisyear|lastyear|all/i, /lastmonth|currentmonth/i];
+      ? [/last30|currentmonth|thismonth/i, /lastmonth/i, /currentyear|thisyear|last90|lastquarter/i, /all|custom/i]
+      : [/last90|last180|currentyear|thisyear|all/i, /lastquarter|last30|currentmonth|thismonth/i, /lastmonth|lastyear/i];
 
   for (const re of candidates) {
     const hit = enumValues.find((v) => re.test(v));
@@ -1244,12 +1511,13 @@ function chooseEnumValueForField(
   fieldName: string,
   enumValues: string[],
   fromDate: Date,
-  toDate: Date
+  toDate: Date,
+  preferCustom?: boolean
 ): string {
   if (enumValues.length === 0) return '';
   const n = fieldName.toLowerCase();
   if (/(?:period|time|range|window|date|interval)/i.test(n)) {
-    return chooseEnumValueForWindow(enumValues, fromDate, toDate);
+    return chooseEnumValueForWindow(enumValues, fromDate, toDate, preferCustom);
   }
   if (/group/i.test(n)) {
     const preferred = [
@@ -1311,6 +1579,7 @@ function resolveWsdlPrimitiveValue(params: {
   groupByStr?: string;
   pageNumber?: number;
   pageSize?: number;
+  preferCustomPeriodEnum?: boolean;
   dateParamOrdinal: { count: number };
 }): string {
   const n = params.field.name.toLowerCase();
@@ -1319,7 +1588,13 @@ function resolveWsdlPrimitiveValue(params: {
   // 1. STRICT TYPE-FIRST: WSDL Enum ALWAYS wins (prevents e.g. TimePeriodCondition from matching /cond/i!)
   const enumList = params.schema.enums.get(t);
   if (enumList && enumList.length > 0) {
-    return chooseEnumValueForField(params.field.name, enumList, params.fromDate, params.toDate);
+    return chooseEnumValueForField(
+      params.field.name,
+      enumList,
+      params.fromDate,
+      params.toDate,
+      params.preferCustomPeriodEnum
+    );
   }
 
   // 2. STRICT TYPE-FIRST: XSD Boolean ALWAYS returns true/false
@@ -1349,7 +1624,10 @@ function resolveWsdlPrimitiveValue(params: {
 
   // 4. STRICT TYPE-FIRST: XSD Numeric ALWAYS returns a valid number (NEVER username or empty string!)
   if (XSD_NUMERIC_TYPES.has(t)) {
-    if (/pagesize|rowsperpage|recordsperpage|recordperpage|itemsperpage|limit|maxrows|maxrecords|top|rows|count|size/i.test(n)) {
+    if (/maxtop|maxrows|maxrecords|toprows/i.test(n)) {
+      return '10000';
+    }
+    if (/pagesize|rowsperpage|recordsperpage|recordperpage|itemsperpage|limit|top|rows|count|size/i.test(n)) {
       return String(params.pageSize ?? 500);
     }
     if (/pagenum|pagenumber|pageindex|startpage|currpage|^page$|^ipage$/i.test(n)) {
@@ -1410,27 +1688,40 @@ function buildWsdlElementXml(params: {
   groupByStr?: string;
   pageNumber?: number;
   pageSize?: number;
+  preferCustomPeriodEnum?: boolean;
   dateParamOrdinal: { count: number };
   indent: string;
   depth: number;
 }): string {
   const tLower = params.field.type.toLowerCase();
   const ctFields = params.schema.complexTypes.get(tLower);
+  const isArrayType = /^arrayof/i.test(params.field.type) || params.field.maxOccurs === 'unbounded';
 
-  // ComplexType or ArrayOf* parameter: NEVER emit plain string text inside it!
-  if (ctFields !== undefined || /^arrayof/i.test(params.field.type) || params.field.maxOccurs === 'unbounded') {
-    if (params.field.minOccurs === 0) {
-      // Optional complex/array parameter (e.g. Conditions, ArrayOfString, OrderBy): omit cleanly so ASP.NET treats it as empty/null
-      return '';
-    }
-    if (!ctFields || ctFields.length === 0 || /^arrayof/i.test(params.field.type) || params.depth >= 3) {
+  // ComplexType or ArrayOf* parameter: NEVER omit top-level parameters!
+  // ASP.NET emits minOccurs="0" for ALL C# reference types, yet methods like WsGetCallListPaged (BluesPeriod)
+  // throw ArgumentNullException and WsGetCallListPeriodByConditions (ArrayOfCondition) throw NullReferenceException
+  // if the element is omitted (deserialized as null instead of an object / empty array).
+  if (ctFields !== undefined || isArrayType) {
+    if (isArrayType) {
+      // Emit empty non-null array <conditions /> so ASP.NET deserializes Condition[0] instead of null
       return `${params.indent}<${params.field.name} />`;
     }
+    if (!ctFields || ctFields.length === 0 || params.depth >= 3) {
+      return `${params.indent}<${params.field.name} />`;
+    }
+    // Check if this complexType (e.g. BluesPeriod) contains explicit dateTime/date fields alongside a PeriodType enum
+    const hasDateChild = ctFields.some((c) => {
+      const ct = c.type.toLowerCase();
+      return ct === 'datetime' || ct === 'date';
+    });
+    const localDateOrdinal = { count: 0 };
     const children = ctFields
       .map((child) =>
         buildWsdlElementXml({
           ...params,
           field: child,
+          preferCustomPeriodEnum: hasDateChild,
+          dateParamOrdinal: localDateOrdinal,
           indent: `${params.indent}  `,
           depth: params.depth + 1,
         })
@@ -1711,14 +2002,14 @@ async function executeSoapOperationWithAdaptation(params: {
     : '';
 
   const recordTags = [
-    'CallRecord',
-    'Calls',
-    'CallDetail',
     'Table',
     'Table1',
+    'CallRecord',
+    'CallDetail',
     'Call',
     'CallInfo',
     'Cdr',
+    'Calls',
     'GroupQuery',
     'GroupQueryResult',
     'UserQuery',
@@ -2073,9 +2364,9 @@ async function fetchCdrViaSoap(
     const callOpsBase = [
       'WsGetCallListPaged',
       'WsGetCallListPagedAdv',
-      'WsGetCallListByCondition',
-      'WsGetCallListByConditions',
       'WsGetCallListPeriodByConditions',
+      'WsGetCallListByConditions',
+      'WsGetCallListByCondition',
       'WsGetCallList',
       'GetCallListByCondition',
       'GetCallList',
@@ -2147,23 +2438,9 @@ async function fetchCdrViaSoap(
       }
       if (outcome.rows.length > 0) {
         const directLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
-        // Detect whether the explicit SOAP operation returned per-call rows (with StartTime) or aggregated summary rows
+        // Detect whether the explicit SOAP operation returned per-call rows (with StartTime / UTC_DT / DATE) or aggregated summary rows
         const hasCallTimestamps = outcome.rows.some((r) => {
-          const ts = parseImagicleTimestampMs(
-            getFieldCI(r, [
-              'startTime',
-              'callStart',
-              'startDateTime',
-              'dateTime',
-              'utcStartTime',
-              'startedAt',
-              'originationTime',
-              'timestamp',
-              'date',
-              'callDate',
-              'callTime',
-            ])
-          );
+          const ts = extractCallStartTimestampMs(r);
           return Number.isFinite(ts) && ts > 946_684_800_000;
         });
 
@@ -2287,21 +2564,7 @@ function normalizeCdrRow(
 ): ImagicleCallRecord | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  const startedAtMs = parseImagicleTimestampMs(
-    getFieldCI(raw, [
-      'startTime',
-      'callStart',
-      'startDateTime',
-      'dateTime',
-      'utcStartTime',
-      'startedAt',
-      'originationTime',
-      'timestamp',
-      'date',
-      'callDate',
-      'callTime',
-    ])
-  );
+  const startedAtMs = extractCallStartTimestampMs(raw);
   if (!Number.isFinite(startedAtMs) || startedAtMs <= 946_684_800_000) {
     return null;
   }
@@ -2309,6 +2572,10 @@ function normalizeCdrRow(
   const durationSec = parseImagicleDurationSec(
     getFieldCI(raw, [
       'duration',
+      'durata',
+      'durataSec',
+      'durataSecondi',
+      'durataChiamata',
       'callDuration',
       'durationSec',
       'durationSeconds',
@@ -2316,12 +2583,15 @@ function normalizeCdrRow(
       'talkDuration',
       'conversationDuration',
       'billableSeconds',
+      'billSec',
+      'seconds',
+      'secs',
       'durationFormatted',
       'length',
     ])
   );
   const ringDurationSec = parseImagicleDurationSec(
-    getFieldCI(raw, ['ringDuration', 'waitTime', 'queueTime', 'holdDuration', 'alertTime'])
+    getFieldCI(raw, ['ringDuration', 'waitTime', 'queueTime', 'holdDuration', 'alertTime', 'ringTime'])
   );
 
   let callerNumber = cleanPhoneDigits(
@@ -2335,9 +2605,15 @@ function normalizeCdrRow(
         'from',
         'srcNumber',
         'source',
+        'sourceNumber',
         'origin',
+        'origNumber',
+        'originatingNumber',
         'callingNumber',
         'cgpn',
+        'chiamante',
+        'numeroChiamante',
+        'mittente',
       ])
     )
   );
@@ -2350,6 +2626,7 @@ function normalizeCdrRow(
       'fromName',
       'srcName',
       'originName',
+      'nomeChiamante',
     ])
   );
   let callerDepartment = asStr(
@@ -2366,10 +2643,19 @@ function normalizeCdrRow(
         'toNumber',
         'to',
         'dstNumber',
+        'destNumber',
         'destination',
         'dialedNumber',
+        'dialedDigits',
+        'originalCalledPartyNumber',
+        'finalCalledPartyNumber',
         'calledNumber',
         'cdpn',
+        'selezionato',
+        'numeroSelezionato',
+        'chiamato',
+        'numeroChiamato',
+        'destinatario',
       ])
     )
   );
@@ -2382,21 +2668,158 @@ function normalizeCdrRow(
       'toName',
       'dstName',
       'destinationName',
+      'nomeChiamato',
     ])
   );
   let calleeDepartment = asStr(
     getFieldCI(raw, ['calledDepartment', 'calleeDepartment', 'calleeDept', 'destinationDepartment', 'toDepartment'])
   );
 
-  const rawOwnerName = asStr(
-    getFieldCI(raw, ['userName', 'user', 'owner', 'userId', 'userDisplayName', 'firstNameLastName'])
+  // Imagicle Billy Blue's 4 (BB4) WsGetCallList perspective fields:
+  // EXT / EXT_NAME = internal extension & user, NUMBER / NAME = remote/other party, DEP / DEP_2 / GROUP_NAME = department
+  const bb4Ext = cleanPhoneDigits(
+    asStr(
+      getFieldCI(raw, [
+        'ext',
+        'extNum',
+        'extNumber',
+        'extension',
+        'userExtension',
+        'ownerExtension',
+        'internalNumber',
+        'firstExtension',
+        'interno',
+        'numInterno',
+        'numeroInterno',
+      ])
+    )
   );
+  const bb4ExtName = asStr(
+    getFieldCI(raw, [
+      'ext_name',
+      'extName',
+      'extensionName',
+      'userName',
+      'user',
+      'utente',
+      'nomeUtente',
+      'owner',
+      'ownerName',
+      'userId',
+      'userDisplayName',
+      'fullName',
+      'displayName',
+      'firstNameLastName',
+    ])
+  );
+  const bb4FirstName = asStr(getFieldCI(raw, ['firstName', 'nome']));
+  const bb4LastName = asStr(getFieldCI(raw, ['lastName', 'cognome']));
+  const rawOwnerName = bb4ExtName || [bb4FirstName, bb4LastName].filter(Boolean).join(' ').trim();
+
+  const bb4OtherNumber = cleanPhoneDigits(
+    asStr(getFieldCI(raw, ['number', 'remoteNumber', 'externalNumber', 'otherNumber', 'phoneNumber']))
+  );
+  const bb4OtherName = asStr(getFieldCI(raw, ['name', 'remoteName', 'contactName', 'description', 'descrizione']));
+
   const rawDept = asStr(
-    getFieldCI(raw, ['department', 'departmentName', 'dept', 'costCenter', 'organizationUnit', 'group'])
+    getFieldCI(raw, [
+      'dep',
+      'dep_2',
+      'department',
+      'departmentName',
+      'dept',
+      'dipartimento',
+      'reparto',
+      'group_name',
+      'groupName',
+      'group',
+      'gruppo',
+      'cost_centre',
+      'cost_center_2',
+      'costCenter',
+      'centroCosto',
+      'centroDiCosto',
+      'organizationUnit',
+      'office',
+      'company',
+    ])
   );
-  const rawUserExt = cleanPhoneDigits(
-    asStr(getFieldCI(raw, ['extension', 'userExtension', 'internalNumber', 'firstExtension']))
-  );
+  const rawUserExt = bb4Ext;
+
+  // Resolve Call Direction & Internal vs External Scope (supports UCX REST + BB4 CALL_TYPE / TRAFFIC_TYPE / DEST_TYPE)
+  const callTypeRaw = asStr(
+    getFieldCI(raw, [
+      'call_type',
+      'callType',
+      'direction',
+      'callDirection',
+      'tipoChiamata',
+      'tipo',
+      'verso',
+      'direzione',
+      'inOut',
+      'type',
+    ])
+  ).toLowerCase();
+  const trafficTypeRaw = asStr(
+    getFieldCI(raw, ['traffic_type', 'trafficType', 'dest_type', 'destType', 'scope', 'callScope', 'category'])
+  ).toLowerCase();
+  const isInternalFlag = getFieldCI(raw, ['isInternal', 'internal']);
+
+  const trafficSaysInternal =
+    isInternalFlag === true ||
+    isInternalFlag === 'true' ||
+    isInternalFlag === '1' ||
+    trafficTypeRaw === 'i' ||
+    trafficTypeRaw === 'int' ||
+    /intern|intra|local|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net|intercom/.test(trafficTypeRaw);
+  const trafficSaysExternal =
+    trafficTypeRaw === 'e' ||
+    trafficTypeRaw === 'ext' ||
+    /extern|estern|pstn|national|international|mobile|urban|trunk|public/.test(trafficTypeRaw);
+
+  const callTypeSaysInternal =
+    callTypeRaw === 'l' ||
+    callTypeRaw === 'n' ||
+    callTypeRaw === 'int' ||
+    callTypeRaw === '1' ||
+    /intern|intra|local|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net|intercom/.test(callTypeRaw);
+  const callTypeSaysInbound =
+    callTypeRaw === 'i' ||
+    callTypeRaw === 'in' ||
+    callTypeRaw === 'e' ||
+    callTypeRaw === '3' ||
+    /incom|inbound|\bin\b|received|entrat|entrant|ricevut/.test(callTypeRaw);
+  const callTypeSaysOutbound =
+    callTypeRaw === 'o' ||
+    callTypeRaw === 'out' ||
+    callTypeRaw === 'u' ||
+    callTypeRaw === '2' ||
+    /outgo|outbound|\bout\b|placed|dialed|uscit|uscent|effettuat/.test(callTypeRaw);
+
+  // If standard calling/called numbers are absent, populate them from BB4 EXT + NUMBER using resolved direction
+  const bb4IsInbound = callTypeSaysInbound;
+  if (!callerNumber && !calleeNumber && (bb4Ext || bb4OtherNumber)) {
+    if (bb4IsInbound) {
+      callerNumber = bb4OtherNumber;
+      if (!callerName && bb4OtherName) callerName = bb4OtherName;
+      calleeNumber = bb4Ext;
+      if (!calleeName && rawOwnerName) calleeName = rawOwnerName;
+      if (!calleeDepartment && rawDept) calleeDepartment = rawDept;
+    } else {
+      callerNumber = bb4Ext;
+      if (!callerName && rawOwnerName) callerName = rawOwnerName;
+      if (!callerDepartment && rawDept) callerDepartment = rawDept;
+      calleeNumber = bb4OtherNumber;
+      if (!calleeName && bb4OtherName) calleeName = bb4OtherName;
+    }
+  } else if (!callerNumber && bb4Ext && !callTypeSaysInbound) {
+    callerNumber = bb4Ext;
+    if (!callerName && rawOwnerName) callerName = rawOwnerName;
+  } else if (!calleeNumber && bb4Ext && callTypeSaysInbound) {
+    calleeNumber = bb4Ext;
+    if (!calleeName && rawOwnerName) calleeName = rawOwnerName;
+  }
 
   // Match caller / callee against Imagicle Users Directory
   const callerDir =
@@ -2423,12 +2846,6 @@ function normalizeCdrRow(
     if (!calleeNumber && calleeDir.primaryExtension) calleeNumber = calleeDir.primaryExtension;
   }
 
-  // Resolve Call Direction & Internal vs External Scope
-  const dirRaw = asStr(
-    getFieldCI(raw, ['direction', 'callDirection', 'callType', 'trafficType', 'type', 'scope', 'callScope'])
-  ).toLowerCase();
-  const isInternalFlag = getFieldCI(raw, ['isInternal', 'internal']);
-
   let direction: ImagicleCallDirection;
   let scope: ImagicleCallScope;
 
@@ -2441,21 +2858,25 @@ function normalizeCdrRow(
     looksLikeInternalExtension(calleeNumber, knownExtSet) ||
     (Boolean(rawUserExt) && rawUserExt === calleeNumber);
 
-  if (
-    isInternalFlag === true ||
-    isInternalFlag === 'true' ||
-    isInternalFlag === '1' ||
-    /intern|intra|local|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net/.test(dirRaw) ||
-    dirRaw === '1'
-  ) {
+  if (trafficSaysInternal || callTypeSaysInternal) {
     direction = 'internal';
     scope = 'internal';
-  } else if (/incom|inbound|in\b|received/.test(dirRaw) || dirRaw === '3') {
-    direction = callerIsInternal && calleeIsInternal ? 'internal' : 'inbound';
-    scope = direction === 'internal' ? 'internal' : 'external';
-  } else if (/outgo|outbound|out\b|external|placed|dialed/.test(dirRaw) || dirRaw === '2') {
-    direction = callerIsInternal && calleeIsInternal ? 'internal' : 'outbound';
-    scope = direction === 'internal' ? 'internal' : 'external';
+  } else if (callTypeSaysInbound) {
+    if (!trafficSaysExternal && callerIsInternal && calleeIsInternal) {
+      direction = 'internal';
+      scope = 'internal';
+    } else {
+      direction = 'inbound';
+      scope = 'external';
+    }
+  } else if (callTypeSaysOutbound) {
+    if (!trafficSaysExternal && callerIsInternal && calleeIsInternal) {
+      direction = 'internal';
+      scope = 'internal';
+    } else {
+      direction = 'outbound';
+      scope = 'external';
+    }
   } else if (callerIsInternal && calleeIsInternal) {
     direction = 'internal';
     scope = 'internal';
@@ -2474,7 +2895,10 @@ function normalizeCdrRow(
   if (rawDept) {
     if (direction === 'outbound' && !callerDepartment) callerDepartment = rawDept;
     if (direction === 'inbound' && !calleeDepartment) calleeDepartment = rawDept;
-    if (direction === 'internal' && !callerDepartment) callerDepartment = rawDept;
+    if (direction === 'internal') {
+      if (bb4IsInbound && !calleeDepartment) calleeDepartment = rawDept;
+      else if (!bb4IsInbound && !callerDepartment) callerDepartment = rawDept;
+    }
   }
   if (rowOwnerDir) {
     if (direction === 'outbound') {
@@ -2487,6 +2911,10 @@ function normalizeCdrRow(
   } else if (rawOwnerName) {
     if (direction === 'outbound' && (!callerName || callerName === callerNumber)) callerName = rawOwnerName;
     if (direction === 'inbound' && (!calleeName || calleeName === calleeNumber)) calleeName = rawOwnerName;
+    if (direction === 'internal') {
+      if (bb4IsInbound && (!calleeName || calleeName === calleeNumber)) calleeName = rawOwnerName;
+      else if (!bb4IsInbound && (!callerName || callerName === callerNumber)) callerName = rawOwnerName;
+    }
   }
 
   // Resolve Call Outcome (Answered vs Missed/Unanswered)
@@ -2500,19 +2928,30 @@ function normalizeCdrRow(
       'disposition',
       'disconnectReason',
       'cause',
+      'stato',
+      'esito',
+      'causa',
     ])
   ).toLowerCase();
   const explicitMissedFlag = getFieldCI(raw, ['isMissed', 'missed', 'unanswered', 'abandoned']);
-  const explicitAnsweredFlag = getFieldCI(raw, ['isAnswered', 'answered', 'connected']);
+  const explicitAnsweredFlag = getFieldCI(raw, ['isAnswered', 'answered', 'connected', 'risposta']);
+  const bb4AnswerRaw = asStr(getFieldCI(raw, ['answer']));
+  const bb4AnswerIsZeroDate = /^(?:1899-12-30|1900-01-01|0001-01-01)(?:[T\s]00:00:00)?/i.test(bb4AnswerRaw);
 
   let status: ImagicleCallStatus;
   if (explicitMissedFlag === true || explicitMissedFlag === 'true' || explicitMissedFlag === '1') {
     status = 'missed';
   } else if (explicitAnsweredFlag === false || explicitAnsweredFlag === 'false' || explicitAnsweredFlag === '0') {
     status = 'missed';
-  } else if (/miss|unanswer|no[\s_-]?answer|abandon|fail|busy|reject|cancel|drop|not[\s_-]?connect|timeout|ring[\s_-]?no/.test(statusRaw)) {
+  } else if (
+    /miss|unanswer|no[\s_-]?answer|abandon|fail|busy|reject|cancel|drop|not[\s_-]?connect|timeout|ring[\s_-]?no|non[\s_-]?rispost|pers[ao]|abbandonat|occupat|fallit|senza[\s_-]?rispost/.test(
+      statusRaw
+    )
+  ) {
     status = 'missed';
-  } else if (/answer|connect|complet|ok|success|normal/.test(statusRaw) && durationSec > 0) {
+  } else if (bb4AnswerIsZeroDate && durationSec <= 0) {
+    status = 'missed';
+  } else if (/answer|connect|complet|ok|success|normal|rispost|conness/.test(statusRaw) && durationSec > 0) {
     status = 'answered';
   } else if (durationSec <= 0) {
     status = 'missed';
@@ -2520,11 +2959,15 @@ function normalizeCdrRow(
     status = 'answered';
   }
 
-  const cost = parseImagicleNumber(getFieldCI(raw, ['cost', 'callCost', 'totalCost', 'price', 'amount']));
-  const currency = asStr(getFieldCI(raw, ['currency', 'currencyCode'])) || '';
-  const trunk = asStr(getFieldCI(raw, ['trunk', 'trunkName', 'gateway', 'deviceName', 'lineName']));
-  const site = asStr(getFieldCI(raw, ['site', 'siteName', 'location', 'cluster']));
-  const rawId = asStr(getFieldCI(raw, ['id', 'callId', 'globalCallId', 'cdrId', 'recordId', 'guid']));
+  const cost = parseImagicleNumber(
+    getFieldCI(raw, ['cost', 'cost_2', 'costo', 'callCost', 'totalCost', 'totCost', 'price', 'amount', 'importo', 'charge'])
+  );
+  const currency = asStr(getFieldCI(raw, ['curr', 'ref_curr', 'currency', 'currencyCode'])) || '';
+  const trunk = asStr(
+    getFieldCI(raw, ['trunk', 'trunkName', 'line', 'line_number', 'lineNumber', 'carrier1', 'gateway', 'deviceName', 'pabx_name', 'pabxName'])
+  );
+  const site = asStr(getFieldCI(raw, ['site', 'siteName', 'hq', 'hq_2', 'area', 'location', 'cluster']));
+  const rawId = asStr(getFieldCI(raw, ['pkid', 'callid', 'id', 'callId', 'globalCallId', 'cdrId', 'recordId', 'guid']));
   // Deterministic content-based ID when Imagicle omits a unique CallID so incremental syncs never duplicate records in PostgreSQL
   const id =
     rawId ||
@@ -3982,7 +4425,7 @@ async function executeImagicleBackendSyncInternal(params: {
       totalStoredCalls = upsertRes.totalStoredCount;
       earliestCallMs = upsertRes.earliestCallMs;
       watermarkCallMs = upsertRes.watermarkCallMs;
-    } else if (rawRows.length > 0 || summaryRowsRaw.length > 0) {
+    } else if (summaryRowsRaw.length > 0 || (rawRows.length > 0 && !/calllist|getcalls/i.test(sourceLabel))) {
       // Aggregated summary SOAP operation (e.g. WsGetGroupQueryByCondition / WsGetUserQueryByCondition)
       isSummaryOnly = true;
       const sourceRows = summaryRowsRaw.length > 0 ? summaryRowsRaw : rawRows;
@@ -4002,6 +4445,18 @@ async function executeImagicleBackendSyncInternal(params: {
       });
       totalSnapshots = snapRes.totalSnapshots;
       insertedNewCount = sourceRows.length;
+    } else if (rawRows.length > 0) {
+      // CallList returned raw XML rows, but none matched a recognizable timestamp column — surface exact XML keys for diagnostics
+      const sampleKeys = Object.keys(rawRows[0] || {}).slice(0, 30).join(', ');
+      diagnostics.push({
+        category: 'cdr_soap',
+        endpoint: `${sourceLabel} [CDR Parser]`,
+        ok: false,
+        httpCode: 200,
+        latencyMs: 0,
+        recordCount: rawRows.length,
+        error: `Fetched ${rawRows.length} XML rows but 0 had a recognized timestamp. Columns: ${sampleKeys}`,
+      });
     }
 
     const completedAtMs = Date.now();
@@ -4207,7 +4662,10 @@ async function collectImagicleBundleInternal(params: {
   ]);
 
   const hasStoredCalls = boundsBefore.totalCount > 0;
-  const hasStoredSummaryForWindow = Boolean(existingSummarySnap && existingSummarySnap.rows.length > 0);
+  const hasStoredSummaryForWindow =
+    Boolean(existingSummarySnap && existingSummarySnap.rows.length > 0) &&
+    !/calllist|getcalls/i.test(existingSummarySnap?.sourceLabel || '') &&
+    existingSummarySnap!.rows.some((r, idx) => normalizeAggregatedSummaryRow(r, idx) !== null);
   const coveredEarliestMs =
     settingsBefore.earliestCallMs !== null && boundsBefore.earliestCallMs !== null
       ? Math.min(settingsBefore.earliestCallMs, boundsBefore.earliestCallMs)
@@ -4296,7 +4754,18 @@ async function collectImagicleBundleInternal(params: {
   const lookup = buildLookupFromDirectoryUsers(
     Array.isArray(storedDirUsers) ? (storedDirUsers as ImagicleDirectoryUser[]) : []
   );
-  const diagnostics = syncRunResult?.diagnostics || [];
+  const diagnostics = [...(syncRunResult?.diagnostics || [])];
+  if (normalizedCalls.length === 0 && syncStatus.totalStoredCalls > 0) {
+    diagnostics.push({
+      category: 'cdr_soap',
+      endpoint: 'PostgreSQL Window Filter',
+      ok: true,
+      httpCode: 200,
+      latencyMs: 0,
+      recordCount: 0,
+      error: `${syncStatus.totalStoredCalls} stored calls exist (${syncStatus.earliestCallAt?.slice(0, 10) || '?'} .. ${syncStatus.watermarkCallAt?.slice(0, 10) || '?'}) outside requested window (${win.fromIso.slice(0, 10)} .. ${win.toIso.slice(0, 10)}).`,
+    });
+  }
   const noEndpointMatched = Boolean(syncRunResult?.noEndpointMatched && normalizedCalls.length === 0 && !storedSummaryAfter);
   const sourceLabel =
     syncRunResult?.sourceLabel ||
@@ -4305,7 +4774,12 @@ async function collectImagicleBundleInternal(params: {
     'Direct Backend SOAP (PostgreSQL Historical Store)';
 
   let snapshot: ImagicleOverviewSnapshot;
-  if (normalizedCalls.length === 0 && storedSummaryAfter && storedSummaryAfter.rows.length > 0) {
+  if (
+    normalizedCalls.length === 0 &&
+    storedSummaryAfter &&
+    storedSummaryAfter.rows.length > 0 &&
+    !/calllist|getcalls/i.test(storedSummaryAfter.sourceLabel || '')
+  ) {
     const parsedSummaryRows = storedSummaryAfter.rows
       .map((r, idx) => normalizeAggregatedSummaryRow(r, idx))
       .filter((r): r is NormalizedSummaryRow => r !== null);

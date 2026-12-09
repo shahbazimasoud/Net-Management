@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.1';
+export const APP_VERSION = '1.577.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.2',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'رفع خطاهای ArgumentNullException و NullReferenceException در SOAP ایمجیکل و پشتیبانی کامل از ستون‌های BB4 (EXT، NUMBER، DATE/TIME، UTC_DT، DEP، CALL_TYPE) برای نمایش نمودارها، کاربران و داخلی‌ها',
+    title_en: 'Fix Imagicle SOAP BluesPeriod & ArrayOfCondition Null Exceptions and Full BB4 CDR Parsing for Charts, Users & Extensions',
+    changes: [
+      'رفع ریشه‌ای خطای **`ArgumentNullException: timePeriodCondition`** در متدهای **`WsGetCallListPaged`** و **`WsGetCallListPagedAdv`** و خطای **`NullReferenceException`** در متدهای **`WsGetCallListByConditions`** و **`WsGetCallListPeriodByConditions`** (`server/imagicleService.ts`): ارسال اجباری آبجکت پیچیده `BluesPeriod` (همراه با وراثت `xs:extension` و انتخاب خودکار بازه سفارشی `StartDate`/`EndDate`) و ارسال تگ خالی `<conditions />` برای آرایه‌های `ArrayOfCondition` به‌جای حذف آن‌ها هنگام `minOccurs="0"`، و تنظیم سقف `maxTopRows` روی `10000`.',
+      'پشتیبانی کامل از ستون‌ها و فرمت‌های واقعی **Imagicle Billy Blue\'s 4 (BB4) `WsGetCallList` XML DataSet** (`server/imagicleService.ts`): حذف بلوک `<xs:schema>` پیش از پارس رکوردها، خوانش تاریخ و زمان ترکیبی و تفکیک‌شده (`UTC_DT` و ترکیب `DATE` + `TIME` با پشتیبانی از فرمت OLE `.NET` مانند `1899-12-30THH:MM:SS` و `DURATION` با فرمت OLE)، نگاشت کامل ستون‌های `EXT`، `EXT_NAME`، `NUMBER`، `NAME`، `DEP`/`DEP_2`/`GROUP_NAME`، `CALL_TYPE` (`I`/`O`/`U`/`E`)، `TRAFFIC_TYPE` (`E`/`I`)، `ANSWER`، `COST`، `CURR`، `LINE` و `SITE` برای استخراج دقیق کاربران، داخلی‌ها، واحدها، تماس‌ها و تمامی نمودارها حتی بدون سرویس `WsGetUsers`.',
+      'جلوگیری از ذخیره اشتباه رکوردهای `WsGetCallList` در جدول خلاصه‌های قدیمی (Summary Snapshot)، پاکسازی خودکار اسنپ‌شات‌های نامعتبر قبلی هنگام بارگذاری مجدد و ثبت نام ستون‌های واقعی XML یا بازه زمانی رکوردهای ذخیره‌شده در جدول تشخیص در صورت بروز عدم تطابق.'
+    ],
+    changes_en: [
+      'Fixed **`ArgumentNullException: timePeriodCondition`** in **`WsGetCallListPaged`** / **`WsGetCallListPagedAdv`** and **`NullReferenceException`** in **`WsGetCallListByConditions`** / **`WsGetCallListPeriodByConditions`** (`server/imagicleService.ts`): always serialize non-null `BluesPeriod` complex types (with `xs:extension` inheritance and custom `StartDate`/`EndDate` selection) and emit empty `<conditions />` elements for `ArrayOfCondition` parameters even when ASP.NET marks them `minOccurs="0"`, and raise `maxTopRows` cap to `10000`.',
+      'Added full **Imagicle Billy Blue\'s 4 (BB4) `WsGetCallList` .NET DataSet** parsing (`server/imagicleService.ts`): strips `<xs:schema>` before record extraction, parses `UTC_DT` and split `DATE` + `TIME` (including .NET OLE zero-date `1899-12-30THH:MM:SS` time and duration strings), and maps `EXT`, `EXT_NAME`, `NUMBER`, `NAME`, `DEP`/`DEP_2`/`GROUP_NAME`, `CALL_TYPE` (`I`/`O`/`U`/`E`), `TRAFFIC_TYPE` (`E`/`I`), `ANSWER`, `COST`, `CURR`, `LINE`, and `SITE` so charts, users, extensions, departments, and call tables populate accurately even without `WsGetUsers`.',
+      'Prevented unparsed `CallList` payloads from falling into summary-only snapshots, invalidated stale non-summary snapshots automatically on reload, and surfaced exact XML column names / stored date bounds in diagnostics when mismatches occur.'
+    ]
+  },
   {
     version: '1.577.1',
     releaseDate: '2026-12-09',
