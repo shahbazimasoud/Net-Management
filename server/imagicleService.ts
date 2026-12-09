@@ -3013,6 +3013,132 @@ function normalizeCdrRow(
   };
 }
 
+function pickRicherLabel(primary: string, secondary: string, fallbackNum: string): string {
+  const isWeak = (v: string) =>
+    !v || v === 'Unknown' || (Boolean(fallbackNum) && v.toLowerCase() === fallbackNum.toLowerCase());
+  if (!isWeak(primary)) return primary;
+  if (!isWeak(secondary)) return secondary;
+  return primary || secondary || fallbackNum || 'Unknown';
+}
+
+/**
+ * Deduplicates dual-leg / duplicate-PKID CDR rows emitted by Imagicle Billy Blue's 4 & Cisco CUCM
+ * (e.g. an internal call logged once from caller EXT perspective and once from callee EXT perspective
+ * with different PKIDs, or duplicate transfer/gateway legs at the same timestamp with identical parties
+ * and duration). Merges caller/callee names, departments, trunk, and site from both legs so zero
+ * metadata is lost and call counts / talk durations are never double-counted.
+ */
+export function deduplicateImagicleCallRecords(calls: ImagicleCallRecord[]): ImagicleCallRecord[] {
+  if (!Array.isArray(calls) || calls.length <= 1) {
+    return Array.isArray(calls) ? [...calls] : [];
+  }
+
+  // Deterministic ordering: oldest first, then ID ascending
+  const ordered = [...calls].sort((a, b) => a.startedAtMs - b.startedAtMs || a.id.localeCompare(b.id));
+  const result: ImagicleCallRecord[] = [];
+  const byId = new Map<string, ImagicleCallRecord>();
+  // Index by unordered party pair so we can quickly inspect both same-direction and reverse-perspective legs
+  const byPair = new Map<string, ImagicleCallRecord[]>();
+
+  const normParty = (num: string, name: string) => {
+    const clean = (num || '').trim().toLowerCase();
+    if (clean && clean !== 'unknown') return clean;
+    return (name || '').trim().toLowerCase();
+  };
+
+  const mergeInto = (target: ImagicleCallRecord, incoming: ImagicleCallRecord, reversed: boolean) => {
+    const incCallerName = reversed ? incoming.calleeName : incoming.callerName;
+    const incCalleeName = reversed ? incoming.callerName : incoming.calleeName;
+    const incCallerDept = reversed ? incoming.calleeDepartment : incoming.callerDepartment;
+    const incCalleeDept = reversed ? incoming.callerDepartment : incoming.calleeDepartment;
+
+    target.callerName = pickRicherLabel(target.callerName, incCallerName, target.callerNumber);
+    target.calleeName = pickRicherLabel(target.calleeName, incCalleeName, target.calleeNumber);
+    if (!target.callerDepartment && incCallerDept) target.callerDepartment = incCallerDept;
+    if (!target.calleeDepartment && incCalleeDept) target.calleeDepartment = incCalleeDept;
+    if (!target.ownerDepartment && incoming.ownerDepartment) target.ownerDepartment = incoming.ownerDepartment;
+    if ((!target.ownerDisplayName || target.ownerDisplayName === 'Unknown') && incoming.ownerDisplayName) {
+      target.ownerDisplayName = incoming.ownerDisplayName;
+    }
+    if (!target.trunk && incoming.trunk) target.trunk = incoming.trunk;
+    if (!target.site && incoming.site) target.site = incoming.site;
+    if (!target.currency && incoming.currency) target.currency = incoming.currency;
+    if (incoming.durationSec > target.durationSec) target.durationSec = incoming.durationSec;
+    if (incoming.ringDurationSec > target.ringDurationSec) target.ringDurationSec = incoming.ringDurationSec;
+    if (incoming.cost > target.cost) target.cost = incoming.cost;
+    if (target.status !== 'answered' && incoming.status === 'answered' && incoming.durationSec > 0) {
+      target.status = 'answered';
+    }
+  };
+
+  for (const row of ordered) {
+    const existingById = byId.get(row.id);
+    if (existingById) {
+      mergeInto(existingById, row, false);
+      continue;
+    }
+
+    const cParty = normParty(row.callerNumber, row.callerName);
+    const dParty = normParty(row.calleeNumber, row.calleeName);
+    const pairKey = cParty <= dParty ? `${cParty}|${dParty}` : `${dParty}|${cParty}`;
+    const bucket = byPair.get(pairKey);
+
+    let matchedTarget: ImagicleCallRecord | null = null;
+    let matchedReversed = false;
+
+    if (bucket && bucket.length > 0) {
+      // Inspect recent entries in this party pair (ordered by startedAtMs ASC, so scan from the end)
+      for (let i = bucket.length - 1; i >= 0; i--) {
+        const cand = bucket[i];
+        const timeDiffMs = Math.abs(row.startedAtMs - cand.startedAtMs);
+        if (timeDiffMs > 3000) {
+          // Since ordered by startedAtMs ASC, earlier items are even further away
+          break;
+        }
+        const durDiff = Math.abs(row.durationSec - cand.durationSec);
+        if (durDiff > 2) continue;
+
+        const candC = normParty(cand.callerNumber, cand.callerName);
+        const candD = normParty(cand.calleeNumber, cand.calleeName);
+        const sameDirection = candC === cParty && candD === dParty;
+        const reversePerspective =
+          !sameDirection &&
+          cParty !== dParty &&
+          candC === dParty &&
+          candD === cParty &&
+          timeDiffMs <= 2000;
+
+        if (sameDirection && (row.status === cand.status || Math.max(row.durationSec, cand.durationSec) > 0)) {
+          matchedTarget = cand;
+          matchedReversed = false;
+          break;
+        }
+        if (reversePerspective && row.status === cand.status) {
+          matchedTarget = cand;
+          matchedReversed = true;
+          break;
+        }
+      }
+    }
+
+    if (matchedTarget) {
+      mergeInto(matchedTarget, row, matchedReversed);
+      byId.set(row.id, matchedTarget);
+    } else {
+      const copy: ImagicleCallRecord = { ...row };
+      result.push(copy);
+      byId.set(copy.id, copy);
+      if (bucket) {
+        bucket.push(copy);
+      } else {
+        byPair.set(pairKey, [copy]);
+      }
+    }
+  }
+
+  return result.sort((a, b) => b.startedAtMs - a.startedAtMs);
+}
+
 function getIsoWeekInfo(ms: number): {
   weekKey: string;
   weekLabel: string;
@@ -4400,17 +4526,14 @@ async function executeImagicleBackendSyncInternal(params: {
       }
     }
 
-    // 3. Normalize per-call records and persist into PostgreSQL historical store
+    // 3. Normalize per-call records, merge dual-leg/duplicate-PKID rows, and persist into PostgreSQL historical store
     const knownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
-    const dedup = new Map<string, ImagicleCallRecord>();
+    const rawNormalized: ImagicleCallRecord[] = [];
     rawRows.forEach((row, idx) => {
       const norm = normalizeCdrRow(row, idx, lookup, knownExtSet);
-      if (!norm) return;
-      if (!dedup.has(norm.id)) {
-        dedup.set(norm.id, norm);
-      }
+      if (norm) rawNormalized.push(norm);
     });
-    const normalizedCalls = Array.from(dedup.values()).sort((a, b) => b.startedAtMs - a.startedAtMs);
+    const normalizedCalls = deduplicateImagicleCallRecords(rawNormalized);
 
     let insertedNewCount = 0;
     let totalStoredCalls = bounds.totalCount;
@@ -4750,7 +4873,7 @@ async function collectImagicleBundleInternal(params: {
       : buildSyncStatusPayload(connector),
   ]);
 
-  const normalizedCalls = storedCallsRaw as ImagicleCallRecord[];
+  const normalizedCalls = deduplicateImagicleCallRecords(storedCallsRaw as ImagicleCallRecord[]);
   const lookup = buildLookupFromDirectoryUsers(
     Array.isArray(storedDirUsers) ? (storedDirUsers as ImagicleDirectoryUser[]) : []
   );

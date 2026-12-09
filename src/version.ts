@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.2';
+export const APP_VERSION = '1.577.3';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.3',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'رفع نمایش تکراری (۲ برابری) تماس‌ها در تاریخچه تماس‌های کاربر ایمجیکل و جلوگیری از دوبرابر شدن تعداد و مدت مکالمات',
+    title_en: 'Deduplicate Dual-Leg Imagicle CDR Calls in User Call History and Prevent Double-Counting of Call Counts & Durations',
+    changes: [
+      'افزودن موتور همپوشانی‌زدایی و ادغام هوشمند رکوردهای دوطرفه (`deduplicateImagicleCallRecords`) در `server/imagicleService.ts` برای حذف رکوردهای تکراری ناشی از ثبت دو لگ جداگانه با `PKID` متفاوت در Imagicle Billy Blue\'s 4 (لگ تماس‌گیرنده و لگ مخاطب یا لگ‌های انتقال/گیت‌وی).',
+      'اجرای همپوشانی‌زدایی هم پیش از ذخیره در پایگاه داده PostgreSQL و هم هنگام خوانش از پایگاه داده در `collectImagicleBundleInternal` تا رکوردهای تکراری ذخیره‌شده از قبل نیز بلافاصله پاکسازی شوند و نام/دپارتمان هر دو طرف تماس بدون افت داده ادغام گردد.',
+      'تضمین محاسبه دقیق و غیرتکراری تعداد کل تماس‌ها، تماس‌های ورودی/خروجی و مجموع مدت مکالمه در گزارش کلی، رتبه‌بندی کاربران و پنجره تاریخچه تماس‌های کاربر.'
+    ],
+    changes_en: [
+      'Added deterministic dual-leg & duplicate-PKID CDR deduplication (`deduplicateImagicleCallRecords`) in `server/imagicleService.ts` to merge Imagicle Billy Blue\'s 4 dual-perspective records (caller leg + callee leg with distinct PKIDs or duplicate gateway/transfer legs) into a single canonical call record.',
+      'Applied deduplication both prior to PostgreSQL upsert and defensively on PostgreSQL reads inside `collectImagicleBundleInternal`, preserving names, departments, trunk, and site metadata from both legs while immediately eliminating previously stored duplicates.',
+      'Verified accurate non-doubled call counts, inbound/outbound counters, and talk durations across organization overview metrics, user performance rankings, and the User 360° Call History modal.'
+    ]
+  },
   {
     version: '1.577.2',
     releaseDate: '2026-12-09',
