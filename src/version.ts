@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.3';
+export const APP_VERSION = '1.577.4';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.4',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'بهبود آیکون‌های جهت تماس (فلش سبز رو به پایین برای ورودی، فلش آبی رو به بالا برای خروجی) و آیکون تلفن قرمز رو به پایین برای تماس‌های بی‌پاسخ',
+    title_en: 'Add Green Downward Arrow for Incoming Calls, Blue Upward Arrow for Outgoing Calls, and Red Downward Phone Icon for Missed Calls',
+    changes: [
+      'به‌روزرسانی جدول **تاریخچه تماس‌های کاربر** و **ریز مکالمات اخیر** در `VoipImagicleView.tsx`: نمایش تماس‌های ورودی به کاربر با **فلش سبز رو به پایین (`ArrowDown`)** و تماس‌های خروجی گرفته‌شده توسط کاربر با **فلش آبی رو به بالا (`ArrowUp`)** همراه با برچسب‌های دو‌زبانه دقیق.',
+      'نمایش **آیکون تلفن قرمز رو به پایین (`PhoneIncoming` با رنگ قرمز `text-rose-500`)** در کنار تماس‌های بی‌پاسخ (در هر دو ستون جهت و وضعیت) جهت تشخیص سریع‌تر تماس‌های ازدست‌رفته.'
+    ],
+    changes_en: [
+      'Updated both the **User Call History** modal table and **Detailed Call Records** table in `VoipImagicleView.tsx` to display incoming calls to the user with a **green downward arrow (`ArrowDown`)** and outgoing calls placed by the user with a **blue upward arrow (`ArrowUp`)**, with localized direction labels.',
+      'Added a **red downward phone icon (`PhoneIncoming` in `text-rose-500`)** next to missed/unanswered calls in both the Direction and Status columns for immediate visual scanning.'
+    ]
+  },
   {
     version: '1.577.3',
     releaseDate: '2026-12-09',

@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  ArrowDown,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   BarChart3,
   Building2,
@@ -2809,19 +2811,19 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                           {formatDateTime(c.startedAt, isEn)}
                         </td>
                         <td className="py-2 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1 font-medium">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
                             {c.direction === 'outbound' ? (
-                              <ArrowUpRight className="w-3.5 h-3.5 text-violet-500" />
+                              <ArrowUp className="w-4 h-4 text-blue-500 shrink-0" />
                             ) : c.direction === 'inbound' ? (
-                              <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-500" />
+                              <ArrowDown className="w-4 h-4 text-emerald-500 shrink-0" />
                             ) : (
-                              <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
+                              <PhoneCall className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                             )}
                             <span>
                               {c.direction === 'internal'
                                 ? isEn
                                   ? 'Internal'
-                                  : 'داخلی'
+                                  : 'داخلی سازمان'
                                 : c.direction === 'outbound'
                                 ? isEn
                                   ? 'External Out'
@@ -2834,6 +2836,14 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                                 ? 'Inbound'
                                 : 'ورودی'}
                             </span>
+                            {c.status === 'missed' && (
+                              <span
+                                className="inline-flex items-center text-rose-500"
+                                title={isEn ? 'Missed call' : 'تماس بی‌پاسخ'}
+                              >
+                                <PhoneIncoming className="w-3.5 h-3.5 shrink-0" />
+                              </span>
+                            )}
                           </span>
                         </td>
                         <td className="py-2">
@@ -2854,17 +2864,22 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                         </td>
                         <td className="py-2 text-end whitespace-nowrap">
                           <span
-                            className={`font-semibold ${
+                            className={`inline-flex items-center justify-end gap-1 font-semibold ${
                               c.status === 'answered' ? 'text-emerald-500' : 'text-rose-500'
                             }`}
                           >
-                            {c.status === 'answered'
-                              ? isEn
-                                ? 'Answered'
-                                : 'پاسخ‌داده‌شده'
-                              : isEn
-                              ? 'Missed'
-                              : 'بی‌پاسخ'}
+                            {c.status === 'missed' && (
+                              <PhoneIncoming className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                            )}
+                            <span>
+                              {c.status === 'answered'
+                                ? isEn
+                                  ? 'Answered'
+                                  : 'پاسخ‌داده‌شده'
+                                : isEn
+                                ? 'Missed'
+                                : 'بی‌پاسخ'}
+                            </span>
                           </span>
                         </td>
                       </tr>
@@ -3227,20 +3242,98 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200/20">
-                            {filteredUserDetailCalls.slice(0, 250).map((c) => (
-                              <tr key={c.id}>
-                                <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
-                                  {formatDateTime(c.startedAt, isEn)}
-                                </td>
-                                <td className="py-1.5">{c.direction} ({c.scope})</td>
-                                <td className="py-1.5">{c.callerName ? `${c.callerName} (${c.callerNumber})` : c.callerNumber}</td>
-                                <td className="py-1.5">{c.calleeName ? `${c.calleeName} (${c.calleeNumber})` : c.calleeNumber}</td>
-                                <td className="py-1.5 text-end font-mono tabular-nums">{formatDuration(c.durationSec, isEn)}</td>
-                                <td className={`py-1.5 text-end font-semibold ${c.status === 'answered' ? 'text-emerald-500' : 'text-rose-500'}`}>
-                                  {c.status === 'answered' ? (isEn ? 'Answered' : 'پاسخ‌داده‌شده') : (isEn ? 'Missed' : 'بی‌پاسخ')}
-                                </td>
-                              </tr>
-                            ))}
+                            {filteredUserDetailCalls.slice(0, 250).map((c) => {
+                              const userIds = new Set(
+                                [
+                                  userDetail.user.key,
+                                  userDetail.user.username,
+                                  userDetail.user.primaryExtension,
+                                  ...(userDetail.user.extensions || []),
+                                  userDetail.user.displayName,
+                                ]
+                                  .filter(Boolean)
+                                  .map((v) => String(v).trim().toLowerCase())
+                              );
+                              const isFromUser =
+                                userIds.has((c.callerNumber || '').trim().toLowerCase()) ||
+                                userIds.has((c.callerName || '').trim().toLowerCase());
+                              const isToUser =
+                                userIds.has((c.calleeNumber || '').trim().toLowerCase()) ||
+                                userIds.has((c.calleeName || '').trim().toLowerCase());
+                              const isIncomingToUser =
+                                (isToUser && !isFromUser) || (!isFromUser && c.direction === 'inbound');
+
+                              const dirLabel = isIncomingToUser
+                                ? c.scope === 'internal'
+                                  ? isEn
+                                    ? 'Inbound (Internal)'
+                                    : 'ورودی (داخلی)'
+                                  : isEn
+                                  ? 'Inbound (External)'
+                                  : 'ورودی (بیرون)'
+                                : c.scope === 'internal'
+                                ? isEn
+                                  ? 'Outbound (Internal)'
+                                  : 'خروجی (داخلی)'
+                                : isEn
+                                ? 'Outbound (External)'
+                                : 'خروجی (بیرون)';
+
+                              return (
+                                <tr key={c.id}>
+                                  <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
+                                    {formatDateTime(c.startedAt, isEn)}
+                                  </td>
+                                  <td className="py-1.5 whitespace-nowrap">
+                                    <span className="inline-flex items-center gap-1.5 font-medium">
+                                      {isIncomingToUser ? (
+                                        <ArrowDown
+                                          className="w-4 h-4 text-emerald-500 shrink-0"
+                                          aria-label={isEn ? 'Incoming call' : 'تماس ورودی به کاربر'}
+                                        />
+                                      ) : (
+                                        <ArrowUp
+                                          className="w-4 h-4 text-blue-500 shrink-0"
+                                          aria-label={isEn ? 'Outgoing call' : 'تماس خروجی از کاربر'}
+                                        />
+                                      )}
+                                      <span>{dirLabel}</span>
+                                      {c.status === 'missed' && (
+                                        <span
+                                          className="inline-flex items-center text-rose-500"
+                                          title={isEn ? 'Missed call' : 'تماس بی‌پاسخ'}
+                                        >
+                                          <PhoneIncoming className="w-3.5 h-3.5 shrink-0" />
+                                        </span>
+                                      )}
+                                    </span>
+                                  </td>
+                                  <td className="py-1.5">{c.callerName ? `${c.callerName} (${c.callerNumber})` : c.callerNumber}</td>
+                                  <td className="py-1.5">{c.calleeName ? `${c.calleeName} (${c.calleeNumber})` : c.calleeNumber}</td>
+                                  <td className="py-1.5 text-end font-mono tabular-nums">{formatDuration(c.durationSec, isEn)}</td>
+                                  <td className="py-1.5 text-end whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex items-center justify-end gap-1 font-semibold ${
+                                        c.status === 'answered' ? 'text-emerald-500' : 'text-rose-500'
+                                      }`}
+                                    >
+                                      {c.status === 'missed' && (
+                                        <PhoneIncoming className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                      )}
+                                      <span>
+                                        {c.status === 'answered'
+                                          ? isEn
+                                            ? 'Answered'
+                                            : 'پاسخ‌داده‌شده'
+                                          : isEn
+                                          ? 'Missed'
+                                          : 'بی‌پاسخ'}
+                                      </span>
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
