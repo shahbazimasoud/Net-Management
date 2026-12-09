@@ -12899,6 +12899,53 @@ export async function purgeLogRetentionNowApi(options: { retentionDays?: number;
   return await res.json();
 }
 
+export async function fetchDatabaseStorageInventoryApi(): Promise<import('../types').DatabaseStorageInventoryResponse> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/log-retention/datasets`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || data?.errorFa || `HTTP error ${res.status}`);
+  return data;
+}
+
+export async function saveDatabaseDatasetPoliciesApi(
+  datasetPolicies: Record<string, Partial<import('../types').DatabaseDatasetPolicy>>
+): Promise<{
+  success: boolean;
+  datasetPolicies: Record<string, import('../types').DatabaseDatasetPolicy>;
+  message?: string;
+  message_fa?: string;
+}> {
+  const res = await fetchWithRetry(`${API_BASE}/settings/log-retention/dataset-policies`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ datasetPolicies }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || data?.errorFa || `HTTP error ${res.status}`);
+  return data;
+}
+
+export async function purgeDatabaseDatasetNowApi(
+  datasetId: string,
+  options: { retentionDays?: number; maxRows?: number; inactiveOnly?: boolean } = {}
+): Promise<{
+  success: boolean;
+  result: import('../types').DatasetPurgeResult;
+  message?: string;
+  message_fa?: string;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/settings/log-retention/datasets/${encodeURIComponent(datasetId)}/purge-now`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || data?.errorFa || `HTTP error ${res.status}`);
+  return data;
+}
+
 // ==============================================================================
 // Licenses and Contracts API Client
 // ==============================================================================

@@ -2569,6 +2569,26 @@ export interface AuditReportSendResult {
 // Database Log Retention, Purge Policy & Storage Telemetry
 // -------------------------------------------------------------
 
+export type DatabaseDatasetCategory =
+  | 'voip_imagicle'
+  | 'assets_itsm'
+  | 'audit_logs'
+  | 'helpdesk'
+  | 'system_cache'
+  | 'comms'
+  | 'core';
+
+export interface DatabaseDatasetPolicy {
+  datasetId: string;
+  autoPurgeEnabled: boolean;
+  retentionDays: number; // 0 = unlimited (keep forever)
+  maxRows?: number; // 0 = unlimited
+  inactiveOnly?: boolean; // applicable to datasets like ManageEngine Assets Cache
+  lastCleanupTimestamp?: string | null;
+  lastCleanupDeletedCount?: number;
+  notes?: string;
+}
+
 export interface LogRetentionConfig {
   id?: string; // 'primary'
   retentionDays: number; // e.g. 30, 60, 90, 180, 365, 0 (0 = unlimited / keep forever)
@@ -2577,8 +2597,101 @@ export interface LogRetentionConfig {
   purgeScheduleTime: string; // e.g. "02:00"
   lastCleanupTimestamp?: string | null;
   lastCleanupDeletedCount?: number;
+  datasetPolicies?: Record<string, DatabaseDatasetPolicy>;
   updated_at?: string;
   updated_by?: string;
+}
+
+export interface DatabaseTableStorageInfo {
+  schemaName: string;
+  tableName: string;
+  fullName: string;
+  tablespace: string;
+  moduleKey: DatabaseDatasetCategory;
+  datasetId?: string | null;
+  rowCount: number;
+  totalBytes: number;
+  tableBytes: number;
+  indexBytes: number;
+  totalFormatted: string;
+  tableFormatted: string;
+  indexFormatted: string;
+  shareOfDbPct: number;
+  deadTuples: number;
+  lastAutovacuum?: string | null;
+  isProtected: boolean;
+  exists: boolean;
+}
+
+export interface DatabaseDatasetTableRef {
+  tableName: string;
+  fullName: string;
+  tablespace: string;
+  timestampColumn: string;
+  rowCount: number;
+  totalBytes: number;
+  tableBytes: number;
+  indexBytes: number;
+  totalFormatted: string;
+  exists: boolean;
+  oldestTimestamp?: string | null;
+  newestTimestamp?: string | null;
+}
+
+export interface DatabaseDatasetStorageInfo {
+  datasetId: string;
+  category: DatabaseDatasetCategory;
+  titleEn: string;
+  titleFa: string;
+  descriptionEn: string;
+  descriptionFa: string;
+  supportsInactiveOnly?: boolean;
+  isAuditCore?: boolean;
+  tables: DatabaseDatasetTableRef[];
+  totalRows: number;
+  totalBytes: number;
+  totalFormatted: string;
+  shareOfDbPct: number;
+  oldestTimestamp?: string | null;
+  newestTimestamp?: string | null;
+  policy: DatabaseDatasetPolicy;
+}
+
+export interface DatabaseStorageLocationInfo {
+  engine: 'PostgreSQL' | 'Fallback JSON';
+  connected: boolean;
+  databaseName: string;
+  schemaName: string;
+  host: string;
+  port: number;
+  serverVersion: string;
+  dataDirectory: string;
+  defaultTablespace: string;
+  totalDatabaseSizeBytes: number;
+  totalDatabaseSizeFormatted: string;
+  totalTablesCount: number;
+  totalLiveRows: number;
+  collectedAt: string;
+}
+
+export interface DatabaseStorageInventoryResponse {
+  success: boolean;
+  location: DatabaseStorageLocationInfo;
+  datasets: DatabaseDatasetStorageInfo[];
+  allTables: DatabaseTableStorageInfo[];
+}
+
+export interface DatasetPurgeResult {
+  success: boolean;
+  datasetId: string;
+  retentionDays: number;
+  maxRows: number;
+  inactiveOnly?: boolean;
+  deletedTotal: number;
+  deletedByTable: Record<string, number>;
+  cutoffDate: string | null;
+  durationMs: number;
+  timestamp: string;
 }
 
 export interface AuditStorageStats {
@@ -2606,6 +2719,7 @@ export interface LogPurgeResult {
   cutoffDate: string;
   durationMs: number;
   timestamp: string;
+  datasetPurgeSummary?: Array<{ datasetId: string; deletedTotal: number }>;
 }
 
 export interface LogBackupPackage {

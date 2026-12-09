@@ -9,6 +9,10 @@ import {
   addAuditLog,
   addPortalAuditLog,
 } from './db';
+import {
+  hasAnyAutoPurgeDatasetPolicy,
+  runScheduledDatasetPoliciesPurge,
+} from './databaseStorageRetentionService';
 
 let daemonTimer: NodeJS.Timeout | null = null;
 let isExecuting = false;
@@ -30,8 +34,10 @@ export function ensureRetentionBackupsDir(): string {
  * Checks if the retention purge job should trigger automatically at the current moment
  */
 function shouldTriggerRetentionPurge(config: any, now: Date): boolean {
-  if (!config || !config.autoPurgeEnabled) return false;
-  if (!config.retentionDays || config.retentionDays <= 0) return false;
+  if (!config) return false;
+  const globalAuditEnabled = Boolean(config.autoPurgeEnabled && config.retentionDays > 0);
+  const anyDatasetEnabled = hasAnyAutoPurgeDatasetPolicy(config);
+  if (!globalAuditEnabled && !anyDatasetEnabled) return false;
 
   const targetTime = config.purgeScheduleTime || '02:00';
   const [targetH, targetM] = targetTime.split(':').map((x: string) => parseInt(x, 10) || 0);
@@ -92,14 +98,42 @@ export async function runRetentionPurgeJob(isManual = false, options: RetentionJ
     }
   }
 
-  // 2. Execute purge
-  const purgeResult = await purgeOldLogs(retentionDays);
+  // 2. Execute global audit purge (when applicable)
+  const shouldRunGlobalAudit = isManual || (Boolean(config.autoPurgeEnabled) && retentionDays > 0);
+  const purgeResult = shouldRunGlobalAudit
+    ? await purgeOldLogs(retentionDays)
+    : {
+        success: true,
+        retentionDays: 0,
+        deletedDeviceLogs: 0,
+        deletedServerLogs: 0,
+        deletedPortalLogs: 0,
+        deletedAuditLogs: 0,
+        totalDeleted: 0,
+        cutoffDate: new Date().toISOString(),
+        durationMs: 0,
+        timestamp: new Date().toISOString(),
+      };
+
+  // 2b. Execute scheduled per-dataset retention policies (Imagicle, Assets, HelpDesk, Cache, etc.)
+  let datasetPurgeSummary: Array<{ datasetId: string; deletedTotal: number }> = [];
+  if (!isManual) {
+    try {
+      datasetPurgeSummary = await runScheduledDatasetPoliciesPurge(
+        actor.username || 'System / Auto Retention Daemon'
+      );
+    } catch (dsErr: any) {
+      console.error('[Log Retention Engine] Scheduled per-dataset purge error:', dsErr?.message);
+    }
+  }
+  const datasetDeletedTotal = datasetPurgeSummary.reduce((sum, x) => sum + (x.deletedTotal || 0), 0);
+  const combinedTotalDeleted = (purgeResult.totalDeleted || 0) + datasetDeletedTotal;
 
   // 3. Update configuration last cleanup metrics
   try {
     await saveLogRetentionConfig({
       lastCleanupTimestamp: new Date().toISOString(),
-      lastCleanupDeletedCount: purgeResult.totalDeleted || 0,
+      lastCleanupDeletedCount: combinedTotalDeleted,
     }, actor.username || 'System');
   } catch (saveErr) {
     console.error('[Log Retention Engine] Failed updating retention config timestamp:', saveErr);
@@ -146,6 +180,8 @@ export async function runRetentionPurgeJob(isManual = false, options: RetentionJ
   const duration = Date.now() - startTime;
   return {
     ...purgeResult,
+    totalDeleted: combinedTotalDeleted,
+    datasetPurgeSummary,
     isManual,
     executedBy: actor.username,
     backupCreated: Boolean(backupFileName),

@@ -228,6 +228,12 @@ import {
 import { ZipArchive } from 'archiver';
 import { runRetentionPurgeJob } from './logRetentionDaemon';
 import {
+  getDatabaseStorageInventory,
+  saveDatabaseDatasetPolicies,
+  purgeDatabaseDataset,
+  isKnownDatabaseDatasetId,
+} from './databaseStorageRetentionService';
+import {
   searchMacOrIp,
   getMacIpTrackerHistory,
   normalizeMac,
@@ -4045,6 +4051,167 @@ apiRouter.get('/settings/log-retention/backup', async (req: Request, res: Respon
     }
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/settings/log-retention/datasets - Live PostgreSQL storage location, datasets & table inventory
+apiRouter.get('/settings/log-retention/datasets', async (req: Request, res: Response) => {
+  try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        errorFa: 'احراز هویت الزامی است.',
+      });
+    }
+    if (!ctx.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only Super Administrators can inspect database storage inventory.',
+        errorFa: 'تنها مدیر ارشد (Super Admin) مجاز به مشاهده وضعیت فضای پایگاه داده است.',
+      });
+    }
+
+    const inventory = await getDatabaseStorageInventory();
+    return res.json(inventory);
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to inspect database storage inventory',
+    });
+  }
+});
+
+// POST /api/settings/log-retention/dataset-policies - Save independent per-dataset retention policies
+apiRouter.post('/settings/log-retention/dataset-policies', async (req: Request, res: Response) => {
+  try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        errorFa: 'احراز هویت الزامی است.',
+      });
+    }
+    if (!ctx.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only Super Administrators can modify database dataset retention policies.',
+        errorFa: 'تنها مدیر ارشد (Super Admin) مجاز به ویرایش سیاست‌های نگهداری دیتاست‌های پایگاه داده است.',
+      });
+    }
+
+    const incomingPolicies = req.body?.datasetPolicies || req.body?.policies || {};
+    if (!incomingPolicies || typeof incomingPolicies !== 'object' || Array.isArray(incomingPolicies)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid datasetPolicies payload',
+        errorFa: 'ساختار سیاست‌های ارسالی نامعتبر است.',
+      });
+    }
+
+    const updatedBy = ctx.user.username || 'admin';
+    const savedPolicies = await saveDatabaseDatasetPolicies(incomingPolicies, updatedBy);
+
+    try {
+      await addPortalAuditLog({
+        category: 'settings',
+        action: 'DB_DATASET_RETENTION_POLICIES_UPDATED',
+        title: 'به‌روزرسانی سیاست‌های نگهداری مجزای جداول و دیتاست‌های پایگاه داده',
+        title_en: 'Updated Per-Dataset Database Retention Policies',
+        user_name: updatedBy,
+        user_role: ctx.user.role || 'Super Administrator',
+        client_ip: getClientIp(req),
+        target_type: 'database',
+        target_name: 'PostgreSQL Dataset Policies',
+        severity: 'info',
+        status: 'success',
+        details: `سیاست‌های نگهداری مستقل برای ${Object.keys(savedPolicies).length} مجموعه داده در PostgreSQL ذخیره شد.`,
+        details_en: `Saved independent retention policies for ${Object.keys(savedPolicies).length} database datasets in PostgreSQL.`,
+      });
+    } catch {}
+
+    return res.json({
+      success: true,
+      datasetPolicies: savedPolicies,
+      message: 'Per-dataset database retention policies saved successfully.',
+      message_fa: 'سیاست‌های نگهداری مجزای دیتاست‌های پایگاه داده با موفقیت ذخیره شد.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to save dataset retention policies',
+    });
+  }
+});
+
+// POST /api/settings/log-retention/datasets/:datasetId/purge-now - Targeted manual purge for one dataset
+apiRouter.post('/settings/log-retention/datasets/:datasetId/purge-now', async (req: Request, res: Response) => {
+  try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        errorFa: 'احراز هویت الزامی است.',
+      });
+    }
+    if (!ctx.isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only Super Administrators can purge database datasets.',
+        errorFa: 'تنها مدیر ارشد (Super Admin) مجاز به پاکسازی دیتاست‌های پایگاه داده است.',
+      });
+    }
+
+    const datasetId = String(req.params.datasetId || '').trim();
+    if (!datasetId || !isKnownDatabaseDatasetId(datasetId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid or protected dataset identifier.',
+        errorFa: 'شناسه مجموعه داده نامعتبر یا محافظت‌شده است.',
+      });
+    }
+
+    const { retentionDays, maxRows, inactiveOnly } = req.body || {};
+    const operatorUsername = ctx.user.username || 'admin';
+    const result = await purgeDatabaseDataset(datasetId, {
+      retentionDays: retentionDays !== undefined ? Number(retentionDays) : undefined,
+      maxRows: maxRows !== undefined ? Number(maxRows) : undefined,
+      inactiveOnly: typeof inactiveOnly === 'boolean' ? inactiveOnly : undefined,
+      updatedBy: operatorUsername,
+    });
+
+    try {
+      await addPortalAuditLog({
+        category: 'system_security',
+        action: 'MANUAL_DATASET_PURGE',
+        title: `پاکسازی دستی مجموعه داده پایگاه داده (${datasetId})`,
+        title_en: `Manual Database Dataset Purge (${datasetId})`,
+        user_name: operatorUsername,
+        user_role: ctx.user.role || 'Super Administrator',
+        client_ip: getClientIp(req),
+        target_type: 'database',
+        target_name: datasetId,
+        severity: result.deletedTotal > 0 ? 'warning' : 'info',
+        status: 'success',
+        details: `پاکسازی دستی روی «${datasetId}» انجام شد (${result.deletedTotal} رکورد حذف شد؛ بازه: ${result.retentionDays} روز، سقف رکورد: ${result.maxRows || 'نامحدود'}).`,
+        details_en: `Manual purge executed on "${datasetId}" (${result.deletedTotal} records deleted; retentionDays=${result.retentionDays}, maxRows=${result.maxRows || 'unlimited'}).`,
+      });
+    } catch {}
+
+    return res.json({
+      success: true,
+      result,
+      message: `Dataset cleanup finished. Deleted ${result.deletedTotal} records.`,
+      message_fa: `پاکسازی مجموعه داده با موفقیت انجام شد. ${result.deletedTotal} رکورد حذف گردید.`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to purge dataset',
+    });
   }
 });
 

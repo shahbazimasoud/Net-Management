@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.582.0';
+export const APP_VERSION = '1.583.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.583.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن کاوشگر حجم و محل ذخیره‌سازی دیتابیس و سیاست‌های نگهداری مجزا برای دیتاست‌ها (ایمجیکل، دارایی‌ها و جداول) در صفحه نگهداری لاگ‌ها',
+    title_en: 'Add Live PostgreSQL Storage Explorer & Per-Dataset Retention Policies (Imagicle, Assets, Audit, HelpDesk & All Physical Tables)',
+    changes: [
+      'افزودن سرویس بک‌اند `server/databaseStorageRetentionService.ts` و مسیرهای امن `/api/settings/log-retention/datasets`، `/api/settings/log-retention/dataset-policies` و `/api/settings/log-retention/datasets/:datasetId/purge-now` با احراز هویت مدیر ارشد و فهرست مجاز ثابت جداول.',
+      'نمایش زنده محل فیزیکی پایگاه داده (نام دیتابیس، اسکیما، آدرس سرور، مسیر `data_directory`، `Tablespace`، حجم کل و مجموع رکوردها) همراه با فهرست کامل تمام جداول فیزیکی PostgreSQL (حجم داده، حجم ایندکس، درصد از کل دیتابیس و وضعیت محافظت‌شده).',
+      'امکان مشاهده دقیق حجم و تعداد رکورد و تعریف سیاست نگهداری و پاکسازی مستقل (فعال‌سازی پاکسازی خودکار شبانه، بازه نگهداری به روز، سقف تعداد رکورد و گزینه حفظ دارایی‌های فعال) برای سوابق تماس ایمجیکل، اسنپ‌شات‌های ایمجیکل، کش دارایی‌ها (Assets)، تاریخچه تحویل دارایی‌ها، لاگ‌های ممیزی، هلپ‌دسک، نشست‌های منقضی‌شده، کش داشبورد و پیام‌ها.',
+      'یکپارچه‌سازی اجرای خودکار سیاست‌های مجزای هر دیتاست در دیمن شبانه (`server/logRetentionDaemon.ts`) و افزودن پاکسازی دستی هدفمند با مودال تایید دومرحله‌ای در `LogRetentionSettingsView.tsx`.'
+    ],
+    changes_en: [
+      'Added backend module `server/databaseStorageRetentionService.ts` and Super-Admin-protected endpoints `GET /api/settings/log-retention/datasets`, `POST /api/settings/log-retention/dataset-policies`, and `POST /api/settings/log-retention/datasets/:datasetId/purge-now` backed by a strict static table allowlist and parameterized SQL.',
+      'Displays live PostgreSQL storage location metadata (database name, schema, host/port, `data_directory`, tablespace, total DB size, table count) plus a full physical PostgreSQL table inspector showing exact row counts, data/index sizes, DB share, and protected-table status.',
+      'Enables viewing exact storage usage and configuring independent retention policies (nightly auto-purge toggle, retention days, max-rows cap, and inactive-only protection for ManageEngine Assets) for Imagicle Call Records, Imagicle Snapshots, ManageEngine Assets Cache, Assets Custody History, Audit Logs, HelpDesk History, Bulk Reports, Expired Sessions, Dashboard Cache, and Comms.',
+      'Integrated per-dataset scheduled pruning into the nightly retention daemon (`server/logRetentionDaemon.ts`) and added targeted manual cleanup with a two-stage confirmation modal in `DatabaseStoragePoliciesSection.tsx`.'
+    ]
+  },
   {
     version: '1.582.0',
     releaseDate: '2026-12-09',

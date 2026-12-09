@@ -39,6 +39,7 @@ import { useLanguage } from '../../i18n';
 import { useAuth } from '../../context/AuthContext';
 import { isUserSuperAdmin } from '../../utils/rbac';
 import { APP_VERSION } from '../../appVersion';
+import { DatabaseStoragePoliciesSection } from './DatabaseStoragePoliciesSection';
 
 interface LogRetentionSettingsViewProps {
   isLightMode?: boolean;
@@ -81,6 +82,7 @@ export const LogRetentionSettingsView: React.FC<LogRetentionSettingsViewProps> =
   const [purgeConfirmText, setPurgeConfirmText] = useState<string>('');
   const [isPurging, setIsPurging] = useState<boolean>(false);
   const [purgeResult, setPurgeResult] = useState<LogPurgeResult | null>(null);
+  const [dbInventoryRefreshTick, setDbInventoryRefreshTick] = useState<number>(0);
 
   // Load configuration and storage telemetry
   const loadData = useCallback(async (showRefreshingSpinner = false) => {
@@ -344,7 +346,10 @@ export const LogRetentionSettingsView: React.FC<LogRetentionSettingsViewProps> =
 
             <button
               type="button"
-              onClick={() => loadData(true)}
+              onClick={() => {
+                loadData(true);
+                setDbInventoryRefreshTick((t) => t + 1);
+              }}
               disabled={isRefreshing}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition border cursor-pointer ${
                 isLightMode
@@ -624,6 +629,14 @@ export const LogRetentionSettingsView: React.FC<LogRetentionSettingsViewProps> =
           </div>
         </div>
       </div>
+
+      {/* Live PostgreSQL Storage Explorer & Per-Dataset Retention Policies (Imagicle, Assets, Audit, HelpDesk, Cache, All Tables) */}
+      <DatabaseStoragePoliciesSection
+        isLightMode={isLightMode}
+        isEn={isEn}
+        refreshSignal={dbInventoryRefreshTick}
+        onDataChanged={() => loadData(true)}
+      />
 
       {/* Main Configuration Grid: Retention Policy Form + Standalone Backup Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
