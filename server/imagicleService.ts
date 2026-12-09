@@ -2649,12 +2649,18 @@ async function fetchCdrViaSoap(
 // Call Normalization & Aggregation Engine
 // ============================================================================
 
-function looksLikeInternalExtension(num: string, knownExtSet: Set<string>): boolean {
-  if (!num) return false;
-  const lower = num.toLowerCase();
-  if (knownExtSet.has(lower)) return true;
-  // Standard PBX internal extensions are 2-6 pure digits (not starting with 00/+ trunk prefix)
-  return /^[1-9]\d{1,5}$/.test(num);
+export function looksLikeInternalExtension(num: string, knownExtSet: Set<string>): boolean {
+  const clean = (num || '').trim();
+  if (!clean || clean.toLowerCase() === 'unknown') return false;
+  // Numbers starting with 0 or + (mobile, landline, city code, international, trunk-0) are NEVER internal org extensions
+  if (/^[+0]/.test(clean)) return false;
+  // Numbers with 7+ digits (PSTN, DID, mobile, trunk-prefixed external like 90912...) are ALWAYS external
+  const digitsOnly = clean.replace(/\D/g, '');
+  if (digitsOnly.length >= 7) return false;
+  const lower = clean.toLowerCase();
+  if (knownExtSet.has(lower) && digitsOnly.length >= 2 && digitsOnly.length <= 6) return true;
+  // Standard PBX internal extensions are 2-5 pure digits (e.g. 101..99999) not starting with 0
+  return /^[1-9]\d{1,4}$/.test(clean);
 }
 
 function normalizeCdrRow(
@@ -2992,29 +2998,36 @@ function normalizeCdrRow(
     scope = 'external';
   }
 
-  // If row has an owner department/user and direction identifies which side is internal, enrich that side
+  // If row has an owner department/user and direction identifies which side is internal, enrich ONLY internal parties.
+  // Never attach an organization department to an external phone number!
   if (rawDept) {
-    if (direction === 'outbound' && !callerDepartment) callerDepartment = rawDept;
-    if (direction === 'inbound' && !calleeDepartment) calleeDepartment = rawDept;
+    if (direction === 'outbound' && callerIsInternal && !callerDepartment) callerDepartment = rawDept;
+    if (direction === 'inbound' && calleeIsInternal && !calleeDepartment) calleeDepartment = rawDept;
     if (direction === 'internal') {
-      if (bb4IsInbound && !calleeDepartment) calleeDepartment = rawDept;
-      else if (!bb4IsInbound && !callerDepartment) callerDepartment = rawDept;
+      if (bb4IsInbound && calleeIsInternal && !calleeDepartment) calleeDepartment = rawDept;
+      else if (!bb4IsInbound && callerIsInternal && !callerDepartment) callerDepartment = rawDept;
     }
   }
+  if (!callerIsInternal) callerDepartment = '';
+  if (!calleeIsInternal) calleeDepartment = '';
   if (rowOwnerDir) {
-    if (direction === 'outbound') {
+    if (direction === 'outbound' && callerIsInternal) {
       if (!callerName || callerName === callerNumber) callerName = rowOwnerDir.displayName;
       if (!callerDepartment) callerDepartment = rowOwnerDir.department;
-    } else if (direction === 'inbound') {
+    } else if (direction === 'inbound' && calleeIsInternal) {
       if (!calleeName || calleeName === calleeNumber) calleeName = rowOwnerDir.displayName;
       if (!calleeDepartment) calleeDepartment = rowOwnerDir.department;
     }
   } else if (rawOwnerName) {
-    if (direction === 'outbound' && (!callerName || callerName === callerNumber)) callerName = rawOwnerName;
-    if (direction === 'inbound' && (!calleeName || calleeName === calleeNumber)) calleeName = rawOwnerName;
+    if (direction === 'outbound' && callerIsInternal && (!callerName || callerName === callerNumber)) {
+      callerName = rawOwnerName;
+    }
+    if (direction === 'inbound' && calleeIsInternal && (!calleeName || calleeName === calleeNumber)) {
+      calleeName = rawOwnerName;
+    }
     if (direction === 'internal') {
-      if (bb4IsInbound && (!calleeName || calleeName === calleeNumber)) calleeName = rawOwnerName;
-      else if (!bb4IsInbound && (!callerName || callerName === callerNumber)) callerName = rawOwnerName;
+      if (bb4IsInbound && calleeIsInternal && (!calleeName || calleeName === calleeNumber)) calleeName = rawOwnerName;
+      else if (!bb4IsInbound && callerIsInternal && (!callerName || callerName === callerNumber)) callerName = rawOwnerName;
     }
   }
 
@@ -3350,8 +3363,10 @@ function buildAnalyticsSnapshot(params: {
   let currency = '';
 
   const userMap = new Map<string, ImagicleUserSummary>();
-  // Pre-seed known directory users (keeps stats accurate if they also appear)
+  // Pre-seed known directory users (only authentic internal organization members — never external phone numbers)
   for (const dir of lookup.users) {
+    const hasInternalExt = !dir.primaryExtension || looksLikeInternalExtension(dir.primaryExtension, knownExtSet);
+    if (!hasInternalExt && !dir.username) continue;
     ensureUserBucket(userMap, dir.key, dir.displayName, dir.primaryExtension, dir.department, lookup);
   }
 
@@ -3583,14 +3598,13 @@ function buildAnalyticsSnapshot(params: {
       }
     }
 
-    // Per-user attribution (internal extensions + directory users)
+    // Per-user attribution: STRICTLY internal organization extensions / directory members only!
+    // Never add external PSTN/mobile numbers into userMap or inside any Department.
     const callerInternal =
-      call.direction === 'internal' ||
-      call.direction === 'outbound' ||
+      Boolean(lookup.byExt.get(call.callerNumber.toLowerCase())) ||
       looksLikeInternalExtension(call.callerNumber, knownExtSet);
     const calleeInternal =
-      call.direction === 'internal' ||
-      call.direction === 'inbound' ||
+      Boolean(lookup.byExt.get(call.calleeNumber.toLowerCase())) ||
       looksLikeInternalExtension(call.calleeNumber, knownExtSet);
 
     let callerBucket: ImagicleUserSummary | null = null;
@@ -3658,15 +3672,15 @@ function buildAnalyticsSnapshot(params: {
       }
     }
 
-    // Department credit (avoid double-counting same dept on internal calls)
-    const cDept = callerBucket?.department || call.callerDepartment || '';
-    const dDept = calleeBucket?.department || call.calleeDepartment || '';
+    // Department credit: attribute ONLY internal member buckets (never attach external phone numbers as dept members!)
+    const cDept = callerBucket?.department || (callerInternal ? call.callerDepartment : '') || '';
+    const dDept = calleeBucket?.department || (calleeInternal ? call.calleeDepartment : '') || '';
     if (call.scope === 'internal') {
       const primaryDept = cDept || dDept || call.ownerDepartment || 'Unassigned';
       touchDept(
         primaryDept,
-        callerBucket?.key || calleeBucket?.key || call.ownerKey,
-        callerBucket?.displayName || calleeBucket?.displayName || call.ownerDisplayName,
+        callerBucket?.key || calleeBucket?.key || '',
+        callerBucket?.displayName || calleeBucket?.displayName || '',
         call,
         true
       );
@@ -3676,29 +3690,32 @@ function buildAnalyticsSnapshot(params: {
     } else if (call.direction === 'outbound') {
       touchDept(
         cDept || call.ownerDepartment || 'Unassigned',
-        callerBucket?.key || call.ownerKey,
-        callerBucket?.displayName || call.ownerDisplayName,
+        callerBucket?.key || '',
+        callerBucket?.displayName || '',
         call,
         true
       );
     } else {
       touchDept(
         dDept || call.ownerDepartment || 'Unassigned',
-        calleeBucket?.key || call.ownerKey,
-        calleeBucket?.displayName || call.ownerDisplayName,
+        calleeBucket?.key || '',
+        calleeBucket?.displayName || '',
         call,
         true
       );
     }
   }
 
-  // Finalize per-user ratios & averages (keep ALL known department/directory members including 0-call users)
-  const usersList = Array.from(userMap.values()).map((u) => ({
-    ...u,
-    missedRatePct:
-      u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
-    avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
-  }));
+  // Finalize per-user ratios & averages (keep ALL known internal department/directory members including 0-call users,
+  // while strictly excluding any external phone numbers from the organization users & department lists)
+  const usersList = Array.from(userMap.values())
+    .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
+    .map((u) => ({
+      ...u,
+      missedRatePct:
+        u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
+      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+    }));
 
   const activeUsers = usersList.filter((u) => u.totalCalls > 0);
 

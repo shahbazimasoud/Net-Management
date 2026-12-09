@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.6';
+export const APP_VERSION = '1.577.7';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.7',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'حذف کامل شماره‌های بیرونی (خارج از سازمان) از لیست اعضای دپارتمان‌ها و فهرست کاربران سازمانی در ایمجیکل',
+    title_en: 'Exclude External Phone Numbers from Department Member Lists and Organization Users in Imagicle',
+    changes: [
+      'سخت‌گیرانه‌تر کردن تشخیص داخلی سازمانی (`looksLikeInternalExtension` در `server/imagicleService.ts` و `getImagicleKnownMembersFromDb` در `server/db.ts`): رد قطعی هر شماره شروع‌شونده با `0` یا `+` یا دارای ۷ رقم و بیشتر (شماره‌های موبایل، ثابت، بین‌الملل و ترانک بیرونی) از لیست داخلی‌های سازمانی.',
+      'ممنوعیت انتساب `department` به شماره‌های بیرونی در `normalizeCdrRow` و الزام احراز داخلی‌بودن طرف تماس پیش از درج در `userMap` و `deptMap` در `buildAnalyticsSnapshot` تا شماره‌های بیرونی دیگر هرگز به‌عنوان عضو هیچ دپارتمانی نمایش داده نشوند.'
+    ],
+    changes_en: [
+      'Hardened internal extension validation (`looksLikeInternalExtension` in `server/imagicleService.ts` and `getImagicleKnownMembersFromDb` in `server/db.ts`) to reject all `0`/`+`-prefixed numbers and 7+ digit PSTN/mobile/DID numbers.',
+      'Prevented department attribution to external numbers in `normalizeCdrRow` and enforced strict internal-extension checks before adding any participant into `userMap` or `deptMap` in `buildAnalyticsSnapshot`, ensuring external numbers never appear inside any Department.'
+    ]
+  },
   {
     version: '1.577.6',
     releaseDate: '2026-12-09',

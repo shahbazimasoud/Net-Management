@@ -21505,7 +21505,7 @@ export async function getImagicleKnownMembersFromDb(
   const cleanId = String(connectorId || '').trim().slice(0, 128);
   if (!cleanId) return [];
 
-  const isInternalExt = (v: string) => /^[1-9]\d{1,5}$/.test(v);
+  const isInternalExt = (v: string) => /^[1-9]\d{1,4}$/.test(v);
   const memberMap = new Map<string, ImagicleKnownHistoricalMember>();
   const register = (rawExt: unknown, rawName: unknown, rawDept: unknown) => {
     const ext = String(rawExt || '').trim();
@@ -21540,11 +21540,11 @@ export async function getImagicleKnownMembersFromDb(
          FROM (
            SELECT caller_number AS ext, caller_name AS name, caller_department AS dept
            FROM imagicle_call_records
-           WHERE connector_id = $1 AND caller_number ~ '^[1-9][0-9]{1,5}$'
+           WHERE connector_id = $1 AND caller_number ~ '^[1-9][0-9]{1,4}$'
            UNION ALL
            SELECT callee_number AS ext, callee_name AS name, callee_department AS dept
            FROM imagicle_call_records
-           WHERE connector_id = $1 AND callee_number ~ '^[1-9][0-9]{1,5}$'
+           WHERE connector_id = $1 AND callee_number ~ '^[1-9][0-9]{1,4}$'
          ) m
          GROUP BY ext
          LIMIT 20000`,
