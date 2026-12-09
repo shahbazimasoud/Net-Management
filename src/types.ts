@@ -9448,7 +9448,8 @@ export type HomeWidgetId =
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
   | 'panel_failed_logins_blocked'
-  | 'imagicle_total_calls';
+  | 'imagicle_total_calls'
+  | 'imagicle_user_leaderboard';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
@@ -9456,6 +9457,7 @@ export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | '
 export type HomeAuditWidgetTimeframe = '1h' | '24h' | '7d' | '30d';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -9501,6 +9503,12 @@ export interface HomeWidgetConfig {
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
   imagicleRange?: HomeImagicleTimeRange;
+  imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleShowUserCount?: boolean;
+  imagicleMinInbound?: number;
+  imagicleIncludeZeroCallUsers?: boolean;
+  imagicleShowDuration?: boolean;
+  imagicleShowDepartment?: boolean;
 }
 
 export interface UserHomeDashboardLayout {
@@ -10165,6 +10173,44 @@ export interface ImagicleTotalCallsWidgetData {
   servedFromDb?: boolean;
 }
 
+export interface ImagicleUserLeaderboardWidgetRow {
+  key: string;
+  displayName: string;
+  primaryExtension: string;
+  department: string;
+  totalCalls: number;
+  inboundCalls: number;
+  answeredInboundCalls: number;
+  missedInboundCalls: number;
+  missedRatePct: number;
+  internalOutboundCalls: number;
+  externalOutboundCalls: number;
+  totalDurationSec: number;
+}
+
+export interface ImagicleUserLeaderboardWidgetData {
+  connectorId: string;
+  connectorName: string;
+  baseUrl: string;
+  range: HomeImagicleTimeRange;
+  fromIso: string;
+  toIso: string;
+  scope: HomeImagicleScope;
+  department: string;
+  availableDepartments: string[];
+  leaderboardTab: HomeImagicleLeaderboardTab;
+  minInbound: number;
+  topLimit: number;
+  showUserCount: boolean;
+  includeZeroCallUsers: boolean;
+  showDuration: boolean;
+  showDepartment: boolean;
+  totalMatchingUsers: number;
+  totalDepartmentUsers: number;
+  rows: ImagicleUserLeaderboardWidgetRow[];
+  servedFromDb?: boolean;
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -10190,6 +10236,7 @@ export interface HomeWidgetTelemetryResult {
     | PanelLoginActivityWidgetData
     | PanelFailedLoginsBlockedWidgetData
     | ImagicleTotalCallsWidgetData
+    | ImagicleUserLeaderboardWidgetData
     | Record<string, any>;
 }
 

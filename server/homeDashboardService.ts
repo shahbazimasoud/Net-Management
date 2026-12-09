@@ -74,12 +74,14 @@ export type HomeWidgetId =
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
   | 'panel_failed_logins_blocked'
-  | 'imagicle_total_calls';
+  | 'imagicle_total_calls'
+  | 'imagicle_user_leaderboard';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -98,6 +100,12 @@ export interface HomeWidgetConfig {
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
   imagicleRange?: HomeImagicleTimeRange;
+  imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleShowUserCount?: boolean;
+  imagicleMinInbound?: number;
+  imagicleIncludeZeroCallUsers?: boolean;
+  imagicleShowDuration?: boolean;
+  imagicleShowDepartment?: boolean;
 }
 
 export interface UserHomeDashboardLayout {
@@ -142,6 +150,7 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'panel_login_activity_24h',
   'panel_failed_logins_blocked',
   'imagicle_total_calls',
+  'imagicle_user_leaderboard',
 ]);
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
@@ -198,6 +207,12 @@ export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
     imagicleScope: w.imagicleScope || '',
     imagicleDepartment: w.imagicleDepartment || '',
     imagicleRange: w.imagicleRange || '',
+    imagicleLeaderboardTab: w.imagicleLeaderboardTab || '',
+    imagicleShowUserCount: w.imagicleShowUserCount ?? null,
+    imagicleMinInbound: w.imagicleMinInbound ?? null,
+    imagicleIncludeZeroCallUsers: w.imagicleIncludeZeroCallUsers ?? null,
+    imagicleShowDuration: w.imagicleShowDuration ?? null,
+    imagicleShowDepartment: w.imagicleShowDepartment ?? null,
   });
 }
 
@@ -381,6 +396,7 @@ export function isWidgetPermitted(
     case 'panel_failed_logins_blocked':
       return perms.canViewAuditWidgets;
     case 'imagicle_total_calls':
+    case 'imagicle_user_leaderboard':
       return perms.canViewImagicleWidgets;
     default:
       return false;
@@ -605,7 +621,8 @@ export function sanitizeHomeDashboardLayout(
       cleaned.timeframe = item.timeframe;
     }
     if (typeof item.topLimit === 'number' && Number.isFinite(item.topLimit)) {
-      cleaned.topLimit = Math.min(25, Math.max(3, Math.round(item.topLimit)));
+      const maxLim = widgetId === 'imagicle_user_leaderboard' ? 50 : 25;
+      cleaned.topLimit = Math.min(maxLim, Math.max(3, Math.round(item.topLimit)));
     }
     if (typeof item.exchangeServer === 'string' && item.exchangeServer.trim()) {
       const safeExch = item.exchangeServer.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 128);
@@ -629,6 +646,29 @@ export function sanitizeHomeDashboardLayout(
       item.imagicleRange === '180d'
     ) {
       cleaned.imagicleRange = item.imagicleRange;
+    }
+    if (
+      item.imagicleLeaderboardTab === 'callees' ||
+      item.imagicleLeaderboardTab === 'internal' ||
+      item.imagicleLeaderboardTab === 'external' ||
+      item.imagicleLeaderboardTab === 'missed'
+    ) {
+      cleaned.imagicleLeaderboardTab = item.imagicleLeaderboardTab;
+    }
+    if (typeof item.imagicleShowUserCount === 'boolean') {
+      cleaned.imagicleShowUserCount = item.imagicleShowUserCount;
+    }
+    if (typeof item.imagicleMinInbound === 'number' && Number.isFinite(item.imagicleMinInbound)) {
+      cleaned.imagicleMinInbound = Math.min(500, Math.max(0, Math.round(item.imagicleMinInbound)));
+    }
+    if (typeof item.imagicleIncludeZeroCallUsers === 'boolean') {
+      cleaned.imagicleIncludeZeroCallUsers = item.imagicleIncludeZeroCallUsers;
+    }
+    if (typeof item.imagicleShowDuration === 'boolean') {
+      cleaned.imagicleShowDuration = item.imagicleShowDuration;
+    }
+    if (typeof item.imagicleShowDepartment === 'boolean') {
+      cleaned.imagicleShowDepartment = item.imagicleShowDepartment;
     }
 
     sanitizedWidgets.push(cleaned);
@@ -1608,7 +1648,11 @@ export async function collectHomeDashboardTelemetry(params: {
 
   // Imagicle VoIP Call Analytics Widgets (deduplicated per connectorId + range across multi-instance widgets)
   const requestedImagicleWidgets = permissions.canViewImagicleWidgets
-    ? requestedWidgets.filter((w) => w && w.widgetId === 'imagicle_total_calls')
+    ? requestedWidgets.filter(
+        (w) =>
+          w &&
+          (w.widgetId === 'imagicle_total_calls' || w.widgetId === 'imagicle_user_leaderboard')
+      )
     : [];
 
   let imagicleConnectors: Awaited<ReturnType<typeof listAvailableImagicleConnectors>> = [];
@@ -2454,6 +2498,180 @@ export async function collectHomeDashboardTelemetry(params: {
           },
         };
       }
+    } else if (w.widgetId === 'imagicle_user_leaderboard') {
+      if (imagicleConnectors.length === 0) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'unconfigured',
+          collectedAt,
+          errorEn: 'No enabled Imagicle VoIP API connector found in Settings -> External APIs.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در تنظیمات -> APIهای خارجی ثبت نشده است.',
+        };
+        continue;
+      }
+
+      const matchedConnector =
+        (w.connectorId &&
+          imagicleConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+        imagicleConnectors[0];
+
+      const range: HomeImagicleTimeRange =
+        w.imagicleRange === 'today' ||
+        w.imagicleRange === 'yesterday' ||
+        w.imagicleRange === '7d' ||
+        w.imagicleRange === '30d' ||
+        w.imagicleRange === '90d' ||
+        w.imagicleRange === '180d'
+          ? w.imagicleRange
+          : '30d';
+
+      const pairKey = matchedConnector ? `${matchedConnector.id}::${range}` : '';
+      const entry = pairKey ? imagicleOverviewsByKey.get(pairKey) : undefined;
+
+      if (!entry || !entry.overview) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: entry?.errorEn || 'Imagicle user leaderboard data unavailable.',
+          errorFa: entry?.errorFa || 'اطلاعات رتبه‌بندی کاربران Imagicle در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const ov = entry.overview;
+      const availableDepartments = (ov.departmentStats || [])
+        .map((d) => d.department)
+        .filter((d) => Boolean(d))
+        .sort((a, b) => a.localeCompare(b));
+
+      const targetDept = String(w.imagicleDepartment || '').trim();
+      const scope: HomeImagicleScope =
+        w.imagicleScope === 'department' && targetDept ? 'department' : 'org';
+      const leaderboardTab: HomeImagicleLeaderboardTab =
+        w.imagicleLeaderboardTab === 'internal' ||
+        w.imagicleLeaderboardTab === 'external' ||
+        w.imagicleLeaderboardTab === 'missed'
+          ? w.imagicleLeaderboardTab
+          : 'callees';
+      const minInbound =
+        typeof w.imagicleMinInbound === 'number' && Number.isFinite(w.imagicleMinInbound)
+          ? Math.max(0, Math.min(500, Math.round(w.imagicleMinInbound)))
+          : 2;
+      const topLimit = Math.min(50, Math.max(3, Number(w.topLimit) || 10));
+      const showUserCount = w.imagicleShowUserCount !== false;
+      const includeZeroCallUsers =
+        typeof w.imagicleIncludeZeroCallUsers === 'boolean'
+          ? w.imagicleIncludeZeroCallUsers
+          : scope === 'department';
+      const showDuration = w.imagicleShowDuration !== false;
+      const showDepartment = w.imagicleShowDepartment !== false;
+
+      const scopedUsers =
+        scope === 'department'
+          ? (ov.users || []).filter((u) => u.department.toLowerCase() === targetDept.toLowerCase())
+          : [...(ov.users || [])];
+
+      const totalDepartmentUsers = scopedUsers.length;
+
+      let ranked = scopedUsers.filter((u) => {
+        if (leaderboardTab === 'missed') {
+          if (minInbound > 0 && u.inboundCalls < minInbound) return false;
+          if (!includeZeroCallUsers && u.missedInboundCalls <= 0) return false;
+          return true;
+        }
+        if (leaderboardTab === 'callees' && minInbound > 0 && !includeZeroCallUsers) {
+          return u.inboundCalls >= minInbound;
+        }
+        if (!includeZeroCallUsers) {
+          if (leaderboardTab === 'callees') return u.inboundCalls > 0;
+          if (leaderboardTab === 'internal') return u.internalOutboundCalls > 0;
+          if (leaderboardTab === 'external') return u.externalOutboundCalls > 0;
+        }
+        return true;
+      });
+
+      if (leaderboardTab === 'callees') {
+        ranked.sort(
+          (a, b) =>
+            b.inboundCalls - a.inboundCalls ||
+            b.totalCalls - a.totalCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
+      } else if (leaderboardTab === 'internal') {
+        ranked.sort(
+          (a, b) =>
+            b.internalOutboundCalls - a.internalOutboundCalls ||
+            b.totalCalls - a.totalCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
+      } else if (leaderboardTab === 'external') {
+        ranked.sort(
+          (a, b) =>
+            b.externalOutboundCalls - a.externalOutboundCalls ||
+            b.totalCalls - a.totalCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
+      } else {
+        ranked.sort(
+          (a, b) =>
+            b.missedRatePct - a.missedRatePct ||
+            b.missedInboundCalls - a.missedInboundCalls ||
+            b.inboundCalls - a.inboundCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
+      }
+
+      const totalMatchingUsers = ranked.length;
+      const rows = ranked.slice(0, topLimit).map((u) => ({
+        key: u.key,
+        displayName: u.displayName,
+        primaryExtension: u.primaryExtension || '',
+        department: u.department || '',
+        totalCalls: u.totalCalls || 0,
+        inboundCalls: u.inboundCalls || 0,
+        answeredInboundCalls: u.answeredInboundCalls || 0,
+        missedInboundCalls: u.missedInboundCalls || 0,
+        missedRatePct: u.missedRatePct || 0,
+        internalOutboundCalls: u.internalOutboundCalls || 0,
+        externalOutboundCalls: u.externalOutboundCalls || 0,
+        totalDurationSec: u.totalDurationSec || 0,
+      }));
+
+      results[w.instanceId] = {
+        instanceId: w.instanceId,
+        widgetId: w.widgetId,
+        status: 'ok',
+        collectedAt,
+        data: {
+          connectorId: ov.connectorId,
+          connectorName: ov.connectorName,
+          baseUrl: ov.connectorBaseUrl,
+          range,
+          fromIso: ov.fromIso,
+          toIso: ov.toIso,
+          scope,
+          department:
+            scope === 'department'
+              ? availableDepartments.find((d) => d.toLowerCase() === targetDept.toLowerCase()) ||
+                targetDept
+              : '',
+          availableDepartments,
+          leaderboardTab,
+          minInbound,
+          topLimit,
+          showUserCount,
+          includeZeroCallUsers,
+          showDuration,
+          showDepartment,
+          totalMatchingUsers,
+          totalDepartmentUsers,
+          rows,
+          servedFromDb: ov.servedFromDb,
+        },
+      };
     } else if (w.widgetId === 'panel_active_sessions') {
       if (liveSessionsError || !liveSessionsCache) {
         results[w.instanceId] = {

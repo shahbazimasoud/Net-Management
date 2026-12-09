@@ -65,6 +65,7 @@ import {
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
   HomeImagicleConnectorOption,
+  HomeImagicleLeaderboardTab,
   HomeImagicleScope,
   HomeImagicleTimeRange,
   HomeSdpConnectorOption,
@@ -73,6 +74,7 @@ import {
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
   ImagicleTotalCallsWidgetData,
+  ImagicleUserLeaderboardWidgetData,
   LicensesOverviewWidgetData,
   PanelActiveSessionsWidgetData,
   PanelFailedLoginsBlockedWidgetData,
@@ -153,6 +155,23 @@ function formatImagicleRangeLabel(range: HomeImagicleTimeRange | string | undefi
     case '30d':
     default:
       return isEn ? 'Last 30d' : '۳۰ روز گذشته';
+  }
+}
+
+function formatImagicleLeaderboardTabLabel(
+  tab: HomeImagicleLeaderboardTab | string | undefined,
+  isEn: boolean
+): string {
+  switch (tab) {
+    case 'internal':
+      return isEn ? 'Top Internal Callers' : 'بیشترین تماس داخلی';
+    case 'external':
+      return isEn ? 'Top External Callers' : 'بیشترین تماس بیرون سازمان';
+    case 'missed':
+      return isEn ? 'Highest Missed Rate' : 'بیشترین نرخ بی‌پاسخ';
+    case 'callees':
+    default:
+      return isEn ? 'Most Called (Inbound)' : 'پرتماس‌ترین ورودی‌ها';
   }
 }
 
@@ -645,6 +664,52 @@ function exportHomeDashboardHtmlReport(params: {
           }</td><td>${d.externalInboundCalls ?? 0}</td><td>${escapeHtmlStr(
             formatDurationCompact(d.totalDurationSec ?? 0, isEn)
           )}</td></tr></tbody></table>`;
+        } else if (w.widgetId === 'imagicle_user_leaderboard') {
+          const scopeLabel =
+            d.scope === 'department' && d.department
+              ? `${isEn ? 'Department' : 'واحد'}: ${escapeHtmlStr(d.department)}`
+              : isEn
+              ? 'Whole Organization'
+              : 'کل سازمان';
+          const tabLabel = formatImagicleLeaderboardTabLabel(d.leaderboardTab, isEn);
+          const rowsHtml = (d.rows || [])
+            .map((r: any, idx: number) => {
+              const primaryMetric =
+                d.leaderboardTab === 'internal'
+                  ? `${r.internalOutboundCalls ?? 0}`
+                  : d.leaderboardTab === 'external'
+                  ? `${r.externalOutboundCalls ?? 0}`
+                  : d.leaderboardTab === 'missed'
+                  ? `${r.missedRatePct ?? 0}% (${r.missedInboundCalls ?? 0}/${r.inboundCalls ?? 0})`
+                  : `${r.inboundCalls ?? 0}`;
+              return `<tr><td>#${idx + 1}</td><td>${escapeHtmlStr(r.displayName)} (${escapeHtmlStr(
+                r.primaryExtension || '—'
+              )})</td>${
+                d.showDepartment !== false ? `<td>${escapeHtmlStr(r.department || '—')}</td>` : ''
+              }<td><strong>${escapeHtmlStr(primaryMetric)}</strong></td>${
+                d.showDuration !== false
+                  ? `<td>${escapeHtmlStr(formatDurationCompact(r.totalDurationSec ?? 0, isEn))}</td>`
+                  : ''
+              }</tr>`;
+            })
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'Imagicle')} · ${escapeHtmlStr(
+            tabLabel
+          )} · ${scopeLabel} · ${escapeHtmlStr(formatImagicleRangeLabel(d.range, isEn))}${
+            d.showUserCount !== false
+              ? ` · ${isEn ? 'Users' : 'کاربران'}: <strong>${d.totalMatchingUsers ?? 0}</strong>`
+              : ''
+          }</p>${
+            rowsHtml
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'User' : 'کاربر'}</th>${
+                  d.showDepartment !== false ? `<th>${isEn ? 'Department' : 'واحد'}</th>` : ''
+                }<th>${escapeHtmlStr(tabLabel)}</th>${
+                  d.showDuration !== false ? `<th>${isEn ? 'Duration' : 'مدت'}</th>` : ''
+                }</tr></thead><tbody>${rowsHtml}</tbody></table>`
+              : `<p class="muted">${
+                  isEn ? 'No users matched these filters.' : 'کاربری با این فیلترها یافت نشد.'
+                }</p>`
+          }`;
         } else if (w.widgetId === 'panel_active_sessions') {
           const rows = (d.users || [])
             .map((u: any) => {
@@ -851,7 +916,10 @@ function splitWidgetExecutionBatches(widgets: HomeWidgetConfig[]): {
         groupKey = `ext:fortigate:${String(w.connectorId || '__default__').trim()}`;
       } else if (w.widgetId === 'sdp_technician_ticket_load') {
         groupKey = `ext:sdp:${String(w.connectorId || '__default__').trim()}`;
-      } else if (w.widgetId === 'imagicle_total_calls') {
+      } else if (
+        w.widgetId === 'imagicle_total_calls' ||
+        w.widgetId === 'imagicle_user_leaderboard'
+      ) {
         groupKey = `ext:imagicle:${String(w.connectorId || '__default__').trim()}:${String(
           w.imagicleRange || '30d'
         )}`;
@@ -1477,7 +1545,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const isAuditDefaultTimeframe =
       def.widgetId === 'panel_login_activity_24h' ||
       def.widgetId === 'panel_failed_logins_blocked';
-    const isImagicleDef = def.widgetId === 'imagicle_total_calls';
+    const isImagicleDef =
+      def.widgetId === 'imagicle_total_calls' || def.widgetId === 'imagicle_user_leaderboard';
+    const isImagicleLeaderboardDef = def.widgetId === 'imagicle_user_leaderboard';
     const newWidget: HomeWidgetConfig = {
       instanceId: `w-${def.widgetId}-${Date.now().toString(36)}`,
       widgetId: def.widgetId,
@@ -1491,6 +1561,17 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             imagicleScope: extras?.imagicleScope || 'org',
             ...(extras?.imagicleDepartment ? { imagicleDepartment: extras.imagicleDepartment } : {}),
             imagicleRange: extras?.imagicleRange || '30d',
+            ...(isImagicleLeaderboardDef
+              ? {
+                  topLimit: extras?.topLimit ?? 10,
+                  imagicleLeaderboardTab: extras?.imagicleLeaderboardTab || 'callees',
+                  imagicleShowUserCount: extras?.imagicleShowUserCount ?? true,
+                  imagicleMinInbound: extras?.imagicleMinInbound ?? 3,
+                  imagicleIncludeZeroCallUsers: extras?.imagicleIncludeZeroCallUsers ?? false,
+                  imagicleShowDuration: extras?.imagicleShowDuration ?? true,
+                  imagicleShowDepartment: extras?.imagicleShowDepartment ?? true,
+                }
+              : {}),
           }
         : {}),
       ...(extras?.titleOverride ? { titleOverride: extras.titleOverride } : {}),
@@ -4575,6 +4656,403 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'imagicle_user_leaderboard') {
+      const im = res.data as ImagicleUserLeaderboardWidgetData;
+      const canJumpImagicle = isTabAllowed('voip-imagicle', effectivePolicy, currentUser);
+      const jumpImagicle = () => {
+        if (canJumpImagicle) onNavigateTab('voip-imagicle');
+      };
+
+      const rows = Array.isArray(im.rows) ? im.rows : [];
+      const tab = im.leaderboardTab || 'callees';
+      const tabColor =
+        tab === 'missed'
+          ? '#E11D48'
+          : tab === 'internal'
+          ? '#0EA5E9'
+          : tab === 'external'
+          ? '#7C3AED'
+          : '#16A34A';
+
+      const getPrimaryValue = (r: (typeof rows)[number]): number => {
+        if (tab === 'internal') return r.internalOutboundCalls;
+        if (tab === 'external') return r.externalOutboundCalls;
+        if (tab === 'missed') return r.missedRatePct;
+        return r.inboundCalls;
+      };
+
+      const formatPrimaryValue = (r: (typeof rows)[number]): string => {
+        if (tab === 'missed') {
+          return `${r.missedRatePct}%`;
+        }
+        return getPrimaryValue(r).toLocaleString();
+      };
+
+      const formatSecondaryHint = (r: (typeof rows)[number]): string => {
+        if (tab === 'missed') {
+          return `${r.missedInboundCalls}/${r.inboundCalls}`;
+        }
+        if (tab === 'callees') {
+          return isEn
+            ? `${r.answeredInboundCalls} ans · ${r.missedInboundCalls} miss`
+            : `${r.answeredInboundCalls} پاسخ · ${r.missedInboundCalls} بی‌پاسخ`;
+        }
+        return isEn
+          ? `${r.totalCalls} total`
+          : `کل: ${r.totalCalls}`;
+      };
+
+      const maxVal = rows.reduce((acc, r) => Math.max(acc, getPrimaryValue(r)), 0) || 1;
+      const palette = [
+        '#4F46E5',
+        '#0EA5E9',
+        '#10B981',
+        '#F59E0B',
+        '#EC4899',
+        '#8B5CF6',
+        '#14B8A6',
+        '#F97316',
+      ];
+
+      const headerMetaBar = (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
+                im.scope === 'department'
+                  ? isLightMode
+                    ? 'bg-sky-50 border-sky-200 text-sky-700'
+                    : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                  : isLightMode
+                  ? 'bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              <Building2 className="w-3 h-3 shrink-0" />
+              <span className="truncate max-w-[140px]">
+                {im.scope === 'department' && im.department
+                  ? im.department
+                  : isEn
+                  ? 'Whole Org'
+                  : 'کل سازمان'}
+              </span>
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                tab === 'missed'
+                  ? isLightMode
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                  : tab === 'internal'
+                  ? isLightMode
+                    ? 'bg-cyan-50 border-cyan-200 text-cyan-700'
+                    : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                  : tab === 'external'
+                  ? isLightMode
+                    ? 'bg-violet-50 border-violet-200 text-violet-700'
+                    : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                  : isLightMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+              }`}
+            >
+              {formatImagicleLeaderboardTabLabel(tab, isEn)}
+            </span>
+          </div>
+          <div className={`flex flex-wrap items-center gap-2 font-mono tabular-nums ${textMuted}`}>
+            {im.showUserCount && (
+              <span className="inline-flex items-center gap-1">
+                <Users className="w-3 h-3 shrink-0" />
+                {isEn
+                  ? `${rows.length} / ${im.totalMatchingUsers}`
+                  : `${rows.length} از ${im.totalMatchingUsers} کاربر`}
+              </span>
+            )}
+            {(tab === 'missed' || im.minInbound > 0) && (
+              <span>
+                {isEn ? `Min In ≥${im.minInbound}` : `حداقل ورودی ≥${im.minInbound}`}
+              </span>
+            )}
+          </div>
+        </div>
+      );
+
+      const chartItems: HomeChartDatum[] = rows.slice(0, 12).map((r, idx) => ({
+        key: r.key,
+        labelEn: r.primaryExtension ? `${r.displayName} (${r.primaryExtension})` : r.displayName,
+        labelFa: r.primaryExtension ? `${r.displayName} (${r.primaryExtension})` : r.displayName,
+        value: getPrimaryValue(r),
+        color: tab === 'missed' ? (r.missedRatePct >= 40 ? '#E11D48' : '#F59E0B') : palette[idx % palette.length],
+        subLabelEn:
+          tab === 'missed'
+            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})`
+            : im.showDuration
+            ? `${formatPrimaryValue(r)} · ${formatDurationCompact(r.totalDurationSec, isEn)}`
+            : formatPrimaryValue(r),
+        subLabelFa:
+          tab === 'missed'
+            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})`
+            : im.showDuration
+            ? `${formatPrimaryValue(r)} · ${formatDurationCompact(r.totalDurationSec, isEn)}`
+            : formatPrimaryValue(r),
+      }));
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-2.5">
+            {headerMetaBar}
+            <HomeBarChart
+              items={chartItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No users matched these filters"
+              emptyLabelFa="کاربری با این فیلترها یافت نشد"
+              onItemClick={jumpImagicle}
+            />
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        const donutTotal = rows.reduce((acc, r) => acc + getPrimaryValue(r), 0);
+        return (
+          <div className="space-y-2.5">
+            {headerMetaBar}
+            <HomeDonutChart
+              items={chartItems.slice(0, 8)}
+              centerValue={
+                tab === 'missed'
+                  ? `${rows.length > 0 ? Math.round(donutTotal / rows.length) : 0}%`
+                  : donutTotal
+              }
+              centerLabelEn={tab === 'missed' ? 'Avg Miss' : 'Top Sum'}
+              centerLabelFa={tab === 'missed' ? 'میانگین بی‌پاسخ' : 'مجموع برترها'}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpImagicle}
+            />
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'number') {
+        const leader = rows[0];
+        const sumCalls = rows.reduce((acc, r) => acc + r.totalCalls, 0);
+        return (
+          <div className="space-y-2.5">
+            {headerMetaBar}
+            <HomeKpiHero
+              gauge={{
+                value: leader ? (tab === 'missed' ? Math.round(leader.missedRatePct) : 100) : 0,
+                displayValue: leader ? formatPrimaryValue(leader) : '0',
+                labelEn: leader ? leader.displayName : 'No Data',
+                labelFa: leader ? leader.displayName : 'بدون داده',
+                color: tabColor,
+              }}
+              stats={[
+                ...(im.showUserCount
+                  ? [
+                      {
+                        key: 'matched',
+                        labelEn: 'Matched',
+                        labelFa: 'کاربران واجدشرایط',
+                        value: im.totalMatchingUsers,
+                        color: '#6366F1',
+                        onClick: jumpImagicle,
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'top_sum',
+                  labelEn: 'Top Calls',
+                  labelFa: 'تماس نفرات برتر',
+                  value: sumCalls,
+                  color: '#0EA5E9',
+                  onClick: jumpImagicle,
+                },
+                {
+                  key: 'shown',
+                  labelEn: 'Displayed',
+                  labelFa: 'نمایش داده‌شده',
+                  value: rows.length,
+                  color: '#10B981',
+                  onClick: jumpImagicle,
+                },
+              ]}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpImagicle}
+            />
+            {rows.length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                {rows.slice(0, 5).map((r, idx) => (
+                  <button
+                    key={r.key}
+                    type="button"
+                    onClick={jumpImagicle}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-[11px] transition cursor-pointer ${
+                      isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className={`font-mono text-[10px] w-4 text-center font-bold ${textMuted}`}>
+                        #{idx + 1}
+                      </span>
+                      <span className={`font-medium truncate ${textPrimary}`}>{r.displayName}</span>
+                    </span>
+                    <span className="font-mono tabular-nums font-bold shrink-0" style={{ color: tabColor }}>
+                      {formatPrimaryValue(r)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      // Default: 'table' mode — rich ranked leaderboard matching Imagicle page aesthetics
+      return (
+        <div className="space-y-2.5">
+          {headerMetaBar}
+          {rows.length === 0 ? (
+            <div
+              className={`rounded-lg border p-4 text-center text-xs ${
+                isLightMode
+                  ? 'bg-slate-50 border-slate-200 text-slate-500'
+                  : 'bg-slate-950/50 border-slate-800 text-slate-400'
+              }`}
+            >
+              {isEn
+                ? 'No users matched the current leaderboard filters.'
+                : 'کاربری با تنظیمات فعلی رتبه‌بندی یافت نشد.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-[300px] overflow-y-auto custom-scrollbar">
+              <table className="w-full text-[11px]">
+                <thead
+                  className={`sticky top-0 z-10 ${
+                    isLightMode ? 'bg-slate-50 text-slate-500' : 'bg-slate-900 text-slate-400'
+                  }`}
+                >
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
+                    <th className="py-1.5 px-1.5 text-start font-semibold w-8">#</th>
+                    <th className="py-1.5 px-1.5 text-start font-semibold">
+                      {isEn ? 'User' : 'کاربر'}
+                    </th>
+                    {im.showDepartment && (
+                      <th className="py-1.5 px-1.5 text-start font-semibold">
+                        {isEn ? 'Dept' : 'واحد'}
+                      </th>
+                    )}
+                    <th className="py-1.5 px-1.5 text-end font-semibold">
+                      {tab === 'missed'
+                        ? isEn
+                          ? 'Missed %'
+                          : 'نرخ بی‌پاسخ'
+                        : tab === 'internal'
+                        ? isEn
+                          ? 'Internal'
+                          : 'داخلی'
+                        : tab === 'external'
+                        ? isEn
+                          ? 'External'
+                          : 'بیرون'
+                        : isEn
+                        ? 'Inbound'
+                        : 'ورودی'}
+                    </th>
+                    {im.showDuration && (
+                      <th className="py-1.5 px-1.5 text-end font-semibold">
+                        {isEn ? 'Duration' : 'مدت'}
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+                  {rows.map((r, idx) => {
+                    const val = getPrimaryValue(r);
+                    const pct = Math.max(4, Math.min(100, Math.round((val / maxVal) * 100)));
+                    const rankBadgeClass =
+                      idx === 0
+                        ? 'bg-amber-500/20 text-amber-500 border-amber-500/40'
+                        : idx === 1
+                        ? 'bg-slate-400/20 text-slate-400 border-slate-400/40'
+                        : idx === 2
+                        ? 'bg-orange-500/20 text-orange-400 border-orange-500/40'
+                        : isLightMode
+                        ? 'bg-slate-100 text-slate-500 border-slate-200'
+                        : 'bg-slate-800 text-slate-400 border-slate-700';
+
+                    return (
+                      <tr
+                        key={r.key}
+                        onClick={jumpImagicle}
+                        className={`transition ${
+                          canJumpImagicle ? 'cursor-pointer' : ''
+                        } ${isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'}`}
+                      >
+                        <td className="py-1.5 px-1.5 align-middle">
+                          <span
+                            className={`inline-flex items-center justify-center w-5 h-5 rounded-md border text-[10px] font-mono font-bold ${rankBadgeClass}`}
+                          >
+                            {idx + 1}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-1.5 min-w-[120px]">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className={`font-semibold truncate max-w-[160px] ${textPrimary}`}>
+                              {r.displayName}
+                            </span>
+                            {r.primaryExtension && (
+                              <span className={`font-mono text-[10px] shrink-0 ${textMuted}`}>
+                                {r.primaryExtension}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`mt-1 h-1 w-full rounded-full overflow-hidden ${
+                              isLightMode ? 'bg-slate-200/80' : 'bg-slate-800'
+                            }`}
+                          >
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{ width: `${pct}%`, backgroundColor: tabColor }}
+                            />
+                          </div>
+                        </td>
+                        {im.showDepartment && (
+                          <td className={`py-1.5 px-1.5 truncate max-w-[110px] ${textMuted}`}>
+                            {r.department || '—'}
+                          </td>
+                        )}
+                        <td className="py-1.5 px-1.5 text-end align-middle">
+                          <div
+                            className="font-mono tabular-nums font-bold"
+                            style={{ color: tabColor }}
+                          >
+                            {formatPrimaryValue(r)}
+                          </div>
+                          <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
+                            {formatSecondaryHint(r)}
+                          </div>
+                        </td>
+                        {im.showDuration && (
+                          <td className={`py-1.5 px-1.5 text-end font-mono tabular-nums ${textMuted}`}>
+                            {formatDurationCompact(r.totalDurationSec, isEn)}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     if (w.widgetId === 'sdp_technician_ticket_load') {
       const sdp = res.data as SdpTechnicianTicketLoadWidgetData;
       const canJumpSdp = isTabAllowed('manageengine-sdp', effectivePolicy, currentUser);
@@ -6073,14 +6551,24 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? ShieldAlert
                 : w.widgetId === 'imagicle_total_calls'
                 ? PhoneCall
+                : w.widgetId === 'imagicle_user_leaderboard'
+                ? Award
                 : Network;
             const WidgetIcon = def?.icon || fallbackIcon;
-            const isImagicleWidget = w.widgetId === 'imagicle_total_calls';
+            const isImagicleWidget =
+              w.widgetId === 'imagicle_total_calls' ||
+              w.widgetId === 'imagicle_user_leaderboard';
             const dynamicImagicleTitle =
-              isImagicleWidget && !w.titleOverride && w.imagicleScope === 'department' && w.imagicleDepartment
+              !w.titleOverride && w.widgetId === 'imagicle_total_calls' && w.imagicleScope === 'department' && w.imagicleDepartment
                 ? isEn
                   ? `Imagicle Calls — ${w.imagicleDepartment}`
                   : `تماس‌های ایمجیکل — ${w.imagicleDepartment}`
+                : !w.titleOverride && w.widgetId === 'imagicle_user_leaderboard'
+                ? `${formatImagicleLeaderboardTabLabel(w.imagicleLeaderboardTab || 'callees', isEn)}${
+                    w.imagicleScope === 'department' && w.imagicleDepartment
+                      ? ` — ${w.imagicleDepartment}`
+                      : ''
+                  }`
                 : '';
             const title =
               w.titleOverride ||
@@ -6814,9 +7302,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 )}
 
-                {/* Per-Widget Imagicle VoIP Configuration Drawer (Multi-instance Org / Department / Time Range) */}
+                {/* Per-Widget Imagicle VoIP Configuration Drawer (Multi-instance Org / Department / Time Range / Leaderboard Controls) */}
                 {isImagicleWidget && isConfigOpen && (() => {
-                  const imData = telemetry[w.instanceId]?.data as ImagicleTotalCallsWidgetData | undefined;
+                  const imData = telemetry[w.instanceId]?.data as
+                    | ImagicleTotalCallsWidgetData
+                    | ImagicleUserLeaderboardWidgetData
+                    | undefined;
                   const connObj = imagicleConnectors.find(
                     (c) => c.id === (w.connectorId || imagicleConnectors[0]?.id)
                   );
@@ -6831,6 +7322,16 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     .sort((a, b) => a.localeCompare(b));
                   const activeScope: HomeImagicleScope = w.imagicleScope || 'org';
                   const activeRange: HomeImagicleTimeRange = w.imagicleRange || '30d';
+                  const isLeaderboard = w.widgetId === 'imagicle_user_leaderboard';
+                  const activeLbTab: HomeImagicleLeaderboardTab =
+                    w.imagicleLeaderboardTab || 'callees';
+                  const activeTopLimit = w.topLimit ?? 10;
+                  const activeMinInbound = w.imagicleMinInbound ?? 3;
+                  const activeShowUserCount = w.imagicleShowUserCount !== false;
+                  const activeIncludeZero = Boolean(w.imagicleIncludeZeroCallUsers);
+                  const activeShowDuration = w.imagicleShowDuration !== false;
+                  const activeShowDept = w.imagicleShowDepartment !== false;
+
                   return (
                     <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                       {imagicleConnectors.length > 0 && (
@@ -6859,6 +7360,45 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               </option>
                             ))}
                           </select>
+                        </div>
+                      )}
+
+                      {isLeaderboard && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className={textMuted}>
+                            {isEn ? 'Leaderboard Tab:' : 'تب رتبه‌بندی:'}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1 max-w-full">
+                            {(
+                              [
+                                { id: 'callees', en: 'Inbound', fa: 'ورودی' },
+                                { id: 'internal', en: 'Internal', fa: 'داخلی' },
+                                { id: 'external', en: 'External', fa: 'بیرون سازمان' },
+                                { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
+                              ] as Array<{ id: HomeImagicleLeaderboardTab; en: string; fa: string }>
+                            ).map((tb) => (
+                              <button
+                                key={tb.id}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWidget(
+                                    w.instanceId,
+                                    { imagicleLeaderboardTab: tb.id },
+                                    true
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                  activeLbTab === tb.id
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : isLightMode
+                                    ? 'bg-white border-slate-300 text-slate-700'
+                                    : 'bg-slate-900 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {isEn ? tb.en : tb.fa}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
 
@@ -6983,6 +7523,145 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           ))}
                         </div>
                       </div>
+
+                      {isLeaderboard && (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                            <span className={textMuted}>
+                              {isEn ? 'Top Rows:' : 'تعداد نفرات:'}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {[5, 10, 15, 20, 30, 50].map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateWidget(w.instanceId, { topLimit: n }, true)
+                                  }
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer ${
+                                    activeTopLimit === n
+                                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                                      : isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-700'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {n}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                            <span className={textMuted}>
+                              {isEn ? 'Min Inbound Calls:' : 'حداقل تماس ورودی:'}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {[0, 1, 2, 3, 5, 10, 20].map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateWidget(
+                                      w.instanceId,
+                                      { imagicleMinInbound: n },
+                                      true
+                                    )
+                                  }
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer ${
+                                    activeMinInbound === n
+                                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                                      : isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-700'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {n}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleShowUserCount: !activeShowUserCount },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeShowUserCount
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {isEn ? 'Show User Count' : 'نمایش تعداد کاربران'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleIncludeZeroCallUsers: !activeIncludeZero },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeIncludeZero
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {isEn ? 'Include Zero-Call' : 'اعضای بدون تماس'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleShowDuration: !activeShowDuration },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeShowDuration
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {isEn ? 'Show Duration' : 'نمایش مدت مکالمه'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleShowDepartment: !activeShowDept },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeShowDept
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {isEn ? 'Show Dept' : 'نمایش واحد'}
+                            </button>
+                          </div>
+                        </>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <span className={textMuted}>

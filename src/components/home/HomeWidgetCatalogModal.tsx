@@ -41,6 +41,7 @@ import {
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
   HomeImagicleConnectorOption,
+  HomeImagicleLeaderboardTab,
   HomeImagicleScope,
   HomeImagicleTimeRange,
   HomeSdpConnectorOption,
@@ -345,14 +346,35 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     defaultSize: '1',
     icon: PhoneCall,
   },
+  {
+    widgetId: 'imagicle_user_leaderboard',
+    category: 'voip',
+    titleEn: 'Imagicle User Performance Leaderboard',
+    titleFa: 'رتبه‌بندی عملکرد کاربران ایمجیکل',
+    descriptionEn:
+      'Configurable VoIP user ranking widget: select any leaderboard tab (Most Called, Top Internal, Top External, Highest Missed Rate), scope to Whole Organization or a specific Department, toggle user counts, set min inbound threshold, and add multiple instances.',
+    descriptionFa:
+      'ویجت رتبه‌بندی عملکرد کاربران ایمجیکل با قابلیت انتخاب هر تب (ورودی، داخلی، بیرون سازمان، نرخ بی‌پاسخ)، محدوده کل سازمان یا دپارتمان خاص، نمایش یا عدم نمایش تعداد کاربران، تنظیم حداقل تماس ورودی و افزودن چند نمونه مجزا.',
+    supportedModes: ['table', 'bar', 'donut', 'number'],
+    defaultMode: 'table',
+    defaultSize: '2',
+    icon: Award,
+  },
 ];
 
 export interface HomeWidgetAddExtras {
   connectorId?: string;
   refreshIntervalSeconds?: number;
+  topLimit?: number;
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
   imagicleRange?: HomeImagicleTimeRange;
+  imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleShowUserCount?: boolean;
+  imagicleMinInbound?: number;
+  imagicleIncludeZeroCallUsers?: boolean;
+  imagicleShowDuration?: boolean;
+  imagicleShowDepartment?: boolean;
   titleOverride?: string;
 }
 
@@ -401,6 +423,27 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   const [selectedImagicleDepts, setSelectedImagicleDepts] = useState<Record<string, string>>({});
   const [selectedImagicleRanges, setSelectedImagicleRanges] = useState<
     Record<string, HomeImagicleTimeRange>
+  >({});
+  const [selectedImagicleTabs, setSelectedImagicleTabs] = useState<
+    Record<string, HomeImagicleLeaderboardTab>
+  >({});
+  const [selectedImagicleTopLimits, setSelectedImagicleTopLimits] = useState<
+    Record<string, number>
+  >({});
+  const [selectedImagicleMinInbound, setSelectedImagicleMinInbound] = useState<
+    Record<string, number>
+  >({});
+  const [selectedImagicleShowUserCount, setSelectedImagicleShowUserCount] = useState<
+    Record<string, boolean>
+  >({});
+  const [selectedImagicleIncludeZero, setSelectedImagicleIncludeZero] = useState<
+    Record<string, boolean>
+  >({});
+  const [selectedImagicleShowDuration, setSelectedImagicleShowDuration] = useState<
+    Record<string, boolean>
+  >({});
+  const [selectedImagicleShowDept, setSelectedImagicleShowDept] = useState<
+    Record<string, boolean>
   >({});
   const [selectedTitleOverrides, setSelectedTitleOverrides] = useState<Record<string, string>>({});
 
@@ -676,6 +719,10 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   ? isEn
                                     ? 'Panel Logins & Audit'
                                     : 'ورودها و امنیت پنل'
+                                  : def.category === 'voip'
+                                  ? isEn
+                                    ? 'VoIP / Imagicle'
+                                    : 'ایمجیکل / VoIP'
                                   : 'FortiGate'}
                               </span>
                               {instanceCount > 0 && (
@@ -999,6 +1046,186 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                               </div>
                             )}
 
+                            {def.widgetId === 'imagicle_user_leaderboard' && (() => {
+                              const activeTab: HomeImagicleLeaderboardTab =
+                                selectedImagicleTabs[def.widgetId] || 'callees';
+                              const activeTopLimit = selectedImagicleTopLimits[def.widgetId] ?? 10;
+                              const activeMinInbound = selectedImagicleMinInbound[def.widgetId] ?? 3;
+                              const activeShowUserCount =
+                                selectedImagicleShowUserCount[def.widgetId] ?? true;
+                              const activeIncludeZero =
+                                selectedImagicleIncludeZero[def.widgetId] ?? false;
+                              const activeShowDuration =
+                                selectedImagicleShowDuration[def.widgetId] ?? true;
+                              const activeShowDept =
+                                selectedImagicleShowDept[def.widgetId] ?? true;
+                              return (
+                                <div className="space-y-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                      {isEn ? 'Leaderboard Tab:' : 'تب رتبه‌بندی:'}
+                                    </span>
+                                    <select
+                                      value={activeTab}
+                                      onChange={(e) =>
+                                        setSelectedImagicleTabs((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: e.target.value as HomeImagicleLeaderboardTab,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[195px] ${
+                                        isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-800'
+                                          : 'bg-slate-900 border-slate-700 text-slate-200'
+                                      }`}
+                                    >
+                                      <option value="callees">
+                                        {isEn ? 'Most Called (Inbound)' : 'پرتماس‌ترین ورودی‌ها'}
+                                      </option>
+                                      <option value="internal">
+                                        {isEn ? 'Top Internal Callers' : 'بیشترین تماس داخلی'}
+                                      </option>
+                                      <option value="external">
+                                        {isEn ? 'Top External Callers' : 'بیشترین تماس بیرون سازمان'}
+                                      </option>
+                                      <option value="missed">
+                                        {isEn ? 'Highest Missed Rate' : 'بیشترین نرخ بی‌پاسخ'}
+                                      </option>
+                                    </select>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 gap-2 text-xs">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                        {isEn ? 'Top Rows:' : 'تعداد نفرات:'}
+                                      </span>
+                                      <select
+                                        value={activeTopLimit}
+                                        onChange={(e) =>
+                                          setSelectedImagicleTopLimits((prev) => ({
+                                            ...prev,
+                                            [def.widgetId]: Number(e.target.value),
+                                          }))
+                                        }
+                                        className={`px-2 py-1 rounded-md border text-xs font-mono outline-none ${
+                                          isLightMode
+                                            ? 'bg-white border-slate-300 text-slate-800'
+                                            : 'bg-slate-900 border-slate-700 text-slate-200'
+                                        }`}
+                                      >
+                                        {[5, 10, 15, 20, 30, 50].map((n) => (
+                                          <option key={n} value={n}>
+                                            {n}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                        {isEn ? 'Min Inbound:' : 'حداقل ورودی:'}
+                                      </span>
+                                      <select
+                                        value={activeMinInbound}
+                                        onChange={(e) =>
+                                          setSelectedImagicleMinInbound((prev) => ({
+                                            ...prev,
+                                            [def.widgetId]: Number(e.target.value),
+                                          }))
+                                        }
+                                        className={`px-2 py-1 rounded-md border text-xs font-mono outline-none ${
+                                          isLightMode
+                                            ? 'bg-white border-slate-300 text-slate-800'
+                                            : 'bg-slate-900 border-slate-700 text-slate-200'
+                                        }`}
+                                      >
+                                        {[0, 1, 2, 3, 5, 10, 20].map((n) => (
+                                          <option key={n} value={n}>
+                                            {n}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedImagicleShowUserCount((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: !activeShowUserCount,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                        activeShowUserCount
+                                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                                          : isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {isEn ? 'Show User Count' : 'نمایش تعداد کاربران'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedImagicleIncludeZero((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: !activeIncludeZero,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                        activeIncludeZero
+                                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                                          : isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {isEn ? 'Include Zero-Call' : 'اعضای بدون تماس'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedImagicleShowDuration((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: !activeShowDuration,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                        activeShowDuration
+                                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                                          : isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {isEn ? 'Show Duration' : 'نمایش مدت مکالمه'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedImagicleShowDept((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: !activeShowDept,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                        activeShowDept
+                                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                                          : isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {isEn ? 'Show Dept' : 'نمایش واحد'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
                             <div className="flex items-center justify-between gap-2 text-xs">
                               <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
                                 {isEn ? 'Custom Title:' : 'عنوان دلخواه:'}
@@ -1041,6 +1268,8 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                           const activeImagicleRange: HomeImagicleTimeRange =
                             selectedImagicleRanges[def.widgetId] || '30d';
                           const customTitle = (selectedTitleOverrides[def.widgetId] || '').trim();
+                          const isImagicleLeaderboard =
+                            def.widgetId === 'imagicle_user_leaderboard';
 
                           onAddWidget(def, activeMode, activeSize, {
                             refreshIntervalSeconds:
@@ -1068,6 +1297,23 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                     ? { imagicleDepartment: activeImagicleDept }
                                     : {}),
                                   imagicleRange: activeImagicleRange,
+                                  ...(isImagicleLeaderboard
+                                    ? {
+                                        topLimit: selectedImagicleTopLimits[def.widgetId] ?? 10,
+                                        imagicleLeaderboardTab:
+                                          selectedImagicleTabs[def.widgetId] || 'callees',
+                                        imagicleShowUserCount:
+                                          selectedImagicleShowUserCount[def.widgetId] ?? true,
+                                        imagicleMinInbound:
+                                          selectedImagicleMinInbound[def.widgetId] ?? 3,
+                                        imagicleIncludeZeroCallUsers:
+                                          selectedImagicleIncludeZero[def.widgetId] ?? false,
+                                        imagicleShowDuration:
+                                          selectedImagicleShowDuration[def.widgetId] ?? true,
+                                        imagicleShowDepartment:
+                                          selectedImagicleShowDept[def.widgetId] ?? true,
+                                      }
+                                    : {}),
                                   ...(customTitle ? { titleOverride: customTitle } : {}),
                                 }
                               : {}),

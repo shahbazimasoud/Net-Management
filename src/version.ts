@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.581.0';
+export const APP_VERSION = '1.582.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.582.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن ویجت چندنمونه‌ای «رتبه‌بندی عملکرد کاربران ایمجیکل» به داشبورد با تنظیمات کامل تب، دپارتمان، تعداد کاربران و حداقل ورودی',
+    title_en: 'Add Multi-Instance Imagicle User Performance Leaderboard Dashboard Widget with Tab, Scope, User Count & Min Inbound Controls',
+    changes: [
+      'افزودن ویجت `imagicle_user_leaderboard` (رتبه‌بندی عملکرد کاربران ایمجیکل) به کاتالوگ ویجت‌های داشبورد (`HomeWidgetCatalogModal.tsx`)، سرویس تلمتری سرور (`server/homeDashboardService.ts`) و نمایشگر داشبورد (`HomeDashboardView.tsx`).',
+      'پشتیبانی کامل از انتخاب هر یک از ۴ تب رتبه‌بندی برای هر ویجت: پرتماس‌ترین ورودی‌ها (`callees`)، بیشترین تماس داخلی (`internal`)، بیشترین تماس بیرون سازمان (`external`) و بیشترین نرخ بی‌پاسخ (`missed`).',
+      'امکان تنظیم محدوده (کل سازمان یا واحد سازمانی خاص)، بازه زمانی (`امروز`، `دیروز`، ۷، ۳۰، ۹۰ و ۱۸۰ روز)، تعداد نفرات نمایشی (۵ تا ۵۰ نفر)، حداقل تماس ورودی (`Min Inbound`)، نمایش یا عدم نمایش تعداد کاربران، نمایش یا حذف اعضای بدون تماس، نمایش مدت مکالمه و نام واحد.',
+      'پشتیبانی از ۴ حالت نمایشی (جدول رتبه‌بندی با نوار پیشرفت، نمودار میله‌ای، دایره‌ای و کارت عددی KPI)، خروجی HTML و بهینه‌سازی واکشی اشتراکی چند ویجت هم‌زمان در بک‌اند.'
+    ],
+    changes_en: [
+      'Added the multi-instance `imagicle_user_leaderboard` widget across `src/types.ts`, `server/homeDashboardService.ts`, `HomeWidgetCatalogModal.tsx`, and `HomeDashboardView.tsx`.',
+      'Supports selecting any of the 4 leaderboard tabs per widget instance: Most Called / Inbound (`callees`), Top Internal Callers (`internal`), Top External Callers (`external`), and Highest Missed Rate (`missed`).',
+      'Includes per-widget configuration for scope (Whole Organization or specific Department), time window (Today, Yesterday, 7d, 30d, 90d, 180d), max rows (5–50), minimum inbound threshold, Show/Hide User Count toggle, Include Zero-Call Users toggle, Show Duration, Show Department, and custom title.',
+      'Supports all 4 chart modes (ranked Table with progress bars, Bar, Donut, and KPI Hero), HTML dashboard export, and shared backend snapshot deduplication across multiple Imagicle widgets.'
+    ]
+  },
   {
     version: '1.581.0',
     releaseDate: '2026-12-09',
