@@ -730,14 +730,18 @@ function parseImagicleTimestampMs(raw: unknown): number {
 }
 
 /**
- * Extracts HH:MM:SS time-of-day components from BB4 TIME columns such as:
- * - "14:25:10" / "14:25" / "142510"
+ * Extracts HH:MM:SS time-of-day components from BB4 TIME / TIME_BAND columns such as:
+ * - "14:25:10" / "14:25" / "14.25.10" / "142510" / "1425"
  * - "1899-12-30T14:25:10+03:30" (OLE / .NET DataSet zero-date time serialization)
+ * - "PT14H25M10S" / "P0DT14H25M10S" (.NET TimeSpan / XSD xs:duration serialization)
+ * - numeric seconds since midnight (e.g. 51910) or Excel fractional day (e.g. 0.5972)
+ * - time band strings (e.g. "09:00-10:00")
  */
-function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number } | null {
+export function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number } | null {
   const str = asStr(raw);
   if (!str) return null;
-  // .NET OLE zero-date time: 1899-12-30T14:25:10+03:30 or 1900-01-01T14:25:10
+
+  // 1. .NET OLE zero-date time: 1899-12-30T14:25:10+03:30 or 1900-01-01T14:25:10 or any ISO datetime
   const oleMatch = str.match(/^(?:1899-12-30|1900-01-01|0001-01-01)[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (oleMatch) {
     return {
@@ -746,8 +750,20 @@ function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number 
       s: Math.min(59, Number(oleMatch[3] || 0)),
     };
   }
-  // Plain HH:MM(:SS) with optional AM/PM
-  const hms = str.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?$/i);
+
+  // 2. XSD xs:duration / .NET TimeSpan: PT14H25M10S, PT9H5M, PT14H, P0DT14H25M10.5S
+  const xsdDur = str.match(/^P(?:\d+D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i);
+  if (xsdDur && (xsdDur[1] !== undefined || xsdDur[2] !== undefined || xsdDur[3] !== undefined)) {
+    const h = Number(xsdDur[1] || 0);
+    const m = Number(xsdDur[2] || 0);
+    const s = Math.floor(Number(xsdDur[3] || 0));
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59) {
+      return { h, m, s };
+    }
+  }
+
+  // 3. Plain HH:MM(:SS) or HH.MM(.SS) with optional AM/PM
+  const hms = str.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?$/i);
   if (hms) {
     let h = Number(hms[1]);
     const m = Number(hms[2]);
@@ -759,7 +775,18 @@ function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number 
       return { h, m, s };
     }
   }
-  // Compact HHMMSS (6 digits)
+
+  // 4. Time band e.g. "09:00-10:00" or "14:00 - 15:00"
+  const band = str.match(/^(\d{1,2}):(\d{2})\s*[-–]\s*\d{1,2}:\d{2}$/);
+  if (band) {
+    const h = Number(band[1]);
+    const m = Number(band[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return { h, m, s: 0 };
+    }
+  }
+
+  // 5. Compact HHMMSS (6 digits) or HHMM (4 digits)
   if (/^\d{6}$/.test(str)) {
     const h = Number(str.slice(0, 2));
     const m = Number(str.slice(2, 4));
@@ -768,16 +795,116 @@ function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number 
       return { h, m, s };
     }
   }
+  if (/^\d{4}$/.test(str)) {
+    const h = Number(str.slice(0, 2));
+    const m = Number(str.slice(2, 4));
+    if (h <= 23 && m <= 59) {
+      return { h, m, s: 0 };
+    }
+  }
+
+  // 6. Numeric seconds since midnight (0..86399) or Excel day fraction (0 < n < 1)
+  if (/^\d+(?:\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    if (num > 0 && num < 1) {
+      const totalSec = Math.round(num * 86400);
+      const h = Math.min(23, Math.floor(totalSec / 3600));
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      return { h, m, s };
+    }
+    if (Number.isInteger(num) && num >= 0 && num < 86400) {
+      if (num <= 23) {
+        // Bare hour integer (e.g. from HOUR column) — handled carefully; avoid confusing 0 with midnight unless explicit
+        return { h: num, m: 0, s: 0 };
+      }
+      const h = Math.min(23, Math.floor(num / 3600));
+      const m = Math.floor((num % 3600) / 60);
+      const s = num % 60;
+      return { h, m, s };
+    }
+  }
+
   return null;
+}
+
+function extractWallClockDateAndTz(raw: unknown): {
+  year: number;
+  month: number;
+  day: number;
+  tz: string;
+  isWallClockMidnight: boolean;
+} | null {
+  const s = asStr(raw);
+  if (!s) return null;
+  const ymd = s.match(
+    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?$/i
+  );
+  if (ymd) {
+    const year = Number(ymd[1]);
+    if (year < 2000) return null;
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const hh = Number(ymd[4] || 0);
+    const mm = Number(ymd[5] || 0);
+    const ss = Number(ymd[6] || 0);
+    const tz = ymd[8] || '';
+    const isWallClockMidnight = !ymd[4] || (hh === 0 && mm === 0 && ss === 0);
+    return { year, month, day, tz, isWallClockMidnight };
+  }
+  const dmy = s.match(
+    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/i
+  );
+  if (dmy) {
+    const year = Number(dmy[3]);
+    if (year < 2000) return null;
+    const p1 = Number(dmy[1]);
+    const p2 = Number(dmy[2]);
+    const day = p2 > 12 && p1 <= 12 ? p2 : p1;
+    const month = p2 > 12 && p1 <= 12 ? p1 : p2;
+    const hh = Number(dmy[4] || 0);
+    const mm = Number(dmy[5] || 0);
+    const ss = Number(dmy[6] || 0);
+    const isWallClockMidnight = !dmy[4] || (hh === 0 && mm === 0 && ss === 0);
+    return { year, month, day, tz: '', isWallClockMidnight };
+  }
+  return null;
+}
+
+function combineWallClockDateAndTimeMs(
+  datePart: { year: number; month: number; day: number; tz: string },
+  tod: { h: number; m: number; s: number }
+): number {
+  const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+  if (datePart.tz) {
+    const iso = `${datePart.year}-${pad2(datePart.month)}-${pad2(datePart.day)}T${pad2(tod.h)}:${pad2(tod.m)}:${pad2(tod.s)}${datePart.tz}`;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed > 946_684_800_000) return parsed;
+  }
+  return new Date(datePart.year, datePart.month - 1, datePart.day, tod.h, tod.m, tod.s, 0).getTime();
 }
 
 /**
  * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows,
  * handling both combined timestamps (UTC_DT / StartTime / DateTimeOrigination) and
- * split BB4 DATE + TIME columns (including .NET 1899-12-30THH:MM:SS TIME serialization).
+ * split BB4 DATE + TIME columns (including .NET 1899-12-30THH:MM:SS and PT..H..M..S TIME serialization)
+ * without losing time-of-day or shifting calendar dates across timezone boundaries.
  */
-function extractCallStartTimestampMs(raw: any): number {
+export function extractCallStartTimestampMs(raw: any): number {
   if (!raw || typeof raw !== 'object') return NaN;
+
+  const separateTimeRaw = getFieldCI(raw, [
+    'time',
+    'time_2',
+    'callTime',
+    'ora',
+    'oraChiamata',
+    'oraInizio',
+    'time_band',
+    'timeBand',
+    'hour',
+  ]);
+  const separateTod = extractTimeOfDayParts(separateTimeRaw);
 
   // 1. Check dedicated combined date+time fields first (UTC_DT is Imagicle BB4's canonical combined timestamp)
   const combinedRaw = getFieldCI(raw, [
@@ -803,16 +930,18 @@ function extractCallStartTimestampMs(raw: any): number {
   ]);
   const combinedMs = parseImagicleTimestampMs(combinedRaw);
   if (Number.isFinite(combinedMs) && combinedMs > 946_684_800_000) {
-    // Check if combinedRaw had midnight 00:00:00 while a separate TIME column carries the actual time of day
+    // Check wall-clock midnight directly from the raw string (not shifted by server UTC offset!)
+    const wall = extractWallClockDateAndTz(combinedRaw);
     const d = new Date(combinedMs);
-    const isMidnight = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
-    if (isMidnight) {
-      const timeRaw = getFieldCI(raw, ['time', 'time_2', 'callTime', 'ora', 'oraChiamata', 'oraInizio']);
-      const tod = extractTimeOfDayParts(timeRaw);
-      if (tod && (tod.h > 0 || tod.m > 0 || tod.s > 0)) {
-        d.setHours(tod.h, tod.m, tod.s, 0);
-        return d.getTime();
+    const isMidnight = wall
+      ? wall.isWallClockMidnight
+      : d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+    if (isMidnight && separateTod && (separateTod.h > 0 || separateTod.m > 0 || separateTod.s > 0)) {
+      if (wall) {
+        return combineWallClockDateAndTimeMs(wall, separateTod);
       }
+      d.setHours(separateTod.h, separateTod.m, separateTod.s, 0);
+      return d.getTime();
     }
     return combinedMs;
   }
@@ -828,18 +957,18 @@ function extractCallStartTimestampMs(raw: any): number {
     'dataInizio',
     'callDay',
   ]);
-  const timeRaw = getFieldCI(raw, [
-    'time',
-    'time_2',
-    'callTime',
-    'startTime',
-    'ora',
-    'oraChiamata',
-    'oraInizio',
-  ]);
+  const timeRaw = separateTimeRaw || getFieldCI(raw, ['startTime']);
+  const tod = separateTod || extractTimeOfDayParts(timeRaw);
+  const wallDate = extractWallClockDateAndTz(dateRaw);
+  if (wallDate) {
+    if (tod) {
+      return combineWallClockDateAndTimeMs(wallDate, tod);
+    }
+    const ms = parseImagicleTimestampMs(dateRaw);
+    if (Number.isFinite(ms) && ms > 946_684_800_000) return ms;
+  }
   const dateMs = parseImagicleTimestampMs(dateRaw);
   if (Number.isFinite(dateMs) && dateMs > 946_684_800_000) {
-    const tod = extractTimeOfDayParts(timeRaw);
     if (tod) {
       const d = new Date(dateMs);
       d.setHours(tod.h, tod.m, tod.s, 0);

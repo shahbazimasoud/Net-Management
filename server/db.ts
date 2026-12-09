@@ -21301,6 +21301,8 @@ export async function upsertImagicleCallRecordsInDb(
                  CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
                )
                ON CONFLICT (id) DO UPDATE SET
+                 started_at = EXCLUDED.started_at,
+                 started_at_ms = EXCLUDED.started_at_ms,
                  duration_sec = EXCLUDED.duration_sec,
                  ring_duration_sec = EXCLUDED.ring_duration_sec,
                  caller_name = COALESCE(NULLIF(EXCLUDED.caller_name, ''), imagicle_call_records.caller_name),

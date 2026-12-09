@@ -988,6 +988,92 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     }));
   }, [snapshot]);
 
+  // Compute accurate local-timezone 24h distribution & Peak Call Hour so browser TZ matches call timestamps
+  // and respects active department filters (falling back to server aggregate when totalCalls > recentCalls cap).
+  const effectiveHourlyView = useMemo(() => {
+    if (!snapshot) {
+      return {
+        buckets: [] as ImagicleOverviewSnapshot['hourlyDistribution'],
+        peakHour: null as { hour: number; label: string; rangeLabel: string; totalCalls: number } | null,
+      };
+    }
+
+    const fmtHourRange = (h: number) => {
+      const start = `${String(h).padStart(2, '0')}:00`;
+      const end = `${String((h + 1) % 24).padStart(2, '0')}:00`;
+      return `${start} – ${end}`;
+    };
+
+    const sourceCalls = selectedDepartment
+      ? snapshot.recentCalls.filter(
+          (c) =>
+            c.ownerDepartment === selectedDepartment ||
+            c.callerDepartment === selectedDepartment ||
+            c.calleeDepartment === selectedDepartment
+        )
+      : snapshot.recentCalls;
+
+    const useLocalBuckets =
+      sourceCalls.length > 0 &&
+      (Boolean(selectedDepartment) ||
+        sourceCalls.length >= snapshot.summary.totalCalls ||
+        !snapshot.summary.peakHour ||
+        snapshot.summary.peakHour.hour === 0);
+
+    if (useLocalBuckets) {
+      const buckets = Array.from({ length: 24 }, (_, hour) => ({
+        hour,
+        label: `${String(hour).padStart(2, '0')}:00`,
+        totalCalls: 0,
+        answeredCalls: 0,
+        missedCalls: 0,
+        internalCalls: 0,
+        externalCalls: 0,
+      }));
+      for (const c of sourceCalls) {
+        const dt = new Date(c.startedAtMs || Date.parse(c.startedAt));
+        const hr = dt.getHours();
+        if (!Number.isFinite(hr) || hr < 0 || hr > 23) continue;
+        const b = buckets[hr];
+        b.totalCalls += 1;
+        if (c.status === 'answered') b.answeredCalls += 1;
+        else b.missedCalls += 1;
+        if (c.scope === 'internal') b.internalCalls += 1;
+        else b.externalCalls += 1;
+      }
+      const best = [...buckets].sort((a, b) => b.totalCalls - a.totalCalls)[0];
+      if (best && best.totalCalls > 0) {
+        return {
+          buckets,
+          peakHour: {
+            hour: best.hour,
+            label: best.label,
+            rangeLabel: fmtHourRange(best.hour),
+            totalCalls: best.totalCalls,
+          },
+        };
+      }
+    }
+
+    const srvBuckets = snapshot.hourlyDistribution || [];
+    const srvBest =
+      snapshot.summary.peakHour && snapshot.summary.peakHour.totalCalls > 0
+        ? snapshot.summary.peakHour
+        : [...srvBuckets].sort((a, b) => b.totalCalls - a.totalCalls)[0] || null;
+    return {
+      buckets: srvBuckets,
+      peakHour:
+        srvBest && srvBest.totalCalls > 0
+          ? {
+              hour: srvBest.hour,
+              label: srvBest.label,
+              rangeLabel: fmtHourRange(srvBest.hour),
+              totalCalls: srvBest.totalCalls,
+            }
+          : null,
+    };
+  }, [snapshot, selectedDepartment]);
+
   const filteredUserDetailCalls = useMemo(() => {
     if (!userDetail) return [];
     const uq = userCallFilter.trim().toLowerCase();
@@ -2035,12 +2121,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 <span>{isEn ? 'Peak Call Hour' : 'ساعت اوج تماس‌ها'}</span>
                 <TrendingUp className="w-4 h-4 text-cyan-500" />
               </div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-cyan-500">
-                {snapshot.summary.peakHour ? snapshot.summary.peakHour.label : '—'}
+              <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-cyan-500" dir="ltr">
+                {effectiveHourlyView.peakHour ? effectiveHourlyView.peakHour.rangeLabel : '—'}
               </div>
               <div className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
-                {snapshot.summary.peakHour
-                  ? `${snapshot.summary.peakHour.totalCalls.toLocaleString()} ${isEn ? 'calls in hour' : 'تماس در این ساعت'}`
+                {effectiveHourlyView.peakHour
+                  ? `${effectiveHourlyView.peakHour.totalCalls.toLocaleString()} ${isEn ? 'calls in hour' : 'تماس در این ساعت'}`
                   : snapshot.summary.totalCost > 0
                   ? `${isEn ? 'Cost:' : 'هزینه:'} ${snapshot.summary.totalCost.toFixed(2)}`
                   : isEn
@@ -2229,10 +2315,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               <div className="space-y-1.5">
                 <div className="h-28 flex items-end gap-1 pt-2">
                   {(() => {
-                    const maxH = Math.max(1, ...snapshot.hourlyDistribution.map((h) => h.totalCalls));
-                    return snapshot.hourlyDistribution.map((h) => {
+                    const maxH = Math.max(1, ...effectiveHourlyView.buckets.map((h) => h.totalCalls));
+                    return effectiveHourlyView.buckets.map((h) => {
                       const pct = Math.max(4, Math.round((h.totalCalls / maxH) * 100));
-                      const isPeak = snapshot.summary.peakHour?.hour === h.hour && h.totalCalls > 0;
+                      const isPeak = effectiveHourlyView.peakHour?.hour === h.hour && h.totalCalls > 0;
                       return (
                         <div
                           key={h.hour}

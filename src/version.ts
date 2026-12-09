@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.8';
+export const APP_VERSION = '1.577.9';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.9',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'رفع باگ نمایش صفر در «ساعت اوج تماس‌ها» و پشتیبانی کامل از فرمت‌های زمان BB4 و منطقه زمانی محلی در ایمجیکل',
+    title_en: 'Fix Peak Call Hour Showing 0/00:00 via Full BB4 TIME Format Parsing, Upsert Timestamp Healing & Local Timezone Bucketing',
+    changes: [
+      'ارتقای کامل پارسر زمان (`extractTimeOfDayParts` و `extractCallStartTimestampMs` در `server/imagicleService.ts`): پشتیبانی از فرمت‌های `.NET TimeSpan / xs:duration` (مانند `PT14H25M10S`)، فرمت OLE (`1899-12-30THH:MM:SS`)، `HH:MM:SS`، `HH.MM`، `HHMM`، ثانیه از نیمه‌شب، کسر روز اکسل و `TIME_BAND` همراه با ترکیب امن تاریخ و زمان با حفظ دقیق منطقه زمانی (`+03:30`) بدون جابجایی روز یا صفر شدن ساعت.',
+      'به‌روزرسانی `started_at` و `started_at_ms` در دستور `ON CONFLICT DO UPDATE` جدول `imagicle_call_records` (`server/db.ts`) تا رکوردهای قبلی ذخیره‌شده با ساعت نیمه‌شب در همگام‌سازی بعدی ترمیم شوند.',
+      'محاسبه دقیق ساعت اوج تماس‌ها (`ساعت اوج تماس‌ها` به‌صورت بازه خوانا مانند `10:00 – 11:00`) و نمودار ۲۴ ساعته بر اساس منطقه زمانی محلی مرورگر و فیلتر دپارتمان فعال در `VoipImagicleView.tsx`.'
+    ],
+    changes_en: [
+      'Upgraded `extractTimeOfDayParts` and `extractCallStartTimestampMs` (`server/imagicleService.ts`) to parse all Imagicle BB4 TIME formats including `.NET TimeSpan / xs:duration` (`PT14H25M10S`), OLE zero-date (`1899-12-30THH:MM:SS`), `HH:MM:SS`, `HH.MM`, `HHMM`, seconds-since-midnight, Excel day fractions, and `TIME_BAND`, combining wall-clock DATE + TIME without UTC offset day/midnight corruption.',
+      'Updated `ON CONFLICT DO UPDATE` in `upsertImagicleCallRecordsInDb` (`server/db.ts`) to refresh `started_at` and `started_at_ms` so previously stored midnight timestamps heal cleanly on sync.',
+      'Added browser-local-timezone Peak Call Hour (`HH:00 – HH:00`) and 24-hour distribution calculation in `VoipImagicleView.tsx` (also adapting to active department filters).'
+    ]
+  },
   {
     version: '1.577.8',
     releaseDate: '2026-12-09',
