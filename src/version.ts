@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.579.0';
+export const APP_VERSION = '1.580.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.580.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن بخش «رتبه‌بندی عملکرد واحدهای سازمانی» در صفحه تحلیل تماس‌های ایمجیکل',
+    title_en: 'Add Department Performance Leaderboards Section to Imagicle Call Analytics',
+    changes: [
+      'افزودن کارت «رتبه‌بندی عملکرد واحدهای سازمانی (Department Performance Leaderboards)» مشابه رتبه‌بندی عملکرد کاربران در صفحه Imagicle.',
+      'پشتیبانی از ۶ تب مقایسه عملکرد واحدها: پرتماس‌ترین واحدها، بیشترین ورودی بیرون سازمان، بیشترین تماس داخلی، بیشترین خروجی بیرون سازمان، بیشترین نرخ بی‌پاسخ (با تنظیم حداقل تعداد تماس) و بیشترین مدت مکالمه.',
+      'نمایش نشان رتبه‌های برتر، نوار پیشرفت نسبی، تعداد اعضا، نرخ پاسخ‌گویی، میانگین مدت مکالمه، لینک بررسی فعال‌ترین کاربر هر واحد و فیلتر یک‌کلیکی داشبورد روی واحد انتخاب‌شده.'
+    ],
+    changes_en: [
+      'Added a dedicated "Department Performance Leaderboards" section mirroring User Performance Leaderboards in the Imagicle Call Analytics view.',
+      'Supports 6 performance ranking tabs: Most Active, Top External Inbound, Top Internal, Top External Outbound, Highest Missed Ratio (with configurable minimum calls threshold), and Longest Talk Time.',
+      'Displays top-3 rank badges, relative progress bars, member count, answer rate, average duration, quick Top User 360° inspector button, and one-click department dashboard filtering.'
+    ]
+  },
   {
     version: '1.579.0',
     releaseDate: '2026-12-09',

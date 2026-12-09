@@ -83,6 +83,7 @@ interface VoipImagicleViewProps {
 }
 
 type LeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
+type DepartmentLeaderboardTab = 'total' | 'inbound' | 'internal' | 'external' | 'missed' | 'duration';
 type ChartVisualMode = 'bar' | 'line';
 type DirectorySortKey =
   | 'totalCalls'
@@ -527,9 +528,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
   // Local interactive UI states (preserved across tab switches when sticky-mounted)
   const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardTab>('callees');
+  const [deptLeaderboardTab, setDeptLeaderboardTab] = useState<DepartmentLeaderboardTab>('total');
   const [weeklyChartMode, setWeeklyChartMode] = useState<ChartVisualMode>('bar');
   const [dailyChartMode, setDailyChartMode] = useState<ChartVisualMode>('line');
   const [minMissedDenominator, setMinMissedDenominator] = useState<number>(2);
+  const [minDeptMissedDenominator, setMinDeptMissedDenominator] = useState<number>(2);
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentTableSearch, setDepartmentTableSearch] = useState('');
   const [usersTableSearch, setUsersTableSearch] = useState('');
@@ -985,6 +988,64 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       )
       .slice(0, maxRows);
   }, [snapshot, leaderboardTab, selectedDepartment, minMissedDenominator, qLower]);
+
+  const activeDepartmentLeaderboardRows = useMemo(() => {
+    if (!snapshot) return [];
+    let base = [...snapshot.departmentStats];
+    if (qLower) {
+      base = base.filter(
+        (d) =>
+          d.department.toLowerCase().includes(qLower) ||
+          (d.topUserName || '').toLowerCase().includes(qLower)
+      );
+    }
+    if (deptLeaderboardTab === 'missed') {
+      base = base
+        .filter((d) => d.totalCalls >= minDeptMissedDenominator && d.missedCalls > 0)
+        .sort(
+          (a, b) =>
+            b.missedRatePct - a.missedRatePct ||
+            b.missedCalls - a.missedCalls ||
+            b.totalCalls - a.totalCalls
+        );
+    } else if (deptLeaderboardTab === 'inbound') {
+      base.sort(
+        (a, b) =>
+          b.externalInboundCalls - a.externalInboundCalls ||
+          b.totalCalls - a.totalCalls ||
+          a.department.localeCompare(b.department)
+      );
+    } else if (deptLeaderboardTab === 'internal') {
+      base.sort(
+        (a, b) =>
+          b.internalCalls - a.internalCalls ||
+          b.totalCalls - a.totalCalls ||
+          a.department.localeCompare(b.department)
+      );
+    } else if (deptLeaderboardTab === 'external') {
+      base.sort(
+        (a, b) =>
+          b.externalOutboundCalls - a.externalOutboundCalls ||
+          b.totalCalls - a.totalCalls ||
+          a.department.localeCompare(b.department)
+      );
+    } else if (deptLeaderboardTab === 'duration') {
+      base.sort(
+        (a, b) =>
+          b.totalDurationSec - a.totalDurationSec ||
+          b.totalCalls - a.totalCalls ||
+          a.department.localeCompare(b.department)
+      );
+    } else {
+      base.sort(
+        (a, b) =>
+          b.totalCalls - a.totalCalls ||
+          b.answeredCalls - a.answeredCalls ||
+          a.department.localeCompare(b.department)
+      );
+    }
+    return base.slice(0, 20);
+  }, [snapshot, deptLeaderboardTab, minDeptMissedDenominator, qLower]);
 
   const rankedWeeks = useMemo(() => {
     if (!snapshot) return [];
@@ -2595,6 +2656,295 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Department Performance Leaderboards */}
+          <div className={`rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-sky-500 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold">
+                    {isEn
+                      ? 'Department Performance Leaderboards (Click Any Unit to Filter)'
+                      : 'رتبه‌بندی عملکرد واحدهای سازمانی (برای فیلتر داشبورد روی واحد کلیک کنید)'}
+                  </h2>
+                  <FieldInfoTooltip
+                    isEn={isEn}
+                    isLightMode={isLightMode}
+                    title={isEn ? 'Department Performance Leaderboards' : 'رتبه‌بندی عملکرد واحدهای سازمانی'}
+                    infoWhatEn="Ranks organizational departments side-by-side by total call volume, external inbound/outbound load, internal collaboration, missed-call ratio, and talk duration."
+                    infoWhatFa="واحدهای سازمانی (Department) را بر اساس حجم کل تماس، تماس ورودی و خروجی بیرون سازمان، تماس‌های داخلی، نرخ بی‌پاسخ و مدت مکالمه رتبه‌بندی و مقایسه می‌کند."
+                    infoWhyEn="Helps IT and management quickly identify overloaded teams, high missed-call departments, and top-performing units across the selected time window."
+                    infoWhyFa="به مدیران کمک می‌کند واحدهای پرکار، بخش‌هایی با بیشترین تماس بی‌پاسخ و واحدهای دارای بیشترین حجم مکالمه را در بازه زمانی انتخابی به سرعت شناسایی کنند."
+                    infoExampleEn="Switch to 'Highest Missed Ratio' with Min Calls ≥ 5 to pinpoint units needing call-queue or staffing attention."
+                    infoExampleFa="با انتخاب تب «بیشترین نرخ بی‌پاسخ» و حداقل تماس ۵، واحدهایی که نیاز به بررسی صف تماس دارند بلافاصله مشخص می‌شوند."
+                  />
+                </div>
+                <p className={`text-xs ${mutedCls}`}>
+                  {isEn
+                    ? 'Compare departmental call workload, answer efficiency, internal/external mix, and unanswered ratios.'
+                    : 'مقایسه عملکرد واحدها بر اساس حجم کل تماس، نرخ پاسخ‌گویی، تماس‌های داخلی و برون‌سازمانی و درصد بی‌پاسخ.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className={`flex flex-wrap items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
+                  {(
+                    [
+                      {
+                        id: 'total',
+                        icon: BarChart3,
+                        en: 'Most Active',
+                        fa: 'پرتماس‌ترین واحدها',
+                      },
+                      {
+                        id: 'inbound',
+                        icon: PhoneIncoming,
+                        en: 'Top Ext Inbound',
+                        fa: 'بیشترین ورودی بیرون',
+                      },
+                      {
+                        id: 'internal',
+                        icon: Users,
+                        en: 'Top Internal',
+                        fa: 'بیشترین تماس داخلی',
+                      },
+                      {
+                        id: 'external',
+                        icon: PhoneOutgoing,
+                        en: 'Top Ext Outbound',
+                        fa: 'بیشترین خروجی بیرون',
+                      },
+                      {
+                        id: 'missed',
+                        icon: PhoneMissed,
+                        en: 'Highest Missed Ratio',
+                        fa: 'بیشترین نرخ بی‌پاسخ',
+                      },
+                      {
+                        id: 'duration',
+                        icon: Clock,
+                        en: 'Longest Talk Time',
+                        fa: 'بیشترین مدت مکالمه',
+                      },
+                    ] as const
+                  ).map((t) => {
+                    const Icon = t.icon;
+                    const active = deptLeaderboardTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setDeptLeaderboardTab(t.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
+                          active
+                            ? t.id === 'missed'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-sky-600 text-white'
+                            : isLightMode
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{isEn ? t.en : t.fa}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {deptLeaderboardTab === 'missed' && (
+                  <select
+                    aria-label={isEn ? 'Minimum department calls' : 'حداقل تماس واحد'}
+                    value={minDeptMissedDenominator}
+                    onChange={(e) => setMinDeptMissedDenominator(Number(e.target.value) || 1)}
+                    className={inputCls}
+                  >
+                    <option value={1}>{isEn ? 'Min Calls ≥ 1' : 'حداقل تماس ≥ ۱'}</option>
+                    <option value={2}>{isEn ? 'Min Calls ≥ 2' : 'حداقل تماس ≥ ۲'}</option>
+                    <option value={5}>{isEn ? 'Min Calls ≥ 5' : 'حداقل تماس ≥ ۵'}</option>
+                    <option value={10}>{isEn ? 'Min Calls ≥ 10' : 'حداقل تماس ≥ ۱۰'}</option>
+                    <option value={20}>{isEn ? 'Min Calls ≥ 20' : 'حداقل تماس ≥ ۲۰'}</option>
+                  </select>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
+                    <th className="py-2.5 text-start font-semibold">#</th>
+                    <th className="py-2.5 text-start font-semibold">{isEn ? 'Department' : 'واحد سازمانی'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Members' : 'اعضا'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Total Calls' : 'کل تماس'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Answered (Rate)' : 'پاسخ‌داده‌شده (نرخ)'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Internal' : 'داخلی'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Ext Out / In' : 'خروجی / ورودی بیرون'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Talk Duration' : 'زمان مکالمه'}</th>
+                    <th className="py-2.5 text-start font-semibold ps-3">{isEn ? 'Top User' : 'فعال‌ترین کاربر'}</th>
+                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Filter' : 'فیلتر'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/20">
+                  {activeDepartmentLeaderboardRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className={`py-8 text-center ${mutedCls}`}>
+                        {isEn
+                          ? 'No matching departments in this performance ranking.'
+                          : 'واحد سازمانی با این شرایط در این رتبه‌بندی یافت نشد.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    activeDepartmentLeaderboardRows.map((d, idx) => {
+                      const isSelected = selectedDepartment === d.department;
+                      const answerRatePct =
+                        d.totalCalls > 0 ? Math.round((d.answeredCalls / d.totalCalls) * 1000) / 10 : 0;
+                      const metricVal = (item: ImagicleDepartmentSummary) =>
+                        deptLeaderboardTab === 'missed'
+                          ? item.missedRatePct
+                          : deptLeaderboardTab === 'inbound'
+                          ? item.externalInboundCalls
+                          : deptLeaderboardTab === 'internal'
+                          ? item.internalCalls
+                          : deptLeaderboardTab === 'external'
+                          ? item.externalOutboundCalls
+                          : deptLeaderboardTab === 'duration'
+                          ? item.totalDurationSec
+                          : item.totalCalls;
+                      const maxMetric = Math.max(1, metricVal(activeDepartmentLeaderboardRows[0]));
+                      const barPct = Math.min(100, Math.round((metricVal(d) / maxMetric) * 100));
+                      const rankCls =
+                        idx === 0
+                          ? isLightMode
+                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : idx === 1
+                          ? isLightMode
+                            ? 'bg-slate-200 text-slate-700 border-slate-300'
+                            : 'bg-slate-500/25 text-slate-200 border-slate-400/40'
+                          : idx === 2
+                          ? isLightMode
+                            ? 'bg-orange-100 text-orange-800 border-orange-300'
+                            : 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                          : isLightMode
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-white/5 text-slate-400 border-white/10';
+                      return (
+                        <tr
+                          key={d.department}
+                          onClick={() =>
+                            setImagicleSelection({
+                              selectedDepartment: isSelected ? '' : d.department,
+                            })
+                          }
+                          className={`cursor-pointer transition ${
+                            isSelected
+                              ? isLightMode
+                                ? 'bg-sky-100/80'
+                                : 'bg-sky-500/15'
+                              : isLightMode
+                              ? 'hover:bg-sky-50/70'
+                              : 'hover:bg-white/5'
+                          }`}
+                        >
+                          <td className="py-2.5">
+                            <span
+                              className={`inline-flex items-center justify-center min-w-[26px] px-1.5 py-0.5 rounded-md border font-mono tabular-nums text-[11px] font-bold ${rankCls}`}
+                            >
+                              {idx + 1}
+                            </span>
+                          </td>
+                          <td className="py-2.5 min-w-[160px]">
+                            <div className="font-semibold">{d.department}</div>
+                            <div className={`mt-1 h-1.5 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-200' : 'bg-slate-800'}`}>
+                              <div
+                                className={`h-full ${deptLeaderboardTab === 'missed' ? 'bg-rose-500' : 'bg-sky-500'}`}
+                                style={{ width: `${barPct}%` }}
+                              />
+                            </div>
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums">{d.userCount.toLocaleString()}</td>
+                          <td className="py-2.5 text-end font-mono tabular-nums font-bold">
+                            {d.totalCalls.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums text-emerald-500 font-medium">
+                            {d.answeredCalls.toLocaleString()} ({answerRatePct}%)
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums">
+                            <span className={d.missedCalls > 0 ? 'text-rose-500 font-semibold' : mutedCls}>
+                              {d.missedCalls.toLocaleString()} ({d.missedRatePct}%)
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums text-sky-500 font-semibold">
+                            {d.internalCalls.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums whitespace-nowrap">
+                            <span className="text-violet-500 font-semibold">
+                              {d.externalOutboundCalls.toLocaleString()}
+                            </span>
+                            <span className={mutedCls}> / </span>
+                            <span className="text-emerald-500 font-semibold">
+                              {d.externalInboundCalls.toLocaleString()}
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-end font-mono tabular-nums whitespace-nowrap">
+                            <div>{formatDuration(d.totalDurationSec, isEn)}</div>
+                            {d.avgDurationSec > 0 && (
+                              <div className={`text-[10px] ${mutedCls}`}>
+                                {isEn ? 'avg' : 'میانگین'} {formatDuration(d.avgDurationSec, isEn)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 ps-3">
+                            {d.topUserKey ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openUserInspector(d.topUserKey);
+                                }}
+                                className="text-sky-500 hover:underline font-medium cursor-pointer"
+                              >
+                                {d.topUserName}
+                              </button>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-2.5 text-end">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setImagicleSelection({
+                                  selectedDepartment: isSelected ? '' : d.department,
+                                });
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-500'
+                                  : 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-500'
+                              }`}
+                            >
+                              {isSelected
+                                ? isEn
+                                  ? 'Clear Filter'
+                                  : 'حذف فیلتر'
+                                : isEn
+                                ? 'Filter Unit'
+                                : 'فیلتر واحد'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
