@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.583.0';
+export const APP_VERSION = '1.583.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.583.1',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'بهبود چیدمان هدر صفحه دارایی‌های ManageEngine و انتقال نوار ابزار به ردیف زیر عنوان',
+    title_en: 'Refine ManageEngine Assets Header Layout with Dedicated Toolbar Row Below Title',
+    changes: [
+      'چیدمان هدر صفحه دارایی‌های ManageEngine به‌گونه‌ای اصلاح شد که عنوان «ManageEngine — دارایی‌ها» و توضیح زیر آن به‌صورت تمام‌عرض در ردیف بالا قرار بگیرند.',
+      'تمامی کنترل‌های هم‌ردیف (انتخاب کانکتور، تازه‌سازی، همگام‌سازی دستی، انتخاب ستون‌ها، خروجی HTML/CSV/چاپ و دکمه تیکتینگ) به یک ردیف منظم در زیر عنوان منتقل شدند.'
+    ],
+    changes_en: [
+      'Updated the ManageEngine Assets header layout so the title and subtitle span cleanly across the top row.',
+      'Moved the connector selector, reload, manual sync, export column picker, HTML/CSV/Print actions, and Ticketing shortcut onto a dedicated toolbar row directly beneath the header text.'
+    ]
+  },
   {
     version: '1.583.0',
     releaseDate: '2026-12-09',

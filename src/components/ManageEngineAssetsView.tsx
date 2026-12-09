@@ -1510,8 +1510,8 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
     >
       {/* Top Header & Global Toolbar */}
       <div className={`rounded-xl border p-4 sm:p-5 ${surfaceBg}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1 min-w-0">
+        <div className="flex flex-col gap-3.5">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
               <Boxes className="w-6 h-6 text-teal-500 shrink-0" />
               <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
@@ -1523,14 +1523,18 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                 </span>
               )}
             </div>
-            <p className={`text-xs ${textMuted}`}>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
               {isEn
                 ? 'Live CMDB & Asset Register from ServiceDesk Plus — search by user holdings, asset type owners, or asset tag custody history with instant HTML & Print reports.'
                 : 'نمای جامع دارایی‌های ثبت‌شده در ServiceDesk Plus — جستجو بر اساس کاربر، نوع دارایی (مشاهده دارندگان) و ردیابی کد دارایی (سوابق تحویل) با خروجی فوری HTML، CSV و چاپ.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            className={`flex flex-wrap items-center gap-2 pt-3 border-t ${
+              isLightMode ? 'border-slate-200/70' : 'border-slate-800/70'
+            }`}
+          >
             <select
               value={selectedConnectorId}
               onChange={(e) => setSelectedConnectorId(e.target.value)}
@@ -1629,7 +1633,7 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                   {exportColsOpen && (
                     <div
                       className={`absolute top-full mt-1.5 ${
-                        isEn ? 'right-0' : 'left-0'
+                        isEn ? 'left-0' : 'right-0'
                       } z-50 w-72 sm:w-80 rounded-xl border shadow-2xl p-3 space-y-2.5 ${
                         isLightMode
                           ? 'bg-white border-slate-200 text-slate-900'
