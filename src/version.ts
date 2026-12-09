@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.9';
+export const APP_VERSION = '1.578.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.578.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن کادر جستجوی اختصاصی برای جدول‌های کاربران و داخلی‌ها، ریز مکالمات اخیر و واحدهای سازمانی (Department) در ایمجیکل',
+    title_en: 'Add Dedicated Search Bars for Organization Users/Extensions, Detailed Call Records, and Department Analytics Tables in Imagicle',
+    changes: [
+      'افزودن کادر جستجوی مجزا با دکمه پاک‌سازی سریع در بخش «گزارش تماس‌ها بر اساس واحد سازمانی (Department)» برای فیلتر آنی بر اساس نام واحد سازمانی و فعال‌ترین کاربر.',
+      'افزودن کادر جستجوی اختصاصی در بخش «فهرست کامل کاربران و داخلی‌ها» با قابلیت فیلتر هم‌زمان بر اساس نام کاربر، نام کاربری، شماره داخلی و واحد سازمانی.',
+      'افزودن کادر جستجوی اختصاصی در بخش «ریز مکالمات اخیر» با قابلیت جستجو بر اساس تماس‌گیرنده، مخاطب/مقصد، شماره تلفن، واحد سازمانی، ترانک، مسیر (داخلی/خروجی/ورودی) و وضعیت پاسخ.',
+      'همگام‌سازی کامل با جستجوی سراسری صفحه، تم روشن و تیره و دوزبانگی کامل فارسی/انگلیسی.'
+    ],
+    changes_en: [
+      'Added a dedicated inline search input with quick clear button in the "Department / Organizational Unit Analytics" card to filter departments and top users instantly.',
+      'Added a dedicated inline search input in the "Organization Extensions & Users" directory table to filter by user name, username, extension numbers, and department.',
+      'Added a dedicated inline search input in the "Detailed Call Records" table to filter by caller/callee name or number, department, trunk, direction, and call status.',
+      'Fully synchronized cumulatively with the global search bar, Light/Dark themes, and strict EN/FA localization.'
+    ]
+  },
   {
     version: '1.577.9',
     releaseDate: '2026-12-09',

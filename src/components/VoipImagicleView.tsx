@@ -531,6 +531,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [dailyChartMode, setDailyChartMode] = useState<ChartVisualMode>('line');
   const [minMissedDenominator, setMinMissedDenominator] = useState<number>(2);
   const [searchQuery, setSearchQuery] = useState('');
+  const [departmentTableSearch, setDepartmentTableSearch] = useState('');
+  const [usersTableSearch, setUsersTableSearch] = useState('');
+  const [recentCallsSearch, setRecentCallsSearch] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'all' | 'internal' | 'outbound' | 'inbound'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'answered' | 'missed'>('all');
   const [directorySortKey, setDirectorySortKey] = useState<DirectorySortKey>('totalCalls');
@@ -855,29 +858,72 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   // Filtered datasets
   const selectedDepartment = cacheState.selectedDepartment;
   const qLower = searchQuery.trim().toLowerCase();
+  const deptSearchLower = departmentTableSearch.trim().toLowerCase();
+  const usersSearchLower = usersTableSearch.trim().toLowerCase();
+  const callsSearchLower = recentCallsSearch.trim().toLowerCase();
+
+  const filteredDepartments = useMemo(() => {
+    if (!snapshot) return [];
+    const matchesDeptTerm = (d: ImagicleDepartmentSummary, term: string) =>
+      d.department.toLowerCase().includes(term) ||
+      (d.topUserName || '').toLowerCase().includes(term);
+
+    return snapshot.departmentStats.filter((d) => {
+      if (qLower && !matchesDeptTerm(d, qLower)) return false;
+      if (deptSearchLower && !matchesDeptTerm(d, deptSearchLower)) return false;
+      return true;
+    });
+  }, [snapshot, qLower, deptSearchLower]);
 
   const filteredUsers = useMemo(() => {
     if (!snapshot) return [];
+    const matchesUserTerm = (u: ImagicleUserSummary, term: string) =>
+      u.displayName.toLowerCase().includes(term) ||
+      u.username.toLowerCase().includes(term) ||
+      u.primaryExtension.toLowerCase().includes(term) ||
+      u.department.toLowerCase().includes(term) ||
+      u.extensions.some((ex) => ex.toLowerCase().includes(term));
+
     const list = snapshot.users.filter((u) => {
       if (selectedDepartment && u.department !== selectedDepartment) return false;
-      if (!qLower) return true;
-      return (
-        u.displayName.toLowerCase().includes(qLower) ||
-        u.username.toLowerCase().includes(qLower) ||
-        u.primaryExtension.toLowerCase().includes(qLower) ||
-        u.department.toLowerCase().includes(qLower) ||
-        u.extensions.some((ex) => ex.toLowerCase().includes(qLower))
-      );
+      if (qLower && !matchesUserTerm(u, qLower)) return false;
+      if (usersSearchLower && !matchesUserTerm(u, usersSearchLower)) return false;
+      return true;
     });
     return [...list].sort((a, b) => {
       const av = Number((a as any)[directorySortKey] || 0);
       const bv = Number((b as any)[directorySortKey] || 0);
       return directorySortAsc ? av - bv : bv - av;
     });
-  }, [snapshot, selectedDepartment, qLower, directorySortKey, directorySortAsc]);
+  }, [snapshot, selectedDepartment, qLower, usersSearchLower, directorySortKey, directorySortAsc]);
 
   const filteredCalls = useMemo(() => {
     if (!snapshot) return [];
+    const matchesCallTerm = (c: ImagicleCallRecord, term: string) => {
+      const dirLabel =
+        c.direction === 'internal'
+          ? 'internal داخلی سازمان'
+          : c.direction === 'outbound'
+          ? 'outbound external out خروجی بیرون سازمان'
+          : c.scope === 'external'
+          ? 'inbound external in ورودی بیرون سازمان'
+          : 'inbound ورودی';
+      const statusLabel = c.status === 'answered' ? 'answered پاسخ داده شده' : 'missed unanswered بی پاسخ بی‌پاسخ';
+      return (
+        c.callerNumber.toLowerCase().includes(term) ||
+        c.callerName.toLowerCase().includes(term) ||
+        c.calleeNumber.toLowerCase().includes(term) ||
+        c.calleeName.toLowerCase().includes(term) ||
+        c.ownerDisplayName.toLowerCase().includes(term) ||
+        c.ownerDepartment.toLowerCase().includes(term) ||
+        c.callerDepartment.toLowerCase().includes(term) ||
+        c.calleeDepartment.toLowerCase().includes(term) ||
+        c.trunk.toLowerCase().includes(term) ||
+        dirLabel.includes(term) ||
+        statusLabel.includes(term)
+      );
+    };
+
     return snapshot.recentCalls.filter((c) => {
       if (selectedDepartment) {
         const matchDept =
@@ -888,18 +934,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       }
       if (directionFilter !== 'all' && c.direction !== directionFilter) return false;
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (!qLower) return true;
-      return (
-        c.callerNumber.toLowerCase().includes(qLower) ||
-        c.callerName.toLowerCase().includes(qLower) ||
-        c.calleeNumber.toLowerCase().includes(qLower) ||
-        c.calleeName.toLowerCase().includes(qLower) ||
-        c.ownerDisplayName.toLowerCase().includes(qLower) ||
-        c.ownerDepartment.toLowerCase().includes(qLower) ||
-        c.trunk.toLowerCase().includes(qLower)
-      );
+      if (qLower && !matchesCallTerm(c, qLower)) return false;
+      if (callsSearchLower && !matchesCallTerm(c, callsSearchLower)) return false;
+      return true;
     });
-  }, [snapshot, selectedDepartment, directionFilter, statusFilter, qLower]);
+  }, [snapshot, selectedDepartment, directionFilter, statusFilter, qLower, callsSearchLower]);
 
   const activeLeaderboardRows = useMemo(() => {
     if (!snapshot) return [];
@@ -2568,22 +2607,50 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   <Building2 className="w-4 h-4 text-sky-500" />
                   <div>
                     <h2 className="text-sm sm:text-base font-bold">
-                      {isEn ? 'Department / Organizational Unit Analytics' : 'گزارش تماس‌ها بر اساس واحد سازمانی (Department)'}
+                      {isEn
+                        ? `Department / Organizational Unit Analytics (${filteredDepartments.length})`
+                        : `گزارش تماس‌ها بر اساس واحد سازمانی (Department) (${filteredDepartments.length})`}
                     </h2>
                     <p className={`text-xs ${mutedCls}`}>
                       {isEn ? 'Click a department row to filter all dashboard tables.' : 'با کلیک روی هر واحد، جداول داشبورد روی همان واحد فیلتر می‌شوند.'}
                     </p>
                   </div>
                 </div>
-                {selectedDepartment && (
-                  <button
-                    type="button"
-                    onClick={() => setImagicleSelection({ selectedDepartment: '' })}
-                    className="text-xs font-semibold text-sky-500 hover:underline cursor-pointer"
-                  >
-                    {isEn ? 'Show All Departments' : 'نمایش همه واحدها'}
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
+                    <input
+                      type="text"
+                      value={departmentTableSearch}
+                      onChange={(e) => setDepartmentTableSearch(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? 'Search department or top user...'
+                          : 'جستجوی نام واحد سازمانی یا کاربر...'
+                      }
+                      className={`${inputCls} w-full ps-8 pe-7 text-xs py-1.5`}
+                    />
+                    {departmentTableSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDepartmentTableSearch('')}
+                        aria-label={isEn ? 'Clear department search' : 'پاک کردن جستجوی واحد سازمانی'}
+                        className={`absolute end-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/20 cursor-pointer ${mutedCls}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {selectedDepartment && (
+                    <button
+                      type="button"
+                      onClick={() => setImagicleSelection({ selectedDepartment: '' })}
+                      className="text-xs font-semibold text-sky-500 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      {isEn ? 'Show All Departments' : 'نمایش همه واحدها'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="overflow-x-auto max-h-80 overflow-y-auto">
@@ -2602,14 +2669,20 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/20">
-                    {snapshot.departmentStats.length === 0 ? (
+                    {filteredDepartments.length === 0 ? (
                       <tr>
                         <td colSpan={9} className={`py-8 text-center ${mutedCls}`}>
-                          {isEn ? 'No department records available' : 'اطلاعات واحد سازمانی یافت نشد'}
+                          {departmentTableSearch || qLower
+                            ? isEn
+                              ? 'No departments match the current search.'
+                              : 'واحد سازمانی مطابق با جستجوی شما یافت نشد.'
+                            : isEn
+                            ? 'No department records available'
+                            : 'اطلاعات واحد سازمانی یافت نشد'}
                         </td>
                       </tr>
                     ) : (
-                      snapshot.departmentStats.map((d: ImagicleDepartmentSummary) => {
+                      filteredDepartments.map((d: ImagicleDepartmentSummary) => {
                         const isSelected = selectedDepartment === d.department;
                         const maxDept = Math.max(1, snapshot.departmentStats[0]?.totalCalls || 1);
                         const barPct = Math.round((d.totalCalls / maxDept) * 100);
@@ -2738,6 +2811,30 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     : 'با کلیک روی سرستون‌ها مرتب‌سازی کنید و برای مشاهده وضعیت کامل و خروجی یک کاربر روی ردیف او کلیک نمایید.'}
                 </p>
               </div>
+              <div className="relative w-full sm:w-72">
+                <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
+                <input
+                  type="text"
+                  value={usersTableSearch}
+                  onChange={(e) => setUsersTableSearch(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? 'Search user, extension, department...'
+                      : 'جستجوی نام کاربر، داخلی یا واحد...'
+                  }
+                  className={`${inputCls} w-full ps-8 pe-7 text-xs py-1.5`}
+                />
+                {usersTableSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setUsersTableSearch('')}
+                    aria-label={isEn ? 'Clear users search' : 'پاک کردن جستجوی کاربران'}
+                    className={`absolute end-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/20 cursor-pointer ${mutedCls}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto max-h-96 overflow-y-auto">
@@ -2785,26 +2882,40 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/20">
-                  {filteredUsers.slice(0, 120).map((u) => (
-                    <tr
-                      key={u.key}
-                      onClick={() => openUserInspector(u.key)}
-                      className={`cursor-pointer transition ${
-                        isLightMode ? 'hover:bg-sky-50/70' : 'hover:bg-white/5'
-                      }`}
-                    >
-                      <td className="py-2 font-semibold">{u.displayName}</td>
-                      <td className="py-2 font-mono">{u.primaryExtension || '—'}</td>
-                      <td className="py-2">{u.department}</td>
-                      <td className="py-2 text-end font-mono tabular-nums font-bold">{u.totalCalls}</td>
-                      <td className="py-2 text-end font-mono tabular-nums text-sky-500">{u.inboundCalls}</td>
-                      <td className="py-2 text-end font-mono tabular-nums text-rose-500">{u.missedInboundCalls}</td>
-                      <td className="py-2 text-end font-mono tabular-nums">{u.missedRatePct}%</td>
-                      <td className="py-2 text-end font-mono tabular-nums text-indigo-500">{u.internalOutboundCalls}</td>
-                      <td className="py-2 text-end font-mono tabular-nums text-violet-500">{u.externalOutboundCalls}</td>
-                      <td className="py-2 text-end font-mono tabular-nums">{formatDuration(u.totalDurationSec, isEn)}</td>
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className={`py-8 text-center ${mutedCls}`}>
+                        {usersTableSearch || qLower
+                          ? isEn
+                            ? 'No users or extensions match the current search.'
+                            : 'کاربر یا داخلی مطابق با جستجوی شما یافت نشد.'
+                          : isEn
+                          ? 'No organization users recorded.'
+                          : 'کاربری در فهرست ثبت نشده است.'}
+                      </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredUsers.slice(0, 120).map((u) => (
+                      <tr
+                        key={u.key}
+                        onClick={() => openUserInspector(u.key)}
+                        className={`cursor-pointer transition ${
+                          isLightMode ? 'hover:bg-sky-50/70' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <td className="py-2 font-semibold">{u.displayName}</td>
+                        <td className="py-2 font-mono">{u.primaryExtension || '—'}</td>
+                        <td className="py-2">{u.department}</td>
+                        <td className="py-2 text-end font-mono tabular-nums font-bold">{u.totalCalls}</td>
+                        <td className="py-2 text-end font-mono tabular-nums text-sky-500">{u.inboundCalls}</td>
+                        <td className="py-2 text-end font-mono tabular-nums text-rose-500">{u.missedInboundCalls}</td>
+                        <td className="py-2 text-end font-mono tabular-nums">{u.missedRatePct}%</td>
+                        <td className="py-2 text-end font-mono tabular-nums text-indigo-500">{u.internalOutboundCalls}</td>
+                        <td className="py-2 text-end font-mono tabular-nums text-violet-500">{u.externalOutboundCalls}</td>
+                        <td className="py-2 text-end font-mono tabular-nums">{formatDuration(u.totalDurationSec, isEn)}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2823,22 +2934,48 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   {isEn ? 'Live CDR log fetched from Imagicle Call Analytics' : 'لاگ مکالمات استخراج‌شده از Imagicle'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowDiagnostics((p) => !p)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subSurface}`}
-              >
-                <Activity className="w-3.5 h-3.5 text-sky-500" />
-                <span>
-                  {showDiagnostics
-                    ? isEn
-                      ? 'Hide API Probe Diagnostics'
-                      : 'بستن جزئیات تست اندپوینت‌ها'
-                    : isEn
-                    ? `API Probe Diagnostics (${snapshot.diagnostics.length})`
-                    : `جزئیات تست اندپوینت‌ها (${snapshot.diagnostics.length})`}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-full sm:w-72">
+                  <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
+                  <input
+                    type="text"
+                    value={recentCallsSearch}
+                    onChange={(e) => setRecentCallsSearch(e.target.value)}
+                    placeholder={
+                      isEn
+                        ? 'Search caller, callee, number, dept...'
+                        : 'جستجوی شماره، تماس‌گیرنده، مقصد، واحد...'
+                    }
+                    className={`${inputCls} w-full ps-8 pe-7 text-xs py-1.5`}
+                  />
+                  {recentCallsSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRecentCallsSearch('')}
+                      aria-label={isEn ? 'Clear call records search' : 'پاک کردن جستجوی ریز مکالمات'}
+                      className={`absolute end-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/20 cursor-pointer ${mutedCls}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnostics((p) => !p)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${subSurface}`}
+                >
+                  <Activity className="w-3.5 h-3.5 text-sky-500" />
+                  <span>
+                    {showDiagnostics
+                      ? isEn
+                        ? 'Hide API Probe Diagnostics'
+                        : 'بستن جزئیات تست اندپوینت‌ها'
+                      : isEn
+                      ? `API Probe Diagnostics (${snapshot.diagnostics.length})`
+                      : `جزئیات تست اندپوینت‌ها (${snapshot.diagnostics.length})`}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {showDiagnostics && (
