@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.7';
+export const APP_VERSION = '1.577.8';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.8',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'اصلاح دقیق تفکیک تماس‌های داخلی سازمان، خروجی بیرون سازمان و ورودی از بیرون سازمان در ریز مکالمات اخیر ایمجیکل',
+    title_en: 'Fix Internal vs External Outbound vs External Inbound Call Classification in Imagicle Recent Calls',
+    changes: [
+      'رفع ریشه‌ای باگ برچسب‌گذاری تمامی تماس‌ها به عنوان `داخلی` در `normalizeCdrRow` (`server/imagicleService.ts`): حذف تطبیق‌های خطادار `/intern/` (که `International` را داخلی تشخیص می‌داد)، `/local/` (که تماس شهری PSTN را داخلی می‌کرد) و کدهای عددی/تک‌حرفی مبهم `CALL_TYPE`/`TRAFFIC_TYPE`.',
+      'افزودن تابع `classifyImagicleCallDirectionAndScope` با اولویت قطعی بر اساس ماهیت واقعی شماره مبدا و مقصد: داخلی به داخلی (مانند ۴ رقمی به ۴ رقمی) = **داخلی سازمان**، داخلی به شماره بیرونی = **خروجی بیرون سازمان**، شماره بیرونی به داخلی = **ورودی بیرون سازمان**.',
+      'اعمال بازطبقه‌بندی خودکار روی رکوردهای ذخیره‌شده در PostgreSQL هنگام خوانش (`collectImagicleBundleInternal`) تا تمامی تماس‌های پیشین نیز بلافاصله و بدون نیاز به همگام‌سازی کامل با تفکیک صحیح نمایش داده شوند.'
+    ],
+    changes_en: [
+      'Fixed the root cause where external calls were misclassified as `internal` in `normalizeCdrRow` (`server/imagicleService.ts`): removed faulty `/intern/` (matching `International`), `/local/` (matching PSTN local city calls), and ambiguous single-char/numeric `CALL_TYPE`/`TRAFFIC_TYPE` overrides.',
+      'Added `classifyImagicleCallDirectionAndScope` prioritizing actual participant numbers: internal extension to internal extension = **Internal**, internal extension to external number = **External Outbound**, external number to internal extension = **External Inbound**.',
+      'Applied automatic reclassification on PostgreSQL reads inside `collectImagicleBundleInternal` so previously stored call records immediately display accurate direction and scope without requiring a full re-sync.'
+    ]
+  },
   {
     version: '1.577.7',
     releaseDate: '2026-12-09',

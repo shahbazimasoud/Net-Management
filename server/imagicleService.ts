@@ -2663,6 +2663,46 @@ export function looksLikeInternalExtension(num: string, knownExtSet: Set<string>
   return /^[1-9]\d{1,4}$/.test(clean);
 }
 
+/**
+ * Classifies call direction & scope strictly from participant numbers whenever both numbers are known:
+ * - Internal extension -> Internal extension (e.g. 4-digit to 4-digit) => internal / internal
+ * - Internal extension -> External number                              => outbound / external
+ * - External number    -> Internal extension                           => inbound  / external
+ * Falls back to vendor CALL_TYPE/TRAFFIC_TYPE hints only when a party number is missing/Unknown.
+ */
+export function classifyImagicleCallDirectionAndScope(
+  callerNumber: string,
+  calleeNumber: string,
+  knownExtSet: Set<string>,
+  fallbackDirection: ImagicleCallDirection,
+  fallbackScope: ImagicleCallScope
+): { direction: ImagicleCallDirection; scope: ImagicleCallScope } {
+  const cleanCaller = (callerNumber || '').trim();
+  const cleanCallee = (calleeNumber || '').trim();
+  const hasCaller = Boolean(cleanCaller && cleanCaller.toLowerCase() !== 'unknown');
+  const hasCallee = Boolean(cleanCallee && cleanCallee.toLowerCase() !== 'unknown');
+
+  if (hasCaller && hasCallee) {
+    const callerIsExt = looksLikeInternalExtension(cleanCaller, knownExtSet);
+    const calleeIsExt = looksLikeInternalExtension(cleanCallee, knownExtSet);
+    if (callerIsExt && calleeIsExt) {
+      return { direction: 'internal', scope: 'internal' };
+    }
+    if (callerIsExt && !calleeIsExt) {
+      return { direction: 'outbound', scope: 'external' };
+    }
+    if (!callerIsExt && calleeIsExt) {
+      return { direction: 'inbound', scope: 'external' };
+    }
+    return {
+      direction: fallbackDirection === 'inbound' ? 'inbound' : 'outbound',
+      scope: 'external',
+    };
+  }
+
+  return { direction: fallbackDirection, scope: fallbackScope };
+}
+
 function normalizeCdrRow(
   raw: any,
   idx: number,
@@ -2873,24 +2913,26 @@ function normalizeCdrRow(
   ).toLowerCase();
   const isInternalFlag = getFieldCI(raw, ['isInternal', 'internal']);
 
+  // NOTE: Never match /intern/ (matches "International"!) or /local/ (matches PSTN city/local calls!)
+  // or numeric '1' / single-letter 'i' (often Incoming/Outgoing in BB4).
   const trafficSaysInternal =
     isInternalFlag === true ||
     isInternalFlag === 'true' ||
     isInternalFlag === '1' ||
-    trafficTypeRaw === 'i' ||
     trafficTypeRaw === 'int' ||
-    /intern|intra|local|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net|intercom/.test(trafficTypeRaw);
+    /\binternal\b|\binterna\b|\bintra\b|\bintercom\b|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net/.test(trafficTypeRaw);
   const trafficSaysExternal =
     trafficTypeRaw === 'e' ||
     trafficTypeRaw === 'ext' ||
-    /extern|estern|pstn|national|international|mobile|urban|trunk|public/.test(trafficTypeRaw);
+    /\bexternal\b|\bestern|\bpstn\b|\bnational\b|\binternational\b|\bmobile\b|\burban\b|\blocal\b|\btrunk\b|\bpublic\b/.test(
+      trafficTypeRaw
+    );
 
   const callTypeSaysInternal =
     callTypeRaw === 'l' ||
     callTypeRaw === 'n' ||
     callTypeRaw === 'int' ||
-    callTypeRaw === '1' ||
-    /intern|intra|local|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net|intercom/.test(callTypeRaw);
+    /\binternal\b|\binterna\b|\bintra\b|\bintercom\b|ext[-_\s]?to[-_\s]?ext|on[-_\s]?net/.test(callTypeRaw);
   const callTypeSaysInbound =
     callTypeRaw === 'i' ||
     callTypeRaw === 'in' ||
@@ -2953,50 +2995,36 @@ function normalizeCdrRow(
     if (!calleeNumber && calleeDir.primaryExtension) calleeNumber = calleeDir.primaryExtension;
   }
 
-  let direction: ImagicleCallDirection;
-  let scope: ImagicleCallScope;
-
   const callerIsInternal =
-    Boolean(callerDir) ||
-    looksLikeInternalExtension(callerNumber, knownExtSet) ||
-    (Boolean(rawUserExt) && rawUserExt === callerNumber);
+    Boolean(callerDir && looksLikeInternalExtension(callerNumber, knownExtSet)) ||
+    looksLikeInternalExtension(callerNumber, knownExtSet);
   const calleeIsInternal =
-    Boolean(calleeDir) ||
-    looksLikeInternalExtension(calleeNumber, knownExtSet) ||
-    (Boolean(rawUserExt) && rawUserExt === calleeNumber);
+    Boolean(calleeDir && looksLikeInternalExtension(calleeNumber, knownExtSet)) ||
+    looksLikeInternalExtension(calleeNumber, knownExtSet);
 
-  if (trafficSaysInternal || callTypeSaysInternal) {
-    direction = 'internal';
-    scope = 'internal';
-  } else if (callTypeSaysInbound) {
-    if (!trafficSaysExternal && callerIsInternal && calleeIsInternal) {
-      direction = 'internal';
-      scope = 'internal';
-    } else {
-      direction = 'inbound';
-      scope = 'external';
-    }
+  // Fallback vendor hint (only used when one side's phone number is missing/Unknown)
+  let fallbackDirection: ImagicleCallDirection = 'outbound';
+  let fallbackScope: ImagicleCallScope = 'external';
+  if (callTypeSaysInbound) {
+    fallbackDirection = 'inbound';
+    fallbackScope = trafficSaysInternal && !trafficSaysExternal ? 'internal' : 'external';
   } else if (callTypeSaysOutbound) {
-    if (!trafficSaysExternal && callerIsInternal && calleeIsInternal) {
-      direction = 'internal';
-      scope = 'internal';
-    } else {
-      direction = 'outbound';
-      scope = 'external';
-    }
-  } else if (callerIsInternal && calleeIsInternal) {
-    direction = 'internal';
-    scope = 'internal';
-  } else if (callerIsInternal && !calleeIsInternal) {
-    direction = 'outbound';
-    scope = 'external';
-  } else if (!callerIsInternal && calleeIsInternal) {
-    direction = 'inbound';
-    scope = 'external';
-  } else {
-    direction = 'outbound';
-    scope = 'external';
+    fallbackDirection = 'outbound';
+    fallbackScope = trafficSaysInternal && !trafficSaysExternal ? 'internal' : 'external';
+  } else if ((trafficSaysInternal || callTypeSaysInternal) && !trafficSaysExternal) {
+    fallbackDirection = 'internal';
+    fallbackScope = 'internal';
   }
+
+  const classified = classifyImagicleCallDirectionAndScope(
+    callerNumber,
+    calleeNumber,
+    knownExtSet,
+    fallbackDirection,
+    fallbackScope
+  );
+  const direction: ImagicleCallDirection = classified.direction;
+  const scope: ImagicleCallScope = classified.scope;
 
   // If row has an owner department/user and direction identifies which side is internal, enrich ONLY internal parties.
   // Never attach an organization department to an external phone number!
@@ -5049,7 +5077,6 @@ async function collectImagicleBundleInternal(params: {
       : buildSyncStatusPayload(connector),
   ]);
 
-  const normalizedCalls = deduplicateImagicleCallRecords(storedCallsRaw as ImagicleCallRecord[]);
   const mergedDirectoryUsers: ImagicleDirectoryUser[] = Array.isArray(storedDirUsers)
     ? [...(storedDirUsers as ImagicleDirectoryUser[])]
     : [];
@@ -5075,6 +5102,44 @@ async function collectImagicleBundleInternal(params: {
     });
   }
   const lookup = buildLookupFromDirectoryUsers(mergedDirectoryUsers);
+  const readKnownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
+
+  // Re-classify already-stored DB calls strictly by participant internal vs external numbers so historical
+  // records immediately reflect accurate Internal / External Outbound / External Inbound without full re-sync.
+  const normalizedCalls = deduplicateImagicleCallRecords(storedCallsRaw as ImagicleCallRecord[]).map((c) => {
+    const cls = classifyImagicleCallDirectionAndScope(
+      c.callerNumber,
+      c.calleeNumber,
+      readKnownExtSet,
+      c.direction,
+      c.scope
+    );
+    const callerIsInt = looksLikeInternalExtension(c.callerNumber, readKnownExtSet);
+    const calleeIsInt = looksLikeInternalExtension(c.calleeNumber, readKnownExtSet);
+    const cleanCallerDept = callerIsInt ? c.callerDepartment : '';
+    const cleanCalleeDept = calleeIsInt ? c.calleeDepartment : '';
+    const cleanOwnerDept =
+      cls.direction === 'inbound'
+        ? cleanCalleeDept || c.ownerDepartment
+        : cleanCallerDept || c.ownerDepartment;
+    if (
+      cls.direction === c.direction &&
+      cls.scope === c.scope &&
+      cleanCallerDept === c.callerDepartment &&
+      cleanCalleeDept === c.calleeDepartment &&
+      cleanOwnerDept === c.ownerDepartment
+    ) {
+      return c;
+    }
+    return {
+      ...c,
+      direction: cls.direction,
+      scope: cls.scope,
+      callerDepartment: cleanCallerDept,
+      calleeDepartment: cleanCalleeDept,
+      ownerDepartment: cleanOwnerDept,
+    };
+  });
   const diagnostics = [...(syncRunResult?.diagnostics || [])];
   if (normalizedCalls.length === 0 && syncStatus.totalStoredCalls > 0) {
     diagnostics.push({
