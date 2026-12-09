@@ -21488,6 +21488,88 @@ export async function queryImagicleCallRecordsFromDb(
     .sort((a: any, b: any) => Number(b.startedAtMs || 0) - Number(a.startedAtMs || 0));
 }
 
+export interface ImagicleKnownHistoricalMember {
+  extension: string;
+  displayName: string;
+  department: string;
+}
+
+/**
+ * Extracts all historically known internal organization members (extension + name + department)
+ * across the entire stored history of `imagicle_call_records` for a connector so selecting a
+ * department in any date window also lists members who had 0 calls during that window.
+ */
+export async function getImagicleKnownMembersFromDb(
+  connectorId: string
+): Promise<ImagicleKnownHistoricalMember[]> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return [];
+
+  const isInternalExt = (v: string) => /^[1-9]\d{1,5}$/.test(v);
+  const memberMap = new Map<string, ImagicleKnownHistoricalMember>();
+  const register = (rawExt: unknown, rawName: unknown, rawDept: unknown) => {
+    const ext = String(rawExt || '').trim();
+    if (!isInternalExt(ext)) return;
+    const name = String(rawName || '').trim();
+    const dept = String(rawDept || '').trim();
+    const key = ext.toLowerCase();
+    const prev = memberMap.get(key);
+    if (!prev) {
+      memberMap.set(key, {
+        extension: ext,
+        displayName: name && name !== 'Unknown' ? name : ext,
+        department: dept,
+      });
+    } else {
+      if ((!prev.displayName || prev.displayName === prev.extension) && name && name !== ext && name !== 'Unknown') {
+        prev.displayName = name;
+      }
+      if (!prev.department && dept) {
+        prev.department = dept;
+      }
+    }
+  };
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT ext, MAX(NULLIF(NULLIF(name, ''), 'Unknown')) AS display_name,
+                MAX(NULLIF(dept, '')) AS department
+         FROM (
+           SELECT caller_number AS ext, caller_name AS name, caller_department AS dept
+           FROM imagicle_call_records
+           WHERE connector_id = $1 AND caller_number ~ '^[1-9][0-9]{1,5}$'
+           UNION ALL
+           SELECT callee_number AS ext, callee_name AS name, callee_department AS dept
+           FROM imagicle_call_records
+           WHERE connector_id = $1 AND callee_number ~ '^[1-9][0-9]{1,5}$'
+         ) m
+         GROUP BY ext
+         LIMIT 20000`,
+        [cleanId]
+      );
+      for (const r of res.rows) {
+        register(r.ext, r.display_name, r.department);
+      }
+      return Array.from(memberMap.values());
+    } catch (e: any) {
+      console.warn('[DB] getImagicleKnownMembersFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.imagicle_call_records?.[cleanId])
+    ? store.imagicle_call_records[cleanId]
+    : [];
+  for (const r of list) {
+    register(r?.callerNumber, r?.callerName, r?.callerDepartment);
+    register(r?.calleeNumber, r?.calleeName, r?.calleeDepartment);
+  }
+  return Array.from(memberMap.values());
+}
+
 export async function upsertImagicleSummarySnapshotInDb(
   connectorId: string,
   input: {

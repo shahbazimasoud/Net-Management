@@ -907,34 +907,36 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     if (leaderboardTab === 'callees') {
       base = selectedDepartment
         ? snapshot.users
-            .filter((u) => u.department === selectedDepartment && u.inboundCalls > 0)
-            .sort((a, b) => b.inboundCalls - a.inboundCalls)
+            .filter((u) => u.department === selectedDepartment)
+            .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
         : snapshot.topCallees;
     } else if (leaderboardTab === 'internal') {
       base = selectedDepartment
         ? snapshot.users
-            .filter((u) => u.department === selectedDepartment && u.internalOutboundCalls > 0)
-            .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls)
+            .filter((u) => u.department === selectedDepartment)
+            .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
         : snapshot.topInternalCallers;
     } else if (leaderboardTab === 'external') {
       base = selectedDepartment
         ? snapshot.users
-            .filter((u) => u.department === selectedDepartment && u.externalOutboundCalls > 0)
-            .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls)
+            .filter((u) => u.department === selectedDepartment)
+            .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
         : snapshot.topExternalCallers;
     } else {
       base = snapshot.users
         .filter((u) => {
-          if (selectedDepartment && u.department !== selectedDepartment) return false;
+          if (selectedDepartment) return u.department === selectedDepartment;
           return u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0;
         })
         .sort(
           (a, b) =>
             b.missedRatePct - a.missedRatePct ||
-            b.missedInboundCalls - a.missedInboundCalls
+            b.missedInboundCalls - a.missedInboundCalls ||
+            b.totalCalls - a.totalCalls
         );
     }
-    if (!qLower) return base.slice(0, 15);
+    const maxRows = selectedDepartment ? 100 : 15;
+    if (!qLower) return base.slice(0, maxRows);
     return base
       .filter(
         (u) =>
@@ -942,7 +944,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           u.primaryExtension.toLowerCase().includes(qLower) ||
           u.department.toLowerCase().includes(qLower)
       )
-      .slice(0, 15);
+      .slice(0, maxRows);
   }, [snapshot, leaderboardTab, selectedDepartment, minMissedDenominator, qLower]);
 
   const rankedWeeks = useMemo(() => {

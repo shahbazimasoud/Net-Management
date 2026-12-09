@@ -3,6 +3,7 @@ import {
   getExternalApiIntegrationByIdOrSlugFromDb,
   getImagicleCallRecordsBoundsFromDb,
   getImagicleDirectoryCacheFromDb,
+  getImagicleKnownMembersFromDb,
   getImagicleSummarySnapshotFromDb,
   getImagicleSyncSettingsFromDb,
   ImagicleSyncSettingsRecord,
@@ -1045,7 +1046,9 @@ async function fetchImagicleUsersDirectory(
   const candidates = [
     '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/Users',
     '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/users',
+    '/fw/Apps/ApplicationSuite/WebAPI/UsersManagement/v1/users',
     '/fw/Apps/ApplicationSuite/WebAPI/Users',
+    '/fw/Apps/StonevoiceUS/WebAPI/Users',
     '/api/v2/users',
     '/api/v1/users',
   ];
@@ -3391,6 +3394,30 @@ function buildAnalyticsSnapshot(params: {
     }
   >();
 
+  // Pre-seed all departments & member counts from known directory + historical members (including 0-call members)
+  for (const u of userMap.values()) {
+    const cleanDept = (u.department || '').trim();
+    if (!cleanDept) continue;
+    let d = deptMap.get(cleanDept);
+    if (!d) {
+      d = {
+        department: cleanDept,
+        userKeys: new Set<string>(),
+        userCallCounts: new Map(),
+        totalCalls: 0,
+        internalCalls: 0,
+        externalOutboundCalls: 0,
+        externalInboundCalls: 0,
+        answeredCalls: 0,
+        missedCalls: 0,
+        totalDurationSec: 0,
+        totalCost: 0,
+      };
+      deptMap.set(cleanDept, d);
+    }
+    d.userKeys.add(u.key);
+  }
+
   const touchDept = (
     deptName: string,
     userKey: string,
@@ -3665,15 +3692,13 @@ function buildAnalyticsSnapshot(params: {
     }
   }
 
-  // Finalize per-user ratios & averages
-  const usersList = Array.from(userMap.values())
-    .filter((u) => u.totalCalls > 0 || lookup.users.length > 0)
-    .map((u) => ({
-      ...u,
-      missedRatePct:
-        u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
-      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
-    }));
+  // Finalize per-user ratios & averages (keep ALL known department/directory members including 0-call users)
+  const usersList = Array.from(userMap.values()).map((u) => ({
+    ...u,
+    missedRatePct:
+      u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
+    avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+  }));
 
   const activeUsers = usersList.filter((u) => u.totalCalls > 0);
 
@@ -4516,6 +4541,13 @@ async function executeImagicleBackendSyncInternal(params: {
         if (fetchedSoapUsers.length > 0) {
           dirUsers = fetchedSoapUsers;
           await saveImagicleDirectoryCacheInDb(connector.id, dirUsers);
+        } else {
+          // Many Imagicle BB4/UCX servers serve Calls via SOAP and the full Users directory via UsersManagement REST on the same host
+          const restDirFallback = await fetchImagicleUsersDirectory(connector, diagnostics);
+          if (restDirFallback.users.length > 0) {
+            dirUsers = restDirFallback.users;
+            await saveImagicleDirectoryCacheInDb(connector.id, dirUsers);
+          }
         }
       } else {
         const restLookupFresh = await fetchImagicleUsersDirectory(connector, diagnostics);
@@ -4989,10 +5021,11 @@ async function collectImagicleBundleInternal(params: {
     }
   }
 
-  // Read historical calls & directory directly from PostgreSQL for the requested window
-  const [storedCallsRaw, storedDirUsers, storedSummaryAfter, syncStatus] = await Promise.all([
+  // Read historical calls, directory cache & all historically known internal department members from PostgreSQL
+  const [storedCallsRaw, storedDirUsers, knownHistoricalMembers, storedSummaryAfter, syncStatus] = await Promise.all([
     queryImagicleCallRecordsFromDb(connector.id, fromMs, toMs),
     getImagicleDirectoryCacheFromDb(connector.id),
+    getImagicleKnownMembersFromDb(connector.id),
     getImagicleSummarySnapshotFromDb(connector.id, summaryWinKey),
     syncRunResult
       ? Promise.resolve(syncRunResult.syncStatus)
@@ -5000,9 +5033,31 @@ async function collectImagicleBundleInternal(params: {
   ]);
 
   const normalizedCalls = deduplicateImagicleCallRecords(storedCallsRaw as ImagicleCallRecord[]);
-  const lookup = buildLookupFromDirectoryUsers(
-    Array.isArray(storedDirUsers) ? (storedDirUsers as ImagicleDirectoryUser[]) : []
-  );
+  const mergedDirectoryUsers: ImagicleDirectoryUser[] = Array.isArray(storedDirUsers)
+    ? [...(storedDirUsers as ImagicleDirectoryUser[])]
+    : [];
+  const existingDirExts = new Set<string>();
+  for (const du of mergedDirectoryUsers) {
+    if (du.primaryExtension) existingDirExts.add(du.primaryExtension.toLowerCase());
+    for (const ex of du.extensions || []) {
+      if (ex) existingDirExts.add(ex.toLowerCase());
+    }
+  }
+  for (const hm of knownHistoricalMembers) {
+    const extLower = hm.extension.toLowerCase();
+    if (existingDirExts.has(extLower)) continue;
+    existingDirExts.add(extLower);
+    mergedDirectoryUsers.push({
+      key: extLower,
+      username: '',
+      displayName: hm.displayName || hm.extension,
+      department: hm.department || '',
+      email: '',
+      primaryExtension: hm.extension,
+      extensions: [hm.extension],
+    });
+  }
+  const lookup = buildLookupFromDirectoryUsers(mergedDirectoryUsers);
   const diagnostics = [...(syncRunResult?.diagnostics || [])];
   if (normalizedCalls.length === 0 && syncStatus.totalStoredCalls > 0) {
     diagnostics.push({

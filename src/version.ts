@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.5';
+export const APP_VERSION = '1.577.6';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.6',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'نمایش تمامی اعضای دپارتمان در ایمجیکل شامل افرادی که در بازه انتخابی هیچ تماسی نداشته‌اند',
+    title_en: 'Include All Department Members Including Zero-Call Users When Filtering by Department in Imagicle',
+    changes: [
+      'افزودن کوئری `getImagicleKnownMembersFromDb` در `server/db.ts` جهت استخراج تمامی اعضای داخلی شناخته‌شده هر دپارتمان از کل تاریخچه PostgreSQL و ادغام آن با کش دایرکتوری کاربران ایمجیکل.',
+      'افزودن فالبک دریافت خودکار دایرکتوری کامل کاربران از مسیرهای REST (`UsersManagement`) برای سرورهای SOAP ایمجیکل و پیش‌مقداردهی دپارتمان‌ها در `buildAnalyticsSnapshot` (`server/imagicleService.ts`) تا اعضای بدون تماس (`totalCalls = 0`) نیز در لیست کاربران و تعداد اعضای واحد سازمانی لحاظ شوند.',
+      'به‌روزرسانی فیلتر دپارتمان در `VoipImagicleView.tsx` تا با انتخاب هر دپارتمان، تمام اعضای آن واحد (حتی کاربران با صفر تماس در بازه زمانی انتخابی) در جدول کاربران و رتبه‌بندی دپارتمان نمایش داده شوند.'
+    ],
+    changes_en: [
+      'Added `getImagicleKnownMembersFromDb` in `server/db.ts` to extract all historically known internal department members across PostgreSQL call history and merge them with the Imagicle users directory cache.',
+      'Added REST UsersManagement directory fallback for SOAP-first Imagicle connectors and pre-seeded `deptMap` & `usersList` in `buildAnalyticsSnapshot` (`server/imagicleService.ts`) so zero-call department members are retained and counted accurately.',
+      'Updated department filtering in `VoipImagicleView.tsx` so selecting a department displays every member of that department, including users with 0 calls during the selected period.'
+    ]
+  },
   {
     version: '1.577.5',
     releaseDate: '2026-12-09',
