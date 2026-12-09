@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.583.1';
+export const APP_VERSION = '1.583.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.583.2',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'جایگزینی آیکون منوی هلپ‌دسک با آیکون اختصاصی کارشناس پشتیبانی دارای هدست',
+    title_en: 'Replace HelpDesk Sidebar Icon with Custom Support Agent Wearing Headset SVG Icon',
+    changes: [
+      'ساخت آیکون اختصاصی `HelpDeskAgentIcon` با استایل خطی هم‌تراز با آیکون‌های Lucide (تصویر کارشناس پشتیبانی همراه با هدفون و میکروفون روی گوش).',
+      'اعمال آیکون جدید بر روی دسته اصلی «هلپ‌دسک» و زیرمنوی پشتیبانی سیستم کاربران در نوار منوی کناری (`Sidebar.tsx`) جهت تمایز کامل از بخش‌های دیگر.'
+    ],
+    changes_en: [
+      'Created custom Lucide-styled stroke SVG icon `HelpDeskAgentIcon` depicting a support specialist wearing over-ear headphones and a boom microphone.',
+      'Applied the new icon to the HelpDesk parent category and HelpDesk Endpoint Support entry in `Sidebar.tsx` to clearly distinguish it from other menu groups.'
+    ]
+  },
   {
     version: '1.583.1',
     releaseDate: '2026-12-09',

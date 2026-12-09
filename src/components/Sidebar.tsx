@@ -47,6 +47,7 @@ import { isTabAllowed } from '../services/settingsStorage';
 import { useUpdate } from '../context/UpdateContext';
 import { useAuth, AuthUser } from '../context/AuthContext';
 import { isUserSuperAdmin, canUserManageSessionRecordingSettings } from '../utils/rbac';
+import { HelpDeskAgentIcon } from './icons/HelpDeskAgentIcon';
 
 // Custom person-inside-security-triangle icon for System & Security category
 const SystemSecurityTriangleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -372,13 +373,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'helpdesk',
       titleKey: 'parent_helpdesk_title',
       tagKey: 'parent_helpdesk_tag',
-      icon: Headphones,
+      icon: HelpDeskAgentIcon,
       colorClass: 'text-teal-400 border-teal-500/30 bg-teal-500/10',
       items: [
         {
           id: 'helpdesk',
           labelKey: 'tab_helpdesk',
-          icon: Headphones,
+          icon: HelpDeskAgentIcon,
           badge: null,
         },
         {
