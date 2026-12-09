@@ -8,6 +8,7 @@ import {
   extractBaseUsernameForBlockMatch,
   getAllDevices,
   getAllRemoteServers,
+  getImagicleKnownMembersFromDb,
   getPgPool,
   getUserLoginReports,
   isPostgresConnected,
@@ -45,6 +46,11 @@ import {
   listAvailableSdpConnectors,
   SdpApiServiceError,
 } from './manageEngineSdpService';
+import {
+  collectImagicleOverview,
+  ImagicleOverviewSnapshot,
+  listAvailableImagicleConnectors,
+} from './imagicleService';
 
 const execFileAsync = promisify(execFile);
 
@@ -67,10 +73,13 @@ export type HomeWidgetId =
   | 'sdp_technician_ticket_load'
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
-  | 'panel_failed_logins_blocked';
+  | 'panel_failed_logins_blocked'
+  | 'imagicle_total_calls';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
+export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
+export type HomeImagicleScope = 'org' | 'department';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -86,6 +95,9 @@ export interface HomeWidgetConfig {
   topLimit?: number;
   exchangeServer?: string;
   titleOverride?: string;
+  imagicleScope?: HomeImagicleScope;
+  imagicleDepartment?: string;
+  imagicleRange?: HomeImagicleTimeRange;
 }
 
 export interface UserHomeDashboardLayout {
@@ -106,6 +118,7 @@ export interface HomeDashboardPermissions {
   canViewLicensesWidget: boolean;
   canViewSdpWidgets: boolean;
   canViewAuditWidgets: boolean;
+  canViewImagicleWidgets: boolean;
 }
 
 const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
@@ -128,6 +141,7 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'panel_active_sessions',
   'panel_login_activity_24h',
   'panel_failed_logins_blocked',
+  'imagicle_total_calls',
 ]);
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
@@ -181,6 +195,9 @@ export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
     timeframe: w.timeframe || '',
     topLimit: w.topLimit ?? null,
     exchangeServer: w.exchangeServer || '',
+    imagicleScope: w.imagicleScope || '',
+    imagicleDepartment: w.imagicleDepartment || '',
+    imagicleRange: w.imagicleRange || '',
   });
 }
 
@@ -256,6 +273,7 @@ export function resolveHomeDashboardPermissions(
       canViewLicensesWidget: true,
       canViewSdpWidgets: true,
       canViewAuditWidgets: true,
+      canViewImagicleWidgets: true,
     };
   }
 
@@ -306,6 +324,11 @@ export function resolveHomeDashboardPermissions(
     effectivePolicy?.canViewLogs !== undefined
       ? Boolean(effectivePolicy.canViewLogs)
       : isDomAdmin;
+  const canViewImagicleWidgets =
+    isDomAdmin ||
+    (effectivePolicy?.canViewVoipImagicle !== undefined
+      ? effectivePolicy.canViewVoipImagicle === true
+      : Boolean(effectivePolicy?.canViewHelpdesk) || Boolean(effectivePolicy?.canViewDashboard));
 
   return {
     canViewHomeDashboard,
@@ -318,6 +341,7 @@ export function resolveHomeDashboardPermissions(
     canViewLicensesWidget,
     canViewSdpWidgets,
     canViewAuditWidgets,
+    canViewImagicleWidgets,
   };
 }
 
@@ -356,6 +380,8 @@ export function isWidgetPermitted(
     case 'panel_login_activity_24h':
     case 'panel_failed_logins_blocked':
       return perms.canViewAuditWidgets;
+    case 'imagicle_total_calls':
+      return perms.canViewImagicleWidgets;
     default:
       return false;
   }
@@ -473,6 +499,37 @@ export async function listHomeSdpConnectors() {
   }));
 }
 
+export async function listHomeImagicleConnectors() {
+  const list = await listAvailableImagicleConnectors();
+  return Promise.all(
+    list.map(async (c) => {
+      let departments: string[] = [];
+      try {
+        const known = await getImagicleKnownMembersFromDb(c.id);
+        const deptSet = new Set<string>();
+        for (const m of known) {
+          const d = String(m.department || '').trim();
+          if (d && !/^unassigned$/i.test(d)) {
+            deptSet.add(d);
+          }
+        }
+        departments = Array.from(deptSet).sort((a, b) => a.localeCompare(b));
+      } catch {
+        departments = [];
+      }
+      return {
+        id: c.id,
+        name: c.name,
+        slug: c.slug,
+        baseUrl: c.baseUrl,
+        authType: c.authType,
+        lastTestStatus: c.lastTestStatus,
+        departments,
+      };
+    })
+  );
+}
+
 export function sanitizeHomeDashboardLayout(
   rawLayout: any,
   perms: HomeDashboardPermissions
@@ -556,6 +613,22 @@ export function sanitizeHomeDashboardLayout(
     }
     if (typeof item.titleOverride === 'string' && item.titleOverride.trim()) {
       cleaned.titleOverride = item.titleOverride.trim().slice(0, 80);
+    }
+    if (item.imagicleScope === 'org' || item.imagicleScope === 'department') {
+      cleaned.imagicleScope = item.imagicleScope;
+    }
+    if (typeof item.imagicleDepartment === 'string' && item.imagicleDepartment.trim()) {
+      cleaned.imagicleDepartment = item.imagicleDepartment.trim().slice(0, 128);
+    }
+    if (
+      item.imagicleRange === 'today' ||
+      item.imagicleRange === 'yesterday' ||
+      item.imagicleRange === '7d' ||
+      item.imagicleRange === '30d' ||
+      item.imagicleRange === '90d' ||
+      item.imagicleRange === '180d'
+    ) {
+      cleaned.imagicleRange = item.imagicleRange;
     }
 
     sanitizedWidgets.push(cleaned);
@@ -1533,6 +1606,86 @@ export async function collectHomeDashboardTelemetry(params: {
     }
   }
 
+  // Imagicle VoIP Call Analytics Widgets (deduplicated per connectorId + range across multi-instance widgets)
+  const requestedImagicleWidgets = permissions.canViewImagicleWidgets
+    ? requestedWidgets.filter((w) => w && w.widgetId === 'imagicle_total_calls')
+    : [];
+
+  let imagicleConnectors: Awaited<ReturnType<typeof listAvailableImagicleConnectors>> = [];
+  const imagicleOverviewsByKey = new Map<
+    string,
+    {
+      overview: ImagicleOverviewSnapshot | null;
+      errorEn?: string;
+      errorFa?: string;
+    }
+  >();
+
+  if (requestedImagicleWidgets.length > 0) {
+    try {
+      imagicleConnectors = await listAvailableImagicleConnectors();
+    } catch {
+      imagicleConnectors = [];
+    }
+
+    if (imagicleConnectors.length > 0) {
+      const fetchPairs = new Map<string, { connectorId: string; range: HomeImagicleTimeRange }>();
+      for (const w of requestedImagicleWidgets) {
+        const matched =
+          (w.connectorId &&
+            imagicleConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+          imagicleConnectors[0];
+        if (!matched) continue;
+        const range: HomeImagicleTimeRange =
+          w.imagicleRange === 'today' ||
+          w.imagicleRange === 'yesterday' ||
+          w.imagicleRange === '7d' ||
+          w.imagicleRange === '30d' ||
+          w.imagicleRange === '90d' ||
+          w.imagicleRange === '180d'
+            ? w.imagicleRange
+            : '30d';
+        const pairKey = `${matched.id}::${range}`;
+        if (!fetchPairs.has(pairKey)) {
+          fetchPairs.set(pairKey, { connectorId: matched.id, range });
+        }
+      }
+
+      await Promise.all(
+        Array.from(fetchPairs.entries()).map(async ([pairKey, pair]) => {
+          try {
+            const overview = await withCollectorTimeout(
+              collectImagicleOverview({
+                connectorId: pair.connectorId,
+                range: pair.range,
+                forceRefresh,
+                syncMode: 'incremental',
+              }),
+              25_000,
+              'Imagicle VoIP Call Analytics request timed out.',
+              'زمان دریافت آمار تماس‌ها از سرور Imagicle به پایان رسید.'
+            );
+            imagicleOverviewsByKey.set(pairKey, { overview });
+          } catch (err: any) {
+            imagicleOverviewsByKey.set(pairKey, {
+              overview: null,
+              errorEn: String(
+                err?.message ||
+                  'Failed to retrieve live call statistics from Imagicle.'
+              ),
+              errorFa: String(
+                err?.errorFa ||
+                  err?.reasonFa ||
+                  err?.message ||
+                  'خطا در دریافت آمار تماس‌ها از سرور Imagicle.'
+              ),
+            });
+          }
+        })
+      );
+    }
+  }
+
   // Audit & Panel Login Session Widgets (Real commsWs + PostgreSQL audit_logs + auth_blocklist)
   const needsLivePanelSessions =
     permissions.canViewAuditWidgets && neededTypes.has('panel_active_sessions');
@@ -2157,6 +2310,150 @@ export async function collectHomeDashboardTelemetry(params: {
           technicians: ov.technicianStats.slice(0, topLimit),
         },
       };
+    } else if (w.widgetId === 'imagicle_total_calls') {
+      if (imagicleConnectors.length === 0) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'unconfigured',
+          collectedAt,
+          errorEn: 'No enabled Imagicle VoIP API connector found in Settings -> External APIs.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در تنظیمات -> APIهای خارجی ثبت نشده است.',
+        };
+        continue;
+      }
+
+      const matchedConnector =
+        (w.connectorId &&
+          imagicleConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+        imagicleConnectors[0];
+
+      const range: HomeImagicleTimeRange =
+        w.imagicleRange === 'today' ||
+        w.imagicleRange === 'yesterday' ||
+        w.imagicleRange === '7d' ||
+        w.imagicleRange === '30d' ||
+        w.imagicleRange === '90d' ||
+        w.imagicleRange === '180d'
+          ? w.imagicleRange
+          : '30d';
+
+      const pairKey = matchedConnector ? `${matchedConnector.id}::${range}` : '';
+      const entry = pairKey ? imagicleOverviewsByKey.get(pairKey) : undefined;
+
+      if (!entry || !entry.overview) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn: entry?.errorEn || 'Imagicle call analytics data unavailable.',
+          errorFa: entry?.errorFa || 'اطلاعات تماس‌های سرور Imagicle در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const ov = entry.overview;
+      const availableDepartments = (ov.departmentStats || [])
+        .map((d) => d.department)
+        .filter((d) => Boolean(d))
+        .sort((a, b) => a.localeCompare(b));
+
+      const targetDept = String(w.imagicleDepartment || '').trim();
+      const scope: HomeImagicleScope =
+        w.imagicleScope === 'department' && targetDept ? 'department' : 'org';
+
+      if (scope === 'department') {
+        const deptRow = (ov.departmentStats || []).find(
+          (d) => d.department.toLowerCase() === targetDept.toLowerCase()
+        );
+        const totalCalls = deptRow?.totalCalls ?? 0;
+        const answeredCalls = deptRow?.answeredCalls ?? 0;
+        const missedCalls = deptRow?.missedCalls ?? 0;
+        const internalCalls = deptRow?.internalCalls ?? 0;
+        const externalOutboundCalls = deptRow?.externalOutboundCalls ?? 0;
+        const externalInboundCalls = deptRow?.externalInboundCalls ?? 0;
+        const externalCalls = externalOutboundCalls + externalInboundCalls;
+        const totalDurationSec = deptRow?.totalDurationSec ?? 0;
+        const avgDurationSec =
+          deptRow?.avgDurationSec ?? (totalCalls > 0 ? Math.round(totalDurationSec / totalCalls) : 0);
+        const answerRatePct =
+          totalCalls > 0 ? Math.round((answeredCalls / totalCalls) * 1000) / 10 : 0;
+        const missedRatePct =
+          deptRow?.missedRatePct ??
+          (totalCalls > 0 ? Math.round((missedCalls / totalCalls) * 1000) / 10 : 0);
+        const deptUsersCount =
+          deptRow?.userCount ??
+          (ov.users || []).filter((u) => u.department.toLowerCase() === targetDept.toLowerCase()).length;
+
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: ov.connectorId,
+            connectorName: ov.connectorName,
+            baseUrl: ov.connectorBaseUrl,
+            range,
+            fromIso: ov.fromIso,
+            toIso: ov.toIso,
+            scope: 'department',
+            department: deptRow?.department || targetDept,
+            availableDepartments,
+            totalCalls,
+            answeredCalls,
+            missedCalls,
+            answerRatePct,
+            missedRatePct,
+            internalCalls,
+            externalOutboundCalls,
+            externalInboundCalls,
+            externalCalls,
+            totalDurationSec,
+            avgDurationSec,
+            userCount: deptUsersCount,
+            topUserName: deptRow?.topUserName || '',
+            servedFromDb: ov.servedFromDb,
+          },
+        };
+      } else {
+        const s = ov.summary;
+        const totalCalls = s.totalCalls || 0;
+        const answeredCalls = s.answeredCalls || 0;
+        const missedCalls = s.missedCalls || 0;
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'ok',
+          collectedAt,
+          data: {
+            connectorId: ov.connectorId,
+            connectorName: ov.connectorName,
+            baseUrl: ov.connectorBaseUrl,
+            range,
+            fromIso: ov.fromIso,
+            toIso: ov.toIso,
+            scope: 'org',
+            department: '',
+            availableDepartments,
+            totalCalls,
+            answeredCalls,
+            missedCalls,
+            answerRatePct: s.answerRatePct || 0,
+            missedRatePct:
+              totalCalls > 0 ? Math.round((missedCalls / totalCalls) * 1000) / 10 : 0,
+            internalCalls: s.internalCalls || 0,
+            externalOutboundCalls: s.externalOutboundCalls || 0,
+            externalInboundCalls: s.externalInboundCalls || 0,
+            externalCalls: s.externalCalls || 0,
+            totalDurationSec: s.totalDurationSec || 0,
+            avgDurationSec: s.avgDurationSec || 0,
+            userCount: (ov.users || []).length || s.uniqueUsersCount || 0,
+            servedFromDb: ov.servedFromDb,
+          },
+        };
+      }
     } else if (w.widgetId === 'panel_active_sessions') {
       if (liveSessionsError || !liveSessionsCache) {
         results[w.instanceId] = {

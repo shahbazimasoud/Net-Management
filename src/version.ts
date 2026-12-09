@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.580.0';
+export const APP_VERSION = '1.581.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.581.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن ویجت چندنمونه‌ای «تعداد تماس‌های کل ایمجیکل» به داشبورد با تنظیم کل سازمان یا واحد خاص',
+    title_en: 'Add Multi-Instance Imagicle Total Calls Dashboard Widget (Organization or Department Scope)',
+    changes: [
+      'افزودن دسته جدید `ایمجیکل / VoIP` و ویجت `imagicle_total_calls` (تعداد تماس‌های کل ایمجیکل) به کاتالوگ ویجت‌های داشبورد (`HomeWidgetCatalogModal.tsx`) و سرویس تلمتری زنده سمت سرور (`server/homeDashboardService.ts`).',
+      'پشتیبانی کامل از قرار دادن چند نمونه هم‌زمان از این ویجت در داشبورد با تنظیمات مستقل برای هر ویجت: انتخاب کل سازمان یا واحد سازمانی خاص (Department)، بازه زمانی (`امروز`، `دیروز`، ۷، ۳۰، ۹۰ و ۱۸۰ روز)، کانکتور و عنوان دلخواه.',
+      'افزودن مسیر امن `/api/dashboard/home/imagicle-connectors` با کنترل دسترسی `canViewImagicleWidgets` و بهینه‌سازی بک‌اند برای یک‌بار واکشی اشتراکی هر کانکتور/بازه در میان چند ویجت هم‌زمان.',
+      'پشتیبانی کامل از ۴ حالت نمایشی (عددی و گیج، دایره‌ای، میله‌ای و جدول جزئیات) و خروجی HTML.'
+    ],
+    changes_en: [
+      'Added the new `VoIP / Imagicle` widget category and `imagicle_total_calls` widget to `HomeWidgetCatalogModal.tsx` and live backend telemetry in `server/homeDashboardService.ts`.',
+      'Supports adding multiple independent widget instances on the same dashboard, each configurable for Whole Organization or a specific Department, Time Window (Today, Yesterday, 7d, 30d, 90d, 180d), Imagicle connector, and custom title.',
+      'Added RBAC-protected `GET /api/dashboard/home/imagicle-connectors` endpoint (`canViewImagicleWidgets`) and backend request deduplication across multi-instance widgets sharing the same connector and range.',
+      'Supports all 4 visualization modes (KPI & Gauge, Donut, Bar, and Table) plus HTML dashboard export.'
+    ]
+  },
   {
     version: '1.580.0',
     releaseDate: '2026-12-09',

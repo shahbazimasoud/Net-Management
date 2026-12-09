@@ -15332,6 +15332,29 @@ export async function fetchHomeSdpConnectors(): Promise<{
   return res.json();
 }
 
+export async function fetchHomeImagicleConnectors(): Promise<{
+  success: boolean;
+  connectors: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+    authType?: string;
+    lastTestStatus?: string;
+    departments?: string[];
+  }>;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/dashboard/home/imagicle-connectors`,
+    { method: 'GET', cache: 'no-store' },
+    2
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to fetch Imagicle connectors');
+  }
+  return res.json();
+}
+
 export async function fetchUserSidebarPreferences(): Promise<{
   success: boolean;
   preferences: {

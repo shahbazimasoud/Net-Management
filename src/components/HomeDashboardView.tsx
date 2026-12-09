@@ -43,6 +43,8 @@ import {
   Monitor,
   Tablet,
   Terminal,
+  PhoneCall,
+  Building2,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -62,11 +64,15 @@ import {
   HomeAuditWidgetTimeframe,
   HomeDashboardPermissions,
   HomeFortigateConnectorOption,
+  HomeImagicleConnectorOption,
+  HomeImagicleScope,
+  HomeImagicleTimeRange,
   HomeSdpConnectorOption,
   HomeWidgetChartMode,
   HomeWidgetConfig,
   HomeWidgetSize,
   HomeWidgetTelemetryResult,
+  ImagicleTotalCallsWidgetData,
   LicensesOverviewWidgetData,
   PanelActiveSessionsWidgetData,
   PanelFailedLoginsBlockedWidgetData,
@@ -83,6 +89,7 @@ import {
   fetchHomeDashboardLayout,
   fetchHomeDashboardTelemetry,
   fetchHomeFortigateConnectors,
+  fetchHomeImagicleConnectors,
   fetchHomeSdpConnectors,
   resetHomeDashboardLayout,
   saveHomeDashboardLayout,
@@ -101,6 +108,7 @@ import {
 } from './home/HomeDashboardCharts';
 import {
   HOME_WIDGET_CATALOG,
+  HomeWidgetAddExtras,
   HomeWidgetCatalogModal,
   HomeWidgetDefinition,
 } from './home/HomeWidgetCatalogModal';
@@ -127,7 +135,26 @@ const DEFAULT_PERMS: HomeDashboardPermissions = {
   canViewLicensesWidget: true,
   canViewSdpWidgets: false,
   canViewAuditWidgets: false,
+  canViewImagicleWidgets: false,
 };
+
+function formatImagicleRangeLabel(range: HomeImagicleTimeRange | string | undefined, isEn: boolean): string {
+  switch (range) {
+    case 'today':
+      return isEn ? 'Today' : 'امروز';
+    case 'yesterday':
+      return isEn ? 'Yesterday' : 'دیروز';
+    case '7d':
+      return isEn ? 'Last 7d' : '۷ روز گذشته';
+    case '90d':
+      return isEn ? 'Last 90d' : '۹۰ روز گذشته';
+    case '180d':
+      return isEn ? 'Last 180d' : '۱۸۰ روز گذشته';
+    case '30d':
+    default:
+      return isEn ? 'Last 30d' : '۳۰ روز گذشته';
+  }
+}
 
 const VALID_WIDGET_REFRESH_SET = new Set<number>(
   HOME_WIDGET_REFRESH_OPTIONS.map((o) => o.seconds)
@@ -592,6 +619,32 @@ function exportHomeDashboardHtmlReport(params: {
                   isEn ? 'No technician ticket load found.' : 'آماری برای کارشناسان یافت نشد.'
                 }</p>`
           }`;
+        } else if (w.widgetId === 'imagicle_total_calls') {
+          const scopeLabel =
+            d.scope === 'department' && d.department
+              ? `${isEn ? 'Department' : 'واحد'}: ${escapeHtmlStr(d.department)}`
+              : isEn
+              ? 'Whole Organization'
+              : 'کل سازمان';
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'Imagicle')} · ${scopeLabel} · ${escapeHtmlStr(
+            formatImagicleRangeLabel(d.range, isEn)
+          )}</p><table><thead><tr><th>${isEn ? 'Total' : 'کل تماس'}</th><th>${
+            isEn ? 'Answered' : 'پاسخ‌داده‌شده'
+          }</th><th>${isEn ? 'Missed' : 'بی‌پاسخ'}</th><th>${
+            isEn ? 'Internal' : 'داخلی'
+          }</th><th>${isEn ? 'Ext Out' : 'خروجی بیرون'}</th><th>${
+            isEn ? 'Ext In' : 'ورودی بیرون'
+          }</th><th>${isEn ? 'Duration' : 'مدت مکالمه'}</th></tr></thead><tbody><tr><td><strong>${
+            d.totalCalls ?? 0
+          }</strong></td><td style="color:#16a34a">${d.answeredCalls ?? 0} (${
+            d.answerRatePct ?? 0
+          }%)</td><td style="color:#dc2626">${d.missedCalls ?? 0} (${
+            d.missedRatePct ?? 0
+          }%)</td><td>${d.internalCalls ?? 0}</td><td>${
+            d.externalOutboundCalls ?? 0
+          }</td><td>${d.externalInboundCalls ?? 0}</td><td>${escapeHtmlStr(
+            formatDurationCompact(d.totalDurationSec ?? 0, isEn)
+          )}</td></tr></tbody></table>`;
         } else if (w.widgetId === 'panel_active_sessions') {
           const rows = (d.users || [])
             .map((u: any) => {
@@ -798,6 +851,10 @@ function splitWidgetExecutionBatches(widgets: HomeWidgetConfig[]): {
         groupKey = `ext:fortigate:${String(w.connectorId || '__default__').trim()}`;
       } else if (w.widgetId === 'sdp_technician_ticket_load') {
         groupKey = `ext:sdp:${String(w.connectorId || '__default__').trim()}`;
+      } else if (w.widgetId === 'imagicle_total_calls') {
+        groupKey = `ext:imagicle:${String(w.connectorId || '__default__').trim()}:${String(
+          w.imagicleRange || '30d'
+        )}`;
       }
       const bucket = externalGroups.get(groupKey);
       if (bucket) {
@@ -934,6 +991,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [fortigateConnectors, setFortigateConnectors] = useState<HomeFortigateConnectorOption[]>([]);
   const [sdpConnectors, setSdpConnectors] = useState<HomeSdpConnectorOption[]>([]);
+  const [imagicleConnectors, setImagicleConnectors] = useState<HomeImagicleConnectorOption[]>([]);
   const [openConfigInstanceId, setOpenConfigInstanceId] = useState<string | null>(null);
   const [draggedWidgetId, setDraggedWidgetId] = useState<string | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<string | null>(null);
@@ -1328,6 +1386,21 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     };
   }, [canAccessHome, permissions.canViewSdpWidgets]);
 
+  useEffect(() => {
+    if (!canAccessHome || !permissions.canViewImagicleWidgets) return;
+    let active = true;
+    fetchHomeImagicleConnectors()
+      .then((resp) => {
+        if (active) setImagicleConnectors(resp.connectors || []);
+      })
+      .catch(() => {
+        if (active) setImagicleConnectors([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canAccessHome, permissions.canViewImagicleWidgets]);
+
   const widgetCount = layout?.widgets?.length ?? 0;
 
   useEffect(() => {
@@ -1394,7 +1467,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     def: HomeWidgetDefinition,
     chartMode: HomeWidgetChartMode,
     size: HomeWidgetSize,
-    extras?: { connectorId?: string; refreshIntervalSeconds?: number }
+    extras?: HomeWidgetAddExtras
   ) => {
     if (!layout) return;
     const rawInterval = Number(extras?.refreshIntervalSeconds);
@@ -1404,6 +1477,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const isAuditDefaultTimeframe =
       def.widgetId === 'panel_login_activity_24h' ||
       def.widgetId === 'panel_failed_logins_blocked';
+    const isImagicleDef = def.widgetId === 'imagicle_total_calls';
     const newWidget: HomeWidgetConfig = {
       instanceId: `w-${def.widgetId}-${Date.now().toString(36)}`,
       widgetId: def.widgetId,
@@ -1412,6 +1486,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       refreshIntervalSeconds,
       ...(isAuditDefaultTimeframe ? { timeframe: '24h' as const } : {}),
       ...(extras?.connectorId ? { connectorId: extras.connectorId } : {}),
+      ...(isImagicleDef
+        ? {
+            imagicleScope: extras?.imagicleScope || 'org',
+            ...(extras?.imagicleDepartment ? { imagicleDepartment: extras.imagicleDepartment } : {}),
+            imagicleRange: extras?.imagicleRange || '30d',
+          }
+        : {}),
+      ...(extras?.titleOverride ? { titleOverride: extras.titleOverride } : {}),
     };
     const nextLayout: UserHomeDashboardLayout = {
       ...layout,
@@ -4227,6 +4309,272 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (w.widgetId === 'imagicle_total_calls') {
+      const im = res.data as ImagicleTotalCallsWidgetData;
+      const canJumpImagicle = isTabAllowed('voip-imagicle', effectivePolicy, currentUser);
+      const jumpImagicle = () => {
+        if (canJumpImagicle) onNavigateTab('voip-imagicle');
+      };
+
+      const mixItems: HomeChartDatum[] = [
+        {
+          key: 'internal',
+          labelEn: 'Internal',
+          labelFa: 'داخلی سازمان',
+          value: im.internalCalls,
+          color: '#0EA5E9',
+        },
+        {
+          key: 'ext_out',
+          labelEn: 'External Out',
+          labelFa: 'خروجی بیرون',
+          value: im.externalOutboundCalls,
+          color: '#7C3AED',
+        },
+        {
+          key: 'ext_in',
+          labelEn: 'External In',
+          labelFa: 'ورودی بیرون',
+          value: im.externalInboundCalls,
+          color: '#16A34A',
+        },
+      ].filter((x) => x.value > 0 || im.totalCalls === 0);
+
+      const barItems: HomeChartDatum[] = [
+        {
+          key: 'answered',
+          labelEn: 'Answered',
+          labelFa: 'پاسخ‌داده‌شده',
+          value: im.answeredCalls,
+          color: '#16A34A',
+          subLabelEn: `${im.answerRatePct}%`,
+          subLabelFa: `${im.answerRatePct}%`,
+        },
+        {
+          key: 'missed',
+          labelEn: 'Missed',
+          labelFa: 'بی‌پاسخ',
+          value: im.missedCalls,
+          color: '#E11D48',
+          subLabelEn: `${im.missedRatePct}%`,
+          subLabelFa: `${im.missedRatePct}%`,
+        },
+        {
+          key: 'internal',
+          labelEn: 'Internal',
+          labelFa: 'داخلی سازمان',
+          value: im.internalCalls,
+          color: '#0EA5E9',
+        },
+        {
+          key: 'ext_out',
+          labelEn: 'External Out',
+          labelFa: 'خروجی بیرون',
+          value: im.externalOutboundCalls,
+          color: '#7C3AED',
+        },
+        {
+          key: 'ext_in',
+          labelEn: 'External In',
+          labelFa: 'ورودی بیرون',
+          value: im.externalInboundCalls,
+          color: '#0D9488',
+        },
+      ];
+
+      const scopeBadge = (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
+              im.scope === 'department'
+                ? isLightMode
+                  ? 'bg-sky-50 border-sky-200 text-sky-700'
+                  : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                : isLightMode
+                ? 'bg-slate-100 border-slate-200 text-slate-700'
+                : 'bg-slate-800 border-slate-700 text-slate-300'
+            }`}
+          >
+            <Building2 className="w-3 h-3 shrink-0" />
+            <span>
+              {im.scope === 'department' && im.department
+                ? im.department
+                : isEn
+                ? 'Whole Organization'
+                : 'کل سازمان'}
+            </span>
+          </span>
+          <span className={`font-mono tabular-nums ${textMuted}`}>
+            {formatImagicleRangeLabel(im.range, isEn)} · {formatDurationCompact(im.totalDurationSec, isEn)}
+          </span>
+        </div>
+      );
+
+      if (w.chartMode === 'number') {
+        return (
+          <div className="space-y-3">
+            {scopeBadge}
+            <HomeKpiHero
+              gauge={{
+                value: im.totalCalls > 0 ? Math.round(im.answerRatePct) : 0,
+                displayValue: im.totalCalls.toLocaleString(),
+                labelEn: 'Total Calls',
+                labelFa: 'کل تماس‌ها',
+                color: im.missedRatePct >= 25 ? '#E11D48' : '#0EA5E9',
+              }}
+              stats={[
+                {
+                  key: 'answered',
+                  labelEn: 'Answered',
+                  labelFa: 'پاسخ‌داده‌شده',
+                  value: im.answeredCalls,
+                  color: '#16A34A',
+                  onClick: jumpImagicle,
+                },
+                {
+                  key: 'missed',
+                  labelEn: 'Missed',
+                  labelFa: 'بی‌پاسخ',
+                  value: im.missedCalls,
+                  color: im.missedCalls > 0 ? '#E11D48' : '#64748B',
+                  onClick: jumpImagicle,
+                },
+                {
+                  key: 'members',
+                  labelEn: 'Users',
+                  labelFa: 'کاربران',
+                  value: im.userCount,
+                  color: '#6366F1',
+                  onClick: jumpImagicle,
+                },
+              ]}
+              stackedItems={mixItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onSegmentClick={jumpImagicle}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+              <span className="text-sky-500">
+                {isEn ? 'Int' : 'داخلی'}: <strong>{im.internalCalls.toLocaleString()}</strong>
+              </span>
+              <span className="text-violet-500">
+                {isEn ? 'Ext Out' : 'خروجی'}: <strong>{im.externalOutboundCalls.toLocaleString()}</strong>
+              </span>
+              <span className="text-emerald-500">
+                {isEn ? 'Ext In' : 'ورودی'}: <strong>{im.externalInboundCalls.toLocaleString()}</strong>
+              </span>
+              <span className={textMuted}>
+                {isEn ? 'Ans' : 'پاسخ'}: <strong>{im.answerRatePct}%</strong>
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'donut') {
+        return (
+          <div className="space-y-3">
+            {scopeBadge}
+            <HomeDonutChart
+              items={mixItems}
+              centerValue={im.totalCalls}
+              centerLabelEn="Calls"
+              centerLabelFa="تماس"
+              isLightMode={isLightMode}
+              isEn={isEn}
+              onItemClick={jumpImagicle}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+              <span className="text-emerald-500">
+                {isEn ? 'Answered' : 'پاسخ'}: <strong>{im.answeredCalls.toLocaleString()}</strong> ({im.answerRatePct}%)
+              </span>
+              <span className="text-rose-500">
+                {isEn ? 'Missed' : 'بی‌پاسخ'}: <strong>{im.missedCalls.toLocaleString()}</strong> ({im.missedRatePct}%)
+              </span>
+            </div>
+          </div>
+        );
+      }
+
+      if (w.chartMode === 'bar') {
+        return (
+          <div className="space-y-3">
+            {scopeBadge}
+            <HomeBarChart
+              items={barItems}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              emptyLabelEn="No calls recorded in this window"
+              emptyLabelFa="تماسی در این بازه ثبت نشده است"
+              onItemClick={jumpImagicle}
+            />
+          </div>
+        );
+      }
+
+      return (
+        <div className="space-y-2.5">
+          {scopeBadge}
+          <div className="overflow-x-auto custom-scrollbar">
+            <table className="w-full text-[11px]">
+              <tbody className={`divide-y ${isLightMode ? 'divide-slate-100' : 'divide-slate-800/70'}`}>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Total Calls' : 'کل تماس‌ها'}</td>
+                  <td className={`py-1.5 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
+                    {im.totalCalls.toLocaleString()}
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Answered (Rate)' : 'پاسخ‌داده‌شده (نرخ)'}</td>
+                  <td className="py-1.5 text-end font-mono tabular-nums font-semibold text-emerald-500">
+                    {im.answeredCalls.toLocaleString()} ({im.answerRatePct}%)
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Missed (Rate)' : 'بی‌پاسخ (نرخ)'}</td>
+                  <td className="py-1.5 text-end font-mono tabular-nums font-semibold text-rose-500">
+                    {im.missedCalls.toLocaleString()} ({im.missedRatePct}%)
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Internal Calls' : 'تماس داخلی سازمان'}</td>
+                  <td className="py-1.5 text-end font-mono tabular-nums text-sky-500 font-semibold">
+                    {im.internalCalls.toLocaleString()}
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'External Out / In' : 'خروجی / ورودی بیرون'}</td>
+                  <td className="py-1.5 text-end font-mono tabular-nums">
+                    <span className="text-violet-500 font-semibold">{im.externalOutboundCalls.toLocaleString()}</span>
+                    <span className={textMuted}> / </span>
+                    <span className="text-emerald-500 font-semibold">{im.externalInboundCalls.toLocaleString()}</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Talk Duration / Avg' : 'مدت مکالمه / میانگین'}</td>
+                  <td className={`py-1.5 text-end font-mono tabular-nums ${textPrimary}`}>
+                    {formatDurationCompact(im.totalDurationSec, isEn)} · {formatDurationCompact(im.avgDurationSec, isEn)}
+                  </td>
+                </tr>
+                <tr>
+                  <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Users / Extensions' : 'تعداد کاربران / داخلی'}</td>
+                  <td className={`py-1.5 text-end font-mono tabular-nums ${textPrimary}`}>
+                    {im.userCount.toLocaleString()}
+                  </td>
+                </tr>
+                {im.topUserName && (
+                  <tr>
+                    <td className={`py-1.5 ${textMuted}`}>{isEn ? 'Top Active User' : 'فعال‌ترین کاربر'}</td>
+                    <td className={`py-1.5 text-end font-semibold ${textPrimary}`}>{im.topUserName}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
     if (w.widgetId === 'sdp_technician_ticket_load') {
       const sdp = res.data as SdpTechnicianTicketLoadWidgetData;
       const canJumpSdp = isTabAllowed('manageengine-sdp', effectivePolicy, currentUser);
@@ -5723,10 +6071,20 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? LogIn
                 : w.widgetId === 'panel_failed_logins_blocked'
                 ? ShieldAlert
+                : w.widgetId === 'imagicle_total_calls'
+                ? PhoneCall
                 : Network;
             const WidgetIcon = def?.icon || fallbackIcon;
+            const isImagicleWidget = w.widgetId === 'imagicle_total_calls';
+            const dynamicImagicleTitle =
+              isImagicleWidget && !w.titleOverride && w.imagicleScope === 'department' && w.imagicleDepartment
+                ? isEn
+                  ? `Imagicle Calls — ${w.imagicleDepartment}`
+                  : `تماس‌های ایمجیکل — ${w.imagicleDepartment}`
+                : '';
             const title =
               w.titleOverride ||
+              dynamicImagicleTitle ||
               (def ? (isEn ? def.titleEn : def.titleFa) : w.widgetId);
             const supportedModes = def?.supportedModes || ['number', 'bar', 'donut', 'table'];
             const isFortiWidget = w.widgetId.startsWith('forti');
@@ -5737,7 +6095,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               w.widgetId === 'panel_login_activity_24h' ||
               w.widgetId === 'panel_failed_logins_blocked';
             const isConfigurableWidget =
-              isFortiWidget || isExchangeWidget || isSdpWidget || isAuditLoginWidget;
+              isFortiWidget || isExchangeWidget || isSdpWidget || isAuditLoginWidget || isImagicleWidget;
             const isConfigOpen = openConfigInstanceId === w.instanceId;
             const portsData =
               w.widgetId === 'fortigate_ports'
@@ -5790,6 +6148,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? 'helpdesk-fortigate-monitor'
                 : isSdpWidget && isTabAllowed('manageengine-sdp', effectivePolicy, currentUser)
                 ? 'manageengine-sdp'
+                : isImagicleWidget && isTabAllowed('voip-imagicle', effectivePolicy, currentUser)
+                ? 'voip-imagicle'
                 : isAuditLoginWidget && isTabAllowed('logs', effectivePolicy, currentUser)
                 ? 'logs'
                 : null;
@@ -5801,6 +6161,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
                 : isSdpWidget && (telemetry[w.instanceId]?.data as any)?.connectorName
                 ? String((telemetry[w.instanceId]?.data as any).connectorName)
+                : isImagicleWidget
+                ? `${
+                    (telemetry[w.instanceId]?.data as any)?.connectorName ||
+                    imagicleConnectors.find((c) => c.id === w.connectorId)?.name ||
+                    'Imagicle'
+                  } · ${formatImagicleRangeLabel(w.imagicleRange || '30d', isEn)}`
                 : isExchangeWidget && (telemetry[w.instanceId]?.data as any)?.exchangeHostUsed
                 ? String((telemetry[w.instanceId]?.data as any).exchangeHostUsed)
                 : def?.category === 'ad' && (telemetry[w.instanceId]?.data as any)?.domainName
@@ -5961,6 +6327,27 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                           }`}
                         />
                       </button>
+
+                      {isImagicleWidget && !isEditMode && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenConfigInstanceId((prev) =>
+                              prev === w.instanceId ? null : w.instanceId
+                            )
+                          }
+                          title={isEn ? 'Configure Imagicle widget' : 'تنظیمات این ویجت ایمجیکل'}
+                          className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                            isConfigOpen
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : isLightMode
+                              ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          <Settings2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {drillTarget && (
                         <button
@@ -6427,6 +6814,202 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   </div>
                 )}
 
+                {/* Per-Widget Imagicle VoIP Configuration Drawer (Multi-instance Org / Department / Time Range) */}
+                {isImagicleWidget && isConfigOpen && (() => {
+                  const imData = telemetry[w.instanceId]?.data as ImagicleTotalCallsWidgetData | undefined;
+                  const connObj = imagicleConnectors.find(
+                    (c) => c.id === (w.connectorId || imagicleConnectors[0]?.id)
+                  );
+                  const mergedDepts = Array.from(
+                    new Set<string>([
+                      ...(imData?.availableDepartments || []),
+                      ...(connObj?.departments || []),
+                      ...(w.imagicleDepartment ? [w.imagicleDepartment] : []),
+                    ])
+                  )
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b));
+                  const activeScope: HomeImagicleScope = w.imagicleScope || 'org';
+                  const activeRange: HomeImagicleTimeRange = w.imagicleRange || '30d';
+                  return (
+                    <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
+                      {imagicleConnectors.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className={textMuted}>
+                            {isEn ? 'Imagicle Server:' : 'کانکتور ایمجیکل:'}
+                          </span>
+                          <select
+                            value={w.connectorId || imagicleConnectors[0]?.id || ''}
+                            onChange={(e) =>
+                              handleUpdateWidget(
+                                w.instanceId,
+                                { connectorId: e.target.value },
+                                true
+                              )
+                            }
+                            className={`min-w-0 max-w-full px-2 py-1 rounded border text-xs outline-none ${
+                              isLightMode
+                                ? 'bg-white border-slate-300 text-slate-800'
+                                : 'bg-slate-900 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {imagicleConnectors.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className={textMuted}>{isEn ? 'Scope:' : 'محدوده:'}</span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              { id: 'org', en: 'Organization', fa: 'کل سازمان' },
+                              { id: 'department', en: 'Department', fa: 'واحد خاص' },
+                            ] as const
+                          ).map((sc) => (
+                            <button
+                              key={sc.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  {
+                                    imagicleScope: sc.id,
+                                    ...(sc.id === 'department' && !w.imagicleDepartment && mergedDepts[0]
+                                      ? { imagicleDepartment: mergedDepts[0] }
+                                      : {}),
+                                  },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeScope === sc.id
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-700'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {isEn ? sc.en : sc.fa}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {activeScope === 'department' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className={textMuted}>
+                            {isEn ? 'Department:' : 'واحد سازمانی:'}
+                          </span>
+                          {mergedDepts.length > 0 ? (
+                            <select
+                              value={w.imagicleDepartment || mergedDepts[0] || ''}
+                              onChange={(e) =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleScope: 'department', imagicleDepartment: e.target.value },
+                                  true
+                                )
+                              }
+                              className={`min-w-0 max-w-full px-2 py-1 rounded border text-xs outline-none ${
+                                isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-800'
+                                  : 'bg-slate-900 border-slate-700 text-slate-200'
+                              }`}
+                            >
+                              {mergedDepts.map((dept) => (
+                                <option key={dept} value={dept}>
+                                  {dept}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              defaultValue={w.imagicleDepartment || ''}
+                              onBlur={(e) =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleScope: 'department', imagicleDepartment: e.target.value.trim() },
+                                  true
+                                )
+                              }
+                              placeholder={isEn ? 'Department name...' : 'نام واحد سازمانی...'}
+                              className={`min-w-0 max-w-full px-2 py-1 rounded border text-xs outline-none ${
+                                isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-800'
+                                  : 'bg-slate-900 border-slate-700 text-slate-200'
+                              }`}
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className={textMuted}>
+                          {isEn ? 'Time Window:' : 'بازه زمانی:'}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1 max-w-full">
+                          {(
+                            [
+                              { id: 'today', en: 'Today', fa: 'امروز' },
+                              { id: 'yesterday', en: 'Yesterday', fa: 'دیروز' },
+                              { id: '7d', en: '7d', fa: '۷ روز' },
+                              { id: '30d', en: '30d', fa: '۳۰ روز' },
+                              { id: '90d', en: '90d', fa: '۹۰ روز' },
+                              { id: '180d', en: '180d', fa: '۱۸۰ روز' },
+                            ] as Array<{ id: HomeImagicleTimeRange; en: string; fa: string }>
+                          ).map((rg) => (
+                            <button
+                              key={rg.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(w.instanceId, { imagicleRange: rg.id }, true)
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeRange === rg.id
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-700'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {isEn ? rg.en : rg.fa}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className={textMuted}>
+                          {isEn ? 'Custom Title:' : 'عنوان دلخواه:'}
+                        </span>
+                        <input
+                          type="text"
+                          defaultValue={w.titleOverride || ''}
+                          onBlur={(e) =>
+                            handleUpdateWidget(
+                              w.instanceId,
+                              { titleOverride: e.target.value.trim() || undefined },
+                              false
+                            )
+                          }
+                          placeholder={isEn ? 'Auto title...' : 'عنوان خودکار...'}
+                          className={`min-w-0 max-w-[200px] px-2 py-1 rounded border text-xs outline-none ${
+                            isLightMode
+                              ? 'bg-white border-slate-300 text-slate-800'
+                              : 'bg-slate-900 border-slate-700 text-slate-200'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Per-Widget Audit / Panel Login Timeframe & Row Limit Drawer */}
                 {isEditMode && isAuditLoginWidget && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
@@ -6578,6 +7161,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         existingWidgetIds={widgetIdsInUse}
         fortigateConnectors={fortigateConnectors}
         sdpConnectors={sdpConnectors}
+        imagicleConnectors={imagicleConnectors}
         onAddWidget={handleAddWidget}
         onClose={() => setIsCatalogOpen(false)}
         onMinimize={handleMinimizeCatalog}

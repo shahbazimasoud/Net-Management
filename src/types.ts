@@ -9447,12 +9447,15 @@ export type HomeWidgetId =
   | 'sdp_technician_ticket_load'
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
-  | 'panel_failed_logins_blocked';
+  | 'panel_failed_logins_blocked'
+  | 'imagicle_total_calls';
 
 export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
-export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | 'itsm' | 'audit';
+export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | 'itsm' | 'audit' | 'voip';
 export type HomeAuditWidgetTimeframe = '1h' | '24h' | '7d' | '30d';
+export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
+export type HomeImagicleScope = 'org' | 'department';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -9495,6 +9498,9 @@ export interface HomeWidgetConfig {
   topLimit?: number;
   exchangeServer?: string;
   titleOverride?: string;
+  imagicleScope?: HomeImagicleScope;
+  imagicleDepartment?: string;
+  imagicleRange?: HomeImagicleTimeRange;
 }
 
 export interface UserHomeDashboardLayout {
@@ -9515,6 +9521,7 @@ export interface HomeDashboardPermissions {
   canViewLicensesWidget?: boolean;
   canViewSdpWidgets?: boolean;
   canViewAuditWidgets?: boolean;
+  canViewImagicleWidgets?: boolean;
 }
 
 export interface DevicesStatusWidgetData {
@@ -10122,6 +10129,42 @@ export interface PanelFailedLoginsBlockedWidgetData {
   }>;
 }
 
+export interface HomeImagicleConnectorOption {
+  id: string;
+  name: string;
+  slug: string;
+  baseUrl: string;
+  authType?: string;
+  lastTestStatus?: string;
+  departments?: string[];
+}
+
+export interface ImagicleTotalCallsWidgetData {
+  connectorId: string;
+  connectorName: string;
+  baseUrl: string;
+  range: HomeImagicleTimeRange;
+  fromIso: string;
+  toIso: string;
+  scope: HomeImagicleScope;
+  department: string;
+  availableDepartments: string[];
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  answerRatePct: number;
+  missedRatePct: number;
+  internalCalls: number;
+  externalOutboundCalls: number;
+  externalInboundCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  userCount: number;
+  topUserName?: string;
+  servedFromDb?: boolean;
+}
+
 export interface HomeWidgetTelemetryResult {
   instanceId: string;
   widgetId: HomeWidgetId;
@@ -10146,6 +10189,7 @@ export interface HomeWidgetTelemetryResult {
     | PanelActiveSessionsWidgetData
     | PanelLoginActivityWidgetData
     | PanelFailedLoginsBlockedWidgetData
+    | ImagicleTotalCallsWidgetData
     | Record<string, any>;
 }
 

@@ -219,6 +219,7 @@ import {
   computeWidgetConfigSignature,
   extractAuthorizedCachedTelemetry,
   listHomeFortigateConnectors,
+  listHomeImagicleConnectors,
   listHomeSdpConnectors,
   resolveHomeDashboardPermissions,
   resolveHomeDashboardUserKey,
@@ -32641,6 +32642,42 @@ apiRouter.get('/dashboard/home/sdp-connectors', async (req: Request, res: Respon
       error: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
       error_en: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
       errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/dashboard/home/imagicle-connectors', async (req: Request, res: Response) => {
+  try {
+    const { user, effectivePolicy, isSuperAdmin } = await resolveRequestContextPolicy(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication is required.',
+        error_en: 'Authentication is required.',
+        errorFa: 'احراز هویت الزامی است.',
+      });
+    }
+    const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
+    if (!permissions.canViewHomeDashboard || !permissions.canViewImagicleWidgets) {
+      return res.status(403).json({
+        success: false,
+        error: 'Imagicle VoIP widget access denied by RBAC policy.',
+        error_en: 'Imagicle VoIP widget access denied by RBAC policy.',
+        errorFa: 'عدم دسترسی به ویجت‌های Imagicle VoIP.',
+      });
+    }
+    const connectors = await listHomeImagicleConnectors();
+    return res.json({
+      success: true,
+      connectors,
+    });
+  } catch (err: any) {
+    console.error('[API /dashboard/home/imagicle-connectors GET error]', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to list Imagicle connectors',
+      error_en: err?.message || 'Failed to list Imagicle connectors',
+      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای Imagicle',
     });
   }
 });
