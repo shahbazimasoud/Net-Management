@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.576.1';
+export const APP_VERSION = '1.577.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'اتصال مستقیم SOAP ایمجیکل از بک‌اند پنل (بدون Python/FastAPI) و ذخیره‌سازی تاریخچه با همگام‌سازی افزایشی در PostgreSQL',
+    title_en: 'Imagicle Direct Backend SOAP Connection (No Python/FastAPI) & PostgreSQL Historical Incremental Sync',
+    changes: [
+      'اجرای صددرصدی **SOAP مستقیم از سمت بک‌اند پنل (`server/imagicleService.ts`)** بدون نیاز به هیچ سرویس واسط Python یا FastAPI؛ تمام فراخوانی‌های SOAP روی سرور انجام می‌شوند تا اطلاعات کاربری ایمجیکل در مرورگر افشا نشود و خطای CORS رخ ندهد.',
+      'پشتیبانی مستقیم و اولویت‌دار از **آدرس و متد SOAP تعریف‌شده توسط کاربر در بخش تنظیمات API** (مانند `WsGetGroupQueryByCondition` و `WsGetCallListByCondition`): بک‌اند مستقیماً متد تنظیم‌شده را فراخوانی کرده، WSDL را خوانده و داده‌های XML/DiffGram را استخراج می‌کند.',
+      'ایجاد معماری **ذخیره‌سازی اطلاعات تاریخی و همگام‌سازی افزایشی در PostgreSQL** مشابه صفحه Assets (`server/db.ts`, `server/imagicleService.ts`, `server/routes.ts`, `server.ts`): افزودن جداول `imagicle_call_records`، `imagicle_summary_snapshots`، `imagicle_directory_cache` و `imagicle_sync_settings` به‌همراه شناسه قطعی بدون تکرار، همگام‌سازی افزایشی بر اساس آخرین زمان ذخیره‌شده (Watermark)، و سرویس زمان‌بند خودکار پس‌زمینه.',
+      'ارتقای رابط کاربری **صفحه VoIP Imagicle (`VoipImagicleView.tsx`)** و راهنمای **تنظیمات API (`ApiIntegrationsTab.tsx`)**: نمایش وضعیت اتصال مستقیم SOAP بک‌اند و متد فعال، تعداد رکوردهای تاریخی ذخیره‌شده در دیتابیس، دکمه‌های **دریافت جدید (افزایشی)** و **همگام‌سازی کامل**، و پنل **زمان‌بندی همگام‌سازی خودکار پس‌زمینه**.'
+    ],
+    changes_en: [
+      'Implemented **Direct Backend SOAP Execution (`server/imagicleService.ts`)** with zero Python or FastAPI intermediary service: all SOAP requests run exclusively on the panel backend server so Imagicle credentials never reach browser JavaScript and CORS restrictions never occur.',
+      'Enforced strict first-priority execution of the **user-configured SOAP URL and operation** from Settings -> API Integrations (such as `WsGetGroupQueryByCondition` or `WsGetCallListByCondition`), dynamically inspecting WSDL and parsing XML/DiffGram records directly.',
+      'Added **PostgreSQL Historical Storage & Incremental Sync** modeled after ManageEngine Assets (`server/db.ts`, `server/imagicleService.ts`, `server/routes.ts`, `server.ts`): created `imagicle_call_records`, `imagicle_summary_snapshots`, `imagicle_directory_cache`, and `imagicle_sync_settings` tables with deterministic deduplication IDs, watermark-based incremental syncing, fast DB-backed reads, and a background auto-sync daemon.',
+      'Upgraded **VoIP Imagicle View (`VoipImagicleView.tsx`)** and **API Integrations Guide (`ApiIntegrationsTab.tsx`)** with a Direct Backend SOAP & PostgreSQL storage status bar, active SOAP method badge, **Sync New (Incremental)** and **Full Sync** triggers, and a persistent **Sync Schedule** settings panel.'
+    ]
+  },
   {
     version: '1.576.1',
     releaseDate: '2026-12-09',

@@ -61,6 +61,7 @@ import { sessionRecordingRouter } from './server/sessionRecordingRoutes';
 import { externalApiRouter } from './server/externalApiRoutes';
 import { setSessionRecordingProjectRoot, startSessionRecordingRetentionDaemon } from './server/sessionRecordingService';
 import { startManageEngineAssetsSyncDaemon } from './server/manageEngineSdpService';
+import { startImagicleSyncDaemon } from './server/imagicleService';
 import { initServerTime } from './server/serverTimeManager';
 import {
   renderStandaloneErrorHtml,
@@ -1977,6 +1978,8 @@ async function startServer() {
     startSessionRecordingRetentionDaemon(projectRoot);
     // Start ManageEngine Assets scheduled background DB sync daemon
     startManageEngineAssetsSyncDaemon();
+    // Start Imagicle Direct Backend SOAP incremental DB sync daemon
+    startImagicleSyncDaemon();
   });
 }
 

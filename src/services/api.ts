@@ -15904,6 +15904,53 @@ export interface ImagicleOverviewSummary {
   } | null;
 }
 
+export interface ImagicleSyncStatusPayload {
+  connectorId: string;
+  storageBackend: 'postgresql' | 'local';
+  directBackendSoap: boolean;
+  configuredSoapPath: string | null;
+  configuredSoapMethod: string | null;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  initialBackfillDays: number;
+  maxRetryAttempts: number;
+  isSyncing: boolean;
+  lastSyncStartedAt: string | null;
+  lastSyncCompletedAt: string | null;
+  lastSyncStatus: 'idle' | 'running' | 'success' | 'error';
+  lastSyncMode: 'incremental' | 'full' | null;
+  lastSyncTrigger: 'auto' | 'manual' | 'startup' | null;
+  lastSyncError: string | null;
+  lastSyncDurationMs: number | null;
+  lastSyncedNewCount: number;
+  totalStoredCalls: number;
+  totalStoredSummarySnapshots: number;
+  watermarkCallAt: string | null;
+  earliestCallAt: string | null;
+  lastSourceLabel: string | null;
+  lastIsSummaryOnly: boolean;
+  consecutiveFailures: number;
+  nextSyncAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface ImagicleSyncRunResult {
+  ok: boolean;
+  connectorId: string;
+  mode: 'incremental' | 'full';
+  trigger: 'auto' | 'manual' | 'startup';
+  fetchedCount: number;
+  insertedOrUpdatedCount: number;
+  totalStoredCalls: number;
+  isSummaryOnly: boolean;
+  sourceLabel: string;
+  durationMs: number;
+  fromIso: string;
+  toIso: string;
+  error?: string;
+  syncStatus: ImagicleSyncStatusPayload;
+}
+
 export interface ImagicleOverviewSnapshot {
   connectorId: string;
   connectorSlug: string;
@@ -15933,6 +15980,8 @@ export interface ImagicleOverviewSnapshot {
   diagnostics: ImagicleEndpointDiagnostic[];
   noEndpointMatched: boolean;
   isSummaryOnly?: boolean;
+  servedFromDb?: boolean;
+  syncStatus?: ImagicleSyncStatusPayload;
 }
 
 export interface ImagicleUserContactStat {
@@ -15985,6 +16034,7 @@ export async function fetchImagicleOverview(params: {
   to?: string;
   endpointOverride?: string;
   forceRefresh?: boolean;
+  syncMode?: 'incremental' | 'full';
 }): Promise<{
   success: boolean;
   data: ImagicleOverviewSnapshot;
@@ -15997,6 +16047,7 @@ export async function fetchImagicleOverview(params: {
   if (params.to) qs.set('to', params.to);
   if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
   if (params.forceRefresh) qs.set('force', '1');
+  if (params.syncMode) qs.set('syncMode', params.syncMode);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithRetry(
     `${API_BASE}/voip/imagicle/overview${suffix}`,
@@ -16005,6 +16056,76 @@ export async function fetchImagicleOverview(params: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to collect Imagicle Call Analytics');
+  }
+  return res.json();
+}
+
+export async function fetchImagicleSyncStatus(connectorId?: string): Promise<{
+  success: boolean;
+  syncStatus: ImagicleSyncStatusPayload;
+}> {
+  const qs = new URLSearchParams();
+  if (connectorId) qs.set('connectorId', connectorId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/sync-status${suffix}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load Imagicle sync status');
+  }
+  return res.json();
+}
+
+export async function triggerImagicleSync(params: {
+  connectorId?: string;
+  mode?: 'incremental' | 'full';
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+}): Promise<{
+  success: boolean;
+  result: ImagicleSyncRunResult;
+  syncStatus: ImagicleSyncStatusPayload;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/sync`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to synchronize Imagicle records');
+  }
+  return res.json();
+}
+
+export async function updateImagicleSyncSettings(params: {
+  connectorId?: string;
+  autoSyncEnabled?: boolean;
+  syncIntervalMinutes?: number;
+  initialBackfillDays?: number;
+  maxRetryAttempts?: number;
+}): Promise<{
+  success: boolean;
+  syncStatus: ImagicleSyncStatusPayload;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/sync-settings`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    0
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to update Imagicle sync settings');
   }
   return res.json();
 }

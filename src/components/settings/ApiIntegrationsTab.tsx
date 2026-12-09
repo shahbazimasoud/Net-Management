@@ -1857,7 +1857,7 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                   </div>
                 )}
 
-                {/* Imagicle UCX Suite / Call Analytics (rel. 2025.6.2 & All Versions) Guidance Banner */}
+                {/* Imagicle Direct Backend SOAP & PostgreSQL Historical Sync Guidance Banner */}
                 {draft.provider === 'imagicle' && (
                   <div
                     className={`p-3.5 rounded-xl border text-[11px] space-y-2 ${
@@ -1870,25 +1870,25 @@ export const ApiIntegrationsTab: React.FC<ApiIntegrationsTabProps> = ({
                       <PhoneCall className="w-4 h-4 text-sky-500 shrink-0" />
                       <span>
                         {isEn
-                          ? 'Imagicle UCX Suite / Call Analytics Multi-Version Compatibility (rel. 2025.6.2 & Legacy/Cloud)'
-                          : 'سازگاری هوشمند با تمام نسخه‌های Imagicle (نسخه rel. 2025.6.2، نسخه‌های قدیمی‌تر و کلود)'}
+                          ? 'Direct Backend SOAP & WebAPI Integration — No Python / FastAPI Intermediary Required'
+                          : 'اتصال مستقیم SOAP از بک‌اند پنل — بدون نیاز به سرویس واسط Python یا FastAPI'}
                       </span>
                     </div>
-                    <ul className="space-y-1 list-disc list-inside opacity-90 leading-relaxed">
+                    <ul className="space-y-1.5 list-disc list-inside opacity-95 leading-relaxed">
                       <li>
                         {isEn
-                          ? 'UCX Suite On-Prem (rel. 2025.6.2 / IIS WebAPI): Select Basic Auth with an Imagicle Administrator or Call Analytics Reporting user. The panel auto-probes REST UsersManagement, CallAnalytics WebAPI, and Billy Blue endpoints.'
-                          : 'نسخه On-Prem (از جمله rel. 2025.6.2): روش Basic Auth را با نام کاربری ادمین یا کاربر گزارش‌گیری Call Analytics انتخاب کنید. پنل به‌صورت خودکار مسیرهای UsersManagement و CallAnalytics WebAPI را شناسایی می‌کند.'}
+                          ? 'Direct Backend SOAP Execution & Credential Protection: Every SOAP/ASMX request is invoked directly from the panel backend server to Imagicle — never from browser JavaScript. Credentials stay encrypted on the server and CORS restrictions never interfere.'
+                          : 'اجرای مستقیم SOAP روی بک‌اند و امنیت اطلاعات کاربری: تمام درخواست‌های SOAP مستقیماً از سمت سرور (Backend) پنل به Imagicle ارسال می‌شوند و هرگز از مرورگر اجرا نمی‌گردند؛ بنابراین نام کاربری و رمز عبور Imagicle افشا نمی‌شود و خطای CORS رخ نمی‌دهد.'}
                       </li>
                       <li>
                         {isEn
-                          ? 'Legacy Billy Blue 4 / SOAP WebService (ASMX): You may enter either the server root URL (e.g. https://172.17.17.10) or the full ASMX operation URL (e.g. https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition). The panel inspects WSDL dynamically, tries SOAP 1.1 & 1.2, and extracts DiffGram/XML records automatically.'
-                          : 'وب‌سرویس SOAP / ASMX (نسخه‌های دارای /fwbib/WsPublicServices.asmx): می‌توانید آدرس پایه سرور (مثلاً https://172.17.17.10) یا مستقیم آدرس کامل عملیات مثل https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition را وارد کنید. پنل به‌صورت خودکار WSDL را بررسی، SOAP 1.1/1.2 را ارسال و داده‌های XML/DiffGram را استخراج می‌کند.'}
+                          ? 'Enter Your Exact SOAP URL & Method: Paste the full ASMX operation URL (e.g. https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition or WsGetCallListByCondition) or the server base URL. The backend invokes your configured SOAP method directly first, inspects WSDL automatically, and parses XML/DiffGram responses.'
+                          : 'وارد کردن مستقیم آدرس و متد SOAP: آدرس کامل سرویس و متد دلخواه را دقیقاً اینجا وارد کنید (مثلاً https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition یا WsGetCallListByCondition). بک‌اند پنل مستقیماً از همین متد شما استفاده کرده، WSDL را خوانده و خروجی XML/DiffGram را پردازش می‌کند.'}
                       </li>
                       <li>
                         {isEn
-                          ? 'Optional custom CDR path: Add a tag like cdr:/fw/Apps/CallAnalytics/WebAPI/Calls (or Bearer / OAuth 2.0 for Imagicle Cloud).'
-                          : 'مسیر سفارشی CDR (اختیاری): در صورت تغییر مسیر پیش‌فرض در IIS، می‌توانید تگ cdr:/custom/path اضافه کنید یا از Bearer / OAuth 2.0 برای نسخه کلود استفاده نمایید.'}
+                          ? 'PostgreSQL Historical Storage & Incremental Sync (Just Like Assets): Initial sync archives historical Imagicle call records and summary snapshots in PostgreSQL. Subsequent syncs fetch only new records incrementally since the last stored watermark.'
+                          : 'ذخیره اطلاعات تاریخی در دیتابیس پنل و همگام‌سازی افزایشی (مشابه صفحه Assets): در اولین اتصال، تاریخچه تماس‌ها و خلاصه‌ها در دیتابیس PostgreSQL پنل ذخیره می‌شود و در دفعات بعدی فقط اطلاعات جدید به‌صورت افزایشی از Imagicle دریافت می‌گردد.'}
                       </li>
                     </ul>
                   </div>

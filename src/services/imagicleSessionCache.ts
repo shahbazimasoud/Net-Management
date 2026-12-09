@@ -287,6 +287,7 @@ export async function fetchImagicleOverviewBucket(params: {
   endpointOverride?: string;
   isInitial?: boolean;
   forceRefresh?: boolean;
+  syncMode?: 'incremental' | 'full';
 }): Promise<ImagicleOverviewSnapshot | null> {
   const connectorId = String(params.connectorId || '').trim();
   const range = params.range;
@@ -342,6 +343,7 @@ export async function fetchImagicleOverviewBucket(params: {
         to,
         endpointOverride,
         forceRefresh: params.forceRefresh,
+        syncMode: params.syncMode,
       });
       if (myEpoch !== activeEpoch) return null;
       if ((bucketSeqMap.get(bucketKey) || 0) !== seq) {

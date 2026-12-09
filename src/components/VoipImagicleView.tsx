@@ -10,10 +10,12 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Database,
   Download,
   ExternalLink,
   FileSpreadsheet,
   Filter,
+  History,
   Info,
   LineChart as LineChartIcon,
   Loader2,
@@ -29,6 +31,8 @@ import {
   Printer,
   RefreshCw,
   Search,
+  Settings2,
+  ShieldCheck,
   Sliders,
   TrendingUp,
   UserCheck,
@@ -37,14 +41,18 @@ import {
 } from 'lucide-react';
 import {
   exportImagicleReport,
+  fetchImagicleSyncStatus,
   ImagicleCallRecord,
   ImagicleDepartmentSummary,
   ImagicleEndpointDiagnostic,
   ImagicleOverviewSnapshot,
+  ImagicleSyncStatusPayload,
   ImagicleTimeRange,
   ImagicleUserDetailPayload,
   ImagicleUserSummary,
   ImagicleWeeklyPoint,
+  triggerImagicleSync,
+  updateImagicleSyncSettings,
 } from '../services/api';
 import {
   bindImagicleCacheOwner,
@@ -531,6 +539,22 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  // PostgreSQL Historical Storage & Direct Backend SOAP Sync state
+  const [syncStatus, setSyncStatus] = useState<ImagicleSyncStatusPayload | null>(null);
+  const [syncActionBusy, setSyncActionBusy] = useState<null | 'incremental' | 'full'>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showSyncSettingsBar, setShowSyncSettingsBar] = useState(false);
+  const [savingSyncSettings, setSavingSyncSettings] = useState(false);
+  const [syncSettingsDraft, setSyncSettingsDraft] = useState<{
+    autoSyncEnabled: boolean;
+    syncIntervalMinutes: number;
+    initialBackfillDays: number;
+  }>({
+    autoSyncEnabled: true,
+    syncIntervalMinutes: 15,
+    initialBackfillDays: 90,
+  });
+
   // User 360 Inspector Modal controls (following AGENTS.md Universal Modal Standard)
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isUserModalMaximized, setIsUserModalMaximized] = useState(false);
@@ -678,6 +702,127 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     undockModal('voip-imagicle-user-inspector');
   };
 
+  // Sync PostgreSQL storage status from active snapshot or status endpoint
+  useEffect(() => {
+    if (snapshot?.syncStatus) {
+      setSyncStatus(snapshot.syncStatus);
+      setSyncSettingsDraft({
+        autoSyncEnabled: snapshot.syncStatus.autoSyncEnabled,
+        syncIntervalMinutes: snapshot.syncStatus.syncIntervalMinutes || 15,
+        initialBackfillDays: snapshot.syncStatus.initialBackfillDays || 90,
+      });
+    }
+  }, [snapshot?.syncStatus]);
+
+  useEffect(() => {
+    if (!cacheState.selectedConnectorId) {
+      setSyncStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchImagicleSyncStatus(cacheState.selectedConnectorId)
+      .then((res) => {
+        if (cancelled || !res.syncStatus) return;
+        setSyncStatus(res.syncStatus);
+        setSyncSettingsDraft({
+          autoSyncEnabled: res.syncStatus.autoSyncEnabled,
+          syncIntervalMinutes: res.syncStatus.syncIntervalMinutes || 15,
+          initialBackfillDays: res.syncStatus.initialBackfillDays || 90,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheState.selectedConnectorId]);
+
+  const handleTriggerBackendSync = async (mode: 'incremental' | 'full') => {
+    if (!cacheState.selectedConnectorId || syncActionBusy) return;
+    setSyncActionBusy(mode);
+    setSyncFeedback(null);
+    try {
+      const res = await triggerImagicleSync({
+        connectorId: cacheState.selectedConnectorId,
+        mode,
+        range: cacheState.timeRange,
+        from: cacheState.timeRange === 'custom' ? cacheState.customFrom : undefined,
+        to: cacheState.timeRange === 'custom' ? cacheState.customTo : undefined,
+        endpointOverride: cacheState.endpointOverride || undefined,
+      });
+      if (res.syncStatus) {
+        setSyncStatus(res.syncStatus);
+      }
+      const syncedCount = res.result?.insertedOrUpdatedCount ?? 0;
+      const totalCount = res.result?.totalStoredCalls ?? res.syncStatus?.totalStoredCalls ?? 0;
+      setSyncFeedback({
+        ok: true,
+        text: isEn
+          ? `${mode === 'full' ? 'Full historical sync' : 'Incremental sync'} completed via Direct Backend SOAP (${syncedCount} records updated · ${totalCount.toLocaleString()} stored in database).`
+          : `${mode === 'full' ? 'همگام‌سازی کامل تاریخی' : 'همگام‌سازی افزایشی جدید'} از طریق SOAP مستقیم بک‌اند انجام شد (${syncedCount.toLocaleString('fa-IR')} رکورد بروزرسانی · مجموع ${totalCount.toLocaleString('fa-IR')} رکورد در دیتابیس).`,
+      });
+      // Re-read fresh snapshot straight from PostgreSQL without re-querying Imagicle SOAP
+      await fetchImagicleOverviewBucket({
+        connectorId: cacheState.selectedConnectorId,
+        range: cacheState.timeRange,
+        from: cacheState.customFrom,
+        to: cacheState.customTo,
+        endpointOverride: cacheState.endpointOverride,
+        forceRefresh: false,
+      });
+      if (cacheState.selectedUserKey && isUserModalOpen) {
+        await fetchImagicleUserBucket({
+          connectorId: cacheState.selectedConnectorId,
+          userKey: cacheState.selectedUserKey,
+          range: cacheState.timeRange,
+          from: cacheState.customFrom,
+          to: cacheState.customTo,
+          endpointOverride: cacheState.endpointOverride,
+          forceRefresh: true,
+        });
+      }
+    } catch (err: any) {
+      const msg = isEn
+        ? String(err?.message || 'Imagicle backend SOAP sync failed.')
+        : String(err?.errorFa || err?.message || 'همگام‌سازی مستقیم SOAP با سرور ایمجیکل ناموفق بود.');
+      setSyncFeedback({ ok: false, text: msg });
+    } finally {
+      setSyncActionBusy(null);
+    }
+  };
+
+  const handleSaveSyncSettings = async () => {
+    if (!cacheState.selectedConnectorId || savingSyncSettings) return;
+    setSavingSyncSettings(true);
+    setSyncFeedback(null);
+    try {
+      const res = await updateImagicleSyncSettings({
+        connectorId: cacheState.selectedConnectorId,
+        autoSyncEnabled: syncSettingsDraft.autoSyncEnabled,
+        syncIntervalMinutes: syncSettingsDraft.syncIntervalMinutes,
+        initialBackfillDays: syncSettingsDraft.initialBackfillDays,
+      });
+      if (res.syncStatus) {
+        setSyncStatus(res.syncStatus);
+      }
+      setSyncFeedback({
+        ok: true,
+        text: isEn
+          ? 'Imagicle PostgreSQL background sync schedule saved.'
+          : 'تنظیمات همگام‌سازی خودکار دیتابیس ایمجیکل با موفقیت ذخیره شد.',
+      });
+      setShowSyncSettingsBar(false);
+    } catch (err: any) {
+      setSyncFeedback({
+        ok: false,
+        text: isEn
+          ? String(err?.message || 'Failed to save sync settings.')
+          : String(err?.errorFa || err?.message || 'خطا در ذخیره تنظیمات همگام‌سازی.'),
+      });
+    } finally {
+      setSavingSyncSettings(false);
+    }
+  };
+
   const handleRefresh = () => {
     if (!cacheState.selectedConnectorId) {
       void ensureImagicleConnectors(true);
@@ -690,6 +835,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       to: cacheState.customTo,
       endpointOverride: cacheState.endpointOverride,
       forceRefresh: true,
+      syncMode: 'incremental',
     });
     if (cacheState.selectedUserKey && isUserModalOpen) {
       void fetchImagicleUserBucket({
@@ -1205,6 +1351,272 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Direct Backend SOAP & PostgreSQL Historical Storage Bar */}
+        {cacheState.selectedConnectorId && (
+          <div className={`p-3 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs ${subSurface}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
+                  isLightMode
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{isEn ? 'Direct Backend SOAP' : 'SOAP مستقیم بک‌اند'}</span>
+              </span>
+
+              <FieldInfoTooltip
+                isEn={isEn}
+                isLightMode={isLightMode}
+                title={isEn ? 'Direct Backend SOAP & PostgreSQL History' : 'SOAP مستقیم بک‌اند و تاریخچه PostgreSQL'}
+                infoWhatEn="Connects directly from the panel backend server to Imagicle SOAP/WebAPI without any Python or FastAPI intermediary service, and persists historical records in PostgreSQL."
+                infoWhatFa="بدون نیاز به هیچ سرویس واسط Python یا FastAPI، مستقیماً از سمت بک‌اند پنل به SOAP ایمجیکل متصل شده و تاریخچه تماس‌ها را در دیتابیس PostgreSQL ذخیره می‌کند."
+                infoWhyEn="Protects Imagicle credentials strictly on the server (never exposed to browser JS), eliminates CORS blocks, and makes historical date-range queries fast by fetching only new records incrementally."
+                infoWhyFa="اطلاعات کاربری ایمجیکل هرگز به مرورگر ارسال نمی‌شود، خطای CORS پیش نمی‌آید و در دفعات بعدی فقط اطلاعات جدید به‌صورت افزایشی دریافت می‌گردند."
+                infoExampleEn="Configure your exact SOAP URL (e.g. https://172.17.17.10/fwbib/WsPublicServices.asmx?op=WsGetGroupQueryByCondition) in Settings -> API."
+                infoExampleFa="آدرس سرویس و متد SOAP را دقیقاً در تنظیمات -> API وارد کنید تا بک‌اند مستقیماً از همان متد بخواند."
+              />
+
+              {syncStatus?.configuredSoapMethod && (
+                <span
+                  dir="ltr"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-mono text-[11px] ${
+                    isLightMode
+                      ? 'bg-sky-50 border-sky-200 text-sky-800'
+                      : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                  }`}
+                >
+                  {syncStatus.configuredSoapMethod}
+                </span>
+              )}
+
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium ${
+                  isLightMode
+                    ? 'bg-white border-slate-200 text-slate-700'
+                    : 'bg-slate-900/80 border-slate-700 text-slate-200'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                <span>
+                  {syncStatus?.lastIsSummaryOnly && (syncStatus?.totalStoredCalls || 0) === 0
+                    ? isEn
+                      ? `${(syncStatus?.totalStoredSummarySnapshots || 0).toLocaleString()} summary snapshots (${syncStatus?.storageBackend === 'postgresql' ? 'PostgreSQL' : 'Local DB'})`
+                      : `${(syncStatus?.totalStoredSummarySnapshots || 0).toLocaleString('fa-IR')} اسنپ‌شات خلاصه (${syncStatus?.storageBackend === 'postgresql' ? 'PostgreSQL' : 'دیتابیس'})`
+                    : isEn
+                    ? `${(syncStatus?.totalStoredCalls || 0).toLocaleString()} historical calls (${syncStatus?.storageBackend === 'postgresql' ? 'PostgreSQL' : 'Local DB'})`
+                    : `${(syncStatus?.totalStoredCalls || 0).toLocaleString('fa-IR')} تماس تاریخی (${syncStatus?.storageBackend === 'postgresql' ? 'PostgreSQL' : 'دیتابیس'})`}
+                </span>
+              </span>
+
+              {snapshot?.servedFromDb && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium ${
+                    isLightMode
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                      : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                  }`}
+                >
+                  <History className="w-3 h-3 shrink-0" />
+                  <span>{isEn ? 'Served from DB' : 'خوانده‌شده از دیتابیس'}</span>
+                </span>
+              )}
+
+              {syncStatus?.earliestCallAt && syncStatus?.watermarkCallAt && (
+                <span className={`font-mono text-[11px] ${mutedCls}`} dir="ltr">
+                  {syncStatus.earliestCallAt.slice(0, 10)} → {syncStatus.watermarkCallAt.slice(0, 10)}
+                </span>
+              )}
+
+              {syncStatus?.lastSyncCompletedAt && (
+                <span className={`text-[11px] ${mutedCls}`}>
+                  {isEn ? 'Last sync:' : 'آخرین همگام‌سازی:'}{' '}
+                  <span className="font-mono">{formatDateTime(syncStatus.lastSyncCompletedAt, isEn)}</span>
+                  {syncStatus.lastSyncMode ? (
+                    <>
+                      {' '}
+                      (
+                      {syncStatus.lastSyncMode === 'full'
+                        ? isEn
+                          ? 'Full'
+                          : 'کامل'
+                        : isEn
+                        ? 'Incremental'
+                        : 'افزایشی'}
+                      {syncStatus.lastSyncedNewCount > 0
+                        ? isEn
+                          ? ` · +${syncStatus.lastSyncedNewCount.toLocaleString()}`
+                          : ` · +${syncStatus.lastSyncedNewCount.toLocaleString('fa-IR')}`
+                        : ''}
+                      )
+                    </>
+                  ) : null}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleTriggerBackendSync('incremental')}
+                disabled={Boolean(syncActionBusy) || isFetching}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {syncActionBusy === 'incremental' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>{isEn ? 'Sync New' : 'دریافت جدید (افزایشی)'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleTriggerBackendSync('full')}
+                disabled={Boolean(syncActionBusy) || isFetching}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                  isLightMode
+                    ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                {syncActionBusy === 'full' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5 text-sky-500" />
+                )}
+                <span>{isEn ? 'Full Sync' : 'همگام‌سازی کامل'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSyncSettingsBar((p) => !p)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  showSyncSettingsBar
+                    ? 'bg-sky-600 border-sky-500 text-white'
+                    : isLightMode
+                    ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Sync Schedule' : 'زمان‌بندی DB'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Sync Feedback Banner */}
+        {syncFeedback && (
+          <div
+            className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              syncFeedback.ok
+                ? isLightMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                : isLightMode
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-rose-950/30 border-rose-500/30 text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {syncFeedback.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+              )}
+              <span>{syncFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+              aria-label={isEn ? 'Dismiss message' : 'بستن پیام'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible PostgreSQL Auto-Sync & Backfill Settings Bar */}
+        {showSyncSettingsBar && cacheState.selectedConnectorId && (
+          <div className={`p-3.5 rounded-xl border flex flex-wrap items-center gap-4 text-xs ${subSurface}`}>
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncSettingsDraft.autoSyncEnabled}
+                onChange={(e) =>
+                  setSyncSettingsDraft((prev) => ({ ...prev, autoSyncEnabled: e.target.checked }))
+                }
+                className="rounded border-slate-400 text-sky-600 focus:ring-sky-500"
+              />
+              <span>{isEn ? 'Background Incremental Auto-Sync' : 'همگام‌سازی افزایشی خودکار پس‌زمینه'}</span>
+            </label>
+
+            <div className="flex items-center gap-2">
+              <span className={mutedCls}>{isEn ? 'Interval:' : 'بازه زمانی:'}</span>
+              <select
+                value={syncSettingsDraft.syncIntervalMinutes}
+                onChange={(e) =>
+                  setSyncSettingsDraft((prev) => ({
+                    ...prev,
+                    syncIntervalMinutes: Number(e.target.value),
+                  }))
+                }
+                disabled={!syncSettingsDraft.autoSyncEnabled}
+                className={inputCls}
+              >
+                <option value={5}>{isEn ? 'Every 5 minutes' : 'هر ۵ دقیقه'}</option>
+                <option value={15}>{isEn ? 'Every 15 minutes' : 'هر ۱۵ دقیقه'}</option>
+                <option value={30}>{isEn ? 'Every 30 minutes' : 'هر ۳۰ دقیقه'}</option>
+                <option value={60}>{isEn ? 'Every 1 hour' : 'هر ۱ ساعت'}</option>
+                <option value={120}>{isEn ? 'Every 2 hours' : 'هر ۲ ساعت'}</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className={mutedCls}>{isEn ? 'Initial Historical Backfill:' : 'بازه تاریخچه اولیه:'}</span>
+              <select
+                value={syncSettingsDraft.initialBackfillDays}
+                onChange={(e) =>
+                  setSyncSettingsDraft((prev) => ({
+                    ...prev,
+                    initialBackfillDays: Number(e.target.value),
+                  }))
+                }
+                className={inputCls}
+              >
+                <option value={30}>{isEn ? '30 days' : '۳۰ روز'}</option>
+                <option value={90}>{isEn ? '90 days' : '۹۰ روز'}</option>
+                <option value={180}>{isEn ? '180 days' : '۱۸۰ روز'}</option>
+                <option value={365}>{isEn ? '365 days (1 year)' : '۳۶۵ روز (۱ سال)'}</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 ms-auto">
+              <button
+                type="button"
+                onClick={() => void handleSaveSyncSettings()}
+                disabled={savingSyncSettings}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {savingSyncSettings && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isEn ? 'Save Schedule' : 'ذخیره تنظیمات'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSyncSettingsBar(false)}
+                className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                  isLightMode ? 'border-slate-300 text-slate-700' : 'border-slate-700 text-slate-300'
+                }`}
+              >
+                {isEn ? 'Cancel' : 'انصراف'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Optional Custom CDR Endpoint Bar */}
         {showEndpointOverrideBar && (

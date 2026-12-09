@@ -12,9 +12,11 @@ import {
   getEffectivePolicyForUser,
   getExternalApiIntegrationByIdOrSlugFromDb,
   listExternalApiIntegrationsRawFromDb,
+  purgeImagicleConnectorCacheInDb,
   sanitizeExternalApiForClient,
   updateExternalApiIntegrationInDb,
 } from './db';
+import { invalidateImagicleCache } from './imagicleService';
 import {
   MANAGEENGINE_SDP_ENDPOINTS,
   buildTargetUrlWithPath,
@@ -397,6 +399,7 @@ externalApiRouter.put('/settings/external-apis/:id', async (req: Request, res: R
     }
 
     clearConnectorSessionCaches(updated.id);
+    invalidateImagicleCache(updated.id);
 
     await addPortalAuditLog({
       category: 'settings',
@@ -443,6 +446,8 @@ externalApiRouter.delete('/settings/external-apis/:id', async (req: Request, res
       });
     }
     clearConnectorSessionCaches(id);
+    invalidateImagicleCache(id);
+    await purgeImagicleConnectorCacheInDb(id).catch(() => {});
 
     await addPortalAuditLog({
       category: 'settings',

@@ -237,7 +237,10 @@ import {
   checkImagicleRateLimit,
   collectImagicleOverview,
   collectImagicleUserDetail,
+  getImagicleSyncStatus,
   listAvailableImagicleConnectors,
+  triggerImagicleConnectorSync,
+  updateImagicleSyncSettings,
 } from './imagicleService';
 import { buildImagicleReportDocument } from './imagicleReportService';
 import {
@@ -33613,6 +33616,9 @@ apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => 
   const to = req.query.to ? String(req.query.to).trim() : undefined;
   const endpointOverride = req.query.endpointOverride ? String(req.query.endpointOverride).trim() : undefined;
   const forceRefresh = req.query.force === '1' || req.query.forceRefresh === '1';
+  const rawSyncMode = String(req.query.syncMode || '').trim().toLowerCase();
+  const syncMode: 'incremental' | 'full' | undefined =
+    rawSyncMode === 'full' ? 'full' : rawSyncMode === 'incremental' ? 'incremental' : undefined;
 
   const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'none');
   if (!rl.allowed) {
@@ -33648,6 +33654,7 @@ apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => 
       to,
       endpointOverride,
       forceRefresh,
+      syncMode,
     });
 
     return res.json({
@@ -33659,6 +33666,195 @@ apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => 
   } catch (err: any) {
     const msg = String(err?.message || 'Failed to collect Imagicle Call Analytics');
     return res.status(/401|403/.test(msg) ? 502 : /required|invalid|not found/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.get('/voip/imagicle/sync-status', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  try {
+    let targetConnectorId = String(req.query.connectorId || '').trim();
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_IMAGICLE_CONNECTOR',
+          error: 'No enabled Imagicle API connector found in Settings -> API Integrations.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+    const syncStatus = await getImagicleSyncStatus(targetConnectorId);
+    return res.json({
+      success: true,
+      syncStatus,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to read Imagicle sync status');
+    return res.status(/not found/i.test(msg) ? 404 : 500).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.post('/voip/imagicle/sync', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const connectorId = String(body.connectorId || '').trim();
+  const mode: 'incremental' | 'full' = body.mode === 'full' ? 'full' : 'incremental';
+  const range = body.range ? String(body.range).trim() : undefined;
+  const from = body.from ? String(body.from).trim() : undefined;
+  const to = body.to ? String(body.to).trim() : undefined;
+  const endpointOverride = body.endpointOverride ? String(body.endpointOverride).trim() : undefined;
+
+  const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'sync');
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_IMAGICLE_CONNECTOR',
+          error: 'No enabled Imagicle API connector found in Settings -> API Integrations.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const result = await triggerImagicleConnectorSync({
+      connectorId: targetConnectorId,
+      mode,
+      trigger: 'manual',
+      range,
+      from,
+      to,
+      endpointOverride,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'voip_imagicle_sync',
+      title: `همگام‌سازی ${mode === 'full' ? 'کامل' : 'افزایشی'} ایمجیکل (${result.insertedOrUpdatedCount} رکورد جدید/بروزرسانی‌شده)`,
+      title_en: `Imagicle ${mode === 'full' ? 'Full' : 'Incremental'} Backend Sync (${result.insertedOrUpdatedCount} records synced)`,
+      description: `اپراتور ${auth.actorName} همگام‌سازی مستقیم SOAP بک‌اند ایمجیکل را اجرا کرد. مجموع رکوردهای ذخیره‌شده: ${result.totalStoredCalls}.`,
+      description_en: `Operator ${auth.actorName} triggered direct backend SOAP Imagicle sync. Total stored records: ${result.totalStoredCalls}.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: result.ok ? 'success' : 'error',
+      severity: result.ok ? 'info' : 'warning',
+      targetName: targetConnectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        mode: result.mode,
+        insertedOrUpdatedCount: result.insertedOrUpdatedCount,
+        totalStoredCalls: result.totalStoredCalls,
+        sourceLabel: result.sourceLabel,
+        durationMs: result.durationMs,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      result,
+      syncStatus: result.syncStatus,
+      rateLimit: rl,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to execute Imagicle backend sync');
+    return res.status(/401|403/.test(msg) ? 502 : /not found|required|invalid/i.test(msg) ? 400 : 502).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.put('/voip/imagicle/sync-settings', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  try {
+    let targetConnectorId = String(body.connectorId || '').trim();
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_IMAGICLE_CONNECTOR',
+          error: 'No enabled Imagicle API connector found in Settings -> API Integrations.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const syncStatus = await updateImagicleSyncSettings({
+      connectorId: targetConnectorId,
+      autoSyncEnabled: body.autoSyncEnabled !== undefined ? Boolean(body.autoSyncEnabled) : undefined,
+      syncIntervalMinutes:
+        body.syncIntervalMinutes !== undefined ? Number(body.syncIntervalMinutes) : undefined,
+      initialBackfillDays:
+        body.initialBackfillDays !== undefined ? Number(body.initialBackfillDays) : undefined,
+      maxRetryAttempts:
+        body.maxRetryAttempts !== undefined ? Number(body.maxRetryAttempts) : undefined,
+      updatedBy: auth.actorName,
+    });
+
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'voip_imagicle_sync_settings_updated',
+      title: 'بروزرسانی تنظیمات همگام‌سازی خودکار ایمجیکل',
+      title_en: 'Updated Imagicle Auto-Sync Settings',
+      description: `بازه همگام‌سازی: ${syncStatus.autoSyncEnabled ? `${syncStatus.syncIntervalMinutes} دقیقه` : 'غیرفعال'}، تاریخچه اولیه: ${syncStatus.initialBackfillDays} روز.`,
+      description_en: `Auto-sync: ${syncStatus.autoSyncEnabled ? `every ${syncStatus.syncIntervalMinutes} min` : 'disabled'}, initial backfill: ${syncStatus.initialBackfillDays} days.`,
+      userName: auth.actorName,
+      userRole: auth.actorRole,
+      status: 'success',
+      severity: 'info',
+      targetName: targetConnectorId,
+      clientIp: auth.clientIp,
+      metadata: {
+        autoSyncEnabled: syncStatus.autoSyncEnabled,
+        syncIntervalMinutes: syncStatus.syncIntervalMinutes,
+        initialBackfillDays: syncStatus.initialBackfillDays,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      syncStatus,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to update Imagicle sync settings');
+    return res.status(/not found/i.test(msg) ? 404 : 400).json({
       success: false,
       error: msg,
       errorFa: msg,

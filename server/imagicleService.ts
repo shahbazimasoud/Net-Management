@@ -1,7 +1,17 @@
 import {
   ExternalApiIntegrationRecord,
   getExternalApiIntegrationByIdOrSlugFromDb,
+  getImagicleCallRecordsBoundsFromDb,
+  getImagicleDirectoryCacheFromDb,
+  getImagicleSummarySnapshotFromDb,
+  getImagicleSyncSettingsFromDb,
+  ImagicleSyncSettingsRecord,
   listExternalApiIntegrationsRawFromDb,
+  queryImagicleCallRecordsFromDb,
+  saveImagicleDirectoryCacheInDb,
+  upsertImagicleCallRecordsInDb,
+  upsertImagicleSummarySnapshotInDb,
+  upsertImagicleSyncSettingsInDb,
 } from './db';
 import {
   extractImagicleUrlContext,
@@ -212,6 +222,36 @@ export interface ImagicleOverviewSummary {
   } | null;
 }
 
+export interface ImagicleSyncStatusPayload {
+  connectorId: string;
+  storageBackend: 'postgresql' | 'local_store';
+  directBackendSoap: boolean;
+  configuredSoapPath: string | null;
+  configuredSoapMethod: string | null;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  initialBackfillDays: number;
+  maxRetryAttempts: number;
+  isSyncing: boolean;
+  lastSyncStartedAt: string | null;
+  lastSyncCompletedAt: string | null;
+  lastSyncStatus: 'idle' | 'running' | 'success' | 'error';
+  lastSyncMode: 'incremental' | 'full';
+  lastSyncTrigger: 'auto' | 'manual' | 'startup';
+  lastSyncError: string | null;
+  lastSyncDurationMs: number;
+  lastSyncedNewCount: number;
+  totalStoredCalls: number;
+  totalStoredSummarySnapshots: number;
+  watermarkCallAt: string | null;
+  earliestCallAt: string | null;
+  lastSourceLabel: string;
+  lastIsSummaryOnly: boolean;
+  consecutiveFailures: number;
+  nextSyncAt: string | null;
+  updatedBy: string | null;
+}
+
 export interface ImagicleOverviewSnapshot {
   connectorId: string;
   connectorSlug: string;
@@ -241,6 +281,8 @@ export interface ImagicleOverviewSnapshot {
   diagnostics: ImagicleEndpointDiagnostic[];
   noEndpointMatched: boolean;
   isSummaryOnly?: boolean;
+  servedFromDb?: boolean;
+  syncStatus?: ImagicleSyncStatusPayload;
 }
 
 export interface ImagicleUserContactStat {
@@ -1766,14 +1808,18 @@ async function fetchCdrViaSoap(
       ...discoveredNames.filter((n) => /groupquery|userquery|trafficsummary|summary/i.test(n)),
     ]);
 
-    const explicitOpIsSummary = Boolean(
-      urlCtx.explicitSoapOp && /groupquery|userquery|summary|stat|traffic/i.test(urlCtx.explicitSoapOp)
-    );
-
-    // If the user explicitly passed ?op=WsGetGroupQueryByCondition, execute it immediately first!
-    if (explicitOpIsSummary && urlCtx.explicitSoapOp) {
+    // If the user explicitly configured a SOAP operation (?op=...) in API Integrations,
+    // execute that exact configured SOAP method FIRST directly from the backend and return immediately when it yields data!
+    if (urlCtx.explicitSoapOp) {
       const explicitOpName =
-        discoveredNames.find((d) => d.toLowerCase() === urlCtx.explicitSoapOp!.toLowerCase()) || urlCtx.explicitSoapOp;
+        discoveredNames.find((d) => d.toLowerCase() === urlCtx.explicitSoapOp!.toLowerCase()) ||
+        urlCtx.explicitSoapOp;
+      const explicitIsCallOp = /call/i.test(explicitOpName) && !/group|user/i.test(explicitOpName);
+      const explicitConditions = /ByCondition/i.test(explicitOpName)
+        ? explicitIsCallOp
+          ? callListConditions
+          : queryConditions
+        : [''];
       const outcome = await executeSoapOperationWithAdaptation({
         connector,
         asmxPath,
@@ -1781,7 +1827,7 @@ async function fetchCdrViaSoap(
         schema,
         fromDate,
         toDate,
-        conditions: queryConditions,
+        conditions: explicitConditions,
         diagnostics,
       });
       if (outcome.authRejected) {
@@ -1791,13 +1837,43 @@ async function fetchCdrViaSoap(
         break;
       }
       if (outcome.rows.length > 0) {
-        bestSummaryRows = outcome.rows;
-        bestSummaryLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+        const directLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
+        // Detect whether the explicit SOAP operation returned per-call rows (with StartTime) or aggregated summary rows
+        const hasCallTimestamps = outcome.rows.some((r) => {
+          const ts = parseImagicleTimestampMs(
+            getFieldCI(r, [
+              'startTime',
+              'callStart',
+              'startDateTime',
+              'dateTime',
+              'utcStartTime',
+              'startedAt',
+              'originationTime',
+              'timestamp',
+              'date',
+              'callDate',
+              'callTime',
+            ])
+          );
+          return Number.isFinite(ts) && ts > 946_684_800_000;
+        });
+
+        return {
+          ok: true,
+          sourceLabel: directLabel,
+          authRejected: false,
+          authCode: null,
+          ntlmChallenge: '',
+          rawRows: outcome.rows,
+          summaryRows: hasCallTimestamps ? [] : outcome.rows,
+          summarySourceLabel: hasCallTimestamps ? '' : directLabel,
+        };
       }
     }
 
-    // Try full per-call CDR operations when supported (provides rich timelines, hourly charts & recent CDR log)
+    // Try full per-call CDR operations when no explicit ?op= returned data (or bare ASMX URL was given)
     for (const op of callOps) {
+      if (urlCtx.explicitSoapOp && op.toLowerCase() === urlCtx.explicitSoapOp.toLowerCase()) continue;
       const outcome = await executeSoapOperationWithAdaptation({
         connector,
         asmxPath,
@@ -1816,16 +1892,17 @@ async function fetchCdrViaSoap(
       }
       if (outcome.rows.length > 0) {
         bestCallRows = outcome.rows;
-        bestCallLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+        bestCallLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
         break;
       }
     }
 
     if (sawAuthError) break;
 
-    // If per-call CDR operations didn't yield rows (or weren't run for summary ops yet), probe remaining Group/User Query operations
+    // If per-call CDR operations didn't yield rows, probe remaining Group/User Query operations
     if (bestCallRows.length === 0 && bestSummaryRows.length === 0) {
       for (const op of summaryOps) {
+        if (urlCtx.explicitSoapOp && op.toLowerCase() === urlCtx.explicitSoapOp.toLowerCase()) continue;
         const outcome = await executeSoapOperationWithAdaptation({
           connector,
           asmxPath,
@@ -1844,7 +1921,7 @@ async function fetchCdrViaSoap(
         }
         if (outcome.rows.length > 0) {
           bestSummaryRows = outcome.rows;
-          bestSummaryLabel = `Imagicle Billy Blue SOAP (${asmxPath} -> ${outcome.operation})`;
+          bestSummaryLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
           break;
         }
       }
@@ -2139,7 +2216,10 @@ function normalizeCdrRow(
   const trunk = asStr(getFieldCI(raw, ['trunk', 'trunkName', 'gateway', 'deviceName', 'lineName']));
   const site = asStr(getFieldCI(raw, ['site', 'siteName', 'location', 'cluster']));
   const rawId = asStr(getFieldCI(raw, ['id', 'callId', 'globalCallId', 'cdrId', 'recordId', 'guid']));
-  const id = rawId || `cdr_${startedAtMs}_${callerNumber}_${calleeNumber}_${idx}`;
+  // Deterministic content-based ID when Imagicle omits a unique CallID so incremental syncs never duplicate records in PostgreSQL
+  const id =
+    rawId ||
+    `cdr_${startedAtMs}_${callerNumber || 'u'}_${calleeNumber || 'u'}_${durationSec}_${direction}_${status}`;
 
   const ownerKey =
     direction === 'inbound'
@@ -3156,7 +3236,573 @@ function buildAnalyticsSnapshotFromSummaryRows(params: {
 }
 
 // ============================================================================
-// Public Service Functions
+// PostgreSQL Historical Storage, Incremental Sync Engine & Background Daemon
+// ============================================================================
+
+const IMAGICLE_INCREMENTAL_OVERLAP_MS = 10 * 60 * 1000; // 10-minute safety overlap to never miss boundary calls
+const imagicleSyncInFlight = new Map<string, Promise<ImagicleSyncRunResult>>();
+let imagicleSyncDaemonTimer: ReturnType<typeof setInterval> | null = null;
+
+export interface ImagicleSyncRunResult {
+  ok: boolean;
+  connectorId: string;
+  mode: 'incremental' | 'full';
+  trigger: 'auto' | 'manual' | 'startup';
+  fetchedCount: number;
+  fetchedRawCount: number;
+  insertedNewCount: number;
+  insertedOrUpdatedCount: number;
+  totalStoredCalls: number;
+  isSummaryOnly: boolean;
+  sourceLabel: string;
+  durationMs: number;
+  fromIso: string;
+  toIso: string;
+  syncStatus: ImagicleSyncStatusPayload;
+  diagnostics: ImagicleEndpointDiagnostic[];
+  noEndpointMatched: boolean;
+}
+
+export function invalidateImagicleCache(connectorId?: string): void {
+  if (!connectorId) {
+    IMAGICLE_BUNDLE_CACHE.clear();
+    return;
+  }
+  const prefix = `${connectorId}::`;
+  for (const k of Array.from(IMAGICLE_BUNDLE_CACHE.keys())) {
+    if (k.startsWith(prefix)) {
+      IMAGICLE_BUNDLE_CACHE.delete(k);
+    }
+  }
+}
+
+function buildLookupFromDirectoryUsers(users: ImagicleDirectoryUser[]): DirectoryLookup {
+  const lookup: DirectoryLookup = {
+    users,
+    byExt: new Map(),
+    byUser: new Map(),
+    byName: new Map(),
+  };
+  for (const u of users) {
+    if (!u) continue;
+    if (u.username) lookup.byUser.set(u.username.toLowerCase(), u);
+    if (u.displayName) lookup.byName.set(u.displayName.toLowerCase(), u);
+    for (const ext of u.extensions || []) {
+      if (ext) lookup.byExt.set(String(ext).toLowerCase(), u);
+    }
+    if (u.primaryExtension) {
+      lookup.byExt.set(u.primaryExtension.toLowerCase(), u);
+    }
+  }
+  return lookup;
+}
+
+function buildSummaryWindowKey(
+  range: ImagicleTimeRange,
+  fromDate: Date,
+  toDate: Date,
+  endpointOverride?: string
+): string {
+  const ep = String(endpointOverride || '').trim().toLowerCase();
+  if (range === 'custom') {
+    return `custom::${fromDate.toISOString().slice(0, 10)}_${toDate.toISOString().slice(0, 10)}::${ep}`;
+  }
+  return `${range}::${ep}`;
+}
+
+async function buildSyncStatusPayload(
+  connector: ExternalApiIntegrationRecord,
+  settings?: ImagicleSyncSettingsRecord
+): Promise<ImagicleSyncStatusPayload> {
+  const [st, bounds] = await Promise.all([
+    settings ? Promise.resolve(settings) : getImagicleSyncSettingsFromDb(connector.id),
+    getImagicleCallRecordsBoundsFromDb(connector.id),
+  ]);
+  const urlCtx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath);
+  const wmMs = bounds.watermarkCallMs ?? st.watermarkCallMs;
+  const earliestMs = bounds.earliestCallMs ?? st.earliestCallMs;
+
+  return {
+    connectorId: connector.id,
+    storageBackend: bounds.storageBackend,
+    directBackendSoap: true,
+    configuredSoapPath: urlCtx.explicitAsmxPath || (urlCtx.isSoapUrl ? '/fwbib/WsPublicServices.asmx' : null),
+    configuredSoapMethod: urlCtx.explicitSoapOp || null,
+    autoSyncEnabled: st.autoSyncEnabled,
+    syncIntervalMinutes: st.syncIntervalMinutes,
+    initialBackfillDays: st.initialBackfillDays,
+    maxRetryAttempts: st.maxRetryAttempts,
+    isSyncing: imagicleSyncInFlight.has(connector.id) || st.lastSyncStatus === 'running',
+    lastSyncStartedAt: st.lastSyncStartedAt,
+    lastSyncCompletedAt: st.lastSyncCompletedAt,
+    lastSyncStatus: imagicleSyncInFlight.has(connector.id) ? 'running' : st.lastSyncStatus,
+    lastSyncMode: st.lastSyncMode,
+    lastSyncTrigger: st.lastSyncTrigger,
+    lastSyncError: st.lastSyncError,
+    lastSyncDurationMs: st.lastSyncDurationMs,
+    lastSyncedNewCount: st.lastSyncedNewCount,
+    totalStoredCalls: Math.max(bounds.totalCount, st.totalStoredCalls),
+    totalStoredSummarySnapshots: st.totalStoredSummarySnapshots,
+    watermarkCallAt: wmMs ? new Date(wmMs).toISOString() : null,
+    earliestCallAt: earliestMs ? new Date(earliestMs).toISOString() : null,
+    lastSourceLabel: st.lastSourceLabel,
+    lastIsSummaryOnly: st.lastIsSummaryOnly,
+    consecutiveFailures: st.consecutiveFailures,
+    nextSyncAt: st.nextSyncAt,
+    updatedBy: st.updatedBy,
+  };
+}
+
+export async function getImagicleSyncStatus(connectorId: string): Promise<ImagicleSyncStatusPayload> {
+  const connector = await getExternalApiIntegrationByIdOrSlugFromDb(connectorId);
+  if (!connector || !isImagicleConnectorRecord(connector)) {
+    throw new Error(`Imagicle connector "${connectorId}" was not found or is disabled.`);
+  }
+  return buildSyncStatusPayload(connector);
+}
+
+export async function updateImagicleSyncSettings(params: {
+  connectorId: string;
+  autoSyncEnabled?: boolean;
+  syncIntervalMinutes?: number;
+  initialBackfillDays?: number;
+  maxRetryAttempts?: number;
+  updatedBy?: string;
+}): Promise<ImagicleSyncStatusPayload> {
+  const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
+  if (!connector || !isImagicleConnectorRecord(connector)) {
+    throw new Error(`Imagicle connector "${params.connectorId}" was not found or is disabled.`);
+  }
+
+  const current = await getImagicleSyncSettingsFromDb(connector.id);
+  const autoSyncEnabled =
+    params.autoSyncEnabled !== undefined ? Boolean(params.autoSyncEnabled) : current.autoSyncEnabled;
+  const rawInterval =
+    params.syncIntervalMinutes !== undefined
+      ? Number(params.syncIntervalMinutes)
+      : current.syncIntervalMinutes;
+  const syncIntervalMinutes =
+    Number.isFinite(rawInterval) && rawInterval >= 0
+      ? Math.min(1440, Math.round(rawInterval))
+      : current.syncIntervalMinutes;
+  const rawBackfill =
+    params.initialBackfillDays !== undefined
+      ? Number(params.initialBackfillDays)
+      : current.initialBackfillDays;
+  const initialBackfillDays =
+    Number.isFinite(rawBackfill) && rawBackfill >= 1
+      ? Math.min(365, Math.round(rawBackfill))
+      : current.initialBackfillDays;
+  const rawRetries =
+    params.maxRetryAttempts !== undefined ? Number(params.maxRetryAttempts) : current.maxRetryAttempts;
+  const maxRetryAttempts =
+    Number.isFinite(rawRetries) && rawRetries >= 1
+      ? Math.min(5, Math.round(rawRetries))
+      : current.maxRetryAttempts;
+
+  const baseRefMs = current.lastSyncCompletedAt
+    ? Date.parse(current.lastSyncCompletedAt)
+    : Date.now();
+  const nextSyncAt =
+    autoSyncEnabled && syncIntervalMinutes > 0
+      ? new Date(
+          Math.max(
+            Date.now() + 5_000,
+            (Number.isFinite(baseRefMs) ? baseRefMs : Date.now()) + syncIntervalMinutes * 60_000
+          )
+        ).toISOString()
+      : null;
+
+  const saved = await upsertImagicleSyncSettingsInDb(connector.id, {
+    autoSyncEnabled,
+    syncIntervalMinutes,
+    initialBackfillDays,
+    maxRetryAttempts,
+    nextSyncAt,
+    updatedBy: params.updatedBy || current.updatedBy || null,
+  });
+
+  return buildSyncStatusPayload(connector, saved);
+}
+
+/**
+ * Direct backend SOAP/REST fetch from Imagicle for a specific date window,
+ * persisting new historical calls (or aggregated summary snapshots) into PostgreSQL.
+ */
+async function executeImagicleBackendSyncInternal(params: {
+  connector: ExternalApiIntegrationRecord;
+  mode: 'incremental' | 'full';
+  trigger: 'auto' | 'manual' | 'startup';
+  rangeForSummary?: ImagicleTimeRange;
+  explicitFromDate?: Date;
+  explicitToDate?: Date;
+  endpointOverride?: string;
+}): Promise<ImagicleSyncRunResult> {
+  const { connector, trigger, endpointOverride } = params;
+  const startedAtMs = Date.now();
+  const startedIso = new Date(startedAtMs).toISOString();
+  const settings = await getImagicleSyncSettingsFromDb(connector.id);
+  const bounds = await getImagicleCallRecordsBoundsFromDb(connector.id);
+  const urlCtx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath, endpointOverride);
+
+  const nowDate = new Date();
+  let effectiveMode: 'incremental' | 'full' = params.mode;
+  let fetchFromDate: Date;
+  let fetchToDate: Date = params.explicitToDate ? new Date(params.explicitToDate.getTime()) : nowDate;
+
+  if (params.explicitFromDate && params.explicitToDate) {
+    fetchFromDate = new Date(params.explicitFromDate.getTime());
+    fetchToDate = new Date(params.explicitToDate.getTime());
+  } else if (effectiveMode === 'incremental' && bounds.watermarkCallMs && bounds.totalCount > 0) {
+    // Incremental sync: fetch ONLY new calls since last stored watermark (with 10-minute safety overlap)
+    fetchFromDate = new Date(Math.max(0, bounds.watermarkCallMs - IMAGICLE_INCREMENTAL_OVERLAP_MS));
+  } else {
+    // First-time or explicit Full Historical Backfill
+    effectiveMode = 'full';
+    const days = Math.max(7, Math.min(365, settings.initialBackfillDays || 90));
+    fetchFromDate = new Date(fetchToDate.getTime() - days * 86_400_000);
+  }
+
+  await upsertImagicleSyncSettingsInDb(connector.id, {
+    lastSyncStartedAt: startedIso,
+    lastSyncStatus: 'running',
+    lastSyncMode: effectiveMode,
+    lastSyncTrigger: trigger,
+    lastSyncError: null,
+  });
+
+  const diagnostics: ImagicleEndpointDiagnostic[] = [];
+  const prefersSoapFirst =
+    urlCtx.isSoapUrl ||
+    (connector.tags || []).some((t) => /^(?:soap|asmx|wsdl|billyblue)\b/i.test(t.trim())) ||
+    /SOAP\/ASMX|Direct Backend SOAP/i.test(connector.lastTestMessage || '');
+
+  try {
+    // 1. Load cached directory or refresh users from Imagicle on full sync / empty cache
+    const cachedDirUsers = (await getImagicleDirectoryCacheFromDb(connector.id)) as ImagicleDirectoryUser[];
+    let dirUsers: ImagicleDirectoryUser[] = Array.isArray(cachedDirUsers) ? cachedDirUsers : [];
+    const shouldRefreshDirectory = dirUsers.length === 0 || effectiveMode === 'full';
+
+    if (shouldRefreshDirectory) {
+      if (prefersSoapFirst) {
+        const soapAsmxList = [
+          ...(urlCtx.explicitAsmxPath ? [urlCtx.explicitAsmxPath] : []),
+          '/fwbib/WsPublicServices.asmx',
+          '/fw/Apps/BillyBlue/WsPublicServices.asmx',
+        ];
+        const fetchedSoapUsers = await fetchUsersViaSoap(connector, soapAsmxList, diagnostics);
+        if (fetchedSoapUsers.length > 0) {
+          dirUsers = fetchedSoapUsers;
+          await saveImagicleDirectoryCacheInDb(connector.id, dirUsers);
+        }
+      } else {
+        const restLookupFresh = await fetchImagicleUsersDirectory(connector, diagnostics);
+        if (restLookupFresh.users.length > 0) {
+          dirUsers = restLookupFresh.users;
+          await saveImagicleDirectoryCacheInDb(connector.id, dirUsers);
+        }
+      }
+    }
+
+    let lookup = buildLookupFromDirectoryUsers(dirUsers);
+
+    // 2. Fetch directly from Imagicle backend (SOAP-first whenever ASMX/SOAP URL is configured — NO Python/FastAPI proxy!)
+    let rawRows: any[] = [];
+    let summaryRowsRaw: any[] = [];
+    let sourceLabel = '';
+    let noEndpointMatched = false;
+
+    if (prefersSoapFirst) {
+      const soapResult = await fetchCdrViaSoap(
+        connector,
+        fetchFromDate,
+        fetchToDate,
+        diagnostics,
+        endpointOverride
+      );
+      if (soapResult.ok) {
+        rawRows = soapResult.rawRows;
+        summaryRowsRaw = soapResult.summaryRows;
+        sourceLabel = soapResult.sourceLabel;
+      } else if (soapResult.authRejected) {
+        const code = soapResult.authCode || 401;
+        const ntlmNote = soapResult.ntlmChallenge
+          ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS for ${urlCtx.explicitAsmxPath || '/fwbib/WsPublicServices.asmx'} or enter valid credentials.)`
+          : '';
+        throw new Error(
+          code === 403
+            ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics / WebAPI permissions.${ntlmNote}`
+            : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
+        );
+      } else {
+        // Fallback to REST only if no explicit SOAP ?op= was configured or SOAP returned nothing
+        const restResult = await fetchCdrViaRest(
+          connector,
+          fetchFromDate,
+          fetchToDate,
+          diagnostics,
+          endpointOverride
+        );
+        if (restResult.ok) {
+          rawRows = restResult.rawRows;
+          sourceLabel = restResult.sourceLabel;
+          if (lookup.users.length === 0) {
+            const freshRestLookup = await fetchImagicleUsersDirectory(connector, diagnostics);
+            if (freshRestLookup.users.length > 0) {
+              lookup = freshRestLookup;
+              await saveImagicleDirectoryCacheInDb(connector.id, freshRestLookup.users);
+            }
+          }
+        } else {
+          noEndpointMatched = true;
+          sourceLabel = 'No matching CDR / SOAP endpoint responded (see diagnostics)';
+        }
+      }
+    } else {
+      const restResult = await fetchCdrViaRest(
+        connector,
+        fetchFromDate,
+        fetchToDate,
+        diagnostics,
+        endpointOverride
+      );
+      if (restResult.ok) {
+        rawRows = restResult.rawRows;
+        sourceLabel = restResult.sourceLabel;
+      } else {
+        const soapResult = await fetchCdrViaSoap(
+          connector,
+          fetchFromDate,
+          fetchToDate,
+          diagnostics,
+          endpointOverride
+        );
+        if (soapResult.ok) {
+          rawRows = soapResult.rawRows;
+          summaryRowsRaw = soapResult.summaryRows;
+          sourceLabel = soapResult.sourceLabel;
+        } else if (restResult.authRejected || soapResult.authRejected) {
+          const code = restResult.authCode || soapResult.authCode || 401;
+          const ntlmNote = soapResult.ntlmChallenge
+            ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS.)`
+            : '';
+          throw new Error(
+            code === 403
+              ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics & WebAPI permissions enabled.${ntlmNote}`
+              : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
+          );
+        } else {
+          noEndpointMatched = true;
+          sourceLabel = 'No matching CDR endpoint responded (see diagnostics)';
+        }
+      }
+    }
+
+    // 3. Normalize per-call records and persist into PostgreSQL historical store
+    const knownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
+    const dedup = new Map<string, ImagicleCallRecord>();
+    rawRows.forEach((row, idx) => {
+      const norm = normalizeCdrRow(row, idx, lookup, knownExtSet);
+      if (!norm) return;
+      if (!dedup.has(norm.id)) {
+        dedup.set(norm.id, norm);
+      }
+    });
+    const normalizedCalls = Array.from(dedup.values()).sort((a, b) => b.startedAtMs - a.startedAtMs);
+
+    let insertedNewCount = 0;
+    let totalStoredCalls = bounds.totalCount;
+    let earliestCallMs = bounds.earliestCallMs;
+    let watermarkCallMs = bounds.watermarkCallMs;
+    let totalSnapshots = settings.totalStoredSummarySnapshots;
+    let isSummaryOnly = false;
+
+    if (normalizedCalls.length > 0) {
+      const upsertRes = await upsertImagicleCallRecordsInDb(connector.id, normalizedCalls);
+      insertedNewCount = upsertRes.insertedCount;
+      totalStoredCalls = upsertRes.totalStoredCount;
+      earliestCallMs = upsertRes.earliestCallMs;
+      watermarkCallMs = upsertRes.watermarkCallMs;
+    } else if (rawRows.length > 0 || summaryRowsRaw.length > 0) {
+      // Aggregated summary SOAP operation (e.g. WsGetGroupQueryByCondition / WsGetUserQueryByCondition)
+      isSummaryOnly = true;
+      const sourceRows = summaryRowsRaw.length > 0 ? summaryRowsRaw : rawRows;
+      const winKey = buildSummaryWindowKey(
+        params.rangeForSummary || '30d',
+        fetchFromDate,
+        fetchToDate,
+        endpointOverride
+      );
+      const snapRes = await upsertImagicleSummarySnapshotInDb(connector.id, {
+        windowKey: winKey,
+        fromMs: fetchFromDate.getTime(),
+        toMs: fetchToDate.getTime(),
+        operationName: urlCtx.explicitSoapOp || 'SummaryQuery',
+        sourceLabel,
+        rows: sourceRows,
+      });
+      totalSnapshots = snapRes.totalSnapshots;
+      insertedNewCount = sourceRows.length;
+    }
+
+    const completedAtMs = Date.now();
+    const durationMs = Math.max(1, completedAtMs - startedAtMs);
+    const nextSyncAt =
+      settings.autoSyncEnabled && settings.syncIntervalMinutes > 0
+        ? new Date(completedAtMs + settings.syncIntervalMinutes * 60_000).toISOString()
+        : null;
+
+    // Remember the earliest date window already queried/covered so switching ranges within the
+    // backfilled span serves straight from PostgreSQL without re-fetching empty older intervals.
+    const earliestCandidates = [
+      earliestCallMs,
+      settings.earliestCallMs,
+      effectiveMode === 'full' || params.explicitFromDate ? fetchFromDate.getTime() : null,
+    ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    const coveredEarliestMs =
+      earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : earliestCallMs;
+
+    const updatedSettings = await upsertImagicleSyncSettingsInDb(connector.id, {
+      lastSyncCompletedAt: new Date(completedAtMs).toISOString(),
+      lastSyncStatus: 'success',
+      lastSyncMode: effectiveMode,
+      lastSyncTrigger: trigger,
+      lastSyncError: null,
+      lastSyncDurationMs: durationMs,
+      lastSyncedNewCount: insertedNewCount,
+      totalStoredCalls,
+      totalStoredSummarySnapshots: totalSnapshots,
+      watermarkCallMs,
+      earliestCallMs: coveredEarliestMs,
+      lastSourceLabel: sourceLabel || settings.lastSourceLabel,
+      lastIsSummaryOnly: isSummaryOnly,
+      consecutiveFailures: 0,
+      nextSyncAt,
+    });
+
+    invalidateImagicleCache(connector.id);
+    const syncStatus = await buildSyncStatusPayload(connector, updatedSettings);
+
+    return {
+      ok: !noEndpointMatched,
+      connectorId: connector.id,
+      mode: effectiveMode,
+      trigger,
+      fetchedCount: rawRows.length > 0 ? rawRows.length : summaryRowsRaw.length,
+      fetchedRawCount: rawRows.length,
+      insertedNewCount,
+      insertedOrUpdatedCount: insertedNewCount,
+      totalStoredCalls,
+      isSummaryOnly,
+      sourceLabel,
+      durationMs,
+      fromIso: fetchFromDate.toISOString(),
+      toIso: fetchToDate.toISOString(),
+      syncStatus,
+      diagnostics,
+      noEndpointMatched,
+    };
+  } catch (err: any) {
+    const errMsg = String(err?.message || 'Imagicle sync failed');
+    const completedAtMs = Date.now();
+    const nextRetryMs =
+      settings.autoSyncEnabled && settings.syncIntervalMinutes > 0
+        ? completedAtMs + Math.max(5, settings.syncIntervalMinutes) * 60_000
+        : null;
+
+    await upsertImagicleSyncSettingsInDb(connector.id, {
+      lastSyncCompletedAt: new Date(completedAtMs).toISOString(),
+      lastSyncStatus: 'error',
+      lastSyncMode: effectiveMode,
+      lastSyncTrigger: trigger,
+      lastSyncError: errMsg.slice(0, 600),
+      lastSyncDurationMs: Math.max(1, completedAtMs - startedAtMs),
+      consecutiveFailures: (settings.consecutiveFailures || 0) + 1,
+      nextSyncAt: nextRetryMs ? new Date(nextRetryMs).toISOString() : null,
+    });
+
+    throw err;
+  }
+}
+
+export async function triggerImagicleConnectorSync(params: {
+  connectorId: string;
+  mode?: 'incremental' | 'full';
+  trigger?: 'auto' | 'manual' | 'startup';
+  range?: string;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+}): Promise<ImagicleSyncRunResult> {
+  const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
+  if (!connector || !isImagicleConnectorRecord(connector)) {
+    throw new Error(`Imagicle connector "${params.connectorId}" was not found or is disabled.`);
+  }
+
+  const existing = imagicleSyncInFlight.get(connector.id);
+  if (existing) {
+    return existing;
+  }
+
+  const win =
+    params.from || params.to || params.range
+      ? resolveImagicleDateWindow({ range: params.range, from: params.from, to: params.to })
+      : null;
+
+  const task = executeImagicleBackendSyncInternal({
+    connector,
+    mode: params.mode === 'full' ? 'full' : 'incremental',
+    trigger: params.trigger || 'manual',
+    rangeForSummary: win?.range,
+    explicitFromDate: params.from ? win?.fromDate : undefined,
+    explicitToDate: params.to ? win?.toDate : undefined,
+    endpointOverride: params.endpointOverride,
+  }).finally(() => {
+    imagicleSyncInFlight.delete(connector.id);
+  });
+
+  imagicleSyncInFlight.set(connector.id, task);
+  return task;
+}
+
+export function startImagicleSyncDaemon(): void {
+  if (imagicleSyncDaemonTimer) return;
+  const tick = async () => {
+    try {
+      const connectors = await listAvailableImagicleConnectors();
+      const nowMs = Date.now();
+      for (const c of connectors) {
+        if (imagicleSyncInFlight.has(c.id)) continue;
+        const st = await getImagicleSyncSettingsFromDb(c.id);
+        if (!st.autoSyncEnabled || st.syncIntervalMinutes <= 0) continue;
+        const nextMs = st.nextSyncAt ? Date.parse(st.nextSyncAt) : 0;
+        const lastMs = st.lastSyncCompletedAt ? Date.parse(st.lastSyncCompletedAt) : 0;
+        const due =
+          (nextMs > 0 && nowMs >= nextMs) ||
+          (nextMs === 0 && lastMs > 0 && nowMs - lastMs >= st.syncIntervalMinutes * 60_000);
+        if (!due) continue;
+        void triggerImagicleConnectorSync({
+          connectorId: c.id,
+          mode: 'incremental',
+          trigger: 'auto',
+        }).catch((err: any) => {
+          console.warn(`[Imagicle Auto-Sync] connector ${c.name} warning:`, err?.message || err);
+        });
+      }
+    } catch {
+      // ignore scheduler tick errors
+    }
+  };
+  imagicleSyncDaemonTimer = setInterval(() => {
+    void tick();
+  }, 60_000);
+  if (typeof imagicleSyncDaemonTimer.unref === 'function') {
+    imagicleSyncDaemonTimer.unref();
+  }
+}
+
+// ============================================================================
+// Public Service Functions (PostgreSQL-First Historical Read + Incremental Sync)
 // ============================================================================
 
 async function collectImagicleBundleInternal(params: {
@@ -3166,6 +3812,7 @@ async function collectImagicleBundleInternal(params: {
   to?: string;
   endpointOverride?: string;
   forceRefresh?: boolean;
+  syncMode?: 'incremental' | 'full';
 }): Promise<CachedImagicleBundle> {
   const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
   if (!connector) {
@@ -3187,158 +3834,120 @@ async function collectImagicleBundleInternal(params: {
     return cached;
   }
 
-  const diagnostics: ImagicleEndpointDiagnostic[] = [];
-  const urlCtx = extractImagicleUrlContext(connector.baseUrl, connector.healthPath, params.endpointOverride);
-  const prefersSoapFirst =
-    urlCtx.isSoapUrl ||
-    (connector.tags || []).some((t) => /^(?:soap|asmx|wsdl|billyblue)\b/i.test(t.trim())) ||
-    /SOAP\/ASMX/i.test(connector.lastTestMessage || '');
-
-  // 1. Fetch Users Directory (prefer SOAP on legacy ASMX endpoints; REST on UCX WebAPI endpoints)
-  let dirUsers: ImagicleDirectoryUser[] = [];
-  if (prefersSoapFirst) {
-    const soapAsmxList = [
-      ...(urlCtx.explicitAsmxPath ? [urlCtx.explicitAsmxPath] : []),
-      '/fwbib/WsPublicServices.asmx',
-      '/fw/Apps/BillyBlue/WsPublicServices.asmx',
-    ];
-    dirUsers = await fetchUsersViaSoap(connector, soapAsmxList, diagnostics);
-  }
-  const restLookup =
-    prefersSoapFirst && dirUsers.length > 0
-      ? null
-      : prefersSoapFirst
-      ? null // Avoid delaying 5x12s on legacy ASMX servers; REST directory tried below only if REST CDR fallback triggers
-      : await fetchImagicleUsersDirectory(connector, diagnostics);
-
-  let lookup: DirectoryLookup = restLookup || {
-    users: dirUsers,
-    byExt: new Map(),
-    byUser: new Map(),
-    byName: new Map(),
-  };
-  if (!restLookup && dirUsers.length > 0) {
-    for (const u of dirUsers) {
-      if (u.username) lookup.byUser.set(u.username.toLowerCase(), u);
-      if (u.displayName) lookup.byName.set(u.displayName.toLowerCase(), u);
-      for (const ext of u.extensions) {
-        if (ext) lookup.byExt.set(ext.toLowerCase(), u);
-      }
-    }
-  }
-
-  // 2. Fetch Call Records (adaptive ordering: SOAP-first for .asmx URLs, REST-first for UCX Suite 2025.x)
-  let rawRows: any[] = [];
-  let summaryRowsRaw: any[] = [];
-  let sourceLabel = '';
-  let noEndpointMatched = false;
-
-  if (prefersSoapFirst) {
-    const soapResult = await fetchCdrViaSoap(
-      connector,
-      win.fromDate,
-      win.toDate,
-      diagnostics,
-      params.endpointOverride
-    );
-    if (soapResult.ok) {
-      rawRows = soapResult.rawRows;
-      summaryRowsRaw = soapResult.summaryRows;
-      sourceLabel = soapResult.sourceLabel;
-    } else if (soapResult.authRejected) {
-      const code = soapResult.authCode || 401;
-      const ntlmNote = soapResult.ntlmChallenge
-        ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS for ${urlCtx.explicitAsmxPath || '/fwbib/WsPublicServices.asmx'} or enter valid credentials.)`
-        : '';
-      throw new Error(
-        code === 403
-          ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics / WebAPI permissions.${ntlmNote}`
-          : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
-      );
-    } else {
-      // Fallback to REST in case IIS also exposes WebAPI on the same host
-      const restResult = await fetchCdrViaRest(
-        connector,
-        win.fromDate,
-        win.toDate,
-        diagnostics,
-        params.endpointOverride
-      );
-      if (restResult.ok) {
-        rawRows = restResult.rawRows;
-        sourceLabel = restResult.sourceLabel;
-        if (lookup.users.length === 0) {
-          lookup = await fetchImagicleUsersDirectory(connector, diagnostics);
-        }
-      } else {
-        noEndpointMatched = true;
-        sourceLabel = 'No matching CDR / SOAP endpoint responded (see diagnostics)';
-      }
-    }
-  } else {
-    const restResult = await fetchCdrViaRest(
-      connector,
-      win.fromDate,
-      win.toDate,
-      diagnostics,
-      params.endpointOverride
-    );
-
-    if (restResult.ok) {
-      rawRows = restResult.rawRows;
-      sourceLabel = restResult.sourceLabel;
-    } else {
-      const soapResult = await fetchCdrViaSoap(
-        connector,
-        win.fromDate,
-        win.toDate,
-        diagnostics,
-        params.endpointOverride
-      );
-      if (soapResult.ok) {
-        rawRows = soapResult.rawRows;
-        summaryRowsRaw = soapResult.summaryRows;
-        sourceLabel = soapResult.sourceLabel;
-      } else if (restResult.authRejected || soapResult.authRejected) {
-        const code = restResult.authCode || soapResult.authCode || 401;
-        const ntlmNote = soapResult.ntlmChallenge
-          ? ` (IIS requested "${soapResult.ntlmChallenge}". Enable Basic Authentication on IIS.)`
-          : '';
-        throw new Error(
-          code === 403
-            ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics & WebAPI permissions enabled.${ntlmNote}`
-            : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
-        );
-      } else {
-        noEndpointMatched = true;
-        sourceLabel = 'No matching CDR endpoint responded (see diagnostics)';
-      }
-    }
-  }
-
-  // 3. Normalize & Deduplicate within requested Date Window
-  const knownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
-  const dedup = new Map<string, ImagicleCallRecord>();
   const fromMs = win.fromDate.getTime();
   const toMs = win.toDate.getTime();
+  const summaryWinKey = buildSummaryWindowKey(win.range, win.fromDate, win.toDate, params.endpointOverride);
 
-  rawRows.forEach((row, idx) => {
-    const norm = normalizeCdrRow(row, idx, lookup, knownExtSet);
-    if (!norm) return;
-    if (norm.startedAtMs < fromMs || norm.startedAtMs > toMs) return;
-    const dedupKey = `${norm.id}::${norm.startedAtMs}`;
-    if (!dedup.has(dedupKey)) {
-      dedup.set(dedupKey, norm);
+  let syncRunResult: ImagicleSyncRunResult | null = null;
+  let servedFromDb = false;
+
+  const [boundsBefore, settingsBefore, existingSummarySnap] = await Promise.all([
+    getImagicleCallRecordsBoundsFromDb(connector.id),
+    getImagicleSyncSettingsFromDb(connector.id),
+    getImagicleSummarySnapshotFromDb(connector.id, summaryWinKey),
+  ]);
+
+  const hasStoredCalls = boundsBefore.totalCount > 0;
+  const hasStoredSummaryForWindow = Boolean(existingSummarySnap && existingSummarySnap.rows.length > 0);
+  const coveredEarliestMs =
+    settingsBefore.earliestCallMs !== null && boundsBefore.earliestCallMs !== null
+      ? Math.min(settingsBefore.earliestCallMs, boundsBefore.earliestCallMs)
+      : settingsBefore.earliestCallMs ?? boundsBefore.earliestCallMs;
+  const requestsOlderThanStored =
+    hasStoredCalls &&
+    coveredEarliestMs !== null &&
+    fromMs < coveredEarliestMs - 24 * 3600 * 1000;
+
+  const shouldSyncNow =
+    Boolean(params.forceRefresh) ||
+    (!hasStoredCalls && !hasStoredSummaryForWindow) ||
+    (requestsOlderThanStored && !settingsBefore.lastIsSummaryOnly);
+
+  if (shouldSyncNow) {
+    // Decide incremental vs targeted backfill vs full resync
+    const explicitMode: 'incremental' | 'full' =
+      params.syncMode === 'full'
+        ? 'full'
+        : hasStoredCalls && !requestsOlderThanStored
+        ? 'incremental'
+        : 'full';
+
+    const syncOpts: Parameters<typeof executeImagicleBackendSyncInternal>[0] = {
+      connector,
+      mode: explicitMode,
+      trigger: params.forceRefresh ? 'manual' : 'auto',
+      rangeForSummary: win.range,
+      endpointOverride: params.endpointOverride,
+      // When asking for older history than stored, or summary-only custom window, fetch that exact window
+      ...(requestsOlderThanStored || params.syncMode === 'full' || !hasStoredCalls
+        ? {
+            explicitFromDate:
+              requestsOlderThanStored
+                ? win.fromDate
+                : new Date(
+                    Math.min(
+                      win.fromDate.getTime(),
+                      Date.now() - Math.max(7, settingsBefore.initialBackfillDays || 90) * 86_400_000
+                    )
+                  ),
+            explicitToDate: win.toDate,
+          }
+        : {}),
+    };
+
+    const existingFlight = imagicleSyncInFlight.get(connector.id);
+    if (existingFlight) {
+      syncRunResult = await existingFlight;
+    } else {
+      const p = executeImagicleBackendSyncInternal(syncOpts).finally(() => {
+        imagicleSyncInFlight.delete(connector.id);
+      });
+      imagicleSyncInFlight.set(connector.id, p);
+      syncRunResult = await p;
     }
-  });
+  } else {
+    servedFromDb = true;
+    // Background non-blocking incremental refresh if sync interval elapsed
+    if (settingsBefore.autoSyncEnabled && settingsBefore.syncIntervalMinutes > 0) {
+      const lastMs = settingsBefore.lastSyncCompletedAt
+        ? Date.parse(settingsBefore.lastSyncCompletedAt)
+        : 0;
+      if (lastMs > 0 && Date.now() - lastMs >= settingsBefore.syncIntervalMinutes * 60_000) {
+        void triggerImagicleConnectorSync({
+          connectorId: connector.id,
+          mode: 'incremental',
+          trigger: 'auto',
+          endpointOverride: params.endpointOverride,
+        }).catch(() => {});
+      }
+    }
+  }
 
-  const normalizedCalls = Array.from(dedup.values()).sort((a, b) => b.startedAtMs - a.startedAtMs);
+  // Read historical calls & directory directly from PostgreSQL for the requested window
+  const [storedCallsRaw, storedDirUsers, storedSummaryAfter, syncStatus] = await Promise.all([
+    queryImagicleCallRecordsFromDb(connector.id, fromMs, toMs),
+    getImagicleDirectoryCacheFromDb(connector.id),
+    getImagicleSummarySnapshotFromDb(connector.id, summaryWinKey),
+    syncRunResult
+      ? Promise.resolve(syncRunResult.syncStatus)
+      : buildSyncStatusPayload(connector),
+  ]);
+
+  const normalizedCalls = storedCallsRaw as ImagicleCallRecord[];
+  const lookup = buildLookupFromDirectoryUsers(
+    Array.isArray(storedDirUsers) ? (storedDirUsers as ImagicleDirectoryUser[]) : []
+  );
+  const diagnostics = syncRunResult?.diagnostics || [];
+  const noEndpointMatched = Boolean(syncRunResult?.noEndpointMatched && normalizedCalls.length === 0 && !storedSummaryAfter);
+  const sourceLabel =
+    syncRunResult?.sourceLabel ||
+    storedSummaryAfter?.sourceLabel ||
+    syncStatus.lastSourceLabel ||
+    'Direct Backend SOAP (PostgreSQL Historical Store)';
 
   let snapshot: ImagicleOverviewSnapshot;
-  if (normalizedCalls.length === 0 && (rawRows.length > 0 || summaryRowsRaw.length > 0)) {
-    // Endpoint (such as WsGetGroupQueryByCondition / WsGetUserQueryByCondition) returned aggregated summary rows without per-call StartTime
-    const sourceRows = summaryRowsRaw.length > 0 ? summaryRowsRaw : rawRows;
-    const parsedSummaryRows = sourceRows
+  if (normalizedCalls.length === 0 && storedSummaryAfter && storedSummaryAfter.rows.length > 0) {
+    const parsedSummaryRows = storedSummaryAfter.rows
       .map((r, idx) => normalizeAggregatedSummaryRow(r, idx))
       .filter((r): r is NormalizedSummaryRow => r !== null);
 
@@ -3380,6 +3989,9 @@ async function collectImagicleBundleInternal(params: {
     });
   }
 
+  snapshot.servedFromDb = servedFromDb;
+  snapshot.syncStatus = syncStatus;
+
   const bundle: CachedImagicleBundle = {
     snapshot,
     allCalls: normalizedCalls,
@@ -3396,6 +4008,7 @@ export async function collectImagicleOverview(params: {
   to?: string;
   endpointOverride?: string;
   forceRefresh?: boolean;
+  syncMode?: 'incremental' | 'full';
 }): Promise<ImagicleOverviewSnapshot> {
   const bundle = await collectImagicleBundleInternal(params);
   return bundle.snapshot;

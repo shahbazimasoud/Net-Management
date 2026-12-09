@@ -329,6 +329,10 @@ export interface FallbackStore {
   manageengine_asset_sync_settings?: Record<string, any>;
   manageengine_assets_cache?: Record<string, any[]>;
   manageengine_asset_custody_history?: Record<string, any[]>;
+  imagicle_sync_settings?: Record<string, any>;
+  imagicle_call_records?: Record<string, any[]>;
+  imagicle_summary_snapshots?: Record<string, any[]>;
+  imagicle_directory_cache?: Record<string, any[]>;
 }
 
 export type ExternalApiProvider =
@@ -1963,6 +1967,18 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
     store.manageengine_asset_custody_history = {};
+  }
+  if (!store.imagicle_sync_settings || typeof store.imagicle_sync_settings !== 'object') {
+    store.imagicle_sync_settings = {};
+  }
+  if (!store.imagicle_call_records || typeof store.imagicle_call_records !== 'object') {
+    store.imagicle_call_records = {};
+  }
+  if (!store.imagicle_summary_snapshots || typeof store.imagicle_summary_snapshots !== 'object') {
+    store.imagicle_summary_snapshots = {};
+  }
+  if (!store.imagicle_directory_cache || typeof store.imagicle_directory_cache !== 'object') {
+    store.imagicle_directory_cache = {};
   }
 
   if (readSucceeded && currentStat) {
@@ -3982,6 +3998,96 @@ export async function initDatabase(): Promise<void> {
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_me_asset_custody_ownership ON manageengine_asset_custody_history(connector_id, is_ownership_change, event_time_ms DESC)"
       );
+
+      // 36b. Imagicle Direct Backend SOAP Historical Storage & Incremental Sync Tables
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS imagicle_sync_settings (
+          connector_id VARCHAR(128) PRIMARY KEY,
+          auto_sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+          initial_backfill_days INTEGER NOT NULL DEFAULT 90,
+          max_retry_attempts INTEGER NOT NULL DEFAULT 3,
+          last_sync_started_at TIMESTAMP WITH TIME ZONE,
+          last_sync_completed_at TIMESTAMP WITH TIME ZONE,
+          last_sync_status VARCHAR(32) NOT NULL DEFAULT 'idle',
+          last_sync_mode VARCHAR(32) NOT NULL DEFAULT 'incremental',
+          last_sync_trigger VARCHAR(32) NOT NULL DEFAULT 'auto',
+          last_sync_error TEXT,
+          last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+          last_synced_new_count INTEGER NOT NULL DEFAULT 0,
+          total_stored_calls INTEGER NOT NULL DEFAULT 0,
+          total_stored_summary_snapshots INTEGER NOT NULL DEFAULT 0,
+          watermark_call_ms BIGINT,
+          earliest_call_ms BIGINT,
+          last_source_label TEXT NOT NULL DEFAULT '',
+          last_is_summary_only BOOLEAN NOT NULL DEFAULT FALSE,
+          consecutive_failures INTEGER NOT NULL DEFAULT 0,
+          next_sync_at TIMESTAMP WITH TIME ZONE,
+          updated_by VARCHAR(128),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS imagicle_call_records (
+          id VARCHAR(256) PRIMARY KEY,
+          connector_id VARCHAR(128) NOT NULL,
+          record_key VARCHAR(192) NOT NULL,
+          started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+          started_at_ms BIGINT NOT NULL,
+          duration_sec INTEGER NOT NULL DEFAULT 0,
+          ring_duration_sec INTEGER NOT NULL DEFAULT 0,
+          caller_number TEXT NOT NULL DEFAULT '',
+          caller_name TEXT NOT NULL DEFAULT '',
+          caller_department TEXT NOT NULL DEFAULT '',
+          callee_number TEXT NOT NULL DEFAULT '',
+          callee_name TEXT NOT NULL DEFAULT '',
+          callee_department TEXT NOT NULL DEFAULT '',
+          owner_key TEXT NOT NULL DEFAULT '',
+          owner_display_name TEXT NOT NULL DEFAULT '',
+          owner_department TEXT NOT NULL DEFAULT '',
+          direction VARCHAR(24) NOT NULL DEFAULT 'outbound',
+          scope VARCHAR(24) NOT NULL DEFAULT 'external',
+          status VARCHAR(24) NOT NULL DEFAULT 'answered',
+          cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+          currency VARCHAR(16) NOT NULL DEFAULT '',
+          trunk TEXT NOT NULL DEFAULT '',
+          site TEXT NOT NULL DEFAULT '',
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          first_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_imagicle_calls_conn_time ON imagicle_call_records(connector_id, started_at_ms DESC)"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_imagicle_calls_owner ON imagicle_call_records(connector_id, LOWER(owner_key))"
+      );
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS imagicle_summary_snapshots (
+          id VARCHAR(256) PRIMARY KEY,
+          connector_id VARCHAR(128) NOT NULL,
+          window_key VARCHAR(160) NOT NULL,
+          from_ms BIGINT NOT NULL,
+          to_ms BIGINT NOT NULL,
+          operation_name TEXT NOT NULL DEFAULT '',
+          source_label TEXT NOT NULL DEFAULT '',
+          rows_count INTEGER NOT NULL DEFAULT 0,
+          rows_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          synced_at_ms BIGINT NOT NULL,
+          synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_imagicle_summary_conn_time ON imagicle_summary_snapshots(connector_id, synced_at_ms DESC)"
+      );
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS imagicle_directory_cache (
+          connector_id VARCHAR(128) PRIMARY KEY,
+          users_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
 
       // 37. External API Integrations Registry (AES-256-GCM Encrypted Secrets)
       await client.query(`
@@ -20662,6 +20768,972 @@ export async function getManageEngineCustodySummaryByConnectorFromDb(
       }))
   );
 }
+
+// ============================================================================
+// Imagicle Direct Backend SOAP — PostgreSQL Historical Storage & Incremental Sync
+// ============================================================================
+
+export interface ImagicleSyncSettingsRecord {
+  connectorId: string;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  initialBackfillDays: number;
+  maxRetryAttempts: number;
+  lastSyncStartedAt: string | null;
+  lastSyncCompletedAt: string | null;
+  lastSyncStatus: 'idle' | 'running' | 'success' | 'error';
+  lastSyncMode: 'incremental' | 'full';
+  lastSyncTrigger: 'auto' | 'manual' | 'startup';
+  lastSyncError: string | null;
+  lastSyncDurationMs: number;
+  lastSyncedNewCount: number;
+  totalStoredCalls: number;
+  totalStoredSummarySnapshots: number;
+  watermarkCallMs: number | null;
+  earliestCallMs: number | null;
+  lastSourceLabel: string;
+  lastIsSummaryOnly: boolean;
+  consecutiveFailures: number;
+  nextSyncAt: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface ImagicleStoredSummarySnapshotRecord {
+  id: string;
+  connectorId: string;
+  windowKey: string;
+  fromMs: number;
+  toMs: number;
+  operationName: string;
+  sourceLabel: string;
+  rowsCount: number;
+  rows: any[];
+  syncedAtMs: number;
+  syncedAt: string;
+}
+
+const imagicleWriteQueue = new Map<string, Promise<unknown>>();
+const imagicleSyncSettingsRamCache = new Map<string, ImagicleSyncSettingsRecord>();
+let imagicleTablesEnsured = false;
+
+function enqueueImagicleWrite<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = imagicleWriteQueue.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  imagicleWriteQueue.set(key, next);
+  next.finally(() => {
+    if (imagicleWriteQueue.get(key) === next) {
+      imagicleWriteQueue.delete(key);
+    }
+  });
+  return next;
+}
+
+function buildDefaultImagicleSyncSettings(connectorId: string): ImagicleSyncSettingsRecord {
+  return {
+    connectorId,
+    autoSyncEnabled: true,
+    syncIntervalMinutes: 15,
+    initialBackfillDays: 90,
+    maxRetryAttempts: 3,
+    lastSyncStartedAt: null,
+    lastSyncCompletedAt: null,
+    lastSyncStatus: 'idle',
+    lastSyncMode: 'incremental',
+    lastSyncTrigger: 'auto',
+    lastSyncError: null,
+    lastSyncDurationMs: 0,
+    lastSyncedNewCount: 0,
+    totalStoredCalls: 0,
+    totalStoredSummarySnapshots: 0,
+    watermarkCallMs: null,
+    earliestCallMs: null,
+    lastSourceLabel: '',
+    lastIsSummaryOnly: false,
+    consecutiveFailures: 0,
+    nextSyncAt: null,
+    updatedBy: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function normalizeImagicleSyncSettingsRow(connectorId: string, row: any): ImagicleSyncSettingsRecord {
+  const base = buildDefaultImagicleSyncSettings(connectorId);
+  if (!row || typeof row !== 'object') return base;
+  const intervalRaw = Number(row.sync_interval_minutes ?? row.syncIntervalMinutes ?? base.syncIntervalMinutes);
+  const backfillRaw = Number(row.initial_backfill_days ?? row.initialBackfillDays ?? base.initialBackfillDays);
+  const retriesRaw = Number(row.max_retry_attempts ?? row.maxRetryAttempts ?? base.maxRetryAttempts);
+  const statusRaw = String(row.last_sync_status ?? row.lastSyncStatus ?? 'idle').trim();
+  const modeRaw = String(row.last_sync_mode ?? row.lastSyncMode ?? 'incremental').trim();
+  const triggerRaw = String(row.last_sync_trigger ?? row.lastSyncTrigger ?? 'auto').trim();
+  const wmRaw = row.watermark_call_ms ?? row.watermarkCallMs;
+  const earliestRaw = row.earliest_call_ms ?? row.earliestCallMs;
+
+  return {
+    connectorId,
+    autoSyncEnabled:
+      row.auto_sync_enabled !== undefined
+        ? Boolean(row.auto_sync_enabled)
+        : row.autoSyncEnabled !== undefined
+        ? Boolean(row.autoSyncEnabled)
+        : true,
+    syncIntervalMinutes:
+      Number.isFinite(intervalRaw) && intervalRaw >= 0
+        ? Math.min(1440, Math.round(intervalRaw))
+        : 15,
+    initialBackfillDays:
+      Number.isFinite(backfillRaw) && backfillRaw >= 1
+        ? Math.min(365, Math.round(backfillRaw))
+        : 90,
+    maxRetryAttempts:
+      Number.isFinite(retriesRaw) && retriesRaw >= 1 ? Math.min(5, Math.round(retriesRaw)) : 3,
+    lastSyncStartedAt:
+      row.last_sync_started_at || row.lastSyncStartedAt
+        ? new Date(row.last_sync_started_at || row.lastSyncStartedAt).toISOString()
+        : null,
+    lastSyncCompletedAt:
+      row.last_sync_completed_at || row.lastSyncCompletedAt
+        ? new Date(row.last_sync_completed_at || row.lastSyncCompletedAt).toISOString()
+        : null,
+    lastSyncStatus: (['idle', 'running', 'success', 'error'].includes(statusRaw)
+      ? statusRaw
+      : 'idle') as ImagicleSyncSettingsRecord['lastSyncStatus'],
+    lastSyncMode: (modeRaw === 'full' ? 'full' : 'incremental') as ImagicleSyncSettingsRecord['lastSyncMode'],
+    lastSyncTrigger: (['auto', 'manual', 'startup'].includes(triggerRaw)
+      ? triggerRaw
+      : 'auto') as ImagicleSyncSettingsRecord['lastSyncTrigger'],
+    lastSyncError: row.last_sync_error ?? row.lastSyncError ?? null,
+    lastSyncDurationMs: Math.max(0, Number(row.last_sync_duration_ms ?? row.lastSyncDurationMs ?? 0) || 0),
+    lastSyncedNewCount: Math.max(0, Number(row.last_synced_new_count ?? row.lastSyncedNewCount ?? 0) || 0),
+    totalStoredCalls: Math.max(0, Number(row.total_stored_calls ?? row.totalStoredCalls ?? 0) || 0),
+    totalStoredSummarySnapshots: Math.max(
+      0,
+      Number(row.total_stored_summary_snapshots ?? row.totalStoredSummarySnapshots ?? 0) || 0
+    ),
+    watermarkCallMs:
+      wmRaw !== null && wmRaw !== undefined && Number.isFinite(Number(wmRaw)) && Number(wmRaw) > 0
+        ? Number(wmRaw)
+        : null,
+    earliestCallMs:
+      earliestRaw !== null && earliestRaw !== undefined && Number.isFinite(Number(earliestRaw)) && Number(earliestRaw) > 0
+        ? Number(earliestRaw)
+        : null,
+    lastSourceLabel: String(row.last_source_label ?? row.lastSourceLabel ?? ''),
+    lastIsSummaryOnly: Boolean(row.last_is_summary_only ?? row.lastIsSummaryOnly ?? false),
+    consecutiveFailures: Math.max(0, Number(row.consecutive_failures ?? row.consecutiveFailures ?? 0) || 0),
+    nextSyncAt:
+      row.next_sync_at || row.nextSyncAt
+        ? new Date(row.next_sync_at || row.nextSyncAt).toISOString()
+        : null,
+    updatedBy: row.updated_by ?? row.updatedBy ?? null,
+    updatedAt:
+      row.updated_at || row.updatedAt
+        ? new Date(row.updated_at || row.updatedAt).toISOString()
+        : new Date().toISOString(),
+  };
+}
+
+async function ensureImagicleTables(): Promise<void> {
+  if (imagicleTablesEnsured || !isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS imagicle_sync_settings (
+      connector_id VARCHAR(128) PRIMARY KEY,
+      auto_sync_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      sync_interval_minutes INTEGER NOT NULL DEFAULT 15,
+      initial_backfill_days INTEGER NOT NULL DEFAULT 90,
+      max_retry_attempts INTEGER NOT NULL DEFAULT 3,
+      last_sync_started_at TIMESTAMP WITH TIME ZONE,
+      last_sync_completed_at TIMESTAMP WITH TIME ZONE,
+      last_sync_status VARCHAR(32) NOT NULL DEFAULT 'idle',
+      last_sync_mode VARCHAR(32) NOT NULL DEFAULT 'incremental',
+      last_sync_trigger VARCHAR(32) NOT NULL DEFAULT 'auto',
+      last_sync_error TEXT,
+      last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+      last_synced_new_count INTEGER NOT NULL DEFAULT 0,
+      total_stored_calls INTEGER NOT NULL DEFAULT 0,
+      total_stored_summary_snapshots INTEGER NOT NULL DEFAULT 0,
+      watermark_call_ms BIGINT,
+      earliest_call_ms BIGINT,
+      last_source_label TEXT NOT NULL DEFAULT '',
+      last_is_summary_only BOOLEAN NOT NULL DEFAULT FALSE,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      next_sync_at TIMESTAMP WITH TIME ZONE,
+      updated_by VARCHAR(128),
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS imagicle_call_records (
+      id VARCHAR(256) PRIMARY KEY,
+      connector_id VARCHAR(128) NOT NULL,
+      record_key VARCHAR(192) NOT NULL,
+      started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+      started_at_ms BIGINT NOT NULL,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      ring_duration_sec INTEGER NOT NULL DEFAULT 0,
+      caller_number TEXT NOT NULL DEFAULT '',
+      caller_name TEXT NOT NULL DEFAULT '',
+      caller_department TEXT NOT NULL DEFAULT '',
+      callee_number TEXT NOT NULL DEFAULT '',
+      callee_name TEXT NOT NULL DEFAULT '',
+      callee_department TEXT NOT NULL DEFAULT '',
+      owner_key TEXT NOT NULL DEFAULT '',
+      owner_display_name TEXT NOT NULL DEFAULT '',
+      owner_department TEXT NOT NULL DEFAULT '',
+      direction VARCHAR(24) NOT NULL DEFAULT 'outbound',
+      scope VARCHAR(24) NOT NULL DEFAULT 'external',
+      status VARCHAR(24) NOT NULL DEFAULT 'answered',
+      cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+      currency VARCHAR(16) NOT NULL DEFAULT '',
+      trunk TEXT NOT NULL DEFAULT '',
+      site TEXT NOT NULL DEFAULT '',
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      first_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_imagicle_calls_conn_time ON imagicle_call_records(connector_id, started_at_ms DESC)`
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS imagicle_summary_snapshots (
+      id VARCHAR(256) PRIMARY KEY,
+      connector_id VARCHAR(128) NOT NULL,
+      window_key VARCHAR(160) NOT NULL,
+      from_ms BIGINT NOT NULL,
+      to_ms BIGINT NOT NULL,
+      operation_name TEXT NOT NULL DEFAULT '',
+      source_label TEXT NOT NULL DEFAULT '',
+      rows_count INTEGER NOT NULL DEFAULT 0,
+      rows_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      synced_at_ms BIGINT NOT NULL,
+      synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_imagicle_summary_conn_time ON imagicle_summary_snapshots(connector_id, synced_at_ms DESC)`
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS imagicle_directory_cache (
+      connector_id VARCHAR(128) PRIMARY KEY,
+      users_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  imagicleTablesEnsured = true;
+}
+
+export async function getImagicleSyncSettingsFromDb(
+  connectorId: string
+): Promise<ImagicleSyncSettingsRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultImagicleSyncSettings('default');
+
+  const ram = imagicleSyncSettingsRamCache.get(cleanId);
+  if (ram) return ram;
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT * FROM imagicle_sync_settings WHERE connector_id = $1 LIMIT 1`,
+        [cleanId]
+      );
+      if (res.rows.length > 0) {
+        const normalized = normalizeImagicleSyncSettingsRow(cleanId, res.rows[0]);
+        imagicleSyncSettingsRamCache.set(cleanId, normalized);
+        return normalized;
+      }
+    } catch (e: any) {
+      console.warn('[DB] getImagicleSyncSettingsFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const raw = store.imagicle_sync_settings?.[cleanId];
+  const normalized = normalizeImagicleSyncSettingsRow(cleanId, raw);
+  imagicleSyncSettingsRamCache.set(cleanId, normalized);
+  return normalized;
+}
+
+export async function upsertImagicleSyncSettingsInDb(
+  connectorId: string,
+  patch: Partial<ImagicleSyncSettingsRecord>
+): Promise<ImagicleSyncSettingsRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultImagicleSyncSettings('default');
+
+  let result = buildDefaultImagicleSyncSettings(cleanId);
+  await enqueueImagicleWrite(`sync-settings:${cleanId}`, async () => {
+    const current = await getImagicleSyncSettingsFromDb(cleanId);
+    const merged = normalizeImagicleSyncSettingsRow(cleanId, {
+      ...current,
+      ...patch,
+      connectorId: cleanId,
+      updatedAt: new Date().toISOString(),
+    });
+    result = merged;
+    imagicleSyncSettingsRamCache.set(cleanId, merged);
+
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureImagicleTables();
+        await pool.query(
+          `INSERT INTO imagicle_sync_settings (
+             connector_id, auto_sync_enabled, sync_interval_minutes, initial_backfill_days, max_retry_attempts,
+             last_sync_started_at, last_sync_completed_at, last_sync_status, last_sync_mode, last_sync_trigger,
+             last_sync_error, last_sync_duration_ms, last_synced_new_count, total_stored_calls,
+             total_stored_summary_snapshots, watermark_call_ms, earliest_call_ms, last_source_label,
+             last_is_summary_only, consecutive_failures, next_sync_at, updated_by, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,CURRENT_TIMESTAMP)
+           ON CONFLICT (connector_id) DO UPDATE SET
+             auto_sync_enabled = EXCLUDED.auto_sync_enabled,
+             sync_interval_minutes = EXCLUDED.sync_interval_minutes,
+             initial_backfill_days = EXCLUDED.initial_backfill_days,
+             max_retry_attempts = EXCLUDED.max_retry_attempts,
+             last_sync_started_at = EXCLUDED.last_sync_started_at,
+             last_sync_completed_at = EXCLUDED.last_sync_completed_at,
+             last_sync_status = EXCLUDED.last_sync_status,
+             last_sync_mode = EXCLUDED.last_sync_mode,
+             last_sync_trigger = EXCLUDED.last_sync_trigger,
+             last_sync_error = EXCLUDED.last_sync_error,
+             last_sync_duration_ms = EXCLUDED.last_sync_duration_ms,
+             last_synced_new_count = EXCLUDED.last_synced_new_count,
+             total_stored_calls = EXCLUDED.total_stored_calls,
+             total_stored_summary_snapshots = EXCLUDED.total_stored_summary_snapshots,
+             watermark_call_ms = EXCLUDED.watermark_call_ms,
+             earliest_call_ms = EXCLUDED.earliest_call_ms,
+             last_source_label = EXCLUDED.last_source_label,
+             last_is_summary_only = EXCLUDED.last_is_summary_only,
+             consecutive_failures = EXCLUDED.consecutive_failures,
+             next_sync_at = EXCLUDED.next_sync_at,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = CURRENT_TIMESTAMP`,
+          [
+            merged.connectorId,
+            merged.autoSyncEnabled,
+            merged.syncIntervalMinutes,
+            merged.initialBackfillDays,
+            merged.maxRetryAttempts,
+            merged.lastSyncStartedAt,
+            merged.lastSyncCompletedAt,
+            merged.lastSyncStatus,
+            merged.lastSyncMode,
+            merged.lastSyncTrigger,
+            merged.lastSyncError,
+            merged.lastSyncDurationMs,
+            merged.lastSyncedNewCount,
+            merged.totalStoredCalls,
+            merged.totalStoredSummarySnapshots,
+            merged.watermarkCallMs,
+            merged.earliestCallMs,
+            merged.lastSourceLabel,
+            merged.lastIsSummaryOnly,
+            merged.consecutiveFailures,
+            merged.nextSyncAt,
+            merged.updatedBy,
+          ]
+        );
+        persistedToPg = true;
+      } catch (e: any) {
+        console.warn('[DB] upsertImagicleSyncSettingsInDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.imagicle_sync_settings || typeof store.imagicle_sync_settings !== 'object') {
+          store.imagicle_sync_settings = {};
+        }
+        store.imagicle_sync_settings[cleanId] = merged;
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] upsertImagicleSyncSettingsInDb fallback warning:', e?.message || e);
+      }
+    }
+  });
+  return result;
+}
+
+export async function getImagicleCallRecordsBoundsFromDb(connectorId: string): Promise<{
+  totalCount: number;
+  earliestCallMs: number | null;
+  watermarkCallMs: number | null;
+  storageBackend: 'postgresql' | 'local_store';
+}> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) {
+    return { totalCount: 0, earliestCallMs: null, watermarkCallMs: null, storageBackend: 'local_store' };
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS cnt, MIN(started_at_ms) AS min_ms, MAX(started_at_ms) AS max_ms
+         FROM imagicle_call_records
+         WHERE connector_id = $1`,
+        [cleanId]
+      );
+      const row = res.rows[0] || {};
+      return {
+        totalCount: Number(row.cnt || 0),
+        earliestCallMs: row.min_ms ? Number(row.min_ms) : null,
+        watermarkCallMs: row.max_ms ? Number(row.max_ms) : null,
+        storageBackend: 'postgresql',
+      };
+    } catch (e: any) {
+      console.warn('[DB] getImagicleCallRecordsBoundsFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.imagicle_call_records?.[cleanId])
+    ? store.imagicle_call_records[cleanId]
+    : [];
+  let minMs: number | null = null;
+  let maxMs: number | null = null;
+  for (const r of list) {
+    const ms = Number(r?.startedAtMs || 0);
+    if (!Number.isFinite(ms) || ms <= 0) continue;
+    if (minMs === null || ms < minMs) minMs = ms;
+    if (maxMs === null || ms > maxMs) maxMs = ms;
+  }
+  return {
+    totalCount: list.length,
+    earliestCallMs: minMs,
+    watermarkCallMs: maxMs,
+    storageBackend: 'local_store',
+  };
+}
+
+export async function upsertImagicleCallRecordsInDb(
+  connectorId: string,
+  records: Array<{
+    id: string;
+    startedAt: string;
+    startedAtMs: number;
+    durationSec: number;
+    ringDurationSec: number;
+    callerNumber: string;
+    callerName: string;
+    callerDepartment: string;
+    calleeNumber: string;
+    calleeName: string;
+    calleeDepartment: string;
+    ownerKey: string;
+    ownerDisplayName: string;
+    ownerDepartment: string;
+    direction: string;
+    scope: string;
+    status: string;
+    cost: number;
+    currency: string;
+    trunk: string;
+    site: string;
+  }>
+): Promise<{
+  insertedCount: number;
+  updatedCount: number;
+  totalStoredCount: number;
+  earliestCallMs: number | null;
+  watermarkCallMs: number | null;
+  storageBackend: 'postgresql' | 'local_store';
+}> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) {
+    return {
+      insertedCount: 0,
+      updatedCount: 0,
+      totalStoredCount: 0,
+      earliestCallMs: null,
+      watermarkCallMs: null,
+      storageBackend: 'local_store',
+    };
+  }
+
+  let outcome = {
+    insertedCount: 0,
+    updatedCount: 0,
+    totalStoredCount: 0,
+    earliestCallMs: null as number | null,
+    watermarkCallMs: null as number | null,
+    storageBackend: 'local_store' as 'postgresql' | 'local_store',
+  };
+
+  await enqueueImagicleWrite(`calls:${cleanId}`, async () => {
+    const dedupMap = new Map<string, (typeof records)[number]>();
+    for (const r of records) {
+      if (!r || !r.id || !Number.isFinite(r.startedAtMs) || r.startedAtMs <= 0) continue;
+      const recKey = String(r.id).trim().slice(0, 190);
+      dedupMap.set(recKey, { ...r, id: recKey });
+    }
+    const dedupList = Array.from(dedupMap.values());
+
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      const client = await pool.connect();
+      try {
+        await ensureImagicleTables();
+        await client.query('BEGIN');
+
+        let inserted = 0;
+        let updated = 0;
+        const BATCH_SIZE = 200;
+        for (let i = 0; i < dedupList.length; i += BATCH_SIZE) {
+          const batch = dedupList.slice(i, i + BATCH_SIZE);
+          for (const r of batch) {
+            const pk = `${cleanId}::${r.id}`.slice(0, 255);
+            const res = await client.query(
+              `INSERT INTO imagicle_call_records (
+                 id, connector_id, record_key, started_at, started_at_ms, duration_sec, ring_duration_sec,
+                 caller_number, caller_name, caller_department, callee_number, callee_name, callee_department,
+                 owner_key, owner_display_name, owner_department, direction, scope, status, cost, currency,
+                 trunk, site, payload, first_synced_at, last_synced_at
+               ) VALUES (
+                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24::jsonb,
+                 CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+               )
+               ON CONFLICT (id) DO UPDATE SET
+                 duration_sec = EXCLUDED.duration_sec,
+                 ring_duration_sec = EXCLUDED.ring_duration_sec,
+                 caller_name = COALESCE(NULLIF(EXCLUDED.caller_name, ''), imagicle_call_records.caller_name),
+                 caller_department = COALESCE(NULLIF(EXCLUDED.caller_department, ''), imagicle_call_records.caller_department),
+                 callee_name = COALESCE(NULLIF(EXCLUDED.callee_name, ''), imagicle_call_records.callee_name),
+                 callee_department = COALESCE(NULLIF(EXCLUDED.callee_department, ''), imagicle_call_records.callee_department),
+                 owner_key = COALESCE(NULLIF(EXCLUDED.owner_key, ''), imagicle_call_records.owner_key),
+                 owner_display_name = COALESCE(NULLIF(EXCLUDED.owner_display_name, ''), imagicle_call_records.owner_display_name),
+                 owner_department = COALESCE(NULLIF(EXCLUDED.owner_department, ''), imagicle_call_records.owner_department),
+                 direction = EXCLUDED.direction,
+                 scope = EXCLUDED.scope,
+                 status = EXCLUDED.status,
+                 cost = EXCLUDED.cost,
+                 currency = COALESCE(NULLIF(EXCLUDED.currency, ''), imagicle_call_records.currency),
+                 trunk = COALESCE(NULLIF(EXCLUDED.trunk, ''), imagicle_call_records.trunk),
+                 site = COALESCE(NULLIF(EXCLUDED.site, ''), imagicle_call_records.site),
+                 payload = EXCLUDED.payload,
+                 last_synced_at = CURRENT_TIMESTAMP
+               RETURNING (xmax = 0) AS inserted`,
+              [
+                pk,
+                cleanId,
+                r.id,
+                r.startedAt,
+                r.startedAtMs,
+                Math.max(0, Math.round(r.durationSec || 0)),
+                Math.max(0, Math.round(r.ringDurationSec || 0)),
+                String(r.callerNumber || ''),
+                String(r.callerName || ''),
+                String(r.callerDepartment || ''),
+                String(r.calleeNumber || ''),
+                String(r.calleeName || ''),
+                String(r.calleeDepartment || ''),
+                String(r.ownerKey || ''),
+                String(r.ownerDisplayName || ''),
+                String(r.ownerDepartment || ''),
+                String(r.direction || 'outbound').slice(0, 24),
+                String(r.scope || 'external').slice(0, 24),
+                String(r.status || 'answered').slice(0, 24),
+                Number.isFinite(r.cost) ? r.cost : 0,
+                String(r.currency || '').slice(0, 16),
+                String(r.trunk || ''),
+                String(r.site || ''),
+                JSON.stringify(r),
+              ]
+            );
+            if (res.rows[0]?.inserted) inserted++;
+            else updated++;
+          }
+        }
+
+        const boundsRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt, MIN(started_at_ms) AS min_ms, MAX(started_at_ms) AS max_ms
+           FROM imagicle_call_records
+           WHERE connector_id = $1`,
+          [cleanId]
+        );
+        await client.query('COMMIT');
+        const b = boundsRes.rows[0] || {};
+        outcome = {
+          insertedCount: inserted,
+          updatedCount: updated,
+          totalStoredCount: Number(b.cnt || 0),
+          earliestCallMs: b.min_ms ? Number(b.min_ms) : null,
+          watermarkCallMs: b.max_ms ? Number(b.max_ms) : null,
+          storageBackend: 'postgresql',
+        };
+        persistedToPg = true;
+      } catch (e: any) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.warn('[DB] upsertImagicleCallRecordsInDb pg warning:', e?.message || e);
+      } finally {
+        client.release();
+      }
+    }
+
+    if (!persistedToPg) {
+      const store = loadFallbackStore();
+      if (!store.imagicle_call_records || typeof store.imagicle_call_records !== 'object') {
+        store.imagicle_call_records = {};
+      }
+      const existing = Array.isArray(store.imagicle_call_records[cleanId])
+        ? store.imagicle_call_records[cleanId]
+        : [];
+      const byId = new Map<string, any>();
+      for (const row of existing) {
+        if (row?.id) byId.set(String(row.id), row);
+      }
+      let inserted = 0;
+      let updated = 0;
+      for (const r of dedupList) {
+        if (byId.has(r.id)) updated++;
+        else inserted++;
+        byId.set(r.id, r);
+      }
+      const merged = Array.from(byId.values())
+        .sort((a, b) => Number(b.startedAtMs || 0) - Number(a.startedAtMs || 0))
+        .slice(0, 100_000);
+      store.imagicle_call_records[cleanId] = merged;
+      saveFallbackStore(store);
+
+      let minMs: number | null = null;
+      let maxMs: number | null = null;
+      for (const r of merged) {
+        const ms = Number(r?.startedAtMs || 0);
+        if (!Number.isFinite(ms) || ms <= 0) continue;
+        if (minMs === null || ms < minMs) minMs = ms;
+        if (maxMs === null || ms > maxMs) maxMs = ms;
+      }
+      outcome = {
+        insertedCount: inserted,
+        updatedCount: updated,
+        totalStoredCount: merged.length,
+        earliestCallMs: minMs,
+        watermarkCallMs: maxMs,
+        storageBackend: 'local_store',
+      };
+    }
+  });
+
+  return outcome;
+}
+
+export async function queryImagicleCallRecordsFromDb(
+  connectorId: string,
+  fromMs: number,
+  toMs: number
+): Promise<any[]> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return [];
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT record_key, started_at, started_at_ms, duration_sec, ring_duration_sec,
+                caller_number, caller_name, caller_department,
+                callee_number, callee_name, callee_department,
+                owner_key, owner_display_name, owner_department,
+                direction, scope, status, cost, currency, trunk, site
+         FROM imagicle_call_records
+         WHERE connector_id = $1 AND started_at_ms >= $2 AND started_at_ms <= $3
+         ORDER BY started_at_ms DESC
+         LIMIT 200000`,
+        [cleanId, Math.floor(fromMs), Math.ceil(toMs)]
+      );
+      return res.rows.map((r: any) => ({
+        id: String(r.record_key || ''),
+        startedAt: r.started_at ? new Date(r.started_at).toISOString() : new Date(Number(r.started_at_ms || 0)).toISOString(),
+        startedAtMs: Number(r.started_at_ms || 0),
+        durationSec: Number(r.duration_sec || 0),
+        ringDurationSec: Number(r.ring_duration_sec || 0),
+        callerNumber: String(r.caller_number || 'Unknown'),
+        callerName: String(r.caller_name || r.caller_number || 'Unknown'),
+        callerDepartment: String(r.caller_department || ''),
+        calleeNumber: String(r.callee_number || 'Unknown'),
+        calleeName: String(r.callee_name || r.callee_number || 'Unknown'),
+        calleeDepartment: String(r.callee_department || ''),
+        ownerKey: String(r.owner_key || 'unknown'),
+        ownerDisplayName: String(r.owner_display_name || 'Unknown'),
+        ownerDepartment: String(r.owner_department || ''),
+        direction: String(r.direction || 'outbound'),
+        scope: String(r.scope || 'external'),
+        status: String(r.status || 'answered'),
+        cost: Number(r.cost || 0),
+        currency: String(r.currency || ''),
+        trunk: String(r.trunk || ''),
+        site: String(r.site || ''),
+      }));
+    } catch (e: any) {
+      console.warn('[DB] queryImagicleCallRecordsFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.imagicle_call_records?.[cleanId])
+    ? store.imagicle_call_records[cleanId]
+    : [];
+  return list
+    .filter((r: any) => {
+      const ms = Number(r?.startedAtMs || 0);
+      return ms >= fromMs && ms <= toMs;
+    })
+    .sort((a: any, b: any) => Number(b.startedAtMs || 0) - Number(a.startedAtMs || 0));
+}
+
+export async function upsertImagicleSummarySnapshotInDb(
+  connectorId: string,
+  input: {
+    windowKey: string;
+    fromMs: number;
+    toMs: number;
+    operationName: string;
+    sourceLabel: string;
+    rows: any[];
+  }
+): Promise<{ totalSnapshots: number }> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  const cleanWin = String(input.windowKey || 'default').trim().slice(0, 160);
+  if (!cleanId) return { totalSnapshots: 0 };
+
+  let totalSnapshots = 0;
+  await enqueueImagicleWrite(`summary:${cleanId}`, async () => {
+    const pk = `${cleanId}::${cleanWin}`.slice(0, 255);
+    const syncedAtMs = Date.now();
+    const syncedAtIso = new Date(syncedAtMs).toISOString();
+
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureImagicleTables();
+        await pool.query(
+          `INSERT INTO imagicle_summary_snapshots (
+             id, connector_id, window_key, from_ms, to_ms, operation_name, source_label,
+             rows_count, rows_json, synced_at_ms, synced_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,CURRENT_TIMESTAMP)
+           ON CONFLICT (id) DO UPDATE SET
+             from_ms = EXCLUDED.from_ms,
+             to_ms = EXCLUDED.to_ms,
+             operation_name = EXCLUDED.operation_name,
+             source_label = EXCLUDED.source_label,
+             rows_count = EXCLUDED.rows_count,
+             rows_json = EXCLUDED.rows_json,
+             synced_at_ms = EXCLUDED.synced_at_ms,
+             synced_at = CURRENT_TIMESTAMP`,
+          [
+            pk,
+            cleanId,
+            cleanWin,
+            Math.floor(input.fromMs),
+            Math.ceil(input.toMs),
+            String(input.operationName || ''),
+            String(input.sourceLabel || ''),
+            Array.isArray(input.rows) ? input.rows.length : 0,
+            JSON.stringify(Array.isArray(input.rows) ? input.rows : []),
+            syncedAtMs,
+          ]
+        );
+        const cntRes = await pool.query(
+          `SELECT COUNT(*)::int AS cnt FROM imagicle_summary_snapshots WHERE connector_id = $1`,
+          [cleanId]
+        );
+        totalSnapshots = Number(cntRes.rows[0]?.cnt || 0);
+        persistedToPg = true;
+      } catch (e: any) {
+        console.warn('[DB] upsertImagicleSummarySnapshotInDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!persistedToPg) {
+      const store = loadFallbackStore();
+      if (!store.imagicle_summary_snapshots || typeof store.imagicle_summary_snapshots !== 'object') {
+        store.imagicle_summary_snapshots = {};
+      }
+      const list = Array.isArray(store.imagicle_summary_snapshots[cleanId])
+        ? store.imagicle_summary_snapshots[cleanId]
+        : [];
+      const filtered = list.filter((s: any) => s?.windowKey !== cleanWin);
+      filtered.unshift({
+        id: pk,
+        connectorId: cleanId,
+        windowKey: cleanWin,
+        fromMs: Math.floor(input.fromMs),
+        toMs: Math.ceil(input.toMs),
+        operationName: String(input.operationName || ''),
+        sourceLabel: String(input.sourceLabel || ''),
+        rowsCount: Array.isArray(input.rows) ? input.rows.length : 0,
+        rows: Array.isArray(input.rows) ? input.rows : [],
+        syncedAtMs,
+        syncedAt: syncedAtIso,
+      });
+      store.imagicle_summary_snapshots[cleanId] = filtered.slice(0, 60);
+      saveFallbackStore(store);
+      totalSnapshots = store.imagicle_summary_snapshots[cleanId].length;
+    }
+  });
+  return { totalSnapshots };
+}
+
+export async function getImagicleSummarySnapshotFromDb(
+  connectorId: string,
+  windowKey: string
+): Promise<ImagicleStoredSummarySnapshotRecord | null> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  const cleanWin = String(windowKey || '').trim().slice(0, 160);
+  if (!cleanId || !cleanWin) return null;
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT * FROM imagicle_summary_snapshots WHERE connector_id = $1 AND window_key = $2 LIMIT 1`,
+        [cleanId, cleanWin]
+      );
+      if (res.rows.length > 0) {
+        const r = res.rows[0];
+        return {
+          id: String(r.id || ''),
+          connectorId: cleanId,
+          windowKey: String(r.window_key || cleanWin),
+          fromMs: Number(r.from_ms || 0),
+          toMs: Number(r.to_ms || 0),
+          operationName: String(r.operation_name || ''),
+          sourceLabel: String(r.source_label || ''),
+          rowsCount: Number(r.rows_count || 0),
+          rows: Array.isArray(r.rows_json) ? r.rows_json : [],
+          syncedAtMs: Number(r.synced_at_ms || 0),
+          syncedAt: r.synced_at ? new Date(r.synced_at).toISOString() : new Date(Number(r.synced_at_ms || 0)).toISOString(),
+        };
+      }
+    } catch (e: any) {
+      console.warn('[DB] getImagicleSummarySnapshotFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const list = Array.isArray(store.imagicle_summary_snapshots?.[cleanId])
+    ? store.imagicle_summary_snapshots[cleanId]
+    : [];
+  const hit = list.find((s: any) => s?.windowKey === cleanWin);
+  if (!hit) return null;
+  return {
+    id: String(hit.id || ''),
+    connectorId: cleanId,
+    windowKey: String(hit.windowKey || cleanWin),
+    fromMs: Number(hit.fromMs || 0),
+    toMs: Number(hit.toMs || 0),
+    operationName: String(hit.operationName || ''),
+    sourceLabel: String(hit.sourceLabel || ''),
+    rowsCount: Number(hit.rowsCount || 0),
+    rows: Array.isArray(hit.rows) ? hit.rows : [],
+    syncedAtMs: Number(hit.syncedAtMs || 0),
+    syncedAt: String(hit.syncedAt || new Date().toISOString()),
+  };
+}
+
+export async function getImagicleDirectoryCacheFromDb(connectorId: string): Promise<any[]> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return [];
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureImagicleTables();
+      const res = await pool.query(
+        `SELECT users_json FROM imagicle_directory_cache WHERE connector_id = $1 LIMIT 1`,
+        [cleanId]
+      );
+      if (res.rows.length > 0 && Array.isArray(res.rows[0].users_json)) {
+        return res.rows[0].users_json;
+      }
+    } catch (e: any) {
+      console.warn('[DB] getImagicleDirectoryCacheFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  return Array.isArray(store.imagicle_directory_cache?.[cleanId])
+    ? store.imagicle_directory_cache[cleanId]
+    : [];
+}
+
+export async function saveImagicleDirectoryCacheInDb(
+  connectorId: string,
+  users: any[]
+): Promise<void> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return;
+
+  await enqueueImagicleWrite(`dir:${cleanId}`, async () => {
+    const cleanUsers = Array.isArray(users) ? users : [];
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureImagicleTables();
+        await pool.query(
+          `INSERT INTO imagicle_directory_cache (connector_id, users_json, updated_at)
+           VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+           ON CONFLICT (connector_id) DO UPDATE SET
+             users_json = EXCLUDED.users_json,
+             updated_at = CURRENT_TIMESTAMP`,
+          [cleanId, JSON.stringify(cleanUsers)]
+        );
+        persistedToPg = true;
+      } catch (e: any) {
+        console.warn('[DB] saveImagicleDirectoryCacheInDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!persistedToPg) {
+      const store = loadFallbackStore();
+      if (!store.imagicle_directory_cache || typeof store.imagicle_directory_cache !== 'object') {
+        store.imagicle_directory_cache = {};
+      }
+      store.imagicle_directory_cache[cleanId] = cleanUsers;
+      saveFallbackStore(store);
+    }
+  });
+}
+
+export async function purgeImagicleConnectorCacheInDb(connectorId: string): Promise<void> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return;
+  imagicleSyncSettingsRamCache.delete(cleanId);
+
+  await enqueueImagicleWrite(`purge:${cleanId}`, async () => {
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureImagicleTables();
+        await pool.query(`DELETE FROM imagicle_call_records WHERE connector_id = $1`, [cleanId]);
+        await pool.query(`DELETE FROM imagicle_summary_snapshots WHERE connector_id = $1`, [cleanId]);
+        await pool.query(`DELETE FROM imagicle_directory_cache WHERE connector_id = $1`, [cleanId]);
+        await pool.query(`DELETE FROM imagicle_sync_settings WHERE connector_id = $1`, [cleanId]);
+      } catch (e: any) {
+        console.warn('[DB] purgeImagicleConnectorCacheInDb pg warning:', e?.message || e);
+      }
+    }
+    try {
+      const store = loadFallbackStore();
+      if (store.imagicle_call_records) delete store.imagicle_call_records[cleanId];
+      if (store.imagicle_summary_snapshots) delete store.imagicle_summary_snapshots[cleanId];
+      if (store.imagicle_directory_cache) delete store.imagicle_directory_cache[cleanId];
+      if (store.imagicle_sync_settings) delete store.imagicle_sync_settings[cleanId];
+      saveFallbackStore(store);
+    } catch {}
+  });
+}
+
 
 
 
