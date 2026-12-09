@@ -958,17 +958,25 @@ export function extractImagicleUrlContext(
         explicitSoapOp = opParam.trim();
         isSoapUrl = true;
       }
-      if (/\.asmx$/i.test(parsed.pathname) || /wspublicservices/i.test(parsed.pathname)) {
-        explicitAsmxPath = parsed.pathname.startsWith('/') ? parsed.pathname : `/${parsed.pathname}`;
+      const asmxBoundaryMatch = parsed.pathname.match(/^(.*?\.asmx)(?:\/.*|[^/?#]*)?$/i);
+      if (asmxBoundaryMatch?.[1]) {
+        const cleanAsmx = asmxBoundaryMatch[1].startsWith('/')
+          ? asmxBoundaryMatch[1]
+          : `/${asmxBoundaryMatch[1]}`;
+        explicitAsmxPath = cleanAsmx;
+        isSoapUrl = true;
+      } else if (/wspublicservices/i.test(parsed.pathname)) {
+        const normalized = parsed.pathname.replace(/wspublicservices(?:\.asmx)?.*$/i, 'WsPublicServices.asmx');
+        explicitAsmxPath = normalized.startsWith('/') ? normalized : `/${normalized}`;
         isSoapUrl = true;
       }
       if (isFullUrl) {
         const cleanRoot = new URL(parsed.toString());
         cleanRoot.search = '';
         cleanRoot.hash = '';
-        if (/\.asmx$/i.test(cleanRoot.pathname) || /\/fwbib\b/i.test(cleanRoot.pathname)) {
+        if (/\.asmx/i.test(cleanRoot.pathname) || /\/fwbib\b/i.test(cleanRoot.pathname)) {
           cleanRoot.pathname =
-            cleanRoot.pathname.replace(/\/(?:fwbib\/WsPublicServices\.asmx|fwbib|WsPublicServices\.asmx).*$/i, '') || '/';
+            cleanRoot.pathname.replace(/\/(?:fwbib\/WsPublicServices\.asmx.*|fwbib\b.*|[^/]*\.asmx.*)$/i, '') || '/';
         } else if (/\/fw\/Apps\//i.test(cleanRoot.pathname)) {
           cleanRoot.pathname = cleanRoot.pathname.replace(/\/fw\/Apps\/.*$/i, '') || '/';
         }

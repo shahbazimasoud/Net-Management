@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.577.0';
+export const APP_VERSION = '1.577.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.577.1',
+    releaseDate: '2026-12-09',
+    type: 'patch',
+    title: 'رفع خطای HTTP 500 سریال‌سازی XML در متدهای SOAP ایمجیکل، اصلاح مسیر .asmxUsers، پشتیبانی از صفحه‌بندی WsGetCallListPaged و خوانش کامل خروجی GROUP1',
+    title_en: 'Fix Imagicle ASMX SOAP HTTP 500 XML Deserialization Errors, .asmxUsers Path Normalization, Paged Calls & BB4 Summary Mapping',
+    changes: [
+      'رفع ریشه‌ای خطای **HTTP 500 (`Server was unable to read request -> There is an error in XML document`)** در تمامی متدهای `WsPublicServices.asmx` (`server/imagicleService.ts`): بازنویسی سازنده پاکت SOAP به روش **اولویت نوع XSD (Type-First)** تا پارامترهای `Enum` (مانند `TimePeriodCondition: enPeriodType` و `GroupBy`)، `ComplexType`/`ArrayOf*` (مانند `Conditions`)، اعداد (`int/double/decimal`)، `boolean` و `dateTime` (حتی با نام‌های غیرانگلیسی) دقیقاً با مقادیر معتبر WSDL ارسال شوند و دیگر رشته شرط متنی درون آن‌ها قرار نگیرد.',
+      'رفع باگ ساخت مسیر اشتباه **`/fwbib/WsPublicServices.asmxUsers`** (خطای 404) در `extractImagicleUrlContext` (`server/externalApiService.ts`): برش دقیق مسیر روی مرز `.asmx` و حذف درخواست‌های اضافی REST 404 پس از دریافت موفق WSDL.',
+      'افزودن **پشتیبانی صفحه‌بندی برای `WsGetCallListPaged` / `WsGetCallListPagedAdv`**، فالبک هوشمند بازه ۷ روزه در صورت Timeout روی کوئری‌های بدون صفحه‌بندی (`WsGetCallListPeriodByConditions`)، اصلاح استخراج تگ‌های داخلی `<NewDataSet>`، افزودن نگاشت فیلدهای خروجی Imagicle BB4 (`GROUP1`, `OUT_COUNT`, `IN_COUNT`, `OUT_DURATION`, `IN_DURATION`, `TOT_COST`) و نمایش کامل متن خطاهای SOAP همراه با امضای WSDL در جدول تشخیص.'
+    ],
+    changes_en: [
+      'Fixed the root cause of **HTTP 500 (`Server was unable to read request -> There is an error in XML document`)** across `WsPublicServices.asmx` operations (`server/imagicleService.ts`): rewrote the WSDL-driven SOAP serializer to resolve parameters **strictly by XSD type first** so enums (`TimePeriodCondition: enPeriodType`, `GroupBy`), complex/array types (`Conditions`, `ArrayOf*`), numerics (`int`/`double`/`decimal`), booleans, and `dateTime` fields never receive invalid text or empty strings.',
+      'Fixed malformed **`/fwbib/WsPublicServices.asmxUsers`** (HTTP 404) path concatenation in `extractImagicleUrlContext` (`server/externalApiService.ts`) by truncating strictly at the `.asmx` boundary and skipping irrelevant REST 404 probes once a valid ASMX WSDL responds.',
+      'Added pagination support for **`WsGetCallListPaged` / `WsGetCallListPagedAdv`**, automatic 7-day window fallback if wide unpaged period queries (`WsGetCallListPeriodByConditions`) time out, `<NewDataSet>` unwrapping for custom row tags, Imagicle BB4 summary column mapping (`GROUP1`, `OUT_COUNT`, `IN_COUNT`, `OUT_DURATION`, `IN_DURATION`, `TOT_COST`), and untruncated SOAP fault diagnostics including WSDL parameter signatures.'
+    ]
+  },
   {
     version: '1.577.0',
     releaseDate: '2026-12-09',

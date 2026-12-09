@@ -502,20 +502,25 @@ function parseXmlRecordNodes(xmlText: string, candidateRecordTags: string[]): Ar
     }
   }
 
-  // Fallback: auto-discover repeating child block names inside <diffgr:diffgram>, <NewDataSet>, or <*Result>
+  // Fallback: auto-discover repeating child block names inside <NewDataSet>, <diffgr:diffgram>, or <*Result>
   if (!matchedTag) {
+    // Check <NewDataSet> / <DataSet> FIRST so we inspect rows inside it instead of matching <NewDataSet> itself
     const scopeMatch =
-      workingXml.match(/<(?:diffgr:)?diffgram\b[^>]*>([\s\S]*?)<\/(?:diffgr:)?diffgram>/i) ||
       workingXml.match(/<NewDataSet\b[^>]*>([\s\S]*?)<\/NewDataSet>/i) ||
+      workingXml.match(/<DataSet\b[^>]*>([\s\S]*?)<\/DataSet>/i) ||
+      workingXml.match(/<(?:diffgr:)?diffgram\b[^>]*>([\s\S]*?)<\/(?:diffgr:)?diffgram>/i) ||
       workingXml.match(/<(?:\w+:)?\w+Result\b[^>]*>([\s\S]*?)<\/(?:\w+:)?\w+Result>/i);
-    const scopeText = scopeMatch?.[1] || workingXml;
+    let scopeText = scopeMatch?.[1] || workingXml;
+    const innerDsMatch = scopeText.match(/<(?:NewDataSet|DataSet)\b[^>]*>([\s\S]*?)<\/(?:NewDataSet|DataSet)>/i);
+    if (innerDsMatch?.[1]) {
+      scopeText = innerDsMatch[1];
+    }
     const containerTags = scopeText.matchAll(/<(?:\w+:)?([A-Za-z_][\w.-]*)\b[^>]*>([\s\S]*?)<\/(?:\w+:)?\1>/g);
     const ignoreNames = new Set(['NewDataSet', 'DataSet', 'diffgram', 'schema', 'element', 'complexType', 'sequence', 'Fault', 'detail']);
     for (const m of containerTags) {
       const tag = m[1];
       const inner = m[2] || '';
       if (ignoreNames.has(tag)) continue;
-      // Inspect inside NewDataSet if encountered at outer level
       if (tag === 'NewDataSet' || tag === 'DataSet' || /Result$/i.test(tag)) continue;
       const leafCount = (inner.match(/<(?:\w+:)?[\w.-]+\b[^>]*>(?:<!\[CDATA\[[\s\S]*?\]\]>|[^<]*)<\/(?:\w+:)?[\w.-]+>/g) || []).length;
       if (leafCount >= 2) {
@@ -1069,6 +1074,9 @@ async function fetchCdrViaRest(
 interface WsdlParamField {
   name: string;
   type: string;
+  minOccurs: number;
+  maxOccurs: string;
+  nillable: boolean;
 }
 
 interface WsdlOperationSchema {
@@ -1083,6 +1091,7 @@ interface ParsedAsmxWsdl {
   targetNamespace: string;
   operations: Map<string, WsdlOperationSchema>;
   enums: Map<string, string[]>;
+  complexTypes: Map<string, WsdlParamField[]>;
 }
 
 const WSDL_SCHEMA_CACHE = new Map<string, { schema: ParsedAsmxWsdl; fetchedAtMs: number }>();
@@ -1097,8 +1106,17 @@ function extractWsdlSequenceFields(sequenceXml: string): WsdlParamField[] {
     const nameMatch = attrs.match(/\bname=["']([^"']+)["']/i);
     if (!nameMatch?.[1]) continue;
     const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    const minMatch = attrs.match(/\bminOccurs=["'](\d+)["']/i);
+    const maxMatch = attrs.match(/\bmaxOccurs=["']([^"']+)["']/i);
+    const nilMatch = attrs.match(/\bnillable=["'](true|1)["']/i);
     const rawType = (typeMatch?.[1] || 'string').split(':').pop() || 'string';
-    fields.push({ name: nameMatch[1].trim(), type: rawType.trim() });
+    fields.push({
+      name: nameMatch[1].trim(),
+      type: rawType.trim(),
+      minOccurs: minMatch ? Number(minMatch[1]) : 1,
+      maxOccurs: (maxMatch?.[1] || '1').trim(),
+      nillable: Boolean(nilMatch),
+    });
   }
   return fields;
 }
@@ -1111,7 +1129,7 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
     wsdlText.match(/<(?:\w+:)?definitions\b[^>]*\btargetNamespace=["']([^"']+)["']/i);
   const targetNamespace = (nsMatch?.[1] || 'http://tempuri.org/').trim();
 
-  // 1. Parse simpleType enums (e.g. enPeriodType)
+  // 1. Parse simpleType enums (including <s:restriction> and <s:list> [Flags] enums)
   const enums = new Map<string, string[]>();
   const enumTypeRegex = /<(?:\w+:)?simpleType\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?simpleType>/gi;
   let enumMatch: RegExpExecArray | null;
@@ -1125,29 +1143,43 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
     }
   }
 
-  // 2. Parse complexType / element parameter schemas
+  // 2. Parse top-level named <s:complexType name="..."> (supports <sequence>, <all>, and <complexContent><extension>)
+  const complexTypes = new Map<string, WsdlParamField[]>();
+  const ctRegex =
+    /<(?:\w+:)?complexType\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?complexType>/gi;
+  let ctMatch: RegExpExecArray | null;
+  while ((ctMatch = ctRegex.exec(wsdlText)) !== null) {
+    const ctName = ctMatch[1].trim().toLowerCase();
+    const body = ctMatch[2] || '';
+    const seqMatch = body.match(/<(?:\w+:)?(?:sequence|all)\b[^>]*>([\s\S]*?)<\/(?:\w+:)?(?:sequence|all)>/i);
+    complexTypes.set(ctName, seqMatch ? extractWsdlSequenceFields(seqMatch[1] || '') : []);
+  }
+
+  // 3. Parse top-level operation <s:element name="OpName"> schemas (including empty <s:complexType />)
   const elementParams = new Map<string, WsdlParamField[]>();
   const topElRegex =
-    /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?complexType\b[^>]*>\s*<(?:\w+:)?sequence\b[^>]*>([\s\S]*?)<\/(?:\w+:)?sequence>/gi;
+    /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?complexType\b[^>]*>(?:\s*<(?:\w+:)?(?:sequence|all)\b[^>]*>([\s\S]*?)<\/(?:\w+:)?(?:sequence|all)>)?\s*<\/(?:\w+:)?complexType>\s*<\/(?:\w+:)?element>/gi;
   let topElMatch: RegExpExecArray | null;
   while ((topElMatch = topElRegex.exec(wsdlText)) !== null) {
     const elName = topElMatch[1].trim();
-    const fields = extractWsdlSequenceFields(topElMatch[2] || '');
+    const fields = topElMatch[2] ? extractWsdlSequenceFields(topElMatch[2]) : [];
     if (elName && !/Response$/i.test(elName)) {
       elementParams.set(elName.toLowerCase(), fields);
     }
   }
 
-  // Also check top-level <s:complexType name="AuthHeader"> definitions
-  const complexTypes = new Map<string, WsdlParamField[]>();
-  const ctRegex =
-    /<(?:\w+:)?complexType\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?sequence\b[^>]*>([\s\S]*?)<\/(?:\w+:)?sequence>/gi;
-  let ctMatch: RegExpExecArray | null;
-  while ((ctMatch = ctRegex.exec(wsdlText)) !== null) {
-    complexTypes.set(ctMatch[1].trim().toLowerCase(), extractWsdlSequenceFields(ctMatch[2] || ''));
+  // Also capture self-closing empty complexType: <s:element name="Op"><s:complexType /></s:element>
+  const emptyElRegex =
+    /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*>\s*<(?:\w+:)?complexType\b[^>]*\/>\s*<\/(?:\w+:)?element>/gi;
+  let emptyElMatch: RegExpExecArray | null;
+  while ((emptyElMatch = emptyElRegex.exec(wsdlText)) !== null) {
+    const elName = emptyElMatch[1].trim();
+    if (elName && !/Response$/i.test(elName) && !elementParams.has(elName.toLowerCase())) {
+      elementParams.set(elName.toLowerCase(), []);
+    }
   }
 
-  // Also bind typed elements (e.g. <s:element name="AuthHeader" type="tns:AuthHeader" />)
+  // Bind typed elements (e.g. <s:element name="AuthHeader" type="tns:AuthHeader" />)
   const refElRegex = /<(?:\w+:)?element\b[^>]*\bname=["']([^"']+)["'][^>]*\btype=["'](?:\w+:)?([^"']+)["'][^>]*\/?>/gi;
   let refMatch: RegExpExecArray | null;
   while ((refMatch = refElRegex.exec(wsdlText)) !== null) {
@@ -1158,7 +1190,7 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
     }
   }
 
-  // 3. Parse <wsdl:binding> operations for exact soapAction & optional soap:header
+  // 4. Parse <wsdl:binding> operations for exact soapAction & optional soap:header
   const operations = new Map<string, WsdlOperationSchema>();
   const bindingOpRegex =
     /<(?:\w+:)?operation\b[^>]*\bname=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:\w+:)?operation>/gi;
@@ -1172,7 +1204,9 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
 
     const headerMatch = inner.match(/<(?:\w+:)?header\b[^>]*\bpart=["']([^"']+)["']/i);
     const headerName = headerMatch?.[1]?.trim();
-    const headerParams = headerName ? elementParams.get(headerName.toLowerCase()) || complexTypes.get(headerName.toLowerCase()) : undefined;
+    const headerParams = headerName
+      ? elementParams.get(headerName.toLowerCase()) || complexTypes.get(headerName.toLowerCase())
+      : undefined;
     const params = elementParams.get(opName.toLowerCase()) || [];
 
     if (!operations.has(opName.toLowerCase())) {
@@ -1185,7 +1219,7 @@ function parseAsmxWsdl(wsdlText: string): ParsedAsmxWsdl | null {
     }
   }
 
-  return { targetNamespace, operations, enums };
+  return { targetNamespace, operations, enums, complexTypes };
 }
 
 function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: Date): string {
@@ -1206,47 +1240,154 @@ function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: 
   return enumValues[0] || '';
 }
 
+function chooseEnumValueForField(
+  fieldName: string,
+  enumValues: string[],
+  fromDate: Date,
+  toDate: Date
+): string {
+  if (enumValues.length === 0) return '';
+  const n = fieldName.toLowerCase();
+  if (/(?:period|time|range|window|date|interval)/i.test(n)) {
+    return chooseEnumValueForWindow(enumValues, fromDate, toDate);
+  }
+  if (/group/i.test(n)) {
+    const preferred = [
+      /^user(?:name)?$/i,
+      /user|operator|caller|extension/i,
+      /department|dept|group/i,
+    ];
+    for (const re of preferred) {
+      const hit = enumValues.find((v) => re.test(v));
+      if (hit) return hit;
+    }
+    return enumValues[0];
+  }
+  if (/order|sort|dir/i.test(n)) {
+    const hit = enumValues.find((v) => /desc|date|start|time/i.test(v));
+    if (hit) return hit;
+    return enumValues[0];
+  }
+  if (/oper|cond|comp|match/i.test(n)) {
+    const hit = enumValues.find((v) => /none|all|any|like|contain|equal|not/i.test(v));
+    if (hit) return hit;
+    return enumValues[0];
+  }
+  if (/calltype|type|direction|scope|status/i.test(n)) {
+    const hit = enumValues.find((v) => /^all$|any|both|none/i.test(v));
+    if (hit) return hit;
+    return enumValues[0];
+  }
+  return enumValues[0];
+}
+
 function formatDateIsoCompact(d: Date): string {
   return d.toISOString().slice(0, 19);
 }
 
-function resolveWsdlFieldValue(params: {
+const XSD_NUMERIC_TYPES = new Set([
+  'int',
+  'integer',
+  'long',
+  'short',
+  'byte',
+  'unsignedint',
+  'unsignedshort',
+  'unsignedlong',
+  'unsignedbyte',
+  'double',
+  'float',
+  'decimal',
+]);
+
+function resolveWsdlPrimitiveValue(params: {
   field: WsdlParamField;
-  enums: Map<string, string[]>;
+  schema: ParsedAsmxWsdl;
   username: string;
   password: string;
   fromDate: Date;
   toDate: Date;
   conditionStr: string;
   groupByStr?: string;
+  pageNumber?: number;
+  pageSize?: number;
+  dateParamOrdinal: { count: number };
 }): string {
   const n = params.field.name.toLowerCase();
   const t = params.field.type.toLowerCase();
 
-  if (/(?:user(?:name|id)?|login|admin(?:user)?|uid|suser)/i.test(n)) {
+  // 1. STRICT TYPE-FIRST: WSDL Enum ALWAYS wins (prevents e.g. TimePeriodCondition from matching /cond/i!)
+  const enumList = params.schema.enums.get(t);
+  if (enumList && enumList.length > 0) {
+    return chooseEnumValueForField(params.field.name, enumList, params.fromDate, params.toDate);
+  }
+
+  // 2. STRICT TYPE-FIRST: XSD Boolean ALWAYS returns true/false
+  if (t === 'boolean') {
+    if (/only|exclude|hide|desc/i.test(n)) return 'false';
+    if (/(?:getallfields|allfields|includeall|allcolumns|include|all|internal|external|answered|missed|inbound|outbound|incoming|outgoing)/i.test(n)) {
+      return 'true';
+    }
+    return 'false';
+  }
+
+  // 3. STRICT TYPE-FIRST: XSD dateTime / date ALWAYS returns valid ISO-8601 (NEVER empty string!)
+  if (t === 'datetime' || t === 'date') {
+    const isStart = /(?:start|from|begin|inizio|dal|min|first|1$)/i.test(n);
+    const isEnd = /(?:end|to|finish|fine|al$|max|last|2$)/i.test(n);
+    let chosenDate: Date;
+    if (isStart && !isEnd) {
+      chosenDate = params.fromDate;
+    } else if (isEnd && !isStart) {
+      chosenDate = params.toDate;
+    } else {
+      chosenDate = params.dateParamOrdinal.count === 0 ? params.fromDate : params.toDate;
+    }
+    params.dateParamOrdinal.count += 1;
+    return t === 'date' ? chosenDate.toISOString().slice(0, 10) : formatDateIsoCompact(chosenDate);
+  }
+
+  // 4. STRICT TYPE-FIRST: XSD Numeric ALWAYS returns a valid number (NEVER username or empty string!)
+  if (XSD_NUMERIC_TYPES.has(t)) {
+    if (/pagesize|rowsperpage|recordsperpage|recordperpage|itemsperpage|limit|maxrows|maxrecords|top|rows|count|size/i.test(n)) {
+      return String(params.pageSize ?? 500);
+    }
+    if (/pagenum|pagenumber|pageindex|startpage|currpage|^page$|^ipage$/i.test(n)) {
+      return String(params.pageNumber ?? 1);
+    }
+    if (/startrow|firstrecord|offset|skip/i.test(n)) {
+      return String(((params.pageNumber ?? 1) - 1) * (params.pageSize ?? 500));
+    }
+    if (/days|period/i.test(n)) {
+      return String(Math.max(1, Math.round((params.toDate.getTime() - params.fromDate.getTime()) / 86_400_000)));
+    }
+    return '0';
+  }
+
+  // 5. XSD String (or untyped primitive string)
+  if (/(?:user(?:name)?|login|admin(?:user)?|uid|suser)/i.test(n) && !/group|filter|field/i.test(n)) {
     return params.username;
   }
   if (/(?:password|pass|pwd|spass|token)/i.test(n)) {
     return params.password;
   }
+  if (/(?:groupby|groupfield|groupcolumn|group1)/i.test(n)) {
+    return params.groupByStr ?? 'UserName';
+  }
+  if (/(?:conditionfield|condfield|conditionoperator|condoperator|conditionvalue|condvalue|fieldvalue|operator)/i.test(n)) {
+    return '';
+  }
   if (/(?:cond|where|filter)/i.test(n)) {
     return params.conditionStr;
   }
-  if (/(?:groupby|groupfield)/i.test(n)) {
-    return params.groupByStr ?? 'GroupName';
-  }
-  if (/(?:getallfields|allfields|includeall|allcolumns)/i.test(n) || t === 'boolean') {
+  if (/(?:getallfields|allfields|includeall|allcolumns)/i.test(n)) {
     return 'true';
   }
-  if (/(?:start|from|begin)/i.test(n)) {
-    return t === 'datetime' ? formatDateIsoCompact(params.fromDate) : formatDateYmdHms(params.fromDate);
+  if (/(?:start|from|begin|inizio)/i.test(n)) {
+    return formatDateYmdHms(params.fromDate);
   }
-  if (/(?:end|to|finish)/i.test(n)) {
-    return t === 'datetime' ? formatDateIsoCompact(params.toDate) : formatDateYmdHms(params.toDate);
-  }
-  const enumList = params.enums.get(t);
-  if (enumList && enumList.length > 0) {
-    return chooseEnumValueForWindow(enumList, params.fromDate, params.toDate);
+  if (/(?:end|to|finish|fine)/i.test(n)) {
+    return formatDateYmdHms(params.toDate);
   }
   if (/(?:period|range|timeframe|interval)/i.test(n)) {
     return chooseEnumValueForWindow(
@@ -1255,11 +1396,54 @@ function resolveWsdlFieldValue(params: {
       params.toDate
     );
   }
-  if (t === 'int' || t === 'integer' || t === 'long' || t === 'short') {
-    if (/limit|max|top|count|size|rows/i.test(n)) return '10000';
-    return '0';
-  }
   return '';
+}
+
+function buildWsdlElementXml(params: {
+  field: WsdlParamField;
+  schema: ParsedAsmxWsdl;
+  username: string;
+  password: string;
+  fromDate: Date;
+  toDate: Date;
+  conditionStr: string;
+  groupByStr?: string;
+  pageNumber?: number;
+  pageSize?: number;
+  dateParamOrdinal: { count: number };
+  indent: string;
+  depth: number;
+}): string {
+  const tLower = params.field.type.toLowerCase();
+  const ctFields = params.schema.complexTypes.get(tLower);
+
+  // ComplexType or ArrayOf* parameter: NEVER emit plain string text inside it!
+  if (ctFields !== undefined || /^arrayof/i.test(params.field.type) || params.field.maxOccurs === 'unbounded') {
+    if (params.field.minOccurs === 0) {
+      // Optional complex/array parameter (e.g. Conditions, ArrayOfString, OrderBy): omit cleanly so ASP.NET treats it as empty/null
+      return '';
+    }
+    if (!ctFields || ctFields.length === 0 || /^arrayof/i.test(params.field.type) || params.depth >= 3) {
+      return `${params.indent}<${params.field.name} />`;
+    }
+    const children = ctFields
+      .map((child) =>
+        buildWsdlElementXml({
+          ...params,
+          field: child,
+          indent: `${params.indent}  `,
+          depth: params.depth + 1,
+        })
+      )
+      .filter(Boolean)
+      .join('\n');
+    return children
+      ? `${params.indent}<${params.field.name}>\n${children}\n${params.indent}</${params.field.name}>`
+      : `${params.indent}<${params.field.name} />`;
+  }
+
+  const val = resolveWsdlPrimitiveValue(params);
+  return `${params.indent}<${params.field.name}>${escapeXmlValue(val)}</${params.field.name}>`;
 }
 
 function buildDynamicSoapEnvelopeFromWsdl(params: {
@@ -1272,47 +1456,60 @@ function buildDynamicSoapEnvelopeFromWsdl(params: {
   toDate: Date;
   conditionStr: string;
   groupByStr?: string;
+  pageNumber?: number;
+  pageSize?: number;
 }): string {
   const nsSoap =
     params.soapVersion === '1.2'
       ? 'http://www.w3.org/2003/05/soap-envelope'
       : 'http://schemas.xmlsoap.org/soap/envelope/';
   const targetNs = escapeXmlValue(params.schema.targetNamespace || 'http://tempuri.org/');
+  const dateParamOrdinal = { count: 0 };
 
   let headerXml = '';
   if (params.op.headerName && params.op.headerParams && params.op.headerParams.length > 0) {
     const headerFields = params.op.headerParams
-      .map((hf) => {
-        const val = resolveWsdlFieldValue({
+      .map((hf) =>
+        buildWsdlElementXml({
           field: hf,
-          enums: params.schema.enums,
+          schema: params.schema,
           username: params.username,
           password: params.password,
           fromDate: params.fromDate,
           toDate: params.toDate,
           conditionStr: params.conditionStr,
           groupByStr: params.groupByStr,
-        });
-        return `      <${hf.name}>${escapeXmlValue(val)}</${hf.name}>`;
-      })
+          pageNumber: params.pageNumber,
+          pageSize: params.pageSize,
+          dateParamOrdinal: { count: 0 },
+          indent: '      ',
+          depth: 0,
+        })
+      )
+      .filter(Boolean)
       .join('\n');
     headerXml = `  <soap:Header>\n    <${params.op.headerName} xmlns="${targetNs}">\n${headerFields}\n    </${params.op.headerName}>\n  </soap:Header>\n`;
   }
 
   const bodyFields = params.op.params
-    .map((f) => {
-      const val = resolveWsdlFieldValue({
+    .map((f) =>
+      buildWsdlElementXml({
         field: f,
-        enums: params.schema.enums,
+        schema: params.schema,
         username: params.username,
         password: params.password,
         fromDate: params.fromDate,
         toDate: params.toDate,
         conditionStr: params.conditionStr,
         groupByStr: params.groupByStr,
-      });
-      return `      <${f.name}>${escapeXmlValue(val)}</${f.name}>`;
-    })
+        pageNumber: params.pageNumber,
+        pageSize: params.pageSize,
+        dateParamOrdinal,
+        indent: '      ',
+        depth: 0,
+      })
+    )
+    .filter(Boolean)
     .join('\n');
 
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -1479,173 +1676,264 @@ async function executeSoapOperationWithAdaptation(params: {
   diagnostics: ImagicleEndpointDiagnostic[];
 }): Promise<SoapExecutionOutcome> {
   const opSchema = params.schema?.operations.get(params.opName.toLowerCase()) || null;
-  const soapAction = opSchema?.soapAction || `${params.schema?.targetNamespace?.replace(/\/+$/, '') || 'http://tempuri.org'}/${params.opName}`;
+  const soapAction =
+    opSchema?.soapAction ||
+    `${params.schema?.targetNamespace?.replace(/\/+$/, '') || 'http://tempuri.org'}/${params.opName}`;
 
-  for (const cond of params.conditions) {
-    const envelopeVariants: Array<{ ver: '1.1' | '1.2'; hungarian: boolean }> = opSchema
-      ? [{ ver: '1.1', hungarian: false }]
-      : [
-          { ver: '1.1', hungarian: false },
-          { ver: '1.1', hungarian: true },
-        ];
+  // Determine whether this operation actually accepts a free-text string condition parameter in its WSDL.
+  // If not (e.g., it uses typed enums/complexTypes/dates), avoid wasting duplicate identical requests!
+  const hasFreeTextConditionParam =
+    !opSchema ||
+    opSchema.params.some((f) => {
+      const t = f.type.toLowerCase();
+      const n = f.name.toLowerCase();
+      const isEnumOrComplex =
+        Boolean(params.schema?.enums.has(t)) ||
+        Boolean(params.schema?.complexTypes.has(t)) ||
+        XSD_NUMERIC_TYPES.has(t) ||
+        t === 'boolean' ||
+        t === 'datetime' ||
+        t === 'date';
+      return (
+        !isEnumOrComplex &&
+        /(?:cond|where|filter)/i.test(n) &&
+        !/(?:conditionfield|condfield|conditionoperator|condoperator|conditionvalue|condvalue)/i.test(n)
+      );
+    });
 
-    for (let evIdx = 0; evIdx < envelopeVariants.length; evIdx++) {
-      let variant = envelopeVariants[evIdx];
-      let triedSoap12 = false;
+  const effectiveConditions = hasFreeTextConditionParam ? params.conditions : [''];
+  const isPagedOp = /paged/i.test(params.opName);
+  const pageSize = 500;
+  const maxPages = isPagedOp ? 10 : 1;
 
-      while (true) {
-        try {
-          const res = await invokeImagicleSoapEndpoint({
-            connectorId: params.connector.id,
-            relativePath: params.asmxPath,
-            method: 'POST',
-            soapVersion: variant.ver,
-            soapAction,
-            timeoutMs: Math.max(params.connector.timeoutMs || 15000, 25000),
-            buildSoapXml: ({ username, password, apiToken }) => {
-              const effPass = password || apiToken || '';
-              if (params.schema && opSchema) {
-                return buildDynamicSoapEnvelopeFromWsdl({
-                  schema: params.schema,
-                  op: opSchema,
-                  soapVersion: variant.ver,
-                  username,
-                  password: effPass,
-                  fromDate: params.fromDate,
-                  toDate: params.toDate,
-                  conditionStr: cond,
-                });
-              }
-              return buildFallbackSoapEnvelope({
-                operation: params.opName,
+  const paramSigSummary = opSchema
+    ? opSchema.params.map((p) => `${p.name}:${p.type}`).join(', ').slice(0, 140)
+    : '';
+
+  const recordTags = [
+    'CallRecord',
+    'Calls',
+    'CallDetail',
+    'Table',
+    'Table1',
+    'Call',
+    'CallInfo',
+    'Cdr',
+    'GroupQuery',
+    'GroupQueryResult',
+    'UserQuery',
+    'QueryResult',
+    'Stat',
+    'Row',
+    'Record',
+    'item',
+    'User',
+    'UserData',
+  ];
+
+  // For unpaged period queries over wide ranges, prepare a narrower fallback window if 30s+ times out
+  const windowDays = Math.max(1, (params.toDate.getTime() - params.fromDate.getTime()) / 86_400_000);
+  const dateWindows: Array<{ from: Date; to: Date; tag: string }> = [
+    { from: params.fromDate, to: params.toDate, tag: '' },
+  ];
+  if (!isPagedOp && windowDays > 10) {
+    dateWindows.push({
+      from: new Date(params.toDate.getTime() - 7 * 86_400_000),
+      to: params.toDate,
+      tag: '7d-fallback',
+    });
+  }
+
+  for (const winItem of dateWindows) {
+    let timedOutThisWindow = false;
+
+    for (const cond of effectiveConditions) {
+      const envelopeVariants: Array<{ ver: '1.1' | '1.2'; hungarian: boolean }> = opSchema
+        ? [{ ver: '1.1', hungarian: false }]
+        : [
+            { ver: '1.1', hungarian: false },
+            { ver: '1.1', hungarian: true },
+          ];
+
+      for (let evIdx = 0; evIdx < envelopeVariants.length; evIdx++) {
+        let variant = envelopeVariants[evIdx];
+        let triedSoap12 = false;
+        const collectedRows: Array<Record<string, string>> = [];
+
+        for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+          let retryCurrentPage = true;
+          let pageSucceeded = false;
+          let pageRowsCount = 0;
+
+          while (retryCurrentPage) {
+            retryCurrentPage = false;
+            try {
+              const res = await invokeImagicleSoapEndpoint({
+                connectorId: params.connector.id,
+                relativePath: params.asmxPath,
+                method: 'POST',
                 soapVersion: variant.ver,
-                username,
-                password: effPass,
-                fromDate: params.fromDate,
-                toDate: params.toDate,
-                conditionStr: cond,
-                prefixHungarian: variant.hungarian,
+                soapAction,
+                timeoutMs: Math.max(params.connector.timeoutMs || 20000, isPagedOp ? 25000 : 40000),
+                buildSoapXml: ({ username, password, apiToken }) => {
+                  const effPass = password || apiToken || '';
+                  if (params.schema && opSchema) {
+                    return buildDynamicSoapEnvelopeFromWsdl({
+                      schema: params.schema,
+                      op: opSchema,
+                      soapVersion: variant.ver,
+                      username,
+                      password: effPass,
+                      fromDate: winItem.from,
+                      toDate: winItem.to,
+                      conditionStr: cond,
+                      pageNumber: pageNum,
+                      pageSize,
+                    });
+                  }
+                  return buildFallbackSoapEnvelope({
+                    operation: params.opName,
+                    soapVersion: variant.ver,
+                    username,
+                    password: effPass,
+                    fromDate: winItem.from,
+                    toDate: winItem.to,
+                    conditionStr: cond,
+                    prefixHungarian: variant.hungarian,
+                  });
+                },
               });
-            },
-          });
 
-          const ntlmChallenge = detectWindowsNtlmChallenge(res.headers);
-          if (res.httpCode === 401 || res.httpCode === 403) {
-            params.diagnostics.push({
-              category: 'cdr_soap',
-              endpoint: `${params.asmxPath} [${params.opName}]`,
-              ok: false,
-              httpCode: res.httpCode,
-              latencyMs: res.latencyMs,
-              recordCount: 0,
-              error: ntlmChallenge
-                ? `HTTP ${res.httpCode} (IIS NTLM/Negotiate only — enable Basic Auth on IIS)`
-                : `HTTP ${res.httpCode}`,
-            });
-            return {
-              ok: false,
-              operation: params.opName,
-              asmxPath: params.asmxPath,
-              rows: [],
-              authRejected: true,
-              authCode: res.httpCode,
-              ntlmChallenge,
-            };
-          }
+              const ntlmChallenge = detectWindowsNtlmChallenge(res.headers);
+              if (res.httpCode === 401 || res.httpCode === 403) {
+                params.diagnostics.push({
+                  category: 'cdr_soap',
+                  endpoint: `${params.asmxPath} [${params.opName}]`,
+                  ok: false,
+                  httpCode: res.httpCode,
+                  latencyMs: res.latencyMs,
+                  recordCount: 0,
+                  error: ntlmChallenge
+                    ? `HTTP ${res.httpCode} (IIS NTLM/Negotiate only — enable Basic Auth on IIS)`
+                    : `HTTP ${res.httpCode}`,
+                });
+                return {
+                  ok: false,
+                  operation: params.opName,
+                  asmxPath: params.asmxPath,
+                  rows: [],
+                  authRejected: true,
+                  authCode: res.httpCode,
+                  ntlmChallenge,
+                };
+              }
 
-          // Adaptive SOAP 1.1 -> SOAP 1.2 retry on protocol mismatch
-          const needsSoap12 =
-            !triedSoap12 &&
-            variant.ver === '1.1' &&
-            (res.httpCode === 415 || /Possible SOAP version mismatch|Unsupported Media Type/i.test(res.rawText || ''));
-          if (needsSoap12) {
-            triedSoap12 = true;
-            variant = { ...variant, ver: '1.2' };
-            continue;
-          }
+              // Adaptive SOAP 1.1 -> SOAP 1.2 retry on protocol mismatch
+              const needsSoap12 =
+                !triedSoap12 &&
+                variant.ver === '1.1' &&
+                (res.httpCode === 415 || /Possible SOAP version mismatch|Unsupported Media Type/i.test(res.rawText || ''));
+              if (needsSoap12) {
+                triedSoap12 = true;
+                variant = { ...variant, ver: '1.2' };
+                retryCurrentPage = true;
+                continue;
+              }
 
-          const hasFault = /<\s*(?:\w+:)?Fault\b/i.test(res.rawText || '');
-          if (!res.ok || hasFault) {
-            const faultMsg =
-              res.rawText
-                .match(/<(?:faultstring|Reason|Text)[^>]*>([\s\S]*?)<\/(?:faultstring|Reason|Text)>/i)?.[1]
-                ?.replace(/<[^>]+>/g, '')
-                .trim() || `HTTP ${res.httpCode}`;
-            params.diagnostics.push({
-              category: 'cdr_soap',
-              endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}]`,
-              ok: false,
-              httpCode: res.httpCode,
-              latencyMs: res.latencyMs,
-              recordCount: 0,
-              error: faultMsg.slice(0, 140),
-            });
-            if (res.httpCode === 404 || /Server did not recognize the value of HTTP Header SOAPAction/i.test(faultMsg)) {
-              // Operation does not exist on this ASMX service; stop trying conditions for this op
-              return {
+              const hasFault = /<\s*(?:\w+:)?Fault\b/i.test(res.rawText || '');
+              if (!res.ok || hasFault) {
+                const rawFault =
+                  res.rawText
+                    .match(/<(?:faultstring|Reason|Text)[^>]*>([\s\S]*?)<\/(?:faultstring|Reason|Text)>/i)?.[1]
+                    ?.replace(/<[^>]+>/g, '')
+                    .trim() || `HTTP ${res.httpCode}`;
+                const faultMsg = decodeXmlEntities(rawFault).replace(/\s+/g, ' ').trim();
+                const fullDiag = paramSigSummary
+                  ? `${faultMsg.slice(0, 320)} [WSDL: ${paramSigSummary}]`
+                  : faultMsg.slice(0, 420);
+                params.diagnostics.push({
+                  category: 'cdr_soap',
+                  endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}${isPagedOp ? ` p${pageNum}` : ''}]`,
+                  ok: false,
+                  httpCode: res.httpCode,
+                  latencyMs: res.latencyMs,
+                  recordCount: 0,
+                  error: fullDiag,
+                });
+                if (
+                  res.httpCode === 404 ||
+                  /Server did not recognize the value of HTTP Header SOAPAction/i.test(faultMsg)
+                ) {
+                  return {
+                    ok: false,
+                    operation: params.opName,
+                    asmxPath: params.asmxPath,
+                    rows: collectedRows,
+                    authRejected: false,
+                    authCode: null,
+                    ntlmChallenge: '',
+                  };
+                }
+                break;
+              }
+
+              const rows = parseXmlRecordNodes(res.rawText, recordTags);
+              pageRowsCount = rows.length;
+              pageSucceeded = true;
+              if (rows.length > 0) {
+                collectedRows.push(...rows);
+              }
+
+              params.diagnostics.push({
+                category: 'cdr_soap',
+                endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}${winItem.tag ? ` ${winItem.tag}` : ''}${isPagedOp ? ` p${pageNum}` : ''}]`,
+                ok: true,
+                httpCode: res.httpCode,
+                latencyMs: res.latencyMs,
+                recordCount: rows.length,
+              });
+            } catch (err: any) {
+              const errMsg = String(err?.message || 'SOAP connection error');
+              if (/timed out/i.test(errMsg)) {
+                timedOutThisWindow = true;
+              }
+              params.diagnostics.push({
+                category: 'cdr_soap',
+                endpoint: `${params.asmxPath} [${params.opName}${winItem.tag ? ` ${winItem.tag}` : ''}${isPagedOp ? ` p${pageNum}` : ''}]`,
                 ok: false,
-                operation: params.opName,
-                asmxPath: params.asmxPath,
-                rows: [],
-                authRejected: false,
-                authCode: null,
-                ntlmChallenge: '',
-              };
+                httpCode: null,
+                latencyMs: 0,
+                recordCount: 0,
+                error: errMsg,
+              });
             }
+          }
+
+          if (!pageSucceeded || !isPagedOp || pageRowsCount < pageSize || collectedRows.length >= 6000) {
             break;
           }
-
-          const rows = parseXmlRecordNodes(res.rawText, [
-            'CallRecord',
-            'Table',
-            'Table1',
-            'Call',
-            'CallInfo',
-            'Cdr',
-            'GroupQuery',
-            'UserQuery',
-            'Row',
-            'Record',
-            'item',
-            'User',
-            'UserData',
-          ]);
-
-          params.diagnostics.push({
-            category: 'cdr_soap',
-            endpoint: `${params.asmxPath} [${params.opName}${cond ? ` (${cond.slice(0, 28)})` : ''}]`,
-            ok: true,
-            httpCode: res.httpCode,
-            latencyMs: res.latencyMs,
-            recordCount: rows.length,
-          });
-
-          if (rows.length > 0) {
-            return {
-              ok: true,
-              operation: params.opName,
-              asmxPath: params.asmxPath,
-              rows,
-              authRejected: false,
-              authCode: null,
-              ntlmChallenge: '',
-            };
-          }
-          // Succeeded with 0 rows for this condition -> try next condition / fallback
-          break;
-        } catch (err: any) {
-          params.diagnostics.push({
-            category: 'cdr_soap',
-            endpoint: `${params.asmxPath} [${params.opName}]`,
-            ok: false,
-            httpCode: null,
-            latencyMs: 0,
-            recordCount: 0,
-            error: String(err?.message || 'SOAP connection error'),
-          });
-          break;
         }
+
+        if (collectedRows.length > 0) {
+          return {
+            ok: true,
+            operation: params.opName,
+            asmxPath: params.asmxPath,
+            rows: collectedRows,
+            authRejected: false,
+            authCode: null,
+            ntlmChallenge: '',
+          };
+        }
+        if (timedOutThisWindow) break;
       }
+
+      if (timedOutThisWindow) break;
+    }
+
+    // Only try narrower 7d fallback window if the wider window actually timed out
+    if (!timedOutThisWindow) {
+      break;
     }
   }
 
@@ -1667,34 +1955,43 @@ async function fetchUsersViaSoap(
 ): Promise<ImagicleDirectoryUser[]> {
   const fromDate = new Date(Date.now() - 30 * 86400 * 1000);
   const toDate = new Date();
-  for (const asmxPath of asmxPaths) {
-    const wsdlInfo = await fetchAndParseAsmxWsdl(connector, asmxPath, diagnostics);
-    const candidateOps = wsdlInfo.schema
-      ? Array.from(wsdlInfo.schema.operations.values())
-          .map((o) => o.name)
-          .filter((name) => /get.*user|userslist|userquery/i.test(name))
-      : ['WsGetUsers', 'WsGetUsersByCondition', 'WsGetUserList'];
+  const seenPaths = new Set<string>();
+  for (const rawPath of asmxPaths) {
+    const asmxPath = rawPath.trim();
+    if (!asmxPath || seenPaths.has(asmxPath.toLowerCase())) continue;
+    seenPaths.add(asmxPath.toLowerCase());
 
-    for (const opName of candidateOps) {
-      const outcome = await executeSoapOperationWithAdaptation({
-        connector,
-        asmxPath,
-        opName,
-        schema: wsdlInfo.schema,
-        fromDate,
-        toDate,
-        conditions: ['', '1=1'],
-        diagnostics,
-      });
-      if (outcome.rows.length > 0) {
-        const users: ImagicleDirectoryUser[] = [];
-        for (const r of outcome.rows) {
-          const norm = normalizeUserRecord(r);
-          if (norm) users.push(norm);
+    const wsdlInfo = await fetchAndParseAsmxWsdl(connector, asmxPath, diagnostics);
+    if (wsdlInfo.authRejected) return [];
+
+    // If WSDL succeeded and lists operations, ONLY probe user ops that actually exist in the WSDL.
+    // Do NOT probe unrelated secondary ASMX paths once we found the real WSDL!
+    if (wsdlInfo.schema && wsdlInfo.schema.operations.size > 0) {
+      const candidateOps = Array.from(wsdlInfo.schema.operations.values())
+        .map((o) => o.name)
+        .filter((name) => /get.*user|userslist|userquery/i.test(name));
+      for (const opName of candidateOps) {
+        const outcome = await executeSoapOperationWithAdaptation({
+          connector,
+          asmxPath,
+          opName,
+          schema: wsdlInfo.schema,
+          fromDate,
+          toDate,
+          conditions: ['', '1=1'],
+          diagnostics,
+        });
+        if (outcome.rows.length > 0) {
+          const users: ImagicleDirectoryUser[] = [];
+          for (const r of outcome.rows) {
+            const norm = normalizeUserRecord(r);
+            if (norm) users.push(norm);
+          }
+          if (users.length > 0) return users;
         }
-        if (users.length > 0) return users;
+        if (outcome.authRejected) return [];
       }
-      if (outcome.authRejected) return [];
+      return [];
     }
   }
   return [];
@@ -1772,11 +2069,23 @@ async function fetchCdrViaSoap(
     const schema = wsdlRes.schema;
     const discoveredNames = schema ? Array.from(schema.operations.values()).map((o) => o.name) : [];
 
-    // Build prioritized list of Call List ops vs Group/User Query ops
-    const callOpsBase = ['WsGetCallListByCondition', 'WsGetCallList', 'GetCallListByCondition', 'GetCallList', 'WsGetCalls'];
+    // Build prioritized list of Call List ops vs Group/User Query ops (prefer fast Paged ops before unpaged dumps)
+    const callOpsBase = [
+      'WsGetCallListPaged',
+      'WsGetCallListPagedAdv',
+      'WsGetCallListByCondition',
+      'WsGetCallListByConditions',
+      'WsGetCallListPeriodByConditions',
+      'WsGetCallList',
+      'GetCallListByCondition',
+      'GetCallList',
+      'WsGetCalls',
+    ];
     const summaryOpsBase = [
       ...(urlCtx.explicitSoapOp ? [urlCtx.explicitSoapOp] : []),
       'WsGetGroupQueryByCondition',
+      'WsGetGroupQueryPeriodByConditions',
+      'WsGetGroupQueryByConditions',
       'WsGetGroupQuery',
       'WsGetUserQueryByCondition',
       'WsGetUserQuery',
@@ -2913,6 +3222,10 @@ function normalizeAggregatedSummaryRow(raw: any, idx: number): NormalizedSummary
   );
   const department = asStr(
     getFieldCI(raw, [
+      'group1',
+      'group2',
+      'groupValue',
+      'groupKey',
       'groupName',
       'group',
       'departmentName',
@@ -2928,31 +3241,69 @@ function normalizeAggregatedSummaryRow(raw: any, idx: number): NormalizedSummary
 
   const outboundCalls = Math.round(
     parseImagicleNumber(
-      getFieldCI(raw, ['outboundCalls', 'outgoingCalls', 'externalOutboundCalls', 'placedCalls', 'outCalls'])
+      getFieldCI(raw, [
+        'outboundCalls',
+        'outgoingCalls',
+        'externalOutboundCalls',
+        'placedCalls',
+        'outCalls',
+        'outCount',
+        'outgoingCount',
+      ])
     )
   );
   const inboundCalls = Math.round(
     parseImagicleNumber(
-      getFieldCI(raw, ['inboundCalls', 'incomingCalls', 'externalInboundCalls', 'receivedCalls', 'inCalls'])
+      getFieldCI(raw, [
+        'inboundCalls',
+        'incomingCalls',
+        'externalInboundCalls',
+        'receivedCalls',
+        'inCalls',
+        'inCount',
+        'incomingCount',
+      ])
     )
   );
   const internalCalls = Math.round(
-    parseImagicleNumber(getFieldCI(raw, ['internalCalls', 'intraCalls', 'localCalls', 'onNetCalls']))
+    parseImagicleNumber(
+      getFieldCI(raw, ['internalCalls', 'intraCalls', 'localCalls', 'onNetCalls', 'intCount', 'internalCount'])
+    )
   );
   const externalExplicit = Math.round(
-    parseImagicleNumber(getFieldCI(raw, ['externalCalls', 'offNetCalls']))
+    parseImagicleNumber(getFieldCI(raw, ['externalCalls', 'offNetCalls', 'extCount', 'externalCount']))
   );
   const answeredExplicit = Math.round(
-    parseImagicleNumber(getFieldCI(raw, ['answeredCalls', 'connectedCalls', 'completedCalls', 'okCalls']))
+    parseImagicleNumber(
+      getFieldCI(raw, ['answeredCalls', 'connectedCalls', 'completedCalls', 'okCalls', 'answeredCount'])
+    )
   );
   const missedCalls = Math.round(
     parseImagicleNumber(
-      getFieldCI(raw, ['missedCalls', 'unansweredCalls', 'abandonedCalls', 'lostCalls', 'failedCalls', 'noAnswerCalls'])
+      getFieldCI(raw, [
+        'missedCalls',
+        'unansweredCalls',
+        'abandonedCalls',
+        'lostCalls',
+        'failedCalls',
+        'noAnswerCalls',
+        'missedCount',
+      ])
     )
   );
   const explicitTotal = Math.round(
     parseImagicleNumber(
-      getFieldCI(raw, ['totalCalls', 'calls', 'callsCount', 'numCalls', 'numberOfCalls', 'callCount', 'count', 'totCalls'])
+      getFieldCI(raw, [
+        'totalCalls',
+        'calls',
+        'callsCount',
+        'numCalls',
+        'numberOfCalls',
+        'callCount',
+        'count',
+        'totCalls',
+        'totCount',
+      ])
     )
   );
 
@@ -2960,7 +3311,10 @@ function normalizeAggregatedSummaryRow(raw: any, idx: number): NormalizedSummary
     0,
     explicitTotal || internalCalls + outboundCalls + inboundCalls || externalExplicit + internalCalls || answeredExplicit + missedCalls
   );
-  const totalDurationSec = parseImagicleDurationSec(
+  const outDurationSec = parseImagicleDurationSec(getFieldCI(raw, ['outDuration', 'outboundDuration', 'outgoingDuration']));
+  const inDurationSec = parseImagicleDurationSec(getFieldCI(raw, ['inDuration', 'inboundDuration', 'incomingDuration']));
+  const intDurationSec = parseImagicleDurationSec(getFieldCI(raw, ['intDuration', 'internalDuration']));
+  const explicitDurationSec = parseImagicleDurationSec(
     getFieldCI(raw, [
       'totalDuration',
       'totalDurationSec',
@@ -2972,14 +3326,15 @@ function normalizeAggregatedSummaryRow(raw: any, idx: number): NormalizedSummary
       'callDuration',
     ])
   );
+  const totalDurationSec = explicitDurationSec || outDurationSec + inDurationSec + intDurationSec;
   const avgDurationSec = parseImagicleDurationSec(
-    getFieldCI(raw, ['avgDuration', 'averageDuration', 'meanDuration', 'avgCallDuration'])
+    getFieldCI(raw, ['avgDuration', 'averageDuration', 'meanDuration', 'avgCallDuration', 'avgOutDuration', 'avgInDuration'])
   );
   const maxDurationSec = parseImagicleDurationSec(
     getFieldCI(raw, ['maxDuration', 'longestCall', 'maxCallDuration'])
   );
   const totalCost = parseImagicleNumber(
-    getFieldCI(raw, ['totalCost', 'cost', 'totCost', 'amount', 'price'])
+    getFieldCI(raw, ['totalCost', 'cost', 'totCost', 'outCost', 'amount', 'price'])
   );
   const currency = asStr(getFieldCI(raw, ['currency', 'currencyCode'])) || '';
 
@@ -3534,8 +3889,12 @@ async function executeImagicleBackendSyncInternal(params: {
             ? `Imagicle server denied access (HTTP 403). Verify that the configured API user has Call Analytics / WebAPI permissions.${ntlmNote}`
             : `Imagicle server rejected authentication (HTTP 401). Verify username/password or API token in Settings -> API.${ntlmNote}`
         );
+      } else if (urlCtx.isSoapUrl && diagnostics.some((d) => d.category === 'cdr_soap' && /\?WSDL$/i.test(d.endpoint) && d.ok)) {
+        // Explicit .asmx SOAP service responded with a valid WSDL; do not clutter diagnostics with unrelated REST 404s
+        noEndpointMatched = true;
+        sourceLabel = `Direct Backend SOAP (${urlCtx.explicitAsmxPath || '/fwbib/WsPublicServices.asmx'}) — no records returned (see diagnostics)`;
       } else {
-        // Fallback to REST only if no explicit SOAP ?op= was configured or SOAP returned nothing
+        // Fallback to REST only when no valid ASMX WSDL responded
         const restResult = await fetchCdrViaRest(
           connector,
           fetchFromDate,
