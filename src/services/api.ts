@@ -28,6 +28,8 @@ import {
   ManageEngineSdpDateRangePreset,
   SdpTicketsReportPayload,
   SdpDepartmentInvolvementReportPayload,
+  SdpUserDirectoryEntry,
+  SdpUserTicketHistoryPayload,
   SslCertificateItem,
   SslCertificatesSummary,
   SslCertificateProbeResult,
@@ -15698,6 +15700,54 @@ export async function fetchManageEngineSdpDepartmentInvolvement(payload: {
     await parseErrorAndThrow(
       res,
       'Failed to load ServiceDesk Plus department involvement analytics'
+    );
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpRequesterDirectory(params: {
+  connectorId: string;
+  query?: string;
+}): Promise<{ success: boolean; users: SdpUserDirectoryEntry[] }> {
+  const qs = new URLSearchParams();
+  qs.set('connectorId', params.connectorId);
+  if (params.query) qs.set('q', params.query);
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/requesters?${qs.toString()}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus requester directory');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpUserTicketHistory(payload: {
+  connectorId: string;
+  userQuery: string;
+  requesterId?: string;
+  requesterEmail?: string;
+  requesterName?: string;
+  forceRefresh?: boolean;
+}): Promise<{ success: boolean; report: SdpUserTicketHistoryPayload }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/reports/user-history`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(
+      res,
+      'Failed to load user all-time ticket history from ManageEngine ServiceDesk Plus'
     );
   }
   return res.json();

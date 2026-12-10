@@ -810,6 +810,8 @@ import {
   fetchSdpTicketDetail,
   fetchSdpTicketsReport,
   fetchSdpDepartmentInvolvementReport,
+  fetchSdpRequesterDirectory,
+  fetchSdpUserTicketHistory,
   updateSdpTicket,
   replyOrNoteSdpTicket,
   createSdpTicket,
@@ -33362,6 +33364,111 @@ apiRouter.post(
           err instanceof SdpApiServiceError
             ? err.errorFa
             : errMsg || 'خطا در تهیه تحلیل درصد درگیری دپارتمان‌ها و نیروها',
+      });
+    }
+  }
+);
+
+apiRouter.get(
+  '/manageengine-sdp/requesters',
+  async (req: Request, res: Response) => {
+    try {
+      const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+      if (!auth.ok) {
+        return sendHelpdeskAuthFailure(res, auth);
+      }
+      let connectorId = String(req.query.connectorId || '').trim();
+      if (!connectorId) {
+        const list = await listAvailableSdpConnectors();
+        if (list.length === 0) {
+          const msg =
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+          return res.status(404).json({
+            success: false,
+            code: 'NO_SDP_CONNECTOR',
+            error: msg,
+            error_en: msg,
+            errorFa:
+              'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+          });
+        }
+        connectorId = list[0].id;
+      }
+      const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+      const users = await fetchSdpRequesterDirectory({ connectorId, query });
+      return res.json({ success: true, users });
+    } catch (err: any) {
+      const status = err instanceof SdpApiServiceError ? err.status : 500;
+      const errMsg = String(err?.message || '').trim() || 'Failed to load SDP requester directory';
+      return res.status(status).json({
+        success: false,
+        error: errMsg,
+        error_en: errMsg,
+        errorFa:
+          err instanceof SdpApiServiceError
+            ? err.errorFa
+            : errMsg || 'خطا در دریافت لیست کاربران درخواست‌کننده از ManageEngine SDP',
+      });
+    }
+  }
+);
+
+apiRouter.post(
+  '/manageengine-sdp/reports/user-history',
+  async (req: Request, res: Response) => {
+    try {
+      const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+      if (!auth.ok) {
+        return sendHelpdeskAuthFailure(res, auth);
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      let connectorId = String(body.connectorId || '').trim();
+      if (!connectorId) {
+        const list = await listAvailableSdpConnectors();
+        if (list.length === 0) {
+          const msg =
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+          return res.status(404).json({
+            success: false,
+            code: 'NO_SDP_CONNECTOR',
+            error: msg,
+            error_en: msg,
+            errorFa:
+              'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+          });
+        }
+        connectorId = list[0].id;
+      }
+
+      const report = await fetchSdpUserTicketHistory({
+        connectorId,
+        userQuery: typeof body.userQuery === 'string' ? body.userQuery.trim().slice(0, 120) : '',
+        requesterId:
+          typeof body.requesterId === 'string' ? body.requesterId.trim().slice(0, 64) : undefined,
+        requesterEmail:
+          typeof body.requesterEmail === 'string'
+            ? body.requesterEmail.trim().slice(0, 160)
+            : undefined,
+        requesterName:
+          typeof body.requesterName === 'string'
+            ? body.requesterName.trim().slice(0, 120)
+            : undefined,
+        forceRefresh: Boolean(body.forceRefresh),
+      });
+
+      return res.json({ success: true, report });
+    } catch (err: any) {
+      const status = err instanceof SdpApiServiceError ? err.status : 500;
+      const errMsg =
+        String(err?.message || '').trim() || 'Failed to load all-time ticket history for user';
+      return res.status(status).json({
+        success: false,
+        error: errMsg,
+        error_en: errMsg,
+        errorFa:
+          err instanceof SdpApiServiceError
+            ? err.errorFa
+            : errMsg || 'خطا در جستجو و دریافت سابقه تیکت‌های کاربر از ManageEngine SDP',
       });
     }
   }

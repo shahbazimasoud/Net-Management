@@ -38,6 +38,10 @@ import type {
   SdpTicketWorklogEntry,
   SdpTicketWorklogTechSummary,
   SdpTopRequesterRow,
+  SdpUserAssetCompact,
+  SdpUserDirectoryEntry,
+  SdpUserTicketHistoryPayload,
+  SdpUserTicketRow,
 } from '../src/types';
 
 export interface SdpConnectorSummary {
@@ -4346,6 +4350,881 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
     accessIssueTags,
     tagColors: tagColorMap,
     tickets: compactTickets,
+    warnings,
+  };
+}
+
+const requesterFullDirectoryCache = new Map<
+  string,
+  { expiresAt: number; users: SdpUserDirectoryEntry[] }
+>();
+
+export async function fetchSdpRequesterDirectory(params: {
+  connectorId: string;
+  query?: string;
+  forceRefresh?: boolean;
+}): Promise<SdpUserDirectoryEntry[]> {
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const now = Date.now();
+  let allUsers: SdpUserDirectoryEntry[] = [];
+  const cached = requesterFullDirectoryCache.get(connector.id);
+  if (!params.forceRefresh && cached && cached.expiresAt > now) {
+    allUsers = cached.users;
+  } else {
+    const deadlineAt = now + 14_000;
+    const byKey = new Map<string, SdpUserDirectoryEntry>();
+    const registerUser = (raw: any) => {
+      if (!raw || typeof raw !== 'object') return;
+      const name = String(
+        raw.name ?? raw.display_name ?? [raw.first_name, raw.last_name].filter(Boolean).join(' ') ?? ''
+      ).trim();
+      const email = String(raw.email_id ?? raw.email ?? '').trim();
+      const id = String(raw.id ?? raw.user_id ?? '').trim();
+      const loginName = String(raw.login_name ?? raw.user_name ?? '').trim();
+      if (!name && !email && !id) return;
+      const department =
+        extractSdpNamedValue(raw.department) ||
+        extractSdpNamedValue(raw.dept) ||
+        extractSdpNamedValue(raw.department_name) ||
+        '';
+      const jobTitle = String(raw.job_title ?? raw.jobtitle ?? '').trim();
+      const phone = String(raw.phone ?? raw.mobile ?? '').trim();
+      const site = extractSdpNamedValue(raw.site);
+      const dedupeKey =
+        (id ? `id:${id}` : '') ||
+        (email ? `email:${email.toLowerCase()}` : '') ||
+        `name:${normalizeTechIdentityKey(name)}`;
+
+      const existing = byKey.get(dedupeKey);
+      if (existing) {
+        if (!existing.department && department) existing.department = department;
+        if (!existing.email && email) existing.email = email;
+        if (!existing.jobTitle && jobTitle) existing.jobTitle = jobTitle;
+        if (!existing.phone && phone) existing.phone = phone;
+        if (!existing.site && site) existing.site = site;
+        if (!existing.loginName && loginName) existing.loginName = loginName;
+      } else {
+        byKey.set(dedupeKey, {
+          id,
+          name: name || email || id,
+          email,
+          department,
+          ...(jobTitle ? { jobTitle } : {}),
+          ...(phone ? { phone } : {}),
+          ...(site ? { site } : {}),
+          ...(loginName ? { loginName } : {}),
+        });
+      }
+    };
+
+    const endpoints: Array<{ path: string; key: string }> = [
+      { path: '/api/v3/requesters', key: 'users' },
+      { path: '/api/v3/requesters', key: 'requesters' },
+      { path: '/api/v3/users', key: 'users' },
+    ];
+    const pageSize = 500;
+    for (const ep of endpoints) {
+      if (deadlineAt - Date.now() < 2000) break;
+      let hit = false;
+      for (let pg = 0; pg < 6; pg++) {
+        if (deadlineAt - Date.now() < 1500) break;
+        const startIndex = pg * pageSize + 1;
+        const resp = await invokeExternalApiConnector<any>(connector.id, {
+          method: 'GET',
+          relativePath: ep.path,
+          query: buildSdpInputQuery({ row_count: pageSize, start_index: startIndex }),
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: Math.min(4500, Math.max(1500, deadlineAt - Date.now() - 300)),
+        }).catch(() => null);
+        if (!resp?.ok || !resp.data) break;
+        const rows = Array.isArray(resp.data[ep.key])
+          ? resp.data[ep.key]
+          : Array.isArray(resp.data.users)
+          ? resp.data.users
+          : Array.isArray(resp.data.requesters)
+          ? resp.data.requesters
+          : [];
+        if (rows.length === 0) break;
+        hit = true;
+        for (const r of rows) registerUser(r);
+        const hasMore = Boolean(resp.data.list_info?.has_more_rows) || rows.length >= pageSize;
+        if (!hasMore) break;
+      }
+      if (hit) break;
+    }
+
+    // Supplement with synced DB Assets custody users if missing from requester listing
+    const assetsDb = await getManageEngineAssetsOverviewFromDb({ connectorId: connector.id }).catch(
+      () => null
+    );
+    if (assetsDb?.assets) {
+      for (const ast of assetsDb.assets) {
+        const uName = String(ast.assignedUser?.name || '').trim();
+        if (!uName || uName === '-') continue;
+        const uid = String(ast.assignedUser?.id || '').trim();
+        const email = String(ast.assignedUser?.email || '').trim();
+        const dept = String(ast.assignedUser?.department || ast.department || '').trim();
+        const kEmail = email ? `email:${email.toLowerCase()}` : '';
+        const kId = uid ? `id:${uid}` : '';
+        const already = Array.from(byKey.values()).find(
+          (u) =>
+            (uid && u.id === uid) ||
+            (email && u.email.toLowerCase() === email.toLowerCase()) ||
+            normalizeTechIdentityKey(u.name) === normalizeTechIdentityKey(uName)
+        );
+        if (already) {
+          if (!already.department && dept) already.department = dept;
+          if (!already.email && email) already.email = email;
+        } else {
+          byKey.set(kId || kEmail || `ast:${normalizeTechIdentityKey(uName)}`, {
+            id: uid,
+            name: uName,
+            email,
+            department: dept,
+          });
+        }
+      }
+    }
+
+    allUsers = Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+    if (allUsers.length > 0) {
+      requesterFullDirectoryCache.set(connector.id, {
+        expiresAt: Date.now() + 10 * 60_000,
+        users: allUsers,
+      });
+    }
+  }
+
+  const q = String(params.query || '').trim().toLowerCase();
+  if (!q) return allUsers.slice(0, 1500);
+  return allUsers
+    .filter((u) => {
+      const hay = `${u.name} ${u.email} ${u.department} ${u.loginName || ''} ${u.jobTitle || ''}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .slice(0, 200);
+}
+
+export async function fetchSdpUserTicketHistory(params: {
+  connectorId: string;
+  userQuery: string;
+  requesterId?: string;
+  requesterEmail?: string;
+  requesterName?: string;
+  forceRefresh?: boolean;
+}): Promise<SdpUserTicketHistoryPayload> {
+  const startedAt = Date.now();
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const cleanQuery = String(params.userQuery || params.requesterName || params.requesterEmail || '').trim();
+  if (!cleanQuery && !params.requesterId) {
+    throw new SdpApiServiceError(
+      'Please enter a user name or email to search their tickets.',
+      400,
+      'لطفاً نام یا ایمیل کاربر را برای جستجوی تیکت‌ها وارد کنید.'
+    );
+  }
+
+  const OVERALL_DEADLINE_MS = 55_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+  const warnings: string[] = [];
+
+  // Step 1: Resolve matching user directory entries + assigned assets in parallel
+  const [directoryUsers, assetsDb] = await Promise.all([
+    fetchSdpRequesterDirectory({
+      connectorId: connector.id,
+      forceRefresh: Boolean(params.forceRefresh),
+    }).catch(() => [] as SdpUserDirectoryEntry[]),
+    getManageEngineAssetsOverviewFromDb({ connectorId: connector.id }).catch(() => null),
+  ]);
+
+  const queryLower = cleanQuery.toLowerCase();
+  const queryNorm = normalizeTechIdentityKey(cleanQuery);
+  const targetId = String(params.requesterId || '').trim();
+  const targetEmail = String(params.requesterEmail || '').trim().toLowerCase();
+  const targetName = String(params.requesterName || '').trim();
+  const targetNameNorm = normalizeTechIdentityKey(targetName);
+
+  const matchedUsers = directoryUsers.filter((u) => {
+    if (targetId && u.id === targetId) return true;
+    if (targetEmail && u.email.toLowerCase() === targetEmail) return true;
+    if (targetNameNorm && normalizeTechIdentityKey(u.name) === targetNameNorm) return true;
+    if (queryLower) {
+      const hay = `${u.name} ${u.email} ${u.loginName || ''}`.toLowerCase();
+      if (hay.includes(queryLower)) return true;
+      if (queryNorm && normalizeTechIdentityKey(u.name).includes(queryNorm)) return true;
+    }
+    return false;
+  });
+
+  // Choose primary selectedUser profile (exact match preferred)
+  const selectedUser: SdpUserDirectoryEntry | null =
+    matchedUsers.find(
+      (u) =>
+        (targetId && u.id === targetId) ||
+        (targetEmail && u.email.toLowerCase() === targetEmail) ||
+        (targetNameNorm && normalizeTechIdentityKey(u.name) === targetNameNorm) ||
+        (queryNorm && normalizeTechIdentityKey(u.name) === queryNorm)
+    ) ||
+    (matchedUsers.length === 1 ? matchedUsers[0] : matchedUsers[0] || null);
+
+  // Build strict ticket-matching predicate against target identity or search query
+  const effectiveNameNorm = selectedUser
+    ? normalizeTechIdentityKey(selectedUser.name)
+    : targetNameNorm || queryNorm;
+  const effectiveEmail = (selectedUser?.email || targetEmail).toLowerCase();
+  const effectiveId = selectedUser?.id || targetId;
+
+  const doesTicketMatchUser = (tk: SdpTicketItem): boolean => {
+    const tkReqId = String(tk.requester?.id || '').trim();
+    const tkReqEmail = String(tk.requester?.email || '').trim().toLowerCase();
+    const tkReqName = String(tk.requester?.name || '').trim();
+    const tkReqNameLower = tkReqName.toLowerCase();
+    const tkReqNorm = normalizeTechIdentityKey(tkReqName);
+
+    if (effectiveId && tkReqId && tkReqId === effectiveId) return true;
+    if (effectiveEmail && tkReqEmail && tkReqEmail === effectiveEmail) return true;
+
+    // If an explicit user was selected/resolved, match exact normalized name (or email prefix fallback)
+    if (selectedUser || targetId || targetEmail || targetName) {
+      if (effectiveNameNorm && tkReqNorm && tkReqNorm === effectiveNameNorm) return true;
+      return false;
+    }
+
+    // Free-text query fallback when directory didn't have an entry
+    if (queryLower) {
+      if (tkReqNameLower.includes(queryLower) || tkReqEmail.includes(queryLower)) return true;
+      if (queryNorm && tkReqNorm.includes(queryNorm)) return true;
+    }
+    return false;
+  };
+
+  // Resolve assigned IT assets for this user from PostgreSQL synced Assets DB
+  const assignedAssets: SdpUserAssetCompact[] = [];
+  if (assetsDb?.assets) {
+    for (const ast of assetsDb.assets) {
+      const uid = String(ast.assignedUser?.id || '').trim();
+      const uEmail = String(ast.assignedUser?.email || '').trim().toLowerCase();
+      const uName = String(ast.assignedUser?.name || '').trim();
+      const uNorm = normalizeTechIdentityKey(uName);
+
+      const matchesAsset =
+        (effectiveId && uid && uid === effectiveId) ||
+        (effectiveEmail && uEmail && uEmail === effectiveEmail) ||
+        (effectiveNameNorm && uNorm && uNorm === effectiveNameNorm) ||
+        (!selectedUser &&
+          queryLower &&
+          (uName.toLowerCase().includes(queryLower) || uEmail.includes(queryLower)));
+
+      if (matchesAsset) {
+        assignedAssets.push({
+          id: ast.id,
+          name: ast.name,
+          assetTag: ast.assetTag || '',
+          serialNumber: ast.serialNumber || '',
+          assetType: ast.assetType || '',
+          productName: ast.productName || '',
+          stateName: ast.stateName || '',
+          department: ast.department || ast.assignedUser?.department || '',
+          assignedDateDisplay: ast.assignedDateDisplay || '',
+        });
+      }
+    }
+  }
+
+  // Step 2: Adaptive Server-Side Filtered Query OR Full Historical Scan
+  const rawMatchedMap = new Map<string, any>();
+  let totalAvailableInSdp = 0;
+  let scannedCount = 0;
+  let truncated = false;
+  let scanSource: 'server_filtered' | 'local_scan' | 'hybrid' = 'server_filtered';
+
+  const tryServerCriteria = async (criteria: {
+    field: string;
+    condition: string;
+    value: string;
+  }): Promise<{ supported: boolean; matchedCount: number }> => {
+    const pageSize = 200;
+    let totalFetchedOnCriteria = 0;
+    let totalMatchedOnCriteria = 0;
+
+    for (let pg = 0; pg < 25; pg++) {
+      if (Date.now() > deadlineAt - 12_000) {
+        truncated = true;
+        break;
+      }
+      const startIndex = pg * pageSize + 1;
+      const query = buildSdpInputQuery({
+        row_count: pageSize,
+        start_index: startIndex,
+        sort_field: 'created_time',
+        sort_order: 'desc',
+        search_criteria: criteria,
+      });
+      const resp = await invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        query,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: Math.min(8000, Math.max(2000, deadlineAt - Date.now() - 1000)),
+      }).catch(() => null);
+
+      if (!resp?.ok || !resp.data) return { supported: false, matchedCount: totalMatchedOnCriteria };
+      const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+      if (errMsg) return { supported: false, matchedCount: totalMatchedOnCriteria };
+
+      const rows: any[] = Array.isArray(resp.data.requests) ? resp.data.requests : [];
+      if (rows.length === 0) return { supported: true, matchedCount: totalMatchedOnCriteria };
+
+      totalFetchedOnCriteria += rows.length;
+      let pageMatchCount = 0;
+      for (const r of rows) {
+        const tk = normalizeSdpTicket(r);
+        if (!tk.id) continue;
+        if (doesTicketMatchUser(tk)) {
+          pageMatchCount++;
+          totalMatchedOnCriteria++;
+          if (!rawMatchedMap.has(tk.id)) rawMatchedMap.set(tk.id, r);
+        }
+      }
+
+      // Guard against SDP builds that silently ignore search_criteria and dump every ticket
+      if (pg === 0 && rows.length >= 25 && pageMatchCount === 0) {
+        return { supported: false, matchedCount: 0 };
+      }
+      if (pg === 0 && rows.length >= 40 && pageMatchCount < Math.floor(rows.length * 0.25)) {
+        // Server ignored search_criteria and returned mixed requesters
+        return { supported: false, matchedCount: totalMatchedOnCriteria };
+      }
+
+      const hasMore = Boolean(resp.data.list_info?.has_more_rows) || rows.length >= pageSize;
+      if (!hasMore) {
+        scannedCount = Math.max(scannedCount, totalFetchedOnCriteria);
+        return { supported: true, matchedCount: totalMatchedOnCriteria };
+      }
+    }
+
+    scannedCount = Math.max(scannedCount, totalFetchedOnCriteria);
+    return { supported: true, matchedCount: totalMatchedOnCriteria };
+  };
+
+  let serverCriteriaWorked = false;
+  try {
+    if (effectiveId && /^\d+$/.test(effectiveId)) {
+      const r1 = await tryServerCriteria({
+        field: 'requester.id',
+        condition: 'is',
+        value: effectiveId,
+      });
+      if (r1.supported && r1.matchedCount > 0) serverCriteriaWorked = true;
+    }
+
+    if (!serverCriteriaWorked && effectiveEmail) {
+      const r2 = await tryServerCriteria({
+        field: 'requester.email_id',
+        condition: 'is',
+        value: effectiveEmail,
+      });
+      if (r2.supported && r2.matchedCount > 0) serverCriteriaWorked = true;
+    }
+
+    const searchNameVal = selectedUser?.name || targetName || cleanQuery;
+    if (!serverCriteriaWorked && searchNameVal) {
+      const r3 = await tryServerCriteria({
+        field: 'requester.name',
+        condition: 'contains',
+        value: searchNameVal,
+      });
+      if (r3.supported) serverCriteriaWorked = true;
+    }
+  } catch (err: any) {
+    throw classifySdpConnectionError(err, connector.baseUrl);
+  }
+
+  // Fallback / Full Scan when SDP server search_criteria was unsupported or ignored
+  if (!serverCriteriaWorked || rawMatchedMap.size === 0) {
+    scanSource = rawMatchedMap.size > 0 ? 'hybrid' : 'local_scan';
+    const rawCacheKey = `${connector.id}::user_history_full_scan::15000`;
+    const cachedRaw = !params.forceRefresh ? reportRawRequestsCache.get(rawCacheKey) : undefined;
+    let allRawRows: any[] = [];
+
+    if (cachedRaw && cachedRaw.expiresAt > Date.now()) {
+      allRawRows = cachedRaw.rawRequests;
+      totalAvailableInSdp = cachedRaw.totalAvailableInSdp;
+      truncated = cachedRaw.truncated;
+    } else {
+      const pageSize = 200;
+      const MAX_SCAN = 15_000;
+      let startIndex = 1;
+      let useMinimalMode = false;
+
+      const fetchPage = async (idx: number, minimal: boolean) => {
+        const query = buildSdpInputQuery(
+          minimal
+            ? { row_count: pageSize, start_index: idx }
+            : { row_count: pageSize, start_index: idx, sort_field: 'created_time', sort_order: 'desc' }
+        );
+        return invokeExternalApiConnector<any>(connector.id, {
+          method: 'GET',
+          relativePath: '/api/v3/requests',
+          query,
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: Math.min(9000, Math.max(2000, deadlineAt - Date.now() - 800)),
+        });
+      };
+
+      let firstResp = await fetchPage(1, false).catch((e) => {
+        throw classifySdpConnectionError(e, connector.baseUrl);
+      });
+      if (!firstResp.ok || extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText)) {
+        useMinimalMode = true;
+        firstResp = await fetchPage(1, true).catch((e) => {
+          throw classifySdpConnectionError(e, connector.baseUrl);
+        });
+      }
+      const firstErr = extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText);
+      if (!firstResp.ok || firstErr || !firstResp.data) {
+        throw buildSdpResponseFailure(
+          firstResp,
+          connector.baseUrl,
+          'Failed to fetch tickets for User Ticket History',
+          'خطا در دریافت تیکت‌ها برای جستجوی سوابق کاربر',
+          connector.authType
+        );
+      }
+
+      const fInfo = firstResp.data.list_info || {};
+      totalAvailableInSdp = Number(fInfo.total_count) || 0;
+      const firstRows: any[] = Array.isArray(firstResp.data.requests) ? firstResp.data.requests : [];
+      allRawRows.push(...firstRows);
+      let hasMore = Boolean(fInfo.has_more_rows) || firstRows.length >= pageSize;
+      startIndex += firstRows.length;
+
+      const CONC = 4;
+      while (hasMore && allRawRows.length < MAX_SCAN && Date.now() < deadlineAt - 8000) {
+        const batchStarts: number[] = [];
+        for (let b = 0; b < CONC && allRawRows.length + b * pageSize < MAX_SCAN; b++) {
+          batchStarts.push(startIndex + b * pageSize);
+        }
+        if (batchStarts.length === 0) break;
+        const batchRes = await Promise.all(
+          batchStarts.map((idx) => fetchPage(idx, useMinimalMode).catch(() => null))
+        );
+        let added = false;
+        for (const pr of batchRes) {
+          if (!pr?.ok || !pr.data) {
+            hasMore = false;
+            continue;
+          }
+          const rows: any[] = Array.isArray(pr.data.requests) ? pr.data.requests : [];
+          if (rows.length === 0) {
+            hasMore = false;
+            continue;
+          }
+          allRawRows.push(...rows);
+          startIndex += rows.length;
+          added = true;
+          const pInfo = pr.data.list_info || {};
+          if (!pInfo.has_more_rows && rows.length < pageSize) hasMore = false;
+        }
+        if (!added) break;
+      }
+
+      if (totalAvailableInSdp > allRawRows.length && hasMore) {
+        truncated = true;
+      }
+      reportRawRequestsCache.set(rawCacheKey, {
+        expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+        rawRequests: allRawRows,
+        totalAvailableInSdp,
+        truncated,
+        warnings: [],
+      });
+    }
+
+    scannedCount = allRawRows.length;
+    for (const r of allRawRows) {
+      const tk = normalizeSdpTicket(r);
+      if (tk.id && doesTicketMatchUser(tk) && !rawMatchedMap.has(tk.id)) {
+        rawMatchedMap.set(tk.id, r);
+      }
+    }
+  } else {
+    totalAvailableInSdp = Math.max(totalAvailableInSdp, rawMatchedMap.size);
+  }
+
+  // Step 3: Normalize matched tickets and enrich missing Access Follow-Up tags
+  const tagColorMap: Record<string, string> = {};
+  const normalizedRows: Array<{ tk: SdpTicketItem; tags: string[]; hasTagsData: boolean }> = [];
+
+  for (const r of rawMatchedMap.values()) {
+    const tk = normalizeSdpTicket(r);
+    if (!tk.id) continue;
+    const tagObjs = tk.tags || [];
+    for (const tg of tagObjs) {
+      if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
+        tagColorMap[tg.name.toLowerCase()] = tg.color;
+      }
+    }
+    const cacheKey = `${connector.id}::${tk.id}`;
+    const enr = !params.forceRefresh ? reportTicketEnrichCache.get(cacheKey) : undefined;
+    const mergedTags =
+      enr && enr.expiresAt > Date.now() && Array.isArray(enr.tags) && enr.tags.length > 0
+        ? Array.from(new Set([...tagObjs.map((t) => t.name), ...enr.tags]))
+        : tagObjs.map((t) => t.name);
+
+    normalizedRows.push({
+      tk,
+      tags: mergedTags,
+      hasTagsData:
+        Boolean(enr && enr.expiresAt > Date.now() && enr.hasTagsApiData) ||
+        tagObjs.length > 0 ||
+        'tags' in r ||
+        'request_tags' in r,
+    });
+  }
+
+  // Sort newest first
+  normalizedRows.sort((a, b) => (b.tk.createdAtMs || 0) - (a.tk.createdAtMs || 0));
+
+  // Enrich up to 160 user tickets missing tag data within remaining time budget
+  const enrichQueue = normalizedRows.filter((item) => !item.hasTagsData).slice(0, 160);
+  if (enrichQueue.length > 0 && Date.now() < deadlineAt - 1800) {
+    let cursor = 0;
+    const ENRICH_CONC = 8;
+    const worker = async () => {
+      while (cursor < enrichQueue.length && Date.now() < deadlineAt - 1000) {
+        const item = enrichQueue[cursor++];
+        if (!item) break;
+        const encId = encodeURIComponent(item.tk.id);
+        try {
+          const detResp = await invokeExternalApiConnector<any>(connector.id, {
+            method: 'GET',
+            relativePath: `/api/v3/requests/${encId}`,
+            headers: { Accept: SDP_ACCEPT_HEADER },
+            timeoutMs: Math.min(3500, Math.max(1200, deadlineAt - Date.now() - 400)),
+          }).catch(() => null);
+          if (detResp?.ok && detResp.data?.request) {
+            const rawDet = detResp.data.request;
+            const extracted = extractSdpTicketTags(rawDet);
+            for (const tg of extracted) {
+              if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
+                tagColorMap[tg.name.toLowerCase()] = tg.color;
+              }
+            }
+            if (extracted.length > 0 || 'tags' in rawDet || 'request_tags' in rawDet) {
+              item.hasTagsData = true;
+              if (extracted.length > 0) {
+                item.tags = Array.from(new Set([...item.tags, ...extracted.map((t) => t.name)]));
+              }
+            }
+          }
+          if (!item.hasTagsData && Date.now() < deadlineAt - 800) {
+            const tResp = await invokeExternalApiConnector<any>(connector.id, {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encId}/tags`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: Math.min(2500, Math.max(1000, deadlineAt - Date.now() - 300)),
+            }).catch(() => null);
+            if (tResp?.ok && tResp.data && !extractSdpResponseError(tResp.data, tResp.httpCode, tResp.rawText)) {
+              const extracted = extractSdpTicketTags(tResp.data);
+              for (const tg of extracted) {
+                if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
+                  tagColorMap[tg.name.toLowerCase()] = tg.color;
+                }
+              }
+              item.hasTagsData = true;
+              if (extracted.length > 0) {
+                item.tags = Array.from(new Set([...item.tags, ...extracted.map((t) => t.name)]));
+              }
+            }
+          }
+          if (item.hasTagsData || item.tags.length > 0) {
+            const cacheKey = `${connector.id}::${item.tk.id}`;
+            const existingEnr = reportTicketEnrichCache.get(cacheKey);
+            if (existingEnr) {
+              existingEnr.tags = item.tags;
+              existingEnr.hasTagsApiData = true;
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(ENRICH_CONC, enrichQueue.length) }, () => worker())
+    );
+  }
+
+  // Step 4: Build complete aggregations & return User Ticket History payload
+  let resolvedTickets = 0;
+  let openTickets = 0;
+  let overdueTickets = 0;
+  let unrepliedTickets = 0;
+  let minCreatedMs: number | null = null;
+  let minCreatedIso: string | null = null;
+  let minCreatedDisp = '';
+  let maxCreatedMs: number | null = null;
+  let maxCreatedIso: string | null = null;
+  let maxCreatedDisp = '';
+  let resHoursSum = 0;
+  let resHoursCnt = 0;
+
+  const tagCounts = new Map<string, { tagName: string; count: number }>();
+  const catCounts = new Map<string, { category: string; count: number }>();
+  const techCounts = new Map<string, { technicianName: string; totalCount: number; resolvedCount: number }>();
+  const statusCounts = new Map<string, { statusName: string; bucket: SdpStatusBucket; count: number }>();
+  const priorityCounts = new Map<string, { priorityName: string; count: number }>();
+  const monthCounts = new Map<string, { monthKey: string; submittedCount: number; resolvedCount: number }>();
+
+  const rows: SdpUserTicketRow[] = [];
+
+  // Fill selectedUser fallback from first matching ticket if requester directory had no entry
+  let resolvedProfile: SdpUserDirectoryEntry | null = selectedUser;
+  if (!resolvedProfile && normalizedRows.length > 0) {
+    const firstTk = normalizedRows[0].tk;
+    resolvedProfile = {
+      id: firstTk.requester?.id || '',
+      name: firstTk.requester?.name || cleanQuery,
+      email: firstTk.requester?.email || '',
+      department: firstTk.requester?.department || '',
+    };
+  }
+
+  for (const item of normalizedRows) {
+    const tk = item.tk;
+    const isClosed = Boolean(tk.status.isClosed);
+    if (isClosed) resolvedTickets++;
+    else openTickets++;
+    if (tk.isOverdue) overdueTickets++;
+    if (tk.hasUnrepliedResponse) unrepliedTickets++;
+
+    if (tk.createdAtMs) {
+      if (minCreatedMs === null || tk.createdAtMs < minCreatedMs) {
+        minCreatedMs = tk.createdAtMs;
+        minCreatedIso = tk.createdAt;
+        minCreatedDisp = tk.createdDisplay;
+      }
+      if (maxCreatedMs === null || tk.createdAtMs > maxCreatedMs) {
+        maxCreatedMs = tk.createdAtMs;
+        maxCreatedIso = tk.createdAt;
+        maxCreatedDisp = tk.createdDisplay;
+      }
+    }
+
+    let resolutionHours: number | null = null;
+    if (isClosed && tk.createdAtMs && (tk.lastResponseAtMs || tk.lastUpdatedAtMs)) {
+      const endMs = tk.lastUpdatedAtMs || tk.lastResponseAtMs || tk.createdAtMs;
+      if (endMs >= tk.createdAtMs) {
+        resolutionHours = Math.round(((endMs - tk.createdAtMs) / 3_600_000) * 10) / 10;
+        resHoursSum += resolutionHours;
+        resHoursCnt++;
+      }
+    }
+
+    for (const tg of item.tags) {
+      const k = tg.toLowerCase();
+      const prev = tagCounts.get(k);
+      if (prev) prev.count++;
+      else tagCounts.set(k, { tagName: tg, count: 1 });
+    }
+
+    if (tk.category) {
+      const k = tk.category.toLowerCase();
+      const prev = catCounts.get(k);
+      if (prev) prev.count++;
+      else catCounts.set(k, { category: tk.category, count: 1 });
+    }
+
+    if (!tk.technician.isUnassigned) {
+      const k = tk.technician.name.toLowerCase();
+      let tc = techCounts.get(k);
+      if (!tc) {
+        tc = { technicianName: tk.technician.name, totalCount: 0, resolvedCount: 0 };
+        techCounts.set(k, tc);
+      }
+      tc.totalCount++;
+      if (isClosed) tc.resolvedCount++;
+    }
+
+    const stKey = tk.status.name.toLowerCase();
+    let st = statusCounts.get(stKey);
+    if (!st) {
+      st = { statusName: tk.status.name, bucket: tk.status.bucket, count: 0 };
+      statusCounts.set(stKey, st);
+    }
+    st.count++;
+
+    const prName = tk.priority.name && tk.priority.name !== '-' ? tk.priority.name : 'Unassigned';
+    const prKey = prName.toLowerCase();
+    let pr = priorityCounts.get(prKey);
+    if (!pr) {
+      pr = { priorityName: prName, count: 0 };
+      priorityCounts.set(prKey, pr);
+    }
+    pr.count++;
+
+    if (tk.createdAtMs) {
+      const d = new Date(tk.createdAtMs);
+      const mKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      let mc = monthCounts.get(mKey);
+      if (!mc) {
+        mc = { monthKey: mKey, submittedCount: 0, resolvedCount: 0 };
+        monthCounts.set(mKey, mc);
+      }
+      mc.submittedCount++;
+      if (isClosed) mc.resolvedCount++;
+    }
+
+    rows.push({
+      id: tk.id,
+      displayId: tk.displayId,
+      subject: tk.subject,
+      shortDescription: tk.shortDescription,
+      statusName: tk.status.name,
+      statusBucket: tk.status.bucket,
+      isClosed,
+      priorityName: tk.priority.name,
+      technicianId: tk.technician.id,
+      technicianName: tk.technician.name,
+      isUnassigned: tk.technician.isUnassigned,
+      groupName: tk.group.name,
+      category: tk.category,
+      subcategory: tk.subcategory,
+      requestType: tk.requestType,
+      site: tk.site,
+      createdAt: tk.createdAt,
+      createdAtMs: tk.createdAtMs,
+      createdDisplay: tk.createdDisplay,
+      lastResponseAt: tk.lastResponseAt,
+      lastResponseAtMs: tk.lastResponseAtMs,
+      lastResponseDisplay: tk.lastResponseDisplay,
+      dueByAt: tk.dueByAt,
+      dueByAtMs: tk.dueByAtMs,
+      isOverdue: tk.isOverdue,
+      isFirstResponseOverdue: tk.isFirstResponseOverdue,
+      hasNotes: tk.hasNotes,
+      hasConversation: tk.hasConversation,
+      hasUnrepliedResponse: tk.hasUnrepliedResponse,
+      tags: item.tags,
+      resolutionHours,
+    });
+  }
+
+  const totalTickets = rows.length;
+  const pctVal = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : 0);
+  const activeDaysSpan =
+    minCreatedMs && maxCreatedMs
+      ? Math.max(1, Math.ceil((maxCreatedMs - minCreatedMs) / 86_400_000))
+      : totalTickets > 0
+      ? 1
+      : 0;
+
+  if (truncated) {
+    warnings.push(
+      `History scan stopped after ${scannedCount} requests due to API timeout budget; older archived tickets beyond this scan limit may not be shown.`
+    );
+  }
+
+  return {
+    connector: {
+      id: connector.id,
+      name: connector.name,
+      slug: connector.slug,
+      baseUrl: connector.baseUrl,
+    },
+    generatedAt: new Date().toISOString(),
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    query: cleanQuery,
+    matchedUsers: matchedUsers.slice(0, 25),
+    selectedUser: resolvedProfile,
+    assignedAssets,
+    totalFound: totalTickets,
+    scannedCount,
+    totalAvailableInSdp,
+    truncated,
+    scanSource,
+    summary: {
+      totalTickets,
+      resolvedTickets,
+      openTickets,
+      overdueTickets,
+      unrepliedTickets,
+      firstTicketAt: minCreatedIso,
+      firstTicketDisplay: minCreatedDisp,
+      lastTicketAt: maxCreatedIso,
+      lastTicketDisplay: maxCreatedDisp,
+      avgResolutionHours:
+        resHoursCnt > 0 ? Math.round((resHoursSum / resHoursCnt) * 10) / 10 : null,
+      resolutionRatePct: pctVal(resolvedTickets, totalTickets),
+      activeDaysSpan,
+    },
+    topTags: Array.from(tagCounts.values())
+      .sort((a, b) => b.count - a.count || a.tagName.localeCompare(b.tagName))
+      .slice(0, 12)
+      .map((t) => ({
+        tagName: t.tagName,
+        ...(tagColorMap[t.tagName.toLowerCase()]
+          ? { color: tagColorMap[t.tagName.toLowerCase()] }
+          : {}),
+        count: t.count,
+        sharePct: pctVal(t.count, totalTickets),
+      })),
+    topCategories: Array.from(catCounts.values())
+      .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category))
+      .slice(0, 10)
+      .map((c) => ({
+        category: c.category,
+        count: c.count,
+        sharePct: pctVal(c.count, totalTickets),
+      })),
+    topTechnicians: Array.from(techCounts.values())
+      .sort((a, b) => b.totalCount - a.totalCount || a.technicianName.localeCompare(b.technicianName))
+      .slice(0, 10)
+      .map((t) => ({
+        technicianName: t.technicianName,
+        totalCount: t.totalCount,
+        resolvedCount: t.resolvedCount,
+        sharePct: pctVal(t.totalCount, totalTickets),
+      })),
+    statusBreakdown: Array.from(statusCounts.values())
+      .sort((a, b) => b.count - a.count)
+      .map((s) => ({
+        statusName: s.statusName,
+        bucket: s.bucket,
+        count: s.count,
+        sharePct: pctVal(s.count, totalTickets),
+      })),
+    priorityBreakdown: Array.from(priorityCounts.values())
+      .sort((a, b) => b.count - a.count)
+      .map((p) => ({
+        priorityName: p.priorityName,
+        count: p.count,
+        sharePct: pctVal(p.count, totalTickets),
+      })),
+    monthlyTrend: Array.from(monthCounts.values()).sort((a, b) =>
+      a.monthKey.localeCompare(b.monthKey)
+    ),
+    tagColors: tagColorMap,
+    tickets: rows,
     warnings,
   };
 }

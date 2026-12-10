@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.591.0';
+export const APP_VERSION = '1.592.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.592.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن تب جدید «جستجوی تیکت‌های کاربر» برای مشاهده تمام تیکت‌های کاربر تا امروز و پرونده عملیاتی',
+    title_en: 'Add "User Ticket History" Tab for All-Time Requester Ticket Lookup & Operational Profile',
+    changes: [
+      'افزودن تب چهارم «جستجوی تیکت‌های کاربر» در کنار صف تیکت‌ها، ریپورت و درصد درگیری و دپارتمان‌ها با تکمیل خودکار اسامی کاربران از ManageEngine ServiceDesk Plus.',
+      'نمایش کل تیکت‌های ثبت‌شده توسط کاربر از ابتدا تا امروز (از طریق فیلتر مستقیم سرور یا اسکن کامل آرشیو)، پروفایل سازمانی، اموال و تجهیزات تحویلی، بیشترین مشکلات (پیگیری دسترسی)، کارشناسان رسیدگی‌کننده و روند ماهانه.',
+      'افزودن دکمه میانبر «سابقه کل» روی نام کاربران پرتیکت برای پرش مستقیم به پرونده تیکت‌های آن کاربر همراه با خروجی CSV و گزارش HTML.'
+    ],
+    changes_en: [
+      'Added a 4th "User Ticket History" tab alongside Tickets Queue, Report, and Dept Involvement with live requester directory autocomplete from ManageEngine ServiceDesk Plus.',
+      'Displays every ticket ever submitted by the selected user up to today, organization profile, assigned IT assets, recurring Access Follow-Up problems, handling technicians, monthly trends, and resolution metrics.',
+      'Added a quick "(All History)" jump trigger next to Top Requesters plus formula-safe CSV and standalone HTML report exports.'
+    ]
+  },
   {
     version: '1.591.0',
     releaseDate: '2026-12-10',

@@ -11178,6 +11178,116 @@ export interface SdpDepartmentInvolvementReportPayload {
   warnings: string[];
 }
 
+export interface SdpUserDirectoryEntry {
+  id: string;
+  name: string;
+  email: string;
+  department: string;
+  jobTitle?: string;
+  phone?: string;
+  site?: string;
+  loginName?: string;
+}
+
+export interface SdpUserAssetCompact {
+  id: string;
+  name: string;
+  assetTag: string;
+  serialNumber: string;
+  assetType: string;
+  productName: string;
+  stateName: string;
+  department: string;
+  assignedDateDisplay: string;
+}
+
+export interface SdpUserTicketRow {
+  id: string;
+  displayId: string;
+  subject: string;
+  shortDescription: string;
+  statusName: string;
+  statusBucket: SdpStatusBucket;
+  isClosed: boolean;
+  priorityName: string;
+  technicianId: string;
+  technicianName: string;
+  isUnassigned: boolean;
+  groupName: string;
+  category: string;
+  subcategory: string;
+  requestType: string;
+  site: string;
+  createdAt: string | null;
+  createdAtMs: number | null;
+  createdDisplay: string;
+  lastResponseAt: string | null;
+  lastResponseAtMs: number | null;
+  lastResponseDisplay: string;
+  dueByAt: string | null;
+  dueByAtMs: number | null;
+  isOverdue: boolean;
+  isFirstResponseOverdue: boolean;
+  hasNotes: boolean;
+  hasConversation: boolean;
+  hasUnrepliedResponse: boolean;
+  tags: string[];
+  resolutionHours: number | null;
+}
+
+export interface SdpUserTicketHistoryPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  generatedAt: string;
+  latencyMs: number;
+  query: string;
+  matchedUsers: SdpUserDirectoryEntry[];
+  selectedUser: SdpUserDirectoryEntry | null;
+  assignedAssets: SdpUserAssetCompact[];
+  totalFound: number;
+  scannedCount: number;
+  totalAvailableInSdp: number;
+  truncated: boolean;
+  scanSource: 'server_filtered' | 'local_scan' | 'hybrid';
+  summary: {
+    totalTickets: number;
+    resolvedTickets: number;
+    openTickets: number;
+    overdueTickets: number;
+    unrepliedTickets: number;
+    firstTicketAt: string | null;
+    firstTicketDisplay: string;
+    lastTicketAt: string | null;
+    lastTicketDisplay: string;
+    avgResolutionHours: number | null;
+    resolutionRatePct: number;
+    activeDaysSpan: number;
+  };
+  topTags: Array<{ tagName: string; color?: string; count: number; sharePct: number }>;
+  topCategories: Array<{ category: string; count: number; sharePct: number }>;
+  topTechnicians: Array<{
+    technicianName: string;
+    totalCount: number;
+    resolvedCount: number;
+    sharePct: number;
+  }>;
+  statusBreakdown: Array<{
+    statusName: string;
+    bucket: SdpStatusBucket;
+    count: number;
+    sharePct: number;
+  }>;
+  priorityBreakdown: Array<{ priorityName: string; count: number; sharePct: number }>;
+  monthlyTrend: Array<{ monthKey: string; submittedCount: number; resolvedCount: number }>;
+  tagColors: Record<string, string>;
+  tickets: SdpUserTicketRow[];
+  warnings: string[];
+}
+
 // ============================================================================
 // ManageEngine ServiceDesk Plus — Assets & Custody History
 // ============================================================================

@@ -41,6 +41,7 @@ import {
   Timer,
   UserCheck,
   Users,
+  UserSearch,
   UserX,
   X,
 } from 'lucide-react';
@@ -71,12 +72,14 @@ import {
   SdpTicketDetailPayload,
   SdpTicketItem,
   SdpTicketsReportPayload,
+  SdpUserTicketRow,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
 import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
+import { ManageEngineSdpUserHistoryTab } from './ManageEngineSdpUserHistoryTab';
 import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
 
 interface ManageEngineSdpViewProps {
@@ -680,7 +683,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   overviewRef.current = overview;
 
   // UI View States
-  const [workspaceTab, setWorkspaceTab] = useState<'queue' | 'report' | 'involvement'>('queue');
+  const [workspaceTab, setWorkspaceTab] = useState<
+    'queue' | 'report' | 'involvement' | 'user_history'
+  >('queue');
+  const [userHistoryJumpReq, setUserHistoryJumpReq] = useState<{
+    query: string;
+    nonce: number;
+  } | null>(null);
   const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
@@ -1643,12 +1652,17 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               )}
             </select>
 
-            {/* Fetch Window Size (bypassed automatically for date-bounded reports & involvement analytics) */}
+            {/* Fetch Window Size (bypassed automatically for date-bounded reports, involvement & user history) */}
             {(workspaceTab === 'report' && prefs.activeFilters.dateRangePreset !== 'all') ||
-            workspaceTab === 'involvement' ? (
+            workspaceTab === 'involvement' ||
+            workspaceTab === 'user_history' ? (
               <div
                 title={
-                  isEn
+                  workspaceTab === 'user_history'
+                    ? isEn
+                      ? 'User Ticket History searches all tickets ever submitted by the selected requester up to today without the recent-tickets cap.'
+                      : 'در نمای جستجوی تیکت‌های کاربر، تمام تیکت‌های ثبت‌شده توسط آن کاربر تا امروز بدون محدودیت تعداد تیکت اخیر بررسی می‌شوند.'
+                    : isEn
                     ? 'When a date range is selected in Report or Department Involvement mode, the recent-tickets limit is ignored and all tickets within the selected date window are fetched.'
                     : 'در حالت گزارش یا تحلیل درصد درگیری با بازه تاریخ مشخص، محدودیت «تعداد تیکت اخیر» اعمال نمی‌شود و تمام تیکت‌های موجود در آن بازه تاریخ محاسبه می‌گردند.'
                 }
@@ -1658,9 +1672,19 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                     : 'bg-teal-950/40 border-teal-500/30 text-teal-300'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                {workspaceTab === 'user_history' ? (
+                  <UserSearch className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Calendar className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>
-                  {isEn ? 'Full Date Window (No Recent Cap)' : 'کل بازه تاریخ (بدون محدودیت اخیر)'}
+                  {workspaceTab === 'user_history'
+                    ? isEn
+                      ? 'All-Time User Lookup (No Cap)'
+                      : 'کل تاریخچه کاربر (بدون محدودیت)'
+                    : isEn
+                    ? 'Full Date Window (No Recent Cap)'
+                    : 'کل بازه تاریخ (بدون محدودیت اخیر)'}
                 </span>
               </div>
             ) : (
@@ -2838,7 +2862,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </div>
           </div>
 
-          {/* Workspace View Switcher: Tickets Queue | Report | Department Involvement */}
+          {/* Workspace View Switcher: Tickets Queue | Report | Department Involvement | User Ticket History */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               className={`inline-flex flex-wrap rounded-xl border p-1 ${
@@ -2889,7 +2913,21 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 }`}
               >
                 <Layers className="w-4 h-4" />
-                <span>{isEn ? 'Dept Involvement & Top 10' : 'درصد درگیری و دپارتمان‌ها'}</span>
+                <span>{isEn ? 'Dept Involvement & Top Requesters' : 'درصد درگیری و دپارتمان‌ها'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('user_history')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  workspaceTab === 'user_history'
+                    ? isLightMode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'bg-teal-600 text-white'
+                    : textMuted
+                }`}
+              >
+                <UserSearch className="w-4 h-4" />
+                <span>{isEn ? 'User Ticket History' : 'جستجوی تیکت‌های کاربر'}</span>
               </button>
             </div>
           </div>
@@ -3069,6 +3107,76 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                   hasNotes: false,
                   hasConversation: false,
                   hasUnrepliedResponse: false,
+                };
+                void openTicketDrawer(fallbackItem);
+              }}
+              onInspectRequesterHistory={(requesterQuery) => {
+                setUserHistoryJumpReq({ query: requesterQuery, nonce: Date.now() });
+                setWorkspaceTab('user_history');
+              }}
+            />
+          ) : workspaceTab === 'user_history' ? (
+            <ManageEngineSdpUserHistoryTab
+              connectorId={activeConnectorId}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              initialSearchRequest={userHistoryJumpReq}
+              onOpenTicketById={(idOrDisplayId, userRow?: SdpUserTicketRow) => {
+                const existing = (overview?.tickets || []).find(
+                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
+                );
+                if (existing) {
+                  void openTicketDrawer(existing);
+                  return;
+                }
+                const fallbackItem: SdpTicketItem = {
+                  id: userRow?.id || idOrDisplayId,
+                  displayId: userRow?.displayId || idOrDisplayId,
+                  subject: userRow?.subject || `#${idOrDisplayId}`,
+                  shortDescription: userRow?.shortDescription || '',
+                  status: {
+                    id: userRow?.statusName || (userRow?.isClosed ? 'closed' : 'open'),
+                    name: userRow?.statusName || (userRow?.isClosed ? 'Closed' : 'Open'),
+                    isClosed: Boolean(userRow?.isClosed),
+                    bucket: userRow?.statusBucket || (userRow?.isClosed ? 'closed' : 'open'),
+                  },
+                  technician: {
+                    id: userRow?.technicianId || '__unassigned__',
+                    name: userRow?.technicianName || 'Unassigned',
+                    isUnassigned: Boolean(userRow?.isUnassigned),
+                  },
+                  requester: {
+                    id: '',
+                    name: '-',
+                  },
+                  group: {
+                    id: userRow?.groupName || '-',
+                    name: userRow?.groupName || '-',
+                  },
+                  priority: {
+                    id: userRow?.priorityName || '-',
+                    name: userRow?.priorityName || '-',
+                  },
+                  category: userRow?.category || '',
+                  subcategory: userRow?.subcategory || '',
+                  requestType: userRow?.requestType || '',
+                  site: userRow?.site || '',
+                  createdAt: userRow?.createdAt || null,
+                  createdAtMs: userRow?.createdAtMs || null,
+                  createdDisplay: userRow?.createdDisplay || '',
+                  lastResponseAt: userRow?.lastResponseAt || null,
+                  lastResponseAtMs: userRow?.lastResponseAtMs || null,
+                  lastResponseDisplay: userRow?.lastResponseDisplay || '',
+                  lastResponseSource: 'none',
+                  lastUpdatedAt: null,
+                  lastUpdatedAtMs: null,
+                  dueByAt: userRow?.dueByAt || null,
+                  dueByAtMs: userRow?.dueByAtMs || null,
+                  isOverdue: Boolean(userRow?.isOverdue),
+                  isFirstResponseOverdue: Boolean(userRow?.isFirstResponseOverdue),
+                  hasNotes: Boolean(userRow?.hasNotes),
+                  hasConversation: Boolean(userRow?.hasConversation),
+                  hasUnrepliedResponse: Boolean(userRow?.hasUnrepliedResponse),
                 };
                 void openTicketDrawer(fallbackItem);
               }}

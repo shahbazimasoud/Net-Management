@@ -45,6 +45,7 @@ interface ManageEngineSdpDepartmentInvolvementTabProps {
   }) => void;
   onRefresh: (force?: boolean) => void;
   onOpenTicketById: (ticketId: string) => void;
+  onInspectRequesterHistory?: (requesterQuery: string) => void;
 }
 
 const UNSPECIFIED_DEPT_TOKEN = '__unspecified_department__';
@@ -106,6 +107,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   onChangeDateRange,
   onRefresh,
   onOpenTicketById,
+  onInspectRequesterHistory,
 }) => {
   const [selectedTechNames, setSelectedTechNames] = useState<string[]>([]);
   const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
@@ -2095,7 +2097,25 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                           {fmt(idx + 1)}
                         </td>
                         <td className="py-2.5 px-3">
-                          <div className={`font-bold ${textPrimary}`}>{req.requesterName}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`font-bold ${textPrimary}`}>{req.requesterName}</span>
+                            {onInspectRequesterHistory && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectRequesterHistory(req.requesterName || req.email)
+                                }
+                                title={
+                                  isEn
+                                    ? 'Inspect all-time ticket history & profile for this user'
+                                    : 'مشاهده کامل تمام تیکت‌های این کاربر تا امروز و پرونده عملیاتی'
+                                }
+                                className="text-[10px] font-semibold text-teal-500 hover:underline cursor-pointer"
+                              >
+                                {isEn ? '(All History)' : '(سابقه کل)'}
+                              </button>
+                            )}
+                          </div>
                           {req.email && (
                             <div className={`text-[10px] truncate max-w-[160px] ${textMuted}`}>
                               {req.email}
