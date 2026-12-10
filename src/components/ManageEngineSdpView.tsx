@@ -1608,7 +1608,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     >
       {/* Top Page Header & Action Controls */}
       <div className={`rounded-xl border p-4 sm:p-5 ${surfaceBg}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex flex-col gap-3.5">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
               <Layers className="w-6 h-6 text-teal-500 shrink-0" />
@@ -1621,14 +1621,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 </span>
               )}
             </div>
-            <p className={`text-xs ${textMuted}`}>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
               {isEn
                 ? 'Technician ticket workloads, live ticket statuses, creation & last response timestamps, and auto-remembered multi-filters.'
                 : 'نمای جامع تعداد تیکت‌های هر کارشناس، وضعیت و سوابق پاسخ تیکت‌ها با فیلترهای ترکیبی دائمی و مدیریت مستقیم تیکتینگ.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
             {/* Connector Selector */}
             <select
               value={activeConnectorId}

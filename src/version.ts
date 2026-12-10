@@ -10,9 +10,22 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.593.0';
+export const APP_VERSION = '1.593.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.593.1',
+    releaseDate: '2026-12-10',
+    type: 'patch',
+    title: 'انتقال نوار ابزار و دکمه‌های هدر صفحه ManageEngine تیکتینگ به ردیف دوم زیر عنوان و توضیحات',
+    title_en: 'Move ManageEngine Ticketing Header Controls to Dedicated Row Below Title & Subtitle',
+    changes: [
+      'چیدمان هدر بخش «ManageEngine — تیکتینگ» به ساختار دو ردیفه تغییر یافت تا عنوان و متن توضیحی در خط بالا بدون فشردگی باقی بمانند و تمام انتخابگرها و دکمه‌های عملیاتی در یک ردیف مرتب در خط پایین قرار گیرند.'
+    ],
+    changes_en: [
+      'Updated the ManageEngine — Ticketing page header to stack vertically so the title and summary stay clean on the top row while all connector selectors and action controls sit neatly on the row below without horizontal crowding.'
+    ]
+  },
   {
     version: '1.593.0',
     releaseDate: '2026-12-10',
