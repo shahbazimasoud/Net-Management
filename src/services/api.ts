@@ -310,8 +310,12 @@ async function fetchWithRetry(url: string, options?: RequestInit, maxRetries = 3
   if (token && !reqHeaders.has('Authorization')) {
     reqHeaders.set('Authorization', `Bearer ${token}`);
   }
+  const activeLang = isUiEnglish() ? 'en' : 'fa';
   if (!reqHeaders.has('Accept-Language')) {
-    reqHeaders.set('Accept-Language', isUiEnglish() ? 'en' : 'fa');
+    reqHeaders.set('Accept-Language', activeLang);
+  }
+  if (!reqHeaders.has('x-language')) {
+    reqHeaders.set('x-language', activeLang);
   }
   const activeUser = getActiveUsername();
   if (activeUser) {
@@ -409,8 +413,19 @@ async function parseErrorAndThrow(res: Response, fallbackMessage: string): Promi
     }
   }
 
+  const safeEnMessage =
+    res.status === 401
+      ? (!containsPersianChars(explicitEn) && explicitEn ? explicitEn : 'Authentication is required.')
+      : !containsPersianChars(explicitEn) && explicitEn
+      ? explicitEn
+      : !containsPersianChars(nonJsonDiagnosticEn) && nonJsonDiagnosticEn
+      ? nonJsonDiagnosticEn
+      : !containsPersianChars(fallbackMessage)
+      ? fallbackMessage
+      : 'Request failed.';
+
   const chosenMessage = isEn
-    ? explicitEn || nonJsonDiagnosticEn || fallbackMessage
+    ? safeEnMessage
     : explicitFa ||
       errData?.error ||
       errData?.message ||

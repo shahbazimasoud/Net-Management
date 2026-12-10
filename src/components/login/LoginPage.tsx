@@ -396,7 +396,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           return;
         }
 
-        login(data.token, data.user, rememberMe, data.effectivePolicy);
+        login(data.token, data.user, rememberMe, data.effectivePolicy, {
+          sessionTimeoutMinutes: data.sessionTimeoutMinutes,
+          sessionTimeoutMode: data.sessionTimeoutMode,
+          sessionExpiresAt: data.sessionExpiresAt,
+        });
         if (onLoginSuccess) {
           onLoginSuccess(data.user);
         }
@@ -473,7 +477,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           } catch {}
         }
 
-        login(data.token, data.user, rememberMe, data.effectivePolicy);
+        login(data.token, data.user, rememberMe, data.effectivePolicy, {
+          sessionTimeoutMinutes: data.sessionTimeoutMinutes,
+          sessionTimeoutMode: data.sessionTimeoutMode,
+          sessionExpiresAt: data.sessionExpiresAt,
+        });
         if (onLoginSuccess) {
           onLoginSuccess(data.user);
         }

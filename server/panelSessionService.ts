@@ -451,6 +451,62 @@ function validateSessionSync(payload: UserSessionPayload, options?: TokenVerifyO
   return true;
 }
 
+function extractSessionIdFromToken(token?: string | null): string | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0]) return null;
+  try {
+    const jsonStr = Buffer.from(parts[0], 'base64url').toString('utf-8');
+    const payload = JSON.parse(jsonStr) as Partial<UserSessionPayload>;
+    const sid = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+    return sid || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ensurePanelSessionLoadedForToken(token?: string | null): Promise<void> {
+  const sessionId = extractSessionIdFromToken(token);
+  if (!sessionId) return;
+
+  ensureFallbackBootstrapped();
+  if (sessionCache.has(sessionId)) return;
+
+  try {
+    await ensurePostgresConnection();
+    const pool = getPgPool();
+    if (isPostgresConnected() && pool) {
+      const res = await pool.query(
+        `SELECT * FROM panel_user_sessions WHERE session_id = $1 LIMIT 1`,
+        [sessionId]
+      );
+      if (res.rows[0]) {
+        const normalized = normalizeRowToStored(res.rows[0]);
+        if (normalized) {
+          sessionCache.set(normalized.sessionId, normalized);
+          return;
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[PanelSessions] On-demand PG session lookup warning:', err?.message || err);
+  }
+
+  try {
+    const store = loadFallbackStore();
+    const list = Array.isArray(store.panel_user_sessions) ? store.panel_user_sessions : [];
+    const match = list.find(
+      (r: any) => r && (r.sessionId === sessionId || r.session_id === sessionId)
+    );
+    if (match) {
+      const normalized = normalizeRowToStored(match);
+      if (normalized) {
+        sessionCache.set(normalized.sessionId, normalized);
+      }
+    }
+  } catch {}
+}
+
 // Register validator immediately so verifyToken uses live cache everywhere
 registerSessionValidator(validateSessionSync);
 

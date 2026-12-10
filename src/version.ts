@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.601.0';
+export const APP_VERSION = '1.601.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.601.1',
+    releaseDate: '2026-12-10',
+    type: 'patch',
+    title: 'یکسان‌سازی نام «داشبورد»، رفع خطای احراز هویت ۴۰۱ هنگام دریافت داده‌های داشبورد و الزامی‌سازی خطاهای انگلیسی',
+    title_en: 'Standardize Dashboard Naming, Fix 401 Session Recovery on Dashboard Data Loading & Enforce English Errors',
+    changes: [
+      'یکسان‌سازی تمامی عناوین و برچسب‌های باقیمانده «خانه / صفحه اصلی» مربوط به فضای داشبورد به «داشبورد / Dashboard» در داشبورد، تنظیمات پالیسی دسترسی و کش تلمتری.',
+      'رفع ریس‌های احراز هویت و بازیابی نشست در صفحه داشبورد: بارگذاری درخواستی نشست‌های فعال `panel_user_sessions` از PostgreSQL در صورت جا افتادن از کش حافظه، حذف اجرای تکراری `checkAuth` هنگام لاگین، حفظ توکن در خطاهای موقت سرور و ارسال همزمان متادیتای نشست در لاگین.',
+      'همگام‌سازی فوری زبان فعال پنل و هدرهای `Accept-Language` / `x-language` و تضمین عدم نمایش هرگونه متن فارسی در خطاهای احراز هویت و تلمتری داشبورد هنگام انتخاب زبان انگلیسی.'
+    ],
+    changes_en: [
+      'Unified remaining Home / Main Page references for the Dashboard workspace to "Dashboard" / "داشبورد" across Dashboard tooltips, minimized dock badge, Access Policy descriptions, and telemetry cache labels.',
+      'Eliminated 401 Dashboard loading failures caused by session-cache misses and auth initialization races by hydrating panel_user_sessions on demand from PostgreSQL, passing session timeout metadata directly at login, removing redundant checkAuth re-runs, and preserving valid tokens during transient server errors.',
+      'Synchronized active UI language immediately on mount and language switching, honored Accept-Language / x-language on auth and Dashboard routes, and prevented any Persian error strings from appearing in English mode.'
+    ]
+  },
   {
     version: '1.601.0',
     releaseDate: '2026-12-10',

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { AccessPolicy } from '../types';
 import { setRuntimeAuthToken } from '../services/api';
 import { setRuntimeBridgeAuthToken } from '../utils/approvalGateBridge';
@@ -47,6 +47,17 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const TOKEN_STORAGE_KEY = 'nettopology_auth_token_v1';
 
+function getUiLangHeader(): 'en' | 'fa' {
+  try {
+    if (typeof document !== 'undefined' && document.documentElement?.lang) {
+      return document.documentElement.lang.toLowerCase().startsWith('en') ? 'en' : 'fa';
+    }
+    return localStorage.getItem('app_language') === 'en' ? 'en' : 'fa';
+  } catch {
+    return 'fa';
+  }
+}
+
 function syncClientAuthToken(nextToken: string | null): void {
   setRuntimeAuthToken(nextToken);
   setRuntimeBridgeAuthToken(nextToken);
@@ -86,7 +97,15 @@ function clearStoredSession(): void {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [effectivePolicy, setEffectivePolicy] = useState<AccessPolicy | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(() => {
+    const initial = readStoredToken();
+    if (initial) {
+      syncClientAuthToken(initial);
+    }
+    return initial;
+  });
+  const tokenRef = useRef<string | null>(token);
+  tokenRef.current = token;
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState<number | null>(null);
   const [sessionTimeoutMode, setSessionTimeoutMode] = useState<'idle' | 'fixed'>('idle');
@@ -99,6 +118,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const forceClearAuthState = useCallback(() => {
     clearStoredSession();
     syncClientAuthToken(null);
+    tokenRef.current = null;
     setUser(null);
     setEffectivePolicy(null);
     setToken(null);
@@ -110,7 +130,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Authenticate session via backend PostgreSQL token verification
   const checkAuth = useCallback(async () => {
     try {
-      const storedToken = token || readStoredToken();
+      const storedToken = readStoredToken() || tokenRef.current;
 
       if (!storedToken) {
         forceClearAuthState();
@@ -118,17 +138,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      syncClientAuthToken(storedToken);
+
+      const langHeader = getUiLangHeader();
       // Verify token with backend PostgreSQL database (passive to preserve idle accuracy on reload)
-      const res = await fetch('/api/auth/me', {
+      const res = await fetch('/api/auth/me?passive=1', {
         headers: {
           Authorization: `Bearer ${storedToken}`,
+          'Accept-Language': langHeader,
+          'x-language': langHeader,
         },
+        cache: 'no-store',
       });
 
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated && data.user) {
           syncClientAuthToken(storedToken);
+          tokenRef.current = storedToken;
           setUser(data.user);
           setEffectivePolicy(data.effectivePolicy || null);
           setToken(storedToken);
@@ -160,28 +187,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsLoading(false);
           return;
         }
+        // Explicitly rejected / unauthenticated JSON response
+        forceClearAuthState();
+        return;
       }
 
-      // If token verification was rejected by server, purge invalid session
-      forceClearAuthState();
+      if (res.status === 401 || res.status === 403) {
+        forceClearAuthState();
+      } else {
+        // Keep stored token intact on transient 5xx/proxy errors
+        console.warn(`[Auth] Transient /api/auth/me status ${res.status}; keeping session token.`);
+      }
     } catch (e) {
       console.warn('[Auth] Server verification check deferred:', e);
     } finally {
       setIsLoading(false);
     }
-  }, [token, forceClearAuthState]);
+  }, [forceClearAuthState]);
 
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
 
   const refreshSessionStatus = useCallback(async () => {
-    const currentToken = token || readStoredToken();
+    const currentToken = tokenRef.current || readStoredToken();
     if (!currentToken) return;
     try {
+      const langHeader = getUiLangHeader();
       const res = await fetch('/api/auth/session-status', {
         headers: {
           Authorization: `Bearer ${currentToken}`,
+          'Accept-Language': langHeader,
+          'x-language': langHeader,
         },
         cache: 'no-store',
       });
@@ -208,7 +245,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignore transient network errors
     }
-  }, [token, forceClearAuthState]);
+  }, [forceClearAuthState]);
 
   // Listen for remote session invalidation (from WS close 4001 or API 401 sessionInvalidated)
   useEffect(() => {

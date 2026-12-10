@@ -264,31 +264,39 @@ function buildDashboardError(
   fallbackFa: string
 ): { en: string; fa: string; status?: number } {
   const status = typeof err?.status === 'number' ? err.status : undefined;
-  if (status === 401) {
+  const rawMessage = typeof err?.message === 'string' ? err.message.trim() : '';
+  const isAuthError =
+    status === 401 ||
+    /authentication\s+is\s+required/i.test(rawMessage) ||
+    /احراز\s+هویت\s+الزامی/.test(rawMessage);
+
+  if (isAuthError) {
     const rawEn =
       typeof err?.errorEn === 'string' && err.errorEn.trim() && !hasPersianChars(err.errorEn)
         ? err.errorEn.trim()
-        : typeof err?.message === 'string' && err.message.trim() && !hasPersianChars(err.message)
-        ? err.message.trim()
+        : rawMessage && !hasPersianChars(rawMessage)
+        ? rawMessage
         : 'Authentication is required.';
     const rawFa =
-      typeof err?.errorFa === 'string' && err.errorFa.trim()
+      typeof err?.errorFa === 'string' && err.errorFa.trim() && hasPersianChars(err.errorFa)
         ? err.errorFa.trim()
-        : typeof err?.message === 'string' && hasPersianChars(err.message)
-        ? err.message.trim()
+        : rawMessage && hasPersianChars(rawMessage)
+        ? rawMessage
         : 'احراز هویت الزامی است.';
-    return { en: rawEn, fa: rawFa, status };
+    return { en: rawEn, fa: rawFa, status: status ?? 401 };
   }
-  const msg = typeof err?.message === 'string' ? err.message.trim() : '';
+
   const enMsg =
     (typeof err?.errorEn === 'string' && err.errorEn.trim() && !hasPersianChars(err.errorEn)
       ? err.errorEn.trim()
       : '') ||
-    (msg && !hasPersianChars(msg) ? msg : '') ||
+    (rawMessage && !hasPersianChars(rawMessage) ? rawMessage : '') ||
     fallbackEn;
   const faMsg =
-    (typeof err?.errorFa === 'string' && err.errorFa.trim() ? err.errorFa.trim() : '') ||
-    (msg && hasPersianChars(msg) ? msg : '') ||
+    (typeof err?.errorFa === 'string' && err.errorFa.trim() && hasPersianChars(err.errorFa)
+      ? err.errorFa.trim()
+      : '') ||
+    (rawMessage && hasPersianChars(rawMessage) ? rawMessage : '') ||
     fallbackFa;
   return { en: enMsg, fa: faMsg, status };
 }
@@ -407,7 +415,12 @@ function exportHomeDashboardHtmlReport(params: {
       )}</p>`;
 
       if (res && res.status !== 'ok') {
-        bodyHtml = `<p class="warn">${escapeHtmlStr(isEn ? res.errorEn : res.errorFa || res.errorEn)}</p>`;
+        const safeErrEn =
+          res.errorEn && !hasPersianChars(res.errorEn)
+            ? res.errorEn
+            : 'Telemetry unavailable.';
+        const safeErrFa = res.errorFa || res.errorEn || 'داده‌ای دریافت نشده است.';
+        bodyHtml = `<p class="warn">${escapeHtmlStr(isEn ? safeErrEn : safeErrFa)}</p>`;
       } else if (res && res.data) {
         const d: any = res.data;
         if (w.widgetId === 'panel_host_resources') {
@@ -1484,7 +1497,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 if (result?.status === 'error') {
                   const prevFailures = prev[id]?.consecutiveFailures || 0;
                   const errEn =
-                    result.errorEn || 'Failed to fetch live telemetry.';
+                    result.errorEn && !hasPersianChars(result.errorEn)
+                      ? result.errorEn
+                      : 'Failed to fetch live telemetry.';
                   const errFa =
                     result.errorFa || 'خطا در دریافت داده‌های زنده ویجت.';
                   next[id] = {
@@ -1668,7 +1683,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     }
     if (inFlightInitialRef.current) return;
     inFlightInitialRef.current = true;
-    if (!authToken) {
+    const hasStoredClientToken = (() => {
+      try {
+        return Boolean(
+          authToken ||
+            sessionStorage.getItem('nettopology_auth_token_v1') ||
+            localStorage.getItem('nettopology_auth_token_v1')
+        );
+      } catch {
+        return Boolean(authToken);
+      }
+    })();
+    if (!authToken || !hasStoredClientToken) {
       await checkAuthRef.current().catch(() => {});
     }
     if (!isMountedRef.current) {
@@ -1750,7 +1776,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   }, [authToken, canAccessHome, loadInitial]);
 
   useEffect(() => {
-    if (!canAccessHome || !permissions.canViewFortigateWidgets) return;
+    if (!authToken || !canAccessHome || !permissions.canViewFortigateWidgets) return;
     let active = true;
     fetchHomeFortigateConnectors()
       .then((resp) => {
@@ -1762,10 +1788,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     return () => {
       active = false;
     };
-  }, [canAccessHome, permissions.canViewFortigateWidgets]);
+  }, [authToken, canAccessHome, permissions.canViewFortigateWidgets]);
 
   useEffect(() => {
-    if (!canAccessHome || !permissions.canViewSdpWidgets) return;
+    if (!authToken || !canAccessHome || !permissions.canViewSdpWidgets) return;
     let active = true;
     fetchHomeSdpConnectors()
       .then((resp) => {
@@ -1777,10 +1803,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     return () => {
       active = false;
     };
-  }, [canAccessHome, permissions.canViewSdpWidgets]);
+  }, [authToken, canAccessHome, permissions.canViewSdpWidgets]);
 
   useEffect(() => {
-    if (!canAccessHome || !permissions.canViewImagicleWidgets) return;
+    if (!authToken || !canAccessHome || !permissions.canViewImagicleWidgets) return;
     let active = true;
     fetchHomeImagicleConnectors()
       .then((resp) => {
@@ -1792,7 +1818,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     return () => {
       active = false;
     };
-  }, [canAccessHome, permissions.canViewImagicleWidgets]);
+  }, [authToken, canAccessHome, permissions.canViewImagicleWidgets]);
 
   const widgetCount = layout?.widgets?.length ?? 0;
 
@@ -2120,7 +2146,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       id: 'home-widget-catalog',
       labelEn: 'Widget Catalog',
       labelFa: 'کاتالوگ ویجت‌های داشبورد',
-      badge: 'HOME',
+      badge: 'DASHBOARD',
       category: 'tools',
       onRestore: () => setIsCatalogOpen(true),
       onClose: () => setIsCatalogOpen(false),
@@ -2205,7 +2231,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         >
           <div className="flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{isEn ? res.errorEn : res.errorFa || res.errorEn}</span>
+            <span>
+              {isEn
+                ? res.errorEn && !hasPersianChars(res.errorEn)
+                  ? res.errorEn
+                  : 'Failed to load widget telemetry.'
+                : res.errorFa || res.errorEn}
+            </span>
           </div>
           {(isAdWidget || isFgWidget) &&
             res.status === 'unconfigured' &&
@@ -6635,7 +6667,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               isEn={isEn}
               title={isEn ? 'Per-User Customizable Dashboard' : 'داشبورد شخصی‌سازی‌شده کاربر'}
               infoWhatEn="Your personal operational landing workspace stored specifically for your user account in PostgreSQL."
-              infoWhatFa="صفحه اصلی اختصاصی شما که چیدمان، نوع نمودارها و ویجت‌های انتخابی آن منحصراً برای اکانت شما در PostgreSQL ذخیره می‌شود."
+              infoWhatFa="داشبورد اختصاصی شما که چیدمان، نوع نمودارها و ویجت‌های انتخابی آن منحصراً برای اکانت شما در PostgreSQL ذخیره می‌شود."
               infoWhyEn="Lets each engineer or helpdesk operator monitor only the infrastructure, AD, and firewall metrics relevant to their role."
               infoWhyFa="هر کاربر با حساب کاربری خود می‌تواند ویجت‌ها و نوع نمایش (عددی/میله‌ای/دایره‌ای) دلخواهش را تنظیم و از هر سیستمی مشاهده کند."
               infoExampleEn="Click Add Widget to select metrics, then toggle between KPI & Gauge, Bar, Donut, or Column / Matrix."
@@ -6845,7 +6877,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             <p className={`text-xs ${textMuted}`}>
               {isEn
                 ? 'Add live infrastructure, Active Directory, or firewall widgets tailored to your workflow.'
-                : 'با زدن دکمه افزودن ویجت، کارت‌ها و نمودارهای دلخواه خود را به صفحه اصلی اضافه کنید.'}
+                : 'با زدن دکمه افزودن ویجت، کارت‌ها و نمودارهای دلخواه خود را به داشبورد اضافه کنید.'}
             </p>
           </div>
           <button

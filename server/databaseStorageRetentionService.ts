@@ -329,12 +329,12 @@ export const DATABASE_RETENTION_DATASETS: DatasetDefinition[] = [
   {
     datasetId: 'dashboard_cache',
     category: 'system_cache',
-    titleEn: 'Home Dashboard Telemetry Cache',
+    titleEn: 'Dashboard Telemetry Cache',
     titleFa: 'کش تلمتری ویجت‌های داشبورد',
     descriptionEn:
-      'Cached widget telemetry snapshots persisted across logins to accelerate Home Dashboard loading.',
+      'Cached widget telemetry snapshots persisted across logins to accelerate Dashboard loading.',
     descriptionFa:
-      'اسنپ‌شات‌های کش‌شده تلمتری ویجت‌های صفحه اصلی برای بارگذاری سریع داشبورد.',
+      'اسنپ‌شات‌های کش‌شده تلمتری ویجت‌های داشبورد برای بارگذاری سریع‌تر.',
     defaultRetentionDays: 14,
     defaultMaxRows: 0,
     defaultAutoPurgeEnabled: false,

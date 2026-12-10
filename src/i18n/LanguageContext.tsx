@@ -16,22 +16,31 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
+    let initialLang: Language = 'fa';
     try {
       const userCustomized = localStorage.getItem('user_customized_language') === 'true';
       const saved = localStorage.getItem('app_language') as Language;
       if (userCustomized && (saved === 'fa' || saved === 'en')) {
-        return saved;
-      }
-      const rawSettings = localStorage.getItem('nettopology_general_settings_v1');
-      if (rawSettings) {
-        const parsed = JSON.parse(rawSettings);
-        if (parsed?.defaultLanguage === 'fa' || parsed?.defaultLanguage === 'en') {
-          return parsed.defaultLanguage;
+        initialLang = saved;
+      } else {
+        const rawSettings = localStorage.getItem('nettopology_general_settings_v1');
+        if (rawSettings) {
+          const parsed = JSON.parse(rawSettings);
+          if (parsed?.defaultLanguage === 'fa' || parsed?.defaultLanguage === 'en') {
+            initialLang = parsed.defaultLanguage;
+          } else if (saved === 'fa' || saved === 'en') {
+            initialLang = saved;
+          }
+        } else if (saved === 'fa' || saved === 'en') {
+          initialLang = saved;
         }
       }
-      if (saved === 'fa' || saved === 'en') return saved;
     } catch (e) {}
-    return 'fa'; // Default fallback language aligns with system default (fa)
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = initialLang;
+      document.documentElement.dir = initialLang === 'fa' ? 'rtl' : 'ltr';
+    }
+    return initialLang; // Default fallback language aligns with system default (fa)
   });
 
   const [isCustomizedByUser, setIsCustomizedByUser] = useState<boolean>(() => {
@@ -43,6 +52,10 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   });
 
   const setLanguage = useCallback((lang: Language, isUserAction: boolean = true) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+      document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+    }
     setLanguageState((prev) => {
       if (prev === lang) return prev;
       return lang;

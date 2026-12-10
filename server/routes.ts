@@ -20,6 +20,7 @@ import {
 } from './auth';
 import {
   createIssuedUserSession,
+  ensurePanelSessionLoadedForToken,
   getActiveSessionSnapshotById,
   markPanelSessionLoggedOut,
   onGlobalSessionSettingsUpdated,
@@ -2204,18 +2205,29 @@ function safeParseGroupIds(raw: any): string[] {
 apiRouter.get('/auth/me', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const isEn = isRequestEnglish(req);
 
   if (!token) {
-    return res.status(401).json({ authenticated: false, error: 'No token provided' });
+    return res.status(401).json({
+      authenticated: false,
+      error: isEn ? 'No token provided' : 'توکن احراز هویت ارسال نشده است.',
+      error_en: 'No token provided',
+      errorEn: 'No token provided',
+      errorFa: 'توکن احراز هویت ارسال نشده است.',
+    });
   }
 
+  await ensurePanelSessionLoadedForToken(token);
   const passive = req.query.passive === '1';
   const payload = verifyToken(token, { skipActivityTouch: passive });
   if (!payload) {
     return res.status(401).json({
       authenticated: false,
       sessionInvalidated: true,
-      error: 'Invalid or expired token',
+      error: isEn ? 'Invalid or expired token' : 'توکن نشست نامعتبر یا منقضی شده است.',
+      error_en: 'Invalid or expired token',
+      errorEn: 'Invalid or expired token',
+      errorFa: 'توکن نشست نامعتبر یا منقضی شده است.',
     });
   }
 
@@ -2223,7 +2235,13 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
     // Live database lookup from PostgreSQL
     const userRecord = (await findUserById(payload.userId)) || (await findUserByUsername(payload.username));
     if (userRecord && userRecord.status === 'disabled') {
-      return res.status(403).json({ authenticated: false, error: 'Account disabled in database' });
+      return res.status(403).json({
+        authenticated: false,
+        error: isEn ? 'Account disabled in database' : 'حساب کاربری در پایگاه داده غیرفعال شده است.',
+        error_en: 'Account disabled in database',
+        errorEn: 'Account disabled in database',
+        errorFa: 'حساب کاربری در پایگاه داده غیرفعال شده است.',
+      });
     }
 
     const reqIp = getClientIp(req);
@@ -2234,7 +2252,12 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
         blocked: true,
         blockType: activeBlock.entry.targetType,
         reason: activeBlock.entry.reason || '',
-        error: 'Session terminated: User or IP has been blocked by administrator.',
+        error: isEn
+          ? 'Session terminated: User or IP has been blocked by administrator.'
+          : 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
+        error_en: 'Session terminated: User or IP has been blocked by administrator.',
+        errorEn: 'Session terminated: User or IP has been blocked by administrator.',
+        errorFa: 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
         message: 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
       });
     }
@@ -2271,7 +2294,10 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('[Auth Session Error]', err);
-    res.status(500).json({ authenticated: false, error: err?.message || 'Session lookup failed' });
+    res.status(500).json({
+      authenticated: false,
+      ...buildBilingualApiError(req, 'Session lookup failed', 'خطا در بررسی نشست کاربری', err),
+    });
   }
 });
 
@@ -2279,21 +2305,29 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
 apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const isEn = isRequestEnglish(req);
 
   if (!token) {
     return res.status(401).json({
       authenticated: false,
       sessionInvalidated: true,
-      error: 'No token provided',
+      error: isEn ? 'No token provided' : 'توکن احراز هویت ارسال نشده است.',
+      error_en: 'No token provided',
+      errorEn: 'No token provided',
+      errorFa: 'توکن احراز هویت ارسال نشده است.',
     });
   }
 
+  await ensurePanelSessionLoadedForToken(token);
   const payload = verifyToken(token, { skipActivityTouch: true });
   if (!payload) {
     return res.status(401).json({
       authenticated: false,
       sessionInvalidated: true,
-      error: 'Session has been closed or expired',
+      error: isEn ? 'Session has been closed or expired' : 'نشست کاربری بسته شده یا منقضی شده است.',
+      error_en: 'Session has been closed or expired',
+      errorEn: 'Session has been closed or expired',
+      errorFa: 'نشست کاربری بسته شده یا منقضی شده است.',
     });
   }
 
@@ -2303,7 +2337,10 @@ apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
       return res.status(403).json({
         authenticated: false,
         sessionInvalidated: true,
-        error: 'Account disabled in database',
+        error: isEn ? 'Account disabled in database' : 'حساب کاربری در پایگاه داده غیرفعال شده است.',
+        error_en: 'Account disabled in database',
+        errorEn: 'Account disabled in database',
+        errorFa: 'حساب کاربری در پایگاه داده غیرفعال شده است.',
       });
     }
 
@@ -2314,7 +2351,12 @@ apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
         authenticated: false,
         sessionInvalidated: true,
         blocked: true,
-        error: 'Session terminated: User or IP has been blocked by administrator.',
+        error: isEn
+          ? 'Session terminated: User or IP has been blocked by administrator.'
+          : 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
+        error_en: 'Session terminated: User or IP has been blocked by administrator.',
+        errorEn: 'Session terminated: User or IP has been blocked by administrator.',
+        errorFa: 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
       });
     }
 
@@ -2336,7 +2378,10 @@ apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
       maxUserTimeoutMinutes: policy.maxUserTimeoutMinutes,
     });
   } catch (err: any) {
-    return res.status(500).json({ authenticated: false, error: err?.message || 'Status lookup failed' });
+    return res.status(500).json({
+      authenticated: false,
+      ...buildBilingualApiError(req, 'Status lookup failed', 'خطا در بررسی وضعیت نشست', err),
+    });
   }
 });
 
@@ -2344,20 +2389,40 @@ apiRouter.get('/auth/session-status', async (req: Request, res: Response) => {
 apiRouter.get('/auth/effective-policy', async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const isEn = isRequestEnglish(req);
 
   if (!token) {
-    return res.status(401).json({ success: false, error: 'No token provided' });
+    return res.status(401).json({
+      success: false,
+      error: isEn ? 'No token provided' : 'توکن احراز هویت ارسال نشده است.',
+      error_en: 'No token provided',
+      errorEn: 'No token provided',
+      errorFa: 'توکن احراز هویت ارسال نشده است.',
+    });
   }
 
+  await ensurePanelSessionLoadedForToken(token);
   const payload = verifyToken(token, { skipActivityTouch: true });
   if (!payload) {
-    return res.status(401).json({ success: false, error: 'Invalid or expired token' });
+    return res.status(401).json({
+      success: false,
+      error: isEn ? 'Invalid or expired token' : 'توکن نشست نامعتبر یا منقضی شده است.',
+      error_en: 'Invalid or expired token',
+      errorEn: 'Invalid or expired token',
+      errorFa: 'توکن نشست نامعتبر یا منقضی شده است.',
+    });
   }
 
   try {
     const userRecord = (await findUserById(payload.userId)) || (await findUserByUsername(payload.username));
     if (userRecord && userRecord.status === 'disabled') {
-      return res.status(403).json({ success: false, error: 'Account disabled in database' });
+      return res.status(403).json({
+        success: false,
+        error: isEn ? 'Account disabled in database' : 'حساب کاربری در پایگاه داده غیرفعال شده است.',
+        error_en: 'Account disabled in database',
+        errorEn: 'Account disabled in database',
+        errorFa: 'حساب کاربری در پایگاه داده غیرفعال شده است.',
+      });
     }
 
     const reqIp = getClientIp(req);
@@ -2368,7 +2433,12 @@ apiRouter.get('/auth/effective-policy', async (req: Request, res: Response) => {
         blocked: true,
         blockType: activeBlock.entry.targetType,
         reason: activeBlock.entry.reason || '',
-        error: 'Session terminated: User or IP has been blocked by administrator.',
+        error: isEn
+          ? 'Session terminated: User or IP has been blocked by administrator.'
+          : 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
+        error_en: 'Session terminated: User or IP has been blocked by administrator.',
+        errorEn: 'Session terminated: User or IP has been blocked by administrator.',
+        errorFa: 'نشست شما به دلیل مسدود شدن کاربر یا آدرس IP توسط مدیر سیستم لغو شد.',
       });
     }
 
@@ -2376,7 +2446,10 @@ apiRouter.get('/auth/effective-policy', async (req: Request, res: Response) => {
     res.json({ success: true, effectivePolicy });
   } catch (err: any) {
     console.error('[Auth Effective Policy Error]', err);
-    res.status(500).json({ success: false, error: err?.message || 'Failed to compute effective policy' });
+    res.status(500).json({
+      success: false,
+      ...buildBilingualApiError(req, 'Failed to compute effective policy', 'خطا در محاسبه پالیسی دسترسی', err),
+    });
   }
 });
 
@@ -4758,6 +4831,44 @@ function getRawTopologyData(): any {
   return { nodes: [], links: [], buildings: [], floors: [], summary: { total_nodes: 0, total_links: 0 } };
 }
 
+function isRequestEnglish(req: Request): boolean {
+  const xLang = String(req.headers['x-language'] || '').trim().toLowerCase();
+  if (xLang.startsWith('en')) return true;
+  if (xLang.startsWith('fa')) return false;
+  const acceptLang = String(req.headers['accept-language'] || '').trim().toLowerCase();
+  if (acceptLang.startsWith('en')) return true;
+  if (acceptLang.startsWith('fa')) return false;
+  return acceptLang.includes('en') && !acceptLang.includes('fa');
+}
+
+function containsPersianCharsServer(val: unknown): boolean {
+  return typeof val === 'string' && /[\u0600-\u06FF]/.test(val);
+}
+
+function buildBilingualApiError(
+  req: Request,
+  fallbackEn: string,
+  fallbackFa: string,
+  err?: any
+): { error: string; error_en: string; errorEn: string; errorFa: string } {
+  const rawMsg = typeof err?.message === 'string' ? err.message.trim() : '';
+  const enMsg =
+    rawMsg && !containsPersianCharsServer(rawMsg)
+      ? rawMsg
+      : fallbackEn;
+  const faMsg =
+    rawMsg && containsPersianCharsServer(rawMsg)
+      ? rawMsg
+      : fallbackFa;
+  const isEn = isRequestEnglish(req);
+  return {
+    error: isEn ? enMsg : faMsg,
+    error_en: enMsg,
+    errorEn: enMsg,
+    errorFa: faMsg,
+  };
+}
+
 async function resolveRequestContextPolicy(req: Request): Promise<{
   user: any | null;
   effectivePolicy: any | null;
@@ -4779,6 +4890,7 @@ async function resolveRequestContextPolicy(req: Request): Promise<{
     return { user: null, effectivePolicy: null, isSuperAdmin: false, allowedDeviceIds: null, allowedServerIds: null };
   }
 
+  await ensurePanelSessionLoadedForToken(token);
   const payload = verifyToken(token);
   if (!payload) {
     return { user: null, effectivePolicy: null, isSuperAdmin: false, allowedDeviceIds: null, allowedServerIds: null };
@@ -32622,7 +32734,7 @@ apiRouter.post('/tools/mac-ip-tracker/validate', (req: Request, res: Response) =
 });
 
 // ============================================================================
-// CUSTOMIZABLE HOME / DASHBOARD ROUTES (PostgreSQL Per-User Layout + RBAC)
+// CUSTOMIZABLE DASHBOARD ROUTES (PostgreSQL Per-User Layout + RBAC)
 // ============================================================================
 
 apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
@@ -32632,18 +32744,18 @@ apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'Your PostgreSQL RBAC policy does not permit viewing Dashboard.',
-        error_en: 'Your PostgreSQL RBAC policy does not permit viewing Dashboard.',
-        errorFa: 'پالیسی دسترسی شما مجوز مشاهده داشبورد را ندارد.',
+        ...buildBilingualApiError(
+          req,
+          'Your PostgreSQL RBAC policy does not permit viewing Dashboard.',
+          'پالیسی دسترسی شما مجوز مشاهده داشبورد را ندارد.'
+        ),
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
@@ -32678,9 +32790,12 @@ apiRouter.get('/dashboard/home/layout', async (req: Request, res: Response) => {
     console.error('[API /dashboard/home/layout GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to load Dashboard layout',
-      error_en: err?.message || 'Failed to load Dashboard layout',
-      errorFa: err?.message || 'خطا در بازیابی چیدمان داشبورد',
+      ...buildBilingualApiError(
+        req,
+        'Failed to load Dashboard layout',
+        'خطا در بازیابی چیدمان داشبورد',
+        err
+      ),
     });
   }
 });
@@ -32691,27 +32806,29 @@ apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'Dashboard permission denied.',
-        error_en: 'Dashboard permission denied.',
-        errorFa: 'عدم دسترسی به ذخیره داشبورد.',
+        ...buildBilingualApiError(
+          req,
+          'Dashboard permission denied.',
+          'عدم دسترسی به ذخیره داشبورد.'
+        ),
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
     if (!userKey) {
       return res.status(400).json({
         success: false,
-        error: 'Unable to resolve authenticated user key.',
-        error_en: 'Unable to resolve authenticated user key.',
-        errorFa: 'شناسه کاربری معتبر یافت نشد.',
+        ...buildBilingualApiError(
+          req,
+          'Unable to resolve authenticated user key.',
+          'شناسه کاربری معتبر یافت نشد.'
+        ),
       });
     }
 
@@ -32731,9 +32848,12 @@ apiRouter.put('/dashboard/home/layout', async (req: Request, res: Response) => {
     console.error('[API /dashboard/home/layout PUT error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to save Dashboard layout',
-      error_en: err?.message || 'Failed to save Dashboard layout',
-      errorFa: err?.message || 'خطا در ذخیره چیدمان داشبورد',
+      ...buildBilingualApiError(
+        req,
+        'Failed to save Dashboard layout',
+        'خطا در ذخیره چیدمان داشبورد',
+        err
+      ),
     });
   }
 });
@@ -32744,18 +32864,18 @@ apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) =
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'Dashboard permission denied.',
-        error_en: 'Dashboard permission denied.',
-        errorFa: 'عدم دسترسی به داشبورد.',
+        ...buildBilingualApiError(
+          req,
+          'Dashboard permission denied.',
+          'عدم دسترسی به داشبورد.'
+        ),
       });
     }
     const userKey = resolveHomeDashboardUserKey(user);
@@ -32773,9 +32893,12 @@ apiRouter.delete('/dashboard/home/layout', async (req: Request, res: Response) =
     console.error('[API /dashboard/home/layout DELETE error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to reset Dashboard layout',
-      error_en: err?.message || 'Failed to reset Dashboard layout',
-      errorFa: err?.message || 'خطا در بازنشانی چیدمان داشبورد',
+      ...buildBilingualApiError(
+        req,
+        'Failed to reset Dashboard layout',
+        'خطا در بازنشانی چیدمان داشبورد',
+        err
+      ),
     });
   }
 });
@@ -32787,18 +32910,18 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard) {
       return res.status(403).json({
         success: false,
-        error: 'Dashboard permission denied.',
-        error_en: 'Dashboard permission denied.',
-        errorFa: 'عدم دسترسی به تلمتری داشبورد.',
+        ...buildBilingualApiError(
+          req,
+          'Dashboard permission denied.',
+          'عدم دسترسی به تلمتری داشبورد.'
+        ),
       });
     }
 
@@ -32898,9 +33021,12 @@ apiRouter.post('/dashboard/home/telemetry', async (req: Request, res: Response) 
     console.error('[API /dashboard/home/telemetry POST error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to collect Dashboard telemetry',
-      error_en: err?.message || 'Failed to collect Dashboard telemetry',
-      errorFa: err?.message || 'خطا در دریافت داده‌های زنده داشبورد',
+      ...buildBilingualApiError(
+        req,
+        'Failed to collect Dashboard telemetry',
+        'خطا در دریافت داده‌های زنده داشبورد',
+        err
+      ),
     });
   }
 });
@@ -32911,18 +33037,18 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard || !permissions.canViewFortigateWidgets) {
       return res.status(403).json({
         success: false,
-        error: 'FortiGate widgets access denied by RBAC policy.',
-        error_en: 'FortiGate widgets access denied by RBAC policy.',
-        errorFa: 'عدم دسترسی به ویجت‌های فورتی‌گیت.',
+        ...buildBilingualApiError(
+          req,
+          'FortiGate widgets access denied by RBAC policy.',
+          'عدم دسترسی به ویجت‌های فورتی‌گیت.'
+        ),
       });
     }
     const connectors = await listHomeFortigateConnectors();
@@ -32934,9 +33060,12 @@ apiRouter.get('/dashboard/home/fortigate-connectors', async (req: Request, res: 
     console.error('[API /dashboard/home/fortigate-connectors GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to list FortiGate connectors',
-      error_en: err?.message || 'Failed to list FortiGate connectors',
-      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای FortiGate',
+      ...buildBilingualApiError(
+        req,
+        'Failed to list FortiGate connectors',
+        'خطا در دریافت لیست کانکتورهای FortiGate',
+        err
+      ),
     });
   }
 });
@@ -32947,18 +33076,18 @@ apiRouter.get('/dashboard/home/sdp-connectors', async (req: Request, res: Respon
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard || !permissions.canViewSdpWidgets) {
       return res.status(403).json({
         success: false,
-        error: 'ManageEngine ServiceDesk Plus widget access denied by RBAC policy.',
-        error_en: 'ManageEngine ServiceDesk Plus widget access denied by RBAC policy.',
-        errorFa: 'عدم دسترسی به ویجت ManageEngine ServiceDesk Plus.',
+        ...buildBilingualApiError(
+          req,
+          'ManageEngine ServiceDesk Plus widget access denied by RBAC policy.',
+          'عدم دسترسی به ویجت ManageEngine ServiceDesk Plus.'
+        ),
       });
     }
     const connectors = await listHomeSdpConnectors();
@@ -32970,9 +33099,12 @@ apiRouter.get('/dashboard/home/sdp-connectors', async (req: Request, res: Respon
     console.error('[API /dashboard/home/sdp-connectors GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
-      error_en: err?.message || 'Failed to list ManageEngine ServiceDesk Plus connectors',
-      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
+      ...buildBilingualApiError(
+        req,
+        'Failed to list ManageEngine ServiceDesk Plus connectors',
+        'خطا در دریافت لیست کانکتورهای ManageEngine ServiceDesk Plus',
+        err
+      ),
     });
   }
 });
@@ -32983,18 +33115,18 @@ apiRouter.get('/dashboard/home/imagicle-connectors', async (req: Request, res: R
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication is required.',
-        error_en: 'Authentication is required.',
-        errorFa: 'احراز هویت الزامی است.',
+        ...buildBilingualApiError(req, 'Authentication is required.', 'احراز هویت الزامی است.'),
       });
     }
     const permissions = resolveHomeDashboardPermissions(effectivePolicy, isSuperAdmin, user);
     if (!permissions.canViewHomeDashboard || !permissions.canViewImagicleWidgets) {
       return res.status(403).json({
         success: false,
-        error: 'Imagicle VoIP widget access denied by RBAC policy.',
-        error_en: 'Imagicle VoIP widget access denied by RBAC policy.',
-        errorFa: 'عدم دسترسی به ویجت‌های Imagicle VoIP.',
+        ...buildBilingualApiError(
+          req,
+          'Imagicle VoIP widget access denied by RBAC policy.',
+          'عدم دسترسی به ویجت‌های Imagicle VoIP.'
+        ),
       });
     }
     const connectors = await listHomeImagicleConnectors();
@@ -33006,9 +33138,12 @@ apiRouter.get('/dashboard/home/imagicle-connectors', async (req: Request, res: R
     console.error('[API /dashboard/home/imagicle-connectors GET error]', err);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Failed to list Imagicle connectors',
-      error_en: err?.message || 'Failed to list Imagicle connectors',
-      errorFa: err?.message || 'خطا در دریافت لیست کانکتورهای Imagicle',
+      ...buildBilingualApiError(
+        req,
+        'Failed to list Imagicle connectors',
+        'خطا در دریافت لیست کانکتورهای Imagicle',
+        err
+      ),
     });
   }
 });
