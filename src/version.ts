@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.590.0';
+export const APP_VERSION = '1.591.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.591.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن دکمه «مشاهده همه» و پنجره نمایشگر کامل تیکت‌های مرتبط در تمام جداول درصد درگیری، ماتریس، دپارتمان‌ها و کاربران پرتیکت',
+    title_en: 'Add "View All" Related Tickets Buttons & Interactive Drilldown Inspector Modal Across SDP Analytics Tables',
+    changes: [
+      'افزودن دکمه «مشاهده همه (تعداد)» در ستون نمونه تیکت‌های جدول درصد درگیری نیروها برای نمایش تمام تیکت‌های حل‌شده نیروی منتخب در دپارتمان‌های فعال.',
+      'افزودن دکمه «مشاهده همه (تعداد)» در ستون تیکت‌های جدول کاربران پرتیکت، جدول آمار دپارتمان‌ها و کارت تگ‌های پیگیری دسترسی و کلیک‌پذیر کردن سلول‌های ماتریس درصد درگیری.',
+      'ساخت مودال استاندارد نمایشگر تیکت‌های مرتبط با دکمه‌های بستن، مینیمایز در ToolsDock، تمام‌صفحه با حریم فوتر، فیلتر وضعیت/جستجو، خروجی CSV و باز کردن مستقیم جزئیات هر تیکت.'
+    ],
+    changes_en: [
+      'Added "View All (Count)" buttons next to sample ticket IDs in the Technician Involvement table to inspect every resolved ticket matching the selected departments.',
+      'Added "View All (Count)" drilldown triggers in the Top Requesters, Department Volumes, Access Follow-Up Tags tables, and interactive percentage cells inside the Staff × Department Matrix.',
+      'Built ManageEngineSdpRelatedTicketsModal compliant with Universal Modal standards (triad Close/Minimize/Fullscreen controls, ToolsDock integration, bottom-8 clearance, search & status filter, CSV export, and ticket drawer opening).'
+    ]
+  },
   {
     version: '1.590.0',
     releaseDate: '2026-12-10',

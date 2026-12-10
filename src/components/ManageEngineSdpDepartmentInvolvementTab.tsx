@@ -22,6 +22,10 @@ import {
   SdpDeptInvolvementTicketCompact,
 } from '../types';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import {
+  ManageEngineSdpRelatedTicketsModal,
+  SdpRelatedTicketsModalDescriptor,
+} from './ManageEngineSdpRelatedTicketsModal';
 
 interface ManageEngineSdpDepartmentInvolvementTabProps {
   report: SdpDepartmentInvolvementReportPayload | null;
@@ -112,6 +116,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   const [topRequesterLimit, setTopRequesterLimit] = useState<number>(10);
   const [issuesScope, setIssuesScope] = useState<'scope' | 'top10'>('scope');
   const [expandedTechKey, setExpandedTechKey] = useState<string | null>(null);
+  const [activeRelatedModal, setActiveRelatedModal] =
+    useState<SdpRelatedTicketsModalDescriptor | null>(null);
 
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200'
@@ -179,6 +185,100 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     setSelectedDepartments((prev) =>
       prev.includes(deptName) ? prev.filter((x) => x !== deptName) : [...prev, deptName]
     );
+  };
+
+  const openTechResolvedTicketsModal = (
+    techName: string,
+    isUnassigned: boolean,
+    specificDept?: string
+  ) => {
+    if (!report) return;
+    const deptSet = specificDept
+      ? new Set([specificDept])
+      : selectedDepartments.length > 0
+      ? new Set(selectedDepartments)
+      : null;
+
+    const matching = report.tickets.filter((tk) => {
+      if (!tk.isClosed) return false;
+      if (isUnassigned) {
+        if (!tk.isUnassigned) return false;
+      } else if (tk.technicianName !== techName) {
+        return false;
+      }
+      if (deptSet && !deptSet.has(tk.department)) return false;
+      return true;
+    });
+
+    const techDisplay = formatTechLabel(techName, isUnassigned);
+    const deptText = specificDept
+      ? formatDeptLabel(specificDept, specificDept === UNSPECIFIED_DEPT_TOKEN)
+      : selectedDepartments.length > 0
+      ? selectedDepartments
+          .map((d) => formatDeptLabel(d, d === UNSPECIFIED_DEPT_TOKEN))
+          .join('، ')
+      : isEn
+      ? 'All Departments'
+      : 'همه دپارتمان‌ها';
+
+    setActiveRelatedModal({
+      id: `tech_${techName}_${specificDept || 'scope'}`,
+      titleEn: `Resolved Tickets — ${techDisplay}`,
+      titleFa: `تیکت‌های حل‌شده توسط ${techDisplay}`,
+      subtitleEn: `Departments: ${deptText} · ${matching.length} resolved ticket(s)`,
+      subtitleFa: `دپارتمان: ${deptText} · ${fmt(matching.length)} تیکت حل‌شده`,
+      tickets: matching,
+    });
+  };
+
+  const openDepartmentTicketsModal = (deptName: string, isUnspecified?: boolean) => {
+    if (!report) return;
+    const matching = report.tickets.filter((tk) => tk.department === deptName);
+    const label = formatDeptLabel(deptName, isUnspecified);
+    setActiveRelatedModal({
+      id: `dept_${deptName}`,
+      titleEn: `Department Tickets — ${label}`,
+      titleFa: `تمامی تیکت‌های دپارتمان ${label}`,
+      subtitleEn: `${matching.length} ticket(s) submitted in the active timeframe`,
+      subtitleFa: `${fmt(matching.length)} تیکت ثبت‌شده توسط این دپارتمان در بازه زمانی انتخاب‌شده`,
+      tickets: matching,
+    });
+  };
+
+  const openRequesterTicketsModal = (requesterKey: string, requesterName: string) => {
+    if (!report) return;
+    const matching = scopedTicketsForRequesters.filter(
+      (tk) => tk.requesterKey === requesterKey
+    );
+    setActiveRelatedModal({
+      id: `req_${requesterKey}`,
+      titleEn: `Tickets Submitted by ${requesterName}`,
+      titleFa: `تمامی تیکت‌های ثبت‌شده توسط ${requesterName}`,
+      subtitleEn: `${matching.length} ticket(s) in the active scope`,
+      subtitleFa: `${fmt(matching.length)} تیکت ثبت‌شده توسط این کاربر در محدوده جدول`,
+      tickets: matching,
+    });
+  };
+
+  const openTagTicketsModal = (tagName: string) => {
+    if (!report) return;
+    const topKeys = new Set(top10Requesters.map((r) => r.requesterKey));
+    const base =
+      issuesScope === 'top10'
+        ? scopedTicketsForRequesters.filter((tk) => topKeys.has(tk.requesterKey))
+        : scopedTicketsForRequesters;
+    const tagLower = tagName.toLowerCase();
+    const matching = base.filter((tk) =>
+      tk.tags.some((t) => t.toLowerCase() === tagLower)
+    );
+    setActiveRelatedModal({
+      id: `tag_${tagName}`,
+      titleEn: `Access Follow-Up Tag — ${tagName}`,
+      titleFa: `تمامی تیکت‌های با تگ پیگیری دسترسی: ${tagName}`,
+      subtitleEn: `${matching.length} matching ticket(s)`,
+      subtitleFa: `${fmt(matching.length)} تیکت دارای تگ «${tagName}»`,
+      tickets: matching,
+    });
   };
 
   // Compute interactive Technician x Department Involvement rows from real live tickets
@@ -1459,8 +1559,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                             </td>
 
                             <td className="py-3 px-3 text-[11px] font-mono">
-                              <div className="flex flex-wrap gap-1.5 max-w-[180px]">
-                                {row.selectedTicketsIds.slice(0, 6).map((id) => (
+                              <div className="flex flex-wrap items-center gap-1.5 max-w-[230px]">
+                                {row.selectedTicketsIds.slice(0, 4).map((id) => (
                                   <button
                                     key={`${row.technicianName}-${id}`}
                                     type="button"
@@ -1470,9 +1570,32 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                                     #{id}
                                   </button>
                                 ))}
-                                {row.selectedTicketsIds.length === 0 && (
-                                  <span className={textMuted}>—</span>
+                                {row.resolvedInSelectedDepts > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openTechResolvedTicketsModal(
+                                        row.technicianName,
+                                        row.isUnassigned
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-sans text-[10px] font-semibold transition cursor-pointer ${
+                                      isLightMode
+                                        ? 'bg-teal-50 border-teal-200 text-teal-700 hover:bg-teal-100'
+                                        : 'bg-teal-950/60 border-teal-500/30 text-teal-300 hover:bg-teal-900/60'
+                                    }`}
+                                  >
+                                    <span>
+                                      {isEn
+                                        ? `View All (${row.resolvedInSelectedDepts})`
+                                        : `مشاهده همه (${fmt(row.resolvedInSelectedDepts)})`}
+                                    </span>
+                                  </button>
                                 )}
+                                {row.resolvedInSelectedDepts === 0 &&
+                                  row.selectedTicketsIds.length === 0 && (
+                                    <span className={textMuted}>—</span>
+                                  )}
                               </div>
                             </td>
                           </tr>
@@ -1621,20 +1744,33 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                                 className="py-2.5 px-3 text-end whitespace-nowrap"
                               >
                                 {hit && hit.resolvedCount > 0 ? (
-                                  <span
-                                    className={
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openTechResolvedTicketsModal(
+                                        row.technicianName,
+                                        row.isUnassigned,
+                                        md.name
+                                      )
+                                    }
+                                    title={
+                                      isEn
+                                        ? `View ${hit.resolvedCount} resolved ticket(s)`
+                                        : `مشاهده ${fmt(hit.resolvedCount)} تیکت حل‌شده`
+                                    }
+                                    className={`hover:underline cursor-pointer ${
                                       pctVal >= 25
                                         ? 'text-teal-500 font-bold'
                                         : pctVal >= 10
                                         ? 'text-sky-500 font-semibold'
                                         : textPrimary
-                                    }
+                                    }`}
                                   >
                                     {fmt(pctVal, 1)}%{' '}
                                     <span className={`text-[10px] font-normal ${textMuted}`}>
                                       ({fmt(hit.resolvedCount)})
                                     </span>
-                                  </span>
+                                  </button>
                                 ) : (
                                   <span className={textMuted}>0%</span>
                                 )}
@@ -1750,7 +1886,18 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                           </button>
                         </td>
                         <td className={`py-2.5 px-3 text-end font-mono tabular-nums font-bold ${textPrimary}`}>
-                          {fmt(d.totalSubmittedCount)}
+                          <button
+                            type="button"
+                            onClick={() => openDepartmentTicketsModal(d.department, d.isUnspecified)}
+                            title={
+                              isEn
+                                ? `View all ${d.totalSubmittedCount} tickets from this department`
+                                : `مشاهده تمام ${fmt(d.totalSubmittedCount)} تیکت این دپارتمان`
+                            }
+                            className="inline-flex items-center gap-1.5 font-mono font-bold text-sky-500 hover:underline cursor-pointer"
+                          >
+                            <span>{fmt(d.totalSubmittedCount)}</span>
+                          </button>
                         </td>
                         <td className="py-2.5 px-3 text-end font-mono tabular-nums min-w-[110px]">
                           <div className="inline-flex items-center gap-2 justify-end">
@@ -2003,8 +2150,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-[11px] font-mono">
-                          <div className="flex flex-wrap gap-1 max-w-[120px]">
-                            {req.sampleTicketIds.slice(0, 4).map((id) => (
+                          <div className="flex flex-wrap items-center gap-1 max-w-[190px]">
+                            {req.sampleTicketIds.slice(0, 3).map((id) => (
                               <button
                                 key={`${req.requesterKey}-${id}`}
                                 type="button"
@@ -2014,6 +2161,23 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                                 #{id}
                               </button>
                             ))}
+                            {req.totalSubmittedCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openRequesterTicketsModal(req.requesterKey, req.requesterName)
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-sans text-[10px] font-semibold transition cursor-pointer ${
+                                  isLightMode
+                                    ? 'bg-teal-50 border-teal-200 text-teal-700 hover:bg-teal-100'
+                                    : 'bg-teal-950/60 border-teal-500/30 text-teal-300 hover:bg-teal-900/60'
+                                }`}
+                              >
+                                {isEn
+                                  ? `View All (${req.totalSubmittedCount})`
+                                  : `مشاهده همه (${fmt(req.totalSubmittedCount)})`}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2163,7 +2327,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
 
                         {tg.sampleTicketIds.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                            {tg.sampleTicketIds.slice(0, 6).map((id) => (
+                            {tg.sampleTicketIds.slice(0, 5).map((id) => (
                               <button
                                 key={`${tg.tagName}-${id}`}
                                 type="button"
@@ -2173,6 +2337,21 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                                 #{id}
                               </button>
                             ))}
+                            {tg.totalCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => openTagTicketsModal(tg.tagName)}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-sans text-[10px] font-semibold transition cursor-pointer ${
+                                  isLightMode
+                                    ? 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+                                    : 'bg-sky-950/60 border-sky-500/30 text-sky-300 hover:bg-sky-900/60'
+                                }`}
+                              >
+                                {isEn
+                                  ? `View All (${tg.totalCount})`
+                                  : `مشاهده همه (${fmt(tg.totalCount)})`}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2184,6 +2363,15 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
           </div>
         </>
       )}
+
+      <ManageEngineSdpRelatedTicketsModal
+        descriptor={activeRelatedModal}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        tagColors={report?.tagColors || {}}
+        onClose={() => setActiveRelatedModal(null)}
+        onOpenTicketById={onOpenTicketById}
+      />
     </div>
   );
 };
