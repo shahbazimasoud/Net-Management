@@ -10797,6 +10797,7 @@ export type ManageEngineSdpDateRangePreset =
   | '7d'
   | '14d'
   | '30d'
+  | '60d'
   | '90d'
   | '180d'
   | '1y'
@@ -11312,6 +11313,10 @@ export interface SdpUserTicketHistoryPayload {
   generatedAt: string;
   latencyMs: number;
   query: string;
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  rangeStartIso: string | null;
+  rangeEndIso: string | null;
+  allTimeTotalMatched: number;
   matchedUsers: SdpUserDirectoryEntry[];
   selectedUser: SdpUserDirectoryEntry | null;
   assignedAssets: SdpUserAssetCompact[];

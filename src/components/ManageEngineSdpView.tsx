@@ -131,6 +131,7 @@ const VALID_DATE_RANGE_PRESETS = new Set<ManageEngineSdpDateRangePreset>([
   '7d',
   '14d',
   '30d',
+  '60d',
   '90d',
   '180d',
   '1y',
@@ -158,6 +159,8 @@ function computeClientDateBounds(
     minDateMs = nowMs - 14 * 86_400_000;
   } else if (f.dateRangePreset === '30d') {
     minDateMs = nowMs - 30 * 86_400_000;
+  } else if (f.dateRangePreset === '60d') {
+    minDateMs = nowMs - 60 * 86_400_000;
   } else if (f.dateRangePreset === '90d') {
     minDateMs = nowMs - 90 * 86_400_000;
   } else if (f.dateRangePreset === '180d') {
@@ -2851,6 +2854,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                   <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
                   <option value="14d">{isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}</option>
                   <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
+                  <option value="60d">{isEn ? 'Last 60 Days' : '۶۰ روز گذشته'}</option>
                   <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
                   <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
                   <option value="1y">{isEn ? 'Last 1 Year' : 'یک سال گذشته'}</option>

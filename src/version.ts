@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.596.0';
+export const APP_VERSION = '1.597.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.597.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن فیلتر بازه زمانی در جستجوی جامع تیکت‌های کاربر (ManageEngine SDP)',
+    title_en: 'Add Timeframe Range Selector to ManageEngine SDP User Ticket History',
+    changes: [
+      'افزودن بازه‌های زمانی امروز، دیروز، ۷ روز، ۱۴ روز، ۳۰ روز، ۶۰ روز، ۹۰ روز، ۱۸۰ روز، ۱ سال گذشته و «از ابتدا تا امروز» به تب جستجوی تیکت‌های کاربر.',
+      'محاسبه دقیق شاخص‌های کل، نمودارها، تاخیر ارسال و تایید و خروجی HTML/CSV بر اساس بازه زمانی انتخاب‌شده از داده‌های زنده سرور.',
+      'پشتیبانی از بازه «۶۰ روز گذشته» در ساختار فیلترهای زمانی ManageEngine ServiceDesk Plus.'
+    ],
+    changes_en: [
+      'Added Today, Yesterday, Last 7d, 14d, 30d, 60d, 90d, 180d, 1y, and All-Time range presets to User Ticket History.',
+      'Scoped lifecycle KPIs, analytical charts, delay thresholds, and CSV/HTML exports strictly to live tickets within the chosen timeframe.',
+      'Added Last 60 Days support across ManageEngine ServiceDesk Plus report presets.'
+    ]
+  },
   {
     version: '1.596.0',
     releaseDate: '2026-12-10',

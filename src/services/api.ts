@@ -15732,6 +15732,9 @@ export async function fetchManageEngineSdpUserTicketHistory(payload: {
   requesterId?: string;
   requesterEmail?: string;
   requesterName?: string;
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
   forceRefresh?: boolean;
 }): Promise<{ success: boolean; report: SdpUserTicketHistoryPayload }> {
   const res = await fetchWithRetry(

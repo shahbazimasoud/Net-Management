@@ -4587,6 +4587,9 @@ export async function fetchSdpUserTicketHistory(params: {
   requesterId?: string;
   requesterEmail?: string;
   requesterName?: string;
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
   forceRefresh?: boolean;
 }): Promise<SdpUserTicketHistoryPayload> {
   const startedAt = Date.now();
@@ -4608,6 +4611,16 @@ export async function fetchSdpUserTicketHistory(params: {
       'لطفاً نام یا ایمیل کاربر را برای جستجوی تیکت‌ها وارد کنید.'
     );
   }
+
+  const effectivePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || 'all';
+  const dateWin =
+    effectivePreset === 'all'
+      ? { minDateMs: null, maxDateMs: null, presetDays: null }
+      : resolveReportDateWindow({
+          dateRangePreset: effectivePreset,
+          clientRangeStartMs: params.clientRangeStartMs,
+          clientRangeEndMs: params.clientRangeEndMs,
+        });
 
   const OVERALL_DEADLINE_MS = 55_000;
   const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
@@ -5096,9 +5109,22 @@ export async function fetchSdpUserTicketHistory(params: {
     hasHistoryData: boolean;
   }> = [];
 
+  let allTimeTotalMatched = 0;
+  let firstMatchedTicketForProfile: SdpTicketItem | null = null;
+
   for (const r of rawMatchedMap.values()) {
     const tk = normalizeSdpTicket(r);
     if (!tk.id) continue;
+    allTimeTotalMatched++;
+    if (!firstMatchedTicketForProfile) {
+      firstMatchedTicketForProfile = tk;
+    }
+    if (dateWin.minDateMs !== null && (!tk.createdAtMs || tk.createdAtMs < dateWin.minDateMs)) {
+      continue;
+    }
+    if (dateWin.maxDateMs !== null && (!tk.createdAtMs || tk.createdAtMs > dateWin.maxDateMs)) {
+      continue;
+    }
     const tagObjs = tk.tags || [];
     for (const tg of tagObjs) {
       if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
@@ -5963,8 +5989,8 @@ export async function fetchSdpUserTicketHistory(params: {
 
   // Fill selectedUser fallback from first matching ticket if requester directory had no entry
   let resolvedProfile: SdpUserDirectoryEntry | null = selectedUser;
-  if (!resolvedProfile && normalizedRows.length > 0) {
-    const firstTk = normalizedRows[0].tk;
+  if (!resolvedProfile && (normalizedRows.length > 0 || firstMatchedTicketForProfile)) {
+    const firstTk = normalizedRows[0]?.tk || firstMatchedTicketForProfile!;
     resolvedProfile = {
       id: firstTk.requester?.id || '',
       name: firstTk.requester?.name || cleanQuery,
@@ -6258,6 +6284,10 @@ export async function fetchSdpUserTicketHistory(params: {
     generatedAt: new Date().toISOString(),
     latencyMs: Math.max(1, Date.now() - startedAt),
     query: cleanQuery,
+    dateRangePreset: effectivePreset,
+    rangeStartIso: dateWin.minDateMs ? new Date(dateWin.minDateMs).toISOString() : null,
+    rangeEndIso: dateWin.maxDateMs ? new Date(dateWin.maxDateMs).toISOString() : null,
+    allTimeTotalMatched,
     matchedUsers: matchedUsers.slice(0, 25),
     selectedUser: resolvedProfile,
     assignedAssets,
@@ -9212,6 +9242,8 @@ function resolveReportDateWindow(params: {
           ? 14
           : dateRangePreset === '30d'
           ? 30
+          : dateRangePreset === '60d'
+          ? 60
           : dateRangePreset === '90d'
           ? 90
           : dateRangePreset === '180d'
@@ -9241,6 +9273,8 @@ function resolveReportDateWindow(params: {
       return { minDateMs: nowMs - 14 * 86_400_000, maxDateMs: null, presetDays: 14 };
     case '30d':
       return { minDateMs: nowMs - 30 * 86_400_000, maxDateMs: null, presetDays: 30 };
+    case '60d':
+      return { minDateMs: nowMs - 60 * 86_400_000, maxDateMs: null, presetDays: 60 };
     case '90d':
       return { minDateMs: nowMs - 90 * 86_400_000, maxDateMs: null, presetDays: 90 };
     case '180d':

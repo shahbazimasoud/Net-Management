@@ -41,6 +41,8 @@ export function getDatePresetLabel(
       return isEn ? 'Last 14 Days' : '۱۴ روز گذشته';
     case '30d':
       return isEn ? 'Last 30 Days' : '۳۰ روز گذشته';
+    case '60d':
+      return isEn ? 'Last 60 Days' : '۶۰ روز گذشته';
     case '90d':
       return isEn ? 'Last 90 Days' : '۹۰ روز گذشته';
     case '180d':

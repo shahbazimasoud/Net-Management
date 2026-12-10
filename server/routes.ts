@@ -33440,6 +33440,29 @@ apiRouter.post(
         connectorId = list[0].id;
       }
 
+      const validPresets = new Set([
+        'all',
+        'today',
+        'yesterday',
+        '7d',
+        '14d',
+        '30d',
+        '60d',
+        '90d',
+        '180d',
+        '1y',
+      ]);
+      const rawPreset = String(body.dateRangePreset || 'all').trim();
+      const dateRangePreset = (validPresets.has(rawPreset) ? rawPreset : 'all') as any;
+      const clientRangeStartMs =
+        typeof body.clientRangeStartMs === 'number' && Number.isFinite(body.clientRangeStartMs)
+          ? body.clientRangeStartMs
+          : null;
+      const clientRangeEndMs =
+        typeof body.clientRangeEndMs === 'number' && Number.isFinite(body.clientRangeEndMs)
+          ? body.clientRangeEndMs
+          : null;
+
       const report = await fetchSdpUserTicketHistory({
         connectorId,
         userQuery: typeof body.userQuery === 'string' ? body.userQuery.trim().slice(0, 120) : '',
@@ -33453,6 +33476,9 @@ apiRouter.post(
           typeof body.requesterName === 'string'
             ? body.requesterName.trim().slice(0, 120)
             : undefined,
+        dateRangePreset,
+        clientRangeStartMs,
+        clientRangeEndMs,
         forceRefresh: Boolean(body.forceRefresh),
       });
 

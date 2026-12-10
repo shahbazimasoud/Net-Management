@@ -38,10 +38,16 @@ import {
   fetchManageEngineSdpUserTicketHistory,
 } from '../services/api';
 import {
+  ManageEngineSdpDateRangePreset,
   SdpUserDirectoryEntry,
   SdpUserTicketHistoryPayload,
   SdpUserTicketRow,
 } from '../types';
+import {
+  computeSdpClientDateBounds,
+  getSdpPresetLabel,
+  SDP_TIMEFRAME_PRESETS,
+} from '../utils/sdpDatePresets';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 
 export interface ManageEngineSdpUserHistoryTabProps {
@@ -113,6 +119,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
   initialSearchRequest,
 }) => {
   const [searchInput, setSearchInput] = useState('');
+  const [dateRangePreset, setDateRangePreset] = useState<ManageEngineSdpDateRangePreset>('all');
   const [directoryUsers, setDirectoryUsers] = useState<SdpUserDirectoryEntry[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -258,10 +265,17 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     async (opts: {
       query: string;
       user?: SdpUserDirectoryEntry;
+      presetOverride?: ManageEngineSdpDateRangePreset;
       forceRefresh?: boolean;
     }) => {
       const cleanQuery = (opts.query || opts.user?.name || opts.user?.email || '').trim();
       if (!connectorId || !cleanQuery) return;
+
+      const activePreset = opts.presetOverride ?? dateRangePreset;
+      const bounds =
+        activePreset === 'all'
+          ? { minDateMs: null, maxDateMs: null }
+          : computeSdpClientDateBounds(activePreset);
 
       const seq = ++requestSeqRef.current;
       setLoading(true);
@@ -275,6 +289,9 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           requesterId: opts.user?.id || undefined,
           requesterEmail: opts.user?.email || undefined,
           requesterName: opts.user?.name || undefined,
+          dateRangePreset: activePreset,
+          clientRangeStartMs: bounds.minDateMs,
+          clientRangeEndMs: bounds.maxDateMs,
           forceRefresh: opts.forceRefresh,
         });
         if (seq !== requestSeqRef.current) return;
@@ -297,7 +314,22 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
         }
       }
     },
-    [connectorId, isEn]
+    [connectorId, dateRangePreset, isEn]
+  );
+
+  const handleChangeTimeframe = useCallback(
+    (nextPreset: ManageEngineSdpDateRangePreset) => {
+      setDateRangePreset(nextPreset);
+      const q = report?.query || searchInput.trim();
+      if (report && q) {
+        void runUserSearch({
+          query: q,
+          user: report.selectedUser || undefined,
+          presetOverride: nextPreset,
+        });
+      }
+    },
+    [report, searchInput, runUserSearch]
   );
 
   // Trigger external jump requests (e.g., clicking a requester from Department Involvement tab)
@@ -555,9 +587,10 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     if (!report) return;
     const dir = isEn ? 'ltr' : 'rtl';
     const userDisplay = report.selectedUser?.name || report.query;
+    const timeframeText = getSdpPresetLabel(report.dateRangePreset || dateRangePreset, isEn);
     const title = isEn
-      ? `All-Time Ticket History — ${userDisplay}`
-      : `گزارش کامل سوابق تیکت کاربر — ${userDisplay}`;
+      ? `Ticket History (${timeframeText}) — ${userDisplay}`
+      : `گزارش سوابق تیکت کاربر (${timeframeText}) — ${userDisplay}`;
     const la = report.lifecycleAnalytics;
 
     const assetsHtml = report.assignedAssets.length
@@ -652,6 +685,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
   <h1>${escapeHtmlSafe(title)}</h1>
   <div class="meta">
     ${escapeHtmlSafe(report.connector.name)} · ${escapeHtmlSafe(report.connector.baseUrl)} ·
+    <strong>${escapeHtmlSafe(isEn ? 'Timeframe:' : 'بازه زمانی:')}</strong> ${escapeHtmlSafe(timeframeText)} ·
     ${escapeHtmlSafe(isEn ? 'Generated:' : 'زمان تولید گزارش:')} ${escapeHtmlSafe(new Date(report.generatedAt).toLocaleString(isEn ? 'en-US' : 'fa-IR'))}
   </div>
   ${
@@ -930,7 +964,13 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               <Search className="w-4 h-4" />
             )}
             <span>
-              {isEn ? 'Search All Tickets to Date' : 'جستجوی کل تیکت‌ها تا امروز'}
+              {dateRangePreset === 'all'
+                ? isEn
+                  ? 'Search All Tickets to Date'
+                  : 'جستجوی کل تیکت‌ها تا امروز'
+                : isEn
+                ? `Search (${getSdpPresetLabel(dateRangePreset, true)})`
+                : `جستجو (${getSdpPresetLabel(dateRangePreset, false)})`}
             </span>
           </button>
 
@@ -956,6 +996,51 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
             </button>
           )}
         </form>
+
+        {/* Timeframe Selector Bar (All / Today / Yesterday / 7d / 14d / 30d / 60d / 90d / 180d / 1y) */}
+        <div
+          className={`rounded-lg border p-2.5 flex flex-wrap items-center gap-2 ${subSurfaceBg}`}
+        >
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Calendar className="w-4 h-4 text-teal-500" />
+            <span className={`text-xs font-bold ${textPrimary}`}>
+              {isEn ? 'Timeframe:' : 'بازه زمانی جستجو:'}
+            </span>
+            <FieldInfoTooltip
+              isEn={isEn}
+              isLightMode={isLightMode}
+              title={isEn ? 'User Ticket Timeframe Filter' : 'فیلتر بازه زمانی تیکت‌های کاربر'}
+              infoWhatEn="Restricts all retrieved tickets, lifecycle charts, approval delay metrics, and recurring tags for the selected user to the chosen date window."
+              infoWhatFa="تمامی تیکت‌ها، نمودارها، میانگین‌های پاسخ‌گویی، تاخیر تاییدیه‌ها و تگ‌های کاربر را دقیقاً در بازه زمانی انتخاب‌شده محاسبه و فیلتر می‌کند."
+              infoWhyEn="Useful for comparing recent workload (today, yesterday, last 7/14/30/60 days) against 6-month or 1-year historical trends."
+              infoWhyFa="برای بررسی وضعیت اخیر کاربر (امروز، دیروز، ۷ تا ۶۰ روز گذشته) و مقایسه آن با عملکرد ۹۰ روزه، ۶ ماهه یا ۱ ساله بسیار کاربردی است."
+              infoExampleEn="Select 'Last 30 Days' or 'Last 60 Days' to audit recent user issues."
+              infoExampleFa="بازه «۳۰ روز گذشته» یا «۶۰ روز گذشته» را بزنید تا تیکت‌های ثبت‌شده کاربر در آن دوره فوراً نمایش داده شود."
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {SDP_TIMEFRAME_PRESETS.map((p) => {
+              const active = dateRangePreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleChangeTimeframe(p.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                    active
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : isLightMode
+                      ? 'bg-white border border-slate-200 text-slate-700 hover:bg-teal-50 hover:border-teal-300'
+                      : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {isEn ? p.labelEn : p.labelFa}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {directoryError && (
           <div className="text-[11px] text-amber-500 flex items-center gap-1.5">
@@ -1156,6 +1241,30 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
 
               <div className={`flex flex-wrap items-center gap-2 text-[11px] font-mono ${textMuted}`}>
                 <span
+                  className={`px-2.5 py-1 rounded-lg border font-sans ${
+                    report.dateRangePreset && report.dateRangePreset !== 'all'
+                      ? isLightMode
+                        ? 'bg-teal-50 border-teal-200 text-teal-800'
+                        : 'bg-teal-950/50 border-teal-500/40 text-teal-200'
+                      : isLightMode
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-slate-950 border-slate-800'
+                  }`}
+                >
+                  {isEn ? 'Window:' : 'بازه:'}{' '}
+                  <strong>{getSdpPresetLabel(report.dateRangePreset || dateRangePreset, isEn)}</strong>
+                  {report.dateRangePreset &&
+                    report.dateRangePreset !== 'all' &&
+                    typeof report.allTimeTotalMatched === 'number' &&
+                    report.allTimeTotalMatched >= report.totalFound && (
+                      <span className="opacity-80">
+                        {' '}
+                        ({fmt(report.totalFound)} / {fmt(report.allTimeTotalMatched)}{' '}
+                        {isEn ? 'all-time' : 'کل'})
+                      </span>
+                    )}
+                </span>
+                <span
                   className={`px-2.5 py-1 rounded-lg border ${
                     isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'
                   }`}
@@ -1198,13 +1307,25 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               }`}
             >
               <div className={`text-[11px] font-medium ${textMuted}`}>
-                {isEn ? 'Total Tickets Submitted' : 'کل تیکت‌ها تا امروز'}
+                {report.dateRangePreset && report.dateRangePreset !== 'all'
+                  ? isEn
+                    ? `Tickets (${getSdpPresetLabel(report.dateRangePreset, true)})`
+                    : `تیکت‌های بازه (${getSdpPresetLabel(report.dateRangePreset, false)})`
+                  : isEn
+                  ? 'Total Tickets Submitted'
+                  : 'کل تیکت‌ها تا امروز'}
               </div>
               <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${textPrimary}`}>
                 {fmt(report.summary.totalTickets)}
               </div>
               <div className={`text-[10px] mt-0.5 ${textMuted}`}>
-                {report.summary.activeDaysSpan > 0
+                {report.dateRangePreset &&
+                report.dateRangePreset !== 'all' &&
+                typeof report.allTimeTotalMatched === 'number'
+                  ? isEn
+                    ? `Of ${fmt(report.allTimeTotalMatched)} all-time`
+                    : `از مجموع ${fmt(report.allTimeTotalMatched)} تیکت`
+                  : report.summary.activeDaysSpan > 0
                   ? isEn
                     ? `Across ${fmt(report.summary.activeDaysSpan)} days`
                     : `در بازه ${fmt(report.summary.activeDaysSpan)} روز`
