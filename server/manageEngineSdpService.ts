@@ -378,6 +378,7 @@ const reportTicketEnrichCache = new Map<
   string,
   {
     expiresAt: number;
+    sourceUpdatedAtMs?: number | null;
     resolvedAtMs: number | null;
     firstResponseAtMs: number | null;
     firstStatusChangeAtMs: number | null;
@@ -387,6 +388,7 @@ const reportTicketEnrichCache = new Map<
     worklogsByTech: Array<{ techName: string; techId: string; entries: number; durationMs: number }>;
     isReopened: boolean;
     reopenedCount: number;
+    reopenedAtMs?: number | null;
     surveySentiment: 'satisfied' | 'dissatisfied' | 'neutral' | 'none';
     surveyRating: number | null;
     surveyRatingMax: number | null;
@@ -11847,7 +11849,7 @@ export async function fetchSdpCompetitiveDataset(params: {
     hasMore = false;
   }
 
-  const SCAN_STOP_AT = startedAt + (params.enrichLevel === 'none' ? 11_000 : 14_000);
+  const SCAN_STOP_AT = startedAt + (params.enrichLevel === 'none' ? 12_500 : 16_500);
   const PAGE_BATCH = 3;
   let nextPage = 2;
 
@@ -11960,6 +11962,15 @@ export async function fetchSdpCompetitiveDataset(params: {
 
   const rawById = new Map<string, any>();
   const normalizedItems: SdpTicketItem[] = [];
+  rawRequests.sort((a, b) => {
+    const tA = extractRowLastTouchMs(a) ?? 0;
+    const tB = extractRowLastTouchMs(b) ?? 0;
+    if (tB !== tA) return tB - tA;
+    return String(b?.id ?? b?.workorderid ?? '').localeCompare(String(a?.id ?? a?.workorderid ?? ''));
+  });
+  const nowCheckMs = Date.now();
+  const ticketCacheFreshness = new Map<string, { fresh: boolean; hasHistory: boolean }>();
+
   for (const r of rawRequests) {
     const item = normalizeSdpTicket(r);
     if (!item.id) continue;
@@ -11985,11 +11996,19 @@ export async function fetchSdpCompetitiveDataset(params: {
       Boolean(r?.reopened_by) ||
       /(reopen|بازگشایی)/i.test(item.status.name);
 
-    const cached = !params.forceRefresh
-      ? reportTicketEnrichCache.get(`${connector.id}::${item.id}`)
-      : null;
+    const sourceTouchMs = item.lastUpdatedAtMs ?? item.createdAtMs ?? 0;
+    const cached = reportTicketEnrichCache.get(`${connector.id}::${item.id}`);
+    const canReuseCached = Boolean(
+      cached &&
+        cached.expiresAt > nowCheckMs &&
+        (!params.forceRefresh || (cached.sourceUpdatedAtMs ?? -1) === sourceTouchMs)
+    );
+    ticketCacheFreshness.set(item.id, {
+      fresh: canReuseCached,
+      hasHistory: Boolean(cached?.hasHistoryApiData),
+    });
 
-    if (cached && cached.expiresAt > Date.now()) {
+    if (canReuseCached && cached) {
       if (cached.resolvedAtMs && !resolvedMap.has(item.id)) {
         resolvedMap.set(item.id, cached.resolvedAtMs);
       }
@@ -12000,7 +12019,7 @@ export async function fetchSdpCompetitiveDataset(params: {
         reopenMap.set(item.id, {
           isReopened: true,
           count: Math.max(1, inlineReopenCount, cached.reopenedCount || 0),
-          reopenedAtMs: reopenTs ?? item.lastUpdatedAtMs ?? item.createdAtMs,
+          reopenedAtMs: reopenTs ?? cached.reopenedAtMs ?? item.lastUpdatedAtMs ?? item.createdAtMs,
         });
       }
     } else if (inlineReopened) {
@@ -12032,16 +12051,30 @@ export async function fetchSdpCompetitiveDataset(params: {
         headers: { Accept: SDP_ACCEPT_HEADER },
         timeoutMs: Math.min(4000, Math.max(1500, deadlineAt - Date.now() - 3500)),
       });
-      if (
-        rResp?.ok &&
-        !extractSdpResponseError(rResp.data, rResp.httpCode, rResp.rawText) &&
-        Array.isArray(rResp.data?.requests)
-      ) {
+      const rErr = extractSdpResponseError(rResp?.data, rResp?.httpCode || 0, rResp?.rawText);
+      if (!rResp?.ok || rErr || !Array.isArray(rResp?.data?.requests)) {
+        if (rResp && ([400, 404, 406].includes(rResp.httpCode) || rErr)) {
+          probeState.reopenCriteriaSupported = false;
+        }
+      } else {
         const rRows: any[] = rResp.data.requests;
         const anyExplicitFalse = rRows.some(
           (r) => r?.is_reopened === false || String(r?.is_reopened || '').toLowerCase() === 'false'
         );
-        if (!anyExplicitFalse) {
+        const allExplicitTrue =
+          rRows.length > 0 &&
+          rRows.every(
+            (r) =>
+              r?.is_reopened === true ||
+              String(r?.is_reopened || '').toLowerCase() === 'true' ||
+              Number(r?.reopen_count || 0) > 0
+          );
+        const strictSubset =
+          rRows.length === 0 ||
+          (rawRequests.length > 1 && rRows.length < rawRequests.length && rRows.length < totalAvailableInSdp);
+        if (anyExplicitFalse || (!allExplicitTrue && !strictSubset)) {
+          probeState.reopenCriteriaSupported = false;
+        } else {
           probeState.reopenCriteriaSupported = true;
           for (const r of rRows) {
             const rid = String(r?.id ?? r?.workorderid ?? '').trim();
@@ -12063,8 +12096,8 @@ export async function fetchSdpCompetitiveDataset(params: {
   }
 
   // Selective bounded enrichment for recent/relevant tickets missing exact resolved_time/first_response/reopen history
-  if (params.enrichLevel !== 'none' && Date.now() < deadlineAt - 3000) {
-    const ENRICH_END = deadlineAt - 1800;
+  if (params.enrichLevel !== 'none' && Date.now() < deadlineAt - 2200) {
+    const ENRICH_END = deadlineAt - 1200;
     const candidates = normalizedItems
       .filter((tk) => {
         if (params.minDateMs !== null) {
@@ -12074,13 +12107,24 @@ export async function fetchSdpCompetitiveDataset(params: {
         const needResolved = tk.status.isClosed && !resolvedMap.has(tk.id);
         const needFirstResp = !firstRespMap.has(tk.id);
         const needHistory = params.enrichLevel === 'reopen' && !reopenMap.has(tk.id);
-        const cached = reportTicketEnrichCache.get(`${connector.id}::${tk.id}`);
-        if (!params.forceRefresh && cached && cached.expiresAt > Date.now()) {
-          return false;
+        const freshness = ticketCacheFreshness.get(tk.id);
+        if (freshness?.fresh) {
+          if (params.enrichLevel !== 'reopen' || freshness.hasHistory || !needHistory) {
+            return false;
+          }
         }
         return needResolved || needFirstResp || needHistory;
       })
-      .slice(0, params.enrichLevel === 'reopen' ? 80 : 60);
+      .sort((a, b) => {
+        const aNeedRes = a.status.isClosed && !resolvedMap.has(a.id) ? 0 : 1;
+        const bNeedRes = b.status.isClosed && !resolvedMap.has(b.id) ? 0 : 1;
+        if (aNeedRes !== bNeedRes) return aNeedRes - bNeedRes;
+        const tA = a.lastUpdatedAtMs || a.createdAtMs || 0;
+        const tB = b.lastUpdatedAtMs || b.createdAtMs || 0;
+        if (tB !== tA) return tB - tA;
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, params.enrichLevel === 'reopen' ? 120 : 80);
 
     const CLOSED_RE =
       /(resolv|close|complet|done|cancel|finish|solve|حل|مرتفع|بسته|تکمیل|انجام\s*شده|خاتمه|پایان|لغو)/i;
@@ -12094,6 +12138,8 @@ export async function fetchSdpCompetitiveDataset(params: {
         const tk = candidates[idx++];
         if (!tk) break;
         const encodedId = encodeURIComponent(tk.id);
+        let gotDetailOk = false;
+        let gotHistoryOk = false;
         try {
           if ((tk.status.isClosed && !resolvedMap.has(tk.id)) || !firstRespMap.has(tk.id)) {
             const detResp = await invokeExternalApiConnector<any>(connector.id, {
@@ -12104,6 +12150,7 @@ export async function fetchSdpCompetitiveDataset(params: {
             }).catch(() => null);
             const rawDet = detResp?.ok ? detResp.data?.request : null;
             if (rawDet) {
+              gotDetailOk = true;
               const rMs = parseSdpTimestamp(
                 rawDet?.resolved_time ?? rawDet?.completed_time ?? rawDet?.closed_time
               ).ms;
@@ -12127,6 +12174,8 @@ export async function fetchSdpCompetitiveDataset(params: {
                 });
               }
             }
+          } else {
+            gotDetailOk = true;
           }
 
           if (params.enrichLevel === 'reopen' && !reopenMap.has(tk.id) && Date.now() < ENRICH_END - 500) {
@@ -12138,6 +12187,7 @@ export async function fetchSdpCompetitiveDataset(params: {
               Math.min(2800, Math.max(1100, ENRICH_END - Date.now()))
             ).catch(() => null);
             if (hResp?.ok && hResp.data) {
+              gotHistoryOk = true;
               const rows: any[] =
                 (Array.isArray(hResp.data?.history) ? hResp.data.history : null) ??
                 (Array.isArray(hResp.data?.histories) ? hResp.data.histories : null) ??
@@ -12183,6 +12233,35 @@ export async function fetchSdpCompetitiveDataset(params: {
                 });
               }
             }
+          }
+
+          if (gotDetailOk || gotHistoryOk) {
+            const prevCached = reportTicketEnrichCache.get(`${connector.id}::${tk.id}`);
+            const reInfo = reopenMap.get(tk.id);
+            reportTicketEnrichCache.set(`${connector.id}::${tk.id}`, {
+              expiresAt: Date.now() + 10 * 60_000,
+              sourceUpdatedAtMs: tk.lastUpdatedAtMs ?? tk.createdAtMs ?? 0,
+              resolvedAtMs: resolvedMap.get(tk.id) ?? prevCached?.resolvedAtMs ?? null,
+              firstResponseAtMs: firstRespMap.get(tk.id) ?? prevCached?.firstResponseAtMs ?? null,
+              firstStatusChangeAtMs: prevCached?.firstStatusChangeAtMs ?? null,
+              timeElapsedMs: prevCached?.timeElapsedMs ?? null,
+              worklogEntriesCount: prevCached?.worklogEntriesCount ?? 0,
+              worklogTimeMs: prevCached?.worklogTimeMs ?? 0,
+              worklogsByTech: prevCached?.worklogsByTech ?? [],
+              isReopened: Boolean(reInfo?.isReopened || prevCached?.isReopened),
+              reopenedCount: Math.max(reInfo?.count || 0, prevCached?.reopenedCount || 0),
+              reopenedAtMs: reInfo?.reopenedAtMs ?? prevCached?.reopenedAtMs ?? null,
+              surveySentiment: prevCached?.surveySentiment ?? 'none',
+              surveyRating: prevCached?.surveyRating ?? null,
+              surveyRatingMax: prevCached?.surveyRatingMax ?? null,
+              surveyRatingLabel: prevCached?.surveyRatingLabel ?? '',
+              surveySubmittedAtMs: prevCached?.surveySubmittedAtMs ?? null,
+              tags: prevCached?.tags ?? [],
+              hasWorklogApiData: prevCached?.hasWorklogApiData ?? false,
+              hasHistoryApiData: Boolean(gotHistoryOk || prevCached?.hasHistoryApiData),
+              hasSurveyApiData: prevCached?.hasSurveyApiData ?? false,
+              hasTagsApiData: prevCached?.hasTagsApiData ?? false,
+            });
           }
         } catch {
           // Non-fatal
@@ -12621,8 +12700,11 @@ export function buildSdpResolutionSpeedWidgetData(
   const candidates: ResolvedCandidate[] = [];
   for (const tk of dataset.tickets) {
     if (!tk.isClosed || !tk.createdAtMs) continue;
-    const effResolved = tk.resolvedAtMs ?? tk.lastUpdatedAtMs;
+    const effResolved =
+      tk.resolvedAtMs ??
+      (tk.lastUpdatedAtMs && tk.lastUpdatedAtMs > tk.createdAtMs ? tk.lastUpdatedAtMs : null);
     if (!effResolved || effResolved < tk.createdAtMs) continue;
+    if (tk.resolvedAtMs === null && effResolved === tk.createdAtMs) continue;
     if ((minDateMs !== null || maxDateMs !== null) && !isTsInWindow(effResolved, minDateMs, maxDateMs)) {
       continue;
     }
@@ -12641,7 +12723,7 @@ export function buildSdpResolutionSpeedWidgetData(
     });
   }
 
-  candidates.sort((a, b) => b.resolvedAtMs - a.resolvedAtMs);
+  candidates.sort((a, b) => b.resolvedAtMs - a.resolvedAtMs || b.ticket.id.localeCompare(a.ticket.id));
 
   const computeMedian = (nums: number[]): number | null => {
     if (nums.length === 0) return null;
@@ -12851,8 +12933,18 @@ export function buildSdpMostResolvedWidgetData(
       tk.dueByAtMs !== null && effResolved ? effResolved <= tk.dueByAtMs : !tk.isOverdue;
     if (onTime) agg.slaOnTimeCount++;
     else agg.overdueResolvedCount++;
-    if (tk.createdAtMs && effResolved && effResolved >= tk.createdAtMs) {
-      agg.durs.push(effResolved - tk.createdAtMs);
+
+    const effDurationEnd =
+      tk.resolvedAtMs ??
+      (tk.lastUpdatedAtMs && tk.createdAtMs && tk.lastUpdatedAtMs > tk.createdAtMs
+        ? tk.lastUpdatedAtMs
+        : null);
+    if (
+      tk.createdAtMs &&
+      effDurationEnd &&
+      (tk.resolvedAtMs !== null ? effDurationEnd >= tk.createdAtMs : effDurationEnd > tk.createdAtMs)
+    ) {
+      agg.durs.push(effDurationEnd - tk.createdAtMs);
     }
   }
 
@@ -13303,8 +13395,17 @@ export function buildSdpTechnicianArenaWidgetData(
       const onTime =
         tk.dueByAtMs !== null && effResolved ? effResolved <= tk.dueByAtMs : !tk.isOverdue;
       if (onTime) agg.slaOnTimeResolved++;
-      if (tk.createdAtMs && effResolved && effResolved >= tk.createdAtMs) {
-        agg.resDurs.push(effResolved - tk.createdAtMs);
+      const effDurationEnd =
+        tk.resolvedAtMs ??
+        (tk.lastUpdatedAtMs && tk.createdAtMs && tk.lastUpdatedAtMs > tk.createdAtMs
+          ? tk.lastUpdatedAtMs
+          : null);
+      if (
+        tk.createdAtMs &&
+        effDurationEnd &&
+        (tk.resolvedAtMs !== null ? effDurationEnd >= tk.createdAtMs : effDurationEnd > tk.createdAtMs)
+      ) {
+        agg.resDurs.push(effDurationEnd - tk.createdAtMs);
       }
     }
     if (createdInWin && tk.createdAtMs && tk.firstResponseAtMs && tk.firstResponseAtMs >= tk.createdAtMs) {
@@ -13370,6 +13471,7 @@ export function buildSdpTechnicianArenaWidgetData(
       b.score - a.score ||
       b.resolvedCount - a.resolvedCount ||
       a.reopenedCount - b.reopenedCount ||
+      (a.avgResolutionMs ?? Number.MAX_SAFE_INTEGER) - (b.avgResolutionMs ?? Number.MAX_SAFE_INTEGER) ||
       a.technicianName.localeCompare(b.technicianName)
   );
 

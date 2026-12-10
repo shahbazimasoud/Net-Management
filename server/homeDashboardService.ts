@@ -281,6 +281,7 @@ export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
     sdpTimeframe: w.sdpTimeframe || '',
     sdpTechnicians: Array.isArray(w.sdpTechnicians) ? [...w.sdpTechnicians].sort() : [],
     sdpStatuses: Array.isArray(w.sdpStatuses) ? [...w.sdpStatuses].sort() : [],
+    sdpVisibleColumns: Array.isArray(w.sdpVisibleColumns) ? [...w.sdpVisibleColumns].sort() : [],
     sdpRecentTicketCount: w.sdpRecentTicketCount ?? null,
     sdpRecentScope: w.sdpRecentScope || '',
   });
@@ -769,6 +770,15 @@ export function sanitizeHomeDashboardLayout(
             .filter(Boolean)
         )
       ).slice(0, 40);
+    }
+    if (Array.isArray(item.sdpVisibleColumns)) {
+      cleaned.sdpVisibleColumns = Array.from(
+        new Set<string>(
+          item.sdpVisibleColumns
+            .map((x: any) => String(x || '').trim().replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40))
+            .filter(Boolean)
+        )
+      ).slice(0, 24);
     }
     if (typeof item.sdpRecentTicketCount === 'number' && Number.isFinite(item.sdpRecentTicketCount)) {
       cleaned.sdpRecentTicketCount = Math.min(500, Math.max(1, Math.round(item.sdpRecentTicketCount)));
@@ -1819,8 +1829,8 @@ export async function collectHomeDashboardTelemetry(params: {
                 forceRefresh,
               }),
               30_000,
-              'ManageEngine ServiceDesk Plus competitive telemetry request timed out.',
-              'زمان دریافت آمار رقابتی کارشناسان از ManageEngine ServiceDesk Plus به پایان رسید.'
+              'ManageEngine ServiceDesk Plus technician performance telemetry request timed out.',
+              'زمان دریافت آمار عملکرد کارشناسان از ManageEngine ServiceDesk Plus به پایان رسید.'
             );
             sdpCompetitiveByConnectorId.set(cid, { dataset });
           } catch (err: any) {
@@ -1830,13 +1840,13 @@ export async function collectHomeDashboardTelemetry(params: {
               errorEn: String(
                 sdpErr?.message ||
                   err?.message ||
-                  'Failed to retrieve ServiceDesk Plus competitive telemetry.'
+                  'Failed to retrieve ServiceDesk Plus technician performance telemetry.'
               ),
               errorFa: String(
                 sdpErr?.errorFa ||
                   err?.reasonFa ||
                   err?.message ||
-                  'خطا در دریافت آمار رقابتی تیکت‌ها از ManageEngine ServiceDesk Plus.'
+                  'خطا در دریافت آمار عملکرد تیکت‌ها از ManageEngine ServiceDesk Plus.'
               ),
             });
           }
@@ -2585,10 +2595,10 @@ export async function collectHomeDashboardTelemetry(params: {
           collectedAt,
           errorEn:
             compEntry?.errorEn ||
-            'ManageEngine ServiceDesk Plus competitive telemetry unavailable.',
+            'ManageEngine ServiceDesk Plus technician performance telemetry unavailable.',
           errorFa:
             compEntry?.errorFa ||
-            'اطلاعات رقابتی کارشناسان ManageEngine ServiceDesk Plus در دسترس نیست.',
+            'اطلاعات عملکرد کارشناسان ManageEngine ServiceDesk Plus در دسترس نیست.',
         };
         continue;
       }

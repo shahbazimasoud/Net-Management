@@ -120,6 +120,7 @@ import {
   SdpCompetitiveConfigDrawer,
   SdpCompetitiveWidgetBody,
   formatSdpDurationMs,
+  getEffectiveSdpVisibleColumns,
   isSdpCompetitiveWidgetId,
   resolveDefaultSdpWidgetTimeframe,
 } from './home/SdpCompetitiveWidgets';
@@ -708,14 +709,19 @@ function exportHomeDashboardHtmlReport(params: {
                 }</p>`
           }`;
         } else if (w.widgetId === 'sdp_queue_status_competition') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
-                  r.total
-                }</strong></td><td style="color:#dc2626">${r.overdueCount}</td><td>${escapeHtmlStr(
-                  (r.statusBreakdown || []).map((s: any) => `${s.name}: ${s.count}`).join(' · ') || '—'
-                )}</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('total') ? `<td><strong>${r.total}</strong></td>` : ''
+                }${cols.has('overdue') ? `<td style="color:#dc2626">${r.overdueCount}</td>` : ''}${
+                  cols.has('statuses')
+                    ? `<td>${escapeHtmlStr(
+                        (r.statusBreakdown || []).map((s: any) => `${s.name}: ${s.count}`).join(' · ') || '—'
+                      )}</td>`
+                    : ''
+                }</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
@@ -726,24 +732,33 @@ function exportHomeDashboardHtmlReport(params: {
             d.totalMatchingTickets ?? 0
           }</strong></p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Tickets' : 'تیکت'
-                }</th><th>${isEn ? 'Overdue' : 'تاخیر SLA'}</th><th>${
-                  isEn ? 'Breakdown' : 'تفکیک وضعیت'
-                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${cols.has('total') ? `<th>${isEn ? 'Tickets' : 'تیکت'}</th>` : ''}${
+                  cols.has('overdue') ? `<th>${isEn ? 'Overdue' : 'تاخیر SLA'}</th>` : ''
+                }${cols.has('statuses') ? `<th>${isEn ? 'Breakdown' : 'تفکیک وضعیت'}</th>` : ''}</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'sdp_resolution_speed') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td>${
-                  r.resolvedSampleCount
-                }</td><td><strong>${escapeHtmlStr(
-                  formatSdpDurationMs(r.avgResolutionMs, isEn)
-                )}</strong></td><td>${escapeHtmlStr(
-                  formatSdpDurationMs(r.medianResolutionMs, isEn)
-                )}</td><td>${escapeHtmlStr(formatSdpDurationMs(r.slowestResolutionMs, isEn))}</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('samples') ? `<td>${r.resolvedSampleCount}</td>` : ''
+                }${
+                  cols.has('avg')
+                    ? `<td><strong>${escapeHtmlStr(formatSdpDurationMs(r.avgResolutionMs, isEn))}</strong></td>`
+                    : ''
+                }${
+                  cols.has('median')
+                    ? `<td>${escapeHtmlStr(formatSdpDurationMs(r.medianResolutionMs, isEn))}</td>`
+                    : ''
+                }${
+                  cols.has('min')
+                    ? `<td>${escapeHtmlStr(formatSdpDurationMs(r.fastestResolutionMs, isEn))}</td>`
+                    : ''
+                }${cols.has('sla') ? `<td>${r.slaOnTimePct ?? '—'}%</td>` : ''}</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${
@@ -760,22 +775,29 @@ function exportHomeDashboardHtmlReport(params: {
             formatSdpDurationMs(d.overallAvgMs, isEn)
           )}</strong></p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Sample' : 'تعداد'
-                }</th><th>${isEn ? 'Avg' : 'میانگین'}</th><th>${
-                  isEn ? 'Median' : 'میانه'
-                }</th><th>${isEn ? 'Slowest' : 'کندترین'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${cols.has('samples') ? `<th>${isEn ? 'Sample' : 'تعداد'}</th>` : ''}${
+                  cols.has('avg') ? `<th>${isEn ? 'Avg' : 'میانگین'}</th>` : ''
+                }${cols.has('median') ? `<th>${isEn ? 'Median' : 'میانه'}</th>` : ''}${
+                  cols.has('min') ? `<th>${isEn ? 'Fastest' : 'حداقل'}</th>` : ''
+                }${cols.has('sla') ? '<th>SLA</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'sdp_most_resolved') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
-                  r.resolvedCount
-                }</strong></td><td>${r.sharePct}%</td><td>${r.slaOnTimePct}%</td><td>${escapeHtmlStr(
-                  formatSdpDurationMs(r.avgResolutionMs, isEn)
-                )}</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('resolved') ? `<td><strong>${r.resolvedCount}</strong></td>` : ''
+                }${cols.has('share') ? `<td>${r.sharePct}%</td>` : ''}${
+                  cols.has('sla') ? `<td>${r.slaOnTimePct}%</td>` : ''
+                }${
+                  cols.has('avg_time')
+                    ? `<td>${escapeHtmlStr(formatSdpDurationMs(r.avgResolutionMs, isEn))}</td>`
+                    : ''
+                }</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
@@ -784,20 +806,27 @@ function exportHomeDashboardHtmlReport(params: {
             d.totalResolvedInWindow ?? 0
           }</strong></p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Resolved' : 'حل‌شده'
-                }</th><th>${isEn ? 'Share' : 'سهم'}</th><th>SLA</th><th>${
-                  isEn ? 'Avg Time' : 'میانگین زمان'
-                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${cols.has('resolved') ? `<th>${isEn ? 'Resolved' : 'حل‌شده'}</th>` : ''}${
+                  cols.has('share') ? `<th>${isEn ? 'Share' : 'سهم'}</th>` : ''
+                }${cols.has('sla') ? '<th>SLA</th>' : ''}${
+                  cols.has('avg_time') ? `<th>${isEn ? 'Avg Time' : 'میانگین زمان'}</th>` : ''
+                }</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'sdp_reopened_tickets') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td style="color:#dc2626"><strong>${
-                  r.reopenedTicketsCount
-                }</strong></td><td>${r.totalHandled}</td><td>${r.reopenRatePct}%</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('reopened')
+                    ? `<td style="color:#dc2626"><strong>${r.reopenedTicketsCount}</strong></td>`
+                    : ''
+                }${cols.has('handled') ? `<td>${r.totalHandled}</td>` : ''}${
+                  cols.has('rate') ? `<td>${r.reopenRatePct}%</td>` : ''
+                }</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
@@ -808,22 +837,25 @@ function exportHomeDashboardHtmlReport(params: {
             (d.cleanChampionKeys || []).length
           }</strong></p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Reopened' : 'بازگشایی'
-                }</th><th>${isEn ? 'Handled' : 'بررسی‌شده'}</th><th>${
-                  isEn ? 'Rate' : 'نرخ'
-                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${cols.has('reopened') ? `<th>${isEn ? 'Reopened' : 'بازگشایی'}</th>` : ''}${
+                  cols.has('handled') ? `<th>${isEn ? 'Handled' : 'بررسی‌شده'}</th>` : ''
+                }${cols.has('rate') ? `<th>${isEn ? 'Rate' : 'نرخ'}</th>` : ''}</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'sdp_first_response_sla') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${escapeHtmlStr(
-                  formatSdpDurationMs(r.avgFirstResponseMs, isEn)
-                )}</strong></td><td>${r.slaOnTimePct}%</td><td style="color:#dc2626">${
-                  r.firstResponseOverdueCount
-                }</td><td>${r.respondedCount}</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('first_response')
+                    ? `<td><strong>${escapeHtmlStr(formatSdpDurationMs(r.avgFirstResponseMs, isEn))}</strong></td>`
+                    : ''
+                }${cols.has('sla_pct') ? `<td>${r.slaOnTimePct}%</td>` : ''}${
+                  cols.has('breached') ? `<td style="color:#dc2626">${r.firstResponseOverdueCount}</td>` : ''
+                }${cols.has('total') ? `<td>${r.totalAssigned}</td>` : ''}</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
@@ -832,36 +864,47 @@ function exportHomeDashboardHtmlReport(params: {
             formatSdpDurationMs(d.overallAvgResponseMs, isEn)
           )}</strong> · SLA: <strong>${d.overallSlaCompliancePct ?? 0}%</strong></p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Avg First Response' : 'میانگین پاسخ'
-                }</th><th>SLA %</th><th>${isEn ? 'Breached' : 'تخلف'}</th><th>${
-                  isEn ? 'Responded' : 'پاسخ‌داده'
-                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${
+                  cols.has('first_response')
+                    ? `<th>${isEn ? 'Avg First Response' : 'میانگین پاسخ'}</th>`
+                    : ''
+                }${cols.has('sla_pct') ? '<th>SLA %</th>' : ''}${
+                  cols.has('breached') ? `<th>${isEn ? 'Breached' : 'تخلف'}</th>` : ''
+                }${cols.has('total') ? `<th>${isEn ? 'Assigned' : 'کل تیکت'}</th>` : ''}</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'sdp_technician_arena') {
+          const cols = getEffectiveSdpVisibleColumns(w.widgetId, w.sdpVisibleColumns);
           const champRow = (d.technicians || []).find((t: any) => t.key === d.championKey);
           const rows = (d.technicians || [])
             .map(
               (r: any) =>
-                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
-                  r.score
-                }/100</strong></td><td>${r.resolvedCount}</td><td>${escapeHtmlStr(
-                  formatSdpDurationMs(r.avgResolutionMs, isEn)
-                )}</td><td>${r.slaOnTimePct}%</td><td>${r.reopenedCount}</td></tr>`
+                `<tr>${cols.has('rank') ? `<td>#${r.rank}</td>` : ''}<td>${escapeHtmlStr(r.technicianName)}</td>${
+                  cols.has('score') ? `<td><strong>${r.score}/100</strong></td>` : ''
+                }${cols.has('resolved') ? `<td>${r.resolvedCount}</td>` : ''}${
+                  cols.has('avg_time')
+                    ? `<td>${escapeHtmlStr(formatSdpDurationMs(r.avgResolutionMs, isEn))}</td>`
+                    : ''
+                }${cols.has('sla') ? `<td>${r.slaOnTimePct}%</td>` : ''}${
+                  cols.has('reopened') ? `<td>${r.reopenedCount}</td>` : ''
+                }</tr>`
             )
             .join('');
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
             getSdpPresetLabel(d.timeframe, isEn)
-          )} · ${isEn ? 'Champion' : 'قهرمان'}: <strong>${escapeHtmlStr(
+          )} · ${isEn ? 'Top Performer' : 'برتر اول'}: <strong>${escapeHtmlStr(
             champRow?.technicianName || '—'
           )}</strong> (${champRow?.score ?? 0}/100)</p>${
             rows
-              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
-                  isEn ? 'Score' : 'امتیاز'
-                }</th><th>${isEn ? 'Resolved' : 'حل‌شده'}</th><th>${
-                  isEn ? 'Avg Time' : 'میانگین زمان'
-                }</th><th>SLA %</th><th>${isEn ? 'Reopened' : 'بازگشایی'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              ? `<table><thead><tr>${cols.has('rank') ? '<th>#</th>' : ''}<th>${
+                  isEn ? 'Technician' : 'کارشناس'
+                }</th>${cols.has('score') ? `<th>${isEn ? 'Score' : 'امتیاز'}</th>` : ''}${
+                  cols.has('resolved') ? `<th>${isEn ? 'Resolved' : 'حل‌شده'}</th>` : ''
+                }${cols.has('avg_time') ? `<th>${isEn ? 'Avg Time' : 'میانگین زمان'}</th>` : ''}${
+                  cols.has('sla') ? '<th>SLA %</th>' : ''
+                }${cols.has('reopened') ? `<th>${isEn ? 'Reopened' : 'بازگشایی'}</th>` : ''}</tr></thead><tbody>${rows}</tbody></table>`
               : ''
           }`;
         } else if (w.widgetId === 'imagicle_total_calls') {
@@ -7335,9 +7378,58 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   )}
                 </div>
 
-                {/* Universal Per-Widget Auto-Refresh Interval Setting (Available on Every Widget) */}
+                {/* Universal Per-Widget Display Mode & Auto-Refresh Settings (Available on Every Widget) */}
                 {isConfigOpen && (
-                  <div className={`rounded-lg border p-3 text-xs min-w-0 ${subSurfaceBg}`}>
+                  <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
+                    {supportedModes.length > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 pb-2 border-b border-slate-200/70 dark:border-slate-800/80">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <BarChart3 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className={`font-medium ${textMuted}`}>
+                            {isEn ? 'Display Mode:' : 'حالت نمایش ویجت:'}
+                          </span>
+                          <FieldInfoTooltip
+                            isLightMode={isLightMode}
+                            isEn={isEn}
+                            fieldName={isEn ? 'Widget Display Mode' : 'حالت نمایش ویجت'}
+                            infoWhatEn="Switch how this widget presents its data between KPI/Numeric cards, Bar Chart, Donut Chart, or Table/Column view."
+                            infoWhatFa="نحوه نمایش اطلاعات ویجت را بین حالت عددی و گیج، نمودار میله‌ای، نمودار دایره‌ای یا جدول/ستونی تغییر می‌دهد."
+                            infoWhyEn="Lets you tailor each widget for quick numeric glances or visual chart comparisons without leaving the dashboard."
+                            infoWhyFa="امکان انتخاب ظاهر عددی یا نموداری برای هر ویجت متناسب با نیاز مانیتور را مستقیماً در تنظیمات ویجت فراهم می‌کند."
+                            infoExampleEn="Bar Chart for rankings, KPI & Gauge for live monitor tiles"
+                            infoExampleFa="نمودار میله‌ای برای مقایسه گرافیکی یا عددی برای مانیتورینگ سریع"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 max-w-full">
+                          {modeButtons
+                            .filter((mb) => supportedModes.includes(mb.mode))
+                            .map((mb) => {
+                              const Icon = mb.icon;
+                              const active = w.chartMode === mb.mode;
+                              return (
+                                <button
+                                  key={mb.mode}
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateWidget(w.instanceId, { chartMode: mb.mode }, false)
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer transition whitespace-nowrap ${
+                                    active
+                                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                                      : isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{isEn ? mb.titleEn : mb.titleFa}</span>
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <Timer className="w-3.5 h-3.5 text-cyan-500 shrink-0" />

@@ -299,12 +299,12 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'sdp_queue_status_competition',
     category: 'itsm',
-    titleEn: 'SDP Custom Status Queue by Technician',
-    titleFa: 'کارتابل وضعیت‌های انتخابی کارشناسان (رقابتی)',
+    titleEn: 'Staff Queue & Ticket Status',
+    titleFa: 'وضعیت کارتابل کارکنان',
     descriptionEn:
-      'TV wallboard widget counting tickets across custom-selected SDP statuses and technicians with visual workload bars and callouts.',
+      'TV monitor widget counting tickets across custom-selected SDP statuses and technicians with visual workload bars and status alerts.',
     descriptionFa:
-      'نمایش مانیتوری تعداد تیکت‌های کارشناسان انتخابی بر اساس وضعیت‌های دلخواه شما جهت رصد رقابت و توازن کارتابل.',
+      'نمایش مانیتوری تعداد تیکت‌های کارشناسان انتخابی بر اساس وضعیت‌های دلخواه شما جهت رصد دقیق و توازن کارتابل کارکنان.',
     supportedModes: ['number', 'bar', 'table', 'donut'],
     defaultMode: 'number',
     defaultSize: '2',
@@ -327,12 +327,12 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'sdp_most_resolved',
     category: 'itsm',
-    titleEn: 'SDP Most Resolved Tickets Competition',
-    titleFa: 'برترین‌های حل تیکت (رقابت بیشترین حل‌شده)',
+    titleEn: 'SDP Most Resolved Tickets by Technician',
+    titleFa: 'برترین کارشناسان حل تیکت (بیشترین حل‌شده)',
     descriptionEn:
-      'Podium leaderboard ranking selected technicians by resolved & closed tickets within Today, Yesterday, 7d, 14d, 30d, 60d, 90d, 180d, or 1y.',
+      'Performance ranking showing selected technicians by resolved & closed tickets within Today, Yesterday, 7d, 14d, 30d, 60d, 90d, 180d, or 1y.',
     descriptionFa:
-      'تابلوی رقابتی بیشترین تیکت‌های حل‌شده و بسته‌شده برای کارشناسان انتخابی در بازه زمانی دلخواه از امروز تا یک سال گذشته.',
+      'جدول عملکرد بیشترین تیکت‌های حل‌شده و بسته‌شده برای کارشناسان انتخابی در بازه زمانی دلخواه از امروز تا یک سال گذشته.',
     supportedModes: ['number', 'bar', 'table', 'donut'],
     defaultMode: 'number',
     defaultSize: '2',
@@ -369,12 +369,12 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
   {
     widgetId: 'sdp_technician_arena',
     category: 'itsm',
-    titleEn: 'ServiceDesk Live Arena (Composite Scoreboard)',
-    titleFa: 'میدان رقابت سرویس‌دسک (امتیاز ترکیبی برترین‌ها)',
+    titleEn: 'Top ServiceDesk Performers Index',
+    titleFa: 'شاخص برترین کارشناسان سرویس‌دسک',
     descriptionEn:
-      'Live wallboard podium combining resolved volume, speed, SLA compliance, and low reopen rate into an overall 0-100 competitive score.',
+      'Executive wallboard scoring technicians from 0 to 100 by combining resolved volume, resolution speed, SLA compliance, and low reopen rate.',
     descriptionFa:
-      'تابلوی جامع امتیاز رقابت کارشناسان با ترکیب حجم حل تیکت، سرعت عمل، پایبندی به SLA و عدم بازگشایی تیکت روی مانیتور تیم.',
+      'تابلوی جامع ارزیابی برترین کارشناسان سرویس‌دسک با ترکیب حجم حل تیکت، سرعت عمل، پایبندی به SLA و نرخ بازگشایی پایین روی مانیتور تیم.',
     supportedModes: ['number', 'table', 'bar', 'donut'],
     defaultMode: 'number',
     defaultSize: '2',

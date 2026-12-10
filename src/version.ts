@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.599.0';
+export const APP_VERSION = '1.600.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.600.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'بهینه‌سازی ویجت‌های عملکرد کارشناسان سرویس‌دسک‌پلاس، پایداری رتبه‌بندی، انتخاب ستون‌ها و تغییر حالت نمودار از تنظیمات',
+    title_en: 'Refine ManageEngine SDP Performance Widgets, Deterministic Scoring, Column Visibility & In-Settings Mode Switcher',
+    changes: [
+      'حذف کامل عبارات «رقابت / رقابتی» و تغییر عنوان ویجت‌ها به «وضعیت کارتابل کارکنان» و «شاخص برترین کارشناسان سرویس‌دسک» جهت نمایش رسمی و عملیاتی روی مانیتور.',
+      'رفع خطای تغییر میانگین‌ها و جابه‌جایی رتبه‌ها در رفرش‌های متوالی با تثبیت کش غنی‌سازی تیکت‌ها، مرتب‌سازی قطعی و حذف محاسبه مدت زمان کاذب ۰ میلی‌ثانیه برای تیکت‌های فاقد زمان حل.',
+      'افزودن تنظیم انتخاب ستون‌های قابل نمایش (sdpVisibleColumns) در تنظیمات ویجت‌های سرویس‌دسک‌پلاس و اعمال آن در نمای جدول، میله‌ای و خروجی گزارش HTML.',
+      'افزودن انتخابگر حالت نمایش ویجت (عددی، میله‌ای، دایره‌ای، جدول/ستونی) مستقیماً داخل پنجره تنظیمات هر ویجت بدون نیاز به ورود به حالت چیدمان داشبورد.'
+    ],
+    changes_en: [
+      'Removed all competitive phrasing and renamed SDP dashboard widgets to "Staff Queue & Ticket Status" and "Top ServiceDesk Performers Index" for formal operational wallboard presentation.',
+      'Fixed shifting rankings and fluctuating resolution-time averages across refreshes via timestamp-verified enrichment caching, deterministic ticket/row tiebreakers, and elimination of bogus 0ms duration fallbacks.',
+      'Added configurable Visible Columns (sdpVisibleColumns) toggles inside SDP widget settings, reflected across card bodies, table views, bar sub-labels, and HTML report exports.',
+      'Exposed the Widget Display Mode switcher (KPI, Bar, Donut, Table/Columns) directly inside every widget’s Settings panel without requiring Edit Layout mode.'
+    ]
+  },
   {
     version: '1.599.0',
     releaseDate: '2026-12-10',
