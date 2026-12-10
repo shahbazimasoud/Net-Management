@@ -34191,8 +34191,12 @@ apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
       customConfig.userKeys.length > 0 &&
       connectorId
     ) {
-      const uniqueKeys = Array.from(
-        new Set(customConfig.userKeys.map((k: unknown) => String(k || '').trim()).filter(Boolean))
+      const uniqueKeys: string[] = Array.from(
+        new Set<string>(
+          (customConfig.userKeys as unknown[])
+            .map((k: unknown) => String(k || '').trim())
+            .filter((k): k is string => Boolean(k))
+        )
       ).slice(0, 10);
       for (const uk of uniqueKeys) {
         const detail = await collectImagicleUserDetail({

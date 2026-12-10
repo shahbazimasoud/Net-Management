@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.585.0';
+export const APP_VERSION = '1.586.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.586.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'انتقال تنظیم بازه زمانی دریافت خودکار ویجت از حالت چیدمان و ویرایش به بخش تنظیمات اختصاصی برای تمامی ویجت‌های داشبورد',
+    title_en: 'Move Widget Auto-Fetch Interval from Layout Edit Mode into Universal Per-Widget Settings Drawer for All Widgets',
+    changes: [
+      'حذف انتخابگر بازه زمانی دریافت خودکار ویجت از نوار «چیدمان و ویرایش» (`isEditMode`) برای خلوت‌تر و تمیزتر شدن ابزارهای جابه‌جایی و تغییر اندازه.',
+      'افزودن دکمه «تنظیمات این ویجت» (`Settings2`) به هدر تمامی ویجت‌های داشبورد (اعم از ویجت‌های شبکه، سرور، گواهی SSL، قراردادها، لایسنس، اکتیو دایرکتوری، فورتی‌گیت، سرویس‌دسک، Exchange، ممیزی و ایمجیکل).',
+      'قرار دادن تنظیم «بازه زمانی دریافت خودکار ویجت» همراه با راهنمای سه‌بخشی در داخل بخش تنظیمات اختصاصی همه ویجت‌ها و یکپارچه‌سازی دسترسی به تنظیمات هر ویجت در هر دو حالت عادی و ویرایش.'
+    ],
+    changes_en: [
+      'Removed the per-widget auto-fetch interval dropdown from the Layout/Edit customization bar (`isEditMode`) to keep layout and sizing controls clean.',
+      'Enabled the per-widget Settings button (`Settings2`) in the header of every dashboard widget (devices, servers, host resources, SSL, contracts, licenses, AD, FortiGate, ServiceDesk, Exchange, Audit, and Imagicle).',
+      'Placed the Auto-Fetch Interval selector (with 3-part FieldInfoTooltip) inside the universal per-widget settings drawer alongside widget-specific options, accessible in both normal and edit modes.'
+    ]
+  },
   {
     version: '1.585.0',
     releaseDate: '2026-12-10',

@@ -6694,8 +6694,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
               w.widgetId === 'panel_active_sessions' ||
               w.widgetId === 'panel_login_activity_24h' ||
               w.widgetId === 'panel_failed_logins_blocked';
-            const isConfigurableWidget =
-              isFortiWidget || isExchangeWidget || isSdpWidget || isAuditLoginWidget || isImagicleWidget;
             const isConfigOpen = openConfigInstanceId === w.instanceId;
             const portsData =
               w.widgetId === 'fortigate_ports'
@@ -6965,26 +6963,25 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                         );
                       })()}
 
-                      {isImagicleWidget && !isEditMode && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOpenConfigInstanceId((prev) =>
-                              prev === w.instanceId ? null : w.instanceId
-                            )
-                          }
-                          title={isEn ? 'Configure Imagicle widget' : 'تنظیمات این ویجت ایمجیکل'}
-                          className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                            isConfigOpen
-                              ? 'bg-indigo-600 border-indigo-600 text-white'
-                              : isLightMode
-                              ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
-                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                          }`}
-                        >
-                          <Settings2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenConfigInstanceId((prev) =>
+                            prev === w.instanceId ? null : w.instanceId
+                          )
+                        }
+                        title={isEn ? 'Widget settings' : 'تنظیمات این ویجت'}
+                        aria-label={isEn ? `Settings for ${title}` : `تنظیمات ${title}`}
+                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                          isConfigOpen
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : isLightMode
+                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        <Settings2 className="w-3.5 h-3.5" />
+                      </button>
 
                       {drillTarget && (
                         <button
@@ -7009,55 +7006,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Per-Widget Customization Controls (Strictly Visible Only in Customize Layout Mode) */}
+                  {/* Per-Widget Layout & Sizing Controls (Strictly Visible Only in Customize Layout Mode) */}
                   {isEditMode && (
                     <div
                       className={`w-full min-w-0 flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t ${
                         isLightMode ? 'border-slate-200/80' : 'border-slate-800/80'
                       }`}
                     >
-                      <div
-                        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] font-mono min-w-0 max-w-full ${
-                          isLightMode
-                            ? 'bg-slate-50 border-slate-300 text-slate-700'
-                            : 'bg-slate-950 border-slate-700 text-slate-300'
-                        }`}
-                        title={
-                          isEn
-                            ? 'Auto-fetch interval for this widget (saved per user)'
-                            : 'بازه زمانی دریافت خودکار این ویجت (ذخیره اختصاصی کاربر)'
-                        }
-                      >
-                        <Timer className="w-3 h-3 text-cyan-500 shrink-0" />
-                        <select
-                          aria-label={isEn ? 'Widget refresh interval' : 'بازه بروزرسانی ویجت'}
-                          value={resolveWidgetRefreshSeconds(w)}
-                          onChange={(e) => {
-                            const nextSec = Number(e.target.value);
-                            handleUpdateWidget(
-                              w.instanceId,
-                              { refreshIntervalSeconds: nextSec },
-                              false
-                            );
-                          }}
-                          className="bg-transparent outline-none text-[11px] font-mono cursor-pointer min-w-0 max-w-full"
-                        >
-                          {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
-                            <option
-                              key={opt.seconds}
-                              value={opt.seconds}
-                              className={
-                                isLightMode
-                                  ? 'bg-white text-slate-900'
-                                  : 'bg-slate-900 text-slate-100'
-                              }
-                            >
-                              {isEn ? (opt.seconds === 60 ? '60s (1m)' : opt.shortEn) : opt.labelFa}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
                       <div
                         className={`inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-lg border max-w-full ${
                           isLightMode
@@ -7093,34 +7048,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       </div>
 
                       <div className="inline-flex flex-wrap items-center gap-1 max-w-full min-w-0">
-                        {isConfigurableWidget && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenConfigInstanceId((prev) =>
-                                prev === w.instanceId ? null : w.instanceId
-                              )
-                            }
-                            title={
-                              isExchangeWidget
-                                ? isEn
-                                  ? 'Configure Exchange Server override'
-                                  : 'تنظیم دستی آدرس سرور Exchange'
-                                : isEn
-                                ? 'Configure connector, ports, or limit'
-                                : 'تنظیم کانکتور، پورت‌ها یا تعداد نمایش'
-                            }
-                            className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                              isConfigOpen
-                                ? 'bg-indigo-600 border-indigo-600 text-white'
-                                : isLightMode
-                                ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
-                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                            }`}
-                          >
-                            <Settings2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -7183,8 +7110,64 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   )}
                 </div>
 
+                {/* Universal Per-Widget Auto-Refresh Interval Setting (Available on Every Widget) */}
+                {isConfigOpen && (
+                  <div className={`rounded-lg border p-3 text-xs min-w-0 ${subSurfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Timer className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                        <span className={`font-medium ${textMuted}`}>
+                          {isEn ? 'Auto-Fetch Interval:' : 'بازه زمانی دریافت خودکار ویجت:'}
+                        </span>
+                        <FieldInfoTooltip
+                          isLightMode={isLightMode}
+                          isEn={isEn}
+                          fieldName={isEn ? 'Widget Auto-Fetch Interval' : 'بازه زمانی دریافت خودکار ویجت'}
+                          infoWhatEn="Controls how frequently this widget automatically pulls fresh live telemetry in the background (saved per user)."
+                          infoWhatFa="تعیین می‌کند این ویجت هر چند ثانیه یا دقیقه به‌طور خودکار داده‌های زنده جدید دریافت کند (ذخیره اختصاصی برای هر کاربر)."
+                          infoWhyEn="Lets you keep critical widgets fresh at shorter intervals while reducing load for slower external connectors."
+                          infoWhyFa="امکان پایش سریع‌تر برای ویجت‌های حیاتی و کاهش بار درخواست روی سرویس‌های بیرونی سنگین‌تر را فراهم می‌کند."
+                          infoExampleEn="30s for host/firewall monitors, 5m or Manual for heavy reports"
+                          infoExampleFa="۳۰ ثانیه برای پایش زنده و ۵ دقیقه یا دستی برای گزارش‌های سنگین‌تر"
+                        />
+                      </div>
+                      <select
+                        aria-label={isEn ? 'Widget auto-fetch interval' : 'بازه زمانی دریافت خودکار ویجت'}
+                        value={resolveWidgetRefreshSeconds(w)}
+                        onChange={(e) => {
+                          const nextSec = Number(e.target.value);
+                          handleUpdateWidget(
+                            w.instanceId,
+                            { refreshIntervalSeconds: nextSec },
+                            false
+                          );
+                        }}
+                        className={`min-w-0 max-w-full px-2.5 py-1 rounded border text-xs font-mono outline-none cursor-pointer ${
+                          isLightMode
+                            ? 'bg-white border-slate-300 text-slate-800'
+                            : 'bg-slate-900 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        {HOME_WIDGET_REFRESH_OPTIONS.map((opt) => (
+                          <option
+                            key={opt.seconds}
+                            value={opt.seconds}
+                            className={
+                              isLightMode
+                                ? 'bg-white text-slate-900'
+                                : 'bg-slate-900 text-slate-100'
+                            }
+                          >
+                            {isEn ? (opt.seconds === 60 ? '60s (1m)' : opt.shortEn) : opt.labelFa}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
                 {/* Per-Widget Exchange Server Host Drawer */}
-                {isEditMode && isExchangeWidget && isConfigOpen && (
+                {isExchangeWidget && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2 text-xs min-w-0 ${subSurfaceBg}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -7271,7 +7254,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 )}
 
                 {/* Per-Widget FortiGate Connector / Port / Limit Drawer */}
-                {isEditMode && isFortiWidget && isConfigOpen && (
+                {isFortiWidget && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                     {fortigateConnectors.length > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -7392,7 +7375,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 )}
 
                 {/* Per-Widget ManageEngine ServiceDesk Plus Connector / Limit Drawer */}
-                {isEditMode && isSdpWidget && isConfigOpen && (
+                {isSdpWidget && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                     {sdpConnectors.length > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -7839,7 +7822,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 })()}
 
                 {/* Per-Widget Audit / Panel Login Timeframe & Row Limit Drawer */}
-                {isEditMode && isAuditLoginWidget && isConfigOpen && (
+                {isAuditLoginWidget && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                     {(w.widgetId === 'panel_login_activity_24h' ||
                       w.widgetId === 'panel_failed_logins_blocked') && (
