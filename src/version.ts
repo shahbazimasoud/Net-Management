@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.592.0';
+export const APP_VERSION = '1.593.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.593.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن خروجی HTML و ستون‌های تاریخ ثبت‌شده و تاریخ مرتفع‌شده در مودال تیکت‌های مرتبط',
+    title_en: 'Add HTML Export plus Created Date & Resolved Date Columns to Related Tickets Inspector Modal',
+    changes: [
+      'ارسال زمان واقعی ثبت تیکت (createdAt/createdDisplay) و زمان مرتفع‌شدن تیکت (resolvedAt/resolvedDisplay از فیلدهای resolved_time/completed_time/closed_time) از سرویس‌دسک‌پلاس در فهرست تیکت‌های تحلیل دپارتمان و کاربران پرتیکت.',
+      'افزودن ستون‌های «تاریخ ثبت شده» و «تاریخ مرتفع شده» با قالب‌بندی بومی شمسی/میلادی در جدول مودال نمایشگر کامل تیکت‌های مرتبط.',
+      'افزودن دکمه اختصاصی «خروجی HTML» (همراه با درج تاریخ‌های ثبت و مرتفع‌شدن در هر دو خروجی HTML و CSV).'
+    ],
+    changes_en: [
+      'Included authentic ServiceDesk Plus creation timestamps and resolution timestamps (resolved_time / completed_time / closed_time) in the department and top-requester compact ticket payload.',
+      'Added localized "Created Date" and "Resolved Date" columns to ManageEngineSdpRelatedTicketsModal.',
+      'Added a standalone printable "Export HTML" button alongside CSV export, with both creation and resolution dates preserved in both formats.'
+    ]
+  },
   {
     version: '1.592.0',
     releaseDate: '2026-12-10',

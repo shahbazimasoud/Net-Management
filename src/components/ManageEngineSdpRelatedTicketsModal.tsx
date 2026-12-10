@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  FileCode2,
   ListFilter,
   Maximize2,
   Minimize2,
@@ -45,6 +46,39 @@ function escapeCsvCellSafe(v: unknown): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+function escapeHtmlSafe(v: unknown): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatTicketDate(
+  iso?: string | null,
+  fallbackDisplay?: string,
+  isEn?: boolean
+): string {
+  if (iso) {
+    const d = new Date(iso);
+    if (Number.isFinite(d.getTime())) {
+      try {
+        return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+      } catch {
+        return d.toISOString().slice(0, 16).replace('T', ' ');
+      }
+    }
+  }
+  return (fallbackDisplay || '').trim() || '—';
+}
+
 export const ManageEngineSdpRelatedTicketsModal: React.FC<
   ManageEngineSdpRelatedTicketsModalProps
 > = ({ descriptor, isLightMode, isEn, tagColors, onClose, onOpenTicketById }) => {
@@ -79,6 +113,17 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
     return dept;
   };
 
+  const getStatusLabel = (tk: SdpDeptInvolvementTicketCompact) =>
+    tk.statusName || (tk.isClosed ? (isEn ? 'Resolved' : 'حل‌شده') : isEn ? 'Open' : 'باز');
+
+  const getCreatedText = (tk: SdpDeptInvolvementTicketCompact) =>
+    formatTicketDate(tk.createdAt, tk.createdDisplay, isEn);
+
+  const getResolvedText = (tk: SdpDeptInvolvementTicketCompact) => {
+    if (!tk.isClosed) return isEn ? 'Open' : 'در حال پیگیری';
+    return formatTicketDate(tk.resolvedAt, tk.resolvedDisplay, isEn);
+  };
+
   const filteredTickets = useMemo(() => {
     if (!descriptor) return [];
     const q = search.trim().toLowerCase();
@@ -90,11 +135,14 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
         tk.displayId,
         tk.id,
         tk.subject,
+        tk.statusName || '',
         tk.requesterName,
         tk.requesterEmail,
         tk.technicianName,
         formatDeptLabel(tk.department, tk.isUnspecifiedDept),
         tk.category,
+        tk.createdDisplay || '',
+        tk.resolvedDisplay || '',
         ...tk.tags,
       ]
         .join(' ')
@@ -160,6 +208,8 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
       isEn ? 'Requester' : 'کاربر درخواست‌کننده',
       isEn ? 'Department' : 'دپارتمان',
       isEn ? 'Technician' : 'کارشناس',
+      isEn ? 'Created Date' : 'تاریخ ثبت شده',
+      isEn ? 'Resolved Date' : 'تاریخ مرتفع شده',
       isEn ? 'Category' : 'دسته‌بندی',
       isEn ? 'Access Follow-Up Tags' : 'تگ‌های پیگیری دسترسی',
     ]
@@ -170,10 +220,12 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
       [
         `#${tk.displayId}`,
         tk.subject,
-        tk.isClosed ? (isEn ? 'Resolved' : 'حل‌شده') : isEn ? 'Open' : 'باز',
+        getStatusLabel(tk),
         tk.requesterName,
         formatDeptLabel(tk.department, tk.isUnspecifiedDept),
         tk.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : tk.technicianName,
+        getCreatedText(tk),
+        getResolvedText(tk),
         tk.category || '-',
         tk.tags.join(' | ') || '-',
       ]
@@ -192,6 +244,123 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const handleExportHtml = () => {
+    const dir = isEn ? 'ltr' : 'rtl';
+    const lang = isEn ? 'en' : 'fa';
+    const title = isEn ? descriptor.titleEn : descriptor.titleFa;
+    const subtitle = isEn ? descriptor.subtitleEn : descriptor.subtitleFa;
+    const generatedAt = new Date().toLocaleString(isEn ? 'en-US' : 'fa-IR');
+
+    const tableRowsHtml = filteredTickets
+      .map((tk) => {
+        const statusText = getStatusLabel(tk);
+        const deptText = formatDeptLabel(tk.department, tk.isUnspecifiedDept);
+        const techText = tk.isUnassigned
+          ? isEn
+            ? 'Unassigned'
+            : 'بدون کارشناس'
+          : tk.technicianName;
+        const createdText = getCreatedText(tk);
+        const resolvedText = getResolvedText(tk);
+        const tagsHtml =
+          tk.tags.length > 0
+            ? tk.tags
+                .map(
+                  (tg) =>
+                    `<span class="tag">${escapeHtmlSafe(tg)}</span>`
+                )
+                .join(' ')
+            : tk.category
+            ? `<span class="muted">${escapeHtmlSafe(tk.category)}</span>`
+            : '—';
+
+        return `<tr>
+          <td class="mono">#${escapeHtmlSafe(tk.displayId)}</td>
+          <td><strong>${escapeHtmlSafe(tk.subject || `#${tk.displayId}`)}</strong></td>
+          <td><span class="badge ${tk.isClosed ? 'badge-ok' : 'badge-open'}">${escapeHtmlSafe(statusText)}</span></td>
+          <td>${escapeHtmlSafe(tk.requesterName)}${
+          tk.requesterEmail ? `<div class="sub">${escapeHtmlSafe(tk.requesterEmail)}</div>` : ''
+        }</td>
+          <td>${escapeHtmlSafe(deptText)}</td>
+          <td>${escapeHtmlSafe(techText)}</td>
+          <td class="mono nowrap">${escapeHtmlSafe(createdText)}</td>
+          <td class="mono nowrap">${escapeHtmlSafe(resolvedText)}</td>
+          <td>${tagsHtml}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="${lang}" dir="${dir}">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlSafe(title)}</title>
+  <style>
+    body { font-family: Tahoma, "Segoe UI", sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; font-size: 12px; }
+    .header { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; }
+    h1 { font-size: 18px; margin: 0 0 6px; color: #0f766e; }
+    .subtitle { color: #475569; margin: 0 0 10px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: #334155; }
+    .pill { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 10px; font-weight: bold; }
+    table { width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid #cbd5e1; }
+    th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: start; vertical-align: top; }
+    th { background: #f1f5f9; color: #334155; font-size: 11px; font-weight: bold; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    .nowrap { white-space: nowrap; }
+    .sub { font-size: 10px; color: #64748b; margin-top: 2px; }
+    .muted { color: #64748b; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: bold; }
+    .badge-ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .badge-open { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .tag { display: inline-block; background: #e0f2fe; color: #075985; border: 1px solid #bae6fd; border-radius: 4px; padding: 1px 6px; font-size: 10px; margin: 1px; }
+    @media print { body { background: #fff; margin: 10px; } .header { border-color: #94a3b8; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>${escapeHtmlSafe(title)}</h1>
+    <p class="subtitle">${escapeHtmlSafe(subtitle)}</p>
+    <div class="meta">
+      <span class="pill">${escapeHtmlSafe(isEn ? 'Displayed:' : 'نمایش داده‌شده:')} ${escapeHtmlSafe(fmt(filteredTickets.length))} / ${escapeHtmlSafe(fmt(descriptor.tickets.length))}</span>
+      <span class="pill">${escapeHtmlSafe(isEn ? 'Resolved:' : 'حل‌شده:')} ${escapeHtmlSafe(fmt(counts.resolved))}</span>
+      <span class="pill">${escapeHtmlSafe(isEn ? 'Open:' : 'باز:')} ${escapeHtmlSafe(fmt(counts.open))}</span>
+      <span class="pill">${escapeHtmlSafe(isEn ? 'Generated:' : 'زمان خروجی:')} ${escapeHtmlSafe(generatedAt)}</span>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>#ID</th>
+        <th>${escapeHtmlSafe(isEn ? 'Subject' : 'موضوع تیکت')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Status' : 'وضعیت')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Requester' : 'درخواست‌کننده')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Department' : 'دپارتمان')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Technician' : 'نیروی فنی')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Created Date' : 'تاریخ ثبت شده')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Resolved Date' : 'تاریخ مرتفع شده')}</th>
+        <th>${escapeHtmlSafe(isEn ? 'Access Tags / Category' : 'تگ پیگیری دسترسی / دسته')}</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${tableRowsHtml}
+    </tbody>
+  </table>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeId = descriptor.id
+      .replace(/[^a-z0-9\u0600-\u06FF_-]+/gi, '_')
+      .slice(0, 48);
+    a.download = `sdp-related-tickets-${safeId || 'export'}-${new Date().toISOString().slice(0, 10)}.html`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return createPortal(
     <div
       dir={isEn ? 'ltr' : 'rtl'}
@@ -202,7 +371,7 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
         className={`border shadow-2xl flex flex-col overflow-hidden transition-all ${surfaceBg} ${
           isMaximized
             ? 'w-full h-full rounded-none'
-            : 'w-full max-w-6xl max-h-full rounded-2xl'
+            : 'w-full max-w-7xl max-h-full rounded-2xl'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -226,10 +395,10 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
                   isEn={isEn}
                   isLightMode={isLightMode}
                   title={isEn ? 'Complete Related Tickets Inspector' : 'نمایشگر کامل تیکت‌های مرتبط'}
-                  infoWhatEn="Displays every matching ServiceDesk Plus ticket behind the selected technician, requester, department, or Access Follow-Up tag row."
-                  infoWhatFa="تمامی تیکت‌های واقعی مربوط به ردیف انتخاب‌شده (نیرو، کاربر، دپارتمان یا تگ پیگیری دسترسی) را به صورت کامل نمایش می‌دهد."
-                  infoWhyEn="Allows auditing exact ticket lists beyond short preview IDs, searching/filtering by status, exporting CSV, and opening any ticket drawer directly."
-                  infoWhyFa="امکان بررسی کامل همه تیکت‌ها فراتر از چند کد نمونه، جستجو، فیلتر وضعیت، خروجی اکسل و باز کردن مستقیم جزئیات هر تیکت را فراهم می‌کند."
+                  infoWhatEn="Displays every matching ServiceDesk Plus ticket behind the selected technician, requester, department, or Access Follow-Up tag row, including creation and resolution dates."
+                  infoWhatFa="تمامی تیکت‌های واقعی مربوط به ردیف انتخاب‌شده (کاربر، نیرو، دپارتمان یا تگ پیگیری دسترسی) را همراه با تاریخ ثبت‌شده و تاریخ مرتفع‌شدن نمایش می‌دهد."
+                  infoWhyEn="Allows auditing exact ticket lists beyond short preview IDs, filtering by status, exporting CSV or standalone HTML reports, and opening any ticket drawer directly."
+                  infoWhyFa="امکان بررسی کامل همه تیکت‌ها، مقایسه زمان ثبت تا مرتفع شدن، خروجی اکسل یا HTML قابل چاپ و باز کردن مستقیم جزئیات هر تیکت را فراهم می‌کند."
                   infoExampleEn="Click any #ID or row to open its full ManageEngine ServiceDesk Plus ticket drawer."
                   infoExampleFa="با کلیک روی هر شماره تیکت (#ID)، کشوی کامل جزئیات و مکاتبات همان تیکت باز می‌شود."
                 />
@@ -347,19 +516,35 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filteredTickets.length === 0}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
-              isLightMode
-                ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-            }`}
-          >
-            <Download className="w-3.5 h-3.5 text-teal-500" />
-            <span>{isEn ? 'Export CSV' : 'خروجی CSV'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredTickets.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5 text-teal-500" />
+              <span>{isEn ? 'Export CSV' : 'خروجی CSV'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportHtml}
+              disabled={filteredTickets.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                isLightMode
+                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-sky-500" />
+              <span>{isEn ? 'Export HTML' : 'خروجی HTML'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Full Tickets List Table */}
@@ -386,6 +571,12 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
                   <th className="py-2.5 px-3 text-start">{isEn ? 'Requester' : 'درخواست‌کننده'}</th>
                   <th className="py-2.5 px-3 text-start">{isEn ? 'Department' : 'دپارتمان'}</th>
                   <th className="py-2.5 px-3 text-start">{isEn ? 'Technician' : 'نیروی فنی'}</th>
+                  <th className="py-2.5 px-3 text-start whitespace-nowrap">
+                    {isEn ? 'Created Date' : 'تاریخ ثبت شده'}
+                  </th>
+                  <th className="py-2.5 px-3 text-start whitespace-nowrap">
+                    {isEn ? 'Resolved Date' : 'تاریخ مرتفع شده'}
+                  </th>
                   <th className="py-2.5 px-3 text-start">
                     {isEn ? 'Access Tags / Category' : 'تگ پیگیری دسترسی / دسته'}
                   </th>
@@ -404,7 +595,7 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
                     <td className="py-2.5 px-3 font-mono font-bold text-teal-500 whitespace-nowrap">
                       #{tk.displayId}
                     </td>
-                    <td className="py-2.5 px-3 max-w-[320px]">
+                    <td className="py-2.5 px-3 max-w-[300px]">
                       <div className={`font-semibold truncate ${textPrimary}`} title={tk.subject}>
                         {tk.subject || `#${tk.displayId}`}
                       </div>
@@ -413,12 +604,12 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
                       {tk.isClosed ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[11px] font-semibold">
                           <CheckCircle2 className="w-3 h-3" />
-                          <span>{isEn ? 'Resolved' : 'حل‌شده'}</span>
+                          <span>{getStatusLabel(tk)}</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[11px] font-semibold">
                           <Clock className="w-3 h-3" />
-                          <span>{isEn ? 'Open' : 'باز'}</span>
+                          <span>{getStatusLabel(tk)}</span>
                         </span>
                       )}
                     </td>
@@ -437,6 +628,18 @@ export const ManageEngineSdpRelatedTicketsModal: React.FC<
                       ) : (
                         tk.technicianName
                       )}
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 font-mono text-[11px] whitespace-nowrap tabular-nums ${textMuted}`}
+                    >
+                      {getCreatedText(tk)}
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 font-mono text-[11px] whitespace-nowrap tabular-nums ${
+                        tk.isClosed ? 'text-emerald-500 font-medium' : textMuted
+                      }`}
+                    >
+                      {getResolvedText(tk)}
                     </td>
                     <td className="py-2.5 px-3">
                       {tk.tags.length > 0 ? (

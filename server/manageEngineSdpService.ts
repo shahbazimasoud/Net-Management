@@ -3595,7 +3595,7 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
     return true;
   });
 
-  // Resolve initial requester department + cached tags for every ticket
+  // Resolve initial requester department + cached tags + resolution timestamp for every ticket
   type TicketWorking = {
     tk: SdpTicketItem;
     requesterKey: string;
@@ -3603,6 +3603,9 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
     deptSource: 'ticketDirect' | 'requesterDirectory' | 'assetsDb' | 'ticketDetail' | 'unspecified';
     tags: string[];
     hasTagsData: boolean;
+    resolvedAt: string | null;
+    resolvedAtMs: number | null;
+    resolvedDisplay: string;
   };
 
   const makeRequesterKey = (tk: SdpTicketItem): string => {
@@ -3670,6 +3673,20 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
       Boolean(cachedEnr && cachedEnr.expiresAt > Date.now() && cachedEnr.hasTagsApiData) ||
       Boolean(rawReq && ('tags' in rawReq || 'request_tags' in rawReq));
 
+    const rawResolvedTs = parseSdpTimestamp(
+      rawReq?.resolved_time ?? rawReq?.completed_time ?? rawReq?.closed_time
+    );
+    let resolvedAt: string | null = rawResolvedTs.iso;
+    let resolvedAtMs: number | null = rawResolvedTs.ms;
+    let resolvedDisplay: string = rawResolvedTs.display;
+    if (!resolvedAtMs && cachedEnr && cachedEnr.expiresAt > Date.now() && cachedEnr.resolvedAtMs) {
+      resolvedAtMs = cachedEnr.resolvedAtMs;
+      resolvedAt = new Date(resolvedAtMs).toISOString();
+      if (!resolvedDisplay) {
+        resolvedDisplay = resolvedAt.slice(0, 16).replace('T', ' ');
+      }
+    }
+
     workingRows.push({
       tk,
       requesterKey: rKey,
@@ -3677,11 +3694,14 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
       deptSource,
       tags,
       hasTagsData,
+      resolvedAt,
+      resolvedAtMs,
+      resolvedDisplay,
     });
   }
 
-  // Prioritize lightweight enrichment ONLY for tickets missing tags OR missing department:
-  // Top 25 Requesters first (ensuring 100% accurate tags for Top 10 Requesters), then resolved tickets
+  // Prioritize lightweight enrichment ONLY for tickets missing tags, department, or closed resolution time:
+  // Top 25 Requesters first (ensuring 100% accurate tags for Top-N Requesters), then resolved tickets
   const topRequesterKeySet = new Set(
     Array.from(prelimRequesterCounts.entries())
       .filter(([rk]) => rk !== 'name:-' && rk !== 'raw:-')
@@ -3691,7 +3711,12 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
   );
 
   const enrichQueue = workingRows
-    .filter((w) => !w.hasTagsData || w.deptSource === 'unspecified')
+    .filter(
+      (w) =>
+        !w.hasTagsData ||
+        w.deptSource === 'unspecified' ||
+        (w.tk.status.isClosed && !w.resolvedAtMs && !w.resolvedDisplay)
+    )
     .sort((a, b) => {
       const aTop = topRequesterKeySet.has(a.requesterKey) ? 1 : 0;
       const bTop = topRequesterKeySet.has(b.requesterKey) ? 1 : 0;
@@ -3718,9 +3743,10 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
         const rawReq = rawById.get(tk.id);
         const missingTagsKey =
           !w.hasTagsData && (!rawReq || (!('tags' in rawReq) && !('request_tags' in rawReq)));
+        const missingResolvedTs = w.tk.status.isClosed && !w.resolvedAtMs && !w.resolvedDisplay;
 
         try {
-          if (missingTagsKey || w.deptSource === 'unspecified') {
+          if (missingTagsKey || w.deptSource === 'unspecified' || missingResolvedTs) {
             const detResp = await invokeExternalApiConnector<any>(connector.id, {
               method: 'GET',
               relativePath: `/api/v3/requests/${encodedId}`,
@@ -3752,6 +3778,17 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
                 if (detDept) {
                   w.department = detDept;
                   w.deptSource = 'ticketDetail';
+                }
+              }
+
+              if (missingResolvedTs) {
+                const detResTs = parseSdpTimestamp(
+                  rawDet?.resolved_time ?? rawDet?.completed_time ?? rawDet?.closed_time
+                );
+                if (detResTs.ms || detResTs.display) {
+                  w.resolvedAt = detResTs.iso;
+                  w.resolvedAtMs = detResTs.ms;
+                  w.resolvedDisplay = detResTs.display;
                 }
               }
             }
@@ -4149,8 +4186,15 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
       department,
       isUnspecifiedDept,
       isClosed: tk.status.isClosed,
+      statusName: tk.status.name,
       category: tk.category || '',
       tags,
+      createdAt: tk.createdAt,
+      createdAtMs: tk.createdAtMs,
+      createdDisplay: tk.createdDisplay,
+      resolvedAt: w.resolvedAt,
+      resolvedAtMs: w.resolvedAtMs,
+      resolvedDisplay: w.resolvedDisplay,
     });
   }
 

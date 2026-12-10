@@ -11135,8 +11135,15 @@ export interface SdpDeptInvolvementTicketCompact {
   department: string;
   isUnspecifiedDept: boolean;
   isClosed: boolean;
+  statusName?: string;
   category: string;
   tags: string[];
+  createdAt?: string | null;
+  createdAtMs?: number | null;
+  createdDisplay?: string;
+  resolvedAt?: string | null;
+  resolvedAtMs?: number | null;
+  resolvedDisplay?: string;
 }
 
 export interface SdpDepartmentInvolvementReportPayload {
