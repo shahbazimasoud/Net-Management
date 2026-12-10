@@ -81,6 +81,11 @@ import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
 import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
 import { ManageEngineSdpUserHistoryTab } from './ManageEngineSdpUserHistoryTab';
 import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
+import {
+  getManageEngineSdpSessionBucket,
+  resolveSdpSessionUserKey,
+  SdpWorkspaceTab,
+} from '../utils/manageEngineSdpSessionStore';
 
 interface ManageEngineSdpViewProps {
   isLightMode: boolean;
@@ -652,6 +657,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       : Boolean(effectivePolicy?.canExecuteHelpdeskActions));
 
   const storageKey = useMemo(() => getLocalStorageKey(currentUser), [currentUser]);
+  const sessionUserKey = useMemo(() => resolveSdpSessionUserKey(currentUser), [currentUser]);
+  const sessionBucket = getManageEngineSdpSessionBucket(sessionUserKey);
 
   // Surface tokens aligned with HelpDesk dark & light polarity
   const surfaceBg = isLightMode
@@ -667,24 +674,25 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
 
   // Connector & Data States
-  const [connectors, setConnectors] = useState<SdpConnectorSummary[]>([]);
-  const [connectorsLoading, setConnectorsLoading] = useState(true);
-  const [serverCanManage, setServerCanManage] = useState(false);
+  const [connectors, setConnectors] = useState<SdpConnectorSummary[]>(() => sessionBucket.connectors);
+  const [connectorsLoading, setConnectorsLoading] = useState(() => !sessionBucket.hydratedOnce);
+  const [serverCanManage, setServerCanManage] = useState(() => sessionBucket.serverCanManage);
 
-  // Persisted Preferences State (hydrates instantly from localStorage, then PostgreSQL)
+  // Persisted Preferences State (hydrates from session store, then localStorage, then PostgreSQL)
   const [prefs, setPrefs] = useState<ManageEngineSdpUserPreferences>(() => {
+    if (sessionBucket.prefs) return sessionBucket.prefs;
     try {
       const cached = localStorage.getItem(storageKey);
       if (cached) return sanitizePrefs(JSON.parse(cached));
     } catch {}
     return DEFAULT_PREFS;
   });
-  const [prefsHydratedFromDb, setPrefsHydratedFromDb] = useState(false);
+  const [prefsHydratedFromDb, setPrefsHydratedFromDb] = useState(() => sessionBucket.hydratedOnce);
   const [prefsSyncState, setPrefsSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const saveTimerRef = useRef<number | null>(null);
 
   // Overview Data
-  const [overview, setOverview] = useState<SdpOverviewPayload | null>(null);
+  const [overview, setOverview] = useState<SdpOverviewPayload | null>(() => sessionBucket.overview);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -692,40 +700,96 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   isEnRef.current = isEn;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
+  const loadedOverviewKeyRef = useRef<string | null>(sessionBucket.loadedOverviewKey);
 
   // UI View States
-  const [workspaceTab, setWorkspaceTab] = useState<
-    'queue' | 'report' | 'involvement' | 'user_history'
-  >('queue');
+  const [workspaceTab, setWorkspaceTab] = useState<SdpWorkspaceTab>(
+    () => sessionBucket.workspaceTab
+  );
   const [userHistoryJumpReq, setUserHistoryJumpReq] = useState<{
     query: string;
     nonce: number;
   } | null>(null);
-  const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(null);
+  const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(
+    () => sessionBucket.reportData
+  );
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
-  const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(null);
+  const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(
+    () => sessionBucket.ictHeadcountOverride
+  );
   const reportRequestSeqRef = useRef(0);
+  const loadedReportKeyRef = useRef<string | null>(sessionBucket.loadedReportKey);
 
   // Department Involvement & Top Requesters Analytics Tab State
-  const [deptInvData, setDeptInvData] = useState<SdpDepartmentInvolvementReportPayload | null>(null);
+  const [deptInvData, setDeptInvData] = useState<SdpDepartmentInvolvementReportPayload | null>(
+    () => sessionBucket.deptInvData
+  );
   const [deptInvLoading, setDeptInvLoading] = useState(false);
   const [deptInvError, setDeptInvError] = useState<string | null>(null);
   const [deptInvDateRangePreset, setDeptInvDateRangePreset] =
-    useState<ManageEngineSdpDateRangePreset>('30d');
-  const [deptInvDateField, setDeptInvDateField] = useState<'created' | 'lastResponse'>('created');
-  const [deptInvDateFrom, setDeptInvDateFrom] = useState('');
-  const [deptInvDateTo, setDeptInvDateTo] = useState('');
+    useState<ManageEngineSdpDateRangePreset>(() => sessionBucket.deptInvDateRangePreset);
+  const [deptInvDateField, setDeptInvDateField] = useState<'created' | 'lastResponse'>(
+    () => sessionBucket.deptInvDateField
+  );
+  const [deptInvDateFrom, setDeptInvDateFrom] = useState(() => sessionBucket.deptInvDateFrom);
+  const [deptInvDateTo, setDeptInvDateTo] = useState(() => sessionBucket.deptInvDateTo);
   const deptInvRequestSeqRef = useRef(0);
+  const loadedDeptInvKeyRef = useRef<string | null>(sessionBucket.loadedDeptInvKey);
 
   const maxTicketsRef = useRef(prefs.maxTickets);
   maxTicketsRef.current = prefs.maxTickets;
-  const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
-  const [techSectionCollapsed, setTechSectionCollapsed] = useState(false);
+  const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>(
+    () => sessionBucket.techViewMode
+  );
+  const [techSectionCollapsed, setTechSectionCollapsed] = useState(
+    () => sessionBucket.techSectionCollapsed
+  );
   const [showDashboardTechSettings, setShowDashboardTechSettings] = useState(false);
   const [dashboardTechSearch, setDashboardTechSearch] = useState('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(25);
+  const [currentPage, setCurrentPage] = useState(() => sessionBucket.currentPage);
+  const [pageSize, setPageSize] = useState<number>(() => sessionBucket.pageSize);
+
+  // Sync key ticketing state into sessionBucket so navigating to any other page preserves everything
+  useEffect(() => {
+    sessionBucket.connectors = connectors;
+    sessionBucket.serverCanManage = serverCanManage;
+    sessionBucket.prefs = prefs;
+    sessionBucket.workspaceTab = workspaceTab;
+    sessionBucket.overview = overview;
+    sessionBucket.loadedOverviewKey = loadedOverviewKeyRef.current;
+    sessionBucket.reportData = reportData;
+    sessionBucket.loadedReportKey = loadedReportKeyRef.current;
+    sessionBucket.ictHeadcountOverride = ictHeadcountOverride;
+    sessionBucket.deptInvData = deptInvData;
+    sessionBucket.loadedDeptInvKey = loadedDeptInvKeyRef.current;
+    sessionBucket.deptInvDateRangePreset = deptInvDateRangePreset;
+    sessionBucket.deptInvDateField = deptInvDateField;
+    sessionBucket.deptInvDateFrom = deptInvDateFrom;
+    sessionBucket.deptInvDateTo = deptInvDateTo;
+    sessionBucket.techViewMode = techViewMode;
+    sessionBucket.techSectionCollapsed = techSectionCollapsed;
+    sessionBucket.currentPage = currentPage;
+    sessionBucket.pageSize = pageSize;
+  }, [
+    sessionBucket,
+    connectors,
+    serverCanManage,
+    prefs,
+    workspaceTab,
+    overview,
+    reportData,
+    ictHeadcountOverride,
+    deptInvData,
+    deptInvDateRangePreset,
+    deptInvDateField,
+    deptInvDateFrom,
+    deptInvDateTo,
+    techViewMode,
+    techSectionCollapsed,
+    currentPage,
+    pageSize,
+  ]);
 
   // Save Filter Preset Inline Form
   const [isSavingPreset, setIsSavingPreset] = useState(false);
@@ -827,9 +891,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     [updatePrefs]
   );
 
-  // Initial Load: Connectors + PostgreSQL Saved Filter Preferences
+  // Initial Load: Connectors + PostgreSQL Saved Filter Preferences (skipped on remount if already hydrated)
   useEffect(() => {
     if (!canAccessView) return;
+    if (sessionBucket.hydratedOnce && sessionBucket.connectors.length > 0) {
+      setConnectorsLoading(false);
+      setPrefsHydratedFromDb(true);
+      return;
+    }
     let cancelled = false;
 
     const init = async () => {
@@ -881,6 +950,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 : connRes.connectors[0].id,
           }));
         }
+        sessionBucket.hydratedOnce = true;
         setPrefsHydratedFromDb(true);
       } catch (err: any) {
         if (!cancelled) {
@@ -900,7 +970,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [canAccessView, storageKey]);
+  }, [canAccessView, storageKey, sessionBucket]);
 
   const activeConnectorId = useMemo(() => {
     if (
@@ -916,6 +986,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const loadOverview = useCallback(
     async (options?: { force?: boolean; silent?: boolean }) => {
       if (!activeConnectorId) return;
+      const targetKey = `${activeConnectorId}::${prefs.maxTickets}`;
       if (options?.silent && overviewRef.current) {
         setRefreshing(true);
       } else {
@@ -929,6 +1000,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           force: options?.force,
         });
         setOverview(res.overview);
+        loadedOverviewKeyRef.current = targetKey;
+        sessionBucket.loadedOverviewKey = targetKey;
         setServerCanManage(Boolean(res.canManageTickets));
       } catch (err: any) {
         setErrorMsg(
@@ -943,11 +1016,15 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         setRefreshing(false);
       }
     },
-    [activeConnectorId, prefs.maxTickets]
+    [activeConnectorId, prefs.maxTickets, sessionBucket]
   );
 
   useEffect(() => {
     if (!connectorsLoading && activeConnectorId) {
+      const targetKey = `${activeConnectorId}::${prefs.maxTickets}`;
+      if (overviewRef.current && loadedOverviewKeyRef.current === targetKey) {
+        return;
+      }
       void loadOverview({ force: false, silent: Boolean(overviewRef.current) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -962,10 +1039,34 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => window.clearInterval(timer);
   }, [activeConnectorId, prefs.refreshIntervalSec, loadOverview]);
 
+  const reportQueryKey = useMemo(() => {
+    const f = prefs.activeFilters;
+    return JSON.stringify([
+      activeConnectorId,
+      f.dateField,
+      f.dateRangePreset,
+      f.dateFrom,
+      f.dateTo,
+      f.technicians,
+      f.statuses,
+      f.priorities,
+      f.groups,
+      f.search,
+      f.hideClosed,
+      f.overdueOnly,
+      f.unassignedOnly,
+      f.unansweredOnly,
+      f.dateRangePreset !== 'all' ? 'bounded' : prefs.maxTickets,
+      ictHeadcountOverride,
+      prefs.surveyQueryReportId || '',
+    ]);
+  }, [activeConnectorId, prefs.activeFilters, prefs.maxTickets, ictHeadcountOverride, prefs.surveyQueryReportId]);
+
   // Fetch Comprehensive Report Analytics when Report tab is active
   const loadReport = useCallback(
     async (force?: boolean) => {
       if (!activeConnectorId) return;
+      const keySnapshot = reportQueryKey;
       const reqSeq = ++reportRequestSeqRef.current;
       setReportLoading(true);
       setReportError(null);
@@ -1000,6 +1101,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         });
         if (reqSeq !== reportRequestSeqRef.current) return;
         setReportData(res.report);
+        loadedReportKeyRef.current = keySnapshot;
+        sessionBucket.loadedReportKey = keySnapshot;
       } catch (err: any) {
         if (reqSeq !== reportRequestSeqRef.current) return;
         setReportError(
@@ -1020,22 +1123,40 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       prefs.activeFilters,
       ictHeadcountOverride,
       prefs.surveyQueryReportId,
+      reportQueryKey,
+      sessionBucket,
     ]
   );
 
   useEffect(() => {
     if (workspaceTab === 'report' && !connectorsLoading && activeConnectorId) {
+      if (reportData && loadedReportKeyRef.current === reportQueryKey) {
+        return;
+      }
       void loadReport(false);
     }
-  }, [workspaceTab, connectorsLoading, activeConnectorId, loadReport]);
+  }, [workspaceTab, connectorsLoading, activeConnectorId, reportData, reportQueryKey, loadReport]);
 
-  // Fetch Department Involvement, Department Ticket Volumes & Top 10 Requesters Report
+  const deptInvQueryKey = useMemo(
+    () =>
+      JSON.stringify([
+        activeConnectorId,
+        deptInvDateField,
+        deptInvDateRangePreset,
+        deptInvDateFrom,
+        deptInvDateTo,
+      ]),
+    [activeConnectorId, deptInvDateField, deptInvDateRangePreset, deptInvDateFrom, deptInvDateTo]
+  );
+
+  // Fetch Department Involvement, Department Ticket Volumes & Top Requesters Report
   const loadDeptInvolvement = useCallback(
     async (force?: boolean) => {
       if (!activeConnectorId) return;
       if (deptInvDateRangePreset === 'custom' && !deptInvDateFrom && !deptInvDateTo) {
         return;
       }
+      const keySnapshot = deptInvQueryKey;
       const reqSeq = ++deptInvRequestSeqRef.current;
       setDeptInvLoading(true);
       setDeptInvError(null);
@@ -1058,6 +1179,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         });
         if (reqSeq !== deptInvRequestSeqRef.current) return;
         setDeptInvData(res.report);
+        loadedDeptInvKeyRef.current = keySnapshot;
+        sessionBucket.loadedDeptInvKey = keySnapshot;
       } catch (err: any) {
         if (reqSeq !== deptInvRequestSeqRef.current) return;
         setDeptInvError(
@@ -1079,14 +1202,26 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       deptInvDateRangePreset,
       deptInvDateFrom,
       deptInvDateTo,
+      deptInvQueryKey,
+      sessionBucket,
     ]
   );
 
   useEffect(() => {
     if (workspaceTab === 'involvement' && !connectorsLoading && activeConnectorId) {
+      if (deptInvData && loadedDeptInvKeyRef.current === deptInvQueryKey) {
+        return;
+      }
       void loadDeptInvolvement(false);
     }
-  }, [workspaceTab, connectorsLoading, activeConnectorId, loadDeptInvolvement]);
+  }, [
+    workspaceTab,
+    connectorsLoading,
+    activeConnectorId,
+    deptInvData,
+    deptInvQueryKey,
+    loadDeptInvolvement,
+  ]);
 
   // Build facet option lists with live ticket counts
   const statusFilterOptions = useMemo(() => {
@@ -2952,7 +3087,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </div>
           </div>
 
-          {workspaceTab === 'report' ? (
+          <div className={workspaceTab === 'report' ? '' : 'hidden'}>
             <ManageEngineSdpReportTab
               report={reportData}
               loading={reportLoading}
@@ -3040,9 +3175,11 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 void openTicketDrawer(fallbackItem);
               }}
             />
-          ) : workspaceTab === 'involvement' ? (
+          </div>
+          <div className={workspaceTab === 'involvement' ? '' : 'hidden'}>
             <ManageEngineSdpDepartmentInvolvementTab
               report={deptInvData}
+              sessionUserKey={sessionUserKey}
               loading={deptInvLoading}
               error={deptInvError}
               isLightMode={isLightMode}
@@ -3135,9 +3272,11 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 setWorkspaceTab('user_history');
               }}
             />
-          ) : workspaceTab === 'user_history' ? (
+          </div>
+          <div className={workspaceTab === 'user_history' ? '' : 'hidden'}>
             <ManageEngineSdpUserHistoryTab
               connectorId={activeConnectorId}
+              sessionUserKey={sessionUserKey}
               isLightMode={isLightMode}
               isEn={isEn}
               initialSearchRequest={userHistoryJumpReq}
@@ -3201,8 +3340,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 void openTicketDrawer(fallbackItem);
               }}
             />
-          ) : (
-            <>
+          </div>
+          <div className={workspaceTab === 'queue' ? '' : 'hidden'}>
           {/* Tickets Data Grid Table */}
           <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
             <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -3462,8 +3601,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               </div>
             )}
           </div>
-            </>
-          )}
+          </div>
         </>
       )}
 

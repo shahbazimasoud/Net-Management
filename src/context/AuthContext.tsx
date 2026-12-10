@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { AccessPolicy } from '../types';
 import { setRuntimeAuthToken } from '../services/api';
 import { setRuntimeBridgeAuthToken } from '../utils/approvalGateBridge';
+import { clearManageEngineSdpSessionStore } from '../utils/manageEngineSdpSessionStore';
 
 export interface AuthUser {
   id: string;
@@ -381,6 +382,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     } finally {
+      clearManageEngineSdpSessionStore();
       forceClearAuthState();
     }
   };

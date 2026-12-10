@@ -49,6 +49,7 @@ import {
   SDP_TIMEFRAME_PRESETS,
 } from '../utils/sdpDatePresets';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import { getOrCreateUserHistorySession } from '../utils/manageEngineSdpSessionStore';
 
 export interface ManageEngineSdpUserHistoryTabProps {
   connectorId: string;
@@ -56,6 +57,7 @@ export interface ManageEngineSdpUserHistoryTabProps {
   isEn: boolean;
   onOpenTicketById: (ticketId: string, ticketSummary?: SdpUserTicketRow) => void;
   initialSearchRequest?: { query: string; nonce: number } | null;
+  sessionUserKey?: string;
 }
 
 function escapeHtmlSafe(v: unknown): string {
@@ -117,28 +119,92 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
   isEn,
   onOpenTicketById,
   initialSearchRequest,
+  sessionUserKey = 'default',
 }) => {
-  const [searchInput, setSearchInput] = useState('');
-  const [dateRangePreset, setDateRangePreset] = useState<ManageEngineSdpDateRangePreset>('all');
-  const [directoryUsers, setDirectoryUsers] = useState<SdpUserDirectoryEntry[]>([]);
+  const initialSession = getOrCreateUserHistorySession(sessionUserKey, connectorId);
+
+  const [searchInput, setSearchInput] = useState(() => initialSession.searchInput);
+  const [dateRangePreset, setDateRangePreset] = useState<ManageEngineSdpDateRangePreset>(
+    () => initialSession.dateRangePreset
+  );
+  const [directoryUsers, setDirectoryUsers] = useState<SdpUserDirectoryEntry[]>(
+    () => initialSession.directoryUsers
+  );
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
 
-  const [report, setReport] = useState<SdpUserTicketHistoryPayload | null>(null);
+  const [report, setReport] = useState<SdpUserTicketHistoryPayload | null>(
+    () => initialSession.report
+  );
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => initialSession.error);
 
   // Table Filters & Pagination
-  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketSearch, setTicketSearch] = useState(() => initialSession.ticketSearch);
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'resolved' | 'open' | 'reopened' | 'overdue' | 'unreplied'
-  >('all');
-  const [delayFilter, setDelayFilter] = useState<DelayFilterValue>('all');
-  const [tagFilter, setTagFilter] = useState<string>('');
-  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'id_desc'>('newest');
-  const [pageSize, setPageSize] = useState<number>(25);
-  const [currentPage, setCurrentPage] = useState(1);
+  >(() => initialSession.statusFilter);
+  const [delayFilter, setDelayFilter] = useState<DelayFilterValue>(
+    () => initialSession.delayFilter
+  );
+  const [tagFilter, setTagFilter] = useState<string>(() => initialSession.tagFilter);
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'id_desc'>(
+    () => initialSession.sortOrder
+  );
+  const [pageSize, setPageSize] = useState<number>(() => initialSession.pageSize);
+  const [currentPage, setCurrentPage] = useState(() => initialSession.currentPage);
+
+  const prevConnectorRef = useRef(connectorId);
+  useEffect(() => {
+    if (prevConnectorRef.current !== connectorId) {
+      prevConnectorRef.current = connectorId;
+      const nextSess = getOrCreateUserHistorySession(sessionUserKey, connectorId);
+      setSearchInput(nextSess.searchInput);
+      setDateRangePreset(nextSess.dateRangePreset);
+      setDirectoryUsers(nextSess.directoryUsers);
+      setReport(nextSess.report);
+      setError(nextSess.error);
+      setTicketSearch(nextSess.ticketSearch);
+      setStatusFilter(nextSess.statusFilter);
+      setDelayFilter(nextSess.delayFilter);
+      setTagFilter(nextSess.tagFilter);
+      setSortOrder(nextSess.sortOrder);
+      setPageSize(nextSess.pageSize);
+      setCurrentPage(nextSess.currentPage);
+    }
+  }, [connectorId, sessionUserKey]);
+
+  useEffect(() => {
+    const sess = getOrCreateUserHistorySession(sessionUserKey, connectorId);
+    sess.searchInput = searchInput;
+    sess.dateRangePreset = dateRangePreset;
+    sess.directoryUsers = directoryUsers;
+    sess.report = report;
+    sess.error = error;
+    sess.ticketSearch = ticketSearch;
+    sess.statusFilter = statusFilter;
+    sess.delayFilter = delayFilter;
+    sess.tagFilter = tagFilter;
+    sess.sortOrder = sortOrder;
+    sess.pageSize = pageSize;
+    sess.currentPage = currentPage;
+  }, [
+    sessionUserKey,
+    connectorId,
+    searchInput,
+    dateRangePreset,
+    directoryUsers,
+    report,
+    error,
+    ticketSearch,
+    statusFilter,
+    delayFilter,
+    tagFilter,
+    sortOrder,
+    pageSize,
+    currentPage,
+  ]);
 
   const searchWrapperRef = useRef<HTMLDivElement | null>(null);
   const ticketsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -235,10 +301,14 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Load requester directory for live autocomplete when connector changes
-  const loadDirectory = useCallback(async () => {
+  // Load requester directory for live autocomplete when connector changes (skip if already cached for connector)
+  const loadDirectory = useCallback(async (force?: boolean) => {
     if (!connectorId) {
       setDirectoryUsers([]);
+      return;
+    }
+    const existingSess = getOrCreateUserHistorySession(sessionUserKey, connectorId);
+    if (!force && existingSess.directoryUsers.length > 0) {
       return;
     }
     setDirectoryLoading(true);
@@ -255,10 +325,10 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     } finally {
       setDirectoryLoading(false);
     }
-  }, [connectorId, isEn]);
+  }, [connectorId, sessionUserKey, isEn]);
 
   useEffect(() => {
-    void loadDirectory();
+    void loadDirectory(false);
   }, [loadDirectory]);
 
   const runUserSearch = useCallback(
@@ -459,9 +529,14 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     return rows;
   }, [report, ticketSearch, statusFilter, delayFilter, tagFilter, sortOrder]);
 
+  const filterKeyForPageReset = `${ticketSearch}||${statusFilter}||${delayFilter}||${tagFilter}||${sortOrder}||${pageSize}`;
+  const prevFilterKeyRef = useRef(filterKeyForPageReset);
   useEffect(() => {
-    setCurrentPage(1);
-  }, [ticketSearch, statusFilter, delayFilter, tagFilter, sortOrder, pageSize]);
+    if (prevFilterKeyRef.current !== filterKeyForPageReset) {
+      prevFilterKeyRef.current = filterKeyForPageReset;
+      setCurrentPage(1);
+    }
+  }, [filterKeyForPageReset]);
 
   const totalPages = pageSize <= 0 ? 1 : Math.max(1, Math.ceil(filteredTickets.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);

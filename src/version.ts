@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.597.0';
+export const APP_VERSION = '1.598.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.598.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'حفظ کامل داده‌ها و وضعیت تب‌های تیکتینگ هنگام جابجایی بین تب‌ها و سایر صفحات پنل',
+    title_en: 'Preserve ManageEngine SDP Tab Data & Filters Across Tab Switches and Page Navigation',
+    changes: [
+      'نگهداری دائمی نمای تمام تب‌های تیکتینگ (صف تیکت‌ها، ریپورت، درصد درگیری و دپارتمان‌ها، جستجوی تیکت‌های کاربر) بدون تخریب یا پاک‌شدن داده‌ها هنگام جابجایی بین تب‌ها.',
+      'افزودن مخزن وضعیت نشست (Session Store) اختصاصی به ازای کاربر برای بازیابی فوری گزارش‌ها، جستجوی تیکت کاربر و فیلترهای فعال پس از رفتن به صفحات دیگر پنل و بازگشت مجدد.',
+      'جلوگیری از بارگذاری مجدد و تکراری داده‌ها هنگام برگشت به تب‌های قبلاً بارگذاری‌شده مگر با تغییر فیلتر یا زدن دکمه بروزرسانی زنده.'
+    ],
+    changes_en: [
+      'Kept all four ManageEngine SDP workspace tabs persistently mounted when switching between Queue, Report, Dept Involvement, and User Ticket History.',
+      'Added a user-scoped in-memory session store so loaded queues, analytical reports, user lookup history, and table filters survive navigating to any other panel page and returning.',
+      'Eliminated redundant loading spinners and data resets when returning to previously fetched tabs unless filters changed or manual refresh is triggered.'
+    ]
+  },
   {
     version: '1.597.0',
     releaseDate: '2026-12-10',

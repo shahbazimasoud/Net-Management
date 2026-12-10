@@ -26,6 +26,7 @@ import {
   ManageEngineSdpRelatedTicketsModal,
   SdpRelatedTicketsModalDescriptor,
 } from './ManageEngineSdpRelatedTicketsModal';
+import { getManageEngineSdpSessionBucket } from '../utils/manageEngineSdpSessionStore';
 
 interface ManageEngineSdpDepartmentInvolvementTabProps {
   report: SdpDepartmentInvolvementReportPayload | null;
@@ -46,6 +47,7 @@ interface ManageEngineSdpDepartmentInvolvementTabProps {
   onRefresh: (force?: boolean) => void;
   onOpenTicketById: (ticketId: string) => void;
   onInspectRequesterHistory?: (requesterQuery: string) => void;
+  sessionUserKey?: string;
 }
 
 const UNSPECIFIED_DEPT_TOKEN = '__unspecified_department__';
@@ -108,18 +110,59 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   onRefresh,
   onOpenTicketById,
   onInspectRequesterHistory,
+  sessionUserKey = 'default',
 }) => {
-  const [selectedTechNames, setSelectedTechNames] = useState<string[]>([]);
-  const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
-  const [techSearch, setTechSearch] = useState('');
-  const [deptSearch, setDeptSearch] = useState('');
-  const [deptTableSearch, setDeptTableSearch] = useState('');
-  const [topReqScope, setTopReqScope] = useState<'all' | 'selected_depts'>('all');
-  const [topRequesterLimit, setTopRequesterLimit] = useState<number>(10);
-  const [issuesScope, setIssuesScope] = useState<'scope' | 'top10'>('scope');
-  const [expandedTechKey, setExpandedTechKey] = useState<string | null>(null);
+  const sessionBucket = getManageEngineSdpSessionBucket(sessionUserKey);
+  const uiSession = sessionBucket.deptInvolvementUi;
+
+  const [selectedTechNames, setSelectedTechNames] = useState<string[]>(
+    () => uiSession.selectedTechNames
+  );
+  const [selectedDepartments, setSelectedDepartments] = useState<string[]>(
+    () => uiSession.selectedDepartments
+  );
+  const [techSearch, setTechSearch] = useState(() => uiSession.techSearch);
+  const [deptSearch, setDeptSearch] = useState(() => uiSession.deptSearch);
+  const [deptTableSearch, setDeptTableSearch] = useState(() => uiSession.deptTableSearch);
+  const [topReqScope, setTopReqScope] = useState<'all' | 'selected_depts'>(
+    () => uiSession.topReqScope
+  );
+  const [topRequesterLimit, setTopRequesterLimit] = useState<number>(
+    () => uiSession.topRequesterLimit
+  );
+  const [issuesScope, setIssuesScope] = useState<'scope' | 'top10'>(
+    () => uiSession.issuesScope
+  );
+  const [expandedTechKey, setExpandedTechKey] = useState<string | null>(
+    () => uiSession.expandedTechKey
+  );
   const [activeRelatedModal, setActiveRelatedModal] =
     useState<SdpRelatedTicketsModalDescriptor | null>(null);
+
+  useEffect(() => {
+    sessionBucket.deptInvolvementUi = {
+      selectedTechNames,
+      selectedDepartments,
+      techSearch,
+      deptSearch,
+      deptTableSearch,
+      topReqScope,
+      topRequesterLimit,
+      issuesScope,
+      expandedTechKey,
+    };
+  }, [
+    sessionBucket,
+    selectedTechNames,
+    selectedDepartments,
+    techSearch,
+    deptSearch,
+    deptTableSearch,
+    topReqScope,
+    topRequesterLimit,
+    issuesScope,
+    expandedTechKey,
+  ]);
 
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200'
