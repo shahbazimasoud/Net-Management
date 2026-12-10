@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.584.0';
+export const APP_VERSION = '1.585.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.585.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'حفظ آخرین داده‌های معتبر ویجت‌های داشبورد هنگام قطعی یا Timeout و نمایش وضعیت اتصال روی آیکون تازه‌سازی (نارنجی/قرمز)',
+    title_en: 'Preserve Last Authentic Dashboard Widget Data on Timeout/Disconnect with Amber/Red Refresh Health Indicator',
+    changes: [
+      'هنگام بروز خطای Timeout («زمان دریافت اطلاعات این ویجت به پایان رسید») یا قطع ارتباط در ویجت‌های داشبورد، آخرین داده معتبر دریافت‌شده قبلی حفظ و نمایش داده می‌شود و صفحه ویجت پاک نمی‌شود (در صورت نبود هیچ داده قبلی، خطای واقعی نمایش داده می‌شود).',
+      'رنگ دکمه و آیکون رفرش هر ویجت به‌صورت پویا وضعیت اتصال را نشان می‌دهد: نارنجی در صورت تاخیر/Timeout موقت و قرمز در صورت قطع ارتباط شبکه یا خطای مکرر، همراه با توضیح دقیق خطا در Tooltip.',
+      'به‌محض دریافت موفق داده‌های جدید (در نوبت خودکار بعدی یا با کلیک دستی روی دکمه رفرش)، وضعیت خطا پاک شده و رنگ آیکون رفرش به حالت عادی و سالم برمی‌گردد.'
+    ],
+    changes_en: [
+      'Preserved the last authentic successfully fetched telemetry for each dashboard widget whenever a subsequent refresh fails or times out, preventing widgets from being blanked out by transient disconnect/timeout errors (while still showing genuine errors if no prior data exists).',
+      'Added dynamic refresh-button status coloring per widget: amber for timeouts/transient delays and red for network disconnects or repeated failures, complete with exact bilingual error details on hover.',
+      'Automatically restores the refresh button back to its normal healthy state as soon as the next scheduled auto-refresh or manual click succeeds.'
+    ]
+  },
   {
     version: '1.584.0',
     releaseDate: '2026-12-09',

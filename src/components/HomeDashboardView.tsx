@@ -188,6 +188,65 @@ function hasPersianChars(value: unknown): boolean {
   return typeof value === 'string' && /[\u0600-\u06FF]/.test(value);
 }
 
+interface WidgetRefreshHealth {
+  state: 'stale_warning' | 'disconnected';
+  errorEn: string;
+  errorFa: string;
+  failedAt: string;
+  consecutiveFailures: number;
+}
+
+function classifyWidgetRefreshFailure(
+  errorEn: string,
+  errorFa: string,
+  httpStatus: number | undefined,
+  prevFailures: number
+): 'stale_warning' | 'disconnected' {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'disconnected';
+  }
+  const combined = `${errorEn} ${errorFa}`.toLowerCase();
+  const isTimeout =
+    combined.includes('timed out') ||
+    combined.includes('timeout') ||
+    combined.includes('پایان رسید') ||
+    combined.includes('مهلت زمانی');
+  const isDisconnected =
+    httpStatus === 0 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    combined.includes('failed to fetch') ||
+    combined.includes('networkerror') ||
+    combined.includes('network error') ||
+    combined.includes('econnrefused') ||
+    combined.includes('econnreset') ||
+    combined.includes('ehostunreach') ||
+    combined.includes('enetunreach') ||
+    combined.includes('enotfound') ||
+    combined.includes('socket hang up') ||
+    combined.includes('offline') ||
+    combined.includes('disconnected') ||
+    combined.includes('unreachable') ||
+    combined.includes('قطع') ||
+    combined.includes('عدم اتصال');
+
+  if (isDisconnected && !isTimeout) {
+    return 'disconnected';
+  }
+  if (prevFailures + 1 >= 3 && !isTimeout) {
+    return 'disconnected';
+  }
+  if (isDisconnected && prevFailures + 1 >= 2) {
+    return 'disconnected';
+  }
+  return 'stale_warning';
+}
+
+function hasAuthenticWidgetData(entry?: HomeWidgetTelemetryResult | null): boolean {
+  return Boolean(entry && entry.status === 'ok' && entry.data !== undefined && entry.data !== null);
+}
+
 function buildDashboardError(
   err: any,
   fallbackEn: string,
@@ -1053,6 +1112,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   const [loadingLayout, setLoadingLayout] = useState(true);
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
   const [loadingWidgetIds, setLoadingWidgetIds] = useState<Record<string, boolean>>({});
+  const [widgetRefreshHealth, setWidgetRefreshHealth] = useState<Record<string, WidgetRefreshHealth>>({});
   const [savingLayout, setSavingLayout] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{ en: string; fa: string; status?: number } | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -1191,10 +1251,44 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           if (!isMountedRef.current || controller.signal.aborted) return;
 
           if (resp.results) {
-            setTelemetry((prev) => ({
-              ...prev,
-              ...resp.results,
-            }));
+            const incomingResults = resp.results;
+            const nowIso = new Date().toISOString();
+            setTelemetry((prev) => {
+              const next = { ...prev };
+              for (const [id, result] of Object.entries(incomingResults)) {
+                if (result?.status === 'error' && hasAuthenticWidgetData(prev[id])) {
+                  // Preserve previously fetched authentic live data instead of blanking the widget with an error
+                  continue;
+                }
+                next[id] = result;
+              }
+              return next;
+            });
+            setWidgetRefreshHealth((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const [id, result] of Object.entries(incomingResults)) {
+                if (result?.status === 'error') {
+                  const prevFailures = prev[id]?.consecutiveFailures || 0;
+                  const errEn =
+                    result.errorEn || 'Failed to fetch live telemetry.';
+                  const errFa =
+                    result.errorFa || 'خطا در دریافت داده‌های زنده ویجت.';
+                  next[id] = {
+                    state: classifyWidgetRefreshFailure(errEn, errFa, undefined, prevFailures),
+                    errorEn: errEn,
+                    errorFa: errFa,
+                    failedAt: result.collectedAt || nowIso,
+                    consecutiveFailures: prevFailures + 1,
+                  };
+                  changed = true;
+                } else if (next[id]) {
+                  delete next[id];
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
           }
           if (resp.collectedAt) {
             setLastCollectedAt(resp.collectedAt);
@@ -1219,6 +1313,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           setTelemetry((prev) => {
             const next = { ...prev };
             for (const w of batchWidgets) {
+              if (hasAuthenticWidgetData(prev[w.instanceId])) {
+                // Keep displaying last authentic fetched data while refresh button signals stale/disconnected
+                continue;
+              }
               next[w.instanceId] = {
                 instanceId: w.instanceId,
                 widgetId: w.widgetId,
@@ -1226,6 +1324,20 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 collectedAt: failedAt,
                 errorEn: parsed.en,
                 errorFa: parsed.fa,
+              };
+            }
+            return next;
+          });
+          setWidgetRefreshHealth((prev) => {
+            const next = { ...prev };
+            for (const w of batchWidgets) {
+              const prevFailures = prev[w.instanceId]?.consecutiveFailures || 0;
+              next[w.instanceId] = {
+                state: classifyWidgetRefreshFailure(parsed.en, parsed.fa, parsed.status, prevFailures),
+                errorEn: parsed.en,
+                errorFa: parsed.fa,
+                failedAt,
+                consecutiveFailures: prevFailures + 1,
               };
             }
             return next;
@@ -6793,28 +6905,65 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleRefreshSingleWidget(w)}
-                        disabled={Boolean(loadingWidgetIds[w.instanceId])}
-                        title={
-                          isEn
-                            ? 'Refresh this widget only'
-                            : 'بروزرسانی و دریافت مجدد فقط همین ویجت'
-                        }
-                        aria-label={isEn ? `Refresh ${title}` : `بروزرسانی ${title}`}
-                        className={`p-1.5 rounded-lg border transition cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
-                          isLightMode
-                            ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-indigo-600'
-                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-cyan-300'
-                        }`}
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${
-                            loadingWidgetIds[w.instanceId] ? 'animate-spin text-indigo-500' : ''
-                          }`}
-                        />
-                      </button>
+                      {(() => {
+                        const refreshHealth = widgetRefreshHealth[w.instanceId];
+                        const isRefreshing = Boolean(loadingWidgetIds[w.instanceId]);
+                        const hasPrevValidData = hasAuthenticWidgetData(telemetry[w.instanceId]);
+                        const isDisconnected = refreshHealth?.state === 'disconnected';
+                        const isStaleWarning = refreshHealth?.state === 'stale_warning';
+                        const refreshBtnClasses = isDisconnected
+                          ? isLightMode
+                            ? 'bg-rose-50 border-rose-400 text-rose-600 hover:bg-rose-100'
+                            : 'bg-rose-500/15 border-rose-500/60 text-rose-400 hover:bg-rose-500/25'
+                          : isStaleWarning
+                          ? isLightMode
+                            ? 'bg-amber-50 border-amber-400 text-amber-600 hover:bg-amber-100'
+                            : 'bg-amber-500/15 border-amber-500/60 text-amber-400 hover:bg-amber-500/25'
+                          : isLightMode
+                          ? 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-indigo-600'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-cyan-300';
+                        const refreshTooltip = refreshHealth
+                          ? isEn
+                            ? `${isDisconnected ? 'Disconnected' : 'Delayed / Timeout'}: ${refreshHealth.errorEn}${
+                                hasPrevValidData ? ' — Showing last valid data.' : ''
+                              } Click to retry now.`
+                            : `${isDisconnected ? 'قطع ارتباط' : 'تاخیر / اتمام مهلت دریافت'}: ${refreshHealth.errorFa}${
+                                hasPrevValidData ? ' — آخرین داده معتبر قبلی نمایش داده می‌شود.' : ''
+                              } برای دریافت مجدد کلیک کنید.`
+                          : isEn
+                          ? 'Refresh this widget only'
+                          : 'بروزرسانی و دریافت مجدد فقط همین ویجت';
+
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleRefreshSingleWidget(w)}
+                            disabled={isRefreshing}
+                            title={refreshTooltip}
+                            aria-label={isEn ? `Refresh ${title}` : `بروزرسانی ${title}`}
+                            className={`relative p-1.5 rounded-lg border transition cursor-pointer disabled:opacity-60 disabled:cursor-wait ${refreshBtnClasses}`}
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${
+                                isRefreshing
+                                  ? isDisconnected
+                                    ? 'animate-spin text-rose-500'
+                                    : isStaleWarning
+                                    ? 'animate-spin text-amber-500'
+                                    : 'animate-spin text-indigo-500'
+                                  : ''
+                              }`}
+                            />
+                            {(isDisconnected || isStaleWarning) && !isRefreshing && (
+                              <span
+                                className={`absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full ring-2 ${
+                                  isLightMode ? 'ring-white' : 'ring-slate-900'
+                                } ${isDisconnected ? 'bg-rose-500' : 'bg-amber-500'}`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })()}
 
                       {isImagicleWidget && !isEditMode && (
                         <button
