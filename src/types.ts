@@ -2496,8 +2496,47 @@ export interface AuthBlocklistResponse {
 // Automated Audit & Command Logs Scheduled Reporting
 // -------------------------------------------------------------
 
+export type AuditEmailReportType = 'audit_fleet' | 'voip_imagicle';
+
+export interface AuditEmailImagicleSections {
+  executiveKpis: boolean;
+  weeklyTrendChart: boolean;
+  hourlyPeakChart: boolean;
+  callBreakdownChart: boolean;
+  departmentRanking: boolean;
+  userLeaderboards: boolean;
+  fullUsersDirectory: boolean;
+  topExternalOrContacts: boolean;
+  detailedCallLogs: boolean;
+}
+
+export interface AuditEmailImagicleConfig {
+  connectorId?: string;
+  connectorName?: string;
+  range: 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d' | 'custom';
+  from?: string;
+  to?: string;
+  scopeType: 'organization' | 'departments' | 'users';
+  departments?: string[];
+  userKeys?: string[];
+  callScopeFilter?: 'all' | 'internal' | 'external' | 'external_outbound' | 'external_inbound';
+  callStatusFilter?: 'all' | 'answered' | 'missed';
+  minDurationSec?: number;
+  includeZeroCallUsers?: boolean;
+  departmentSortBy?: 'totalCalls' | 'missedRatePct' | 'totalDurationSec' | 'externalOutboundCalls';
+  leaderboardTopN?: number;
+  leaderboardMinInbound?: number;
+  maxCallLogRows?: number;
+  theme?: 'executive_light' | 'dark_noc';
+  notes?: string;
+  attachHtml?: boolean;
+  sections: AuditEmailImagicleSections;
+}
+
 export interface AuditReportScheduleConfig {
   id?: string;
+  reportType?: AuditEmailReportType;
+  reportLanguage?: 'fa' | 'en';
   enabled: boolean;
   recipients: string[];
   frequency: 'hourly' | 'daily' | 'weekly' | 'monthly';
@@ -2517,6 +2556,8 @@ export interface AuditReportScheduleConfig {
   selectedServerModules?: (ServerActionModule | string)[];
   selectedServerIds?: string[];
   serverRiskFilter?: 'all' | 'high_critical' | 'critical_only';
+  // Imagicle VoIP Call Analytics Report Configuration
+  imagicleConfig?: AuditEmailImagicleConfig;
   lastSentAt?: string;
   lastSendStatus?: 'success' | 'failed';
   lastSendError?: string;
@@ -2528,6 +2569,8 @@ export interface AuditReportPreviewResult {
   success: boolean;
   subject: string;
   html: string;
+  attachmentFilename?: string;
+  reportType?: AuditEmailReportType;
   summary: {
     totalEvents: number;
     portalEvents: number;
@@ -2548,17 +2591,32 @@ export interface AuditReportPreviewResult {
     topTargetServers?: { serverName: string; count: number }[];
     serverChannelCounts?: Record<string, number>;
     serverModuleCounts?: Record<string, number>;
+    // Imagicle VoIP Summary Indicators
+    imagicleSummary?: {
+      connectorName: string;
+      scopeLabel: string;
+      rangeLabel: string;
+      totalCalls: number;
+      answeredCalls: number;
+      missedCalls: number;
+      answerRatePct: number;
+      totalDurationSec: number;
+      departmentsCount: number;
+      usersCount: number;
+    };
   };
 }
 
 export interface AuditReportSendResult {
   success: boolean;
   messageId?: string;
+  reportType?: AuditEmailReportType;
   recipients: string[];
   totalLogs: number;
   portalLogsCount: number;
   commandLogsCount: number;
   serverCommandLogsCount?: number;
+  imagicleCallsCount?: number;
   latencyMs: number;
   timestamp: string;
   error?: string;

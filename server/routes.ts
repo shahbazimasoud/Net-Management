@@ -46,6 +46,7 @@ import { sendTelegramAlert, sendTelegramTestAlert } from './telegramAlertManager
 import {
   sendAuditReportEmail,
   generateAuditReportHtml,
+  generateImagicleEmailReportBundle,
   filterLogsForReport,
   calculateReportSummary,
 } from './auditReportService';
@@ -4220,8 +4221,16 @@ apiRouter.post('/settings/log-retention/datasets/:datasetId/purge-now', async (r
 // -------------------------------------------------------------
 
 // GET /api/audit-reports/list - Get all configured email reports
-apiRouter.get('/audit-reports/list', async (_req: Request, res: Response) => {
+apiRouter.get('/audit-reports/list', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     const reports = await getAllAuditEmailReports();
     const smtpConfig = await getEmailConfig();
     const smtpConfigured = Boolean(smtpConfig.smtp_host && smtpConfig.smtp_host.trim().length > 0);
@@ -4241,8 +4250,16 @@ apiRouter.get('/audit-reports/list', async (_req: Request, res: Response) => {
 });
 
 // GET /api/audit-reports/config - Get audit report schedule config and live SMTP connection status
-apiRouter.get('/audit-reports/config', async (_req: Request, res: Response) => {
+apiRouter.get('/audit-reports/config', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     const config = await getAuditReportSchedule();
     const smtpConfig = await getEmailConfig();
     const smtpConfigured = Boolean(smtpConfig.smtp_host && smtpConfig.smtp_host.trim().length > 0);
@@ -4264,13 +4281,15 @@ apiRouter.get('/audit-reports/config', async (_req: Request, res: Response) => {
 // POST /api/audit-reports/config - Update audit report schedule config
 apiRouter.post('/audit-reports/config', async (req: Request, res: Response) => {
   try {
-    let updatedBy = 'admin';
-    const authHeader = req.headers.authorization || '';
-    if (authHeader) {
-      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-      const decoded = verifyToken(token);
-      if (decoded?.username) updatedBy = decoded.username;
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
     }
+    const updatedBy = ctx.user.username || 'admin';
 
     const incomingConfig = req.body?.config || req.body || {};
     const saved = await saveAuditReportSchedule(incomingConfig, updatedBy);
@@ -4297,6 +4316,14 @@ apiRouter.get('/audit-reports/:id', async (req: Request, res: Response, next: Ne
     ) {
       return next();
     }
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     const report = await getAuditEmailReportById(req.params.id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'Report not found' });
@@ -4310,13 +4337,15 @@ apiRouter.get('/audit-reports/:id', async (req: Request, res: Response, next: Ne
 // POST /api/audit-reports - Create or save email report
 apiRouter.post('/audit-reports', async (req: Request, res: Response) => {
   try {
-    let updatedBy = 'admin';
-    const authHeader = req.headers.authorization || '';
-    if (authHeader) {
-      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-      const decoded = verifyToken(token);
-      if (decoded?.username) updatedBy = decoded.username;
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
     }
+    const updatedBy = ctx.user.username || 'admin';
 
     const incomingConfig = req.body?.config || req.body || {};
     const saved = await saveAuditEmailReport(incomingConfig, updatedBy);
@@ -4335,13 +4364,15 @@ apiRouter.post('/audit-reports', async (req: Request, res: Response) => {
 // PUT /api/audit-reports/:id - Update specific report
 apiRouter.put('/audit-reports/:id', async (req: Request, res: Response) => {
   try {
-    let updatedBy = 'admin';
-    const authHeader = req.headers.authorization || '';
-    if (authHeader) {
-      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-      const decoded = verifyToken(token);
-      if (decoded?.username) updatedBy = decoded.username;
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
     }
+    const updatedBy = ctx.user.username || 'admin';
 
     const incomingConfig = { ...(req.body?.config || req.body || {}), id: req.params.id };
     const saved = await saveAuditEmailReport(incomingConfig, updatedBy);
@@ -4360,6 +4391,14 @@ apiRouter.put('/audit-reports/:id', async (req: Request, res: Response) => {
 // DELETE /api/audit-reports/:id - Delete report
 apiRouter.delete('/audit-reports/:id', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     await deleteAuditEmailReport(req.params.id);
     res.json({
       success: true,
@@ -4374,12 +4413,20 @@ apiRouter.delete('/audit-reports/:id', async (req: Request, res: Response) => {
 // POST /api/audit-reports/:id/toggle - Toggle report enabled state
 apiRouter.post('/audit-reports/:id/toggle', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     const report = await getAuditEmailReportById(req.params.id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'Report not found' });
     }
     const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : !report.enabled;
-    const updated = await saveAuditEmailReport({ ...report, enabled }, 'admin');
+    const updated = await saveAuditEmailReport({ ...report, enabled }, ctx.user.username || 'admin');
     res.json({ success: true, report: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -4389,6 +4436,14 @@ apiRouter.post('/audit-reports/:id/toggle', async (req: Request, res: Response) 
 // POST /api/audit-reports/:id/send-now - Send specific report immediately
 apiRouter.post('/audit-reports/:id/send-now', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
     const report = await getAuditEmailReportById(req.params.id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'Report not found' });
@@ -4404,6 +4459,8 @@ apiRouter.post('/audit-reports/:id/send-now', async (req: Request, res: Response
       commandLogs,
       serverCommandLogs,
       isEn,
+      generatedBy: ctx.user.username || 'admin',
+      generatedByRole: ctx.user.role || 'Administrator',
     });
 
     res.json(result);
@@ -4421,6 +4478,15 @@ apiRouter.post('/audit-reports/:id/send-now', async (req: Request, res: Response
 // POST /api/audit-reports/preview
 apiRouter.post('/audit-reports/preview', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
+
     const storedSchedule = await getAuditReportSchedule();
     const incomingConfig = req.body?.config || {};
     const effectiveConfig = {
@@ -4428,11 +4494,38 @@ apiRouter.post('/audit-reports/preview', async (req: Request, res: Response) => 
       ...incomingConfig,
     };
 
+    const isEn =
+      effectiveConfig.reportLanguage === 'fa'
+        ? false
+        : effectiveConfig.reportLanguage === 'en'
+        ? true
+        : req.body?.isEn !== undefined
+        ? Boolean(req.body.isEn)
+        : true;
+    const smtpConfig = await getEmailConfig();
+
+    if (effectiveConfig.reportType === 'voip_imagicle') {
+      const bundle = await generateImagicleEmailReportBundle({
+        config: effectiveConfig,
+        isEn,
+        generatedBy: ctx.user.username || 'admin',
+        generatedByRole: ctx.user.role || 'Administrator',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      return res.json({
+        success: true,
+        reportType: 'voip_imagicle',
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachmentFilename: bundle.attachmentFilename,
+        summary: bundle.summary,
+      });
+    }
+
     const portalLogs = req.body?.portalLogs || [];
     const commandLogs = req.body?.commandLogs || [];
     let serverCommandLogs = req.body?.serverCommandLogs || [];
-    const isEn = req.body?.isEn !== undefined ? Boolean(req.body.isEn) : true;
-    const smtpConfig = await getEmailConfig();
 
     if (serverCommandLogs.length === 0 && effectiveConfig.includeServerCommands !== false) {
       try {
@@ -4465,18 +4558,32 @@ apiRouter.post('/audit-reports/preview', async (req: Request, res: Response) => 
 
     res.json({
       success: true,
+      reportType: 'audit_fleet',
       subject,
       html,
       summary,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({
+      success: false,
+      error: err?.errorEn || err?.message || 'Failed to generate preview',
+      error_fa: err?.errorFa || err?.message || 'خطا در تولید پیش‌نمایش گزارش.',
+    });
   }
 });
 
 // POST /api/audit-reports/send-now
 apiRouter.post('/audit-reports/send-now', async (req: Request, res: Response) => {
   try {
+    const ctx = await resolveRequestContextPolicy(req);
+    if (!ctx.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required',
+        error_fa: 'احراز هویت الزامی است.',
+      });
+    }
+
     const incomingConfig = req.body?.config || {};
     const portalLogs = req.body?.portalLogs || [];
     const commandLogs = req.body?.commandLogs || [];
@@ -4489,6 +4596,8 @@ apiRouter.post('/audit-reports/send-now', async (req: Request, res: Response) =>
       commandLogs,
       serverCommandLogs,
       isEn,
+      generatedBy: ctx.user.username || 'admin',
+      generatedByRole: ctx.user.role || 'Administrator',
     });
 
     res.json(result);

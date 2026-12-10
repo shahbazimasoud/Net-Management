@@ -9599,8 +9599,47 @@ export async function saveHelpdeskNotificationConfig(
 // Automated Audit & Command Logs Scheduled Reporting Configuration
 // -------------------------------------------------------------
 
+export type AuditEmailReportType = 'audit_fleet' | 'voip_imagicle';
+
+export interface AuditEmailImagicleSections {
+  executiveKpis: boolean;
+  weeklyTrendChart: boolean;
+  hourlyPeakChart: boolean;
+  callBreakdownChart: boolean;
+  departmentRanking: boolean;
+  userLeaderboards: boolean;
+  fullUsersDirectory: boolean;
+  topExternalOrContacts: boolean;
+  detailedCallLogs: boolean;
+}
+
+export interface AuditEmailImagicleConfig {
+  connectorId?: string;
+  connectorName?: string;
+  range: 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d' | 'custom';
+  from?: string;
+  to?: string;
+  scopeType: 'organization' | 'departments' | 'users';
+  departments?: string[];
+  userKeys?: string[];
+  callScopeFilter?: 'all' | 'internal' | 'external' | 'external_outbound' | 'external_inbound';
+  callStatusFilter?: 'all' | 'answered' | 'missed';
+  minDurationSec?: number;
+  includeZeroCallUsers?: boolean;
+  departmentSortBy?: 'totalCalls' | 'missedRatePct' | 'totalDurationSec' | 'externalOutboundCalls';
+  leaderboardTopN?: number;
+  leaderboardMinInbound?: number;
+  maxCallLogRows?: number;
+  theme?: 'executive_light' | 'dark_noc';
+  notes?: string;
+  attachHtml?: boolean;
+  sections: AuditEmailImagicleSections;
+}
+
 export interface AuditReportScheduleConfig {
   id?: string;
+  reportType?: AuditEmailReportType;
+  reportLanguage?: 'fa' | 'en';
   enabled: boolean;
   recipients: string[];
   frequency: 'hourly' | 'daily' | 'weekly' | 'monthly';
@@ -9620,6 +9659,8 @@ export interface AuditReportScheduleConfig {
   selectedServerModules?: string[];
   selectedServerIds?: string[];
   serverRiskFilter?: 'all' | 'high_critical' | 'critical_only';
+  // Imagicle VoIP Call Analytics Report Configuration
+  imagicleConfig?: AuditEmailImagicleConfig;
   lastSentAt?: string;
   lastSendStatus?: 'success' | 'failed';
   lastSendError?: string;
@@ -9627,7 +9668,132 @@ export interface AuditReportScheduleConfig {
   updated_by?: string;
 }
 
+export const DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG: AuditEmailImagicleConfig = {
+  connectorId: '',
+  connectorName: '',
+  range: 'yesterday',
+  from: '',
+  to: '',
+  scopeType: 'organization',
+  departments: [],
+  userKeys: [],
+  callScopeFilter: 'all',
+  callStatusFilter: 'all',
+  minDurationSec: 0,
+  includeZeroCallUsers: true,
+  departmentSortBy: 'totalCalls',
+  leaderboardTopN: 10,
+  leaderboardMinInbound: 0,
+  maxCallLogRows: 200,
+  theme: 'executive_light',
+  notes: '',
+  attachHtml: true,
+  sections: {
+    executiveKpis: true,
+    weeklyTrendChart: true,
+    hourlyPeakChart: true,
+    callBreakdownChart: true,
+    departmentRanking: true,
+    userLeaderboards: true,
+    fullUsersDirectory: true,
+    topExternalOrContacts: true,
+    detailedCallLogs: true,
+  },
+};
+
+export function sanitizeAuditEmailImagicleConfig(raw: any): AuditEmailImagicleConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validRanges = new Set(['today', 'yesterday', '7d', '30d', '90d', '180d', 'custom']);
+  const validScopes = new Set(['organization', 'departments', 'users']);
+  const validCallScopes = new Set(['all', 'internal', 'external', 'external_outbound', 'external_inbound']);
+  const validStatuses = new Set(['all', 'answered', 'missed']);
+  const validDeptSorts = new Set(['totalCalls', 'missedRatePct', 'totalDurationSec', 'externalOutboundCalls']);
+  const validThemes = new Set(['executive_light', 'dark_noc']);
+
+  const range = validRanges.has(String(src.range || ''))
+    ? (String(src.range) as AuditEmailImagicleConfig['range'])
+    : DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG.range;
+  const scopeType = validScopes.has(String(src.scopeType || ''))
+    ? (String(src.scopeType) as AuditEmailImagicleConfig['scopeType'])
+    : DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG.scopeType;
+  const callScopeFilter = validCallScopes.has(String(src.callScopeFilter || ''))
+    ? (String(src.callScopeFilter) as AuditEmailImagicleConfig['callScopeFilter'])
+    : 'all';
+  const callStatusFilter = validStatuses.has(String(src.callStatusFilter || ''))
+    ? (String(src.callStatusFilter) as AuditEmailImagicleConfig['callStatusFilter'])
+    : 'all';
+  const departmentSortBy = validDeptSorts.has(String(src.departmentSortBy || ''))
+    ? (String(src.departmentSortBy) as AuditEmailImagicleConfig['departmentSortBy'])
+    : 'totalCalls';
+  const theme = validThemes.has(String(src.theme || ''))
+    ? (String(src.theme) as AuditEmailImagicleConfig['theme'])
+    : 'executive_light';
+
+  const cleanDate = (v: unknown): string => {
+    const s = String(v || '').trim().slice(0, 32);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+
+  const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const cleanList = (arr: unknown, maxItems: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      const s = String(item || '').trim().slice(0, 120);
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+
+  const rawSec = src.sections && typeof src.sections === 'object' ? src.sections : {};
+  const defSec = DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG.sections;
+
+  return {
+    connectorId: String(src.connectorId || '').trim().slice(0, 120),
+    connectorName: String(src.connectorName || '').trim().slice(0, 160),
+    range,
+    from: range === 'custom' ? cleanDate(src.from) : '',
+    to: range === 'custom' ? cleanDate(src.to) : '',
+    scopeType,
+    departments: cleanList(src.departments, 100),
+    userKeys: cleanList(src.userKeys, 50),
+    callScopeFilter,
+    callStatusFilter,
+    minDurationSec: clampInt(src.minDurationSec, 0, 86400, 0),
+    includeZeroCallUsers: src.includeZeroCallUsers !== undefined ? Boolean(src.includeZeroCallUsers) : true,
+    departmentSortBy,
+    leaderboardTopN: clampInt(src.leaderboardTopN, 5, 50, 10),
+    leaderboardMinInbound: clampInt(src.leaderboardMinInbound, 0, 500, 0),
+    maxCallLogRows: clampInt(src.maxCallLogRows, 25, 1000, 200),
+    theme,
+    notes: String(src.notes || '').trim().slice(0, 1000),
+    attachHtml: src.attachHtml !== undefined ? Boolean(src.attachHtml) : true,
+    sections: {
+      executiveKpis: rawSec.executiveKpis !== undefined ? Boolean(rawSec.executiveKpis) : defSec.executiveKpis,
+      weeklyTrendChart: rawSec.weeklyTrendChart !== undefined ? Boolean(rawSec.weeklyTrendChart) : defSec.weeklyTrendChart,
+      hourlyPeakChart: rawSec.hourlyPeakChart !== undefined ? Boolean(rawSec.hourlyPeakChart) : defSec.hourlyPeakChart,
+      callBreakdownChart: rawSec.callBreakdownChart !== undefined ? Boolean(rawSec.callBreakdownChart) : defSec.callBreakdownChart,
+      departmentRanking: rawSec.departmentRanking !== undefined ? Boolean(rawSec.departmentRanking) : defSec.departmentRanking,
+      userLeaderboards: rawSec.userLeaderboards !== undefined ? Boolean(rawSec.userLeaderboards) : defSec.userLeaderboards,
+      fullUsersDirectory: rawSec.fullUsersDirectory !== undefined ? Boolean(rawSec.fullUsersDirectory) : defSec.fullUsersDirectory,
+      topExternalOrContacts: rawSec.topExternalOrContacts !== undefined ? Boolean(rawSec.topExternalOrContacts) : defSec.topExternalOrContacts,
+      detailedCallLogs: rawSec.detailedCallLogs !== undefined ? Boolean(rawSec.detailedCallLogs) : defSec.detailedCallLogs,
+    },
+  };
+}
+
 export const DEFAULT_AUDIT_REPORT_SCHEDULE: AuditReportScheduleConfig = {
+  reportType: 'audit_fleet',
+  reportLanguage: 'en',
   enabled: false,
   recipients: [],
   frequency: 'daily',
@@ -9660,6 +9826,7 @@ export const DEFAULT_AUDIT_REPORT_SCHEDULE: AuditReportScheduleConfig = {
   selectedServerModules: [],
   selectedServerIds: [],
   serverRiskFilter: 'all',
+  imagicleConfig: { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
 };
 
 export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConfig[]> {
@@ -9675,10 +9842,17 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
         const raw = row.config_data;
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
         const reportId = row.id || parsed.id || 'primary';
+        const reportType: AuditEmailReportType =
+          parsed.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
         reportsMap.set(reportId, {
           ...DEFAULT_AUDIT_REPORT_SCHEDULE,
           ...parsed,
           id: reportId,
+          reportType,
+          reportLanguage: parsed.reportLanguage === 'fa' ? 'fa' : parsed.reportLanguage === 'en' ? 'en' : undefined,
+          imagicleConfig: parsed.imagicleConfig
+            ? sanitizeAuditEmailImagicleConfig(parsed.imagicleConfig)
+            : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
           recipients: Array.isArray(parsed.recipients) ? parsed.recipients : [],
           selectedCategories: Array.isArray(parsed.selectedCategories)
             ? parsed.selectedCategories
@@ -9703,10 +9877,17 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
   for (const item of fallbackList) {
     const reportId = item.id || 'primary';
     if (!reportsMap.has(reportId)) {
+      const reportType: AuditEmailReportType =
+        item.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
       reportsMap.set(reportId, {
         ...DEFAULT_AUDIT_REPORT_SCHEDULE,
         ...item,
         id: reportId,
+        reportType,
+        reportLanguage: item.reportLanguage === 'fa' ? 'fa' : item.reportLanguage === 'en' ? 'en' : undefined,
+        imagicleConfig: item.imagicleConfig
+          ? sanitizeAuditEmailImagicleConfig(item.imagicleConfig)
+          : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
         recipients: Array.isArray(item.recipients) ? item.recipients : [],
         selectedCategories: Array.isArray(item.selectedCategories)
           ? item.selectedCategories
@@ -9733,18 +9914,61 @@ export async function saveAuditEmailReport(
 ): Promise<AuditReportScheduleConfig> {
   const store = loadFallbackStore();
   const id = (config.id && config.id.trim().length > 0)
-    ? config.id.trim()
+    ? config.id.trim().slice(0, 120)
     : `report-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 
   const existing = (await getAuditEmailReportById(id)) || DEFAULT_AUDIT_REPORT_SCHEDULE;
+  const resolvedReportType: AuditEmailReportType =
+    config.reportType === 'voip_imagicle'
+      ? 'voip_imagicle'
+      : config.reportType === 'audit_fleet'
+      ? 'audit_fleet'
+      : existing.reportType === 'voip_imagicle'
+      ? 'voip_imagicle'
+      : 'audit_fleet';
+
+  const resolvedLanguage: 'fa' | 'en' | undefined =
+    config.reportLanguage === 'fa' || config.reportLanguage === 'en'
+      ? config.reportLanguage
+      : existing.reportLanguage;
+
+  const validFrequencies = new Set(['hourly', 'daily', 'weekly', 'monthly']);
+  const resolvedFrequency = validFrequencies.has(String(config.frequency || ''))
+    ? (String(config.frequency) as AuditReportScheduleConfig['frequency'])
+    : existing.frequency;
+
+  const rawTime = String(config.timeOfDay ?? existing.timeOfDay ?? '08:00').trim();
+  const resolvedTimeOfDay = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : '08:00';
+  const resolvedDayOfWeek = Math.min(6, Math.max(0, Math.round(Number(config.dayOfWeek ?? existing.dayOfWeek ?? 1) || 0)));
+  const resolvedDayOfMonth = Math.min(31, Math.max(1, Math.round(Number(config.dayOfMonth ?? existing.dayOfMonth ?? 1) || 1)));
+
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const resolvedRecipients = Array.isArray(config.recipients)
+    ? Array.from(
+        new Set(
+          config.recipients
+            .map((r: any) => String(r || '').trim().replace(/[\r\n]+/g, ''))
+            .filter((r: string) => r.length <= 254 && emailRegex.test(r))
+        )
+      ).slice(0, 50)
+    : existing.recipients;
+
+  const cleanTitle = config.reportTitle !== undefined
+    ? String(config.reportTitle || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200)
+    : existing.reportTitle;
 
   const updated: AuditReportScheduleConfig = {
     ...existing,
     ...config,
     id,
-    recipients: Array.isArray(config.recipients)
-      ? config.recipients.map((r: any) => String(r).trim()).filter(Boolean)
-      : existing.recipients,
+    reportType: resolvedReportType,
+    reportLanguage: resolvedLanguage,
+    frequency: resolvedFrequency,
+    timeOfDay: resolvedTimeOfDay,
+    dayOfWeek: resolvedDayOfWeek,
+    dayOfMonth: resolvedDayOfMonth,
+    reportTitle: cleanTitle,
+    recipients: resolvedRecipients,
     selectedCategories: Array.isArray(config.selectedCategories)
       ? config.selectedCategories
       : existing.selectedCategories,
@@ -9761,6 +9985,11 @@ export async function saveAuditEmailReport(
       ? config.selectedServerIds.map((s: any) => String(s).trim()).filter(Boolean)
       : (existing.selectedServerIds || []),
     serverRiskFilter: config.serverRiskFilter || existing.serverRiskFilter || 'all',
+    imagicleConfig: config.imagicleConfig !== undefined
+      ? sanitizeAuditEmailImagicleConfig(config.imagicleConfig)
+      : existing.imagicleConfig
+      ? sanitizeAuditEmailImagicleConfig(existing.imagicleConfig)
+      : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
     updated_at: new Date().toISOString(),
     updated_by: updatedBy,
   };

@@ -2,12 +2,28 @@ import nodemailer from 'nodemailer';
 import {
   getEmailConfig,
   getAuditReportSchedule,
+  getAuditEmailReportById,
+  saveAuditEmailReport,
   saveAuditReportSchedule,
+  sanitizeAuditEmailImagicleConfig,
   addAuditLog,
   AuditReportScheduleConfig,
+  AuditEmailImagicleConfig,
   getServerCommandLogs,
 } from './db';
 import { createMailTransport } from './emailService';
+import {
+  collectImagicleOverview,
+  collectImagicleUserDetail,
+  listAvailableImagicleConnectors,
+  ImagicleOverviewSnapshot,
+  ImagicleTimeRange,
+  ImagicleUserDetailPayload,
+} from './imagicleService';
+import {
+  buildImagicleReportDocument,
+  ImagicleCustomReportConfig,
+} from './imagicleReportService';
 
 export interface AuditReportDataPayload {
   config?: Partial<AuditReportScheduleConfig>;
@@ -15,6 +31,597 @@ export interface AuditReportDataPayload {
   commandLogs?: any[];
   serverCommandLogs?: any[];
   isEn?: boolean;
+  generatedBy?: string;
+  generatedByRole?: string;
+}
+
+function escapeHtmlSafe(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeEmailHeaderValue(raw: unknown, fallback: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+  return cleaned || fallback;
+}
+
+function formatImagicleDurationCompact(sec: number | null | undefined, isEn: boolean): string {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return isEn ? `${h}h ${m}m` : `${h} ساعت ${m} دقیقه`;
+  if (m > 0) return isEn ? `${m}m ${rem}s` : `${m} دقیقه ${rem} ثانیه`;
+  return isEn ? `${s}s` : `${s} ثانیه`;
+}
+
+function getImagicleRangeLabel(
+  range: ImagicleTimeRange,
+  from: string | undefined,
+  to: string | undefined,
+  isEn: boolean
+): string {
+  switch (range) {
+    case 'today':
+      return isEn ? 'Today' : 'امروز';
+    case 'yesterday':
+      return isEn ? 'Yesterday' : 'دیروز';
+    case '7d':
+      return isEn ? 'Last 7 Days' : '۷ روز گذشته';
+    case '30d':
+      return isEn ? 'Last 30 Days' : '۳۰ روز گذشته';
+    case '90d':
+      return isEn ? 'Last 90 Days' : '۹۰ روز گذشته';
+    case '180d':
+      return isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته';
+    case 'custom':
+      return from || to
+        ? `${from || '—'} → ${to || '—'}`
+        : isEn
+        ? 'Custom Range'
+        : 'بازه سفارشی';
+    default:
+      return isEn ? 'Last 7 Days' : '۷ روز گذشته';
+  }
+}
+
+export interface ImagicleEmailBundleResult {
+  subject: string;
+  emailBodyHtml: string;
+  attachmentHtml: string;
+  attachmentFilename: string;
+  totalCalls: number;
+  summary: {
+    totalEvents: number;
+    portalEvents: number;
+    commandEvents: number;
+    serverCommandEvents: number;
+    criticalCount: number;
+    warningCount: number;
+    failedCount: number;
+    categoryCounts: Record<string, number>;
+    imagicleSummary: {
+      connectorName: string;
+      scopeLabel: string;
+      rangeLabel: string;
+      totalCalls: number;
+      answeredCalls: number;
+      missedCalls: number;
+      answerRatePct: number;
+      totalDurationSec: number;
+      departmentsCount: number;
+      usersCount: number;
+    };
+  };
+}
+
+/**
+ * Collects live authentic Imagicle data and builds both an email-client-safe
+ * executive HTML summary body and the complete standalone engineering HTML attachment.
+ */
+export async function generateImagicleEmailReportBundle(options: {
+  config: AuditReportScheduleConfig;
+  isEn: boolean;
+  generatedBy?: string;
+  generatedByRole?: string;
+  smtpSenderEmail?: string;
+}): Promise<ImagicleEmailBundleResult> {
+  const {
+    config,
+    isEn,
+    generatedBy = 'Scheduled Report Daemon',
+    generatedByRole = 'System',
+    smtpSenderEmail = '',
+  } = options;
+
+  const imgCfg: AuditEmailImagicleConfig = sanitizeAuditEmailImagicleConfig(config.imagicleConfig);
+
+  // 1. Resolve target Imagicle connector (never fabricate data if none configured)
+  const connectors = await listAvailableImagicleConnectors();
+  const healthyConnectors = connectors.filter((c) => c.lastTestStatus === 'ok');
+  let targetConnector = imgCfg.connectorId
+    ? connectors.find((c) => c.id === imgCfg.connectorId)
+    : healthyConnectors[0] || connectors[0];
+
+  if (!targetConnector) {
+    const err = new Error(
+      isEn
+        ? 'No Imagicle VoIP connector is configured. Please configure an Imagicle integration first.'
+        : 'هیچ اتصال‌دهنده Imagicle پیکربندی نشده است. لطفاً ابتدا اتصال Imagicle را در تنظیمات ثبت نمایید.'
+    );
+    (err as any).errorEn =
+      'No Imagicle VoIP connector is configured. Please configure an Imagicle integration first.';
+    (err as any).errorFa =
+      'هیچ اتصال‌دهنده Imagicle پیکربندی نشده است. لطفاً ابتدا اتصال Imagicle را در تنظیمات ثبت نمایید.';
+    throw err;
+  }
+
+  const effectiveRange: ImagicleTimeRange = imgCfg.range || 'yesterday';
+  const effectiveFrom = effectiveRange === 'custom' ? imgCfg.from || undefined : undefined;
+  const effectiveTo = effectiveRange === 'custom' ? imgCfg.to || undefined : undefined;
+
+  // 2. Collect live authentic Imagicle overview
+  const snapshot: ImagicleOverviewSnapshot = await collectImagicleOverview({
+    connectorId: targetConnector.id,
+    range: effectiveRange,
+    from: effectiveFrom,
+    to: effectiveTo,
+  });
+
+  // 3. Collect per-user details when scoped to specific users (up to 10)
+  const selectedUserDetails: ImagicleUserDetailPayload[] = [];
+  if (imgCfg.scopeType === 'users' && Array.isArray(imgCfg.userKeys) && imgCfg.userKeys.length > 0) {
+    const uniqueKeys = Array.from(new Set(imgCfg.userKeys)).slice(0, 10);
+    for (const uk of uniqueKeys) {
+      const detail = await collectImagicleUserDetail({
+        connectorId: targetConnector.id,
+        userKey: uk,
+        range: effectiveRange,
+        from: effectiveFrom,
+        to: effectiveTo,
+      }).catch(() => null);
+      if (detail) selectedUserDetails.push(detail);
+    }
+  }
+
+  const customReportConfig: ImagicleCustomReportConfig = {
+    reportTitle: config.reportTitle || undefined,
+    notes: imgCfg.notes || undefined,
+    theme: imgCfg.theme || 'executive_light',
+    scopeType: imgCfg.scopeType,
+    departments: imgCfg.departments || [],
+    userKeys: imgCfg.userKeys || [],
+    range: effectiveRange,
+    from: effectiveFrom,
+    to: effectiveTo,
+    callScopeFilter: imgCfg.callScopeFilter || 'all',
+    callStatusFilter: imgCfg.callStatusFilter || 'all',
+    minDurationSec: imgCfg.minDurationSec || 0,
+    includeZeroCallUsers: imgCfg.includeZeroCallUsers !== false,
+    departmentSortBy: imgCfg.departmentSortBy || 'totalCalls',
+    leaderboardTopN: imgCfg.leaderboardTopN || 10,
+    leaderboardMinInbound: imgCfg.leaderboardMinInbound || 0,
+    maxCallLogRows: imgCfg.maxCallLogRows || 200,
+    sections: imgCfg.sections,
+  };
+
+  // 4. Generate full standalone rich engineering HTML report for attachment
+  const { html: attachmentHtml, filenameBase } = buildImagicleReportDocument({
+    language: isEn ? 'en' : 'fa',
+    format: 'html',
+    generatedBy,
+    generatedByRole,
+    snapshot,
+    selectedUserDetails,
+    customConfig: customReportConfig,
+  });
+
+  const safeFileSlug = String(filenameBase || `imagicle_voip_report_${new Date().toISOString().slice(0, 10)}`)
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .slice(0, 120);
+  const attachmentFilename = `${safeFileSlug}.html`;
+
+  // 5. Compute scoped metrics for the email-client-safe inline-styled summary
+  const selectedDeptSet = new Set(
+    (imgCfg.departments || []).map((d) => d.trim().toLowerCase()).filter(Boolean)
+  );
+  const selectedUserSet = new Set(
+    (imgCfg.userKeys || []).map((u) => u.trim().toLowerCase()).filter(Boolean)
+  );
+
+  let scopedUsers = Array.isArray(snapshot.users) ? snapshot.users : [];
+  let scopedDepts = Array.isArray(snapshot.departmentStats) ? snapshot.departmentStats : [];
+
+  if (imgCfg.scopeType === 'departments' && selectedDeptSet.size > 0) {
+    scopedDepts = scopedDepts.filter((d) => selectedDeptSet.has((d.department || '').trim().toLowerCase()));
+    scopedUsers = scopedUsers.filter((u) => selectedDeptSet.has((u.department || '').trim().toLowerCase()));
+  } else if (imgCfg.scopeType === 'users' && selectedUserSet.size > 0) {
+    scopedUsers = scopedUsers.filter(
+      (u) =>
+        selectedUserSet.has((u.key || '').trim().toLowerCase()) ||
+        selectedUserSet.has((u.primaryExtension || '').trim().toLowerCase()) ||
+        selectedUserSet.has((u.username || '').trim().toLowerCase())
+    );
+    const userDeptSet = new Set(scopedUsers.map((u) => (u.department || '').trim().toLowerCase()).filter(Boolean));
+    scopedDepts = scopedDepts.filter((d) => userDeptSet.has((d.department || '').trim().toLowerCase()));
+  }
+
+  if (imgCfg.includeZeroCallUsers === false) {
+    scopedUsers = scopedUsers.filter((u) => u.totalCalls > 0);
+  }
+
+  let totalCalls = snapshot.summary.totalCalls;
+  let answeredCalls = snapshot.summary.answeredCalls;
+  let missedCalls = snapshot.summary.missedCalls;
+  let internalCalls = snapshot.summary.internalCalls;
+  let externalOutboundCalls = snapshot.summary.externalOutboundCalls;
+  let externalInboundCalls = snapshot.summary.externalInboundCalls;
+  let totalDurationSec = snapshot.summary.totalDurationSec;
+
+  if (imgCfg.scopeType === 'departments' && selectedDeptSet.size > 0) {
+    totalCalls = scopedDepts.reduce((acc, d) => acc + d.totalCalls, 0);
+    answeredCalls = scopedDepts.reduce((acc, d) => acc + d.answeredCalls, 0);
+    missedCalls = scopedDepts.reduce((acc, d) => acc + d.missedCalls, 0);
+    internalCalls = scopedDepts.reduce((acc, d) => acc + d.internalCalls, 0);
+    externalOutboundCalls = scopedDepts.reduce((acc, d) => acc + d.externalOutboundCalls, 0);
+    externalInboundCalls = scopedDepts.reduce((acc, d) => acc + d.externalInboundCalls, 0);
+    totalDurationSec = scopedDepts.reduce((acc, d) => acc + d.totalDurationSec, 0);
+  } else if (imgCfg.scopeType === 'users' && selectedUserSet.size > 0) {
+    totalCalls = scopedUsers.reduce((acc, u) => acc + u.totalCalls, 0);
+    missedCalls = scopedUsers.reduce((acc, u) => acc + u.missedInboundCalls, 0);
+    answeredCalls = Math.max(0, totalCalls - missedCalls);
+    internalCalls = scopedUsers.reduce((acc, u) => acc + u.internalInboundCalls + u.internalOutboundCalls, 0);
+    externalOutboundCalls = scopedUsers.reduce((acc, u) => acc + u.externalOutboundCalls, 0);
+    externalInboundCalls = scopedUsers.reduce((acc, u) => acc + u.externalInboundCalls, 0);
+    totalDurationSec = scopedUsers.reduce((acc, u) => acc + u.totalDurationSec, 0);
+  }
+
+  const answerRatePct = totalCalls > 0 ? Math.round((answeredCalls / totalCalls) * 1000) / 10 : 0;
+  const missedRatePct = totalCalls > 0 ? Math.round((missedCalls / totalCalls) * 1000) / 10 : 0;
+
+  const rangeLabel = getImagicleRangeLabel(effectiveRange, effectiveFrom, effectiveTo, isEn);
+  const scopeLabel =
+    imgCfg.scopeType === 'departments' && (imgCfg.departments || []).length > 0
+      ? isEn
+        ? `Departments (${(imgCfg.departments || []).slice(0, 3).join(', ')}${(imgCfg.departments || []).length > 3 ? ` +${(imgCfg.departments || []).length - 3}` : ''})`
+        : `واحدها (${(imgCfg.departments || []).slice(0, 3).join('، ')}${(imgCfg.departments || []).length > 3 ? ` +${(imgCfg.departments || []).length - 3}` : ''})`
+      : imgCfg.scopeType === 'users' && (imgCfg.userKeys || []).length > 0
+      ? isEn
+        ? `Selected Users (${(imgCfg.userKeys || []).length})`
+        : `کاربران منتخب (${(imgCfg.userKeys || []).length})`
+      : isEn
+      ? 'Whole Organization'
+      : 'کل سازمان';
+
+  const dateStr = new Date().toISOString().substring(0, 10);
+  const rawTitle =
+    config.reportTitle && config.reportTitle.trim()
+      ? config.reportTitle.trim()
+      : isEn
+      ? `Imagicle VoIP Call Analytics Report (${rangeLabel})`
+      : `گزارش تحلیل تماس‌های ایمجیکل (${rangeLabel})`;
+  const subject = sanitizeEmailHeaderValue(`${rawTitle} [${dateStr}]`, `[NetTopology] Imagicle Call Report [${dateStr}]`);
+
+  const dir = isEn ? 'ltr' : 'rtl';
+  const textAlign = isEn ? 'left' : 'right';
+  const oppAlign = isEn ? 'right' : 'left';
+  const fontStack = isEn
+    ? "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    : "Tahoma, 'Segoe UI', Arial, sans-serif";
+  const generatedTimeStr = new Date().toLocaleString(isEn ? 'en-US' : 'fa-IR');
+
+  // Sort departments per config
+  const sortedDepts = [...scopedDepts].sort((a, b) => {
+    switch (imgCfg.departmentSortBy) {
+      case 'missedRatePct':
+        return b.missedRatePct - a.missedRatePct;
+      case 'totalDurationSec':
+        return b.totalDurationSec - a.totalDurationSec;
+      case 'externalOutboundCalls':
+        return b.externalOutboundCalls - a.externalOutboundCalls;
+      default:
+        return b.totalCalls - a.totalCalls;
+    }
+  });
+
+  const topDeptsSlice = sortedDepts.slice(0, Math.min(12, imgCfg.leaderboardTopN || 10));
+  const topUsersSlice = [...scopedUsers]
+    .sort((a, b) => b.totalCalls - a.totalCalls)
+    .slice(0, Math.min(12, imgCfg.leaderboardTopN || 10));
+
+  const minInbound = imgCfg.leaderboardMinInbound || 0;
+  const highestMissedSlice = [...scopedUsers]
+    .filter((u) => u.missedInboundCalls > 0 && u.inboundCalls >= minInbound)
+    .sort((a, b) => b.missedInboundCalls - a.missedInboundCalls || b.missedRatePct - a.missedRatePct)
+    .slice(0, Math.min(10, imgCfg.leaderboardTopN || 10));
+
+  const deptRowsHtml = topDeptsSlice
+    .map(
+      (d, i) => `
+      <tr style="border-bottom: 1px solid #1e293b;">
+        <td style="padding: 9px 10px; color: #94a3b8; font-size: 12px; font-weight: 700;">#${i + 1}</td>
+        <td style="padding: 9px 10px; color: #f8fafc; font-size: 12px; font-weight: 600;">${escapeHtmlSafe(d.department || (isEn ? 'Unassigned' : 'بدون واحد'))}</td>
+        <td style="padding: 9px 10px; color: #cbd5e1; font-size: 12px; text-align: center;">${d.userCount}</td>
+        <td style="padding: 9px 10px; color: #38bdf8; font-size: 12px; font-weight: 700; text-align: center;">${d.totalCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: #34d399; font-size: 12px; text-align: center;">${d.answeredCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: ${d.missedCalls > 0 ? '#f87171' : '#64748b'}; font-size: 12px; font-weight: 700; text-align: center;">${d.missedCalls.toLocaleString()} (${d.missedRatePct.toFixed(1)}%)</td>
+        <td style="padding: 9px 10px; color: #e2e8f0; font-size: 12px; text-align: ${oppAlign};">${escapeHtmlSafe(formatImagicleDurationCompact(d.totalDurationSec, isEn))}</td>
+      </tr>`
+    )
+    .join('');
+
+  const userRowsHtml = topUsersSlice
+    .map(
+      (u, i) => `
+      <tr style="border-bottom: 1px solid #1e293b;">
+        <td style="padding: 9px 10px; color: #94a3b8; font-size: 12px; font-weight: 700;">#${i + 1}</td>
+        <td style="padding: 9px 10px; color: #f8fafc; font-size: 12px; font-weight: 600;">
+          ${escapeHtmlSafe(u.displayName || u.username || u.primaryExtension)}
+          ${u.primaryExtension ? `<span style="color: #64748b; font-size: 11px; font-family: monospace;"> (${escapeHtmlSafe(u.primaryExtension)})</span>` : ''}
+        </td>
+        <td style="padding: 9px 10px; color: #94a3b8; font-size: 11px;">${escapeHtmlSafe(u.department || '—')}</td>
+        <td style="padding: 9px 10px; color: #38bdf8; font-size: 12px; font-weight: 700; text-align: center;">${u.totalCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: #60a5fa; font-size: 12px; text-align: center;">${u.outboundCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: #34d399; font-size: 12px; text-align: center;">${u.answeredInboundCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: ${u.missedInboundCalls > 0 ? '#f87171' : '#64748b'}; font-size: 12px; font-weight: 700; text-align: center;">${u.missedInboundCalls.toLocaleString()}</td>
+        <td style="padding: 9px 10px; color: #e2e8f0; font-size: 12px; text-align: ${oppAlign};">${escapeHtmlSafe(formatImagicleDurationCompact(u.totalDurationSec, isEn))}</td>
+      </tr>`
+    )
+    .join('');
+
+  const missedRowsHtml = highestMissedSlice
+    .map(
+      (u, i) => `
+      <tr style="border-bottom: 1px solid #1e293b;">
+        <td style="padding: 8px 10px; color: #f87171; font-size: 12px; font-weight: 700;">#${i + 1}</td>
+        <td style="padding: 8px 10px; color: #f8fafc; font-size: 12px; font-weight: 600;">${escapeHtmlSafe(u.displayName || u.username || u.primaryExtension)} <span style="color:#64748b;font-family:monospace;font-size:11px;">(${escapeHtmlSafe(u.primaryExtension || '-')})</span></td>
+        <td style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${escapeHtmlSafe(u.department || '—')}</td>
+        <td style="padding: 8px 10px; color: #cbd5e1; font-size: 12px; text-align: center;">${u.inboundCalls.toLocaleString()}</td>
+        <td style="padding: 8px 10px; color: #f87171; font-size: 12px; font-weight: 800; text-align: center;">${u.missedInboundCalls.toLocaleString()}</td>
+        <td style="padding: 8px 10px; color: #fbbf24; font-size: 12px; font-weight: 700; text-align: ${oppAlign};">${u.missedRatePct.toFixed(1)}%</td>
+      </tr>`
+    )
+    .join('');
+
+  const peakHourLabel = snapshot.summary.peakHour
+    ? `${escapeHtmlSafe(snapshot.summary.peakHour.label)} (${snapshot.summary.peakHour.totalCalls})`
+    : '—';
+
+  const notesBannerHtml = imgCfg.notes
+    ? `
+      <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px;">
+        <div style="color: #38bdf8; font-size: 12px; font-weight: 700; margin-bottom: 4px;">${isEn ? 'Report Notes' : 'یادداشت مدیریتی گزارش'}</div>
+        <div style="color: #cbd5e1; font-size: 12px; line-height: 1.6;">${escapeHtmlSafe(imgCfg.notes)}</div>
+      </div>`
+    : '';
+
+  const attachmentCalloutHtml =
+    imgCfg.attachHtml !== false
+      ? `
+      <div style="background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(6, 182, 212, 0.12)); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 14px 16px; margin-bottom: 22px;">
+        <div style="color: #34d399; font-size: 13px; font-weight: 700;">
+          ${isEn ? 'Full Interactive Engineering HTML Report Attached' : 'فایل کامل گزارش مهندسی HTML به این ایمیل پیوست شده است'}
+        </div>
+        <div style="color: #cbd5e1; font-size: 12px; margin-top: 4px; line-height: 1.6;">
+          ${
+            isEn
+              ? `Open the attached file <strong style="color:#f8fafc;font-family:monospace;">${escapeHtmlSafe(attachmentFilename)}</strong> in any web browser for interactive SVG charts (24h peak, weekly trends, traffic breakdown), complete user directory, and detailed call logs (print/PDF ready).`
+              : `برای مشاهده نمودارهای کامل SVG (ساعت اوج ۲۴ ساعته، روند هفتگی، تفکیک ترافیک)، فهرست کامل کاربران و ریز مکالمات با قابلیت چاپ/ذخیره PDF، فایل پیوست <strong style="color:#f8fafc;font-family:monospace;">${escapeHtmlSafe(attachmentFilename)}</strong> را در مرورگر باز کنید.`
+          }
+        </div>
+      </div>`
+      : '';
+
+  const deptSectionHtml =
+    imgCfg.sections.departmentRanking !== false && topDeptsSlice.length > 0
+      ? `
+      <div style="background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; padding: 18px; margin-bottom: 22px;">
+        <h3 style="color: #f1f5f9; font-size: 15px; margin: 0 0 12px 0; font-weight: 700;">
+          ${isEn ? 'Department Performance Summary' : 'خلاصه عملکرد واحدهای سازمانی (دپارتمان‌ها)'}
+          <span style="color: #64748b; font-size: 12px; font-weight: 400;"> (${scopedDepts.length})</span>
+        </h3>
+        <table style="width: 100%; border-collapse: collapse; text-align: ${textAlign};">
+          <thead>
+            <tr style="background: #111827; border-bottom: 2px solid #1e293b;">
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">#</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${isEn ? 'Department' : 'واحد سازمانی'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Users' : 'کاربران'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Total' : 'کل تماس'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Answered' : 'پاسخ‌داده‌شده'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Missed' : 'بی‌پاسخ'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: ${oppAlign};">${isEn ? 'Talk Time' : 'مدت مکالمه'}</th>
+            </tr>
+          </thead>
+          <tbody>${deptRowsHtml}</tbody>
+        </table>
+      </div>`
+      : '';
+
+  const usersSectionHtml =
+    imgCfg.sections.userLeaderboards !== false && topUsersSlice.length > 0
+      ? `
+      <div style="background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; padding: 18px; margin-bottom: 22px;">
+        <h3 style="color: #f1f5f9; font-size: 15px; margin: 0 0 12px 0; font-weight: 700;">
+          ${isEn ? 'Top Active Users & Extensions' : 'برترین کاربران و داخلی‌های پرتماس'}
+          <span style="color: #64748b; font-size: 12px; font-weight: 400;"> (${scopedUsers.length})</span>
+        </h3>
+        <table style="width: 100%; border-collapse: collapse; text-align: ${textAlign};">
+          <thead>
+            <tr style="background: #111827; border-bottom: 2px solid #1e293b;">
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">#</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${isEn ? 'User / Ext' : 'کاربر / داخلی'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${isEn ? 'Department' : 'واحد'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Total' : 'کل'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Out' : 'خروجی'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Ans In' : 'ورودی پاسخ'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Missed' : 'بی‌پاسخ'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: ${oppAlign};">${isEn ? 'Talk Time' : 'مکالمه'}</th>
+            </tr>
+          </thead>
+          <tbody>${userRowsHtml}</tbody>
+        </table>
+      </div>`
+      : '';
+
+  const missedSectionHtml =
+    imgCfg.sections.userLeaderboards !== false && highestMissedSlice.length > 0
+      ? `
+      <div style="background: #0b1120; border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 10px; padding: 18px; margin-bottom: 22px;">
+        <h3 style="color: #fca5a5; font-size: 15px; margin: 0 0 12px 0; font-weight: 700;">
+          ${isEn ? 'Highest Missed Inbound Calls Attention List' : 'کاربران با بیشترین تماس ورودی بی‌پاسخ'}
+        </h3>
+        <table style="width: 100%; border-collapse: collapse; text-align: ${textAlign};">
+          <thead>
+            <tr style="background: #111827; border-bottom: 2px solid #1e293b;">
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">#</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${isEn ? 'User / Ext' : 'کاربر / داخلی'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px;">${isEn ? 'Department' : 'واحد'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Inbound' : 'ورودی'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: center;">${isEn ? 'Missed' : 'بی‌پاسخ'}</th>
+              <th style="padding: 8px 10px; color: #94a3b8; font-size: 11px; text-align: ${oppAlign};">${isEn ? 'Miss Rate' : 'نرخ بی‌پاسخ'}</th>
+            </tr>
+          </thead>
+          <tbody>${missedRowsHtml}</tbody>
+        </table>
+      </div>`
+      : '';
+
+  const emailBodyHtml = `<!DOCTYPE html>
+<html lang="${isEn ? 'en' : 'fa'}" dir="${dir}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtmlSafe(rawTitle)}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #030712; font-family: ${fontStack}; color: #f1f5f9; direction: ${dir};">
+  <div style="max-width: 960px; margin: 0 auto; padding: 24px 16px;">
+    <!-- Header -->
+    <div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 55%, #0c4a6e 100%); border: 1px solid #1e3a8a; border-radius: 12px; padding: 24px; margin-bottom: 22px;">
+      <table style="width: 100%; border-collapse: collapse;">
+        <tr>
+          <td style="vertical-align: top; text-align: ${textAlign};">
+            <div style="margin-bottom: 10px;">
+              <span style="display: inline-block; background: #0284c7; color: #ffffff; padding: 5px 11px; border-radius: 7px; font-weight: 800; font-size: 13px; letter-spacing: 0.4px;">IMAGICLE VOIP ANALYTICS</span>
+              <span style="display: inline-block; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; margin: 0 6px;">${escapeHtmlSafe(scopeLabel)}</span>
+            </div>
+            <h1 style="color: #ffffff; font-size: 21px; margin: 0 0 6px 0; font-weight: 800;">${escapeHtmlSafe(rawTitle)}</h1>
+            <p style="color: #94a3b8; font-size: 12px; margin: 0;">
+              ${isEn ? 'Connector:' : 'سرور متصل:'} <strong style="color: #e2e8f0;">${escapeHtmlSafe(snapshot.connectorName || targetConnector.name)}</strong>
+              &nbsp;•&nbsp;
+              ${isEn ? 'Window:' : 'بازه زمانی:'} <strong style="color: #38bdf8;">${escapeHtmlSafe(rangeLabel)}</strong>
+            </p>
+          </td>
+          <td style="vertical-align: top; text-align: ${oppAlign};">
+            <div style="background: #0b1120; border: 1px solid #1e293b; padding: 10px 14px; border-radius: 8px; display: inline-block; text-align: ${textAlign};">
+              <div style="color: #64748b; font-size: 10px; text-transform: uppercase; font-weight: 700;">${isEn ? 'Generated At' : 'زمان تولید گزارش'}</div>
+              <div style="color: #e2e8f0; font-size: 12px; font-weight: 600; margin-top: 3px;">${escapeHtmlSafe(generatedTimeStr)}</div>
+              <div style="color: #38bdf8; font-size: 11px; margin-top: 3px;">${isEn ? 'Peak Hour:' : 'ساعت اوج:'} ${peakHourLabel}</div>
+            </div>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    ${attachmentCalloutHtml}
+    ${notesBannerHtml}
+
+    <!-- Executive KPI Cards -->
+    <div style="margin-bottom: 22px;">
+      <table style="width: 100%; border-collapse: separate; border-spacing: 8px 0;">
+        <tr>
+          <td style="background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; text-align: center; width: 20%;">
+            <div style="color: #94a3b8; font-size: 11px; font-weight: 700;">${isEn ? 'Total Calls' : 'کل تماس‌ها'}</div>
+            <div style="color: #f8fafc; font-size: 24px; font-weight: 800; margin: 5px 0 2px 0;">${totalCalls.toLocaleString()}</div>
+            <div style="color: #38bdf8; font-size: 10px;">${isEn ? 'In Scope' : 'در محدوده انتخابی'}</div>
+          </td>
+          <td style="background: #0f172a; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 14px; text-align: center; width: 20%;">
+            <div style="color: #34d399; font-size: 11px; font-weight: 700;">${isEn ? 'Answered' : 'پاسخ‌داده‌شده'}</div>
+            <div style="color: #10b981; font-size: 24px; font-weight: 800; margin: 5px 0 2px 0;">${answeredCalls.toLocaleString()}</div>
+            <div style="color: #6ee7b7; font-size: 10px;">${answerRatePct.toFixed(1)}%</div>
+          </td>
+          <td style="background: #0f172a; border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 10px; padding: 14px; text-align: center; width: 20%;">
+            <div style="color: #f87171; font-size: 11px; font-weight: 700;">${isEn ? 'Missed Calls' : 'بی‌پاسخ'}</div>
+            <div style="color: #ef4444; font-size: 24px; font-weight: 800; margin: 5px 0 2px 0;">${missedCalls.toLocaleString()}</div>
+            <div style="color: #fca5a5; font-size: 10px;">${missedRatePct.toFixed(1)}%</div>
+          </td>
+          <td style="background: #0f172a; border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 10px; padding: 14px; text-align: center; width: 20%;">
+            <div style="color: #60a5fa; font-size: 11px; font-weight: 700;">${isEn ? 'Traffic Mix' : 'تفکیک ترافیک'}</div>
+            <div style="color: #e2e8f0; font-size: 13px; font-weight: 700; margin: 6px 0 2px 0;">
+              ${isEn ? 'Int' : 'داخلی'}: ${internalCalls.toLocaleString()}<br/>
+              ${isEn ? 'Out' : 'خروجی'}: ${externalOutboundCalls.toLocaleString()} • ${isEn ? 'In' : 'ورودی'}: ${externalInboundCalls.toLocaleString()}
+            </div>
+          </td>
+          <td style="background: #0f172a; border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 10px; padding: 14px; text-align: center; width: 20%;">
+            <div style="color: #c084fc; font-size: 11px; font-weight: 700;">${isEn ? 'Total Talk Time' : 'مجموع مکالمه'}</div>
+            <div style="color: #f3e8ff; font-size: 17px; font-weight: 800; margin: 7px 0 2px 0;">${escapeHtmlSafe(formatImagicleDurationCompact(totalDurationSec, isEn))}</div>
+            <div style="color: #d8b4fe; font-size: 10px;">${scopedUsers.length} ${isEn ? 'Users' : 'کاربر'}</div>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    ${deptSectionHtml}
+    ${usersSectionHtml}
+    ${missedSectionHtml}
+
+    <!-- Footer -->
+    <div style="border-top: 1px solid #1e293b; padding-top: 18px; margin-top: 28px; text-align: center;">
+      <p style="color: #64748b; font-size: 12px; margin: 0 0 4px 0;">
+        ${
+          isEn
+            ? 'Automated Imagicle VoIP Call Analytics Dispatch via Corporate SMTP Gateway.'
+            : 'ارسال خودکار گزارش تحلیل تماس‌های ایمجیکل از طریق درگاه ایمیل سازمانی SMTP.'
+        }
+      </p>
+      <p style="color: #475569; font-size: 11px; margin: 0;">
+        ${escapeHtmlSafe(smtpSenderEmail || 'Core Gateway')} • ${escapeHtmlSafe(snapshot.apiSourceLabel || 'Imagicle Live Data')}
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  return {
+    subject,
+    emailBodyHtml,
+    attachmentHtml,
+    attachmentFilename,
+    totalCalls,
+    summary: {
+      totalEvents: totalCalls,
+      portalEvents: 0,
+      commandEvents: 0,
+      serverCommandEvents: 0,
+      criticalCount: missedCalls,
+      warningCount: 0,
+      failedCount: missedCalls,
+      categoryCounts: {
+        imagicle_internal: internalCalls,
+        imagicle_external_outbound: externalOutboundCalls,
+        imagicle_external_inbound: externalInboundCalls,
+      },
+      imagicleSummary: {
+        connectorName: snapshot.connectorName || targetConnector.name,
+        scopeLabel,
+        rangeLabel,
+        totalCalls,
+        answeredCalls,
+        missedCalls,
+        answerRatePct,
+        totalDurationSec,
+        departmentsCount: scopedDepts.length,
+        usersCount: scopedUsers.length,
+      },
+    },
+  };
 }
 
 export interface CategorySummaryItem {
@@ -944,11 +1551,13 @@ export function generateServerFleetAuditCsv(serverCommandLogs: any[] = []): stri
 export async function sendAuditReportEmail(payload: AuditReportDataPayload): Promise<{
   success: boolean;
   messageId?: string;
+  reportType?: 'audit_fleet' | 'voip_imagicle';
   recipients: string[];
   totalLogs: number;
   portalLogsCount: number;
   commandLogsCount: number;
   serverCommandLogsCount: number;
+  imagicleCallsCount?: number;
   latencyMs: number;
   timestamp: string;
   error?: string;
@@ -956,18 +1565,45 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
 }> {
   const startTime = Date.now();
   const smtpConfig = await getEmailConfig();
-  const storedSchedule = await getAuditReportSchedule();
+  const baseSchedule =
+    payload.config?.id
+      ? (await getAuditEmailReportById(payload.config.id)) || (await getAuditReportSchedule())
+      : await getAuditReportSchedule();
 
   // Merge override config with stored schedule
   const effectiveConfig: AuditReportScheduleConfig = {
-    ...storedSchedule,
+    ...baseSchedule,
     ...(payload.config || {}),
+  };
+
+  const isImagicleReport = effectiveConfig.reportType === 'voip_imagicle';
+  const resolvedIsEn =
+    effectiveConfig.reportLanguage === 'fa'
+      ? false
+      : effectiveConfig.reportLanguage === 'en'
+      ? true
+      : payload.isEn !== undefined
+      ? payload.isEn
+      : true;
+
+  const persistLastRunStatus = async (status: 'success' | 'failed', errorMsg?: string) => {
+    const patch = {
+      lastSentAt: new Date().toISOString(),
+      lastSendStatus: status,
+      lastSendError: errorMsg,
+    };
+    if (effectiveConfig.id) {
+      await saveAuditEmailReport({ id: effectiveConfig.id, ...patch }, payload.generatedBy || 'system');
+    } else {
+      await saveAuditReportSchedule(patch, payload.generatedBy || 'system');
+    }
   };
 
   // 1. Validate SMTP Configuration
   if (!smtpConfig.smtp_host || smtpConfig.smtp_host.trim().length === 0) {
     return {
       success: false,
+      reportType: isImagicleReport ? 'voip_imagicle' : 'audit_fleet',
       recipients: effectiveConfig.recipients,
       totalLogs: 0,
       portalLogsCount: 0,
@@ -981,13 +1617,19 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
   }
 
   // 2. Validate Recipients
-  const validRecipients = (effectiveConfig.recipients || [])
-    .map((r: string) => r.trim())
-    .filter((r: string) => r.length > 3 && r.includes('@'));
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const validRecipients = Array.from(
+    new Set(
+      (effectiveConfig.recipients || [])
+        .map((r: string) => String(r || '').trim().replace(/[\r\n]+/g, ''))
+        .filter((r: string) => r.length <= 254 && emailRegex.test(r))
+    )
+  ).slice(0, 50);
 
   if (validRecipients.length === 0) {
     return {
       success: false,
+      reportType: isImagicleReport ? 'voip_imagicle' : 'audit_fleet',
       recipients: [],
       totalLogs: 0,
       portalLogsCount: 0,
@@ -995,11 +1637,101 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
       serverCommandLogsCount: 0,
       latencyMs: Date.now() - startTime,
       timestamp: new Date().toISOString(),
-      error: 'No valid recipient email addresses configured for this audit report.',
+      error: 'No valid recipient email addresses configured for this report.',
       error_fa: 'هیچ آدرس ایمیل معتبری برای دریافت گزارش مشخص نشده است.',
     };
   }
 
+  // Branch A: Imagicle VoIP Call Analytics Scheduled Email Report
+  if (isImagicleReport) {
+    try {
+      const bundle = await generateImagicleEmailReportBundle({
+        config: effectiveConfig,
+        isEn: resolvedIsEn,
+        generatedBy: payload.generatedBy || 'Scheduled Report Daemon',
+        generatedByRole: payload.generatedByRole || 'System',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      const attachments: any[] = [];
+      const attachHtml = effectiveConfig.imagicleConfig?.attachHtml !== false;
+      if (attachHtml && bundle.attachmentHtml) {
+        attachments.push({
+          filename: bundle.attachmentFilename,
+          content: bundle.attachmentHtml,
+          contentType: 'text/html; charset=utf-8',
+        });
+      }
+
+      const transport = createMailTransport(smtpConfig);
+      const fromName = sanitizeEmailHeaderValue(smtpConfig.from_name, 'NetTopology Alerts');
+      const mailOptions = {
+        from: `"${fromName}" <${smtpConfig.from_email || smtpConfig.smtp_user}>`,
+        to: validRecipients.join(', '),
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachments,
+      };
+
+      const info = await transport.sendMail(mailOptions);
+      const latencyMs = Date.now() - startTime;
+
+      await persistLastRunStatus('success', undefined);
+
+      await addAuditLog({
+        action: 'IMAGICLE_AUDIT_REPORT_EMAIL_SENT',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'success',
+        details: `Imagicle VoIP call report dispatched to ${validRecipients.length} recipients (${bundle.totalCalls} calls in scope, range: ${effectiveConfig.imagicleConfig?.range || 'yesterday'}, latency: ${latencyMs}ms).`,
+      });
+
+      return {
+        success: true,
+        reportType: 'voip_imagicle',
+        messageId: info.messageId,
+        recipients: validRecipients,
+        totalLogs: bundle.totalCalls,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        imagicleCallsCount: bundle.totalCalls,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+    } catch (err: any) {
+      const latencyMs = Date.now() - startTime;
+      const errorMsg = err?.errorEn || err?.message || String(err);
+      const errorMsgFa = err?.errorFa || `خطا در تولید یا ارسال گزارش تماس‌های ایمجیکل: ${errorMsg}`;
+
+      await persistLastRunStatus('failed', errorMsg);
+
+      await addAuditLog({
+        action: 'IMAGICLE_AUDIT_REPORT_EMAIL_FAILED',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'failed',
+        details: `Failed to dispatch Imagicle VoIP call report: ${errorMsg}`,
+      });
+
+      return {
+        success: false,
+        reportType: 'voip_imagicle',
+        recipients: validRecipients,
+        totalLogs: 0,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        imagicleCallsCount: 0,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+        error: errorMsg,
+        error_fa: errorMsgFa,
+      };
+    }
+  }
+
+  // Branch B: Standard Audit Logs & Server Fleet Email Report
   // 3. Fetch server command logs if not provided and enabled
   let rawServerCommands = payload.serverCommandLogs || [];
   if (rawServerCommands.length === 0 && effectiveConfig.includeServerCommands !== false) {
@@ -1027,7 +1759,7 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
     commandLogs: filteredCommands,
     serverCommandLogs: filteredServerCommands,
     smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
-    isEn: payload.isEn !== undefined ? payload.isEn : true,
+    isEn: resolvedIsEn,
   });
 
   const attachments: any[] = [];
@@ -1054,12 +1786,16 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
   try {
     const transport = createMailTransport(smtpConfig);
     const dateStr = new Date().toISOString().substring(0, 10);
-    const resolvedSubject = effectiveConfig.reportTitle
-      ? `${effectiveConfig.reportTitle} [${dateStr}]`
-      : `[NetTopology] Enterprise Audit & Activity Report - ${dateStr}`;
+    const resolvedSubject = sanitizeEmailHeaderValue(
+      effectiveConfig.reportTitle
+        ? `${effectiveConfig.reportTitle} [${dateStr}]`
+        : `[NetTopology] Enterprise Audit & Activity Report - ${dateStr}`,
+      `[NetTopology] Enterprise Audit & Activity Report - ${dateStr}`
+    );
 
+    const fromName = sanitizeEmailHeaderValue(smtpConfig.from_name, 'NetTopology Alerts');
     const mailOptions = {
-      from: `"${smtpConfig.from_name || 'NetTopology Alerts'}" <${smtpConfig.from_email || smtpConfig.smtp_user}>`,
+      from: `"${fromName}" <${smtpConfig.from_email || smtpConfig.smtp_user}>`,
       to: validRecipients.join(', '),
       subject: resolvedSubject,
       html: htmlContent,
@@ -1069,12 +1805,8 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
     const info = await transport.sendMail(mailOptions);
     const latencyMs = Date.now() - startTime;
 
-    // Update last sent timestamp
-    await saveAuditReportSchedule({
-      lastSentAt: new Date().toISOString(),
-      lastSendStatus: 'success',
-      lastSendError: undefined,
-    });
+    // Update last sent timestamp on the exact schedule ID
+    await persistLastRunStatus('success', undefined);
 
     // Record system audit log
     await addAuditLog({
@@ -1087,6 +1819,7 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
 
     return {
       success: true,
+      reportType: 'audit_fleet',
       messageId: info.messageId,
       recipients: validRecipients,
       totalLogs,
@@ -1100,12 +1833,8 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
     const latencyMs = Date.now() - startTime;
     const errorMsg = err.message || String(err);
 
-    // Update last sent status as failed
-    await saveAuditReportSchedule({
-      lastSentAt: new Date().toISOString(),
-      lastSendStatus: 'failed',
-      lastSendError: errorMsg,
-    });
+    // Update last sent status as failed on the exact schedule ID
+    await persistLastRunStatus('failed', errorMsg);
 
     // Record system audit log
     await addAuditLog({
@@ -1118,6 +1847,7 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
 
     return {
       success: false,
+      reportType: 'audit_fleet',
       recipients: validRecipients,
       totalLogs,
       portalLogsCount: filteredPortal.length,

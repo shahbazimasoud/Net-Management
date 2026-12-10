@@ -51,6 +51,8 @@ import {
   LogIn,
   Ban,
   Video,
+  PhoneCall,
+  FileCode2,
 } from 'lucide-react';
 import { AuditEmailReportModal } from './AuditEmailReportModal';
 import { ServerCommandLogsSection } from './ServerCommandLogsSection';
@@ -218,6 +220,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
   const [isReportsLoading, setIsReportsLoading] = useState(false);
   const [selectedReportForEdit, setSelectedReportForEdit] = useState<AuditReportScheduleConfig | null>(null);
   const [modalInitialMode, setModalInitialMode] = useState<'config' | 'preview'>('config');
+  const [modalInitialReportType, setModalInitialReportType] = useState<'audit_fleet' | 'voip_imagicle'>('audit_fleet');
   const [reportToDelete, setReportToDelete] = useState<AuditReportScheduleConfig | null>(null);
   const [isDeletingReport, setIsDeletingReport] = useState(false);
   const [sendingReportId, setSendingReportId] = useState<string | null>(null);
@@ -2523,6 +2526,21 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
               <button
                 onClick={() => {
                   setSelectedReportForEdit(null);
+                  setModalInitialReportType('voip_imagicle');
+                  setModalInitialMode('config');
+                  setIsEmailReportModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-600 to-cyan-500 hover:from-sky-500 hover:to-cyan-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-sky-600/25 active:scale-95 transition cursor-pointer"
+                title={isEn ? 'Create a scheduled Imagicle VoIP call analytics email report' : 'ایجاد گزارش ایمیل زمان‌بندی‌شده تماس‌های ایمجیکل'}
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>{isEn ? 'New Imagicle Report' : 'گزارش ایمیل ایمجیکل'}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setSelectedReportForEdit(null);
+                  setModalInitialReportType('audit_fleet');
                   setModalInitialMode('config');
                   setIsEmailReportModalOpen(true);
                 }}
@@ -2695,22 +2713,69 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                   frequencyText = isEn ? `Monthly (Day ${report.dayOfMonth || 1}) at ${report.timeOfDay || '08:00'}` : `ماهانه (روز ${report.dayOfMonth || 1}) ساعت ${report.timeOfDay || '08:00'}`;
                 }
 
+                const isImagicleRep = report.reportType === 'voip_imagicle';
+                const imgCfg = report.imagicleConfig;
+                const imagicleRangeLabels: Record<string, { en: string; fa: string }> = {
+                  today: { en: 'Today', fa: 'امروز' },
+                  yesterday: { en: 'Yesterday', fa: 'دیروز' },
+                  '7d': { en: 'Last 7 Days', fa: '۷ روز گذشته' },
+                  '30d': { en: 'Last 30 Days', fa: '۳۰ روز گذشته' },
+                  '90d': { en: 'Last 90 Days', fa: '۹۰ روز گذشته' },
+                  '180d': { en: 'Last 180 Days', fa: '۱۸۰ روز گذشته' },
+                  custom: { en: 'Custom Range', fa: 'بازه سفارشی' },
+                };
+                const imgRangeMeta = imagicleRangeLabels[imgCfg?.range || 'yesterday'] || imagicleRangeLabels.yesterday;
+                const imgScopeLabel =
+                  imgCfg?.scopeType === 'departments' && (imgCfg.departments || []).length > 0
+                    ? isEn
+                      ? `Departments (${imgCfg.departments!.length})`
+                      : `واحدهای منتخب (${imgCfg.departments!.length})`
+                    : imgCfg?.scopeType === 'users' && (imgCfg.userKeys || []).length > 0
+                    ? isEn
+                      ? `Users (${imgCfg.userKeys!.length})`
+                      : `کاربران منتخب (${imgCfg.userKeys!.length})`
+                    : isEn
+                    ? 'Whole Organization'
+                    : 'کل سازمان';
+
                 return (
                   <div
                     key={report.id || `rep-${Math.random()}`}
-                    className="p-5 rounded-2xl audit-glass-panel border border-white/10 hover:border-indigo-500/40 shadow-xl transition flex flex-col justify-between gap-4 relative overflow-hidden group"
+                    className={`p-5 rounded-2xl audit-glass-panel border shadow-xl transition flex flex-col justify-between gap-4 relative overflow-hidden group ${
+                      isImagicleRep
+                        ? 'border-sky-500/25 hover:border-sky-400/50'
+                        : 'border-white/10 hover:border-indigo-500/40'
+                    }`}
                   >
                     {/* Top Row: Title, ID & Enabled Toggle */}
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
-                        <div className="p-2.5 rounded-xl bg-indigo-500/15 text-indigo-400 border border-indigo-500/25 shrink-0">
-                          <FileText className="w-5 h-5" />
+                        <div
+                          className={`p-2.5 rounded-xl border shrink-0 ${
+                            isImagicleRep
+                              ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                              : 'bg-indigo-500/15 text-indigo-400 border-indigo-500/25'
+                          }`}
+                        >
+                          {isImagicleRep ? <PhoneCall className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
                         </div>
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="font-bold text-white text-sm">
-                              {report.reportTitle || (isEn ? 'Enterprise Audit Report' : 'گزارش ممیزی شبکه')}
+                              {report.reportTitle ||
+                                (isImagicleRep
+                                  ? isEn
+                                    ? 'Imagicle VoIP Call Analytics Report'
+                                    : 'گزارش تماس‌های ایمجیکل (VOIP)'
+                                  : isEn
+                                  ? 'Enterprise Audit Report'
+                                  : 'گزارش ممیزی شبکه')}
                             </h3>
+                            {isImagicleRep && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/35">
+                                {isEn ? 'Imagicle VoIP' : 'ایمجیکل VOIP'}
+                              </span>
+                            )}
                           </div>
                           <span className="font-mono text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
                             <span>ID: {report.id}</span>
@@ -2744,35 +2809,59 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                         <span>{frequencyText}</span>
                       </span>
 
-                      <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-medium">
-                        {isEn ? `Window: ${report.timeframeHours || 24}h` : `بازه: ${report.timeframeHours || 24} ساعت`}
-                      </span>
+                      {isImagicleRep ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 font-medium">
+                            {isEn ? `Range: ${imgRangeMeta.en}` : `بازه: ${imgRangeMeta.fa}`}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-medium">
+                            {imgScopeLabel}
+                          </span>
+                          {imgCfg?.attachHtml !== false && (
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium flex items-center gap-1">
+                              <FileCode2 className="w-3 h-3" />
+                              <span>{isEn ? '+HTML Report' : '+فایل HTML'}</span>
+                            </span>
+                          )}
+                          {report.reportLanguage && (
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-500/15 text-slate-300 border border-slate-500/30 font-mono uppercase">
+                              {report.reportLanguage}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-medium">
+                            {isEn ? `Window: ${report.timeframeHours || 24}h` : `بازه: ${report.timeframeHours || 24} ساعت`}
+                          </span>
 
-                      {report.includeCommands && (
-                        <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium flex items-center gap-1">
-                          <Terminal className="w-3 h-3" />
-                          <span>{isEn ? '+CLI Commands' : '+فرامین CLI'}</span>
-                        </span>
-                      )}
+                          {report.includeCommands && (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium flex items-center gap-1">
+                              <Terminal className="w-3 h-3" />
+                              <span>{isEn ? '+CLI Commands' : '+فرامین CLI'}</span>
+                            </span>
+                          )}
 
-                      {report.includeServerCommands && (
-                        <span className="px-2 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-medium flex items-center gap-1">
-                          <Server className="w-3 h-3 text-amber-400" />
-                          <span>{isEn ? '+Server Fleet' : '+ناوگان سرورها'}</span>
-                        </span>
-                      )}
+                          {report.includeServerCommands && (
+                            <span className="px-2 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-medium flex items-center gap-1">
+                              <Server className="w-3 h-3 text-amber-400" />
+                              <span>{isEn ? '+Server Fleet' : '+ناوگان سرورها'}</span>
+                            </span>
+                          )}
 
-                      {report.attachCsv && (
-                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium flex items-center gap-1">
-                          <FileSpreadsheet className="w-3 h-3" />
-                          <span>{isEn ? 'CSV' : 'فایل CSV'}</span>
-                        </span>
-                      )}
+                          {report.attachCsv && (
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium flex items-center gap-1">
+                              <FileSpreadsheet className="w-3 h-3" />
+                              <span>{isEn ? 'CSV' : 'فایل CSV'}</span>
+                            </span>
+                          )}
 
-                      {report.minSeverity && report.minSeverity !== 'all' && (
-                        <span className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium">
-                          {isEn ? `Min: ${report.minSeverity}` : `حداقل خطر: ${report.minSeverity}`}
-                        </span>
+                          {report.minSeverity && report.minSeverity !== 'all' && (
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 font-medium">
+                              {isEn ? `Min: ${report.minSeverity}` : `حداقل خطر: ${report.minSeverity}`}
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
 
@@ -2800,22 +2889,59 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                       )}
                     </div>
 
-                    {/* Categories Coverage */}
-                    <div className="space-y-1 text-xs">
-                      <span className="text-[11px] font-medium text-slate-400">
-                        {isEn ? `Categories (${categories.length}):` : `دسته‌بندی‌های تحت پوشش (${categories.length}):`}
-                      </span>
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {categories.map((cat, idx) => (
-                          <span
-                            key={idx}
-                            className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] border border-white/5 text-slate-300 font-mono"
-                          >
-                            {cat}
+                    {/* Scope / Categories Coverage */}
+                    {isImagicleRep ? (
+                      <div className="space-y-1 text-xs">
+                        <span className="text-[11px] font-medium text-slate-400">
+                          {isEn ? 'Imagicle Target & Sections:' : 'دامنه و بخش‌های فعال ایمجیکل:'}
+                        </span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {imgCfg?.connectorName && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/10 border border-sky-500/20 text-sky-300 font-mono">
+                              {imgCfg.connectorName}
+                            </span>
+                          )}
+                          {imgCfg?.scopeType === 'departments' &&
+                            (imgCfg.departments || []).slice(0, 5).map((dept, idx) => (
+                              <span
+                                key={idx}
+                                className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] border border-white/5 text-slate-300"
+                              >
+                                {dept}
+                              </span>
+                            ))}
+                          {imgCfg?.scopeType === 'users' &&
+                            (imgCfg.userKeys || []).slice(0, 5).map((uk, idx) => (
+                              <span
+                                key={idx}
+                                className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] border border-white/5 text-slate-300 font-mono"
+                              >
+                                {uk}
+                              </span>
+                            ))}
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] border border-white/5 text-slate-400">
+                            {Object.values(imgCfg?.sections || {}).filter(Boolean).length}{' '}
+                            {isEn ? 'sections active' : 'بخش فعال'}
                           </span>
-                        ))}
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="space-y-1 text-xs">
+                        <span className="text-[11px] font-medium text-slate-400">
+                          {isEn ? `Categories (${categories.length}):` : `دسته‌بندی‌های تحت پوشش (${categories.length}):`}
+                        </span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {categories.map((cat, idx) => (
+                            <span
+                              key={idx}
+                              className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] border border-white/5 text-slate-300 font-mono"
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Last Execution Info */}
                     <div className="pt-2 border-t border-white/5 flex items-center justify-between text-[11px] text-slate-400 flex-wrap gap-2">
@@ -3455,6 +3581,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
         isLightMode={isLightMode}
         reportToEdit={selectedReportForEdit}
         initialMode={modalInitialMode}
+        initialReportType={modalInitialReportType}
         initialSmtpStatus={smtpStatus}
         onReportSaved={(_saved) => {
           loadReportsList();

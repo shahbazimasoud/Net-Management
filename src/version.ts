@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.586.0';
+export const APP_VERSION = '1.587.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.587.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن گزارش‌های زمان‌بندی‌شده ایمیل تماس‌های ایمجیکل (Imagicle VoIP) به بخش گزارش‌گیری ایمیل ممیزی',
+    title_en: 'Add Scheduled Imagicle VoIP Call Analytics Email Reports to Audit Email Reporting',
+    changes: [
+      'افزودن نوع گزارش جدید «گزارش تماس‌های ایمجیکل (Imagicle VoIP)» در کنار گزارش ممیزی و ناوگان سرورها در بخش گزارش‌گیری ایمیل ممیزی با دکمه اختصاصی ساخت گزارش ایمجیکل و پشتیبانی از زمان‌بندی ساعتی، روزانه، هفتگی و ماهانه.',
+      'امکان انتخاب کانکتور ایمجیکل، بازه زمانی (امروز، دیروز، ۷/۳۰/۹۰/۱۸۰ روز یا بازه سفارشی)، محدوده هدف (کل سازمان، دپارتمان‌های منتخب یا کاربران منتخب با جستجوگر زنده)، فیلترهای تماس، آستانه رتبه‌بندی، پیش‌تنظیم‌های مهندسی، انتخاب بخش‌های گزارش، پیوست فایل HTML مستقل و زبان ایمیل (فارسی/انگلیسی).',
+      'تولید ایمیل خلاصه مدیریتی HTML سازگار با کلاینت‌های ایمیل از داده‌های زنده و واقعی ایمجیکل همراه با پیوست گزارش جامع مهندسی HTML، پیش‌نمایش زنده و ارسال آزمایشی فوری، و رفع باگ ثبت تاریخچه آخرین ارسال برای گزارش‌های چندگانه.',
+      'تقویت امنیتی تمامی مسیرهای API گزارش ایمیل ممیزی با کنترل احراز هویت سمت سرور، اعتبارسنجی محدوده ورودی‌ها، پاکسازی هدرهای ایمیل و ایمن‌سازی کامل خروجی HTML.'
+    ],
+    changes_en: [
+      'Added a new "Imagicle VoIP Call Analytics" report type alongside Portal Audit & Server Fleet in Audit Email Reporting with a dedicated creation shortcut and hourly, daily, weekly, and monthly scheduling.',
+      'Added full configuration controls for Imagicle connector selection, time range (Today, Yesterday, 7/30/90/180 days, or Custom), target scope (Organization, Selected Departments, or Selected Users with live searchable directory), call filters, ranking thresholds, engineering presets, modular section toggles, standalone HTML attachment toggle, and per-report email language (FA/EN).',
+      'Generated email-client-safe inline-styled HTML executive summaries directly from live Imagicle data paired with optional standalone engineering HTML report attachments, live preview, instant test send, and fixed per-report last-sent status tracking.',
+      'Hardened all audit email report API endpoints with server-side authentication enforcement, strict input validation and bounds clamping, email header sanitization, and full HTML escaping.'
+    ]
+  },
   {
     version: '1.586.0',
     releaseDate: '2026-12-10',

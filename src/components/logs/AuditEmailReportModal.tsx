@@ -44,14 +44,22 @@ import {
   UserCheck,
   Boxes,
   Database,
-  FolderTree
+  FolderTree,
+  PhoneCall,
+  Globe,
+  FileCode2,
 } from 'lucide-react';
 import { ModalHeaderControls } from '../common/ModalHeaderControls';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import {
+  AuditImagicleReportSection,
+  DEFAULT_IMAGICLE_EMAIL_CONFIG,
+} from './AuditImagicleReportSection';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useModalDock } from '../../context/ModalDockContext';
 import {
   AuditReportScheduleConfig,
+  AuditEmailReportType,
   AuditLogCategory,
   AuditReportPreviewResult,
   AuditReportSendResult,
@@ -80,6 +88,7 @@ interface AuditEmailReportModalProps {
   reportToEdit?: AuditReportScheduleConfig | null;
   onReportSaved?: (savedReport: AuditReportScheduleConfig) => void;
   initialMode?: 'config' | 'preview';
+  initialReportType?: AuditEmailReportType;
   initialSmtpStatus?: {
     configured: boolean;
     from: string;
@@ -233,6 +242,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
   reportToEdit = null,
   onReportSaved,
   initialMode = 'config',
+  initialReportType = 'audit_fleet',
   initialSmtpStatus,
 }) => {
   const { isEn, isRtl } = useLanguage();
@@ -242,10 +252,12 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [activeTab, setActiveTab] = useState<'config' | 'preview'>(initialMode);
-  const [configSubTab, setConfigSubTab] = useState<'schedule' | 'portal' | 'server_fleet'>('schedule');
+  const [configSubTab, setConfigSubTab] = useState<'schedule' | 'portal' | 'server_fleet' | 'imagicle'>('schedule');
 
   // Form Config state
   const [config, setConfig] = useState<AuditReportScheduleConfig>({
+    reportType: initialReportType,
+    reportLanguage: isEn ? 'en' : 'fa',
     enabled: false,
     recipients: [],
     frequency: 'daily',
@@ -273,6 +285,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
     selectedServerModules: ['services', 'firewall', 'crontab', 'database', 'file_manager', 'process', 'terminal', 'security', 'users', 'docker', 'power'],
     selectedServerIds: [],
     serverRiskFilter: 'all',
+    imagicleConfig: { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
   });
 
   // Server Fleet Target selection state
@@ -324,10 +337,15 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
     setStatusFeedback(null);
     try {
       if (reportToEdit) {
+        const resolvedType: AuditEmailReportType =
+          reportToEdit.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
         const hasCustomServers = Array.isArray(reportToEdit.selectedServerIds) && reportToEdit.selectedServerIds.length > 0;
         setServerTargetMode(hasCustomServers ? 'specific' : 'all');
+        setConfigSubTab('schedule');
         setConfig({
           ...reportToEdit,
+          reportType: resolvedType,
+          reportLanguage: reportToEdit.reportLanguage || (isEn ? 'en' : 'fa'),
           recipients: Array.isArray(reportToEdit.recipients) ? reportToEdit.recipients : [],
           selectedCategories: Array.isArray(reportToEdit.selectedCategories)
             ? reportToEdit.selectedCategories
@@ -349,18 +367,39 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
             : ['services', 'firewall', 'crontab', 'database', 'file_manager', 'process', 'terminal', 'security', 'users', 'docker', 'power'],
           selectedServerIds: Array.isArray(reportToEdit.selectedServerIds) ? reportToEdit.selectedServerIds : [],
           serverRiskFilter: (reportToEdit.serverRiskFilter as any) || 'all',
+          imagicleConfig: reportToEdit.imagicleConfig
+            ? {
+                ...DEFAULT_IMAGICLE_EMAIL_CONFIG,
+                ...reportToEdit.imagicleConfig,
+                sections: {
+                  ...DEFAULT_IMAGICLE_EMAIL_CONFIG.sections,
+                  ...(reportToEdit.imagicleConfig.sections || {}),
+                },
+              }
+            : { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
         });
       } else {
+        const startType: AuditEmailReportType = initialReportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
         setServerTargetMode('all');
+        setConfigSubTab('schedule');
         setConfig({
           id: '',
+          reportType: startType,
+          reportLanguage: isEn ? 'en' : 'fa',
           enabled: true,
           recipients: [],
           frequency: 'daily',
           timeOfDay: '08:00',
           dayOfWeek: 1,
           dayOfMonth: 1,
-          reportTitle: isEn ? 'Enterprise Fleet & Network Audit Summary' : 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
+          reportTitle:
+            startType === 'voip_imagicle'
+              ? isEn
+                ? 'Scheduled Imagicle VoIP Call Analytics Report'
+                : 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)'
+              : isEn
+              ? 'Enterprise Fleet & Network Audit Summary'
+              : 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
           selectedCategories: [
             'user_management',
             'rbac_policy',
@@ -380,6 +419,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
           selectedServerModules: ['services', 'firewall', 'crontab', 'database', 'file_manager', 'process', 'terminal', 'security', 'users', 'docker', 'power'],
           selectedServerIds: [],
           serverRiskFilter: 'all',
+          imagicleConfig: { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
         });
       }
 
@@ -448,7 +488,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
       }
       loadConfig();
     }
-  }, [isOpen, reportToEdit, initialSmtpStatus?.configured, initialSmtpStatus?.host]);
+  }, [isOpen, reportToEdit, initialReportType, initialSmtpStatus?.configured, initialSmtpStatus?.host]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -711,9 +751,14 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
       });
 
       if (res.success) {
+        const isImgSent = res.reportType === 'voip_imagicle' || config.reportType === 'voip_imagicle';
         setStatusFeedback({
           type: 'success',
-          message: isEn
+          message: isImgSent
+            ? isEn
+              ? `Imagicle VoIP report successfully sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${(res.imagicleCallsCount ?? res.totalLogs).toLocaleString()} calls in scope)`
+              : `گزارش تماس‌های ایمجیکل با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${(res.imagicleCallsCount ?? res.totalLogs).toLocaleString()} تماس در محدوده انتخابی)`
+            : isEn
             ? `Report successfully sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${res.totalLogs} total events included: ${res.portalLogsCount} portal, ${res.commandLogsCount} network, ${res.serverCommandLogsCount || 0} server fleet)`
             : `گزارش با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${res.totalLogs} رویداد شامل: ${res.portalLogsCount} پرتال، ${res.commandLogsCount} شبکه، ${res.serverCommandLogsCount || 0} سرور)`,
           details: res.messageId ? `Message ID: ${res.messageId}` : undefined,
@@ -809,15 +854,26 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                     {isEn ? 'Manual Only' : 'ارسال دستی'}
                   </span>
                 )}
-                {config.includeServerCommands && (
-                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center gap-1">
-                    <Server className="w-3 h-3" />
-                    <span>{isEn ? 'Fleet Audit' : 'ممیزی ناوگان'}</span>
+                {config.reportType === 'voip_imagicle' ? (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 flex items-center gap-1">
+                    <PhoneCall className="w-3 h-3" />
+                    <span>{isEn ? 'Imagicle VoIP' : 'تماس‌های ایمجیکل'}</span>
                   </span>
+                ) : (
+                  config.includeServerCommands && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center gap-1">
+                      <Server className="w-3 h-3" />
+                      <span>{isEn ? 'Fleet Audit' : 'ممیزی ناوگان'}</span>
+                    </span>
+                  )
                 )}
               </div>
               <p className={`text-xs ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
-                {isEn
+                {config.reportType === 'voip_imagicle'
+                  ? isEn
+                    ? 'Automated scheduled Imagicle VoIP call analytics with department rankings, leaderboards & standalone HTML report attachment'
+                    : 'گزارش‌گیری ایمیل زمان‌بندی‌شده تحلیل تماس‌های ایمجیکل شامل رتبه‌بندی واحدها، کاربران و فایل کامل HTML مهندسی'
+                  : isEn
                   ? 'Autonomous scheduled reporting covering Portal RBAC, Switches, Linux/Windows Servers, SSH CLI & Remote Desktop'
                   : 'گزارش‌گیری زمان‌بندی‌شده خودکار شامل وقایع پرتال، سوئیچ‌ها، ناوگان لینوکس و ویندوز، نشست‌های SSH و ریموت دسکتاپ'}
               </p>
@@ -967,6 +1023,115 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
           {activeTab === 'config' ? (
             /* ================= CONFIGURATION & SCHEDULE TAB ================= */
             <div className="space-y-5">
+              {/* Report Type Selector: Audit & Fleet vs Imagicle VoIP */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevDefaultImg =
+                      !config.reportTitle ||
+                      config.reportTitle === 'Scheduled Imagicle VoIP Call Analytics Report' ||
+                      config.reportTitle === 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)';
+                    setConfig((prev) => ({
+                      ...prev,
+                      reportType: 'audit_fleet',
+                      reportTitle: prevDefaultImg
+                        ? isEn
+                          ? 'Enterprise Fleet & Network Audit Summary'
+                          : 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها'
+                        : prev.reportTitle,
+                    }));
+                    if (configSubTab === 'imagicle') setConfigSubTab('schedule');
+                  }}
+                  className={`p-3.5 rounded-xl border text-start transition-all cursor-pointer flex items-center gap-3 ${
+                    config.reportType !== 'voip_imagicle'
+                      ? isLightMode
+                        ? 'bg-indigo-50 border-indigo-400 text-indigo-950 shadow-sm'
+                        : 'bg-indigo-950/35 border-indigo-500/60 text-white shadow-md shadow-indigo-950/30'
+                      : isLightMode
+                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      config.reportType !== 'voip_imagicle'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : isLightMode
+                        ? 'bg-slate-100 text-slate-500'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs sm:text-sm">
+                      {isEn ? 'Portal Audit & Server Fleet Report' : 'گزارش ممیزی پرتال، شبکه و سرورها'}
+                    </div>
+                    <div className="text-[11px] opacity-75 truncate mt-0.5">
+                      {isEn
+                        ? 'RBAC logs, switch CLI, Linux/Windows SSH & RDP sessions'
+                        : 'وقایع پرتال، دستورات سوئیچ‌ها، ناوگان سرورها و ریموت دسکتاپ'}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevDefaultAudit =
+                      !config.reportTitle ||
+                      config.reportTitle === 'NetTopology Enterprise Audit & Activity Report' ||
+                      config.reportTitle === 'Enterprise Fleet & Network Audit Summary' ||
+                      config.reportTitle === 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها';
+                    setConfig((prev) => ({
+                      ...prev,
+                      reportType: 'voip_imagicle',
+                      reportTitle: prevDefaultAudit
+                        ? isEn
+                          ? 'Scheduled Imagicle VoIP Call Analytics Report'
+                          : 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)'
+                        : prev.reportTitle,
+                      imagicleConfig: prev.imagicleConfig || { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
+                    }));
+                    if (configSubTab === 'portal' || configSubTab === 'server_fleet') {
+                      setConfigSubTab('imagicle');
+                    }
+                  }}
+                  className={`p-3.5 rounded-xl border text-start transition-all cursor-pointer flex items-center gap-3 ${
+                    config.reportType === 'voip_imagicle'
+                      ? isLightMode
+                        ? 'bg-sky-50 border-sky-400 text-sky-950 shadow-sm'
+                        : 'bg-sky-950/35 border-sky-500/60 text-white shadow-md shadow-sky-950/30'
+                      : isLightMode
+                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      config.reportType === 'voip_imagicle'
+                        ? 'bg-gradient-to-br from-sky-500 to-cyan-500 text-white shadow-sm'
+                        : isLightMode
+                        ? 'bg-slate-100 text-slate-500'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <PhoneCall className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs sm:text-sm flex items-center gap-2">
+                      <span>{isEn ? 'Imagicle VoIP Call Analytics Report' : 'گزارش تماس‌های ایمجیکل (VOIP)'}</span>
+                    </div>
+                    <div className="text-[11px] opacity-75 truncate mt-0.5">
+                      {isEn
+                        ? 'Scheduled call KPIs, department rankings, leaderboards & HTML report'
+                        : 'تحلیل تماس‌ها، رتبه‌بندی واحدها و کاربران، بازه دلخواه و پیوست HTML مهندسی'}
+                    </div>
+                  </div>
+                </button>
+              </div>
+
               {/* Scope Sub-Navigation Tabs */}
               <div className={`flex items-center gap-2 p-1.5 rounded-xl border ${
                 isLightMode ? 'bg-slate-100/90 border-slate-200' : 'bg-slate-900/80 border-slate-800'
@@ -991,51 +1156,72 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setConfigSubTab('portal')}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    configSubTab === 'portal'
-                      ? isLightMode
-                        ? 'bg-white text-indigo-700 shadow-sm border border-slate-200'
-                        : 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                      : isLightMode
-                      ? 'text-slate-600 hover:text-slate-900'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Layers className="w-4 h-4 text-cyan-400" />
-                  <span>{isEn ? '2. Portal & Network Scope' : '۲. رویدادهای پرتال و شبکه'}</span>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-black/20 font-mono">
-                    {config.selectedCategories?.length || 0}
-                  </span>
-                </button>
+                {config.reportType === 'voip_imagicle' ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfigSubTab('imagicle')}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      configSubTab === 'imagicle'
+                        ? isLightMode
+                          ? 'bg-white text-sky-700 shadow-sm border border-slate-200'
+                          : 'bg-gradient-to-r from-sky-600 to-cyan-600 text-white shadow-lg shadow-sky-600/30'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <PhoneCall className="w-4 h-4 text-sky-400" />
+                    <span>{isEn ? '2. Imagicle Call Scope, Filters & Sections' : '۲. تنظیمات تماس، واحدها و بخش‌های ایمجیکل'}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setConfigSubTab('portal')}
+                      className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        configSubTab === 'portal'
+                          ? isLightMode
+                            ? 'bg-white text-indigo-700 shadow-sm border border-slate-200'
+                            : 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                          : isLightMode
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Layers className="w-4 h-4 text-cyan-400" />
+                      <span>{isEn ? '2. Portal & Network Scope' : '۲. رویدادهای پرتال و شبکه'}</span>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-black/20 font-mono">
+                        {config.selectedCategories?.length || 0}
+                      </span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setConfigSubTab('server_fleet')}
-                  className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    configSubTab === 'server_fleet'
-                      ? isLightMode
-                        ? 'bg-white text-indigo-700 shadow-sm border border-slate-200'
-                        : 'bg-gradient-to-r from-teal-600 to-cyan-600 text-white shadow-lg shadow-teal-600/30'
-                      : isLightMode
-                      ? 'text-slate-600 hover:text-slate-900'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Server className="w-4 h-4 text-amber-400" />
-                  <span>{isEn ? '3. Server Fleet & Remote Sessions' : '۳. ناوگان سرورها و ریموت دسکتاپ'}</span>
-                  {config.includeServerCommands ? (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-teal-500/20 text-teal-300 font-mono">
-                      {isEn ? 'Active' : 'فعال'}
-                    </span>
-                  ) : (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-500/20 text-slate-400 font-mono">
-                      {isEn ? 'Off' : 'خاموش'}
-                    </span>
-                  )}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfigSubTab('server_fleet')}
+                      className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        configSubTab === 'server_fleet'
+                          ? isLightMode
+                            ? 'bg-white text-indigo-700 shadow-sm border border-slate-200'
+                            : 'bg-gradient-to-r from-teal-600 to-cyan-600 text-white shadow-lg shadow-teal-600/30'
+                          : isLightMode
+                          ? 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Server className="w-4 h-4 text-amber-400" />
+                      <span>{isEn ? '3. Server Fleet & Remote Sessions' : '۳. ناوگان سرورها و ریموت دسکتاپ'}</span>
+                      {config.includeServerCommands ? (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-teal-500/20 text-teal-300 font-mono">
+                          {isEn ? 'Active' : 'فعال'}
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-500/20 text-slate-400 font-mono">
+                          {isEn ? 'Off' : 'خاموش'}
+                        </span>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
 
               {/* SUB-TAB 1: SCHEDULE & RECIPIENTS */}
@@ -1070,7 +1256,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                       <FieldInfoTooltip
                         title={isEn ? 'Automated Scheduled Delivery' : 'ارسال خودکار زمان‌بندی‌شده'}
                         whatIsIt={isEn ? 'Autonomous background daemon that evaluates logs and delivers periodic email reports.' : 'سرویس پس‌زمینه خودکار که در سررسیدهای مقرر گزارشات را به ایمیل‌های مقصد ارسال می‌کند.'}
-                        whyNeeded={isEn ? 'Keeps management and security auditors regularly updated without manual export effort.' : 'مدیران و ناظران امنیت شبکه را بدون نیاز به لاگین دستی در جریان وقایع قرار می‌دهد.'}
+                        whyNeeded={isEn ? 'Keeps management and security auditors regularly updated without manual export effort.' : 'مدیران و ناظران شبکه را بدون نیاز به خروجی دستی در جریان گزارش‌ها قرار می‌دهد.'}
                         example={isEn ? 'Daily at 08:00 AM' : 'روزانه رأس ساعت ۰۸:۰۰ صبح'}
                         isEn={isEn}
                         isLightMode={isLightMode}
@@ -1089,7 +1275,15 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                         type="text"
                         value={config.reportTitle || ''}
                         onChange={(e) => setConfig({ ...config, reportTitle: e.target.value })}
-                        placeholder={isEn ? 'e.g. Enterprise Security Audit Report' : 'مثال: گزارش جامع امنیت و وقایع سرورها'}
+                        placeholder={
+                          config.reportType === 'voip_imagicle'
+                            ? isEn
+                              ? 'e.g. Daily Sales Department Call Analytics'
+                              : 'مثال: گزارش روزانه تماس‌های واحد فروش'
+                            : isEn
+                            ? 'e.g. Enterprise Security Audit Report'
+                            : 'مثال: گزارش جامع امنیت و وقایع سرورها'
+                        }
                         className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                           isLightMode
                             ? 'bg-slate-50 border-slate-300 text-slate-800'
@@ -1137,28 +1331,127 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Audit Timeframe Window */}
-                  <div className="mb-5">
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      {isEn ? 'Audit Time Window (Lookback Scope)' : 'بازه زمانی پوشش وقایع'}
-                    </label>
-                    <select
-                      value={config.timeframeHours}
-                      onChange={(e) => setConfig({ ...config, timeframeHours: Number(e.target.value) })}
-                      className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
-                        isLightMode
-                          ? 'bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-950 border-slate-800 text-slate-100'
-                      }`}
-                    >
-                      <option value={1}>{isEn ? 'Last 1 Hour' : '۱ ساعت اخیر'}</option>
-                      <option value={6}>{isEn ? 'Last 6 Hours' : '۶ ساعت اخیر'}</option>
-                      <option value={12}>{isEn ? 'Last 12 Hours' : '۱۲ ساعت اخیر'}</option>
-                      <option value={24}>{isEn ? 'Last 24 Hours (Recommended for Daily)' : '۲۴ ساعت گذشته (پیشنهادی روزانه)'}</option>
-                      <option value={168}>{isEn ? 'Last 7 Days (Recommended for Weekly)' : '۷ روز گذشته (پیشنهادی هفتگی)'}</option>
-                      <option value={720}>{isEn ? 'Last 30 Days (Recommended for Monthly)' : '۳۰ روز گذشته (پیشنهادی ماهانه)'}</option>
-                      <option value={0}>{isEn ? 'All Historical Logs' : 'تمامی وقایع تاریخچه'}</option>
-                    </select>
+                  {/* Secondary Schedule Row: Day of Week / Day of Month + Email Language + Audit Window */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+                    {/* Email Report Language */}
+                    <div>
+                      <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>{isEn ? 'Email Report Language' : 'زبان ایمیل و فایل گزارش'}</span>
+                      </label>
+                      <select
+                        value={config.reportLanguage || (isEn ? 'en' : 'fa')}
+                        onChange={(e) => setConfig({ ...config, reportLanguage: e.target.value as 'fa' | 'en' })}
+                        className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-300 text-slate-800'
+                            : 'bg-slate-950 border-slate-800 text-slate-100'
+                        }`}
+                      >
+                        <option value="fa">{isEn ? 'Persian (FA - RTL)' : 'فارسی (راست‌به‌چپ)'}</option>
+                        <option value="en">{isEn ? 'English (EN - LTR)' : 'انگلیسی (چپ‌به‌راست)'}</option>
+                      </select>
+                    </div>
+
+                    {config.frequency === 'weekly' && (
+                      <div>
+                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          {isEn ? 'Day of Week' : 'روز ارسال در هفته'}
+                        </label>
+                        <select
+                          value={config.dayOfWeek ?? 1}
+                          onChange={(e) => setConfig({ ...config, dayOfWeek: Number(e.target.value) })}
+                          className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                            isLightMode
+                              ? 'bg-slate-50 border-slate-300 text-slate-800'
+                              : 'bg-slate-950 border-slate-800 text-slate-100'
+                          }`}
+                        >
+                          <option value={6}>{isEn ? 'Saturday' : 'شنبه'}</option>
+                          <option value={0}>{isEn ? 'Sunday' : 'یکشنبه'}</option>
+                          <option value={1}>{isEn ? 'Monday' : 'دوشنبه'}</option>
+                          <option value={2}>{isEn ? 'Tuesday' : 'سه‌شنبه'}</option>
+                          <option value={3}>{isEn ? 'Wednesday' : 'چهارشنبه'}</option>
+                          <option value={4}>{isEn ? 'Thursday' : 'پنج‌شنبه'}</option>
+                          <option value={5}>{isEn ? 'Friday' : 'جمعه'}</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {config.frequency === 'monthly' && (
+                      <div>
+                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          {isEn ? 'Day of Month (1-31)' : 'روز ارسال در ماه (۱ تا ۳۱)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={config.dayOfMonth ?? 1}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              dayOfMonth: Math.min(31, Math.max(1, Number(e.target.value) || 1)),
+                            })
+                          }
+                          className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                            isLightMode
+                              ? 'bg-slate-50 border-slate-300 text-slate-800'
+                              : 'bg-slate-950 border-slate-800 text-slate-100'
+                          }`}
+                        />
+                      </div>
+                    )}
+
+                    {config.reportType === 'voip_imagicle' ? (
+                      <div className={config.frequency === 'weekly' || config.frequency === 'monthly' ? '' : 'md:col-span-2'}>
+                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          {isEn ? 'Imagicle Report Scope & Window' : 'دامنه و بازه تماس‌های ایمجیکل'}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setConfigSubTab('imagicle')}
+                          className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border flex items-center justify-between cursor-pointer transition-colors ${
+                            isLightMode
+                              ? 'bg-sky-50 border-sky-300 text-sky-800 hover:bg-sky-100'
+                              : 'bg-sky-950/30 border-sky-500/40 text-sky-300 hover:bg-sky-950/50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {isEn
+                                ? `Configure Connector, Departments/Users & Range (${config.imagicleConfig?.range || 'yesterday'})`
+                                : `پیکربندی سرور، واحدها/کاربران و بازه زمانی (${config.imagicleConfig?.range || 'yesterday'})`}
+                            </span>
+                          </span>
+                          <span className="underline shrink-0 ms-2">{isEn ? 'Configure →' : 'تنظیم ←'}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className={config.frequency === 'weekly' || config.frequency === 'monthly' ? '' : 'md:col-span-2'}>
+                        <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          {isEn ? 'Audit Time Window (Lookback Scope)' : 'بازه زمانی پوشش وقایع'}
+                        </label>
+                        <select
+                          value={config.timeframeHours}
+                          onChange={(e) => setConfig({ ...config, timeframeHours: Number(e.target.value) })}
+                          className={`w-full px-3 py-2 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                            isLightMode
+                              ? 'bg-slate-50 border-slate-300 text-slate-800'
+                              : 'bg-slate-950 border-slate-800 text-slate-100'
+                          }`}
+                        >
+                          <option value={1}>{isEn ? 'Last 1 Hour' : '۱ ساعت اخیر'}</option>
+                          <option value={6}>{isEn ? 'Last 6 Hours' : '۶ ساعت اخیر'}</option>
+                          <option value={12}>{isEn ? 'Last 12 Hours' : '۱۲ ساعت اخیر'}</option>
+                          <option value={24}>{isEn ? 'Last 24 Hours (Recommended for Daily)' : '۲۴ ساعت گذشته (پیشنهادی روزانه)'}</option>
+                          <option value={168}>{isEn ? 'Last 7 Days (Recommended for Weekly)' : '۷ روز گذشته (پیشنهادی هفتگی)'}</option>
+                          <option value={720}>{isEn ? 'Last 30 Days (Recommended for Monthly)' : '۳۰ روز گذشته (پیشنهادی ماهانه)'}</option>
+                          <option value={0}>{isEn ? 'All Historical Logs' : 'تمامی وقایع تاریخچه'}</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   {/* Recipients Section */}
@@ -1784,6 +2077,15 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                   )}
                 </div>
               )}
+              {/* SUB-TAB 4: IMAGICLE VOIP CALL ANALYTICS CONFIGURATION */}
+              {config.reportType === 'voip_imagicle' && configSubTab === 'imagicle' && (
+                <AuditImagicleReportSection
+                  value={config.imagicleConfig || DEFAULT_IMAGICLE_EMAIL_CONFIG}
+                  onChange={(nextImagicle) => setConfig((prev) => ({ ...prev, imagicleConfig: nextImagicle }))}
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+              )}
             </div>
           ) : (
             /* ================= LIVE HTML PREVIEW TAB (PHASE 3 ENHANCEMENT) ================= */
@@ -1824,28 +2126,58 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
 
                   {previewData?.summary && (
                     <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2.5 sm:border-l sm:border-slate-700 sm:pl-3">
-                      <span>
-                        {isEn ? 'Total Events:' : 'کل رویدادها:'}{' '}
-                        <strong className="text-white font-mono">{previewData.summary.totalEvents}</strong>
-                      </span>
-                      {previewData.summary.serverCommandEvents !== undefined && (
-                        <span className="text-teal-400">
-                          {isEn ? 'Server Fleet:' : 'ناوگان سرور:'}{' '}
-                          <strong className="font-mono">{previewData.summary.serverCommandEvents}</strong>
-                        </span>
+                      {previewData.summary.imagicleSummary ? (
+                        <>
+                          <span>
+                            {isEn ? 'Total Calls:' : 'کل تماس‌ها:'}{' '}
+                            <strong className="text-white font-mono">
+                              {previewData.summary.imagicleSummary.totalCalls.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-emerald-400">
+                            {isEn ? 'Answered:' : 'پاسخ‌داده‌شده:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.imagicleSummary.answeredCalls.toLocaleString()} (
+                              {previewData.summary.imagicleSummary.answerRatePct.toFixed(1)}%)
+                            </strong>
+                          </span>
+                          <span className="text-rose-400">
+                            {isEn ? 'Missed:' : 'بی‌پاسخ:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.imagicleSummary.missedCalls.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-sky-400">
+                            {isEn ? 'Scope:' : 'محدوده:'}{' '}
+                            <strong>{previewData.summary.imagicleSummary.scopeLabel}</strong>
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            {isEn ? 'Total Events:' : 'کل رویدادها:'}{' '}
+                            <strong className="text-white font-mono">{previewData.summary.totalEvents}</strong>
+                          </span>
+                          {previewData.summary.serverCommandEvents !== undefined && (
+                            <span className="text-teal-400">
+                              {isEn ? 'Server Fleet:' : 'ناوگان سرور:'}{' '}
+                              <strong className="font-mono">{previewData.summary.serverCommandEvents}</strong>
+                            </span>
+                          )}
+                          <span>
+                            {isEn ? 'Critical:' : 'بحرانی:'}{' '}
+                            <strong className="text-rose-400 font-mono">{previewData.summary.criticalCount}</strong>
+                          </span>
+                          <span>
+                            {isEn ? 'Warnings:' : 'هشدار:'}{' '}
+                            <strong className="text-amber-400 font-mono">{previewData.summary.warningCount}</strong>
+                          </span>
+                          <span>
+                            {isEn ? 'Failed:' : 'ناموفق:'}{' '}
+                            <strong className="text-red-400 font-mono">{previewData.summary.failedCount}</strong>
+                          </span>
+                        </>
                       )}
-                      <span>
-                        {isEn ? 'Critical:' : 'بحرانی:'}{' '}
-                        <strong className="text-rose-400 font-mono">{previewData.summary.criticalCount}</strong>
-                      </span>
-                      <span>
-                        {isEn ? 'Warnings:' : 'هشدار:'}{' '}
-                        <strong className="text-amber-400 font-mono">{previewData.summary.warningCount}</strong>
-                      </span>
-                      <span>
-                        {isEn ? 'Failed:' : 'ناموفق:'}{' '}
-                        <strong className="text-red-400 font-mono">{previewData.summary.failedCount}</strong>
-                      </span>
                     </div>
                   )}
                 </div>
@@ -1874,7 +2206,15 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                     <span className="font-semibold text-slate-500 shrink-0">{isEn ? 'Subject:' : 'موضوع ایمیل:'}</span>
                     <span className="text-indigo-400 font-bold truncate">{previewData.subject}</span>
                   </div>
-                  {config.attachCsv && (
+                  {config.reportType === 'voip_imagicle' && config.imagicleConfig?.attachHtml !== false && (
+                    <span className="shrink-0 px-2 py-0.5 rounded text-[11px] bg-sky-500/15 text-sky-400 border border-sky-500/30 flex items-center gap-1">
+                      <FileCode2 className="w-3 h-3" />
+                      <span>
+                        {previewData.attachmentFilename || (isEn ? '+ Engineering HTML Attached' : '+ فایل مهندسی HTML ضمیمه')}
+                      </span>
+                    </span>
+                  )}
+                  {config.reportType !== 'voip_imagicle' && config.attachCsv && (
                     <span className="shrink-0 px-2 py-0.5 rounded text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
                       <FileSpreadsheet className="w-3 h-3" />
                       <span>{isEn ? '+ CSV Attached' : '+ فایل CSV ضمیمه'}</span>

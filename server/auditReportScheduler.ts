@@ -72,41 +72,63 @@ export async function runAuditReportSchedulerCycle(): Promise<void> {
 
     for (const schedule of schedules) {
       if (shouldTriggerReport(schedule, now)) {
-        console.log(`[Audit Scheduler] Triggering automated report '${schedule.reportTitle || schedule.id}' (${schedule.frequency}) to: ${schedule.recipients?.join(', ')}`);
-        
-        // Pull system audit logs
-        const rawLogs = await getAuditLogs(300);
-        const portalLogs = rawLogs.map((l: any) => ({
-          id: l.id,
-          timestamp: l.timestamp,
-          category: l.category || 'system_auth',
-          action: l.action || 'EVENT',
-          title: l.action || 'Event',
-          title_en: l.action || 'Event',
-          actor: { username: l.user_name || 'system', role: 'System', ipAddress: l.ip_address },
-          target: { type: 'system', name: l.target || 'Platform' },
-          severity: l.status === 'failed' ? 'critical' : 'info',
-          status: l.status || 'success',
-          details: l.details || '',
-          details_en: l.details || '',
-        }));
+        const isImagicle = schedule.reportType === 'voip_imagicle';
+        const resolvedIsEn =
+          schedule.reportLanguage === 'fa'
+            ? false
+            : schedule.reportLanguage === 'en'
+            ? true
+            : !isImagicle;
 
-        let serverCommandLogs: any[] = [];
-        if (schedule.includeServerCommands !== false) {
-          try {
-            serverCommandLogs = await getServerCommandLogs({ limit: 500 });
-          } catch (scErr) {
-            console.warn('[Audit Scheduler] Could not load server command logs:', scErr);
+        console.log(
+          `[Audit Scheduler] Triggering automated ${isImagicle ? 'Imagicle VoIP' : 'Audit'} report '${schedule.reportTitle || schedule.id}' (${schedule.frequency}) to: ${schedule.recipients?.join(', ')}`
+        );
+
+        let result;
+        if (isImagicle) {
+          result = await sendAuditReportEmail({
+            config: schedule,
+            isEn: resolvedIsEn,
+            generatedBy: 'Automated Scheduler',
+            generatedByRole: 'System',
+          });
+        } else {
+          // Pull system audit logs
+          const rawLogs = await getAuditLogs(300);
+          const portalLogs = rawLogs.map((l: any) => ({
+            id: l.id,
+            timestamp: l.timestamp,
+            category: l.category || 'system_auth',
+            action: l.action || 'EVENT',
+            title: l.action || 'Event',
+            title_en: l.action || 'Event',
+            actor: { username: l.user_name || 'system', role: 'System', ipAddress: l.ip_address },
+            target: { type: 'system', name: l.target || 'Platform' },
+            severity: l.status === 'failed' ? 'critical' : 'info',
+            status: l.status || 'success',
+            details: l.details || '',
+            details_en: l.details || '',
+          }));
+
+          let serverCommandLogs: any[] = [];
+          if (schedule.includeServerCommands !== false) {
+            try {
+              serverCommandLogs = await getServerCommandLogs({ limit: 500 });
+            } catch (scErr) {
+              console.warn('[Audit Scheduler] Could not load server command logs:', scErr);
+            }
           }
-        }
 
-        const result = await sendAuditReportEmail({
-          config: schedule,
-          portalLogs,
-          commandLogs: [],
-          serverCommandLogs,
-          isEn: true,
-        });
+          result = await sendAuditReportEmail({
+            config: schedule,
+            portalLogs,
+            commandLogs: [],
+            serverCommandLogs,
+            isEn: resolvedIsEn,
+            generatedBy: 'Automated Scheduler',
+            generatedByRole: 'System',
+          });
+        }
 
         if (result.success) {
           console.log(`[Audit Scheduler] Report '${schedule.reportTitle || schedule.id}' sent successfully! MessageId: ${result.messageId}`);
