@@ -34140,13 +34140,28 @@ apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
     const to = req.body?.to ? String(req.body.to).trim() : undefined;
     const focusUserKey = req.body?.focusUserKey ? String(req.body.focusUserKey).trim() : '';
 
+    const customConfig =
+      req.body?.customConfig && typeof req.body.customConfig === 'object'
+        ? req.body.customConfig
+        : null;
+    const effectiveRange = String(customConfig?.range || range || '30d').trim();
+    const effectiveFrom = customConfig?.from ? String(customConfig.from).trim() : from;
+    const effectiveTo = customConfig?.to ? String(customConfig.to).trim() : to;
+
     let snapshotData = req.body?.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : null;
-    if (!snapshotData && connectorId) {
+    const needsFreshSnapshot =
+      !snapshotData ||
+      (customConfig &&
+        connectorId &&
+        (effectiveRange !== String(snapshotData.range || '') ||
+          (effectiveRange === 'custom' && (Boolean(effectiveFrom) || Boolean(effectiveTo)))));
+
+    if (needsFreshSnapshot && connectorId) {
       snapshotData = await collectImagicleOverview({
         connectorId,
-        range,
-        from,
-        to,
+        range: effectiveRange,
+        from: effectiveFrom,
+        to: effectiveTo,
       });
     }
     if (!snapshotData) {
@@ -34162,10 +34177,33 @@ apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
       userDetail = await collectImagicleUserDetail({
         connectorId,
         userKey: focusUserKey,
-        range,
-        from,
-        to,
+        range: effectiveRange,
+        from: effectiveFrom,
+        to: effectiveTo,
       }).catch(() => null);
+    }
+
+    const selectedUserDetails: any[] = [];
+    if (
+      customConfig &&
+      customConfig.scopeType === 'users' &&
+      Array.isArray(customConfig.userKeys) &&
+      customConfig.userKeys.length > 0 &&
+      connectorId
+    ) {
+      const uniqueKeys = Array.from(
+        new Set(customConfig.userKeys.map((k: unknown) => String(k || '').trim()).filter(Boolean))
+      ).slice(0, 10);
+      for (const uk of uniqueKeys) {
+        const detail = await collectImagicleUserDetail({
+          connectorId,
+          userKey: uk,
+          range: effectiveRange,
+          from: effectiveFrom,
+          to: effectiveTo,
+        }).catch(() => null);
+        if (detail) selectedUserDetails.push(detail);
+      }
     }
 
     const { html, filenameBase } = buildImagicleReportDocument({
@@ -34175,13 +34213,15 @@ apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
       generatedByRole: auth.actorRole,
       snapshot: snapshotData,
       userDetail,
+      selectedUserDetails,
+      customConfig,
     });
 
     await addPortalAuditLog({
       category: 'helpdesk',
       action: 'voip_imagicle_report_exported',
-      title: `خروجی گزارش ${format.toUpperCase()} ایمجیکل (${focusUserKey ? `کاربر: ${focusUserKey}` : 'گزارش سازمانی'})`,
-      title_en: `Exported Imagicle VoIP ${format.toUpperCase()} Report (${focusUserKey ? `User: ${focusUserKey}` : 'Organization'})`,
+      title: `خروجی گزارش ${format.toUpperCase()} ایمجیکل (${customConfig ? 'گزارش مهندسی سفارشی' : focusUserKey ? `کاربر: ${focusUserKey}` : 'گزارش سازمانی'})`,
+      title_en: `Exported Imagicle VoIP ${format.toUpperCase()} Report (${customConfig ? 'Custom Engineering Report' : focusUserKey ? `User: ${focusUserKey}` : 'Organization'})`,
       description: `اپراتور ${auth.actorName} گزارش تماس‌های Imagicle را در قالب ${format.toUpperCase()} دریافت کرد.`,
       description_en: `Operator ${auth.actorName} generated and exported a ${format.toUpperCase()} Imagicle VoIP call report.`,
       userName: auth.actorName,
@@ -34193,8 +34233,9 @@ apiRouter.post('/voip/imagicle/export', async (req: Request, res: Response) => {
       metadata: {
         format,
         language,
-        range,
+        range: effectiveRange,
         focusUserKey: focusUserKey || null,
+        customScopeType: customConfig?.scopeType || null,
       },
     }).catch(() => {});
 

@@ -16231,6 +16231,39 @@ export async function fetchImagicleUserDetail(params: {
   return res.json();
 }
 
+export interface ImagicleCustomReportSections {
+  executiveKpis: boolean;
+  weeklyTrendChart: boolean;
+  hourlyPeakChart: boolean;
+  callBreakdownChart: boolean;
+  departmentRanking: boolean;
+  userLeaderboards: boolean;
+  fullUsersDirectory: boolean;
+  topExternalOrContacts: boolean;
+  detailedCallLogs: boolean;
+}
+
+export interface ImagicleCustomReportConfig {
+  reportTitle?: string;
+  notes?: string;
+  theme?: 'executive_light' | 'dark_noc';
+  scopeType: 'organization' | 'departments' | 'users';
+  departments?: string[];
+  userKeys?: string[];
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  callScopeFilter?: 'all' | 'internal' | 'external' | 'external_outbound' | 'external_inbound';
+  callStatusFilter?: 'all' | 'answered' | 'missed';
+  minDurationSec?: number;
+  includeZeroCallUsers?: boolean;
+  departmentSortBy?: 'totalCalls' | 'missedRatePct' | 'totalDurationSec' | 'externalOutboundCalls';
+  leaderboardTopN?: number;
+  leaderboardMinInbound?: number;
+  maxCallLogRows?: number;
+  sections: ImagicleCustomReportSections;
+}
+
 export async function exportImagicleReport(params: {
   connectorId?: string;
   range?: ImagicleTimeRange;
@@ -16241,6 +16274,7 @@ export async function exportImagicleReport(params: {
   focusUserKey?: string;
   snapshot?: ImagicleOverviewSnapshot | null;
   userDetail?: ImagicleUserDetailPayload | null;
+  customConfig?: ImagicleCustomReportConfig | null;
 }): Promise<{
   success: boolean;
   filename: string;

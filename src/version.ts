@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.583.2';
+export const APP_VERSION = '1.584.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.584.0',
+    releaseDate: '2026-12-09',
+    type: 'minor',
+    title: 'افزودن گزارش‌ساز مهندسی و سفارشی HTML در صفحه ایمجیکل در کنار خروجی HTML استاندارد',
+    title_en: 'Add Engineering Custom HTML Report Builder to Imagicle VoIP Analytics Alongside Quick Standard Export',
+    changes: [
+      'حفظ کامل دکمه خروجی HTML سریع فعلی و افزودن دکمه و مودال «گزارش مهندسی HTML» (`ImagicleCustomReportModal.tsx`) با پشتیبانی از مینیمایز، تمام‌صفحه، تم روشن/تیره، دو‌زبانگی و راهنمای سه‌بخشی.',
+      'امکان انتخاب دقیق محدوده گزارش (کل سازمان، یک یا چند واحد سازمانی، یا یک یا چند کاربر/داخلی)، بازه زمانی مستقل (امروز، دیروز، ۷/۳۰/۹۰/۱۸۰ روز یا تاریخ دلخواه)، و فیلتر نوع تماس (داخلی، خروجی/ورودی بیرون، پاسخ/بی‌پاسخ و حداقل مدت مکالمه).',
+      'امکان انتخاب بخش‌های گزارش (شاخص‌های KPI، نمودار تفکیک ترافیک، نمودار ۲۴ ساعته ساعت اوج، روند هفتگی، رتبه‌بندی واحدها، رتبه‌بندی کاربران، فهرست کامل کاربران، شماره‌های پرتکرار/مخاطبین و جدول ریز مکالمات) همراه با الگوهای آماده، عنوان و یادداشت سفارشی و انتخاب تم روشن یا تیره HTML.',
+      'توسعه موتور بک‌اند `server/imagicleReportService.ts` و اندپوینت `/api/voip/imagicle/export` برای واکشی مستقیم بازه زمانی و جزئیات کاربران منتخب و تولید گزارش HTML و چاپی امن و خودکفا.'
+    ],
+    changes_en: [
+      'Preserved the existing quick standard HTML export and added a dedicated Custom Engineering HTML Report Builder modal (`ImagicleCustomReportModal.tsx`) with minimize/dock, fullscreen, theme adaptability, bilingual UI, and field tooltips.',
+      'Supports selecting target scope (Whole Organization, multiple Departments, or multiple Users/Extensions), independent time windows (Today, Yesterday, 7d–180d, or Custom Date Range), and traffic filters (Internal, External Out/In, Answered/Missed, min duration, zero-call users).',
+      'Allows toggling individual report sections (Executive KPIs, Traffic Composition chart, 24-Hour Peak SVG chart, Weekly Trend chart, Department Ranking, User Leaderboards, Full Users Directory, Top External Numbers/Contacts, and Detailed Call Logs) plus engineering presets, custom title/notes, and Light/Dark HTML templates.',
+      'Extended `server/imagicleReportService.ts` and `POST /api/voip/imagicle/export` to fetch authoritative date-range snapshots and selected user details on demand and generate fully escaped, print-ready standalone HTML reports.'
+    ]
+  },
   {
     version: '1.583.2',
     releaseDate: '2026-12-09',

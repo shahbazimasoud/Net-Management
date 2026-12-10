@@ -15,6 +15,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileCode2,
   FileSpreadsheet,
   Filter,
   History,
@@ -73,6 +74,7 @@ import { AuthUser } from '../context/AuthContext';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import { ImagicleCustomReportModal } from './voip/ImagicleCustomReportModal';
 
 interface VoipImagicleViewProps {
   isLightMode: boolean;
@@ -546,6 +548,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [endpointDraft, setEndpointDraft] = useState(cacheState.endpointOverride || '');
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [showCustomReportModal, setShowCustomReportModal] = useState(false);
 
   // PostgreSQL Historical Storage & Direct Backend SOAP Sync state
   const [syncStatus, setSyncStatus] = useState<ImagicleSyncStatusPayload | null>(null);
@@ -1517,6 +1520,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   type="button"
                   onClick={() => void handleServerExport('html')}
                   disabled={Boolean(exportingType)}
+                  title={isEn ? 'Quick standard HTML report of current view' : 'خروجی HTML استاندارد و سریع از نمای فعلی'}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
                 >
                   {exportingType === 'html-org' ? (
@@ -1525,6 +1529,24 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     <Download className="w-3.5 h-3.5 text-sky-500" />
                   )}
                   <span>{isEn ? 'HTML' : 'خروجی HTML'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomReportModal(true)}
+                  disabled={Boolean(exportingType)}
+                  title={
+                    isEn
+                      ? 'Configure custom engineering HTML report (scope, departments, users, dates, filters & sections)'
+                      : 'گزارش‌ساز مهندسی و سفارشی HTML (انتخاب واحد، شخص، بازه تاریخ، فیلتر تماس و بخش‌های گزارش)'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    isLightMode
+                      ? 'bg-sky-50 border-sky-300 text-sky-700 hover:bg-sky-100'
+                      : 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
+                  }`}
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-sky-500" />
+                  <span>{isEn ? 'Custom HTML' : 'گزارش مهندسی HTML'}</span>
                 </button>
                 <button
                   type="button"
@@ -3922,6 +3944,23 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           </div>,
           document.body
         )}
+
+      {showCustomReportModal && snapshot && (
+        <ImagicleCustomReportModal
+          isOpen={showCustomReportModal}
+          onClose={() => setShowCustomReportModal(false)}
+          isEn={isEn}
+          isLightMode={isLightMode}
+          connectorId={cacheState.selectedConnectorId}
+          initialRange={cacheState.timeRange}
+          initialFrom={cacheState.customFrom}
+          initialTo={cacheState.customTo}
+          initialDepartment={selectedDepartment}
+          snapshot={snapshot}
+          onDownloadHtml={(filename, html) => triggerHtmlDownload(filename, html)}
+          onPrintHtml={(html) => triggerHiddenIframePrint(html)}
+        />
+      )}
     </div>
   );
 };
