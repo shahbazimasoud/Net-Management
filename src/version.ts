@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.595.0';
+export const APP_VERSION = '1.596.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.596.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن تحلیل فاصله مراحل پاسخ و تاییدیه، فیلترهای تاخیر ارسال/تایید و نمودارهای تحلیلی در ManageEngine',
+    title_en: 'Add Approval Dispatch/Decision Delay Thresholds, First-Response Lifecycle Timings & Analytical Charts',
+    changes: [
+      'محاسبه و نمایش فاصله زمانی واقعی بین ورود تیکت، اولین پاسخ، ارسال تاییدیه، تایید شدن و حل نهایی تیکت بر اساس داده‌های زنده سرویس‌دسک‌پلاس.',
+      'افزودن نمودارهای تحلیلی و فیلترهای کلیک‌پذیر برای شناسایی تیکت‌های با تاخیر ارسال تاییدیه (بیش از ۲، ۴ و ۵ ساعت) و زمان‌بر بودن تایید شدن (بیش از ۲، ۴، ۵ ساعت و بیش از ۱ روز).',
+      'نمایش ستون‌های اولین پاسخ و مسیر/تاخیر تاییدیه در جدول تیکت‌ها همراه با پشتیبانی کامل در خروجی‌های CSV و HTML.'
+    ],
+    changes_en: [
+      'Added real lifecycle timing calculations across Ticket Arrival, First Response, Approval Sent, Approval Decision, and Closure.',
+      'Added interactive analytical charts and threshold filters for slow approval dispatch (>2h, >4h, >5h) and slow approval decisions (>2h, >4h, >5h, >1 day).',
+      'Added First Response and Approval Lifecycle & Delays columns to the user history grid and CSV/HTML reports.'
+    ]
+  },
   {
     version: '1.595.0',
     releaseDate: '2026-12-10',

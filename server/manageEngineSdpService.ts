@@ -40,6 +40,7 @@ import type {
   SdpTopRequesterRow,
   SdpUserAssetCompact,
   SdpUserDirectoryEntry,
+  SdpUserLifecycleAnalytics,
   SdpUserTicketHistoryPayload,
   SdpUserTicketRow,
 } from '../src/types';
@@ -391,6 +392,22 @@ const reportTicketEnrichCache = new Map<
   }
 >();
 
+const userTicketLifecycleCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    firstResponseAtMs: number | null;
+    hasFirstResponseChecked: boolean;
+    hasApproval: boolean;
+    approvalState: SdpApprovalState;
+    approvalStatusName: string;
+    approverNames: string[];
+    approvalSentAtMs: number | null;
+    approvalActedAtMs: number | null;
+    hasApprovalChecked: boolean;
+  }
+>();
+
 const connectorReportProbeCache = new Map<
   string,
   {
@@ -535,6 +552,7 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
     catalogCache.clear();
     reportRawRequestsCache.clear();
     reportTicketEnrichCache.clear();
+    userTicketLifecycleCache.clear();
     connectorReportProbeCache.clear();
     return;
   }
@@ -556,6 +574,11 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
   for (const key of reportTicketEnrichCache.keys()) {
     if (key.startsWith(`${connectorId}::`)) {
       reportTicketEnrichCache.delete(key);
+    }
+  }
+  for (const key of userTicketLifecycleCache.keys()) {
+    if (key.startsWith(`${connectorId}::`)) {
+      userTicketLifecycleCache.delete(key);
     }
   }
   connectorReportProbeCache.delete(connectorId);
@@ -4914,7 +4937,8 @@ export async function fetchSdpUserTicketHistory(params: {
     totalAvailableInSdp = Math.max(totalAvailableInSdp, rawMatchedMap.size);
   }
 
-  // Step 3: Normalize matched tickets and enrich missing Access Follow-Up tags, resolved timestamps, and reopen history
+  // Step 3: Normalize matched tickets and enrich missing Access Follow-Up tags, resolved timestamps,
+  // reopen history, first response timestamps, and approval dispatch/decision timings
   const tagColorMap: Record<string, string> = {};
   const probeState = connectorReportProbeCache.get(connector.id) || {};
   const CLOSED_STATUS_RE =
@@ -4923,6 +4947,132 @@ export async function fetchSdpUserTicketHistory(params: {
     /(open|reopen|progress|work|assign|hold|pending|wait|active|new|باز|بازگشایی|جریان|اقدام|تعلیق|انتظار|ارجاع|پیگیری|جدید|مجدد|فعال)/i;
   const REOPEN_TEXT_RE =
     /(\breopen(ed|ing)?\b|بازگشایی|(?:from|از)\s+[\w\u0600-\u06FF\s]{1,28}(?:resolv|close|complet|حل|مرتفع|بسته)[\w\u0600-\u06FF\s]{0,16}(?:to|به)\s+[\w\u0600-\u06FF\s]{0,16}(?:open|reopen|progress|hold|pending|باز|جریان|اقدام|انتظار))/i;
+  const APPROVAL_SENT_HIST_RE =
+    /(sent\s+for\s+approval|send\s+for\s+approval|approval\s+sent|requested\s+approval|approval\s+level\s+initiated|ارسال.*تایید|درخواست\s*تایید)/i;
+  const APPROVAL_APPROVED_HIST_RE =
+    /(approval\s+approved|request\s+approved|\bapproved\b|approval\s+granted|تایید\s*شد|موافقت\s*شد)/i;
+  const APPROVAL_REJECTED_HIST_RE =
+    /(approval\s+rejected|request\s+rejected|\brejected\b|\bdenied\b|رد\s*شد|عدم\s*تایید)/i;
+  const REPLY_HIST_RE =
+    /(\breply\b|\breplied\b|\brespond(ed)?\b|\bconversation\b|first\s*response|پاسخ)/i;
+
+  const formatSdpMs = (ms: number | null): { iso: string | null; display: string } => {
+    if (!ms || !Number.isFinite(ms)) return { iso: null, display: '' };
+    const iso = new Date(ms).toISOString();
+    return { iso, display: iso.slice(0, 16).replace('T', ' ') };
+  };
+
+  const extractInlineFirstResponseMs = (rawObj: any, createdMs: number | null): number | null => {
+    if (!rawObj || typeof rawObj !== 'object') return null;
+    const cands: number[] = [];
+    const frTs = parseSdpTimestamp(
+      rawObj?.first_response_time ?? rawObj?.first_responded_time
+    );
+    if (frTs.ms && (!createdMs || frTs.ms >= createdMs - 60_000)) {
+      cands.push(frTs.ms);
+    }
+    const respTs = parseSdpTimestamp(
+      rawObj?.responded_time ?? rawObj?.responded_date ?? rawObj?.last_response_time
+    );
+    if (respTs.ms && (!createdMs || respTs.ms >= createdMs)) {
+      cands.push(respTs.ms);
+    }
+    if (Array.isArray(rawObj?.conversations)) {
+      for (const c of rawObj.conversations) {
+        const cts = parseSdpTimestamp(
+          c?.created_time ?? c?.sent_time ?? c?.time ?? c?.responded_time
+        );
+        if (cts.ms && (!createdMs || cts.ms >= createdMs - 60_000)) {
+          cands.push(cts.ms);
+        }
+      }
+    }
+    if (cands.length === 0) return null;
+    return Math.min(...cands);
+  };
+
+  const extractApprovalsSummaryFromList = (
+    entries: Array<{
+      statusName: string;
+      state: SdpApprovalState;
+      approverName: string;
+      sentMs: number | null;
+      actedMs: number | null;
+    }>,
+    fallbackStatusName?: string
+  ): {
+    hasApproval: boolean;
+    approvalState: SdpApprovalState;
+    approvalStatusName: string;
+    approverNames: string[];
+    approvalSentAtMs: number | null;
+    approvalActedAtMs: number | null;
+  } => {
+    if (entries.length === 0) {
+      const fbLabel = String(fallbackStatusName || '').trim();
+      const fbState = classifyApprovalState(fbLabel);
+      const hasFb = Boolean(fbLabel && fbState !== 'none');
+      return {
+        hasApproval: hasFb,
+        approvalState: hasFb ? fbState : 'none',
+        approvalStatusName: hasFb ? fbLabel : '',
+        approverNames: [],
+        approvalSentAtMs: null,
+        approvalActedAtMs: null,
+      };
+    }
+
+    const sentTimes: number[] = [];
+    const decidedTimes: number[] = [];
+    const approvers = new Set<string>();
+    let hasApproved = false;
+    let hasPending = false;
+    let hasRejected = false;
+    let firstLabel = '';
+
+    for (const e of entries) {
+      if (!firstLabel && e.statusName) firstLabel = e.statusName;
+      if (e.approverName && e.approverName !== '-') approvers.add(e.approverName);
+      if (e.sentMs) sentTimes.push(e.sentMs);
+      if (e.state === 'approved') {
+        hasApproved = true;
+        if (e.actedMs) decidedTimes.push(e.actedMs);
+      } else if (e.state === 'rejected') {
+        hasRejected = true;
+        if (e.actedMs) decidedTimes.push(e.actedMs);
+      } else if (e.state === 'pending') {
+        hasPending = true;
+      }
+    }
+
+    let overallState: SdpApprovalState = classifyApprovalState(fallbackStatusName || firstLabel);
+    if (hasRejected) overallState = 'rejected';
+    else if (hasPending) overallState = 'pending';
+    else if (hasApproved) overallState = 'approved';
+
+    const statusLabel =
+      String(fallbackStatusName || '').trim() ||
+      firstLabel ||
+      (overallState === 'approved'
+        ? 'Approved'
+        : overallState === 'rejected'
+        ? 'Rejected'
+        : overallState === 'pending'
+        ? 'Pending Approval'
+        : '');
+
+    return {
+      hasApproval: true,
+      approvalState: overallState,
+      approvalStatusName: statusLabel,
+      approverNames: Array.from(approvers),
+      approvalSentAtMs: sentTimes.length > 0 ? Math.min(...sentTimes) : null,
+      approvalActedAtMs:
+        (overallState === 'approved' || overallState === 'rejected') && decidedTimes.length > 0
+          ? Math.max(...decidedTimes)
+          : null,
+    };
+  };
 
   const normalizedRows: Array<{
     tk: SdpTicketItem;
@@ -4932,6 +5082,15 @@ export async function fetchSdpUserTicketHistory(params: {
     resolvedAt: string | null;
     resolvedAtMs: number | null;
     resolvedDisplay: string;
+    firstResponseAtMs: number | null;
+    hasFirstResponseChecked: boolean;
+    hasApproval: boolean;
+    approvalState: SdpApprovalState;
+    approvalStatusName: string;
+    approverNames: string[];
+    approvalSentAtMs: number | null;
+    approvalActedAtMs: number | null;
+    hasApprovalChecked: boolean;
     isReopened: boolean;
     reopenedCount: number;
     hasHistoryData: boolean;
@@ -4949,6 +5108,9 @@ export async function fetchSdpUserTicketHistory(params: {
     const cacheKey = `${connector.id}::${tk.id}`;
     const enr = !params.forceRefresh ? reportTicketEnrichCache.get(cacheKey) : undefined;
     const enrValid = Boolean(enr && enr.expiresAt > Date.now());
+    const life = !params.forceRefresh ? userTicketLifecycleCache.get(cacheKey) : undefined;
+    const lifeValid = Boolean(life && life.expiresAt > Date.now());
+
     const mergedTags =
       enrValid && enr && Array.isArray(enr.tags) && enr.tags.length > 0
         ? Array.from(new Set([...tagObjs.map((t) => t.name), ...enr.tags]))
@@ -4966,6 +5128,69 @@ export async function fetchSdpUserTicketHistory(params: {
       if (!resolvedDisplay) {
         resolvedDisplay = resolvedAt.slice(0, 16).replace('T', ' ');
       }
+    }
+
+    const inlineFirstRespMs = extractInlineFirstResponseMs(r, tk.createdAtMs);
+    const cachedFirstRespMs =
+      (lifeValid && life?.firstResponseAtMs) ||
+      (enrValid && enr?.firstResponseAtMs) ||
+      null;
+    const firstResponseAtMs =
+      inlineFirstRespMs && cachedFirstRespMs
+        ? Math.min(inlineFirstRespMs, cachedFirstRespMs)
+        : inlineFirstRespMs || cachedFirstRespMs;
+
+    const inlineAppStatus = String(
+      r?.approval_status?.name ?? r?.approval_status ?? tk.approvalStatus?.label ?? ''
+    ).trim();
+    const inlineAppState = classifyApprovalState(inlineAppStatus);
+    const hasInlineAppFlag =
+      Boolean(r?.has_approval) ||
+      (Array.isArray(r?.approvals) && r.approvals.length > 0) ||
+      (inlineAppStatus !== '' && inlineAppState !== 'none');
+
+    let hasApproval = lifeValid && life ? life.hasApproval : hasInlineAppFlag;
+    let approvalState: SdpApprovalState =
+      lifeValid && life ? life.approvalState : hasInlineAppFlag ? inlineAppState : 'none';
+    let approvalStatusName =
+      lifeValid && life ? life.approvalStatusName : hasInlineAppFlag ? inlineAppStatus : '';
+    let approverNames = lifeValid && life ? [...life.approverNames] : [];
+    let approvalSentAtMs = lifeValid && life ? life.approvalSentAtMs : null;
+    let approvalActedAtMs = lifeValid && life ? life.approvalActedAtMs : null;
+
+    if (!lifeValid && Array.isArray(r?.approvals) && r.approvals.length > 0) {
+      const parsedInline = r.approvals.map((a: any) => {
+        const sName = String(
+          a?.status?.name ?? a?.status ?? a?.approval_status?.name ?? a?.approval_status ?? ''
+        ).trim();
+        const st = classifyApprovalState(sName);
+        const sTs = parseSdpTimestamp(a?.sent_on ?? a?.sent_time ?? a?.created_time);
+        const aTs = parseSdpTimestamp(
+          a?.action_taken_on ??
+            a?.approval_action_time ??
+            a?.acted_on ??
+            a?.action_time ??
+            a?.responded_time ??
+            a?.updated_time
+        );
+        const apName = String(
+          a?.approver?.name ?? a?.user?.name ?? a?.approver_name ?? a?.user_name ?? ''
+        ).trim();
+        return {
+          statusName: sName,
+          state: st,
+          approverName: apName,
+          sentMs: sTs.ms,
+          actedMs: aTs.ms,
+        };
+      });
+      const sum = extractApprovalsSummaryFromList(parsedInline, inlineAppStatus);
+      hasApproval = sum.hasApproval;
+      approvalState = sum.approvalState;
+      approvalStatusName = sum.approvalStatusName;
+      approverNames = sum.approverNames;
+      approvalSentAtMs = sum.approvalSentAtMs;
+      approvalActedAtMs = sum.approvalActedAtMs;
     }
 
     const inlineReopenCount = Math.max(0, Number(r?.reopen_count || 0) || 0);
@@ -4996,24 +5221,35 @@ export async function fetchSdpUserTicketHistory(params: {
       resolvedAt,
       resolvedAtMs,
       resolvedDisplay,
+      firstResponseAtMs,
+      hasFirstResponseChecked:
+        Boolean(lifeValid && life?.hasFirstResponseChecked) || Boolean(firstResponseAtMs),
+      hasApproval,
+      approvalState,
+      approvalStatusName,
+      approverNames,
+      approvalSentAtMs,
+      approvalActedAtMs,
+      hasApprovalChecked: Boolean(lifeValid && life?.hasApprovalChecked),
       isReopened: inlineReopenFlag || reopenedCount > 0,
       reopenedCount,
       hasHistoryData: Boolean(enrValid && enr?.hasHistoryApiData),
     });
   }
 
-  // Sort newest first
+  // Sort newest first, and prioritize enrichment for tickets with approval status or missing lifecycle data
   normalizedRows.sort((a, b) => (b.tk.createdAtMs || 0) - (a.tk.createdAtMs || 0));
 
-  // Enrich up to 160 user tickets missing tags, closed resolved timestamps, or history reopen checks within time budget
   const enrichQueue = normalizedRows
     .filter(
       (item) =>
         !item.hasTagsData ||
         (item.tk.status.isClosed && !item.resolvedAtMs && !item.resolvedDisplay) ||
-        !item.hasHistoryData
+        !item.hasHistoryData ||
+        !item.hasFirstResponseChecked ||
+        !item.hasApprovalChecked
     )
-    .slice(0, 160);
+    .slice(0, 140);
 
   let consecutiveHistUnsupported = 0;
   let historySupported = probeState.historySupported !== false;
@@ -5022,15 +5258,23 @@ export async function fetchSdpUserTicketHistory(params: {
     let cursor = 0;
     const ENRICH_CONC = 8;
     const worker = async () => {
-      while (cursor < enrichQueue.length && Date.now() < deadlineAt - 1000) {
+      while (cursor < enrichQueue.length && Date.now() < deadlineAt - 900) {
         const item = enrichQueue[cursor++];
         if (!item) break;
         const encId = encodeURIComponent(item.tk.id);
-        const missingResolved = item.tk.status.isClosed && !item.resolvedAtMs && !item.resolvedDisplay;
-        const missingDetailFlags = !item.hasTagsData || missingResolved || !item.isReopened;
+        const missingResolved =
+          item.tk.status.isClosed && !item.resolvedAtMs && !item.resolvedDisplay;
+        const needDetail =
+          !item.hasTagsData ||
+          missingResolved ||
+          !item.isReopened ||
+          !item.hasFirstResponseChecked ||
+          !item.hasApprovalChecked;
 
         try {
-          if (missingDetailFlags) {
+          let rawDetApprovalStatus = item.approvalStatusName;
+
+          if (needDetail) {
             const detResp = await invokeExternalApiConnector<any>(connector.id, {
               method: 'GET',
               relativePath: `/api/v3/requests/${encId}`,
@@ -5073,6 +5317,69 @@ export async function fetchSdpUserTicketHistory(params: {
                 item.isReopened = true;
                 item.reopenedCount = Math.max(item.reopenedCount, detReopenCnt || 1);
               }
+
+              const detFirstRespMs = extractInlineFirstResponseMs(rawDet, item.tk.createdAtMs);
+              if (detFirstRespMs) {
+                item.firstResponseAtMs = item.firstResponseAtMs
+                  ? Math.min(item.firstResponseAtMs, detFirstRespMs)
+                  : detFirstRespMs;
+              }
+
+              const detAppLabel = String(
+                rawDet?.approval_status?.name ?? rawDet?.approval_status ?? ''
+              ).trim();
+              if (detAppLabel) {
+                rawDetApprovalStatus = detAppLabel;
+                const detAppState = classifyApprovalState(detAppLabel);
+                if (detAppState !== 'none') {
+                  item.hasApproval = true;
+                  if (item.approvalState === 'none') {
+                    item.approvalState = detAppState;
+                    item.approvalStatusName = detAppLabel;
+                  }
+                }
+              }
+              if (rawDet?.has_approval === true) {
+                item.hasApproval = true;
+              }
+              if (Array.isArray(rawDet?.approvals) && rawDet.approvals.length > 0) {
+                const parsedDetApps = rawDet.approvals.map((a: any) => {
+                  const sName = String(
+                    a?.status?.name ?? a?.status ?? a?.approval_status?.name ?? a?.approval_status ?? ''
+                  ).trim();
+                  const st = classifyApprovalState(sName);
+                  const sTs = parseSdpTimestamp(a?.sent_on ?? a?.sent_time ?? a?.created_time);
+                  const aTs = parseSdpTimestamp(
+                    a?.action_taken_on ??
+                      a?.approval_action_time ??
+                      a?.acted_on ??
+                      a?.action_time ??
+                      a?.responded_time ??
+                      a?.updated_time
+                  );
+                  const apName = String(
+                    a?.approver?.name ?? a?.user?.name ?? a?.approver_name ?? a?.user_name ?? ''
+                  ).trim();
+                  return {
+                    statusName: sName,
+                    state: st,
+                    approverName: apName,
+                    sentMs: sTs.ms,
+                    actedMs: aTs.ms,
+                  };
+                });
+                const sum = extractApprovalsSummaryFromList(parsedDetApps, rawDetApprovalStatus);
+                item.hasApproval = sum.hasApproval;
+                item.approvalState = sum.approvalState;
+                item.approvalStatusName = sum.approvalStatusName;
+                if (sum.approverNames.length > 0) item.approverNames = sum.approverNames;
+                if (sum.approvalSentAtMs && !item.approvalSentAtMs) {
+                  item.approvalSentAtMs = sum.approvalSentAtMs;
+                }
+                if (sum.approvalActedAtMs && !item.approvalActedAtMs) {
+                  item.approvalActedAtMs = sum.approvalActedAtMs;
+                }
+              }
             }
           }
 
@@ -5083,7 +5390,11 @@ export async function fetchSdpUserTicketHistory(params: {
               headers: { Accept: SDP_ACCEPT_HEADER },
               timeoutMs: Math.min(2500, Math.max(1000, deadlineAt - Date.now() - 300)),
             }).catch(() => null);
-            if (tResp?.ok && tResp.data && !extractSdpResponseError(tResp.data, tResp.httpCode, tResp.rawText)) {
+            if (
+              tResp?.ok &&
+              tResp.data &&
+              !extractSdpResponseError(tResp.data, tResp.httpCode, tResp.rawText)
+            ) {
               const extracted = extractSdpTicketTags(tResp.data);
               for (const tg of extracted) {
                 if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
@@ -5097,11 +5408,62 @@ export async function fetchSdpUserTicketHistory(params: {
             }
           }
 
-          // Inspect history audit for accurate reopen detection when not yet cached
-          if (!item.hasHistoryData && historySupported && Date.now() < deadlineAt - 800) {
+          // Query conversations if earliest first response is still missing and ticket has conversation activity
+          if (
+            !item.hasFirstResponseChecked &&
+            !item.firstResponseAtMs &&
+            (item.tk.hasConversation ||
+              item.tk.lastResponseSource === 'conversations' ||
+              item.tk.status.isClosed) &&
+            Date.now() < deadlineAt - 800
+          ) {
+            const convResp = await fetchSdpGetWithFallback(
+              connector.id,
+              `/api/v3/requests/${encId}/conversations`,
+              50,
+              Math.min(2500, Math.max(1000, deadlineAt - Date.now() - 300))
+            ).catch(() => null);
+            if (convResp?.ok && !extractSdpResponseError(convResp.data, convResp.httpCode, convResp.rawText)) {
+              const convArr: any[] =
+                (Array.isArray(convResp.data?.conversations) ? convResp.data.conversations : null) ??
+                (Array.isArray(convResp.data?.requests_conversations)
+                  ? convResp.data.requests_conversations
+                  : null) ??
+                [];
+              const cTimes: number[] = [];
+              for (const c of convArr) {
+                const cts = parseSdpTimestamp(
+                  c?.created_time ?? c?.sent_time ?? c?.time ?? c?.responded_time
+                );
+                if (cts.ms && (!item.tk.createdAtMs || cts.ms >= item.tk.createdAtMs - 60_000)) {
+                  cTimes.push(cts.ms);
+                }
+              }
+              if (cTimes.length > 0) {
+                item.firstResponseAtMs = Math.min(...cTimes);
+              }
+            }
+          }
+
+          // Inspect history audit for accurate reopen detection, first reply, and approval transition timestamps
+          let histApprovalSentMs: number | null = null;
+          let histApprovalActedMs: number | null = null;
+          let histApprovalState: SdpApprovalState = 'none';
+          let histFirstReplyMs: number | null = null;
+
+          if (
+            (!item.hasHistoryData ||
+              !item.hasFirstResponseChecked ||
+              (item.hasApproval && (!item.approvalSentAtMs || !item.approvalActedAtMs))) &&
+            historySupported &&
+            Date.now() < deadlineAt - 800
+          ) {
             const defaultHistOrder = ['history', '_history', 'histories', 'audit_history'];
             const suffixes = probeState.historySuffix
-              ? [probeState.historySuffix, ...defaultHistOrder.filter((s) => s !== probeState.historySuffix)]
+              ? [
+                  probeState.historySuffix,
+                  ...defaultHistOrder.filter((s) => s !== probeState.historySuffix),
+                ]
               : defaultHistOrder;
 
             let histResp: InvokeExternalApiResponse<any> | null = null;
@@ -5125,12 +5487,22 @@ export async function fetchSdpUserTicketHistory(params: {
               consecutiveHistUnsupported = 0;
               const rawHist: any[] =
                 (Array.isArray(histResp.data?.history) ? histResp.data.history : null) ??
-                (Array.isArray(histResp.data?.history?.operations) ? histResp.data.history.operations : null) ??
+                (Array.isArray(histResp.data?.history?.operations)
+                  ? histResp.data.history.operations
+                  : null) ??
                 (Array.isArray(histResp.data?.histories) ? histResp.data.histories : null) ??
-                (Array.isArray(histResp.data?.request_history) ? histResp.data.request_history : null) ??
-                (Array.isArray(histResp.data?.request_histories) ? histResp.data.request_histories : null) ??
-                (Array.isArray(histResp.data?.audit_history) ? histResp.data.audit_history : null) ??
-                (Array.isArray(histResp.data?.history_details) ? histResp.data.history_details : null) ??
+                (Array.isArray(histResp.data?.request_history)
+                  ? histResp.data.request_history
+                  : null) ??
+                (Array.isArray(histResp.data?.request_histories)
+                  ? histResp.data.request_histories
+                  : null) ??
+                (Array.isArray(histResp.data?.audit_history)
+                  ? histResp.data.audit_history
+                  : null) ??
+                (Array.isArray(histResp.data?.history_details)
+                  ? histResp.data.history_details
+                  : null) ??
                 [];
 
               const parsedHist = rawHist
@@ -5177,7 +5549,53 @@ export async function fetchSdpUserTicketHistory(params: {
                   reopenHits++;
                   counted = true;
                 }
+
+                if (
+                  entry.ms &&
+                  (!item.tk.createdAtMs || entry.ms >= item.tk.createdAtMs) &&
+                  (REPLY_HIST_RE.test(entry.operation) ||
+                    /\bfirst\s*response\b|\breplied\b|\breply\s*sent\b/i.test(entry.textSummary))
+                ) {
+                  if (!histFirstReplyMs || entry.ms < histFirstReplyMs) {
+                    histFirstReplyMs = entry.ms;
+                  }
+                }
+
+                const histCombined = `${entry.operation} ${entry.textSummary}`;
+                if (entry.ms && APPROVAL_SENT_HIST_RE.test(histCombined)) {
+                  item.hasApproval = true;
+                  if (!histApprovalSentMs || entry.ms < histApprovalSentMs) {
+                    histApprovalSentMs = entry.ms;
+                  }
+                }
+                if (entry.ms && APPROVAL_APPROVED_HIST_RE.test(histCombined)) {
+                  item.hasApproval = true;
+                  if (!histApprovalActedMs || entry.ms > histApprovalActedMs) {
+                    histApprovalActedMs = entry.ms;
+                  }
+                  histApprovalState = 'approved';
+                } else if (entry.ms && APPROVAL_REJECTED_HIST_RE.test(histCombined)) {
+                  item.hasApproval = true;
+                  if (!histApprovalActedMs || entry.ms > histApprovalActedMs) {
+                    histApprovalActedMs = entry.ms;
+                  }
+                  histApprovalState = 'rejected';
+                }
+
                 for (const ch of entry.changes) {
+                  if (/approval/i.test(ch.field)) {
+                    item.hasApproval = true;
+                    const chState = classifyApprovalState(ch.newValue);
+                    if (chState === 'pending' && entry.ms && !histApprovalSentMs) {
+                      histApprovalSentMs = entry.ms;
+                    }
+                    if ((chState === 'approved' || chState === 'rejected') && entry.ms) {
+                      if (!histApprovalActedMs || entry.ms > histApprovalActedMs) {
+                        histApprovalActedMs = entry.ms;
+                      }
+                      histApprovalState = chState;
+                    }
+                  }
                   if (/status|state|وضعیت/i.test(ch.field)) {
                     const effOld = ch.oldValue || prevStatusSeen;
                     const effNew = ch.newValue;
@@ -5201,6 +5619,11 @@ export async function fetchSdpUserTicketHistory(params: {
                 item.isReopened = true;
                 item.reopenedCount = Math.max(item.reopenedCount, reopenHits);
               }
+              if (histFirstReplyMs) {
+                item.firstResponseAtMs = item.firstResponseAtMs
+                  ? Math.min(item.firstResponseAtMs, histFirstReplyMs)
+                  : histFirstReplyMs;
+              }
             } else {
               consecutiveHistUnsupported++;
               if (consecutiveHistUnsupported >= 5 && probeState.historySupported !== true) {
@@ -5210,7 +5633,241 @@ export async function fetchSdpUserTicketHistory(params: {
             }
           }
 
+          // Inspect SDP Approval Levels / Approvals API when not cached yet
+          if (!item.hasApprovalChecked && Date.now() < deadlineAt - 800) {
+            const parsedApprovalEntries: Array<{
+              statusName: string;
+              state: SdpApprovalState;
+              approverName: string;
+              sentMs: number | null;
+              actedMs: number | null;
+            }> = [];
+
+            const levelsResp = await fetchSdpGetWithFallback(
+              connector.id,
+              `/api/v3/requests/${encId}/approval_levels`,
+              50,
+              Math.min(2800, Math.max(1000, deadlineAt - Date.now() - 300))
+            ).catch(() => null);
+
+            const levelsErr = levelsResp
+              ? extractSdpResponseError(levelsResp.data, levelsResp.httpCode, levelsResp.rawText)
+              : 'failed';
+
+            if (levelsResp?.ok && !levelsErr) {
+              const levelsList: any[] =
+                (Array.isArray(levelsResp.data?.approval_levels)
+                  ? levelsResp.data.approval_levels
+                  : null) ??
+                (Array.isArray(levelsResp.data?.levels) ? levelsResp.data.levels : null) ??
+                [];
+
+              const hydrated = await Promise.all(
+                levelsList.slice(0, 8).map(async (lvl) => {
+                  const lvlSentRaw = lvl?.created_time ?? lvl?.sent_on ?? null;
+                  const lvlStatus = String(lvl?.status?.name ?? lvl?.status ?? '').trim();
+                  if (Array.isArray(lvl?.approvals) && lvl.approvals.length > 0) {
+                    return { lvl, lvlSentRaw, lvlStatus, rows: lvl.approvals as any[] };
+                  }
+                  if (!lvl?.id || Date.now() >= deadlineAt - 600) {
+                    return { lvl, lvlSentRaw, lvlStatus, rows: [] as any[] };
+                  }
+                  const subResp = await fetchSdpGetWithFallback(
+                    connector.id,
+                    `/api/v3/requests/${encId}/approval_levels/${encodeURIComponent(String(lvl.id))}/approvals`,
+                    50,
+                    Math.min(2500, Math.max(900, deadlineAt - Date.now() - 300))
+                  ).catch(() => null);
+                  const subErr = subResp
+                    ? extractSdpResponseError(subResp.data, subResp.httpCode, subResp.rawText)
+                    : 'empty';
+                  const rows: any[] =
+                    subResp?.ok && !subErr
+                      ? Array.isArray(subResp.data?.approvals)
+                        ? subResp.data.approvals
+                        : Array.isArray(subResp.data?.approval_details)
+                        ? subResp.data.approval_details
+                        : []
+                      : [];
+                  return { lvl, lvlSentRaw, lvlStatus, rows };
+                })
+              );
+
+              for (const b of hydrated) {
+                if (b.rows.length > 0) {
+                  for (const sub of b.rows) {
+                    const sName = String(
+                      sub?.status?.name ??
+                        sub?.status ??
+                        sub?.approval_status?.name ??
+                        sub?.approval_status ??
+                        b.lvlStatus
+                    ).trim();
+                    const st = classifyApprovalState(sName);
+                    const sTs = parseSdpTimestamp(
+                      sub?.sent_on ?? sub?.sent_time ?? sub?.created_time ?? b.lvlSentRaw
+                    );
+                    const aTs = parseSdpTimestamp(
+                      sub?.action_taken_on ??
+                        sub?.approval_action_time ??
+                        sub?.acted_on ??
+                        sub?.action_time ??
+                        sub?.responded_time ??
+                        sub?.updated_time
+                    );
+                    const apName = String(
+                      sub?.approver?.name ??
+                        sub?.user?.name ??
+                        sub?.approver_name ??
+                        sub?.user_name ??
+                        sub?.email_id ??
+                        ''
+                    ).trim();
+                    parsedApprovalEntries.push({
+                      statusName: sName,
+                      state: st,
+                      approverName: apName,
+                      sentMs: sTs.ms,
+                      actedMs: aTs.ms,
+                    });
+                  }
+                } else {
+                  const sTs = parseSdpTimestamp(b.lvlSentRaw);
+                  const aTs = parseSdpTimestamp(
+                    b.lvl?.action_taken_on ?? b.lvl?.updated_time ?? null
+                  );
+                  const st = classifyApprovalState(b.lvlStatus);
+                  const apName = String(
+                    b.lvl?.approver?.name ?? b.lvl?.rule?.name ?? b.lvl?.name ?? ''
+                  ).trim();
+                  if (b.lvlStatus || sTs.ms || apName) {
+                    parsedApprovalEntries.push({
+                      statusName: b.lvlStatus,
+                      state: st,
+                      approverName: apName,
+                      sentMs: sTs.ms,
+                      actedMs: aTs.ms,
+                    });
+                  }
+                }
+              }
+            } else {
+              // Fallback to /approval_stages or /approvals
+              for (const altPath of [
+                `/api/v3/requests/${encId}/approval_stages`,
+                `/api/v3/requests/${encId}/approvals`,
+              ]) {
+                if (Date.now() >= deadlineAt - 600) break;
+                const cand = await fetchSdpGetWithFallback(
+                  connector.id,
+                  altPath,
+                  50,
+                  Math.min(2500, Math.max(900, deadlineAt - Date.now() - 300))
+                ).catch(() => null);
+                const cErr = cand
+                  ? extractSdpResponseError(cand.data, cand.httpCode, cand.rawText)
+                  : 'failed';
+                if (cand?.ok && !cErr) {
+                  const topRows: any[] =
+                    (Array.isArray(cand.data?.approvals) ? cand.data.approvals : null) ??
+                    (Array.isArray(cand.data?.approval_stages)
+                      ? cand.data.approval_stages
+                      : null) ??
+                    (Array.isArray(cand.data?.stages) ? cand.data.stages : null) ??
+                    [];
+                  for (const entry of topRows) {
+                    const subs = Array.isArray(entry?.approvals) ? entry.approvals : [entry];
+                    for (const sub of subs) {
+                      const sName = String(
+                        sub?.status?.name ??
+                          sub?.status ??
+                          sub?.approval_status?.name ??
+                          sub?.approval_status ??
+                          entry?.status?.name ??
+                          entry?.status ??
+                          ''
+                      ).trim();
+                      const st = classifyApprovalState(sName);
+                      const sTs = parseSdpTimestamp(
+                        sub?.sent_on ??
+                          sub?.sent_time ??
+                          sub?.created_time ??
+                          entry?.created_time ??
+                          entry?.sent_on
+                      );
+                      const aTs = parseSdpTimestamp(
+                        sub?.action_taken_on ??
+                          sub?.approval_action_time ??
+                          sub?.acted_on ??
+                          sub?.action_time ??
+                          sub?.responded_time ??
+                          sub?.updated_time
+                      );
+                      const apName = String(
+                        sub?.approver?.name ?? sub?.user?.name ?? sub?.approver_name ?? sub?.user_name ?? ''
+                      ).trim();
+                      parsedApprovalEntries.push({
+                        statusName: sName,
+                        state: st,
+                        approverName: apName,
+                        sentMs: sTs.ms,
+                        actedMs: aTs.ms,
+                      });
+                    }
+                  }
+                  break;
+                }
+              }
+            }
+
+            if (parsedApprovalEntries.length > 0) {
+              const sum = extractApprovalsSummaryFromList(
+                parsedApprovalEntries,
+                rawDetApprovalStatus
+              );
+              item.hasApproval = sum.hasApproval;
+              item.approvalState = sum.approvalState;
+              item.approvalStatusName = sum.approvalStatusName;
+              item.approverNames = sum.approverNames;
+              item.approvalSentAtMs = sum.approvalSentAtMs ?? histApprovalSentMs;
+              item.approvalActedAtMs = sum.approvalActedAtMs ?? histApprovalActedMs;
+            } else if (histApprovalSentMs || histApprovalActedMs) {
+              item.hasApproval = true;
+              if (histApprovalState !== 'none') item.approvalState = histApprovalState;
+              item.approvalSentAtMs = item.approvalSentAtMs ?? histApprovalSentMs;
+              item.approvalActedAtMs = item.approvalActedAtMs ?? histApprovalActedMs;
+            }
+
+            item.hasApprovalChecked = true;
+          } else {
+            // Merge any history approval timestamps discovered
+            if (histApprovalSentMs && !item.approvalSentAtMs) {
+              item.approvalSentAtMs = histApprovalSentMs;
+            }
+            if (histApprovalActedMs && !item.approvalActedAtMs) {
+              item.approvalActedAtMs = histApprovalActedMs;
+            }
+            if (histApprovalState !== 'none' && item.approvalState === 'none') {
+              item.approvalState = histApprovalState;
+            }
+          }
+
+          item.hasFirstResponseChecked = true;
+
           const cacheKey = `${connector.id}::${item.tk.id}`;
+          userTicketLifecycleCache.set(cacheKey, {
+            expiresAt: Date.now() + ENRICH_CACHE_TTL_MS,
+            firstResponseAtMs: item.firstResponseAtMs,
+            hasFirstResponseChecked: true,
+            hasApproval: item.hasApproval,
+            approvalState: item.approvalState,
+            approvalStatusName: item.approvalStatusName,
+            approverNames: item.approverNames,
+            approvalSentAtMs: item.approvalSentAtMs,
+            approvalActedAtMs: item.approvalActedAtMs,
+            hasApprovalChecked: item.hasApprovalChecked,
+          });
+
           const existingEnr = reportTicketEnrichCache.get(cacheKey);
           if (existingEnr) {
             if (item.hasTagsData || item.tags.length > 0) {
@@ -5219,6 +5876,9 @@ export async function fetchSdpUserTicketHistory(params: {
             }
             if (item.resolvedAtMs && !existingEnr.resolvedAtMs) {
               existingEnr.resolvedAtMs = item.resolvedAtMs;
+            }
+            if (item.firstResponseAtMs && !existingEnr.firstResponseAtMs) {
+              existingEnr.firstResponseAtMs = item.firstResponseAtMs;
             }
             if (item.isReopened) {
               existingEnr.isReopened = true;
@@ -5253,6 +5913,44 @@ export async function fetchSdpUserTicketHistory(params: {
   let maxCreatedDisp = '';
   let resHoursSum = 0;
   let resHoursCnt = 0;
+
+  // Lifecycle & Approval analytical accumulators (strictly from real timestamps)
+  let frHoursSum = 0;
+  let frHoursCnt = 0;
+  let tToAppSentSum = 0;
+  let tToAppSentCnt = 0;
+  let frToAppSentSum = 0;
+  let frToAppSentCnt = 0;
+  let appDecisionSum = 0;
+  let appDecisionCnt = 0;
+  let withApprovalCount = 0;
+  let approvedCount = 0;
+  let pendingApprovalCount = 0;
+  let rejectedApprovalCount = 0;
+
+  const dispatchDelayBuckets = {
+    within2h: 0,
+    gt2To4h: 0,
+    gt4To5h: 0,
+    gt5h: 0,
+    gt2hTotal: 0,
+    gt4hTotal: 0,
+    gt5hTotal: 0,
+  };
+  const decisionDelayBuckets = {
+    within2h: 0,
+    gt2To4h: 0,
+    gt4To5h: 0,
+    gt5To24h: 0,
+    gt24h: 0,
+    gt2hTotal: 0,
+    gt4hTotal: 0,
+    gt5hTotal: 0,
+    gt24hTotal: 0,
+  };
+
+  const nowMs = Date.now();
+  const round1 = (v: number) => Math.round(v * 10) / 10;
 
   const tagCounts = new Map<string, { tagName: string; count: number }>();
   const catCounts = new Map<string, { category: string; count: number }>();
@@ -5301,10 +5999,107 @@ export async function fetchSdpUserTicketHistory(params: {
     if (isClosed && tk.createdAtMs && (item.resolvedAtMs || tk.lastResponseAtMs || tk.lastUpdatedAtMs)) {
       const endMs = item.resolvedAtMs || tk.lastUpdatedAtMs || tk.lastResponseAtMs || tk.createdAtMs;
       if (endMs >= tk.createdAtMs) {
-        resolutionHours = Math.round(((endMs - tk.createdAtMs) / 3_600_000) * 10) / 10;
+        resolutionHours = round1((endMs - tk.createdAtMs) / 3_600_000);
         resHoursSum += resolutionHours;
         resHoursCnt++;
       }
+    }
+
+    const frFormatted = formatSdpMs(item.firstResponseAtMs);
+    const appSentFormatted = formatSdpMs(item.approvalSentAtMs);
+    const appActedFormatted = formatSdpMs(item.approvalActedAtMs);
+
+    let firstResponseHours: number | null = null;
+    if (tk.createdAtMs && item.firstResponseAtMs && item.firstResponseAtMs >= tk.createdAtMs) {
+      firstResponseHours = round1((item.firstResponseAtMs - tk.createdAtMs) / 3_600_000);
+      frHoursSum += firstResponseHours;
+      frHoursCnt++;
+    }
+
+    if (item.hasApproval) {
+      withApprovalCount++;
+      if (item.approvalState === 'approved') approvedCount++;
+      else if (item.approvalState === 'pending') pendingApprovalCount++;
+      else if (item.approvalState === 'rejected') rejectedApprovalCount++;
+    }
+
+    let ticketToApprovalSentHours: number | null = null;
+    if (tk.createdAtMs && item.approvalSentAtMs && item.approvalSentAtMs >= tk.createdAtMs) {
+      ticketToApprovalSentHours = round1((item.approvalSentAtMs - tk.createdAtMs) / 3_600_000);
+      tToAppSentSum += ticketToApprovalSentHours;
+      tToAppSentCnt++;
+
+      if (ticketToApprovalSentHours <= 2) {
+        dispatchDelayBuckets.within2h++;
+      } else if (ticketToApprovalSentHours <= 4) {
+        dispatchDelayBuckets.gt2To4h++;
+        dispatchDelayBuckets.gt2hTotal++;
+      } else if (ticketToApprovalSentHours <= 5) {
+        dispatchDelayBuckets.gt4To5h++;
+        dispatchDelayBuckets.gt2hTotal++;
+        dispatchDelayBuckets.gt4hTotal++;
+      } else {
+        dispatchDelayBuckets.gt5h++;
+        dispatchDelayBuckets.gt2hTotal++;
+        dispatchDelayBuckets.gt4hTotal++;
+        dispatchDelayBuckets.gt5hTotal++;
+      }
+    }
+
+    let firstResponseToApprovalSentHours: number | null = null;
+    if (
+      item.firstResponseAtMs &&
+      item.approvalSentAtMs &&
+      item.approvalSentAtMs >= item.firstResponseAtMs
+    ) {
+      firstResponseToApprovalSentHours = round1(
+        (item.approvalSentAtMs - item.firstResponseAtMs) / 3_600_000
+      );
+      frToAppSentSum += firstResponseToApprovalSentHours;
+      frToAppSentCnt++;
+    }
+
+    let approvalDecisionHours: number | null = null;
+    if (
+      item.approvalSentAtMs &&
+      item.approvalActedAtMs &&
+      item.approvalActedAtMs >= item.approvalSentAtMs
+    ) {
+      approvalDecisionHours = round1((item.approvalActedAtMs - item.approvalSentAtMs) / 3_600_000);
+      appDecisionSum += approvalDecisionHours;
+      appDecisionCnt++;
+
+      if (approvalDecisionHours <= 2) {
+        decisionDelayBuckets.within2h++;
+      } else if (approvalDecisionHours <= 4) {
+        decisionDelayBuckets.gt2To4h++;
+        decisionDelayBuckets.gt2hTotal++;
+      } else if (approvalDecisionHours <= 5) {
+        decisionDelayBuckets.gt4To5h++;
+        decisionDelayBuckets.gt2hTotal++;
+        decisionDelayBuckets.gt4hTotal++;
+      } else if (approvalDecisionHours <= 24) {
+        decisionDelayBuckets.gt5To24h++;
+        decisionDelayBuckets.gt2hTotal++;
+        decisionDelayBuckets.gt4hTotal++;
+        decisionDelayBuckets.gt5hTotal++;
+      } else {
+        decisionDelayBuckets.gt24h++;
+        decisionDelayBuckets.gt2hTotal++;
+        decisionDelayBuckets.gt4hTotal++;
+        decisionDelayBuckets.gt5hTotal++;
+        decisionDelayBuckets.gt24hTotal++;
+      }
+    }
+
+    let isApprovalPendingWaitHours: number | null = null;
+    if (
+      item.approvalSentAtMs &&
+      !item.approvalActedAtMs &&
+      item.approvalState === 'pending' &&
+      nowMs >= item.approvalSentAtMs
+    ) {
+      isApprovalPendingWaitHours = round1((nowMs - item.approvalSentAtMs) / 3_600_000);
     }
 
     for (const tg of item.tags) {
@@ -5381,6 +6176,9 @@ export async function fetchSdpUserTicketHistory(params: {
       createdAt: tk.createdAt,
       createdAtMs: tk.createdAtMs,
       createdDisplay: tk.createdDisplay,
+      firstResponseAt: frFormatted.iso,
+      firstResponseAtMs: item.firstResponseAtMs,
+      firstResponseDisplay: frFormatted.display,
       resolvedAt: item.resolvedAt,
       resolvedAtMs: item.resolvedAtMs,
       resolvedDisplay: item.resolvedDisplay,
@@ -5397,6 +6195,21 @@ export async function fetchSdpUserTicketHistory(params: {
       hasConversation: tk.hasConversation,
       hasUnrepliedResponse: tk.hasUnrepliedResponse,
       tags: item.tags,
+      firstResponseHours,
+      hasApproval: item.hasApproval,
+      approvalState: item.approvalState,
+      approvalStatusName: item.approvalStatusName,
+      approverNames: item.approverNames,
+      approvalSentAt: appSentFormatted.iso,
+      approvalSentAtMs: item.approvalSentAtMs,
+      approvalSentDisplay: appSentFormatted.display,
+      approvalActedAt: appActedFormatted.iso,
+      approvalActedAtMs: item.approvalActedAtMs,
+      approvalActedDisplay: appActedFormatted.display,
+      ticketToApprovalSentHours,
+      firstResponseToApprovalSentHours,
+      approvalDecisionHours,
+      isApprovalPendingWaitHours,
       resolutionHours,
     });
   }
@@ -5415,6 +6228,25 @@ export async function fetchSdpUserTicketHistory(params: {
       `History scan stopped after ${scannedCount} requests due to API timeout budget; older archived tickets beyond this scan limit may not be shown.`
     );
   }
+
+  const lifecycleAnalytics: SdpUserLifecycleAnalytics = {
+    averages: {
+      ticketToFirstResponseHours: frHoursCnt > 0 ? round1(frHoursSum / frHoursCnt) : null,
+      ticketToApprovalSentHours: tToAppSentCnt > 0 ? round1(tToAppSentSum / tToAppSentCnt) : null,
+      firstResponseToApprovalSentHours:
+        frToAppSentCnt > 0 ? round1(frToAppSentSum / frToAppSentCnt) : null,
+      approvalSentToApprovedHours: appDecisionCnt > 0 ? round1(appDecisionSum / appDecisionCnt) : null,
+      ticketToResolutionHours: resHoursCnt > 0 ? round1(resHoursSum / resHoursCnt) : null,
+      withFirstResponseCount: frHoursCnt,
+      withApprovalCount,
+      withApprovalSentCount: tToAppSentCnt,
+      approvedCount,
+      pendingApprovalCount,
+      rejectedApprovalCount,
+    },
+    dispatchDelayBuckets,
+    decisionDelayBuckets,
+  };
 
   return {
     connector: {
@@ -5447,10 +6279,11 @@ export async function fetchSdpUserTicketHistory(params: {
       lastTicketAt: maxCreatedIso,
       lastTicketDisplay: maxCreatedDisp,
       avgResolutionHours:
-        resHoursCnt > 0 ? Math.round((resHoursSum / resHoursCnt) * 10) / 10 : null,
+        resHoursCnt > 0 ? round1(resHoursSum / resHoursCnt) : null,
       resolutionRatePct: pctVal(resolvedTickets, totalTickets),
       activeDaysSpan,
     },
+    lifecycleAnalytics,
     topTags: Array.from(tagCounts.values())
       .sort((a, b) => b.count - a.count || a.tagName.localeCompare(b.tagName))
       .slice(0, 12)

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   BarChart3,
   Building2,
   Calendar,
@@ -20,7 +22,12 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
   Tag,
+  Timer,
+  TrendingUp,
   UserCheck,
   UserSearch,
   Users,
@@ -86,6 +93,18 @@ function formatTicketDate(
   return (fallbackDisplay || '').trim() || '—';
 }
 
+type DelayFilterValue =
+  | 'all'
+  | 'has_approval'
+  | 'pending_approval'
+  | 'dispatch_gt2h'
+  | 'dispatch_gt4h'
+  | 'dispatch_gt5h'
+  | 'decision_gt2h'
+  | 'decision_gt4h'
+  | 'decision_gt5h'
+  | 'decision_gt24h';
+
 export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryTabProps> = ({
   connectorId,
   isLightMode,
@@ -108,6 +127,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'resolved' | 'open' | 'reopened' | 'overdue' | 'unreplied'
   >('all');
+  const [delayFilter, setDelayFilter] = useState<DelayFilterValue>('all');
   const [tagFilter, setTagFilter] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'id_desc'>('newest');
   const [pageSize, setPageSize] = useState<number>(25);
@@ -144,6 +164,14 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     []
   );
 
+  const handleDelayFilterClick = useCallback((nextDelay: DelayFilterValue) => {
+    setDelayFilter((prev) => (prev === nextDelay ? 'all' : nextDelay));
+    setCurrentPage(1);
+    window.setTimeout(() => {
+      ticketsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, []);
+
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200'
     : 'bg-slate-900/95 border-slate-800';
@@ -163,6 +191,30 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
         maximumFractionDigits: decimals,
       }),
     [isEn]
+  );
+
+  const formatDurationHours = useCallback(
+    (hours: number | null | undefined): string => {
+      if (hours === null || hours === undefined || !Number.isFinite(hours)) return '—';
+      if (hours < 1) {
+        const mins = Math.max(1, Math.round(hours * 60));
+        return isEn ? `${fmt(mins)}m` : `${fmt(mins)} دقیقه`;
+      }
+      if (hours < 24) {
+        return isEn ? `${fmt(hours, 1)}h` : `${fmt(hours, 1)} ساعت`;
+      }
+      const days = Math.floor(hours / 24);
+      const remHours = Math.round((hours - days * 24) * 10) / 10;
+      if (remHours <= 0.1) {
+        return isEn
+          ? `${fmt(days)}d (${fmt(hours, 1)}h)`
+          : `${fmt(days)} روز (${fmt(hours, 1)} ساعت)`;
+      }
+      return isEn
+        ? `${fmt(days)}d ${fmt(remHours, 1)}h (${fmt(hours, 1)}h)`
+        : `${fmt(days)} روز و ${fmt(remHours, 1)} ساعت`;
+    },
+    [fmt, isEn]
   );
 
   // Close dropdown on outside click
@@ -229,6 +281,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
         setReport(resp.report);
         setTicketSearch('');
         setStatusFilter('all');
+        setDelayFilter('all');
         setTagFilter('');
         setCurrentPage(1);
       } catch (err: any) {
@@ -287,6 +340,46 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
       if (statusFilter === 'reopened' && !tk.isReopened) return false;
       if (statusFilter === 'overdue' && !tk.isOverdue) return false;
       if (statusFilter === 'unreplied' && !tk.hasUnrepliedResponse) return false;
+
+      if (delayFilter === 'has_approval' && !tk.hasApproval) return false;
+      if (delayFilter === 'pending_approval' && (!tk.hasApproval || tk.approvalState !== 'pending'))
+        return false;
+      if (
+        delayFilter === 'dispatch_gt2h' &&
+        (tk.ticketToApprovalSentHours === null || tk.ticketToApprovalSentHours <= 2)
+      )
+        return false;
+      if (
+        delayFilter === 'dispatch_gt4h' &&
+        (tk.ticketToApprovalSentHours === null || tk.ticketToApprovalSentHours <= 4)
+      )
+        return false;
+      if (
+        delayFilter === 'dispatch_gt5h' &&
+        (tk.ticketToApprovalSentHours === null || tk.ticketToApprovalSentHours <= 5)
+      )
+        return false;
+      if (
+        delayFilter === 'decision_gt2h' &&
+        (tk.approvalDecisionHours === null || tk.approvalDecisionHours <= 2)
+      )
+        return false;
+      if (
+        delayFilter === 'decision_gt4h' &&
+        (tk.approvalDecisionHours === null || tk.approvalDecisionHours <= 4)
+      )
+        return false;
+      if (
+        delayFilter === 'decision_gt5h' &&
+        (tk.approvalDecisionHours === null || tk.approvalDecisionHours <= 5)
+      )
+        return false;
+      if (
+        delayFilter === 'decision_gt24h' &&
+        (tk.approvalDecisionHours === null || tk.approvalDecisionHours <= 24)
+      )
+        return false;
+
       if (tagFilter && !tk.tags.some((tg) => tg.toLowerCase() === tagFilter.toLowerCase())) {
         return false;
       }
@@ -303,6 +396,8 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           tk.groupName,
           tk.createdDisplay || '',
           tk.resolvedDisplay || '',
+          tk.approvalStatusName || '',
+          ...(tk.approverNames || []),
           ...tk.tags,
         ]
           .join(' ')
@@ -330,11 +425,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     });
 
     return rows;
-  }, [report, ticketSearch, statusFilter, tagFilter, sortOrder]);
+  }, [report, ticketSearch, statusFilter, delayFilter, tagFilter, sortOrder]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [ticketSearch, statusFilter, tagFilter, sortOrder, pageSize]);
+  }, [ticketSearch, statusFilter, delayFilter, tagFilter, sortOrder, pageSize]);
 
   const totalPages = pageSize <= 0 ? 1 : Math.max(1, Math.ceil(filteredTickets.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -366,8 +461,16 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           'Subcategory',
           'Access Follow-Up Tags',
           'Created Date',
+          'First Response Date',
+          'Arrival -> First Response (h)',
+          'Approval Status',
+          'Approvers',
+          'Approval Sent Date',
+          'Arrival -> Approval Sent (h)',
+          'First Response -> Approval Sent (h)',
+          'Approved/Decision Date',
+          'Approval Sent -> Approved (h)',
           'Resolved Date',
-          'Last Response',
           'Resolution Hours',
           'Overdue',
         ]
@@ -383,8 +486,16 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           'زیردسته',
           'تگ‌های پیگیری دسترسی',
           'تاریخ ثبت شده',
+          'تاریخ اولین پاسخ',
+          'فاصله ورود تا اولین پاسخ (ساعت)',
+          'وضعیت تاییدیه',
+          'تاییدکنندگان',
+          'تاریخ ارسال تاییدیه',
+          'فاصله ورود تا ارسال تایید (ساعت)',
+          'فاصله اولین پاسخ تا ارسال تایید (ساعت)',
+          'تاریخ تایید/رد شدن',
+          'مدت زمان تایید شدن (ساعت)',
           'تاریخ مرتفع شده',
-          'آخرین پاسخ',
           'مدت زمان حل (ساعت)',
           'تاخیر (Overdue)',
         ];
@@ -407,8 +518,20 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
       tk.subcategory || '-',
       tk.tags.join(' | ') || '-',
       getCreatedText(tk),
+      tk.firstResponseAt ? formatTicketDate(tk.firstResponseAt, tk.firstResponseDisplay, isEn) : '-',
+      tk.firstResponseHours !== null ? String(tk.firstResponseHours) : '-',
+      tk.hasApproval ? tk.approvalStatusName || tk.approvalState : '-',
+      tk.approverNames?.join(' | ') || '-',
+      tk.approvalSentAt ? formatTicketDate(tk.approvalSentAt, tk.approvalSentDisplay, isEn) : '-',
+      tk.ticketToApprovalSentHours !== null ? String(tk.ticketToApprovalSentHours) : '-',
+      tk.firstResponseToApprovalSentHours !== null
+        ? String(tk.firstResponseToApprovalSentHours)
+        : '-',
+      tk.approvalActedAt
+        ? formatTicketDate(tk.approvalActedAt, tk.approvalActedDisplay, isEn)
+        : '-',
+      tk.approvalDecisionHours !== null ? String(tk.approvalDecisionHours) : '-',
       getResolvedText(tk),
-      tk.lastResponseAt || tk.lastResponseDisplay || '',
       tk.resolutionHours !== null ? String(tk.resolutionHours) : '-',
       tk.isOverdue ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر',
     ]);
@@ -435,6 +558,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     const title = isEn
       ? `All-Time Ticket History — ${userDisplay}`
       : `گزارش کامل سوابق تیکت کاربر — ${userDisplay}`;
+    const la = report.lifecycleAnalytics;
 
     const assetsHtml = report.assignedAssets.length
       ? `<table>
@@ -475,13 +599,29 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               )}</span>`
             : ''
         }</td>
-          <td>${escapeHtmlSafe(tk.priorityName)}</td>
           <td>${escapeHtmlSafe(tk.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : tk.technicianName)}</td>
-          <td>${escapeHtmlSafe(tk.category || '-')}</td>
           <td>${escapeHtmlSafe(tk.tags.join(', ') || '-')}</td>
           <td>${escapeHtmlSafe(getCreatedText(tk))}</td>
+          <td>${escapeHtmlSafe(
+            tk.firstResponseAt
+              ? `${formatTicketDate(tk.firstResponseAt, tk.firstResponseDisplay, isEn)} (${formatDurationHours(tk.firstResponseHours)})`
+              : '-'
+          )}</td>
+          <td>${escapeHtmlSafe(
+            tk.hasApproval
+              ? `${tk.approvalStatusName || tk.approvalState}${
+                  tk.ticketToApprovalSentHours !== null
+                    ? ` · Sent +${formatDurationHours(tk.ticketToApprovalSentHours)}`
+                    : ''
+                }${
+                  tk.approvalDecisionHours !== null
+                    ? ` · Decided +${formatDurationHours(tk.approvalDecisionHours)}`
+                    : ''
+                }`
+              : '-'
+          )}</td>
           <td>${escapeHtmlSafe(getResolvedText(tk))}</td>
-          <td>${escapeHtmlSafe(tk.resolutionHours !== null ? `${tk.resolutionHours}h` : '-')}</td>
+          <td>${escapeHtmlSafe(tk.resolutionHours !== null ? formatDurationHours(tk.resolutionHours) : '-')}</td>
         </tr>`
       )
       .join('');
@@ -499,7 +639,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     .grid { display: grid; grid-template-columns: repeat(5, minmax(130px, 1fr)); gap: 10px; margin: 12px 0; }
     .kpi { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
     .kpi .label { color: #64748b; font-size: 11px; }
-    .kpi .val { font-size: 18px; font-weight: bold; margin-top: 4px; color: #0f172a; }
+    .kpi .val { font-size: 16px; font-weight: bold; margin-top: 4px; color: #0f172a; }
     .badge-reopen { display: inline-block; background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; border-radius: 4px; padding: 1px 5px; font-size: 10px; margin-inline-start: 4px; }
     table { width: 100%; border-collapse: collapse; background: #fff; margin-top: 8px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: start; }
@@ -528,8 +668,21 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Resolved' : 'حل‌شده')}</div><div class="val">${escapeHtmlSafe(report.summary.resolvedTickets)} (${escapeHtmlSafe(report.summary.resolutionRatePct)}%)</div></div>
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Open / Active' : 'باز / در جریان')}</div><div class="val">${escapeHtmlSafe(report.summary.openTickets)}</div></div>
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Reopened Tickets' : 'تیکت‌های بازگشایی‌شده')}</div><div class="val">${escapeHtmlSafe(report.summary.reopenedTickets || 0)} (${escapeHtmlSafe(report.summary.reopenedRatePct || 0)}%)</div></div>
-    <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Avg Resolution Hours' : 'میانگین زمان حل (ساعت)')}</div><div class="val">${escapeHtmlSafe(report.summary.avgResolutionHours !== null ? report.summary.avgResolutionHours : '-')}</div></div>
+    <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Avg Resolution' : 'میانگین زمان حل')}</div><div class="val">${escapeHtmlSafe(formatDurationHours(report.summary.avgResolutionHours))}</div></div>
   </div>
+
+  ${
+    la
+      ? `<h2>${escapeHtmlSafe(isEn ? 'Response & Approval Lifecycle Timings' : 'تحلیل زمانی پاسخ‌گویی و تاییدیه‌ها')}</h2>
+         <div class="grid">
+           <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Arrival -> 1st Response' : 'ورود تا اولین پاسخ')}</div><div class="val">${escapeHtmlSafe(formatDurationHours(la.averages.ticketToFirstResponseHours))}</div></div>
+           <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Arrival -> Approval Sent' : 'ورود تا ارسال تایید')}</div><div class="val">${escapeHtmlSafe(formatDurationHours(la.averages.ticketToApprovalSentHours))}</div></div>
+           <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? '1st Response -> Approval Sent' : 'اولین پاسخ تا ارسال تایید')}</div><div class="val">${escapeHtmlSafe(formatDurationHours(la.averages.firstResponseToApprovalSentHours))}</div></div>
+           <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Approval Sent -> Approved' : 'ارسال تا تایید شدن')}</div><div class="val">${escapeHtmlSafe(formatDurationHours(la.averages.approvalSentToApprovedHours))}</div></div>
+           <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Delayed Approvals' : 'تاییدیه‌های تاخیردار')}</div><div class="val">${escapeHtmlSafe(`${isEn ? 'Sent>5h' : 'ارسال>5h'}: ${la.dispatchDelayBuckets.gt5hTotal} · ${isEn ? 'Dec>1d' : 'تایید>1d'}: ${la.decisionDelayBuckets.gt24hTotal}`)}</div></div>
+         </div>`
+      : ''
+  }
 
   <h2>${escapeHtmlSafe(isEn ? 'Most Frequent Problems (Access Follow-Up Tags)' : 'بیشترین مشکلات ثبت‌شده (تگ‌های پیگیری دسترسی)')}</h2>
   ${
@@ -554,11 +707,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
       <th>#</th>
       <th>${escapeHtmlSafe(isEn ? 'Subject' : 'عنوان')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Status' : 'وضعیت')}</th>
-      <th>${escapeHtmlSafe(isEn ? 'Priority' : 'اولویت')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Technician' : 'کارشناس')}</th>
-      <th>${escapeHtmlSafe(isEn ? 'Category' : 'دسته')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Access Tags' : 'تگ دسترسی')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Created Date' : 'تاریخ ثبت شده')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'First Response' : 'اولین پاسخ')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'Approval & Delay' : 'تاییدیه و تاخیر')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Resolved Date' : 'تاریخ مرتفع شده')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Resolution' : 'مدت حل')}</th>
     </tr></thead>
@@ -1178,6 +1331,666 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
             </div>
           </div>
 
+          {/* Response & Approval Lifecycle Analytics + Interactive Charts */}
+          {report.lifecycleAnalytics && (() => {
+            const la = report.lifecycleAnalytics;
+            const avgStageItems = [
+              {
+                key: 'fr',
+                label: isEn ? 'Arrival → First Response' : 'ورود تیکت ← اولین پاسخ',
+                hours: la.averages.ticketToFirstResponseHours,
+                count: la.averages.withFirstResponseCount,
+                colorClass: 'bg-sky-500',
+                textClass: 'text-sky-500',
+              },
+              {
+                key: 'fr_to_sent',
+                label: isEn ? 'First Response → Approval Sent' : 'اولین پاسخ ← ارسال تاییدیه',
+                hours: la.averages.firstResponseToApprovalSentHours,
+                count: la.averages.withApprovalSentCount,
+                colorClass: 'bg-indigo-500',
+                textClass: 'text-indigo-500',
+              },
+              {
+                key: 't_to_sent',
+                label: isEn ? 'Arrival → Approval Sent' : 'ورود تیکت ← ارسال تاییدیه',
+                hours: la.averages.ticketToApprovalSentHours,
+                count: la.averages.withApprovalSentCount,
+                colorClass: 'bg-amber-500',
+                textClass: 'text-amber-500',
+              },
+              {
+                key: 'decision',
+                label: isEn ? 'Approval Sent → Approved' : 'ارسال تاییدیه ← تایید شدن',
+                hours: la.averages.approvalSentToApprovedHours,
+                count: la.averages.approvedCount,
+                colorClass: 'bg-purple-500',
+                textClass: 'text-purple-500',
+              },
+              {
+                key: 'res',
+                label: isEn ? 'Arrival → Resolution' : 'ورود تیکت ← حل نهایی',
+                hours: la.averages.ticketToResolutionHours,
+                count: report.summary.resolvedTickets,
+                colorClass: 'bg-emerald-500',
+                textClass: 'text-emerald-500',
+              },
+            ];
+            const maxAvgStageHours = Math.max(
+              1,
+              ...avgStageItems.map((s) => (s.hours !== null && s.hours > 0 ? s.hours : 0))
+            );
+
+            const dispatchBars: Array<{
+              key: string;
+              label: string;
+              count: number;
+              barCls: string;
+              filterVal: DelayFilterValue;
+            }> = [
+              {
+                key: 'w2',
+                label: isEn ? '≤ 2h' : 'تا ۲ ساعت',
+                count: la.dispatchDelayBuckets.within2h,
+                barCls: 'bg-emerald-500',
+                filterVal: 'has_approval',
+              },
+              {
+                key: '2to4',
+                label: isEn ? '2h – 4h' : '۲ تا ۴ ساعت',
+                count: la.dispatchDelayBuckets.gt2To4h,
+                barCls: 'bg-amber-500',
+                filterVal: 'dispatch_gt2h',
+              },
+              {
+                key: '4to5',
+                label: isEn ? '4h – 5h' : '۴ تا ۵ ساعت',
+                count: la.dispatchDelayBuckets.gt4To5h,
+                barCls: 'bg-orange-500',
+                filterVal: 'dispatch_gt4h',
+              },
+              {
+                key: 'gt5',
+                label: isEn ? '> 5h' : 'بیش از ۵ ساعت',
+                count: la.dispatchDelayBuckets.gt5h,
+                barCls: 'bg-rose-500',
+                filterVal: 'dispatch_gt5h',
+              },
+            ];
+            const maxDispatchBar = Math.max(1, ...dispatchBars.map((b) => b.count));
+
+            const decisionBars: Array<{
+              key: string;
+              label: string;
+              count: number;
+              barCls: string;
+              filterVal: DelayFilterValue;
+            }> = [
+              {
+                key: 'w2',
+                label: isEn ? '≤ 2h' : 'تا ۲ ساعت',
+                count: la.decisionDelayBuckets.within2h,
+                barCls: 'bg-emerald-500',
+                filterVal: 'has_approval',
+              },
+              {
+                key: '2to4',
+                label: isEn ? '2h – 4h' : '۲ تا ۴ ساعت',
+                count: la.decisionDelayBuckets.gt2To4h,
+                barCls: 'bg-sky-500',
+                filterVal: 'decision_gt2h',
+              },
+              {
+                key: '4to5',
+                label: isEn ? '4h – 5h' : '۴ تا ۵ ساعت',
+                count: la.decisionDelayBuckets.gt4To5h,
+                barCls: 'bg-amber-500',
+                filterVal: 'decision_gt4h',
+              },
+              {
+                key: '5to24',
+                label: isEn ? '5h – 24h' : '۵ تا ۲۴ ساعت',
+                count: la.decisionDelayBuckets.gt5To24h,
+                barCls: 'bg-orange-500',
+                filterVal: 'decision_gt5h',
+              },
+              {
+                key: 'gt24',
+                label: isEn ? '> 1 Day (24h+)' : 'بیش از ۱ روز (+۲۴h)',
+                count: la.decisionDelayBuckets.gt24h,
+                barCls: 'bg-rose-600',
+                filterVal: 'decision_gt24h',
+              },
+            ];
+            const maxDecisionBar = Math.max(1, ...decisionBars.map((b) => b.count));
+
+            const totalAppOutcome = Math.max(
+              1,
+              la.averages.approvedCount +
+                la.averages.pendingApprovalCount +
+                la.averages.rejectedApprovalCount
+            );
+            const appCircumference = 2 * Math.PI * 36;
+            const approvedDash = (la.averages.approvedCount / totalAppOutcome) * appCircumference;
+            const pendingDash =
+              (la.averages.pendingApprovalCount / totalAppOutcome) * appCircumference;
+            const rejectedDash =
+              (la.averages.rejectedApprovalCount / totalAppOutcome) * appCircumference;
+
+            return (
+              <div className="space-y-4">
+                {/* Stage-by-Stage Lifecycle Intervals + Stage Duration Comparison Chart */}
+                <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceBg}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Timer className="w-4 h-4 text-teal-500 shrink-0" />
+                      <h3 className={`text-sm font-bold ${textPrimary}`}>
+                        {isEn
+                          ? 'Ticket Lifecycle Intervals: Arrival → First Response → Approval Sent → Approved'
+                          : 'تحلیل فاصله زمانی چرخه تیکت: ورود ← اولین پاسخ ← ارسال تاییدیه ← تایید شدن'}
+                      </h3>
+                      <FieldInfoTooltip
+                        isEn={isEn}
+                        isLightMode={isLightMode}
+                        title={
+                          isEn
+                            ? 'Support & Approval Lifecycle Analytics'
+                            : 'تحلیل زمانی چرخه پاسخ و تاییدیه‌ها'
+                        }
+                        infoWhatEn="Calculates exact mean durations from live SDP timestamps: ticket arrival, first technician response, sending an approval request, final approval decision, and closure."
+                        infoWhatFa="فاصله زمانی واقعی بین ورود تیکت، اولین پاسخ کارشناس، لحظه ارسال تاییدیه، لحظه تایید نهایی و حل تیکت را بر اساس داده‌های واقعی سرویس‌دسک‌پلاس محاسبه می‌کند."
+                        infoWhyEn="Pinpoints bottlenecks cleanly: whether delays occurred before initial acknowledgment, before dispatching an approval request, or while waiting for an approver to sign off."
+                        infoWhyFa="مشخص می‌کند گلوگاه تاخیر کجاست؛ آیا تیکت دیر پاسخ اولیه گرفته، دیر برای تایید فرستاده شده (>۲، >۴، >۵ ساعت)، یا تاییدکننده دیر تایید کرده (>۲، >۴، >۵ ساعت یا >۱ روز)."
+                        infoExampleEn="Click any > 2h, > 4h, > 5h, or > 1 Day pill below to isolate those exact tickets in the table."
+                        infoExampleFa="با کلیک روی هر یک از کارت‌ها یا ستون‌های >۲ ساعت، >۴ ساعت، >۵ ساعت یا >۱ روز، تیکت‌های همان بازه در جدول پایین فیلتر می‌شوند."
+                      />
+                    </div>
+                    {delayFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setDelayFilter('all')}
+                        className="text-xs font-semibold text-teal-500 hover:underline cursor-pointer"
+                      >
+                        {isEn ? 'Clear delay filter' : 'حذف فیلتر تاخیر'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 4-Step Connected Lifecycle Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                    <div className={`rounded-xl border p-3.5 ${subSurfaceBg}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-sky-500">
+                        <span>{isEn ? '1. Arrival → First Response' : '۱. ورود تیکت ← اولین پاسخ'}</span>
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                      </div>
+                      <div className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${textPrimary}`}>
+                        {formatDurationHours(la.averages.ticketToFirstResponseHours)}
+                      </div>
+                      <div className={`text-[10px] mt-1 ${textMuted}`}>
+                        {isEn
+                          ? `Based on ${fmt(la.averages.withFirstResponseCount)} replied tickets`
+                          : `بر اساس ${fmt(la.averages.withFirstResponseCount)} تیکت دارای پاسخ اولیه`}
+                      </div>
+                    </div>
+
+                    <div className={`rounded-xl border p-3.5 ${subSurfaceBg}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-500">
+                        <span>
+                          {isEn ? '2. Response → Approval Sent' : '۲. اولین پاسخ ← ارسال تاییدیه'}
+                        </span>
+                        <Send className="w-3.5 h-3.5 shrink-0" />
+                      </div>
+                      <div className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${textPrimary}`}>
+                        {formatDurationHours(la.averages.firstResponseToApprovalSentHours)}
+                      </div>
+                      <div className={`text-[10px] mt-1 ${textMuted}`}>
+                        {isEn ? 'From arrival:' : 'از لحظه ورود تیکت:'}{' '}
+                        <strong className={textPrimary}>
+                          {formatDurationHours(la.averages.ticketToApprovalSentHours)}
+                        </strong>{' '}
+                        ({fmt(la.averages.withApprovalSentCount)})
+                      </div>
+                    </div>
+
+                    <div className={`rounded-xl border p-3.5 ${subSurfaceBg}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-purple-500">
+                        <span>
+                          {isEn ? '3. Approval Sent → Approved' : '۳. ارسال تاییدیه ← تایید شدن'}
+                        </span>
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      </div>
+                      <div className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${textPrimary}`}>
+                        {formatDurationHours(la.averages.approvalSentToApprovedHours)}
+                      </div>
+                      <div className={`text-[10px] mt-1 ${textMuted}`}>
+                        {isEn
+                          ? `${fmt(la.averages.approvedCount)} approved · ${fmt(
+                              la.averages.pendingApprovalCount
+                            )} pending`
+                          : `${fmt(la.averages.approvedCount)} تاییدشده · ${fmt(
+                              la.averages.pendingApprovalCount
+                            )} در انتظار`}
+                      </div>
+                    </div>
+
+                    <div className={`rounded-xl border p-3.5 ${subSurfaceBg}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-500">
+                        <span>{isEn ? '4. Arrival → Resolution' : '۴. ورود تیکت ← حل نهایی'}</span>
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      </div>
+                      <div className={`text-xl font-bold font-mono tabular-nums mt-1.5 ${textPrimary}`}>
+                        {formatDurationHours(la.averages.ticketToResolutionHours)}
+                      </div>
+                      <div className={`text-[10px] mt-1 ${textMuted}`}>
+                        {isEn
+                          ? `${fmt(la.averages.withApprovalCount)} tickets had approval workflow`
+                          : `${fmt(la.averages.withApprovalCount)} تیکت دارای فرآیند تاییدیه`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Visual Chart Grid: Lifecycle Stage Waterfall Bar Chart + Approval Outcome Donut */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
+                    <div className={`lg:col-span-8 rounded-xl border p-3.5 space-y-2.5 ${subSurfaceBg}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className={`text-xs font-bold flex items-center gap-1.5 ${textPrimary}`}>
+                          <TrendingUp className="w-3.5 h-3.5 text-teal-500" />
+                          <span>
+                            {isEn
+                              ? 'Average Time Comparison Across Lifecycle Stages'
+                              : 'نمودار مقایسه‌ای میانگین زمان در هر مرحله از چرخه تیکت'}
+                          </span>
+                        </div>
+                        <span className={`text-[10px] font-mono ${textMuted}`}>
+                          {isEn ? 'Scale: Mean hours' : 'مقیاس: میانگین ساعت واقعی'}
+                        </span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {avgStageItems.map((st) => {
+                          const widthPct =
+                            st.hours !== null && st.hours > 0
+                              ? Math.min(100, Math.max(4, Math.round((st.hours / maxAvgStageHours) * 100)))
+                              : 0;
+                          return (
+                            <div key={st.key} className="space-y-1 text-[11px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`font-semibold ${textPrimary}`}>{st.label}</span>
+                                <span className={`font-mono tabular-nums font-bold ${st.textClass}`}>
+                                  {formatDurationHours(st.hours)}{' '}
+                                  <span className={`font-normal text-[10px] ${textMuted}`}>
+                                    ({fmt(st.count)})
+                                  </span>
+                                </span>
+                              </div>
+                              <div
+                                className={`h-2.5 w-full rounded-full overflow-hidden ${
+                                  isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+                                }`}
+                              >
+                                <div
+                                  className={`h-full rounded-full transition-all duration-500 ${st.colorClass}`}
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Approval Outcomes SVG Donut Chart */}
+                    <div className={`lg:col-span-4 rounded-xl border p-3.5 flex flex-col justify-between gap-3 ${subSurfaceBg}`}>
+                      <div className={`text-xs font-bold flex items-center gap-1.5 ${textPrimary}`}>
+                        <ShieldAlert className="w-3.5 h-3.5 text-purple-500" />
+                        <span>
+                          {isEn ? 'Approval Workflow Mix' : 'وضعیت کلی تاییدیه‌های کاربر'}
+                        </span>
+                      </div>
+                      {la.averages.withApprovalCount === 0 ? (
+                        <div className={`text-xs text-center py-6 ${textMuted}`}>
+                          {isEn
+                            ? 'No approval records found for this user.'
+                            : 'هیچ فرآیند تاییدیه‌ای برای تیکت‌های این کاربر ثبت نشده است.'}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-4">
+                          <div className="relative w-24 h-24 shrink-0">
+                            <svg viewBox="0 0 96 96" className="w-24 h-24 -rotate-90">
+                              <circle
+                                cx="48"
+                                cy="48"
+                                r="36"
+                                fill="none"
+                                stroke={isLightMode ? '#e2e8f0' : '#1e293b'}
+                                strokeWidth="10"
+                              />
+                              {la.averages.approvedCount > 0 && (
+                                <circle
+                                  cx="48"
+                                  cy="48"
+                                  r="36"
+                                  fill="none"
+                                  stroke="#10b981"
+                                  strokeWidth="10"
+                                  strokeDasharray={`${approvedDash} ${appCircumference}`}
+                                  strokeDashoffset={0}
+                                />
+                              )}
+                              {la.averages.pendingApprovalCount > 0 && (
+                                <circle
+                                  cx="48"
+                                  cy="48"
+                                  r="36"
+                                  fill="none"
+                                  stroke="#f59e0b"
+                                  strokeWidth="10"
+                                  strokeDasharray={`${pendingDash} ${appCircumference}`}
+                                  strokeDashoffset={-approvedDash}
+                                />
+                              )}
+                              {la.averages.rejectedApprovalCount > 0 && (
+                                <circle
+                                  cx="48"
+                                  cy="48"
+                                  r="36"
+                                  fill="none"
+                                  stroke="#f43f5e"
+                                  strokeWidth="10"
+                                  strokeDasharray={`${rejectedDash} ${appCircumference}`}
+                                  strokeDashoffset={-(approvedDash + pendingDash)}
+                                />
+                              )}
+                            </svg>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center">
+                              <span className={`text-sm font-bold font-mono ${textPrimary}`}>
+                                {fmt(la.averages.withApprovalCount)}
+                              </span>
+                              <span className={`text-[9px] ${textMuted}`}>
+                                {isEn ? 'Approvals' : 'تاییدیه'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex-1 space-y-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => handleDelayFilterClick('has_approval')}
+                              className="w-full flex items-center justify-between hover:underline cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                                <span className={textPrimary}>{isEn ? 'Approved' : 'تاییدشده'}</span>
+                              </span>
+                              <strong className="font-mono text-emerald-500">
+                                {fmt(la.averages.approvedCount)}
+                              </strong>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelayFilterClick('pending_approval')}
+                              className="w-full flex items-center justify-between hover:underline cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                                <span className={textPrimary}>
+                                  {isEn ? 'Pending' : 'در انتظار تایید'}
+                                </span>
+                              </span>
+                              <strong className="font-mono text-amber-500">
+                                {fmt(la.averages.pendingApprovalCount)}
+                              </strong>
+                            </button>
+                            <div className="flex items-center justify-between">
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                                <span className={textPrimary}>{isEn ? 'Rejected' : 'رد شده'}</span>
+                              </span>
+                              <strong className="font-mono text-rose-500">
+                                {fmt(la.averages.rejectedApprovalCount)}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {la.averages.withApprovalCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelayFilterClick('has_approval')}
+                          className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                            delayFilter === 'has_approval'
+                              ? 'bg-purple-600 text-white border-purple-600'
+                              : isLightMode
+                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                              : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          {delayFilter === 'has_approval'
+                            ? isEn
+                              ? 'Showing Approval Tickets ✓'
+                              : 'فیلتر تیکت‌های تاییدیه‌دار فعال ✓'
+                            : isEn
+                            ? 'Show All Approval Tickets'
+                            : 'نمایش تمام تیکت‌های دارای تاییدیه'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Two Interactive Delay Charts: Dispatch Delay (>2h, >4h, >5h) & Decision Delay (>2h, >4h, >5h, >1d) */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Chart A: Ticket Arrival -> Approval Sent Delay */}
+                  <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Send className="w-4 h-4 text-amber-500 shrink-0" />
+                        <div>
+                          <h4 className={`text-xs font-bold ${textPrimary}`}>
+                            {isEn
+                              ? 'Approval Dispatch Delay (Arrival → Approval Sent)'
+                              : 'نمودار تاخیر ارسال تاییدیه (از لحظه ورود تیکت تا ارسال تاییدیه)'}
+                          </h4>
+                          <p className={`text-[10px] ${textMuted}`}>
+                            {isEn
+                              ? 'Click any threshold badge or bar to filter delayed tickets in the table'
+                              : 'برای مشاهده تیکت‌های هر بازه تاخیر روی دکمه‌ها یا ستون‌های نمودار کلیک کنید'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Cumulative Threshold Filter Cards (> 2h, > 4h, > 5h) */}
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          {
+                            filter: 'dispatch_gt2h' as DelayFilterValue,
+                            label: isEn ? 'Sent > 2h' : 'بیش از ۲ ساعت',
+                            count: la.dispatchDelayBuckets.gt2hTotal,
+                            tone: 'amber',
+                          },
+                          {
+                            filter: 'dispatch_gt4h' as DelayFilterValue,
+                            label: isEn ? 'Sent > 4h' : 'بیش از ۴ ساعت',
+                            count: la.dispatchDelayBuckets.gt4hTotal,
+                            tone: 'orange',
+                          },
+                          {
+                            filter: 'dispatch_gt5h' as DelayFilterValue,
+                            label: isEn ? 'Sent > 5h' : 'بیش از ۵ ساعت',
+                            count: la.dispatchDelayBuckets.gt5hTotal,
+                            tone: 'rose',
+                          },
+                        ] as const
+                      ).map((t) => {
+                        const active = delayFilter === t.filter;
+                        const colorCls =
+                          t.tone === 'rose'
+                            ? 'text-rose-500'
+                            : t.tone === 'orange'
+                            ? 'text-orange-500'
+                            : 'text-amber-500';
+                        return (
+                          <button
+                            key={t.filter}
+                            type="button"
+                            onClick={() => handleDelayFilterClick(t.filter)}
+                            className={`rounded-lg border p-2 text-start transition cursor-pointer ${subSurfaceBg} ${
+                              active
+                                ? 'ring-2 ring-amber-500 border-amber-500'
+                                : 'hover:border-amber-500/50'
+                            }`}
+                          >
+                            <div className={`text-[10px] font-semibold ${textMuted}`}>{t.label}</div>
+                            <div className={`text-lg font-bold font-mono tabular-nums ${colorCls}`}>
+                              {fmt(t.count)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Bar Chart */}
+                    <div className="grid grid-cols-4 gap-2 pt-2 items-end h-32">
+                      {dispatchBars.map((b) => {
+                        const heightPct = b.count > 0 ? Math.max(12, Math.round((b.count / maxDispatchBar) * 100)) : 4;
+                        return (
+                          <button
+                            key={b.key}
+                            type="button"
+                            onClick={() => handleDelayFilterClick(b.filterVal)}
+                            className="flex flex-col items-center justify-end h-full gap-1 group cursor-pointer"
+                          >
+                            <span className={`text-[11px] font-mono font-bold ${textPrimary}`}>
+                              {fmt(b.count)}
+                            </span>
+                            <div
+                              className={`w-full rounded-md flex items-end overflow-hidden h-20 p-0.5 ${
+                                isLightMode ? 'bg-slate-100' : 'bg-slate-950/70'
+                              }`}
+                            >
+                              <div
+                                className={`w-full rounded transition-all duration-500 group-hover:opacity-85 ${b.barCls}`}
+                                style={{ height: `${heightPct}%` }}
+                              />
+                            </div>
+                            <span className={`text-[10px] text-center leading-tight ${textMuted}`}>
+                              {b.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Chart B: Approval Sent -> Approved Decision Delay */}
+                  <div className={`rounded-xl border p-4 space-y-3 ${surfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-purple-500 shrink-0" />
+                        <div>
+                          <h4 className={`text-xs font-bold ${textPrimary}`}>
+                            {isEn
+                              ? 'Approval Sign-Off Delay (Approval Sent → Approved)'
+                              : 'نمودار زمان‌بر بودن تایید شدن (از لحظه ارسال تا تایید نهایی)'}
+                          </h4>
+                          <p className={`text-[10px] ${textMuted}`}>
+                            {isEn
+                              ? 'Tracks approvals taking >2h, >4h, >5h, or >1 day (24h+)'
+                              : 'تیکت‌هایی که تایید شدن آن‌ها بیش از ۲، ۴، ۵ ساعت یا بیش از ۱ روز زمان برده است'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Cumulative Threshold Filter Cards (> 2h, > 4h, > 5h, > 1 day) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(
+                        [
+                          {
+                            filter: 'decision_gt2h' as DelayFilterValue,
+                            label: isEn ? '> 2h' : 'بیش از ۲ ساعت',
+                            count: la.decisionDelayBuckets.gt2hTotal,
+                            colorCls: 'text-sky-500',
+                          },
+                          {
+                            filter: 'decision_gt4h' as DelayFilterValue,
+                            label: isEn ? '> 4h' : 'بیش از ۴ ساعت',
+                            count: la.decisionDelayBuckets.gt4hTotal,
+                            colorCls: 'text-amber-500',
+                          },
+                          {
+                            filter: 'decision_gt5h' as DelayFilterValue,
+                            label: isEn ? '> 5h' : 'بیش از ۵ ساعت',
+                            count: la.decisionDelayBuckets.gt5hTotal,
+                            colorCls: 'text-orange-500',
+                          },
+                          {
+                            filter: 'decision_gt24h' as DelayFilterValue,
+                            label: isEn ? '> 1 Day' : 'بیش از ۱ روز',
+                            count: la.decisionDelayBuckets.gt24hTotal,
+                            colorCls: 'text-rose-500',
+                          },
+                        ] as const
+                      ).map((t) => {
+                        const active = delayFilter === t.filter;
+                        return (
+                          <button
+                            key={t.filter}
+                            type="button"
+                            onClick={() => handleDelayFilterClick(t.filter)}
+                            className={`rounded-lg border p-2 text-start transition cursor-pointer ${subSurfaceBg} ${
+                              active
+                                ? 'ring-2 ring-purple-500 border-purple-500'
+                                : 'hover:border-purple-500/50'
+                            }`}
+                          >
+                            <div className={`text-[10px] font-semibold ${textMuted}`}>{t.label}</div>
+                            <div className={`text-lg font-bold font-mono tabular-nums ${t.colorCls}`}>
+                              {fmt(t.count)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Bar Chart */}
+                    <div className="grid grid-cols-5 gap-1.5 pt-2 items-end h-32">
+                      {decisionBars.map((b) => {
+                        const heightPct = b.count > 0 ? Math.max(12, Math.round((b.count / maxDecisionBar) * 100)) : 4;
+                        return (
+                          <button
+                            key={b.key}
+                            type="button"
+                            onClick={() => handleDelayFilterClick(b.filterVal)}
+                            className="flex flex-col items-center justify-end h-full gap-1 group cursor-pointer"
+                          >
+                            <span className={`text-[11px] font-mono font-bold ${textPrimary}`}>
+                              {fmt(b.count)}
+                            </span>
+                            <div
+                              className={`w-full rounded-md flex items-end overflow-hidden h-20 p-0.5 ${
+                                isLightMode ? 'bg-slate-100' : 'bg-slate-950/70'
+                              }`}
+                            >
+                              <div
+                                className={`w-full rounded transition-all duration-500 group-hover:opacity-85 ${b.barCls}`}
+                                style={{ height: `${heightPct}%` }}
+                              />
+                            </div>
+                            <span className={`text-[9.5px] text-center leading-tight ${textMuted}`}>
+                              {b.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Analytical Insights Row 1: Top Problems (Access Tags) + Top Technicians + Categories */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Most Frequent Issues (Access Follow-Up Tags) */}
@@ -1567,6 +2380,43 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                 </select>
 
                 <select
+                  value={delayFilter}
+                  onChange={(e) => setDelayFilter(e.target.value as DelayFilterValue)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${inputCls}`}
+                >
+                  <option value="all">
+                    {isEn ? 'All Approvals & Delays' : 'همه تاییدیه‌ها و زمان‌ها'}
+                  </option>
+                  <option value="has_approval">
+                    {isEn ? 'Has Approval Workflow' : 'دارای فرآیند تاییدیه'}
+                  </option>
+                  <option value="pending_approval">
+                    {isEn ? 'Pending Approval' : 'در انتظار تایید'}
+                  </option>
+                  <option value="dispatch_gt2h">
+                    {isEn ? 'Approval Sent > 2h after arrival' : 'ارسال تاییدیه > ۲ ساعت'}
+                  </option>
+                  <option value="dispatch_gt4h">
+                    {isEn ? 'Approval Sent > 4h after arrival' : 'ارسال تاییدیه > ۴ ساعت'}
+                  </option>
+                  <option value="dispatch_gt5h">
+                    {isEn ? 'Approval Sent > 5h after arrival' : 'ارسال تاییدیه > ۵ ساعت'}
+                  </option>
+                  <option value="decision_gt2h">
+                    {isEn ? 'Approved > 2h after sent' : 'تایید شدن > ۲ ساعت'}
+                  </option>
+                  <option value="decision_gt4h">
+                    {isEn ? 'Approved > 4h after sent' : 'تایید شدن > ۴ ساعت'}
+                  </option>
+                  <option value="decision_gt5h">
+                    {isEn ? 'Approved > 5h after sent' : 'تایید شدن > ۵ ساعت'}
+                  </option>
+                  <option value="decision_gt24h">
+                    {isEn ? 'Approved > 1 Day (24h+)' : 'تایید شدن > ۱ روز (+۲۴h)'}
+                  </option>
+                </select>
+
+                <select
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as 'newest' | 'oldest' | 'id_desc')}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${inputCls}`}
@@ -1587,12 +2437,13 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   <option value={0}>{isEn ? 'All' : 'همه'}</option>
                 </select>
 
-                {(ticketSearch || statusFilter !== 'all' || tagFilter) && (
+                {(ticketSearch || statusFilter !== 'all' || delayFilter !== 'all' || tagFilter) && (
                   <button
                     type="button"
                     onClick={() => {
                       setTicketSearch('');
                       setStatusFilter('all');
+                      setDelayFilter('all');
                       setTagFilter('');
                     }}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
@@ -1622,12 +2473,17 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                     <th className="py-2.5 px-3 text-start">{isEn ? 'Subject' : 'عنوان تیکت'}</th>
                     <th className="py-2.5 px-3 text-start">{isEn ? 'Status' : 'وضعیت'}</th>
                     <th className="py-2.5 px-3 text-start">{isEn ? 'Technician' : 'کارشناس'}</th>
-                    <th className="py-2.5 px-3 text-start">{isEn ? 'Category' : 'دسته'}</th>
                     <th className="py-2.5 px-3 text-start">
                       {isEn ? 'Access Tags' : 'تگ پیگیری دسترسی'}
                     </th>
                     <th className="py-2.5 px-3 text-start">
                       {isEn ? 'Created Date' : 'تاریخ ثبت شده'}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {isEn ? 'First Response' : 'اولین پاسخ'}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {isEn ? 'Approval Lifecycle & Delays' : 'تاییدیه و تاخیر مراحل'}
                     </th>
                     <th className="py-2.5 px-3 text-start">
                       {isEn ? 'Resolved Date' : 'تاریخ مرتفع شده'}
@@ -1652,14 +2508,12 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                           #{tk.displayId || tk.id}
                         </button>
                       </td>
-                      <td className="py-2.5 px-3 min-w-[230px] max-w-[360px]">
+                      <td className="py-2.5 px-3 min-w-[210px] max-w-[320px]">
                         <div className={`font-semibold leading-snug ${textPrimary}`}>
                           {tk.subject}
                         </div>
-                        {tk.shortDescription && (
-                          <div className={`text-[11px] truncate mt-0.5 ${textMuted}`}>
-                            {tk.shortDescription}
-                          </div>
+                        {tk.category && (
+                          <div className={`text-[10px] mt-0.5 ${textMuted}`}>{tk.category}</div>
                         )}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -1713,10 +2567,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                           tk.technicianName
                         )}
                       </td>
-                      <td className={`py-2.5 px-3 text-[11px] ${textMuted}`}>
-                        {tk.category || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 min-w-[150px]">
+                      <td className="py-2.5 px-3 min-w-[130px]">
                         {tk.tags.length > 0 ? (
                           <div className="flex flex-wrap gap-1">
                             {tk.tags.map((tg) => (
@@ -1742,12 +2593,131 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                         {getCreatedText(tk)}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                        {tk.firstResponseAt ? (
+                          <>
+                            <div className={textPrimary}>
+                              {formatTicketDate(tk.firstResponseAt, tk.firstResponseDisplay, isEn)}
+                            </div>
+                            {tk.firstResponseHours !== null && (
+                              <div className="text-[10px] text-sky-500 font-semibold">
+                                +{formatDurationHours(tk.firstResponseHours)}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <span className={textMuted}>—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 min-w-[215px]">
+                        {!tk.hasApproval && !tk.approvalSentAt && !tk.approvalActedAt ? (
+                          <span className={textMuted}>—</span>
+                        ) : (
+                          <div className="space-y-1 text-[10.5px]">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold border ${
+                                  tk.approvalState === 'approved'
+                                    ? isLightMode
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
+                                    : tk.approvalState === 'rejected'
+                                    ? isLightMode
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-rose-950/60 text-rose-300 border-rose-500/30'
+                                    : isLightMode
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-amber-950/60 text-amber-300 border-amber-500/30'
+                                }`}
+                              >
+                                {tk.approvalStatusName || tk.approvalState}
+                              </span>
+                              {tk.approverNames?.length > 0 && (
+                                <span className={`truncate max-w-[140px] ${textMuted}`}>
+                                  {tk.approverNames.join(', ')}
+                                </span>
+                              )}
+                            </div>
+
+                            {(tk.approvalSentAt || tk.ticketToApprovalSentHours !== null) && (
+                              <div className="font-mono flex flex-wrap items-center gap-1">
+                                <span className={textMuted}>
+                                  {isEn ? 'Sent:' : 'ارسال:'}{' '}
+                                  {tk.approvalSentAt
+                                    ? formatTicketDate(tk.approvalSentAt, tk.approvalSentDisplay, isEn)
+                                    : '—'}
+                                </span>
+                                {tk.ticketToApprovalSentHours !== null && (
+                                  <span
+                                    className={`font-bold ${
+                                      tk.ticketToApprovalSentHours > 5
+                                        ? 'text-rose-500'
+                                        : tk.ticketToApprovalSentHours > 4
+                                        ? 'text-orange-500'
+                                        : tk.ticketToApprovalSentHours > 2
+                                        ? 'text-amber-500'
+                                        : 'text-emerald-500'
+                                    }`}
+                                  >
+                                    (+{formatDurationHours(tk.ticketToApprovalSentHours)})
+                                  </span>
+                                )}
+                                {tk.firstResponseToApprovalSentHours !== null && (
+                                  <span className={`text-[10px] ${textMuted}`}>
+                                    · {isEn ? 'After 1st:' : 'از پاسخ:'}{' '}
+                                    {formatDurationHours(tk.firstResponseToApprovalSentHours)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {(tk.approvalActedAt ||
+                              tk.approvalDecisionHours !== null ||
+                              tk.isApprovalPendingWaitHours !== null) && (
+                              <div className="font-mono flex flex-wrap items-center gap-1">
+                                {tk.approvalActedAt ? (
+                                  <>
+                                    <span className={textMuted}>
+                                      {isEn ? 'Decided:' : 'تایید:'}{' '}
+                                      {formatTicketDate(
+                                        tk.approvalActedAt,
+                                        tk.approvalActedDisplay,
+                                        isEn
+                                      )}
+                                    </span>
+                                    {tk.approvalDecisionHours !== null && (
+                                      <span
+                                        className={`font-bold ${
+                                          tk.approvalDecisionHours > 24
+                                            ? 'text-rose-500'
+                                            : tk.approvalDecisionHours > 5
+                                            ? 'text-orange-500'
+                                            : tk.approvalDecisionHours > 2
+                                            ? 'text-amber-500'
+                                            : 'text-emerald-500'
+                                        }`}
+                                      >
+                                        (+{formatDurationHours(tk.approvalDecisionHours)})
+                                      </span>
+                                    )}
+                                  </>
+                                ) : tk.isApprovalPendingWaitHours !== null ? (
+                                  <span className="text-amber-500 font-semibold">
+                                    {isEn ? 'Waiting:' : 'در انتظار:'}{' '}
+                                    {formatDurationHours(tk.isApprovalPendingWaitHours)}
+                                  </span>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
                         <div className={tk.isClosed ? textPrimary : textMuted}>
                           {getResolvedText(tk)}
                         </div>
                         {tk.resolutionHours !== null && (
                           <div className="text-[10px] text-teal-500 font-semibold">
-                            {fmt(tk.resolutionHours, 1)}h
+                            {formatDurationHours(tk.resolutionHours)}
                           </div>
                         )}
                       </td>
@@ -1769,7 +2739,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   ))}
                   {paginatedTickets.length === 0 && (
                     <tr>
-                      <td colSpan={9} className={`py-8 text-center ${textMuted}`}>
+                      <td colSpan={10} className={`py-8 text-center ${textMuted}`}>
                         {isEn
                           ? 'No tickets match your current filter criteria for this user.'
                           : 'هیچ تیکتی با فیلترهای فعلی برای این کاربر یافت نشد.'}

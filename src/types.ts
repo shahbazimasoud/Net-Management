@@ -11229,6 +11229,9 @@ export interface SdpUserTicketRow {
   createdAt: string | null;
   createdAtMs: number | null;
   createdDisplay: string;
+  firstResponseAt: string | null;
+  firstResponseAtMs: number | null;
+  firstResponseDisplay: string;
   resolvedAt: string | null;
   resolvedAtMs: number | null;
   resolvedDisplay: string;
@@ -11245,7 +11248,58 @@ export interface SdpUserTicketRow {
   hasConversation: boolean;
   hasUnrepliedResponse: boolean;
   tags: string[];
+  firstResponseHours: number | null;
+  hasApproval: boolean;
+  approvalState: SdpApprovalState;
+  approvalStatusName: string;
+  approverNames: string[];
+  approvalSentAt: string | null;
+  approvalSentAtMs: number | null;
+  approvalSentDisplay: string;
+  approvalActedAt: string | null;
+  approvalActedAtMs: number | null;
+  approvalActedDisplay: string;
+  ticketToApprovalSentHours: number | null;
+  firstResponseToApprovalSentHours: number | null;
+  approvalDecisionHours: number | null;
+  isApprovalPendingWaitHours: number | null;
   resolutionHours: number | null;
+}
+
+export interface SdpUserLifecycleAnalytics {
+  averages: {
+    ticketToFirstResponseHours: number | null;
+    ticketToApprovalSentHours: number | null;
+    firstResponseToApprovalSentHours: number | null;
+    approvalSentToApprovedHours: number | null;
+    ticketToResolutionHours: number | null;
+    withFirstResponseCount: number;
+    withApprovalCount: number;
+    withApprovalSentCount: number;
+    approvedCount: number;
+    pendingApprovalCount: number;
+    rejectedApprovalCount: number;
+  };
+  dispatchDelayBuckets: {
+    within2h: number;
+    gt2To4h: number;
+    gt4To5h: number;
+    gt5h: number;
+    gt2hTotal: number;
+    gt4hTotal: number;
+    gt5hTotal: number;
+  };
+  decisionDelayBuckets: {
+    within2h: number;
+    gt2To4h: number;
+    gt4To5h: number;
+    gt5To24h: number;
+    gt24h: number;
+    gt2hTotal: number;
+    gt4hTotal: number;
+    gt5hTotal: number;
+    gt24hTotal: number;
+  };
 }
 
 export interface SdpUserTicketHistoryPayload {
@@ -11282,6 +11336,7 @@ export interface SdpUserTicketHistoryPayload {
     resolutionRatePct: number;
     activeDaysSpan: number;
   };
+  lifecycleAnalytics: SdpUserLifecycleAnalytics;
   topTags: Array<{ tagName: string; color?: string; count: number; sharePct: number }>;
   topCategories: Array<{ category: string; count: number; sharePct: number }>;
   topTechnicians: Array<{
