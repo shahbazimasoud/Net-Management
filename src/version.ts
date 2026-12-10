@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.589.1';
+export const APP_VERSION = '1.590.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.590.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'امکان تعیین تعداد دلخواه کاربران پرتیکت (۱۰، ۲۵، ۵۰، ۱۰۰، همه یا عدد دلخواه) در تحلیل پیگیری دسترسی',
+    title_en: 'Configurable Top-N Requesters Count Selector (10, 25, 50, 100, All, or Custom Number)',
+    changes: [
+      'افزایش سقف لیست کاربران پرتیکت در بک‌اند تا ۵۰۰ کاربر برتر همراه با پشتیبانی کامل از محاسبه سمت کلاینت برای نمایش کل کاربران.',
+      'افزودن دکمه‌های انتخاب سریع (۱۰، ۲۵، ۵۰، ۱۰۰ و همه) و فیلد ورودی عددی دلخواه برای تعیین دقیق تعداد نفرات پرتیکت.',
+      'همگام‌سازی خودکار پنل «بیشترین مشکلات (تگ‌های پیگیری دسترسی)» و خروجی‌های CSV و HTML با تعداد نفرات انتخاب‌شده.'
+    ],
+    changes_en: [
+      'Raised the backend Top Requesters aggregation limit from 10 to 500 with full client-side scaling when viewing All submitters.',
+      'Added quick-select presets (10, 25, 50, 100, All) and a custom numeric input so admins can inspect any Top-N count of high-volume ticket submitters.',
+      'Automatically synchronized the Access Follow-Up tags panel toggle, table headings, and CSV/HTML exports with the selected Top-N count.'
+    ]
+  },
   {
     version: '1.589.1',
     releaseDate: '2026-12-10',

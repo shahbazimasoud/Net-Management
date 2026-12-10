@@ -109,6 +109,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   const [deptSearch, setDeptSearch] = useState('');
   const [deptTableSearch, setDeptTableSearch] = useState('');
   const [topReqScope, setTopReqScope] = useState<'all' | 'selected_depts'>('all');
+  const [topRequesterLimit, setTopRequesterLimit] = useState<number>(10);
   const [issuesScope, setIssuesScope] = useState<'scope' | 'top10'>('scope');
   const [expandedTechKey, setExpandedTechKey] = useState<string | null>(null);
 
@@ -271,11 +272,18 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     return report.tickets;
   }, [report, topReqScope, selectedDepartments]);
 
-  // Compute Top 10 Requesters live from scoped tickets + their Access Follow-Up tags
+  // Compute Top-N Requesters live from scoped tickets + their Access Follow-Up tags
   const top10Requesters = useMemo(() => {
     if (!report) return [];
-    if (topReqScope === 'all' || selectedDepartments.length === 0) {
-      return report.topRequestersAll;
+    const applyLimit = <T,>(arr: T[]): T[] =>
+      topRequesterLimit > 0 ? arr.slice(0, topRequesterLimit) : arr;
+
+    if (
+      (topReqScope === 'all' || selectedDepartments.length === 0) &&
+      topRequesterLimit > 0 &&
+      topRequesterLimit <= report.topRequestersAll.length
+    ) {
+      return report.topRequestersAll.slice(0, topRequesterLimit);
     }
 
     type Agg = {
@@ -330,44 +338,44 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     }
 
     const totalScope = scopedTicketsForRequesters.length || 1;
-    return Array.from(map.values())
+    const sorted = Array.from(map.values())
       .sort(
         (a, b) =>
           b.totalSubmittedCount - a.totalSubmittedCount ||
           b.resolvedCount - a.resolvedCount ||
           a.requesterName.localeCompare(b.requesterName)
-      )
-      .slice(0, 10)
-      .map((r) => {
-        const sortedTags = Array.from(r.tagCounts.values())
-          .sort((a, b) => b.count - a.count)
-          .slice(0, 5)
-          .map((t) => ({
-            tagName: t.tagName,
-            color: report.tagColors[t.tagName.toLowerCase()],
-            count: t.count,
-            sharePct: Math.round((t.count / r.totalSubmittedCount) * 1000) / 10,
-          }));
-        const topCat =
-          Array.from(r.catCounts.values()).sort((a, b) => b.count - a.count)[0]?.category || '';
-        return {
-          requesterKey: r.requesterKey,
-          requesterId: r.requesterKey,
-          requesterName: r.requesterName,
-          email: r.email,
-          department: r.department,
-          isUnspecifiedDept: r.isUnspecifiedDept,
-          totalSubmittedCount: r.totalSubmittedCount,
-          shareOfAllPct: Math.round((r.totalSubmittedCount / totalScope) * 1000) / 10,
-          resolvedCount: r.resolvedCount,
-          activeCount: r.activeCount,
-          topProblemTag: sortedTags[0] || null,
-          topTags: sortedTags,
-          topCategory: topCat,
-          sampleTicketIds: r.sampleTicketIds,
-        };
-      });
-  }, [report, topReqScope, selectedDepartments, scopedTicketsForRequesters]);
+      );
+
+    return applyLimit(sorted).map((r) => {
+      const sortedTags = Array.from(r.tagCounts.values())
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5)
+        .map((t) => ({
+          tagName: t.tagName,
+          color: report.tagColors[t.tagName.toLowerCase()],
+          count: t.count,
+          sharePct: Math.round((t.count / r.totalSubmittedCount) * 1000) / 10,
+        }));
+      const topCat =
+        Array.from(r.catCounts.values()).sort((a, b) => b.count - a.count)[0]?.category || '';
+      return {
+        requesterKey: r.requesterKey,
+        requesterId: r.requesterKey,
+        requesterName: r.requesterName,
+        email: r.email,
+        department: r.department,
+        isUnspecifiedDept: r.isUnspecifiedDept,
+        totalSubmittedCount: r.totalSubmittedCount,
+        shareOfAllPct: Math.round((r.totalSubmittedCount / totalScope) * 1000) / 10,
+        resolvedCount: r.resolvedCount,
+        activeCount: r.activeCount,
+        topProblemTag: sortedTags[0] || null,
+        topTags: sortedTags,
+        topCategory: topCat,
+        sampleTicketIds: r.sampleTicketIds,
+      };
+    });
+  }, [report, topReqScope, selectedDepartments, scopedTicketsForRequesters, topRequesterLimit]);
 
   // Access Follow-Up Tags ranking computed for either whole scope or specifically Top 10 Requesters' tickets
   const displayedAccessIssueTags = useMemo(() => {
@@ -540,7 +548,11 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     for (const req of top10Requesters) {
       lines.push(
         [
-          isEn ? 'Top 10 Requesters' : '۱۰ کاربر پرتیکت',
+          isEn
+            ? `Top ${topRequesterLimit > 0 ? topRequesterLimit : 'All'} Requesters`
+            : topRequesterLimit > 0
+            ? `${fmt(topRequesterLimit)} کاربر پرتیکت`
+            : 'همه کاربران پرتیکت',
           req.requesterName,
           formatDeptLabel(req.department, req.isUnspecifiedDept),
           req.totalSubmittedCount,
@@ -741,7 +753,13 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     }</th><th class="num">${isEn ? 'Active' : 'باز'}</th><th>${
       isEn ? 'Top Access Tag' : 'بیشترین مشکل (پیگیری دسترسی)'
     }</th></tr></thead><tbody>${deptRowsHtml}</tbody></table></div>
-  <h2>${isEn ? 'Top 10 Requesters & Primary Problem (Access Follow-Up)' : '۱۰ نفری که بیشترین تیکت را زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)'}</h2>
+  <h2>${
+    isEn
+      ? `Top ${topRequesterLimit > 0 ? topRequesterLimit : 'All'} Requesters & Primary Problem (Access Follow-Up)`
+      : topRequesterLimit > 0
+      ? `${fmt(topRequesterLimit)} نفری که بیشترین تیکت را زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)`
+      : 'همه کاربرانی که تیکت زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)'
+  }</h2>
   <div class="tbl-wrap"><table><thead><tr><th class="num">#</th><th>${isEn ? 'Requester' : 'کاربر'}</th><th>${
       isEn ? 'Department' : 'دپارتمان'
     }</th><th class="num">${isEn ? 'Tickets' : 'تعداد'}</th><th class="num">${
@@ -1797,7 +1815,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
 
           {/* SECTION 3 & 4: Top 10 Requesters + Access Follow-Up Problems */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            {/* Top 10 Requesters & Primary Problem (7 cols on XL) */}
+            {/* Top-N Requesters & Primary Problem (7 cols on XL) */}
             <div className={`xl:col-span-7 rounded-xl border overflow-hidden ${surfaceBg}`}>
               <div className="px-4 py-3.5 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1805,52 +1823,100 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                   <div>
                     <h3 className={`text-sm font-bold ${textPrimary}`}>
                       {isEn
-                        ? 'Top 10 Requesters & Their Primary Issues (Access Follow-Up)'
-                        : '۱۰ نفری که بیشترین تیکت را زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)'}
+                        ? topRequesterLimit > 0
+                          ? `Top ${topRequesterLimit} Requesters & Their Primary Issues (Access Follow-Up)`
+                          : `All Requesters (${top10Requesters.length}) & Their Primary Issues (Access Follow-Up)`
+                        : topRequesterLimit > 0
+                        ? `${fmt(topRequesterLimit)} نفری که بیشترین تیکت را زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)`
+                        : `فهرست کامل کاربران پرتیکت (${fmt(top10Requesters.length)} نفر) و بیشترین مشکل (پیگیری دسترسی)`}
                     </h3>
                     <p className={`text-[11px] ${textMuted}`}>
                       {isEn
-                        ? 'Ranked by ticket count submitted in range; primary problem is derived from Access Follow-Up tags.'
-                        : 'رتبه‌بندی ۱۰ کاربر پرتیکت در بازه زمانی به همراه دپارتمان، تعداد تیکت و بیشترین مشکل استخراج‌شده از تگ‌های پیگیری دسترسی.'}
+                        ? `Showing top ${top10Requesters.length} submitters in range; primary problem is derived from Access Follow-Up tags.`
+                        : `نمایش ${fmt(top10Requesters.length)} کاربر پرتیکت در بازه زمانی به همراه دپارتمان، تعداد تیکت و بیشترین مشکل از تگ‌های پیگیری دسترسی.`}
                     </p>
                   </div>
                 </div>
 
-                {selectedDepartments.length > 0 && (
-                  <div
-                    className={`inline-flex rounded-lg border p-0.5 text-[11px] ${
-                      isLightMode
-                        ? 'bg-slate-100 border-slate-200'
-                        : 'bg-slate-950 border-slate-800'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setTopReqScope('all')}
-                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
-                        topReqScope === 'all'
-                          ? 'bg-teal-600 text-white'
-                          : textMuted
-                      }`}
-                    >
-                      {isEn ? 'All Depts' : 'کل سازمان'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTopReqScope('selected_depts')}
-                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
-                        topReqScope === 'selected_depts'
-                          ? 'bg-sky-600 text-white'
-                          : textMuted
-                      }`}
-                    >
-                      {isEn ? 'Selected Depts' : 'دپارتمان‌های منتخب'}
-                    </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Configurable Top-N Presets & Custom Count */}
+                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                    <span className={textMuted}>{isEn ? 'Count:' : 'تعداد:'}</span>
+                    {[10, 25, 50, 100, 0].map((n) => {
+                      const active = topRequesterLimit === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setTopRequesterLimit(n)}
+                          className={`px-2 py-1 rounded-md border font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-teal-600 text-white border-teal-600'
+                              : isLightMode
+                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {n === 0 ? (isEn ? 'All' : 'همه') : fmt(n)}
+                        </button>
+                      );
+                    })}
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={topRequesterLimit === 0 ? '' : topRequesterLimit}
+                      placeholder={isEn ? 'Custom' : 'دلخواه'}
+                      aria-label={isEn ? 'Custom top requester count' : 'تعداد دلخواه کاربران پرتیکت'}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (!raw) {
+                          setTopRequesterLimit(0);
+                          return;
+                        }
+                        const val = Math.max(1, Math.min(1000, Math.floor(Number(raw) || 10)));
+                        setTopRequesterLimit(val);
+                      }}
+                      className={`w-16 px-2 py-1 rounded-md text-xs font-mono tabular-nums ${inputCls}`}
+                    />
                   </div>
-                )}
+
+                  {selectedDepartments.length > 0 && (
+                    <div
+                      className={`inline-flex rounded-lg border p-0.5 text-[11px] ${
+                        isLightMode
+                          ? 'bg-slate-100 border-slate-200'
+                          : 'bg-slate-950 border-slate-800'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setTopReqScope('all')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                          topReqScope === 'all'
+                            ? 'bg-teal-600 text-white'
+                            : textMuted
+                        }`}
+                      >
+                        {isEn ? 'All Depts' : 'کل سازمان'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTopReqScope('selected_depts')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                          topReqScope === 'selected_depts'
+                            ? 'bg-sky-600 text-white'
+                            : textMuted
+                        }`}
+                      >
+                        {isEn ? 'Selected Depts' : 'دپارتمان‌های منتخب'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto max-h-[580px] overflow-y-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr
@@ -1980,8 +2046,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                     <p className={`text-[11px] ${textMuted}`}>
                       {issuesScope === 'top10'
                         ? isEn
-                          ? 'Issues specifically submitted by the Top 10 Requesters.'
-                          : 'فقط مشکلات و تگ‌های پیگیری دسترسی در تیکت‌های ۱۰ نفر اول.'
+                          ? `Issues specifically submitted by the displayed Top ${top10Requesters.length} Requesters.`
+                          : `فقط مشکلات و تگ‌های پیگیری دسترسی در تیکت‌های ${fmt(top10Requesters.length)} نفر نمایش‌داده‌شده.`
                         : isEn
                         ? 'Top Access Follow-Up tags across the active date & department scope.'
                         : 'فراوانی تگ‌های پیگیری دسترسی در بازه و دپارتمان‌های منتخب.'}
@@ -2012,7 +2078,11 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                       issuesScope === 'top10' ? 'bg-sky-600 text-white' : textMuted
                     }`}
                   >
-                    {isEn ? 'Top 10 Only' : 'فقط ۱۰ نفر اول'}
+                    {isEn
+                      ? `Top ${topRequesterLimit > 0 ? top10Requesters.length : 'All'} Only`
+                      : topRequesterLimit > 0
+                      ? `فقط ${fmt(top10Requesters.length)} نفر اول`
+                      : 'فقط کاربران جدول'}
                   </button>
                 </div>
               </div>

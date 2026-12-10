@@ -4243,7 +4243,7 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
         b.resolvedCount - a.resolvedCount ||
         a.requesterName.localeCompare(b.requesterName)
     )
-    .slice(0, 10)
+    .slice(0, 500)
     .map((r) => {
       const sortedTags = Array.from(r.tagCounts.values())
         .sort((a, b) => b.count - a.count || a.tagName.localeCompare(b.tagName))
