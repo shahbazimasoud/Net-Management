@@ -1777,7 +1777,9 @@ export async function collectHomeDashboardTelemetry(params: {
         string,
         {
           enrichLevel: SdpCompetitiveEnrichLevel;
+          hasAllTime: boolean;
           minDateMs: number | null;
+          targetPerTechCloseCount: number;
         }
       >();
       const rankLevel: Record<SdpCompetitiveEnrichLevel, number> = {
@@ -1804,15 +1806,32 @@ export async function collectHomeDashboardTelemetry(params: {
 
         const defaultTf = resolveDefaultSdpCompetitiveTimeframe(w.widgetId);
         const win = resolveSdpCompetitiveWindow(w.sdpTimeframe || defaultTf);
+        const wRecentCount =
+          w.widgetId === 'sdp_resolution_speed'
+            ? Math.min(100, Math.max(25, Math.round(Number(w.sdpRecentTicketCount) || 20) + 5))
+            : 25;
+
         const cur = batchPlan.get(matched.id);
         if (!cur) {
-          batchPlan.set(matched.id, { enrichLevel: wLevel, minDateMs: win.minDateMs });
+          batchPlan.set(matched.id, {
+            enrichLevel: wLevel,
+            hasAllTime: win.minDateMs === null,
+            minDateMs: win.minDateMs,
+            targetPerTechCloseCount: wRecentCount,
+          });
         } else {
           if (rankLevel[wLevel] > rankLevel[cur.enrichLevel]) {
             cur.enrichLevel = wLevel;
           }
-          if (win.minDateMs !== null) {
-            cur.minDateMs = cur.minDateMs === null ? win.minDateMs : Math.min(cur.minDateMs, win.minDateMs);
+          if (wRecentCount > cur.targetPerTechCloseCount) {
+            cur.targetPerTechCloseCount = wRecentCount;
+          }
+          if (win.minDateMs === null) {
+            cur.hasAllTime = true;
+            cur.minDateMs = null;
+          } else if (!cur.hasAllTime) {
+            cur.minDateMs =
+              cur.minDateMs === null ? win.minDateMs : Math.min(cur.minDateMs, win.minDateMs);
           }
         }
       }
@@ -1823,12 +1842,13 @@ export async function collectHomeDashboardTelemetry(params: {
             const dataset = await withCollectorTimeout(
               fetchSdpCompetitiveDataset({
                 connectorId: cid,
-                minDateMs: plan.minDateMs,
+                minDateMs: plan.hasAllTime ? null : plan.minDateMs,
                 maxDateMs: null,
                 enrichLevel: plan.enrichLevel,
+                targetPerTechCloseCount: plan.targetPerTechCloseCount,
                 forceRefresh,
               }),
-              30_000,
+              36_000,
               'ManageEngine ServiceDesk Plus technician performance telemetry request timed out.',
               'زمان دریافت آمار عملکرد کارشناسان از ManageEngine ServiceDesk Plus به پایان رسید.'
             );

@@ -808,10 +808,14 @@ function extractConversationRawText(c: any): string {
 function classifyStatusBucket(statusName: string, stopTimer?: boolean): SdpStatusBucket {
   const s = statusName.trim().toLowerCase();
   if (!s) return 'other';
-  if (/(close|closed|cancel|cancelled|canceled|reject|rejected|بسته|لغو)/i.test(s)) {
+  if (/(close|closed|cancel|cancelled|canceled|reject|rejected|بسته|لغو|رد[\s\u200c]*شد)/i.test(s)) {
     return 'closed';
   }
-  if (/(resolv|resolved|complete|completed|done|حل شده|رفع شده)/i.test(s)) {
+  if (
+    /(resolv|resolved|complete|completed|done|finish|solve|حل[\s\u200c]*شد|رفع[\s\u200c]*شد|مرتفع|تکمیل|خاتمه|پایان[\s\u200c]*یافت|انجام[\s\u200c]*شد)/i.test(
+      s
+    )
+  ) {
     return 'resolved';
   }
   if (/(hold|pending|wait|waiting|paused|تعلیق|انتظار|توقف)/i.test(s) || stopTimer) {
@@ -11652,6 +11656,7 @@ const competitiveDatasetCache = new Map<
   string,
   { expiresAt: number; dataset: SdpCompetitiveDataset }
 >();
+const competitiveDatasetInFlight = new Map<string, Promise<SdpCompetitiveDataset>>();
 const COMPETITIVE_DATASET_TTL_MS = 25_000;
 
 export function resolveSdpCompetitiveWindow(
@@ -11687,9 +11692,9 @@ export async function fetchSdpCompetitiveDataset(params: {
   minDateMs: number | null;
   maxDateMs: number | null;
   enrichLevel: SdpCompetitiveEnrichLevel;
+  targetPerTechCloseCount?: number;
   forceRefresh?: boolean;
 }): Promise<SdpCompetitiveDataset> {
-  const startedAt = Date.now();
   const connectors = await listAvailableSdpConnectors();
   const connector = connectors.find(
     (c) => c.id === params.connectorId || c.slug === params.connectorId
@@ -11722,207 +11727,225 @@ export async function fetchSdpCompetitiveDataset(params: {
     }
   }
 
-  const warnings: string[] = [];
-  const rawRequests: any[] = [];
-  const seenIds = new Set<string>();
-  let totalAvailableInSdp = 0;
-  let truncated = false;
+  const inFlightKey = `${cacheBucket}::${params.enrichLevel}::${params.targetPerTechCloseCount ?? 30}::${Boolean(
+    params.forceRefresh
+  )}`;
+  const existingInFlight = competitiveDatasetInFlight.get(inFlightKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-  const isDateBounded = params.minDateMs !== null;
-  const minScanForAll = 500;
-  const maxScanTickets = isDateBounded ? 3500 : 1000;
-  const pageSize = 100;
-  const maxPages = Math.ceil(maxScanTickets / pageSize);
-  const OVERALL_DEADLINE_MS = params.enrichLevel === 'none' ? 18_000 : 28_000;
-  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+  const runPromise = (async (): Promise<SdpCompetitiveDataset> => {
+    const startedAt = Date.now();
+    const warnings: string[] = [];
+    const rawRequests: any[] = [];
+    const seenIds = new Set<string>();
+    let totalAvailableInSdp = 0;
+    let truncated = false;
 
-  type ScanMode = 'updated_desc' | 'created_desc' | 'minimal' | 'bare';
-  const runRequestsPage = async (mode: ScanMode, startIndex: number, timeoutMs: number) => {
-    const query =
-      mode === 'updated_desc'
-        ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
-            sort_field: 'last_updated_time',
-            sort_order: 'desc',
-          })
-        : mode === 'created_desc'
-        ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
-            sort_field: 'created_time',
-            sort_order: 'desc',
-          })
-        : mode === 'minimal'
-        ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
-          })
-        : undefined;
+    const isDateBounded = params.minDateMs !== null;
+    const minScanForAll = 500;
+    const maxScanTickets = isDateBounded ? 2500 : 1000;
+    const pageSize = 100;
+    const maxPages = Math.ceil(maxScanTickets / pageSize);
+    const OVERALL_DEADLINE_MS = params.enrichLevel === 'none' ? 18_000 : 33_000;
+    const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
 
-    return invokeExternalApiConnector<any>(connector.id, {
-      method: 'GET',
-      relativePath: '/api/v3/requests',
-      ...(query ? { query } : {}),
-      headers: { Accept: SDP_ACCEPT_HEADER },
-      timeoutMs,
-    });
-  };
+    type ScanMode = 'updated_desc' | 'created_desc' | 'minimal' | 'bare';
+    const runRequestsPage = async (mode: ScanMode, startIndex: number, timeoutMs: number) => {
+      const query =
+        mode === 'updated_desc'
+          ? buildSdpInputQuery({
+              row_count: pageSize,
+              start_index: startIndex,
+              sort_field: 'last_updated_time',
+              sort_order: 'desc',
+            })
+          : mode === 'created_desc'
+          ? buildSdpInputQuery({
+              row_count: pageSize,
+              start_index: startIndex,
+              sort_field: 'created_time',
+              sort_order: 'desc',
+            })
+          : mode === 'minimal'
+          ? buildSdpInputQuery({
+              row_count: pageSize,
+              start_index: startIndex,
+            })
+          : undefined;
 
-  const shouldFallback = (resp: InvokeExternalApiResponse<any>): boolean => {
-    if (!resp.ok) {
-      return [400, 404, 406, 412, 415].includes(resp.httpCode);
+      return invokeExternalApiConnector<any>(connector.id, {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        ...(query ? { query } : {}),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs,
+      });
+    };
+
+    const shouldFallback = (resp: InvokeExternalApiResponse<any>): boolean => {
+      if (!resp.ok) {
+        return [400, 404, 406, 412, 415].includes(resp.httpCode);
+      }
+      const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+      return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
+    };
+
+    let activeMode: ScanMode = 'updated_desc';
+    let firstResp: InvokeExternalApiResponse<any> | null = null;
+    try {
+      for (const mode of ['updated_desc', 'created_desc', 'minimal', 'bare'] as ScanMode[]) {
+        const resp = await runRequestsPage(mode, 1, 9500);
+        firstResp = resp;
+        activeMode = mode;
+        if (resp.ok && !extractSdpResponseError(resp.data, resp.httpCode, resp.rawText) && resp.data) {
+          break;
+        }
+        if (!shouldFallback(resp)) break;
+      }
+    } catch (err: any) {
+      throw classifySdpConnectionError(err, connector.baseUrl);
     }
-    const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
-    return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
-  };
 
-  let activeMode: ScanMode = 'updated_desc';
-  let firstResp: InvokeExternalApiResponse<any> | null = null;
-  try {
-    for (const mode of ['updated_desc', 'created_desc', 'minimal', 'bare'] as ScanMode[]) {
-      const resp = await runRequestsPage(mode, 1, 9500);
-      firstResp = resp;
-      activeMode = mode;
-      if (resp.ok && !extractSdpResponseError(resp.data, resp.httpCode, resp.rawText) && resp.data) {
+    const firstErr = firstResp
+      ? extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText)
+      : 'Empty response';
+    if (!firstResp || !firstResp.ok || firstErr || !firstResp.data) {
+      throw buildSdpResponseFailure(
+        firstResp as InvokeExternalApiResponse<any>,
+        connector.baseUrl,
+        'Failed to load ServiceDesk Plus tickets for dashboard widget',
+        'خطای دریافت تیکت‌های ServiceDesk Plus برای ویجت داشبورد',
+        connector.authType
+      );
+    }
+
+    const firstRows: any[] = Array.isArray(firstResp.data.requests)
+      ? firstResp.data.requests
+      : firstResp.data.request
+      ? [firstResp.data.request]
+      : [];
+    const firstInfo = firstResp.data.list_info || {};
+    totalAvailableInSdp = Number(firstInfo.total_count ?? firstRows.length) || firstRows.length;
+
+    const extractRowLastTouchMs = (r: any): number | null => {
+      const upd = parseSdpTimestamp(
+        r?.last_updated_time ?? r?.responded_time ?? r?.resolved_time ?? r?.created_time
+      ).ms;
+      return upd;
+    };
+
+    let pageNewestTouch: number | null = null;
+    for (const r of firstRows) {
+      const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+      if (!rid || seenIds.has(rid)) continue;
+      seenIds.add(rid);
+      rawRequests.push(r);
+      const touch = extractRowLastTouchMs(r);
+      if (touch && (pageNewestTouch === null || touch > pageNewestTouch)) {
+        pageNewestTouch = touch;
+      }
+    }
+
+    let hasMore =
+      activeMode !== 'bare' &&
+      (Boolean(firstInfo.has_more_rows) ||
+        (firstRows.length >= pageSize && rawRequests.length < maxScanTickets));
+
+    if (
+      activeMode === 'updated_desc' &&
+      isDateBounded &&
+      params.minDateMs !== null &&
+      rawRequests.length >= minScanForAll &&
+      pageNewestTouch !== null &&
+      pageNewestTouch < params.minDateMs - 86_400_000
+    ) {
+      hasMore = false;
+    }
+
+    const SCAN_STOP_AT = startedAt + (params.enrichLevel === 'none' ? 12_500 : 14_000);
+    const PAGE_BATCH = 4;
+    let nextPage = 2;
+
+    while (nextPage <= maxPages && hasMore && rawRequests.length < maxScanTickets) {
+      if (Date.now() > SCAN_STOP_AT || Date.now() > deadlineAt - 8000) {
+        truncated = true;
         break;
       }
-      if (!shouldFallback(resp)) break;
+
+      const batchPages: number[] = [];
+      for (let b = 0; b < PAGE_BATCH && nextPage <= maxPages; b++, nextPage++) {
+        batchPages.push(nextPage);
+      }
+
+      const fetchPageWithRetry = async (pg: number) => {
+        const startIndex = (pg - 1) * pageSize + 1;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const pResp = await runRequestsPage(activeMode, startIndex, 9000);
+            if (pResp && pResp.ok && Array.isArray(pResp.data?.requests)) {
+              return { pg, pResp };
+            }
+          } catch {
+            // Retry once on transient timeout/socket error
+          }
+          if (Date.now() > SCAN_STOP_AT) break;
+        }
+        return { pg, pResp: null as InvokeExternalApiResponse<any> | null };
+      };
+
+      const batchResults = await Promise.all(batchPages.map((pg) => fetchPageWithRetry(pg)));
+
+      let batchStopped = false;
+      for (const { pResp } of batchResults) {
+        if (!pResp || !pResp.ok || !Array.isArray(pResp.data?.requests)) {
+          hasMore = false;
+          batchStopped = true;
+          truncated = true;
+          continue;
+        }
+        const rows = pResp.data.requests;
+        let added = 0;
+        let batchPageNewestTouch: number | null = null;
+        for (const r of rows) {
+          const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+          if (!rid || seenIds.has(rid)) continue;
+          seenIds.add(rid);
+          rawRequests.push(r);
+          added++;
+          const touch = extractRowLastTouchMs(r);
+          if (touch && (batchPageNewestTouch === null || touch > batchPageNewestTouch)) {
+            batchPageNewestTouch = touch;
+          }
+          if (rawRequests.length >= maxScanTickets) break;
+        }
+        const pInfo = pResp.data.list_info || {};
+        const pageHasMore = added > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+        if (!pageHasMore) {
+          hasMore = false;
+          batchStopped = true;
+          break;
+        }
+        if (
+          activeMode === 'updated_desc' &&
+          isDateBounded &&
+          params.minDateMs !== null &&
+          rawRequests.length >= minScanForAll &&
+          batchPageNewestTouch !== null &&
+          batchPageNewestTouch < params.minDateMs - 86_400_000
+        ) {
+          hasMore = false;
+          batchStopped = true;
+          break;
+        }
+      }
+      if (batchStopped) break;
     }
-  } catch (err: any) {
-    throw classifySdpConnectionError(err, connector.baseUrl);
-  }
 
-  const firstErr = firstResp
-    ? extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText)
-    : 'Empty response';
-  if (!firstResp || !firstResp.ok || firstErr || !firstResp.data) {
-    throw buildSdpResponseFailure(
-      firstResp as InvokeExternalApiResponse<any>,
-      connector.baseUrl,
-      'Failed to load ServiceDesk Plus tickets for dashboard widget',
-      'خطای دریافت تیکت‌های ServiceDesk Plus برای ویجت داشبورد',
-      connector.authType
-    );
-  }
-
-  const firstRows: any[] = Array.isArray(firstResp.data.requests)
-    ? firstResp.data.requests
-    : firstResp.data.request
-    ? [firstResp.data.request]
-    : [];
-  const firstInfo = firstResp.data.list_info || {};
-  totalAvailableInSdp = Number(firstInfo.total_count ?? firstRows.length) || firstRows.length;
-
-  const extractRowLastTouchMs = (r: any): number | null => {
-    const upd = parseSdpTimestamp(
-      r?.last_updated_time ?? r?.responded_time ?? r?.resolved_time ?? r?.created_time
-    ).ms;
-    return upd;
-  };
-
-  let pageNewestTouch: number | null = null;
-  for (const r of firstRows) {
-    const rid = String(r?.id ?? r?.workorderid ?? '').trim();
-    if (!rid || seenIds.has(rid)) continue;
-    seenIds.add(rid);
-    rawRequests.push(r);
-    const touch = extractRowLastTouchMs(r);
-    if (touch && (pageNewestTouch === null || touch > pageNewestTouch)) {
-      pageNewestTouch = touch;
-    }
-  }
-
-  let hasMore =
-    activeMode !== 'bare' &&
-    (Boolean(firstInfo.has_more_rows) ||
-      (firstRows.length >= pageSize && rawRequests.length < maxScanTickets));
-
-  if (
-    activeMode === 'updated_desc' &&
-    isDateBounded &&
-    params.minDateMs !== null &&
-    rawRequests.length >= minScanForAll &&
-    pageNewestTouch !== null &&
-    pageNewestTouch < params.minDateMs - 86_400_000
-  ) {
-    hasMore = false;
-  }
-
-  const SCAN_STOP_AT = startedAt + (params.enrichLevel === 'none' ? 12_500 : 16_500);
-  const PAGE_BATCH = 3;
-  let nextPage = 2;
-
-  while (nextPage <= maxPages && hasMore && rawRequests.length < maxScanTickets) {
-    if (Date.now() > SCAN_STOP_AT || Date.now() > deadlineAt - 6000) {
+    if (totalAvailableInSdp > rawRequests.length && hasMore) {
       truncated = true;
-      break;
     }
-
-    const batchPages: number[] = [];
-    for (let b = 0; b < PAGE_BATCH && nextPage <= maxPages; b++, nextPage++) {
-      batchPages.push(nextPage);
-    }
-
-    const batchResults = await Promise.all(
-      batchPages.map(async (pg) => {
-        try {
-          const pResp = await runRequestsPage(activeMode, (pg - 1) * pageSize + 1, 6500);
-          return { pg, pResp };
-        } catch {
-          return { pg, pResp: null };
-        }
-      })
-    );
-
-    let batchStopped = false;
-    for (const { pResp } of batchResults) {
-      if (!pResp || !pResp.ok || !Array.isArray(pResp.data?.requests)) {
-        hasMore = false;
-        batchStopped = true;
-        break;
-      }
-      const rows = pResp.data.requests;
-      let added = 0;
-      let batchPageNewestTouch: number | null = null;
-      for (const r of rows) {
-        const rid = String(r?.id ?? r?.workorderid ?? '').trim();
-        if (!rid || seenIds.has(rid)) continue;
-        seenIds.add(rid);
-        rawRequests.push(r);
-        added++;
-        const touch = extractRowLastTouchMs(r);
-        if (touch && (batchPageNewestTouch === null || touch > batchPageNewestTouch)) {
-          batchPageNewestTouch = touch;
-        }
-        if (rawRequests.length >= maxScanTickets) break;
-      }
-      const pInfo = pResp.data.list_info || {};
-      const pageHasMore = added > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
-      if (!pageHasMore) {
-        hasMore = false;
-        batchStopped = true;
-        break;
-      }
-      if (
-        activeMode === 'updated_desc' &&
-        isDateBounded &&
-        params.minDateMs !== null &&
-        rawRequests.length >= minScanForAll &&
-        batchPageNewestTouch !== null &&
-        batchPageNewestTouch < params.minDateMs - 86_400_000
-      ) {
-        hasMore = false;
-        batchStopped = true;
-        break;
-      }
-    }
-    if (batchStopped) break;
-  }
-
-  if (totalAvailableInSdp > rawRequests.length && hasMore) {
-    truncated = true;
-  }
 
   const catalogs = await fetchSdpCatalogsCached(
     connector.id,
@@ -11977,7 +12000,9 @@ export async function fetchSdpCompetitiveDataset(params: {
     rawById.set(item.id, r);
     normalizedItems.push(item);
 
-    const resolvedTs = parseSdpTimestamp(r?.resolved_time ?? r?.completed_time ?? r?.closed_time).ms;
+    const resolvedTs = parseSdpTimestamp(
+      r?.resolved_time ?? r?.completed_time ?? r?.closed_time ?? r?.resolution?.submitted_on
+    ).ms;
     if (resolvedTs) resolvedMap.set(item.id, resolvedTs);
 
     const respondedTs = parseSdpTimestamp(
@@ -12095,245 +12120,355 @@ export async function fetchSdpCompetitiveDataset(params: {
     }
   }
 
-  // Selective bounded enrichment for recent/relevant tickets missing exact resolved_time/first_response/reopen history
-  if (params.enrichLevel !== 'none' && Date.now() < deadlineAt - 2200) {
-    const ENRICH_END = deadlineAt - 1200;
-    const candidates = normalizedItems
-      .filter((tk) => {
-        if (params.minDateMs !== null) {
-          const touch = tk.lastUpdatedAtMs || tk.createdAtMs || 0;
-          if (touch < params.minDateMs - 86_400_000) return false;
-        }
-        const needResolved = tk.status.isClosed && !resolvedMap.has(tk.id);
-        const needFirstResp = !firstRespMap.has(tk.id);
-        const needHistory = params.enrichLevel === 'reopen' && !reopenMap.has(tk.id);
-        const freshness = ticketCacheFreshness.get(tk.id);
-        if (freshness?.fresh) {
-          if (params.enrichLevel !== 'reopen' || freshness.hasHistory || !needHistory) {
-            return false;
+    // Selective Two-Phase Deterministic Enrichment:
+    // Phase 1: Closed-ticket resolution timing FIRST (fair round-robin across technicians, no /history overhead)
+    // Phase 2: Open-ticket first-response & reopen history within remaining budget
+    if (params.enrichLevel !== 'none' && Date.now() < deadlineAt - 1800) {
+      const ENRICH_END = deadlineAt - 900;
+      const compareNumIdDesc = (aId: string, bId: string): number => {
+        const na = Number(aId);
+        const nb = Number(bId);
+        if (Number.isFinite(na) && Number.isFinite(nb) && nb !== na) return nb - na;
+        return bId.localeCompare(aId);
+      };
+
+      const unenrichedClosed = normalizedItems
+        .filter((tk) => {
+          if (!tk.status.isClosed || resolvedMap.has(tk.id)) return false;
+          if (params.minDateMs !== null) {
+            const touch = tk.lastUpdatedAtMs || tk.createdAtMs || 0;
+            if (touch < params.minDateMs - 86_400_000) return false;
           }
-        }
-        return needResolved || needFirstResp || needHistory;
-      })
-      .sort((a, b) => {
-        const aNeedRes = a.status.isClosed && !resolvedMap.has(a.id) ? 0 : 1;
-        const bNeedRes = b.status.isClosed && !resolvedMap.has(b.id) ? 0 : 1;
-        if (aNeedRes !== bNeedRes) return aNeedRes - bNeedRes;
-        const tA = a.lastUpdatedAtMs || a.createdAtMs || 0;
-        const tB = b.lastUpdatedAtMs || b.createdAtMs || 0;
-        if (tB !== tA) return tB - tA;
-        return a.id.localeCompare(b.id);
-      })
-      .slice(0, params.enrichLevel === 'reopen' ? 120 : 80);
+          return !ticketCacheFreshness.get(tk.id)?.fresh;
+        })
+        .sort((a, b) => {
+          const tA = a.lastUpdatedAtMs || a.createdAtMs || 0;
+          const tB = b.lastUpdatedAtMs || b.createdAtMs || 0;
+          if (tB !== tA) return tB - tA;
+          return compareNumIdDesc(a.id, b.id);
+        });
 
-    const CLOSED_RE =
-      /(resolv|close|complet|done|cancel|finish|solve|حل|مرتفع|بسته|تکمیل|انجام\s*شده|خاتمه|پایان|لغو)/i;
-    const OPEN_RE =
-      /(open|reopen|progress|work|assign|hold|pending|wait|active|new|باز|بازگشایی|جریان|اقدام|تعلیق|انتظار|ارجاع|پیگیری|جدید|مجدد|فعال)/i;
-    const REOPEN_RE = /reopen|بازگشایی/i;
+      // Interleave closed tickets round-robin across technicians so every technician's newest N are covered on Refresh #1
+      const targetPerTech = Math.min(80, Math.max(30, params.targetPerTechCloseCount ?? 30));
+      const closedByTech = new Map<string, SdpTicketItem[]>();
+      for (const tk of unenrichedClosed) {
+        const techKey = tk.technician.isUnassigned
+          ? '__unassigned__'
+          : normalizeTechIdentityKey(tk.technician.name) || tk.technician.id;
+        const bucket = closedByTech.get(techKey);
+        if (bucket) bucket.push(tk);
+        else closedByTech.set(techKey, [tk]);
+      }
 
-    let idx = 0;
-    const worker = async () => {
-      while (idx < candidates.length && Date.now() < ENRICH_END) {
-        const tk = candidates[idx++];
-        if (!tk) break;
-        const encodedId = encodeURIComponent(tk.id);
-        let gotDetailOk = false;
-        let gotHistoryOk = false;
-        try {
-          if ((tk.status.isClosed && !resolvedMap.has(tk.id)) || !firstRespMap.has(tk.id)) {
-            const detResp = await invokeExternalApiConnector<any>(connector.id, {
-              method: 'GET',
-              relativePath: `/api/v3/requests/${encodedId}`,
-              headers: { Accept: SDP_ACCEPT_HEADER },
-              timeoutMs: Math.min(3000, Math.max(1200, ENRICH_END - Date.now())),
-            }).catch(() => null);
-            const rawDet = detResp?.ok ? detResp.data?.request : null;
-            if (rawDet) {
-              gotDetailOk = true;
-              const rMs = parseSdpTimestamp(
-                rawDet?.resolved_time ?? rawDet?.completed_time ?? rawDet?.closed_time
-              ).ms;
-              if (rMs) resolvedMap.set(tk.id, rMs);
-              const frMs = parseSdpTimestamp(
-                rawDet?.responded_time ?? rawDet?.first_response_time ?? rawDet?.responded_date
-              ).ms;
-              if (frMs) firstRespMap.set(tk.id, frMs);
-              const reTs = parseSdpTimestamp(rawDet?.reopened_time).ms;
-              const reCnt = Number(rawDet?.reopen_count || 0) || 0;
-              if (
-                rawDet?.is_reopened === true ||
-                String(rawDet?.is_reopened || '').toLowerCase() === 'true' ||
-                reCnt > 0 ||
-                Boolean(rawDet?.reopened_time)
-              ) {
-                reopenMap.set(tk.id, {
-                  isReopened: true,
-                  count: Math.max(1, reCnt),
-                  reopenedAtMs: reTs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs,
-                });
-              }
+      const techBuckets = Array.from(closedByTech.values());
+      const phase1Ordered: SdpTicketItem[] = [];
+      const phase1Seen = new Set<string>();
+      for (let round = 0; round < targetPerTech; round++) {
+        let addedInRound = false;
+        for (const bucket of techBuckets) {
+          if (round < bucket.length) {
+            const tk = bucket[round];
+            if (!phase1Seen.has(tk.id)) {
+              phase1Seen.add(tk.id);
+              phase1Ordered.push(tk);
+              addedInRound = true;
             }
-          } else {
-            gotDetailOk = true;
           }
+        }
+        if (!addedInRound || phase1Ordered.length >= 320) break;
+      }
+      if (phase1Ordered.length < 320) {
+        for (const tk of unenrichedClosed) {
+          if (!phase1Seen.has(tk.id)) {
+            phase1Seen.add(tk.id);
+            phase1Ordered.push(tk);
+            if (phase1Ordered.length >= 320) break;
+          }
+        }
+      }
 
-          if (params.enrichLevel === 'reopen' && !reopenMap.has(tk.id) && Date.now() < ENRICH_END - 500) {
-            const suffix = probeState.historySuffix || 'history';
-            const hResp = await fetchSdpGetWithFallback(
-              connector.id,
-              `/api/v3/requests/${encodedId}/${suffix}`,
-              60,
-              Math.min(2800, Math.max(1100, ENRICH_END - Date.now()))
-            ).catch(() => null);
-            if (hResp?.ok && hResp.data) {
-              gotHistoryOk = true;
-              const rows: any[] =
-                (Array.isArray(hResp.data?.history) ? hResp.data.history : null) ??
-                (Array.isArray(hResp.data?.histories) ? hResp.data.histories : null) ??
-                (Array.isArray(hResp.data?.request_history) ? hResp.data.request_history : null) ??
-                [];
-              let reopenHits = 0;
-              let latestReopenAtMs: number | null = null;
-              let prevStatus = '';
-              for (const h of rows) {
-                const hMs = parseSdpTimestamp(
-                  h?.time ?? h?.logged_time ?? h?.operation_time ?? h?.created_time
-                ).ms;
-                const op = String(h?.operation?.name ?? h?.operation ?? h?.action ?? '');
-                const changes = normalizeSdpHistoryChanges(h);
-                let hit = REOPEN_RE.test(op);
-                if (!hit) {
-                  for (const ch of changes) {
-                    if (/status|state|وضعیت/i.test(ch.field)) {
-                      const oldV = ch.oldValue || prevStatus;
-                      const newV = ch.newValue;
-                      if (
-                        REOPEN_RE.test(newV) ||
-                        (oldV && CLOSED_RE.test(oldV) && OPEN_RE.test(newV) && !CLOSED_RE.test(newV))
-                      ) {
-                        hit = true;
+      const saveEnrichRecord = (tk: SdpTicketItem, gotHistoryOk: boolean) => {
+        const prevCached = reportTicketEnrichCache.get(`${connector.id}::${tk.id}`);
+        const reInfo = reopenMap.get(tk.id);
+        reportTicketEnrichCache.set(`${connector.id}::${tk.id}`, {
+          expiresAt: Date.now() + 30 * 60_000,
+          sourceUpdatedAtMs: tk.lastUpdatedAtMs ?? tk.createdAtMs ?? 0,
+          resolvedAtMs: resolvedMap.get(tk.id) ?? prevCached?.resolvedAtMs ?? null,
+          firstResponseAtMs: firstRespMap.get(tk.id) ?? prevCached?.firstResponseAtMs ?? null,
+          firstStatusChangeAtMs: prevCached?.firstStatusChangeAtMs ?? null,
+          timeElapsedMs: prevCached?.timeElapsedMs ?? null,
+          worklogEntriesCount: prevCached?.worklogEntriesCount ?? 0,
+          worklogTimeMs: prevCached?.worklogTimeMs ?? 0,
+          worklogsByTech: prevCached?.worklogsByTech ?? [],
+          isReopened: Boolean(reInfo?.isReopened || prevCached?.isReopened),
+          reopenedCount: Math.max(reInfo?.count || 0, prevCached?.reopenedCount || 0),
+          reopenedAtMs: reInfo?.reopenedAtMs ?? prevCached?.reopenedAtMs ?? null,
+          surveySentiment: prevCached?.surveySentiment ?? 'none',
+          surveyRating: prevCached?.surveyRating ?? null,
+          surveyRatingMax: prevCached?.surveyRatingMax ?? null,
+          surveyRatingLabel: prevCached?.surveyRatingLabel ?? '',
+          surveySubmittedAtMs: prevCached?.surveySubmittedAtMs ?? null,
+          tags: prevCached?.tags ?? [],
+          hasWorklogApiData: prevCached?.hasWorklogApiData ?? false,
+          hasHistoryApiData: Boolean(gotHistoryOk || prevCached?.hasHistoryApiData),
+          hasSurveyApiData: prevCached?.hasSurveyApiData ?? false,
+          hasTagsApiData: prevCached?.hasTagsApiData ?? false,
+        });
+      };
+
+      const fetchDetailForTicket = async (tk: SdpTicketItem): Promise<boolean> => {
+        const encodedId = encodeURIComponent(tk.id);
+        const detResp = await invokeExternalApiConnector<any>(connector.id, {
+          method: 'GET',
+          relativePath: `/api/v3/requests/${encodedId}`,
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: Math.min(3200, Math.max(1200, ENRICH_END - Date.now())),
+        }).catch(() => null);
+        const rawDet = detResp?.ok ? detResp.data?.request : null;
+        if (!rawDet) return false;
+
+        const rMs = parseSdpTimestamp(
+          rawDet?.resolved_time ??
+            rawDet?.completed_time ??
+            rawDet?.closed_time ??
+            rawDet?.resolution?.submitted_on
+        ).ms;
+        if (rMs) resolvedMap.set(tk.id, rMs);
+        const frMs = parseSdpTimestamp(
+          rawDet?.responded_time ?? rawDet?.first_response_time ?? rawDet?.responded_date
+        ).ms;
+        if (frMs) firstRespMap.set(tk.id, frMs);
+        const reTs = parseSdpTimestamp(rawDet?.reopened_time).ms;
+        const reCnt = Number(rawDet?.reopen_count || 0) || 0;
+        if (
+          rawDet?.is_reopened === true ||
+          String(rawDet?.is_reopened || '').toLowerCase() === 'true' ||
+          reCnt > 0 ||
+          Boolean(rawDet?.reopened_time)
+        ) {
+          reopenMap.set(tk.id, {
+            isReopened: true,
+            count: Math.max(1, reCnt),
+            reopenedAtMs: reTs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs,
+          });
+        }
+        return true;
+      };
+
+      // Execute Phase 1: fast concurrent closed-ticket timing details
+      if (phase1Ordered.length > 0) {
+        let p1Idx = 0;
+        const p1Worker = async () => {
+          while (p1Idx < phase1Ordered.length && Date.now() < ENRICH_END - 400) {
+            const tk = phase1Ordered[p1Idx++];
+            if (!tk) break;
+            try {
+              const ok = await fetchDetailForTicket(tk);
+              if (ok) {
+                ticketCacheFreshness.set(tk.id, {
+                  fresh: true,
+                  hasHistory: Boolean(ticketCacheFreshness.get(tk.id)?.hasHistory),
+                });
+                saveEnrichRecord(tk, false);
+              }
+            } catch {
+              // Non-fatal
+            }
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(10, phase1Ordered.length) }, () => p1Worker())
+        );
+      }
+
+      // Phase 2: remaining first-response detail (open/all) & reopen history (when enrichLevel === 'reopen')
+      const CLOSED_RE =
+        /(resolv|close|complet|done|cancel|finish|solve|حل|مرتفع|بسته|تکمیل|انجام\s*شده|خاتمه|پایان|لغو)/i;
+      const OPEN_RE =
+        /(open|reopen|progress|work|assign|hold|pending|wait|active|new|باز|بازگشایی|جریان|اقدام|تعلیق|انتظار|ارجاع|پیگیری|جدید|مجدد|فعال)/i;
+      const REOPEN_RE = /reopen|بازگشایی/i;
+
+      if (Date.now() < ENRICH_END - 800) {
+        const phase2Candidates = normalizedItems
+          .filter((tk) => {
+            if (params.minDateMs !== null) {
+              const touch = tk.lastUpdatedAtMs || tk.createdAtMs || 0;
+              if (touch < params.minDateMs - 86_400_000) return false;
+            }
+            const freshness = ticketCacheFreshness.get(tk.id);
+            const needFirstResp = !firstRespMap.has(tk.id) && !freshness?.fresh;
+            const needHistory =
+              params.enrichLevel === 'reopen' && !reopenMap.has(tk.id) && !freshness?.hasHistory;
+            return needFirstResp || needHistory;
+          })
+          .sort((a, b) => {
+            const tA = a.lastUpdatedAtMs || a.createdAtMs || 0;
+            const tB = b.lastUpdatedAtMs || b.createdAtMs || 0;
+            if (tB !== tA) return tB - tA;
+            return compareNumIdDesc(a.id, b.id);
+          })
+          .slice(0, params.enrichLevel === 'reopen' ? 90 : 60);
+
+        if (phase2Candidates.length > 0) {
+          let p2Idx = 0;
+          const p2Worker = async () => {
+            while (p2Idx < phase2Candidates.length && Date.now() < ENRICH_END) {
+              const tk = phase2Candidates[p2Idx++];
+              if (!tk) break;
+              const encodedId = encodeURIComponent(tk.id);
+              let gotDetailOk = Boolean(ticketCacheFreshness.get(tk.id)?.fresh);
+              let gotHistoryOk = false;
+              try {
+                if (!firstRespMap.has(tk.id) && !gotDetailOk) {
+                  gotDetailOk = await fetchDetailForTicket(tk);
+                }
+
+                if (
+                  params.enrichLevel === 'reopen' &&
+                  !reopenMap.has(tk.id) &&
+                  Date.now() < ENRICH_END - 400
+                ) {
+                  const suffix = probeState.historySuffix || 'history';
+                  const hResp = await fetchSdpGetWithFallback(
+                    connector.id,
+                    `/api/v3/requests/${encodedId}/${suffix}`,
+                    60,
+                    Math.min(2800, Math.max(1100, ENRICH_END - Date.now()))
+                  ).catch(() => null);
+                  if (hResp?.ok && hResp.data) {
+                    gotHistoryOk = true;
+                    const rows: any[] =
+                      (Array.isArray(hResp.data?.history) ? hResp.data.history : null) ??
+                      (Array.isArray(hResp.data?.histories) ? hResp.data.histories : null) ??
+                      (Array.isArray(hResp.data?.request_history)
+                        ? hResp.data.request_history
+                        : null) ??
+                      [];
+                    let reopenHits = 0;
+                    let latestReopenAtMs: number | null = null;
+                    let prevStatus = '';
+                    for (const h of rows) {
+                      const hMs = parseSdpTimestamp(
+                        h?.time ?? h?.logged_time ?? h?.operation_time ?? h?.created_time
+                      ).ms;
+                      const op = String(h?.operation?.name ?? h?.operation ?? h?.action ?? '');
+                      const changes = normalizeSdpHistoryChanges(h);
+                      let hit = REOPEN_RE.test(op);
+                      if (!hit) {
+                        for (const ch of changes) {
+                          if (/status|state|وضعیت/i.test(ch.field)) {
+                            const oldV = ch.oldValue || prevStatus;
+                            const newV = ch.newValue;
+                            if (
+                              REOPEN_RE.test(newV) ||
+                              (oldV && CLOSED_RE.test(oldV) && OPEN_RE.test(newV) && !CLOSED_RE.test(newV))
+                            ) {
+                              hit = true;
+                            }
+                            if (newV) prevStatus = newV;
+                          }
+                        }
                       }
-                      if (newV) prevStatus = newV;
+                      if (hit) {
+                        reopenHits++;
+                        if (hMs && (!latestReopenAtMs || hMs > latestReopenAtMs)) {
+                          latestReopenAtMs = hMs;
+                        }
+                      }
+                    }
+                    if (reopenHits > 0) {
+                      reopenMap.set(tk.id, {
+                        isReopened: true,
+                        count: reopenHits,
+                        reopenedAtMs: latestReopenAtMs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs,
+                      });
                     }
                   }
                 }
-                if (hit) {
-                  reopenHits++;
-                  if (hMs && (!latestReopenAtMs || hMs > latestReopenAtMs)) {
-                    latestReopenAtMs = hMs;
-                  }
+
+                if (gotDetailOk || gotHistoryOk) {
+                  saveEnrichRecord(tk, gotHistoryOk);
                 }
-              }
-              if (reopenHits > 0) {
-                reopenMap.set(tk.id, {
-                  isReopened: true,
-                  count: reopenHits,
-                  reopenedAtMs: latestReopenAtMs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs,
-                });
+              } catch {
+                // Non-fatal
               }
             }
-          }
-
-          if (gotDetailOk || gotHistoryOk) {
-            const prevCached = reportTicketEnrichCache.get(`${connector.id}::${tk.id}`);
-            const reInfo = reopenMap.get(tk.id);
-            reportTicketEnrichCache.set(`${connector.id}::${tk.id}`, {
-              expiresAt: Date.now() + 10 * 60_000,
-              sourceUpdatedAtMs: tk.lastUpdatedAtMs ?? tk.createdAtMs ?? 0,
-              resolvedAtMs: resolvedMap.get(tk.id) ?? prevCached?.resolvedAtMs ?? null,
-              firstResponseAtMs: firstRespMap.get(tk.id) ?? prevCached?.firstResponseAtMs ?? null,
-              firstStatusChangeAtMs: prevCached?.firstStatusChangeAtMs ?? null,
-              timeElapsedMs: prevCached?.timeElapsedMs ?? null,
-              worklogEntriesCount: prevCached?.worklogEntriesCount ?? 0,
-              worklogTimeMs: prevCached?.worklogTimeMs ?? 0,
-              worklogsByTech: prevCached?.worklogsByTech ?? [],
-              isReopened: Boolean(reInfo?.isReopened || prevCached?.isReopened),
-              reopenedCount: Math.max(reInfo?.count || 0, prevCached?.reopenedCount || 0),
-              reopenedAtMs: reInfo?.reopenedAtMs ?? prevCached?.reopenedAtMs ?? null,
-              surveySentiment: prevCached?.surveySentiment ?? 'none',
-              surveyRating: prevCached?.surveyRating ?? null,
-              surveyRatingMax: prevCached?.surveyRatingMax ?? null,
-              surveyRatingLabel: prevCached?.surveyRatingLabel ?? '',
-              surveySubmittedAtMs: prevCached?.surveySubmittedAtMs ?? null,
-              tags: prevCached?.tags ?? [],
-              hasWorklogApiData: prevCached?.hasWorklogApiData ?? false,
-              hasHistoryApiData: Boolean(gotHistoryOk || prevCached?.hasHistoryApiData),
-              hasSurveyApiData: prevCached?.hasSurveyApiData ?? false,
-              hasTagsApiData: prevCached?.hasTagsApiData ?? false,
-            });
-          }
-        } catch {
-          // Non-fatal
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(6, phase2Candidates.length) }, () => p2Worker())
+          );
         }
       }
+    }
+
+    connectorReportProbeCache.set(connector.id, probeState);
+
+    const tickets: SdpCompetitiveTicketRecord[] = normalizedItems.map((tk) => {
+      const resolvedAtMs = resolvedMap.get(tk.id) ?? null;
+      const reopenInfo = reopenMap.get(tk.id);
+      const effectiveReopenAtMs =
+        reopenInfo?.isReopened
+          ? reopenInfo.reopenedAtMs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs
+          : null;
+      return {
+        id: tk.id,
+        displayId: tk.displayId,
+        subject: tk.subject,
+        statusName: tk.status.name,
+        statusBucket: tk.status.bucket,
+        statusColor: tk.status.color,
+        isClosed: tk.status.isClosed || resolvedAtMs !== null,
+        technicianId: tk.technician.id,
+        technicianName: tk.technician.name,
+        technicianEmail: tk.technician.email || '',
+        isUnassigned: tk.technician.isUnassigned,
+        isOverdue: tk.isOverdue,
+        isFirstResponseOverdue: tk.isFirstResponseOverdue,
+        hasUnrepliedResponse: tk.hasUnrepliedResponse,
+        createdAt: tk.createdAt,
+        createdAtMs: tk.createdAtMs,
+        dueByAtMs: tk.dueByAtMs,
+        resolvedAt: resolvedAtMs ? new Date(resolvedAtMs).toISOString() : null,
+        resolvedAtMs,
+        firstResponseAtMs: firstRespMap.get(tk.id) ?? null,
+        lastUpdatedAtMs: tk.lastUpdatedAtMs ?? tk.lastResponseAtMs,
+        reopenedAtMs: effectiveReopenAtMs,
+        isReopened: Boolean(reopenInfo?.isReopened),
+        reopenedCount: reopenInfo?.count || 0,
+      };
+    });
+
+    const dataset: SdpCompetitiveDataset = {
+      connector: {
+        id: connector.id,
+        name: connector.name,
+        baseUrl: connector.baseUrl,
+      },
+      totalAvailableInSdp,
+      scannedCount: tickets.length,
+      truncated,
+      tickets,
+      catalogTechs,
+      catalogStatuses,
+      warnings,
     };
 
-    if (candidates.length > 0) {
-      await Promise.all(
-        Array.from({ length: Math.min(6, candidates.length) }, () => worker())
-      );
+    competitiveDatasetCache.set(`${cacheBucket}::${params.enrichLevel}`, {
+      expiresAt: Date.now() + COMPETITIVE_DATASET_TTL_MS,
+      dataset,
+    });
+
+    return dataset;
+  })();
+
+  competitiveDatasetInFlight.set(inFlightKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (competitiveDatasetInFlight.get(inFlightKey) === runPromise) {
+      competitiveDatasetInFlight.delete(inFlightKey);
     }
   }
-
-  connectorReportProbeCache.set(connector.id, probeState);
-
-  const tickets: SdpCompetitiveTicketRecord[] = normalizedItems.map((tk) => {
-    const resolvedAtMs = resolvedMap.get(tk.id) ?? null;
-    const reopenInfo = reopenMap.get(tk.id);
-    const effectiveReopenAtMs =
-      reopenInfo?.isReopened
-        ? reopenInfo.reopenedAtMs ?? tk.lastUpdatedAtMs ?? tk.createdAtMs
-        : null;
-    return {
-      id: tk.id,
-      displayId: tk.displayId,
-      subject: tk.subject,
-      statusName: tk.status.name,
-      statusBucket: tk.status.bucket,
-      statusColor: tk.status.color,
-      isClosed: tk.status.isClosed,
-      technicianId: tk.technician.id,
-      technicianName: tk.technician.name,
-      technicianEmail: tk.technician.email || '',
-      isUnassigned: tk.technician.isUnassigned,
-      isOverdue: tk.isOverdue,
-      isFirstResponseOverdue: tk.isFirstResponseOverdue,
-      hasUnrepliedResponse: tk.hasUnrepliedResponse,
-      createdAt: tk.createdAt,
-      createdAtMs: tk.createdAtMs,
-      dueByAtMs: tk.dueByAtMs,
-      resolvedAt: resolvedAtMs ? new Date(resolvedAtMs).toISOString() : null,
-      resolvedAtMs,
-      firstResponseAtMs: firstRespMap.get(tk.id) ?? null,
-      lastUpdatedAtMs: tk.lastUpdatedAtMs ?? tk.lastResponseAtMs,
-      reopenedAtMs: effectiveReopenAtMs,
-      isReopened: Boolean(reopenInfo?.isReopened),
-      reopenedCount: reopenInfo?.count || 0,
-    };
-  });
-
-  const dataset: SdpCompetitiveDataset = {
-    connector: {
-      id: connector.id,
-      name: connector.name,
-      baseUrl: connector.baseUrl,
-    },
-    totalAvailableInSdp,
-    scannedCount: tickets.length,
-    truncated,
-    tickets,
-    catalogTechs,
-    catalogStatuses,
-    warnings,
-  };
-
-  competitiveDatasetCache.set(`${cacheBucket}::${params.enrichLevel}`, {
-    expiresAt: Date.now() + COMPETITIVE_DATASET_TTL_MS,
-    dataset,
-  });
-
-  return dataset;
 }
 
 function buildSdpCompetitiveMeta(
@@ -12689,6 +12824,13 @@ export function buildSdpResolutionSpeedWidgetData(
   const { base, matchesSelectedTech, resolveCanonicalKey, selectedRoster } =
     buildSdpCompetitiveMeta(dataset, tf, minDateMs, maxDateMs, options.technicians || []);
 
+  const compareTicketIdDesc = (aId: string, bId: string): number => {
+    const na = Number(aId);
+    const nb = Number(bId);
+    if (Number.isFinite(na) && Number.isFinite(nb) && nb !== na) return nb - na;
+    return bId.localeCompare(aId);
+  };
+
   type ResolvedCandidate = {
     ticket: SdpCompetitiveTicketRecord;
     techKey: string;
@@ -12699,12 +12841,9 @@ export function buildSdpResolutionSpeedWidgetData(
 
   const candidates: ResolvedCandidate[] = [];
   for (const tk of dataset.tickets) {
-    if (!tk.isClosed || !tk.createdAtMs) continue;
-    const effResolved =
-      tk.resolvedAtMs ??
-      (tk.lastUpdatedAtMs && tk.lastUpdatedAtMs > tk.createdAtMs ? tk.lastUpdatedAtMs : null);
-    if (!effResolved || effResolved < tk.createdAtMs) continue;
-    if (tk.resolvedAtMs === null && effResolved === tk.createdAtMs) continue;
+    // Strictly require authentic SDP resolution/completion timestamp (never fabricate from last_updated_time)
+    if (!tk.createdAtMs || tk.resolvedAtMs === null || tk.resolvedAtMs < tk.createdAtMs) continue;
+    const effResolved = tk.resolvedAtMs;
     if ((minDateMs !== null || maxDateMs !== null) && !isTsInWindow(effResolved, minDateMs, maxDateMs)) {
       continue;
     }
@@ -12723,7 +12862,9 @@ export function buildSdpResolutionSpeedWidgetData(
     });
   }
 
-  candidates.sort((a, b) => b.resolvedAtMs - a.resolvedAtMs || b.ticket.id.localeCompare(a.ticket.id));
+  candidates.sort(
+    (a, b) => b.resolvedAtMs - a.resolvedAtMs || compareTicketIdDesc(a.ticket.id, b.ticket.id)
+  );
 
   const computeMedian = (nums: number[]): number | null => {
     if (nums.length === 0) return null;
@@ -12801,11 +12942,16 @@ export function buildSdpResolutionSpeedWidgetData(
 
   rawRows.sort((a, b) => {
     if (a.avgResolutionMs === null && b.avgResolutionMs === null) {
-      return a.technicianName.localeCompare(b.technicianName);
+      return a.technicianName.localeCompare(b.technicianName) || a.key.localeCompare(b.key);
     }
     if (a.avgResolutionMs === null) return 1;
     if (b.avgResolutionMs === null) return -1;
-    return a.avgResolutionMs - b.avgResolutionMs || b.resolvedSampleCount - a.resolvedSampleCount;
+    return (
+      a.avgResolutionMs - b.avgResolutionMs ||
+      b.resolvedSampleCount - a.resolvedSampleCount ||
+      a.technicianName.localeCompare(b.technicianName) ||
+      a.key.localeCompare(b.key)
+    );
   });
 
   const timedRows = rawRows.filter((r) => r.avgResolutionMs !== null);
@@ -12832,8 +12978,8 @@ export function buildSdpResolutionSpeedWidgetData(
     allDurs.length > 0 ? Math.round(allDurs.reduce((a, b) => a + b, 0) / allDurs.length) : null;
   const overallMedianMs = computeMedian(allDurs);
 
-  const recentTicketsSample = allEvaluated
-    .sort((a, b) => b.resolvedAtMs - a.resolvedAtMs)
+  const recentTicketsSample = [...allEvaluated]
+    .sort((a, b) => b.resolvedAtMs - a.resolvedAtMs || compareTicketIdDesc(a.ticket.id, b.ticket.id))
     .slice(0, 15)
     .map((c) => ({
       id: c.ticket.id,
@@ -12934,17 +13080,8 @@ export function buildSdpMostResolvedWidgetData(
     if (onTime) agg.slaOnTimeCount++;
     else agg.overdueResolvedCount++;
 
-    const effDurationEnd =
-      tk.resolvedAtMs ??
-      (tk.lastUpdatedAtMs && tk.createdAtMs && tk.lastUpdatedAtMs > tk.createdAtMs
-        ? tk.lastUpdatedAtMs
-        : null);
-    if (
-      tk.createdAtMs &&
-      effDurationEnd &&
-      (tk.resolvedAtMs !== null ? effDurationEnd >= tk.createdAtMs : effDurationEnd > tk.createdAtMs)
-    ) {
-      agg.durs.push(effDurationEnd - tk.createdAtMs);
+    if (tk.createdAtMs && tk.resolvedAtMs !== null && tk.resolvedAtMs >= tk.createdAtMs) {
+      agg.durs.push(tk.resolvedAtMs - tk.createdAtMs);
     }
   }
 
@@ -13395,17 +13532,8 @@ export function buildSdpTechnicianArenaWidgetData(
       const onTime =
         tk.dueByAtMs !== null && effResolved ? effResolved <= tk.dueByAtMs : !tk.isOverdue;
       if (onTime) agg.slaOnTimeResolved++;
-      const effDurationEnd =
-        tk.resolvedAtMs ??
-        (tk.lastUpdatedAtMs && tk.createdAtMs && tk.lastUpdatedAtMs > tk.createdAtMs
-          ? tk.lastUpdatedAtMs
-          : null);
-      if (
-        tk.createdAtMs &&
-        effDurationEnd &&
-        (tk.resolvedAtMs !== null ? effDurationEnd >= tk.createdAtMs : effDurationEnd > tk.createdAtMs)
-      ) {
-        agg.resDurs.push(effDurationEnd - tk.createdAtMs);
+      if (tk.createdAtMs && tk.resolvedAtMs !== null && tk.resolvedAtMs >= tk.createdAtMs) {
+        agg.resDurs.push(tk.resolvedAtMs - tk.createdAtMs);
       }
     }
     if (createdInWin && tk.createdAtMs && tk.firstResponseAtMs && tk.firstResponseAtMs >= tk.createdAtMs) {

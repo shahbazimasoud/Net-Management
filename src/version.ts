@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.600.0';
+export const APP_VERSION = '1.601.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.601.0',
+    releaseDate: '2026-12-10',
+    type: 'patch',
+    title: 'تثبیت کامل داده‌های ویجت سرعت حل تیکت سرویس‌دسک‌پلاس و حذف کامل تخمین زمانی هنگام رفرش',
+    title_en: 'Fix ManageEngine SDP Resolution Speed Shifting on Refresh & Eliminate Synthetic Timestamp Fallbacks',
+    changes: [
+      'حذف کامل محاسبه یا جایگزینی زمان حل تیکت از روی last_updated_time در ویجت سرعت حل تیکت؛ تمامی اعداد و مدت زمان حل صرفاً از زمان واقعی ثبت و مرتفع‌شدن (resolved_time / completed_time / closed_time / resolution.submitted_on) دریافتی از تیکتینگ سرویس‌دسک‌پلاس محاسبه می‌شوند.',
+      'اصلاح باگ هم‌پوشانی بازه زمانی ویجت‌های سرویس‌دسک‌پلاس (جلوگیری از بازنویسی حالت «همه زمان‌ها» با بازه ۷ روزه هنگام رفرش کلی داشبورد).',
+      'اولویت‌بندی دوفازی و نوبت‌گردشی (Round-Robin) به ازای هر کارشناس برای دریافت جزئیات تیکت‌های بسته‌شده بدون تداخل با تاریخچه بازگشایی و افزایش پایداری صفحه‌بندی و کش ۳۰ دقیقه‌ای تیکت‌های تغییرنیافته.'
+    ],
+    changes_en: [
+      'Eliminated synthetic last_updated_time fallback in the SDP Resolution Speed widget so averages, medians, and ticket samples are computed strictly from authentic ManageEngine ServiceDesk Plus resolution timestamps.',
+      'Fixed batch collection window merging in Home Dashboard telemetry where an all-time widget could get overwritten by a 7-day widget window on full-dashboard refreshes.',
+      'Implemented two-phase fair round-robin per-technician closed-ticket detail enrichment ahead of reopen history scans, retry-safe pagination, in-flight coalescing, and numeric ticket-ID tiebreaking for deterministic refresh results.'
+    ]
+  },
   {
     version: '1.600.0',
     releaseDate: '2026-12-10',

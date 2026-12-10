@@ -1585,7 +1585,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           while (!controller.signal.aborted && isMountedRef.current) {
             const idx = cursor++;
             if (idx >= externalBatches.length) break;
-            await runWidgetBatch(externalBatches[idx], 38_000);
+            await runWidgetBatch(externalBatches[idx], 44_000);
           }
         });
         await Promise.all(workers);
