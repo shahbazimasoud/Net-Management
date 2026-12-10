@@ -51,6 +51,10 @@ import {
   calculateReportSummary,
 } from './auditReportService';
 import {
+  generateSdpTicketingEmailReportBundle,
+  generateSdpAssetsEmailReportBundle,
+} from './sdpEmailReportService';
+import {
   collectEndpointHealth,
   collectEndpointNetworkSnapshot,
   runEndpointDiagnosticProbe,
@@ -4519,6 +4523,54 @@ apiRouter.post('/audit-reports/preview', async (req: Request, res: Response) => 
         subject: bundle.subject,
         html: bundle.emailBodyHtml,
         attachmentFilename: bundle.attachmentFilename,
+        summary: bundle.summary,
+      });
+    }
+
+    if (effectiveConfig.reportType === 'servicedesk_tickets') {
+      const bundle = await generateSdpTicketingEmailReportBundle({
+        config: effectiveConfig,
+        isEn,
+        generatedBy: ctx.user.username || 'admin',
+        generatedByRole: ctx.user.role || 'Administrator',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      return res.json({
+        success: true,
+        reportType: 'servicedesk_tickets',
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachmentFilename:
+          effectiveConfig.ticketingConfig?.attachHtml !== false
+            ? bundle.attachmentFilename
+            : effectiveConfig.ticketingConfig?.attachCsv
+            ? bundle.csvFilename
+            : undefined,
+        summary: bundle.summary,
+      });
+    }
+
+    if (effectiveConfig.reportType === 'servicedesk_assets') {
+      const bundle = await generateSdpAssetsEmailReportBundle({
+        config: effectiveConfig,
+        isEn,
+        generatedBy: ctx.user.username || 'admin',
+        generatedByRole: ctx.user.role || 'Administrator',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      return res.json({
+        success: true,
+        reportType: 'servicedesk_assets',
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachmentFilename:
+          effectiveConfig.assetsConfig?.attachHtml !== false
+            ? bundle.attachmentFilename
+            : effectiveConfig.assetsConfig?.attachCsv
+            ? bundle.csvFilename
+            : undefined,
         summary: bundle.summary,
       });
     }

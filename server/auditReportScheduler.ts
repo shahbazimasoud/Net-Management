@@ -72,20 +72,32 @@ export async function runAuditReportSchedulerCycle(): Promise<void> {
 
     for (const schedule of schedules) {
       if (shouldTriggerReport(schedule, now)) {
-        const isImagicle = schedule.reportType === 'voip_imagicle';
+        const isDirectLiveConnectorReport =
+          schedule.reportType === 'voip_imagicle' ||
+          schedule.reportType === 'servicedesk_tickets' ||
+          schedule.reportType === 'servicedesk_assets';
         const resolvedIsEn =
           schedule.reportLanguage === 'fa'
             ? false
             : schedule.reportLanguage === 'en'
             ? true
-            : !isImagicle;
+            : !isDirectLiveConnectorReport;
+
+        const typeLabel =
+          schedule.reportType === 'voip_imagicle'
+            ? 'Imagicle VoIP'
+            : schedule.reportType === 'servicedesk_tickets'
+            ? 'ServiceDesk Ticketing'
+            : schedule.reportType === 'servicedesk_assets'
+            ? 'ServiceDesk Assets'
+            : 'Audit';
 
         console.log(
-          `[Audit Scheduler] Triggering automated ${isImagicle ? 'Imagicle VoIP' : 'Audit'} report '${schedule.reportTitle || schedule.id}' (${schedule.frequency}) to: ${schedule.recipients?.join(', ')}`
+          `[Audit Scheduler] Triggering automated ${typeLabel} report '${schedule.reportTitle || schedule.id}' (${schedule.frequency}) to: ${schedule.recipients?.join(', ')}`
         );
 
         let result;
-        if (isImagicle) {
+        if (isDirectLiveConnectorReport) {
           result = await sendAuditReportEmail({
             config: schedule,
             isEn: resolvedIsEn,

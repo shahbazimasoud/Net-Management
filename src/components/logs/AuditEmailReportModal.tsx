@@ -48,6 +48,8 @@ import {
   PhoneCall,
   Globe,
   FileCode2,
+  Ticket,
+  Package,
 } from 'lucide-react';
 import { ModalHeaderControls } from '../common/ModalHeaderControls';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
@@ -55,6 +57,14 @@ import {
   AuditImagicleReportSection,
   DEFAULT_IMAGICLE_EMAIL_CONFIG,
 } from './AuditImagicleReportSection';
+import {
+  AuditTicketingReportSection,
+  DEFAULT_TICKETING_EMAIL_CONFIG,
+} from './AuditTicketingReportSection';
+import {
+  AuditAssetsReportSection,
+  DEFAULT_ASSETS_EMAIL_CONFIG,
+} from './AuditAssetsReportSection';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useModalDock } from '../../context/ModalDockContext';
 import {
@@ -252,7 +262,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [activeTab, setActiveTab] = useState<'config' | 'preview'>(initialMode);
-  const [configSubTab, setConfigSubTab] = useState<'schedule' | 'portal' | 'server_fleet' | 'imagicle'>('schedule');
+  const [configSubTab, setConfigSubTab] = useState<'schedule' | 'portal' | 'server_fleet' | 'imagicle' | 'ticketing' | 'assets'>('schedule');
 
   // Form Config state
   const [config, setConfig] = useState<AuditReportScheduleConfig>({
@@ -286,6 +296,8 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
     selectedServerIds: [],
     serverRiskFilter: 'all',
     imagicleConfig: { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
+    ticketingConfig: { ...DEFAULT_TICKETING_EMAIL_CONFIG },
+    assetsConfig: { ...DEFAULT_ASSETS_EMAIL_CONFIG },
   });
 
   // Server Fleet Target selection state
@@ -338,7 +350,13 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
     try {
       if (reportToEdit) {
         const resolvedType: AuditEmailReportType =
-          reportToEdit.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
+          reportToEdit.reportType === 'voip_imagicle'
+            ? 'voip_imagicle'
+            : reportToEdit.reportType === 'servicedesk_tickets'
+            ? 'servicedesk_tickets'
+            : reportToEdit.reportType === 'servicedesk_assets'
+            ? 'servicedesk_assets'
+            : 'audit_fleet';
         const hasCustomServers = Array.isArray(reportToEdit.selectedServerIds) && reportToEdit.selectedServerIds.length > 0;
         setServerTargetMode(hasCustomServers ? 'specific' : 'all');
         setConfigSubTab('schedule');
@@ -377,11 +395,54 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                 },
               }
             : { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
+          ticketingConfig: reportToEdit.ticketingConfig
+            ? {
+                ...DEFAULT_TICKETING_EMAIL_CONFIG,
+                ...reportToEdit.ticketingConfig,
+                sections: {
+                  ...DEFAULT_TICKETING_EMAIL_CONFIG.sections,
+                  ...(reportToEdit.ticketingConfig.sections || {}),
+                },
+              }
+            : { ...DEFAULT_TICKETING_EMAIL_CONFIG },
+          assetsConfig: reportToEdit.assetsConfig
+            ? {
+                ...DEFAULT_ASSETS_EMAIL_CONFIG,
+                ...reportToEdit.assetsConfig,
+                sections: {
+                  ...DEFAULT_ASSETS_EMAIL_CONFIG.sections,
+                  ...(reportToEdit.assetsConfig.sections || {}),
+                },
+              }
+            : { ...DEFAULT_ASSETS_EMAIL_CONFIG },
         });
       } else {
-        const startType: AuditEmailReportType = initialReportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
+        const startType: AuditEmailReportType =
+          initialReportType === 'voip_imagicle' ||
+          initialReportType === 'servicedesk_tickets' ||
+          initialReportType === 'servicedesk_assets'
+            ? initialReportType
+            : 'audit_fleet';
         setServerTargetMode('all');
         setConfigSubTab('schedule');
+        const defaultTitles: Record<AuditEmailReportType, { en: string; fa: string }> = {
+          audit_fleet: {
+            en: 'Enterprise Fleet & Network Audit Summary',
+            fa: 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
+          },
+          voip_imagicle: {
+            en: 'Scheduled Imagicle VoIP Call Analytics Report',
+            fa: 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)',
+          },
+          servicedesk_tickets: {
+            en: 'Scheduled HelpDesk Ticketing & SLA Report',
+            fa: 'گزارش زمان‌بندی‌شده تیکتینگ و عملکرد هلپ‌دسک',
+          },
+          servicedesk_assets: {
+            en: 'Scheduled IT Assets & Inventory Report',
+            fa: 'گزارش زمان‌بندی‌شده دارایی‌ها و موجودی تجهیزات (Assets)',
+          },
+        };
         setConfig({
           id: '',
           reportType: startType,
@@ -392,14 +453,7 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
           timeOfDay: '08:00',
           dayOfWeek: 1,
           dayOfMonth: 1,
-          reportTitle:
-            startType === 'voip_imagicle'
-              ? isEn
-                ? 'Scheduled Imagicle VoIP Call Analytics Report'
-                : 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)'
-              : isEn
-              ? 'Enterprise Fleet & Network Audit Summary'
-              : 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
+          reportTitle: isEn ? defaultTitles[startType].en : defaultTitles[startType].fa,
           selectedCategories: [
             'user_management',
             'rbac_policy',
@@ -420,6 +474,8 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
           selectedServerIds: [],
           serverRiskFilter: 'all',
           imagicleConfig: { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
+          ticketingConfig: { ...DEFAULT_TICKETING_EMAIL_CONFIG },
+          assetsConfig: { ...DEFAULT_ASSETS_EMAIL_CONFIG },
         });
       }
 
@@ -751,16 +807,27 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
       });
 
       if (res.success) {
-        const isImgSent = res.reportType === 'voip_imagicle' || config.reportType === 'voip_imagicle';
-        setStatusFeedback({
-          type: 'success',
-          message: isImgSent
+        const effType = res.reportType || config.reportType || 'audit_fleet';
+        const msg =
+          effType === 'voip_imagicle'
             ? isEn
               ? `Imagicle VoIP report successfully sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${(res.imagicleCallsCount ?? res.totalLogs).toLocaleString()} calls in scope)`
               : `گزارش تماس‌های ایمجیکل با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${(res.imagicleCallsCount ?? res.totalLogs).toLocaleString()} تماس در محدوده انتخابی)`
+            : effType === 'servicedesk_tickets'
+            ? isEn
+              ? `HelpDesk Ticketing report sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${(res.ticketingCount ?? res.totalLogs).toLocaleString()} tickets included)`
+              : `گزارش تیکتینگ هلپ‌دسک با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${(res.ticketingCount ?? res.totalLogs).toLocaleString()} تیکت در گزارش)`
+            : effType === 'servicedesk_assets'
+            ? isEn
+              ? `ServiceDesk Assets report sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${(res.assetsCount ?? res.totalLogs).toLocaleString()} assets included)`
+              : `گزارش دارایی‌ها (Assets) با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${(res.assetsCount ?? res.totalLogs).toLocaleString()} دارایی در گزارش)`
             : isEn
             ? `Report successfully sent to ${res.recipients.length} recipients in ${res.latencyMs}ms! (${res.totalLogs} total events included: ${res.portalLogsCount} portal, ${res.commandLogsCount} network, ${res.serverCommandLogsCount || 0} server fleet)`
-            : `گزارش با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${res.totalLogs} رویداد شامل: ${res.portalLogsCount} پرتال، ${res.commandLogsCount} شبکه، ${res.serverCommandLogsCount || 0} سرور)`,
+            : `گزارش با موفقیت به ${res.recipients.length} گیرنده در ${res.latencyMs} میلی‌ثانیه ارسال شد! (${res.totalLogs} رویداد شامل: ${res.portalLogsCount} پرتال، ${res.commandLogsCount} شبکه، ${res.serverCommandLogsCount || 0} سرور)`;
+
+        setStatusFeedback({
+          type: 'success',
+          message: msg,
           details: res.messageId ? `Message ID: ${res.messageId}` : undefined,
         });
         if (config.id && onReportSaved) {
@@ -859,6 +926,16 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                     <PhoneCall className="w-3 h-3" />
                     <span>{isEn ? 'Imagicle VoIP' : 'تماس‌های ایمجیکل'}</span>
                   </span>
+                ) : config.reportType === 'servicedesk_tickets' ? (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-violet-500/15 text-violet-400 border border-violet-500/30 flex items-center gap-1">
+                    <Ticket className="w-3 h-3" />
+                    <span>{isEn ? 'HelpDesk Ticketing' : 'تیکتینگ هلپ‌دسک'}</span>
+                  </span>
+                ) : config.reportType === 'servicedesk_assets' ? (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-500/15 text-teal-400 border border-teal-500/30 flex items-center gap-1">
+                    <Package className="w-3 h-3" />
+                    <span>{isEn ? 'ServiceDesk Assets' : 'دارایی‌ها (Assets)'}</span>
+                  </span>
                 ) : (
                   config.includeServerCommands && (
                     <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center gap-1">
@@ -873,6 +950,14 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                   ? isEn
                     ? 'Automated scheduled Imagicle VoIP call analytics with department rankings, leaderboards & standalone HTML report attachment'
                     : 'گزارش‌گیری ایمیل زمان‌بندی‌شده تحلیل تماس‌های ایمجیکل شامل رتبه‌بندی واحدها، کاربران و فایل کامل HTML مهندسی'
+                  : config.reportType === 'servicedesk_tickets'
+                  ? isEn
+                    ? 'Automated ManageEngine ServiceDesk Plus ticketing digests covering SLA status, technician rankings, reopened alerts & HTML/CSV exports'
+                    : 'گزارش ایمیل زمان‌بندی‌شده تیکتینگ هلپ‌دسک شامل وضعیت SLA، عملکرد کارشناسان، تیکت‌های بازگشایی‌شده و خروجی HTML/CSV'
+                  : config.reportType === 'servicedesk_assets'
+                  ? isEn
+                    ? 'Automated ManageEngine ServiceDesk Plus IT assets inventory, lifecycle states, holder breakdowns, warranty alerts & HTML/CSV exports'
+                    : 'گزارش ایمیل زمان‌بندی‌شده دارایی‌ها شامل موجودی تجهیزات، تفکیک وضعیت و واحد، هشدار گارانتی و خروجی HTML/CSV'
                   : isEn
                   ? 'Autonomous scheduled reporting covering Portal RBAC, Switches, Linux/Windows Servers, SSH CLI & Remote Desktop'
                   : 'گزارش‌گیری زمان‌بندی‌شده خودکار شامل وقایع پرتال، سوئیچ‌ها، ناوگان لینوکس و ویندوز، نشست‌های SSH و ریموت دسکتاپ'}
@@ -1023,113 +1108,134 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
           {activeTab === 'config' ? (
             /* ================= CONFIGURATION & SCHEDULE TAB ================= */
             <div className="space-y-5">
-              {/* Report Type Selector: Audit & Fleet vs Imagicle VoIP */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const prevDefaultImg =
-                      !config.reportTitle ||
-                      config.reportTitle === 'Scheduled Imagicle VoIP Call Analytics Report' ||
-                      config.reportTitle === 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)';
-                    setConfig((prev) => ({
-                      ...prev,
-                      reportType: 'audit_fleet',
-                      reportTitle: prevDefaultImg
-                        ? isEn
-                          ? 'Enterprise Fleet & Network Audit Summary'
-                          : 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها'
-                        : prev.reportTitle,
-                    }));
-                    if (configSubTab === 'imagicle') setConfigSubTab('schedule');
-                  }}
-                  className={`p-3.5 rounded-xl border text-start transition-all cursor-pointer flex items-center gap-3 ${
-                    config.reportType !== 'voip_imagicle'
-                      ? isLightMode
-                        ? 'bg-indigo-50 border-indigo-400 text-indigo-950 shadow-sm'
-                        : 'bg-indigo-950/35 border-indigo-500/60 text-white shadow-md shadow-indigo-950/30'
-                      : isLightMode
-                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                      config.reportType !== 'voip_imagicle'
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : isLightMode
-                        ? 'bg-slate-100 text-slate-500'
-                        : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-bold text-xs sm:text-sm">
-                      {isEn ? 'Portal Audit & Server Fleet Report' : 'گزارش ممیزی پرتال، شبکه و سرورها'}
-                    </div>
-                    <div className="text-[11px] opacity-75 truncate mt-0.5">
-                      {isEn
-                        ? 'RBAC logs, switch CLI, Linux/Windows SSH & RDP sessions'
-                        : 'وقایع پرتال، دستورات سوئیچ‌ها، ناوگان سرورها و ریموت دسکتاپ'}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const prevDefaultAudit =
-                      !config.reportTitle ||
-                      config.reportTitle === 'NetTopology Enterprise Audit & Activity Report' ||
-                      config.reportTitle === 'Enterprise Fleet & Network Audit Summary' ||
-                      config.reportTitle === 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها';
-                    setConfig((prev) => ({
-                      ...prev,
-                      reportType: 'voip_imagicle',
-                      reportTitle: prevDefaultAudit
-                        ? isEn
-                          ? 'Scheduled Imagicle VoIP Call Analytics Report'
-                          : 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)'
-                        : prev.reportTitle,
-                      imagicleConfig: prev.imagicleConfig || { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
-                    }));
-                    if (configSubTab === 'portal' || configSubTab === 'server_fleet') {
-                      setConfigSubTab('imagicle');
-                    }
-                  }}
-                  className={`p-3.5 rounded-xl border text-start transition-all cursor-pointer flex items-center gap-3 ${
-                    config.reportType === 'voip_imagicle'
-                      ? isLightMode
-                        ? 'bg-sky-50 border-sky-400 text-sky-950 shadow-sm'
-                        : 'bg-sky-950/35 border-sky-500/60 text-white shadow-md shadow-sky-950/30'
-                      : isLightMode
-                      ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                      config.reportType === 'voip_imagicle'
-                        ? 'bg-gradient-to-br from-sky-500 to-cyan-500 text-white shadow-sm'
-                        : isLightMode
-                        ? 'bg-slate-100 text-slate-500'
-                        : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    <PhoneCall className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-bold text-xs sm:text-sm flex items-center gap-2">
-                      <span>{isEn ? 'Imagicle VoIP Call Analytics Report' : 'گزارش تماس‌های ایمجیکل (VOIP)'}</span>
-                    </div>
-                    <div className="text-[11px] opacity-75 truncate mt-0.5">
-                      {isEn
-                        ? 'Scheduled call KPIs, department rankings, leaderboards & HTML report'
-                        : 'تحلیل تماس‌ها، رتبه‌بندی واحدها و کاربران، بازه دلخواه و پیوست HTML مهندسی'}
-                    </div>
-                  </div>
-                </button>
+              {/* Report Type Selector: 4 Unified Enterprise Report Types */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {(
+                  [
+                    {
+                      id: 'audit_fleet' as AuditEmailReportType,
+                      titleEn: 'Audit & Server Fleet',
+                      titleFa: 'ممیزی پرتال و سرورها',
+                      subEn: 'RBAC, Switch CLI, SSH & RDP',
+                      subFa: 'وقایع پرتال، سوئیچ، SSH و RDP',
+                      defaultTitleEn: 'Enterprise Fleet & Network Audit Summary',
+                      defaultTitleFa: 'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
+                      icon: <ShieldCheck className="w-4 h-4" />,
+                      activeLight: 'bg-indigo-50 border-indigo-400 text-indigo-950 shadow-sm',
+                      activeDark: 'bg-indigo-950/35 border-indigo-500/60 text-white shadow-md shadow-indigo-950/30',
+                      activeIcon: 'bg-indigo-600 text-white shadow-sm',
+                    },
+                    {
+                      id: 'voip_imagicle' as AuditEmailReportType,
+                      titleEn: 'Imagicle VoIP Calls',
+                      titleFa: 'تماس‌های ایمجیکل',
+                      subEn: 'Call KPIs, Depts & HTML',
+                      subFa: 'تماس‌ها، رتبه‌بندی و HTML',
+                      defaultTitleEn: 'Scheduled Imagicle VoIP Call Analytics Report',
+                      defaultTitleFa: 'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)',
+                      icon: <PhoneCall className="w-4 h-4" />,
+                      activeLight: 'bg-sky-50 border-sky-400 text-sky-950 shadow-sm',
+                      activeDark: 'bg-sky-950/35 border-sky-500/60 text-white shadow-md shadow-sky-950/30',
+                      activeIcon: 'bg-gradient-to-br from-sky-500 to-cyan-500 text-white shadow-sm',
+                    },
+                    {
+                      id: 'servicedesk_tickets' as AuditEmailReportType,
+                      titleEn: 'HelpDesk Ticketing',
+                      titleFa: 'تیکتینگ هلپ‌دسک',
+                      subEn: 'SLA, Technicians & Tags',
+                      subFa: 'تیکت‌ها، کارشناسان و SLA',
+                      defaultTitleEn: 'Scheduled HelpDesk Ticketing & SLA Report',
+                      defaultTitleFa: 'گزارش زمان‌بندی‌شده تیکتینگ و عملکرد هلپ‌دسک',
+                      icon: <Ticket className="w-4 h-4" />,
+                      activeLight: 'bg-violet-50 border-violet-400 text-violet-950 shadow-sm',
+                      activeDark: 'bg-violet-950/35 border-violet-500/60 text-white shadow-md shadow-violet-950/30',
+                      activeIcon: 'bg-gradient-to-br from-violet-600 to-purple-500 text-white shadow-sm',
+                    },
+                    {
+                      id: 'servicedesk_assets' as AuditEmailReportType,
+                      titleEn: 'ServiceDesk Assets',
+                      titleFa: 'دارایی‌ها (Assets)',
+                      subEn: 'Inventory, Holders & Warranty',
+                      subFa: 'اموال، دارندگان و گارانتی',
+                      defaultTitleEn: 'Scheduled IT Assets & Inventory Report',
+                      defaultTitleFa: 'گزارش زمان‌بندی‌شده دارایی‌ها و موجودی تجهیزات (Assets)',
+                      icon: <Package className="w-4 h-4" />,
+                      activeLight: 'bg-teal-50 border-teal-400 text-teal-950 shadow-sm',
+                      activeDark: 'bg-teal-950/35 border-teal-500/60 text-white shadow-md shadow-teal-950/30',
+                      activeIcon: 'bg-gradient-to-br from-teal-600 to-emerald-500 text-white shadow-sm',
+                    },
+                  ] as const
+                ).map((item) => {
+                  const isActive = (config.reportType || 'audit_fleet') === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const defaultTitlesSet = new Set([
+                          '',
+                          'NetTopology Enterprise Audit & Activity Report',
+                          'Enterprise Fleet & Network Audit Summary',
+                          'خلاصه ممیزی و امنیت سازمانی شبکه و سرورها',
+                          'Scheduled Imagicle VoIP Call Analytics Report',
+                          'گزارش زمان‌بندی‌شده تماس‌های ایمجیکل (VOIP)',
+                          'Scheduled HelpDesk Ticketing & SLA Report',
+                          'گزارش زمان‌بندی‌شده تیکتینگ و عملکرد هلپ‌دسک',
+                          'Scheduled IT Assets & Inventory Report',
+                          'گزارش زمان‌بندی‌شده دارایی‌ها و موجودی تجهیزات (Assets)',
+                        ]);
+                        const shouldReplaceTitle = defaultTitlesSet.has((config.reportTitle || '').trim());
+                        setConfig((prev) => ({
+                          ...prev,
+                          reportType: item.id,
+                          reportTitle: shouldReplaceTitle
+                            ? isEn
+                              ? item.defaultTitleEn
+                              : item.defaultTitleFa
+                            : prev.reportTitle,
+                          imagicleConfig: prev.imagicleConfig || { ...DEFAULT_IMAGICLE_EMAIL_CONFIG },
+                          ticketingConfig: prev.ticketingConfig || { ...DEFAULT_TICKETING_EMAIL_CONFIG },
+                          assetsConfig: prev.assetsConfig || { ...DEFAULT_ASSETS_EMAIL_CONFIG },
+                        }));
+                        if (configSubTab !== 'schedule') {
+                          if (item.id === 'voip_imagicle') setConfigSubTab('imagicle');
+                          else if (item.id === 'servicedesk_tickets') setConfigSubTab('ticketing');
+                          else if (item.id === 'servicedesk_assets') setConfigSubTab('assets');
+                          else setConfigSubTab('portal');
+                        }
+                      }}
+                      className={`p-3 rounded-xl border text-start transition-all cursor-pointer flex items-center gap-2.5 ${
+                        isActive
+                          ? isLightMode
+                            ? item.activeLight
+                            : item.activeDark
+                          : isLightMode
+                          ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          : 'bg-slate-900/50 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? item.activeIcon
+                            : isLightMode
+                            ? 'bg-slate-100 text-slate-500'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {item.icon}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold text-xs truncate">
+                          {isEn ? item.titleEn : item.titleFa}
+                        </div>
+                        <div className="text-[10px] opacity-75 truncate mt-0.5">
+                          {isEn ? item.subEn : item.subFa}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Scope Sub-Navigation Tabs */}
@@ -1172,6 +1278,40 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                   >
                     <PhoneCall className="w-4 h-4 text-sky-400" />
                     <span>{isEn ? '2. Imagicle Call Scope, Filters & Sections' : '۲. تنظیمات تماس، واحدها و بخش‌های ایمجیکل'}</span>
+                  </button>
+                ) : config.reportType === 'servicedesk_tickets' ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfigSubTab('ticketing')}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      configSubTab === 'ticketing'
+                        ? isLightMode
+                          ? 'bg-white text-violet-700 shadow-sm border border-slate-200'
+                          : 'bg-gradient-to-r from-violet-600 to-purple-600 text-white shadow-lg shadow-violet-600/30'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Ticket className="w-4 h-4 text-violet-400" />
+                    <span>{isEn ? '2. Ticketing Scope, SLA Filters & Sections' : '۲. تنظیمات تیکتینگ، کارشناسان و بخش‌های گزارش'}</span>
+                  </button>
+                ) : config.reportType === 'servicedesk_assets' ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfigSubTab('assets')}
+                    className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      configSubTab === 'assets'
+                        ? isLightMode
+                          ? 'bg-white text-teal-700 shadow-sm border border-slate-200'
+                          : 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-lg shadow-teal-600/30'
+                        : isLightMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Package className="w-4 h-4 text-teal-400" />
+                    <span>{isEn ? '2. Assets Scope, Warranty Filters & Sections' : '۲. تنظیمات دارایی‌ها، فیلترها و بخش‌های گزارش'}</span>
                   </button>
                 ) : (
                   <>
@@ -2086,6 +2226,24 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                   isLightMode={isLightMode}
                 />
               )}
+              {/* SUB-TAB 5: HELPDESK TICKETING CONFIGURATION */}
+              {config.reportType === 'servicedesk_tickets' && configSubTab === 'ticketing' && (
+                <AuditTicketingReportSection
+                  value={config.ticketingConfig || DEFAULT_TICKETING_EMAIL_CONFIG}
+                  onChange={(nextTicketing) => setConfig((prev) => ({ ...prev, ticketingConfig: nextTicketing }))}
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+              )}
+              {/* SUB-TAB 6: SERVICEDESK ASSETS CONFIGURATION */}
+              {config.reportType === 'servicedesk_assets' && configSubTab === 'assets' && (
+                <AuditAssetsReportSection
+                  value={config.assetsConfig || DEFAULT_ASSETS_EMAIL_CONFIG}
+                  onChange={(nextAssets) => setConfig((prev) => ({ ...prev, assetsConfig: nextAssets }))}
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+              )}
             </div>
           ) : (
             /* ================= LIVE HTML PREVIEW TAB (PHASE 3 ENHANCEMENT) ================= */
@@ -2152,6 +2310,63 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                             <strong>{previewData.summary.imagicleSummary.scopeLabel}</strong>
                           </span>
                         </>
+                      ) : previewData.summary.ticketingSummary ? (
+                        <>
+                          <span>
+                            {isEn ? 'Tickets:' : 'کل تیکت‌ها:'}{' '}
+                            <strong className="text-white font-mono">
+                              {previewData.summary.ticketingSummary.totalTickets.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-emerald-400">
+                            {isEn ? 'Resolved:' : 'حل‌شده:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.ticketingSummary.resolvedClosedCount.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-amber-400">
+                            {isEn ? 'Active:' : 'باز:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.ticketingSummary.activeCount.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-rose-400">
+                            {isEn ? 'Overdue:' : 'تاخیر SLA:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.ticketingSummary.overdueCount.toLocaleString()}
+                            </strong>
+                          </span>
+                        </>
+                      ) : previewData.summary.assetsSummary ? (
+                        <>
+                          <span>
+                            {isEn ? 'Assets:' : 'کل دارایی‌ها:'}{' '}
+                            <strong className="text-white font-mono">
+                              {previewData.summary.assetsSummary.totalAssets.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-emerald-400">
+                            {isEn ? 'In Use:' : 'در حال استفاده:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.assetsSummary.inUseCount.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-cyan-400">
+                            {isEn ? 'In Store:' : 'در انبار:'}{' '}
+                            <strong className="font-mono">
+                              {previewData.summary.assetsSummary.inStoreCount.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-rose-400">
+                            {isEn ? 'Warranty Alerts:' : 'هشدار گارانتی:'}{' '}
+                            <strong className="font-mono">
+                              {(
+                                previewData.summary.assetsSummary.warrantyExpiredCount +
+                                previewData.summary.assetsSummary.warrantyExpiringSoonCount
+                              ).toLocaleString()}
+                            </strong>
+                          </span>
+                        </>
                       ) : (
                         <>
                           <span>
@@ -2206,20 +2421,27 @@ export const AuditEmailReportModal: React.FC<AuditEmailReportModalProps> = ({
                     <span className="font-semibold text-slate-500 shrink-0">{isEn ? 'Subject:' : 'موضوع ایمیل:'}</span>
                     <span className="text-indigo-400 font-bold truncate">{previewData.subject}</span>
                   </div>
-                  {config.reportType === 'voip_imagicle' && config.imagicleConfig?.attachHtml !== false && (
-                    <span className="shrink-0 px-2 py-0.5 rounded text-[11px] bg-sky-500/15 text-sky-400 border border-sky-500/30 flex items-center gap-1">
-                      <FileCode2 className="w-3 h-3" />
-                      <span>
-                        {previewData.attachmentFilename || (isEn ? '+ Engineering HTML Attached' : '+ فایل مهندسی HTML ضمیمه')}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {((config.reportType === 'voip_imagicle' && config.imagicleConfig?.attachHtml !== false) ||
+                      (config.reportType === 'servicedesk_tickets' && config.ticketingConfig?.attachHtml !== false) ||
+                      (config.reportType === 'servicedesk_assets' && config.assetsConfig?.attachHtml !== false)) && (
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-sky-500/15 text-sky-400 border border-sky-500/30 flex items-center gap-1">
+                        <FileCode2 className="w-3 h-3" />
+                        <span>
+                          {previewData.attachmentFilename || (isEn ? '+ HTML Attached' : '+ فایل HTML ضمیمه')}
+                        </span>
                       </span>
-                    </span>
-                  )}
-                  {config.reportType !== 'voip_imagicle' && config.attachCsv && (
-                    <span className="shrink-0 px-2 py-0.5 rounded text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                      <FileSpreadsheet className="w-3 h-3" />
-                      <span>{isEn ? '+ CSV Attached' : '+ فایل CSV ضمیمه'}</span>
-                    </span>
-                  )}
+                    )}
+                    {((config.reportType === 'audit_fleet' && config.attachCsv) ||
+                      (!config.reportType && config.attachCsv) ||
+                      (config.reportType === 'servicedesk_tickets' && config.ticketingConfig?.attachCsv) ||
+                      (config.reportType === 'servicedesk_assets' && config.assetsConfig?.attachCsv)) && (
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                        <FileSpreadsheet className="w-3 h-3" />
+                        <span>{isEn ? '+ CSV' : '+ فایل CSV'}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 

@@ -2496,7 +2496,11 @@ export interface AuthBlocklistResponse {
 // Automated Audit & Command Logs Scheduled Reporting
 // -------------------------------------------------------------
 
-export type AuditEmailReportType = 'audit_fleet' | 'voip_imagicle';
+export type AuditEmailReportType =
+  | 'audit_fleet'
+  | 'voip_imagicle'
+  | 'servicedesk_tickets'
+  | 'servicedesk_assets';
 
 export interface AuditEmailImagicleSections {
   executiveKpis: boolean;
@@ -2533,6 +2537,68 @@ export interface AuditEmailImagicleConfig {
   sections: AuditEmailImagicleSections;
 }
 
+export interface AuditEmailTicketingSections {
+  executiveKpis: boolean;
+  technicianRanking: boolean;
+  statusAndPriorityBreakdown: boolean;
+  tagsSummary: boolean;
+  overdueAndReopened: boolean;
+  topTimeConsuming: boolean;
+  recentTicketsTable: boolean;
+}
+
+export interface AuditEmailTicketingConfig {
+  connectorId?: string;
+  connectorName?: string;
+  dateRangePreset: 'today' | 'yesterday' | '7d' | '14d' | '30d' | '90d' | '180d' | '1y' | 'all' | 'custom';
+  dateField: 'created' | 'lastResponse';
+  dateFrom?: string;
+  dateTo?: string;
+  technicians?: string[];
+  statuses?: string[];
+  priorities?: string[];
+  groups?: string[];
+  search?: string;
+  hideClosed?: boolean;
+  overdueOnly?: boolean;
+  unassignedOnly?: boolean;
+  unansweredOnly?: boolean;
+  maxTicketRows?: number;
+  attachHtml?: boolean;
+  attachCsv?: boolean;
+  notes?: string;
+  sections: AuditEmailTicketingSections;
+}
+
+export interface AuditEmailAssetsSections {
+  executiveKpis: boolean;
+  stateBreakdown: boolean;
+  assetTypesBreakdown: boolean;
+  departmentBreakdown: boolean;
+  topAssetHolders: boolean;
+  warrantyAlerts: boolean;
+  assetsInventoryTable: boolean;
+}
+
+export interface AuditEmailAssetsConfig {
+  connectorId?: string;
+  connectorName?: string;
+  dataSourceMode: 'auto' | 'live_sdp' | 'database_cache';
+  assetTypes?: string[];
+  states?: string[];
+  departments?: string[];
+  sites?: string[];
+  assignedUsers?: string[];
+  assignmentFilter?: 'all' | 'assigned' | 'unassigned';
+  warrantyFilter?: 'all' | 'expired' | 'expiring_soon' | 'expired_or_soon';
+  search?: string;
+  maxAssetRows?: number;
+  attachHtml?: boolean;
+  attachCsv?: boolean;
+  notes?: string;
+  sections: AuditEmailAssetsSections;
+}
+
 export interface AuditReportScheduleConfig {
   id?: string;
   reportType?: AuditEmailReportType;
@@ -2558,6 +2624,10 @@ export interface AuditReportScheduleConfig {
   serverRiskFilter?: 'all' | 'high_critical' | 'critical_only';
   // Imagicle VoIP Call Analytics Report Configuration
   imagicleConfig?: AuditEmailImagicleConfig;
+  // ManageEngine ServiceDesk Plus Ticketing Report Configuration
+  ticketingConfig?: AuditEmailTicketingConfig;
+  // ManageEngine ServiceDesk Plus Assets Report Configuration
+  assetsConfig?: AuditEmailAssetsConfig;
   lastSentAt?: string;
   lastSendStatus?: 'success' | 'failed';
   lastSendError?: string;
@@ -2604,6 +2674,31 @@ export interface AuditReportPreviewResult {
       departmentsCount: number;
       usersCount: number;
     };
+    // ServiceDesk Ticketing Summary Indicators
+    ticketingSummary?: {
+      connectorName: string;
+      rangeLabel: string;
+      totalTickets: number;
+      resolvedClosedCount: number;
+      activeCount: number;
+      overdueCount: number;
+      reopenedCount: number;
+      techniciansCount: number;
+      surveySatisfiedPct: number;
+    };
+    // ServiceDesk Assets Summary Indicators
+    assetsSummary?: {
+      connectorName: string;
+      dataSourceLabel: string;
+      totalAssets: number;
+      inUseCount: number;
+      inStoreCount: number;
+      underRepairCount: number;
+      assignedCount: number;
+      unassignedCount: number;
+      warrantyExpiredCount: number;
+      warrantyExpiringSoonCount: number;
+    };
   };
 }
 
@@ -2617,6 +2712,8 @@ export interface AuditReportSendResult {
   commandLogsCount: number;
   serverCommandLogsCount?: number;
   imagicleCallsCount?: number;
+  ticketingCount?: number;
+  assetsCount?: number;
   latencyMs: number;
   timestamp: string;
   error?: string;

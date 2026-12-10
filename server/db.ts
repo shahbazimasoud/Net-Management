@@ -9599,7 +9599,11 @@ export async function saveHelpdeskNotificationConfig(
 // Automated Audit & Command Logs Scheduled Reporting Configuration
 // -------------------------------------------------------------
 
-export type AuditEmailReportType = 'audit_fleet' | 'voip_imagicle';
+export type AuditEmailReportType =
+  | 'audit_fleet'
+  | 'voip_imagicle'
+  | 'servicedesk_tickets'
+  | 'servicedesk_assets';
 
 export interface AuditEmailImagicleSections {
   executiveKpis: boolean;
@@ -9636,6 +9640,68 @@ export interface AuditEmailImagicleConfig {
   sections: AuditEmailImagicleSections;
 }
 
+export interface AuditEmailTicketingSections {
+  executiveKpis: boolean;
+  technicianRanking: boolean;
+  statusAndPriorityBreakdown: boolean;
+  tagsSummary: boolean;
+  overdueAndReopened: boolean;
+  topTimeConsuming: boolean;
+  recentTicketsTable: boolean;
+}
+
+export interface AuditEmailTicketingConfig {
+  connectorId?: string;
+  connectorName?: string;
+  dateRangePreset: 'today' | 'yesterday' | '7d' | '14d' | '30d' | '90d' | '180d' | '1y' | 'all' | 'custom';
+  dateField: 'created' | 'lastResponse';
+  dateFrom?: string;
+  dateTo?: string;
+  technicians?: string[];
+  statuses?: string[];
+  priorities?: string[];
+  groups?: string[];
+  search?: string;
+  hideClosed?: boolean;
+  overdueOnly?: boolean;
+  unassignedOnly?: boolean;
+  unansweredOnly?: boolean;
+  maxTicketRows?: number;
+  attachHtml?: boolean;
+  attachCsv?: boolean;
+  notes?: string;
+  sections: AuditEmailTicketingSections;
+}
+
+export interface AuditEmailAssetsSections {
+  executiveKpis: boolean;
+  stateBreakdown: boolean;
+  assetTypesBreakdown: boolean;
+  departmentBreakdown: boolean;
+  topAssetHolders: boolean;
+  warrantyAlerts: boolean;
+  assetsInventoryTable: boolean;
+}
+
+export interface AuditEmailAssetsConfig {
+  connectorId?: string;
+  connectorName?: string;
+  dataSourceMode: 'auto' | 'live_sdp' | 'database_cache';
+  assetTypes?: string[];
+  states?: string[];
+  departments?: string[];
+  sites?: string[];
+  assignedUsers?: string[];
+  assignmentFilter?: 'all' | 'assigned' | 'unassigned';
+  warrantyFilter?: 'all' | 'expired' | 'expiring_soon' | 'expired_or_soon';
+  search?: string;
+  maxAssetRows?: number;
+  attachHtml?: boolean;
+  attachCsv?: boolean;
+  notes?: string;
+  sections: AuditEmailAssetsSections;
+}
+
 export interface AuditReportScheduleConfig {
   id?: string;
   reportType?: AuditEmailReportType;
@@ -9661,6 +9727,10 @@ export interface AuditReportScheduleConfig {
   serverRiskFilter?: 'all' | 'high_critical' | 'critical_only';
   // Imagicle VoIP Call Analytics Report Configuration
   imagicleConfig?: AuditEmailImagicleConfig;
+  // ManageEngine ServiceDesk Plus Ticketing Report Configuration
+  ticketingConfig?: AuditEmailTicketingConfig;
+  // ManageEngine ServiceDesk Plus Assets Report Configuration
+  assetsConfig?: AuditEmailAssetsConfig;
   lastSentAt?: string;
   lastSendStatus?: 'success' | 'failed';
   lastSendError?: string;
@@ -9791,6 +9861,210 @@ export function sanitizeAuditEmailImagicleConfig(raw: any): AuditEmailImagicleCo
   };
 }
 
+export const DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG: AuditEmailTicketingConfig = {
+  connectorId: '',
+  connectorName: '',
+  dateRangePreset: '7d',
+  dateField: 'created',
+  dateFrom: '',
+  dateTo: '',
+  technicians: [],
+  statuses: [],
+  priorities: [],
+  groups: [],
+  search: '',
+  hideClosed: false,
+  overdueOnly: false,
+  unassignedOnly: false,
+  unansweredOnly: false,
+  maxTicketRows: 60,
+  attachHtml: true,
+  attachCsv: false,
+  notes: '',
+  sections: {
+    executiveKpis: true,
+    technicianRanking: true,
+    statusAndPriorityBreakdown: true,
+    tagsSummary: true,
+    overdueAndReopened: true,
+    topTimeConsuming: true,
+    recentTicketsTable: true,
+  },
+};
+
+export const DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG: AuditEmailAssetsConfig = {
+  connectorId: '',
+  connectorName: '',
+  dataSourceMode: 'auto',
+  assetTypes: [],
+  states: [],
+  departments: [],
+  sites: [],
+  assignedUsers: [],
+  assignmentFilter: 'all',
+  warrantyFilter: 'all',
+  search: '',
+  maxAssetRows: 100,
+  attachHtml: true,
+  attachCsv: false,
+  notes: '',
+  sections: {
+    executiveKpis: true,
+    stateBreakdown: true,
+    assetTypesBreakdown: true,
+    departmentBreakdown: true,
+    topAssetHolders: true,
+    warrantyAlerts: true,
+    assetsInventoryTable: true,
+  },
+};
+
+export function normalizeAuditEmailReportType(raw: unknown): AuditEmailReportType {
+  if (raw === 'voip_imagicle') return 'voip_imagicle';
+  if (raw === 'servicedesk_tickets') return 'servicedesk_tickets';
+  if (raw === 'servicedesk_assets') return 'servicedesk_assets';
+  return 'audit_fleet';
+}
+
+export function sanitizeAuditEmailTicketingConfig(raw: any): AuditEmailTicketingConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validRanges = new Set(['today', 'yesterday', '7d', '14d', '30d', '90d', '180d', '1y', 'all', 'custom']);
+  const dateRangePreset = validRanges.has(String(src.dateRangePreset || ''))
+    ? (String(src.dateRangePreset) as AuditEmailTicketingConfig['dateRangePreset'])
+    : DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG.dateRangePreset;
+  const dateField: 'created' | 'lastResponse' =
+    src.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+
+  const cleanDate = (v: unknown): string => {
+    const s = String(v || '').trim().slice(0, 32);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  };
+
+  const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const cleanList = (arr: unknown, maxItems: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      const s = String(item || '').trim().slice(0, 120);
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+
+  const rawSec = src.sections && typeof src.sections === 'object' ? src.sections : {};
+  const defSec = DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG.sections;
+
+  return {
+    connectorId: String(src.connectorId || '').trim().slice(0, 120),
+    connectorName: String(src.connectorName || '').trim().slice(0, 160),
+    dateRangePreset,
+    dateField,
+    dateFrom: dateRangePreset === 'custom' ? cleanDate(src.dateFrom) : '',
+    dateTo: dateRangePreset === 'custom' ? cleanDate(src.dateTo) : '',
+    technicians: cleanList(src.technicians, 100),
+    statuses: cleanList(src.statuses, 50),
+    priorities: cleanList(src.priorities, 30),
+    groups: cleanList(src.groups, 50),
+    search: String(src.search || '').trim().slice(0, 160),
+    hideClosed: Boolean(src.hideClosed),
+    overdueOnly: Boolean(src.overdueOnly),
+    unassignedOnly: Boolean(src.unassignedOnly),
+    unansweredOnly: Boolean(src.unansweredOnly),
+    maxTicketRows: clampInt(src.maxTicketRows, 10, 300, 60),
+    attachHtml: src.attachHtml !== undefined ? Boolean(src.attachHtml) : true,
+    attachCsv: Boolean(src.attachCsv),
+    notes: String(src.notes || '').trim().slice(0, 1000),
+    sections: {
+      executiveKpis: rawSec.executiveKpis !== undefined ? Boolean(rawSec.executiveKpis) : defSec.executiveKpis,
+      technicianRanking: rawSec.technicianRanking !== undefined ? Boolean(rawSec.technicianRanking) : defSec.technicianRanking,
+      statusAndPriorityBreakdown:
+        rawSec.statusAndPriorityBreakdown !== undefined
+          ? Boolean(rawSec.statusAndPriorityBreakdown)
+          : defSec.statusAndPriorityBreakdown,
+      tagsSummary: rawSec.tagsSummary !== undefined ? Boolean(rawSec.tagsSummary) : defSec.tagsSummary,
+      overdueAndReopened: rawSec.overdueAndReopened !== undefined ? Boolean(rawSec.overdueAndReopened) : defSec.overdueAndReopened,
+      topTimeConsuming: rawSec.topTimeConsuming !== undefined ? Boolean(rawSec.topTimeConsuming) : defSec.topTimeConsuming,
+      recentTicketsTable: rawSec.recentTicketsTable !== undefined ? Boolean(rawSec.recentTicketsTable) : defSec.recentTicketsTable,
+    },
+  };
+}
+
+export function sanitizeAuditEmailAssetsConfig(raw: any): AuditEmailAssetsConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validSources = new Set(['auto', 'live_sdp', 'database_cache']);
+  const validAssign = new Set(['all', 'assigned', 'unassigned']);
+  const validWarranty = new Set(['all', 'expired', 'expiring_soon', 'expired_or_soon']);
+
+  const dataSourceMode = validSources.has(String(src.dataSourceMode || ''))
+    ? (String(src.dataSourceMode) as AuditEmailAssetsConfig['dataSourceMode'])
+    : 'auto';
+  const assignmentFilter = validAssign.has(String(src.assignmentFilter || ''))
+    ? (String(src.assignmentFilter) as AuditEmailAssetsConfig['assignmentFilter'])
+    : 'all';
+  const warrantyFilter = validWarranty.has(String(src.warrantyFilter || ''))
+    ? (String(src.warrantyFilter) as AuditEmailAssetsConfig['warrantyFilter'])
+    : 'all';
+
+  const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const cleanList = (arr: unknown, maxItems: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      const s = String(item || '').trim().slice(0, 120);
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+
+  const rawSec = src.sections && typeof src.sections === 'object' ? src.sections : {};
+  const defSec = DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG.sections;
+
+  return {
+    connectorId: String(src.connectorId || '').trim().slice(0, 120),
+    connectorName: String(src.connectorName || '').trim().slice(0, 160),
+    dataSourceMode,
+    assetTypes: cleanList(src.assetTypes, 100),
+    states: cleanList(src.states, 50),
+    departments: cleanList(src.departments, 100),
+    sites: cleanList(src.sites, 100),
+    assignedUsers: cleanList(src.assignedUsers, 100),
+    assignmentFilter,
+    warrantyFilter,
+    search: String(src.search || '').trim().slice(0, 160),
+    maxAssetRows: clampInt(src.maxAssetRows, 10, 500, 100),
+    attachHtml: src.attachHtml !== undefined ? Boolean(src.attachHtml) : true,
+    attachCsv: Boolean(src.attachCsv),
+    notes: String(src.notes || '').trim().slice(0, 1000),
+    sections: {
+      executiveKpis: rawSec.executiveKpis !== undefined ? Boolean(rawSec.executiveKpis) : defSec.executiveKpis,
+      stateBreakdown: rawSec.stateBreakdown !== undefined ? Boolean(rawSec.stateBreakdown) : defSec.stateBreakdown,
+      assetTypesBreakdown: rawSec.assetTypesBreakdown !== undefined ? Boolean(rawSec.assetTypesBreakdown) : defSec.assetTypesBreakdown,
+      departmentBreakdown: rawSec.departmentBreakdown !== undefined ? Boolean(rawSec.departmentBreakdown) : defSec.departmentBreakdown,
+      topAssetHolders: rawSec.topAssetHolders !== undefined ? Boolean(rawSec.topAssetHolders) : defSec.topAssetHolders,
+      warrantyAlerts: rawSec.warrantyAlerts !== undefined ? Boolean(rawSec.warrantyAlerts) : defSec.warrantyAlerts,
+      assetsInventoryTable: rawSec.assetsInventoryTable !== undefined ? Boolean(rawSec.assetsInventoryTable) : defSec.assetsInventoryTable,
+    },
+  };
+}
+
 export const DEFAULT_AUDIT_REPORT_SCHEDULE: AuditReportScheduleConfig = {
   reportType: 'audit_fleet',
   reportLanguage: 'en',
@@ -9827,6 +10101,8 @@ export const DEFAULT_AUDIT_REPORT_SCHEDULE: AuditReportScheduleConfig = {
   selectedServerIds: [],
   serverRiskFilter: 'all',
   imagicleConfig: { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
+  ticketingConfig: { ...DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG },
+  assetsConfig: { ...DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG },
 };
 
 export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConfig[]> {
@@ -9842,8 +10118,7 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
         const raw = row.config_data;
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
         const reportId = row.id || parsed.id || 'primary';
-        const reportType: AuditEmailReportType =
-          parsed.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
+        const reportType: AuditEmailReportType = normalizeAuditEmailReportType(parsed.reportType);
         reportsMap.set(reportId, {
           ...DEFAULT_AUDIT_REPORT_SCHEDULE,
           ...parsed,
@@ -9853,6 +10128,12 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
           imagicleConfig: parsed.imagicleConfig
             ? sanitizeAuditEmailImagicleConfig(parsed.imagicleConfig)
             : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
+          ticketingConfig: parsed.ticketingConfig
+            ? sanitizeAuditEmailTicketingConfig(parsed.ticketingConfig)
+            : { ...DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG },
+          assetsConfig: parsed.assetsConfig
+            ? sanitizeAuditEmailAssetsConfig(parsed.assetsConfig)
+            : { ...DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG },
           recipients: Array.isArray(parsed.recipients) ? parsed.recipients : [],
           selectedCategories: Array.isArray(parsed.selectedCategories)
             ? parsed.selectedCategories
@@ -9877,8 +10158,7 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
   for (const item of fallbackList) {
     const reportId = item.id || 'primary';
     if (!reportsMap.has(reportId)) {
-      const reportType: AuditEmailReportType =
-        item.reportType === 'voip_imagicle' ? 'voip_imagicle' : 'audit_fleet';
+      const reportType: AuditEmailReportType = normalizeAuditEmailReportType(item.reportType);
       reportsMap.set(reportId, {
         ...DEFAULT_AUDIT_REPORT_SCHEDULE,
         ...item,
@@ -9888,6 +10168,12 @@ export async function getAllAuditEmailReports(): Promise<AuditReportScheduleConf
         imagicleConfig: item.imagicleConfig
           ? sanitizeAuditEmailImagicleConfig(item.imagicleConfig)
           : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
+        ticketingConfig: item.ticketingConfig
+          ? sanitizeAuditEmailTicketingConfig(item.ticketingConfig)
+          : { ...DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG },
+        assetsConfig: item.assetsConfig
+          ? sanitizeAuditEmailAssetsConfig(item.assetsConfig)
+          : { ...DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG },
         recipients: Array.isArray(item.recipients) ? item.recipients : [],
         selectedCategories: Array.isArray(item.selectedCategories)
           ? item.selectedCategories
@@ -9919,13 +10205,9 @@ export async function saveAuditEmailReport(
 
   const existing = (await getAuditEmailReportById(id)) || DEFAULT_AUDIT_REPORT_SCHEDULE;
   const resolvedReportType: AuditEmailReportType =
-    config.reportType === 'voip_imagicle'
-      ? 'voip_imagicle'
-      : config.reportType === 'audit_fleet'
-      ? 'audit_fleet'
-      : existing.reportType === 'voip_imagicle'
-      ? 'voip_imagicle'
-      : 'audit_fleet';
+    config.reportType !== undefined
+      ? normalizeAuditEmailReportType(config.reportType)
+      : normalizeAuditEmailReportType(existing.reportType);
 
   const resolvedLanguage: 'fa' | 'en' | undefined =
     config.reportLanguage === 'fa' || config.reportLanguage === 'en'
@@ -9990,6 +10272,16 @@ export async function saveAuditEmailReport(
       : existing.imagicleConfig
       ? sanitizeAuditEmailImagicleConfig(existing.imagicleConfig)
       : { ...DEFAULT_AUDIT_EMAIL_IMAGICLE_CONFIG },
+    ticketingConfig: config.ticketingConfig !== undefined
+      ? sanitizeAuditEmailTicketingConfig(config.ticketingConfig)
+      : existing.ticketingConfig
+      ? sanitizeAuditEmailTicketingConfig(existing.ticketingConfig)
+      : { ...DEFAULT_AUDIT_EMAIL_TICKETING_CONFIG },
+    assetsConfig: config.assetsConfig !== undefined
+      ? sanitizeAuditEmailAssetsConfig(config.assetsConfig)
+      : existing.assetsConfig
+      ? sanitizeAuditEmailAssetsConfig(existing.assetsConfig)
+      : { ...DEFAULT_AUDIT_EMAIL_ASSETS_CONFIG },
     updated_at: new Date().toISOString(),
     updated_by: updatedBy,
   };

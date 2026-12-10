@@ -6,8 +6,10 @@ import {
   saveAuditEmailReport,
   saveAuditReportSchedule,
   sanitizeAuditEmailImagicleConfig,
+  normalizeAuditEmailReportType,
   addAuditLog,
   AuditReportScheduleConfig,
+  AuditEmailReportType,
   AuditEmailImagicleConfig,
   getServerCommandLogs,
 } from './db';
@@ -24,6 +26,10 @@ import {
   buildImagicleReportDocument,
   ImagicleCustomReportConfig,
 } from './imagicleReportService';
+import {
+  generateSdpTicketingEmailReportBundle,
+  generateSdpAssetsEmailReportBundle,
+} from './sdpEmailReportService';
 
 export interface AuditReportDataPayload {
   config?: Partial<AuditReportScheduleConfig>;
@@ -1551,13 +1557,15 @@ export function generateServerFleetAuditCsv(serverCommandLogs: any[] = []): stri
 export async function sendAuditReportEmail(payload: AuditReportDataPayload): Promise<{
   success: boolean;
   messageId?: string;
-  reportType?: 'audit_fleet' | 'voip_imagicle';
+  reportType?: AuditEmailReportType;
   recipients: string[];
   totalLogs: number;
   portalLogsCount: number;
   commandLogsCount: number;
   serverCommandLogsCount: number;
   imagicleCallsCount?: number;
+  ticketingCount?: number;
+  assetsCount?: number;
   latencyMs: number;
   timestamp: string;
   error?: string;
@@ -1576,7 +1584,10 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
     ...(payload.config || {}),
   };
 
-  const isImagicleReport = effectiveConfig.reportType === 'voip_imagicle';
+  const resolvedReportType: AuditEmailReportType = normalizeAuditEmailReportType(effectiveConfig.reportType);
+  const isImagicleReport = resolvedReportType === 'voip_imagicle';
+  const isTicketingReport = resolvedReportType === 'servicedesk_tickets';
+  const isAssetsReport = resolvedReportType === 'servicedesk_assets';
   const resolvedIsEn =
     effectiveConfig.reportLanguage === 'fa'
       ? false
@@ -1603,7 +1614,7 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
   if (!smtpConfig.smtp_host || smtpConfig.smtp_host.trim().length === 0) {
     return {
       success: false,
-      reportType: isImagicleReport ? 'voip_imagicle' : 'audit_fleet',
+      reportType: resolvedReportType,
       recipients: effectiveConfig.recipients,
       totalLogs: 0,
       portalLogsCount: 0,
@@ -1629,7 +1640,7 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
   if (validRecipients.length === 0) {
     return {
       success: false,
-      reportType: isImagicleReport ? 'voip_imagicle' : 'audit_fleet',
+      reportType: resolvedReportType,
       recipients: [],
       totalLogs: 0,
       portalLogsCount: 0,
@@ -1723,6 +1734,192 @@ export async function sendAuditReportEmail(payload: AuditReportDataPayload): Pro
         commandLogsCount: 0,
         serverCommandLogsCount: 0,
         imagicleCallsCount: 0,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+        error: errorMsg,
+        error_fa: errorMsgFa,
+      };
+    }
+  }
+
+  // Branch A2: ManageEngine ServiceDesk Plus Ticketing Scheduled Email Report
+  if (isTicketingReport) {
+    try {
+      const bundle = await generateSdpTicketingEmailReportBundle({
+        config: effectiveConfig,
+        isEn: resolvedIsEn,
+        generatedBy: payload.generatedBy || 'Scheduled Report Daemon',
+        generatedByRole: payload.generatedByRole || 'System',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      const attachments: any[] = [];
+      if (effectiveConfig.ticketingConfig?.attachHtml !== false && bundle.attachmentHtml) {
+        attachments.push({
+          filename: bundle.attachmentFilename,
+          content: bundle.attachmentHtml,
+          contentType: 'text/html; charset=utf-8',
+        });
+      }
+      if (effectiveConfig.ticketingConfig?.attachCsv && bundle.attachmentCsv) {
+        attachments.push({
+          filename: bundle.csvFilename,
+          content: bundle.attachmentCsv,
+          contentType: 'text/csv; charset=utf-8',
+        });
+      }
+
+      const transport = createMailTransport(smtpConfig);
+      const fromName = sanitizeEmailHeaderValue(smtpConfig.from_name, 'NetTopology Alerts');
+      const info = await transport.sendMail({
+        from: `"${fromName}" <${smtpConfig.from_email || smtpConfig.smtp_user}>`,
+        to: validRecipients.join(', '),
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachments,
+      });
+      const latencyMs = Date.now() - startTime;
+
+      await persistLastRunStatus('success', undefined);
+
+      await addAuditLog({
+        action: 'SDP_TICKETS_AUDIT_REPORT_EMAIL_SENT',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'success',
+        details: `ServiceDesk Plus Ticketing report dispatched to ${validRecipients.length} recipients (${bundle.totalTickets} tickets in scope, latency: ${latencyMs}ms).`,
+      });
+
+      return {
+        success: true,
+        reportType: 'servicedesk_tickets',
+        messageId: info.messageId,
+        recipients: validRecipients,
+        totalLogs: bundle.totalTickets,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        ticketingCount: bundle.totalTickets,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+    } catch (err: any) {
+      const latencyMs = Date.now() - startTime;
+      const errorMsg = err?.errorEn || err?.message || String(err);
+      const errorMsgFa = err?.errorFa || `خطا در تولید یا ارسال گزارش تیکتینگ هلپ‌دسک: ${errorMsg}`;
+
+      await persistLastRunStatus('failed', errorMsg);
+
+      await addAuditLog({
+        action: 'SDP_TICKETS_AUDIT_REPORT_EMAIL_FAILED',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'failed',
+        details: `Failed to dispatch ServiceDesk Plus Ticketing report: ${errorMsg}`,
+      });
+
+      return {
+        success: false,
+        reportType: 'servicedesk_tickets',
+        recipients: validRecipients,
+        totalLogs: 0,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        ticketingCount: 0,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+        error: errorMsg,
+        error_fa: errorMsgFa,
+      };
+    }
+  }
+
+  // Branch A3: ManageEngine ServiceDesk Plus Assets Scheduled Email Report
+  if (isAssetsReport) {
+    try {
+      const bundle = await generateSdpAssetsEmailReportBundle({
+        config: effectiveConfig,
+        isEn: resolvedIsEn,
+        generatedBy: payload.generatedBy || 'Scheduled Report Daemon',
+        generatedByRole: payload.generatedByRole || 'System',
+        smtpSenderEmail: smtpConfig.from_email || smtpConfig.smtp_user,
+      });
+
+      const attachments: any[] = [];
+      if (effectiveConfig.assetsConfig?.attachHtml !== false && bundle.attachmentHtml) {
+        attachments.push({
+          filename: bundle.attachmentFilename,
+          content: bundle.attachmentHtml,
+          contentType: 'text/html; charset=utf-8',
+        });
+      }
+      if (effectiveConfig.assetsConfig?.attachCsv && bundle.attachmentCsv) {
+        attachments.push({
+          filename: bundle.csvFilename,
+          content: bundle.attachmentCsv,
+          contentType: 'text/csv; charset=utf-8',
+        });
+      }
+
+      const transport = createMailTransport(smtpConfig);
+      const fromName = sanitizeEmailHeaderValue(smtpConfig.from_name, 'NetTopology Alerts');
+      const info = await transport.sendMail({
+        from: `"${fromName}" <${smtpConfig.from_email || smtpConfig.smtp_user}>`,
+        to: validRecipients.join(', '),
+        subject: bundle.subject,
+        html: bundle.emailBodyHtml,
+        attachments,
+      });
+      const latencyMs = Date.now() - startTime;
+
+      await persistLastRunStatus('success', undefined);
+
+      await addAuditLog({
+        action: 'SDP_ASSETS_AUDIT_REPORT_EMAIL_SENT',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'success',
+        details: `ServiceDesk Plus Assets report dispatched to ${validRecipients.length} recipients (${bundle.totalAssets} assets in scope, latency: ${latencyMs}ms).`,
+      });
+
+      return {
+        success: true,
+        reportType: 'servicedesk_assets',
+        messageId: info.messageId,
+        recipients: validRecipients,
+        totalLogs: bundle.totalAssets,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        assetsCount: bundle.totalAssets,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+    } catch (err: any) {
+      const latencyMs = Date.now() - startTime;
+      const errorMsg = err?.errorEn || err?.message || String(err);
+      const errorMsgFa = err?.errorFa || `خطا در تولید یا ارسال گزارش دارایی‌ها (Assets): ${errorMsg}`;
+
+      await persistLastRunStatus('failed', errorMsg);
+
+      await addAuditLog({
+        action: 'SDP_ASSETS_AUDIT_REPORT_EMAIL_FAILED',
+        category: 'system_auth',
+        target: validRecipients.join(', '),
+        status: 'failed',
+        details: `Failed to dispatch ServiceDesk Plus Assets report: ${errorMsg}`,
+      });
+
+      return {
+        success: false,
+        reportType: 'servicedesk_assets',
+        recipients: validRecipients,
+        totalLogs: 0,
+        portalLogsCount: 0,
+        commandLogsCount: 0,
+        serverCommandLogsCount: 0,
+        assetsCount: 0,
         latencyMs,
         timestamp: new Date().toISOString(),
         error: errorMsg,

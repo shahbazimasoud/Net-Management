@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.587.0';
+export const APP_VERSION = '1.588.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.588.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن گزارش‌های ایمیل زمان‌بندی‌شده تیکتینگ و دارایی‌ها (HelpDesk & Assets) و ارتقای فهرست گزارش‌ها با چند نما، جستجو و صفحه‌بندی',
+    title_en: 'Add Scheduled HelpDesk Ticketing & Assets Email Reports and Multi-View Searchable Reports List',
+    changes: [
+      'حذف دکمه اضافی «گزارش ایمیل ایمجیکل» از هدر بخش گزارشات زمان‌بندی‌شده و یکپارچه‌سازی ساخت تمامی گزارش‌ها (ممیزی و ناوگان، تماس‌های ایمجیکل، تیکتینگ هلپ‌دسک و دارایی‌های ServiceDesk) از طریق دکمه واحد «ایجاد گزارش جدید» در یک مودال جامع.',
+      'بازطراحی کامل صفحه گزارشات زمان‌بندی‌شده ایمیل با نمای پیش‌فرض جدولی/لیستی (List View) همراه با ۳ حالت نمایش (لیستی، کارتی جزئیات‌دار و دسته‌بندی بر اساس نوع گزارش)، نوار جستجوی آنی، فیلترهای نوع گزارش با شمارنده، وضعیت، تناوب زمانی، مرتب‌سازی و صفحه‌بندی کامل (۱۰ تا ۱۰۰ مورد در صفحه).',
+      'افزودن گزارش زمان‌بندی‌شده ایمیل «تیکتینگ هلپ‌دسک (ManageEngine ServiceDesk Plus)» با دریافت داده‌های زنده واقعی، فیلتر بازه زمانی و نوع تاریخ، فیلتر کارشناسان/وضعیت‌ها/اولویت‌ها و کلیدواژه، شاخص‌های SLA (تاخیری، بدون کارشناس، بی‌پاسخ)، انتخاب بخش‌های گزارش، پیش‌نمایش زنده و پیوست فایل‌های HTML و CSV.',
+      'افزودن گزارش زمان‌بندی‌شده ایمیل «دارایی‌ها و اموال (ServiceDesk Assets)» با پشتیبانی از خواندن سریع از پایگاه داده یا دریافت زنده از SDP، فیلتر نوع دارایی/وضعیت/دپارتمان/تحویل‌گیرنده/گارانتی و کلیدواژه، تحلیل پوشش تحویل و انقضای گارانتی، پیش‌نمایش زنده و پیوست فایل‌های HTML و CSV امن (با خنثی‌سازی فرمول CSV).'
+    ],
+    changes_en: [
+      'Removed the redundant "New Imagicle Report" button from the Automated Email Reports header and unified creation of all four report types (Portal Audit & Fleet, Imagicle VoIP, HelpDesk Ticketing, and ServiceDesk Assets) through a single "New Email Report" action in the unified modal.',
+      'Redesigned the Automated Email Reports page with a default responsive List/Table view, 3-mode view switcher (List, Detailed Cards, Grouped by Type), instant search, report-type count pills, status/frequency filters, sorting, and full pagination (10/20/50/100 per page).',
+      'Added scheduled HelpDesk Ticketing email reports powered by live ManageEngine ServiceDesk Plus data with date presets/custom ranges, date-field selector, SLA watch flags (overdue, unassigned, unanswered, hide closed), technician/status/priority pickers, modular sections, live preview, and standalone HTML & CSV attachments.',
+      'Added scheduled ServiceDesk Assets email reports supporting database snapshot or live SDP fetching, asset type/state/department/assignee/warranty/keyword filters, warranty alerts, modular sections, live preview, and safe HTML & formula-neutralized CSV attachments.'
+    ]
+  },
   {
     version: '1.587.0',
     releaseDate: '2026-12-10',
