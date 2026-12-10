@@ -31,6 +31,7 @@ import {
 } from './helpdeskExchangeMonitorService';
 import type {
   HomeAuditWidgetTimeframe,
+  ManageEngineSdpDateRangePreset,
   PanelActiveSessionsWidgetData,
   PanelFailedLoginsBlockedWidgetData,
   PanelHostResourcesWidgetData,
@@ -42,9 +43,19 @@ import {
   getScopedLicensesTelemetry,
 } from './licenseContractService';
 import {
+  buildSdpFirstResponseSlaWidgetData,
+  buildSdpMostResolvedWidgetData,
+  buildSdpQueueStatusCompetitionWidgetData,
+  buildSdpReopenedTicketsWidgetData,
+  buildSdpResolutionSpeedWidgetData,
+  buildSdpTechnicianArenaWidgetData,
+  fetchSdpCompetitiveDataset,
   fetchSdpOverview,
   listAvailableSdpConnectors,
+  resolveSdpCompetitiveWindow,
   SdpApiServiceError,
+  SdpCompetitiveDataset,
+  SdpCompetitiveEnrichLevel,
 } from './manageEngineSdpService';
 import {
   collectImagicleOverview,
@@ -71,6 +82,12 @@ export type HomeWidgetId =
   | 'contracts_overview'
   | 'licenses_overview'
   | 'sdp_technician_ticket_load'
+  | 'sdp_queue_status_competition'
+  | 'sdp_resolution_speed'
+  | 'sdp_most_resolved'
+  | 'sdp_reopened_tickets'
+  | 'sdp_first_response_sla'
+  | 'sdp_technician_arena'
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
   | 'panel_failed_logins_blocked'
@@ -106,6 +123,11 @@ export interface HomeWidgetConfig {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  sdpTimeframe?: ManageEngineSdpDateRangePreset;
+  sdpTechnicians?: string[];
+  sdpStatuses?: string[];
+  sdpRecentTicketCount?: number;
+  sdpRecentScope?: 'per_tech' | 'overall';
 }
 
 export interface UserHomeDashboardLayout {
@@ -146,12 +168,55 @@ const VALID_WIDGET_IDS = new Set<HomeWidgetId>([
   'contracts_overview',
   'licenses_overview',
   'sdp_technician_ticket_load',
+  'sdp_queue_status_competition',
+  'sdp_resolution_speed',
+  'sdp_most_resolved',
+  'sdp_reopened_tickets',
+  'sdp_first_response_sla',
+  'sdp_technician_arena',
   'panel_active_sessions',
   'panel_login_activity_24h',
   'panel_failed_logins_blocked',
   'imagicle_total_calls',
   'imagicle_user_leaderboard',
 ]);
+
+const SDP_COMPETITIVE_WIDGET_IDS = new Set<HomeWidgetId>([
+  'sdp_queue_status_competition',
+  'sdp_resolution_speed',
+  'sdp_most_resolved',
+  'sdp_reopened_tickets',
+  'sdp_first_response_sla',
+  'sdp_technician_arena',
+]);
+
+const SDP_WIDGET_TIMEFRAMES = new Set<ManageEngineSdpDateRangePreset>([
+  'all',
+  'today',
+  'yesterday',
+  '7d',
+  '14d',
+  '30d',
+  '60d',
+  '90d',
+  '180d',
+  '1y',
+]);
+
+function resolveDefaultSdpCompetitiveTimeframe(widgetId: HomeWidgetId): ManageEngineSdpDateRangePreset {
+  switch (widgetId) {
+    case 'sdp_queue_status_competition':
+    case 'sdp_resolution_speed':
+      return 'all';
+    case 'sdp_reopened_tickets':
+      return '30d';
+    case 'sdp_most_resolved':
+    case 'sdp_first_response_sla':
+    case 'sdp_technician_arena':
+    default:
+      return '7d';
+  }
+}
 
 const VALID_CHART_MODES = new Set<HomeWidgetChartMode>(['number', 'bar', 'donut', 'table']);
 const VALID_SIZES = new Set<HomeWidgetSize>(['1', '2', '3', '4']);
@@ -213,6 +278,11 @@ export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
     imagicleIncludeZeroCallUsers: w.imagicleIncludeZeroCallUsers ?? null,
     imagicleShowDuration: w.imagicleShowDuration ?? null,
     imagicleShowDepartment: w.imagicleShowDepartment ?? null,
+    sdpTimeframe: w.sdpTimeframe || '',
+    sdpTechnicians: Array.isArray(w.sdpTechnicians) ? [...w.sdpTechnicians].sort() : [],
+    sdpStatuses: Array.isArray(w.sdpStatuses) ? [...w.sdpStatuses].sort() : [],
+    sdpRecentTicketCount: w.sdpRecentTicketCount ?? null,
+    sdpRecentScope: w.sdpRecentScope || '',
   });
 }
 
@@ -390,6 +460,12 @@ export function isWidgetPermitted(
     case 'licenses_overview':
       return perms.canViewLicensesWidget;
     case 'sdp_technician_ticket_load':
+    case 'sdp_queue_status_competition':
+    case 'sdp_resolution_speed':
+    case 'sdp_most_resolved':
+    case 'sdp_reopened_tickets':
+    case 'sdp_first_response_sla':
+    case 'sdp_technician_arena':
       return perms.canViewSdpWidgets;
     case 'panel_active_sessions':
     case 'panel_login_activity_24h':
@@ -669,6 +745,36 @@ export function sanitizeHomeDashboardLayout(
     }
     if (typeof item.imagicleShowDepartment === 'boolean') {
       cleaned.imagicleShowDepartment = item.imagicleShowDepartment;
+    }
+    if (
+      typeof item.sdpTimeframe === 'string' &&
+      SDP_WIDGET_TIMEFRAMES.has(item.sdpTimeframe as ManageEngineSdpDateRangePreset)
+    ) {
+      cleaned.sdpTimeframe = item.sdpTimeframe as ManageEngineSdpDateRangePreset;
+    }
+    if (Array.isArray(item.sdpTechnicians)) {
+      cleaned.sdpTechnicians = Array.from(
+        new Set<string>(
+          item.sdpTechnicians
+            .map((x: any) => String(x || '').trim().slice(0, 100))
+            .filter(Boolean)
+        )
+      ).slice(0, 60);
+    }
+    if (Array.isArray(item.sdpStatuses)) {
+      cleaned.sdpStatuses = Array.from(
+        new Set<string>(
+          item.sdpStatuses
+            .map((x: any) => String(x || '').trim().slice(0, 80))
+            .filter(Boolean)
+        )
+      ).slice(0, 40);
+    }
+    if (typeof item.sdpRecentTicketCount === 'number' && Number.isFinite(item.sdpRecentTicketCount)) {
+      cleaned.sdpRecentTicketCount = Math.min(500, Math.max(1, Math.round(item.sdpRecentTicketCount)));
+    }
+    if (item.sdpRecentScope === 'per_tech' || item.sdpRecentScope === 'overall') {
+      cleaned.sdpRecentScope = item.sdpRecentScope;
     }
 
     sanitizedWidgets.push(cleaned);
@@ -1580,6 +1686,9 @@ export async function collectHomeDashboardTelemetry(params: {
   const requestedSdpWidgets = permissions.canViewSdpWidgets
     ? requestedWidgets.filter((w) => w && w.widgetId === 'sdp_technician_ticket_load')
     : [];
+  const requestedSdpCompetitiveWidgets = permissions.canViewSdpWidgets
+    ? requestedWidgets.filter((w) => w && SDP_COMPETITIVE_WIDGET_IDS.has(w.widgetId))
+    : [];
 
   let sdpConnectors: Awaited<ReturnType<typeof listAvailableSdpConnectors>> = [];
   const sdpOverviewsByConnectorId = new Map<
@@ -1590,15 +1699,23 @@ export async function collectHomeDashboardTelemetry(params: {
       errorFa?: string;
     }
   >();
+  const sdpCompetitiveByConnectorId = new Map<
+    string,
+    {
+      dataset: SdpCompetitiveDataset | null;
+      errorEn?: string;
+      errorFa?: string;
+    }
+  >();
 
-  if (requestedSdpWidgets.length > 0) {
+  if (requestedSdpWidgets.length > 0 || requestedSdpCompetitiveWidgets.length > 0) {
     try {
       sdpConnectors = await listAvailableSdpConnectors();
     } catch {
       sdpConnectors = [];
     }
 
-    if (sdpConnectors.length > 0) {
+    if (sdpConnectors.length > 0 && requestedSdpWidgets.length > 0) {
       const connectorIdsToFetch = new Set<string>();
       for (const w of requestedSdpWidgets) {
         const matched =
@@ -1638,6 +1755,88 @@ export async function collectHomeDashboardTelemetry(params: {
                   err?.reasonFa ||
                   err?.message ||
                   'خطا در دریافت آمار تیکت‌ها از ManageEngine ServiceDesk Plus.'
+              ),
+            });
+          }
+        })
+      );
+    }
+
+    if (sdpConnectors.length > 0 && requestedSdpCompetitiveWidgets.length > 0) {
+      const batchPlan = new Map<
+        string,
+        {
+          enrichLevel: SdpCompetitiveEnrichLevel;
+          minDateMs: number | null;
+        }
+      >();
+      const rankLevel: Record<SdpCompetitiveEnrichLevel, number> = {
+        none: 0,
+        timing: 1,
+        reopen: 2,
+      };
+
+      for (const w of requestedSdpCompetitiveWidgets) {
+        const matched =
+          (w.connectorId &&
+            sdpConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+          sdpConnectors[0];
+        if (!matched) continue;
+
+        const wLevel: SdpCompetitiveEnrichLevel =
+          w.widgetId === 'sdp_reopened_tickets' || w.widgetId === 'sdp_technician_arena'
+            ? 'reopen'
+            : w.widgetId === 'sdp_resolution_speed' ||
+              w.widgetId === 'sdp_most_resolved' ||
+              w.widgetId === 'sdp_first_response_sla'
+            ? 'timing'
+            : 'none';
+
+        const defaultTf = resolveDefaultSdpCompetitiveTimeframe(w.widgetId);
+        const win = resolveSdpCompetitiveWindow(w.sdpTimeframe || defaultTf);
+        const cur = batchPlan.get(matched.id);
+        if (!cur) {
+          batchPlan.set(matched.id, { enrichLevel: wLevel, minDateMs: win.minDateMs });
+        } else {
+          if (rankLevel[wLevel] > rankLevel[cur.enrichLevel]) {
+            cur.enrichLevel = wLevel;
+          }
+          if (win.minDateMs !== null) {
+            cur.minDateMs = cur.minDateMs === null ? win.minDateMs : Math.min(cur.minDateMs, win.minDateMs);
+          }
+        }
+      }
+
+      await Promise.all(
+        Array.from(batchPlan.entries()).map(async ([cid, plan]) => {
+          try {
+            const dataset = await withCollectorTimeout(
+              fetchSdpCompetitiveDataset({
+                connectorId: cid,
+                minDateMs: plan.minDateMs,
+                maxDateMs: null,
+                enrichLevel: plan.enrichLevel,
+                forceRefresh,
+              }),
+              30_000,
+              'ManageEngine ServiceDesk Plus competitive telemetry request timed out.',
+              'زمان دریافت آمار رقابتی کارشناسان از ManageEngine ServiceDesk Plus به پایان رسید.'
+            );
+            sdpCompetitiveByConnectorId.set(cid, { dataset });
+          } catch (err: any) {
+            const sdpErr = err instanceof SdpApiServiceError ? err : null;
+            sdpCompetitiveByConnectorId.set(cid, {
+              dataset: null,
+              errorEn: String(
+                sdpErr?.message ||
+                  err?.message ||
+                  'Failed to retrieve ServiceDesk Plus competitive telemetry.'
+              ),
+              errorFa: String(
+                sdpErr?.errorFa ||
+                  err?.reasonFa ||
+                  err?.message ||
+                  'خطا در دریافت آمار رقابتی تیکت‌ها از ManageEngine ServiceDesk Plus.'
               ),
             });
           }
@@ -2353,6 +2552,107 @@ export async function collectHomeDashboardTelemetry(params: {
           summary: ov.summary,
           technicians: ov.technicianStats.slice(0, topLimit),
         },
+      };
+    } else if (SDP_COMPETITIVE_WIDGET_IDS.has(w.widgetId)) {
+      if (sdpConnectors.length === 0) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'unconfigured',
+          collectedAt,
+          errorEn:
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> External APIs.',
+          errorFa:
+            'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در تنظیمات -> APIهای خارجی ثبت نشده است.',
+        };
+        continue;
+      }
+
+      const matchedConnector =
+        (w.connectorId &&
+          sdpConnectors.find((c) => c.id === w.connectorId || c.slug === w.connectorId)) ||
+        sdpConnectors[0];
+
+      const compEntry = matchedConnector
+        ? sdpCompetitiveByConnectorId.get(matchedConnector.id)
+        : undefined;
+
+      if (!compEntry || !compEntry.dataset) {
+        results[w.instanceId] = {
+          instanceId: w.instanceId,
+          widgetId: w.widgetId,
+          status: 'error',
+          collectedAt,
+          errorEn:
+            compEntry?.errorEn ||
+            'ManageEngine ServiceDesk Plus competitive telemetry unavailable.',
+          errorFa:
+            compEntry?.errorFa ||
+            'اطلاعات رقابتی کارشناسان ManageEngine ServiceDesk Plus در دسترس نیست.',
+        };
+        continue;
+      }
+
+      const dataset = compEntry.dataset;
+      const defaultTf = resolveDefaultSdpCompetitiveTimeframe(w.widgetId);
+      const win = resolveSdpCompetitiveWindow(w.sdpTimeframe || defaultTf);
+      const selectedTechs = Array.isArray(w.sdpTechnicians) ? w.sdpTechnicians : [];
+      const selectedStatuses = Array.isArray(w.sdpStatuses) ? w.sdpStatuses : [];
+
+      let payload: any;
+      if (w.widgetId === 'sdp_queue_status_competition') {
+        payload = buildSdpQueueStatusCompetitionWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+          statuses: selectedStatuses,
+        });
+      } else if (w.widgetId === 'sdp_resolution_speed') {
+        payload = buildSdpResolutionSpeedWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+          recentTicketCount: w.sdpRecentTicketCount ?? 20,
+          recentScope: w.sdpRecentScope === 'overall' ? 'overall' : 'per_tech',
+        });
+      } else if (w.widgetId === 'sdp_most_resolved') {
+        payload = buildSdpMostResolvedWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+        });
+      } else if (w.widgetId === 'sdp_reopened_tickets') {
+        payload = buildSdpReopenedTicketsWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+        });
+      } else if (w.widgetId === 'sdp_first_response_sla') {
+        payload = buildSdpFirstResponseSlaWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+        });
+      } else {
+        payload = buildSdpTechnicianArenaWidgetData(dataset, {
+          timeframe: win.preset,
+          minDateMs: win.minDateMs,
+          maxDateMs: win.maxDateMs,
+          technicians: selectedTechs,
+        });
+      }
+
+      results[w.instanceId] = {
+        instanceId: w.instanceId,
+        widgetId: w.widgetId,
+        status: 'ok',
+        collectedAt,
+        data: payload,
       };
     } else if (w.widgetId === 'imagicle_total_calls') {
       if (imagicleConnectors.length === 0) {

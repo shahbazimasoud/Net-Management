@@ -34,6 +34,9 @@ import {
   LogIn,
   ShieldAlert,
   PhoneCall,
+  ListFilter,
+  RotateCcw,
+  Trophy,
 } from 'lucide-react';
 import {
   DEFAULT_HOME_WIDGET_REFRESH_SECONDS,
@@ -49,8 +52,11 @@ import {
   HomeWidgetChartMode,
   HomeWidgetId,
   HomeWidgetSize,
+  ManageEngineSdpDateRangePreset,
 } from '../../types';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import { SDP_COMPETITIVE_TIMEFRAMES, SDP_TIMEFRAME_PRESETS } from '../../utils/sdpDatePresets';
+import { isSdpCompetitiveWidgetId, resolveDefaultSdpWidgetTimeframe } from './SdpCompetitiveWidgets';
 
 export interface HomeWidgetDefinition {
   widgetId: HomeWidgetId;
@@ -291,6 +297,90 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     icon: Headphones,
   },
   {
+    widgetId: 'sdp_queue_status_competition',
+    category: 'itsm',
+    titleEn: 'SDP Custom Status Queue by Technician',
+    titleFa: 'کارتابل وضعیت‌های انتخابی کارشناسان (رقابتی)',
+    descriptionEn:
+      'TV wallboard widget counting tickets across custom-selected SDP statuses and technicians with visual workload bars and callouts.',
+    descriptionFa:
+      'نمایش مانیتوری تعداد تیکت‌های کارشناسان انتخابی بر اساس وضعیت‌های دلخواه شما جهت رصد رقابت و توازن کارتابل.',
+    supportedModes: ['number', 'bar', 'table', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: ListFilter,
+  },
+  {
+    widgetId: 'sdp_resolution_speed',
+    category: 'itsm',
+    titleEn: 'SDP Resolution Speed (Last N Tickets)',
+    titleFa: 'سرعت حل تیکت (ثبت تا مرتفع‌شدن · N تیکت آخر)',
+    descriptionEn:
+      'Measures elapsed time from ticket creation to resolution across the last N resolved tickets for selected technicians, spotlighting fastest vs slowest.',
+    descriptionFa:
+      'محاسبه زمان دقیق حل تیکت از لحظه ثبت تا مرتفع‌شدن در N تیکت آخر کارشناسان انتخابی همراه با نشان سریع‌ترین و کندترین کارشناس.',
+    supportedModes: ['number', 'bar', 'table', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Clock,
+  },
+  {
+    widgetId: 'sdp_most_resolved',
+    category: 'itsm',
+    titleEn: 'SDP Most Resolved Tickets Competition',
+    titleFa: 'برترین‌های حل تیکت (رقابت بیشترین حل‌شده)',
+    descriptionEn:
+      'Podium leaderboard ranking selected technicians by resolved & closed tickets within Today, Yesterday, 7d, 14d, 30d, 60d, 90d, 180d, or 1y.',
+    descriptionFa:
+      'تابلوی رقابتی بیشترین تیکت‌های حل‌شده و بسته‌شده برای کارشناسان انتخابی در بازه زمانی دلخواه از امروز تا یک سال گذشته.',
+    supportedModes: ['number', 'bar', 'table', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Trophy,
+  },
+  {
+    widgetId: 'sdp_reopened_tickets',
+    category: 'itsm',
+    titleEn: 'SDP Reopened Tickets Watch',
+    titleFa: 'پایش تیکت‌های بازگشایی‌شده (Reopened)',
+    descriptionEn:
+      'Identifies technicians whose resolved tickets were reopened inside your chosen timeframe alongside zero-reopen quality champions.',
+    descriptionFa:
+      'شناسایی کارشناسانی که تیکت‌هایشان در بازه زمانی انتخابی مجدداً باز شده همراه با معرفی برترین‌های بدون بازگشایی.',
+    supportedModes: ['number', 'bar', 'table', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: RotateCcw,
+  },
+  {
+    widgetId: 'sdp_first_response_sla',
+    category: 'itsm',
+    titleEn: 'SDP First Response & SLA Discipline',
+    titleFa: 'سرعت پاسخ اولیه و انضباط SLA کارشناسان',
+    descriptionEn:
+      'Tracks technician speed of first response and SLA compliance rate to drive faster initial triage and highlight breach risks on wallboards.',
+    descriptionFa:
+      'پایش سرعت اولین پاسخ به کاربر و نرخ رعایت SLA برای کارشناسان انتخابی جهت نمایش ریسک تاخیر و سریع‌ترین پاسخ‌دهندگان.',
+    supportedModes: ['number', 'bar', 'table', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Timer,
+  },
+  {
+    widgetId: 'sdp_technician_arena',
+    category: 'itsm',
+    titleEn: 'ServiceDesk Live Arena (Composite Scoreboard)',
+    titleFa: 'میدان رقابت سرویس‌دسک (امتیاز ترکیبی برترین‌ها)',
+    descriptionEn:
+      'Live wallboard podium combining resolved volume, speed, SLA compliance, and low reopen rate into an overall 0-100 competitive score.',
+    descriptionFa:
+      'تابلوی جامع امتیاز رقابت کارشناسان با ترکیب حجم حل تیکت، سرعت عمل، پایبندی به SLA و عدم بازگشایی تیکت روی مانیتور تیم.',
+    supportedModes: ['number', 'table', 'bar', 'donut'],
+    defaultMode: 'number',
+    defaultSize: '2',
+    icon: Award,
+  },
+  {
     widgetId: 'panel_active_sessions',
     category: 'audit',
     titleEn: 'Active Panel Users & Multi-Device Sessions',
@@ -375,6 +465,9 @@ export interface HomeWidgetAddExtras {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  sdpTimeframe?: ManageEngineSdpDateRangePreset;
+  sdpRecentTicketCount?: number;
+  sdpRecentScope?: 'per_tech' | 'overall';
   titleOverride?: string;
 }
 
@@ -444,6 +537,15 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
   >({});
   const [selectedImagicleShowDept, setSelectedImagicleShowDept] = useState<
     Record<string, boolean>
+  >({});
+  const [selectedSdpTimeframes, setSelectedSdpTimeframes] = useState<
+    Record<string, ManageEngineSdpDateRangePreset>
+  >({});
+  const [selectedSdpRecentCounts, setSelectedSdpRecentCounts] = useState<
+    Record<string, number>
+  >({});
+  const [selectedSdpRecentScopes, setSelectedSdpRecentScopes] = useState<
+    Record<string, 'per_tech' | 'overall'>
   >({});
   const [selectedTitleOverrides, setSelectedTitleOverrides] = useState<Record<string, string>>({});
 
@@ -870,33 +972,164 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                         </div>
                       )}
 
-                      {def.category === 'itsm' && sdpConnectors.length > 0 && (
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
-                            {isEn ? 'ServiceDesk Connector:' : 'کانکتور سرویس‌دسک:'}
-                          </span>
-                          <select
-                            value={selectedConnectors[def.widgetId] || sdpConnectors[0]?.id || ''}
-                            onChange={(e) =>
-                              setSelectedConnectors((prev) => ({
-                                ...prev,
-                                [def.widgetId]: e.target.value,
-                              }))
-                            }
-                            className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[200px] ${
-                              isLightMode
-                                ? 'bg-white border-slate-300 text-slate-800'
-                                : 'bg-slate-900 border-slate-700 text-slate-200'
-                            }`}
-                          >
-                            {sdpConnectors.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
+                      {def.category === 'itsm' && (() => {
+                        const isCompetitiveSdp = isSdpCompetitiveWidgetId(def.widgetId);
+                        const allowAllTimeframe =
+                          def.widgetId === 'sdp_queue_status_competition' ||
+                          def.widgetId === 'sdp_resolution_speed';
+                        const timeframeOptions = allowAllTimeframe
+                          ? SDP_TIMEFRAME_PRESETS
+                          : SDP_COMPETITIVE_TIMEFRAMES;
+                        const activeSdpTimeframe: ManageEngineSdpDateRangePreset =
+                          selectedSdpTimeframes[def.widgetId] ||
+                          resolveDefaultSdpWidgetTimeframe(def.widgetId);
+                        const activeRecentCount = selectedSdpRecentCounts[def.widgetId] ?? 20;
+                        const activeRecentScope =
+                          selectedSdpRecentScopes[def.widgetId] || 'per_tech';
+
+                        return (
+                          <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                            {sdpConnectors.length > 0 && (
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                  {isEn ? 'ServiceDesk Connector:' : 'کانکتور سرویس‌دسک:'}
+                                </span>
+                                <select
+                                  value={selectedConnectors[def.widgetId] || sdpConnectors[0]?.id || ''}
+                                  onChange={(e) =>
+                                    setSelectedConnectors((prev) => ({
+                                      ...prev,
+                                      [def.widgetId]: e.target.value,
+                                    }))
+                                  }
+                                  className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[200px] ${
+                                    isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-800'
+                                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                                  }`}
+                                >
+                                  {sdpConnectors.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            {isCompetitiveSdp && (
+                              <>
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                    {isEn ? 'Time Window:' : 'بازه زمانی:'}
+                                  </span>
+                                  <select
+                                    value={activeSdpTimeframe}
+                                    onChange={(e) =>
+                                      setSelectedSdpTimeframes((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: e.target.value as ManageEngineSdpDateRangePreset,
+                                      }))
+                                    }
+                                    className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[200px] ${
+                                      isLightMode
+                                        ? 'bg-white border-slate-300 text-slate-800'
+                                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    {timeframeOptions.map((opt) => (
+                                      <option key={opt.id} value={opt.id}>
+                                        {isEn ? opt.labelEn : opt.labelFa}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                {def.widgetId === 'sdp_resolution_speed' && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                        {isEn ? 'Last N Tickets:' : 'N تیکت آخر:'}
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={500}
+                                        value={activeRecentCount}
+                                        onChange={(e) => {
+                                          const num = Math.max(
+                                            1,
+                                            Math.min(500, Number(e.target.value) || 20)
+                                          );
+                                          setSelectedSdpRecentCounts((prev) => ({
+                                            ...prev,
+                                            [def.widgetId]: num,
+                                          }));
+                                        }}
+                                        className={`w-16 px-2 py-1 rounded-md border text-xs font-mono tabular-nums outline-none ${
+                                          isLightMode
+                                            ? 'bg-white border-slate-300 text-slate-800'
+                                            : 'bg-slate-900 border-slate-700 text-slate-200'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      {(
+                                        [
+                                          { id: 'per_tech', en: 'Per Tech', fa: 'هر کارشناس' },
+                                          { id: 'overall', en: 'Team Pool', fa: 'کل تیم' },
+                                        ] as const
+                                      ).map((sc) => (
+                                        <button
+                                          key={sc.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedSdpRecentScopes((prev) => ({
+                                              ...prev,
+                                              [def.widgetId]: sc.id,
+                                            }))
+                                          }
+                                          className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                            activeRecentScope === sc.id
+                                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                                              : isLightMode
+                                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                          }`}
+                                        >
+                                          {isEn ? sc.en : sc.fa}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                    {isEn ? 'Custom Title:' : 'عنوان دلخواه:'}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={selectedTitleOverrides[def.widgetId] || ''}
+                                    onChange={(e) =>
+                                      setSelectedTitleOverrides((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={isEn ? 'Optional...' : 'اختیاری...'}
+                                    className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
+                                      isLightMode
+                                        ? 'bg-white border-slate-300 text-slate-800'
+                                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                                    }`}
+                                  />
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {def.category === 'voip' && (() => {
                         const activeConnId =
@@ -1281,11 +1514,30 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   connectorId:
                                     selectedConnectors[def.widgetId] || fortigateConnectors[0]?.id,
                                 }
-                              : def.category === 'itsm' &&
-                                (selectedConnectors[def.widgetId] || sdpConnectors[0]?.id)
+                              : def.category === 'itsm'
                               ? {
-                                  connectorId:
-                                    selectedConnectors[def.widgetId] || sdpConnectors[0]?.id,
+                                  ...((selectedConnectors[def.widgetId] || sdpConnectors[0]?.id)
+                                    ? {
+                                        connectorId:
+                                          selectedConnectors[def.widgetId] || sdpConnectors[0]?.id,
+                                      }
+                                    : {}),
+                                  ...(isSdpCompetitiveWidgetId(def.widgetId)
+                                    ? {
+                                        sdpTimeframe:
+                                          selectedSdpTimeframes[def.widgetId] ||
+                                          resolveDefaultSdpWidgetTimeframe(def.widgetId),
+                                        ...(def.widgetId === 'sdp_resolution_speed'
+                                          ? {
+                                              sdpRecentTicketCount:
+                                                selectedSdpRecentCounts[def.widgetId] ?? 20,
+                                              sdpRecentScope:
+                                                selectedSdpRecentScopes[def.widgetId] || 'per_tech',
+                                            }
+                                          : {}),
+                                        ...(customTitle ? { titleOverride: customTitle } : {}),
+                                      }
+                                    : {}),
                                 }
                               : def.category === 'voip'
                               ? {

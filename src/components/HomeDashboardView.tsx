@@ -45,6 +45,8 @@ import {
   Terminal,
   PhoneCall,
   Building2,
+  ListFilter,
+  Trophy,
 } from 'lucide-react';
 import {
   AccessPolicy,
@@ -114,6 +116,14 @@ import {
   HomeWidgetCatalogModal,
   HomeWidgetDefinition,
 } from './home/HomeWidgetCatalogModal';
+import {
+  SdpCompetitiveConfigDrawer,
+  SdpCompetitiveWidgetBody,
+  formatSdpDurationMs,
+  isSdpCompetitiveWidgetId,
+  resolveDefaultSdpWidgetTimeframe,
+} from './home/SdpCompetitiveWidgets';
+import { getSdpPresetLabel } from '../utils/sdpDatePresets';
 
 interface HomeDashboardViewProps {
   isActive?: boolean;
@@ -697,6 +707,163 @@ function exportHomeDashboardHtmlReport(params: {
                   isEn ? 'No technician ticket load found.' : 'آماری برای کارشناسان یافت نشد.'
                 }</p>`
           }`;
+        } else if (w.widgetId === 'sdp_queue_status_competition') {
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
+                  r.total
+                }</strong></td><td style="color:#dc2626">${r.overdueCount}</td><td>${escapeHtmlStr(
+                  (r.statusBreakdown || []).map((s: any) => `${s.name}: ${s.count}`).join(' · ') || '—'
+                )}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
+            getSdpPresetLabel(d.timeframe, isEn)
+          )} · ${isEn ? 'Statuses' : 'وضعیت‌ها'}: <strong>${escapeHtmlStr(
+            (d.selectedStatuses || []).join(', ') || (isEn ? 'All Open' : 'تمامی بازها')
+          )}</strong> · ${isEn ? 'Total Matching' : 'مجموع کل'}: <strong>${
+            d.totalMatchingTickets ?? 0
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Tickets' : 'تیکت'
+                }</th><th>${isEn ? 'Overdue' : 'تاخیر SLA'}</th><th>${
+                  isEn ? 'Breakdown' : 'تفکیک وضعیت'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'sdp_resolution_speed') {
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td>${
+                  r.resolvedSampleCount
+                }</td><td><strong>${escapeHtmlStr(
+                  formatSdpDurationMs(r.avgResolutionMs, isEn)
+                )}</strong></td><td>${escapeHtmlStr(
+                  formatSdpDurationMs(r.medianResolutionMs, isEn)
+                )}</td><td>${escapeHtmlStr(formatSdpDurationMs(r.slowestResolutionMs, isEn))}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${
+            isEn ? `Last ${d.recentTicketCount} Tickets` : `${d.recentTicketCount} تیکت آخر`
+          } (${
+            d.recentScope === 'overall'
+              ? isEn
+                ? 'Team Pool'
+                : 'کل تیم'
+              : isEn
+              ? 'Per Technician'
+              : 'به ازای هر کارشناس'
+          }) · ${isEn ? 'Team Avg' : 'میانگین تیم'}: <strong>${escapeHtmlStr(
+            formatSdpDurationMs(d.overallAvgMs, isEn)
+          )}</strong></p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Sample' : 'تعداد'
+                }</th><th>${isEn ? 'Avg' : 'میانگین'}</th><th>${
+                  isEn ? 'Median' : 'میانه'
+                }</th><th>${isEn ? 'Slowest' : 'کندترین'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'sdp_most_resolved') {
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
+                  r.resolvedCount
+                }</strong></td><td>${r.sharePct}%</td><td>${r.slaOnTimePct}%</td><td>${escapeHtmlStr(
+                  formatSdpDurationMs(r.avgResolutionMs, isEn)
+                )}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
+            getSdpPresetLabel(d.timeframe, isEn)
+          )} · ${isEn ? 'Total Resolved' : 'کل حل‌شده'}: <strong>${
+            d.totalResolvedInWindow ?? 0
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Resolved' : 'حل‌شده'
+                }</th><th>${isEn ? 'Share' : 'سهم'}</th><th>SLA</th><th>${
+                  isEn ? 'Avg Time' : 'میانگین زمان'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'sdp_reopened_tickets') {
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td style="color:#dc2626"><strong>${
+                  r.reopenedTicketsCount
+                }</strong></td><td>${r.totalHandled}</td><td>${r.reopenRatePct}%</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
+            getSdpPresetLabel(d.timeframe, isEn)
+          )} · ${isEn ? 'Total Reopened' : 'کل بازگشایی‌شده'}: <strong style="color:#dc2626">${
+            d.totalReopenedInWindow ?? 0
+          }</strong> · ${isEn ? 'Clean Techs' : 'بدون بازگشایی'}: <strong style="color:#16a34a">${
+            (d.cleanChampionKeys || []).length
+          }</strong></p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Reopened' : 'بازگشایی'
+                }</th><th>${isEn ? 'Handled' : 'بررسی‌شده'}</th><th>${
+                  isEn ? 'Rate' : 'نرخ'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'sdp_first_response_sla') {
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${escapeHtmlStr(
+                  formatSdpDurationMs(r.avgFirstResponseMs, isEn)
+                )}</strong></td><td>${r.slaOnTimePct}%</td><td style="color:#dc2626">${
+                  r.firstResponseOverdueCount
+                }</td><td>${r.respondedCount}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
+            getSdpPresetLabel(d.timeframe, isEn)
+          )} · ${isEn ? 'Team First Response' : 'میانگین پاسخ اول'}: <strong>${escapeHtmlStr(
+            formatSdpDurationMs(d.overallAvgResponseMs, isEn)
+          )}</strong> · SLA: <strong>${d.overallSlaCompliancePct ?? 0}%</strong></p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Avg First Response' : 'میانگین پاسخ'
+                }</th><th>SLA %</th><th>${isEn ? 'Breached' : 'تخلف'}</th><th>${
+                  isEn ? 'Responded' : 'پاسخ‌داده'
+                }</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
+        } else if (w.widgetId === 'sdp_technician_arena') {
+          const champRow = (d.technicians || []).find((t: any) => t.key === d.championKey);
+          const rows = (d.technicians || [])
+            .map(
+              (r: any) =>
+                `<tr><td>#${r.rank}</td><td>${escapeHtmlStr(r.technicianName)}</td><td><strong>${
+                  r.score
+                }/100</strong></td><td>${r.resolvedCount}</td><td>${escapeHtmlStr(
+                  formatSdpDurationMs(r.avgResolutionMs, isEn)
+                )}</td><td>${r.slaOnTimePct}%</td><td>${r.reopenedCount}</td></tr>`
+            )
+            .join('');
+          bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'ServiceDesk Plus')} · ${escapeHtmlStr(
+            getSdpPresetLabel(d.timeframe, isEn)
+          )} · ${isEn ? 'Champion' : 'قهرمان'}: <strong>${escapeHtmlStr(
+            champRow?.technicianName || '—'
+          )}</strong> (${champRow?.score ?? 0}/100)</p>${
+            rows
+              ? `<table><thead><tr><th>#</th><th>${isEn ? 'Technician' : 'کارشناس'}</th><th>${
+                  isEn ? 'Score' : 'امتیاز'
+                }</th><th>${isEn ? 'Resolved' : 'حل‌شده'}</th><th>${
+                  isEn ? 'Avg Time' : 'میانگین زمان'
+                }</th><th>SLA %</th><th>${isEn ? 'Reopened' : 'بازگشایی'}</th></tr></thead><tbody>${rows}</tbody></table>`
+              : ''
+          }`;
         } else if (w.widgetId === 'imagicle_total_calls') {
           const scopeLabel =
             d.scope === 'department' && d.department
@@ -973,7 +1140,10 @@ function splitWidgetExecutionBatches(widgets: HomeWidgetConfig[]): {
         groupKey = `ext:exchange:${String(w.exchangeServer || '').trim().toLowerCase()}`;
       } else if (w.widgetId.startsWith('forti')) {
         groupKey = `ext:fortigate:${String(w.connectorId || '__default__').trim()}`;
-      } else if (w.widgetId === 'sdp_technician_ticket_load') {
+      } else if (
+        w.widgetId === 'sdp_technician_ticket_load' ||
+        isSdpCompetitiveWidgetId(w.widgetId)
+      ) {
         groupKey = `ext:sdp:${String(w.connectorId || '__default__').trim()}`;
       } else if (
         w.widgetId === 'imagicle_total_calls' ||
@@ -1660,6 +1830,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
     const isImagicleDef =
       def.widgetId === 'imagicle_total_calls' || def.widgetId === 'imagicle_user_leaderboard';
     const isImagicleLeaderboardDef = def.widgetId === 'imagicle_user_leaderboard';
+    const isSdpCompetitiveDef = isSdpCompetitiveWidgetId(def.widgetId);
     const newWidget: HomeWidgetConfig = {
       instanceId: `w-${def.widgetId}-${Date.now().toString(36)}`,
       widgetId: def.widgetId,
@@ -1668,6 +1839,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       refreshIntervalSeconds,
       ...(isAuditDefaultTimeframe ? { timeframe: '24h' as const } : {}),
       ...(extras?.connectorId ? { connectorId: extras.connectorId } : {}),
+      ...(isSdpCompetitiveDef
+        ? {
+            sdpTimeframe:
+              extras?.sdpTimeframe || resolveDefaultSdpWidgetTimeframe(def.widgetId),
+            ...(def.widgetId === 'sdp_resolution_speed'
+              ? {
+                  sdpRecentTicketCount: extras?.sdpRecentTicketCount ?? 20,
+                  sdpRecentScope: extras?.sdpRecentScope || 'per_tech',
+                }
+              : {}),
+          }
+        : {}),
       ...(isImagicleDef
         ? {
             imagicleScope: extras?.imagicleScope || 'org',
@@ -5445,6 +5628,20 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       );
     }
 
+    if (isSdpCompetitiveWidgetId(w.widgetId)) {
+      const canJumpSdp = isTabAllowed('manageengine-sdp', effectivePolicy, currentUser);
+      return (
+        <SdpCompetitiveWidgetBody
+          widget={w}
+          data={res.data as any}
+          isLightMode={isLightMode}
+          isEn={isEn}
+          canJumpSdp={canJumpSdp}
+          onDrillDown={() => onNavigateTab('manageengine-sdp')}
+        />
+      );
+    }
+
     if (w.widgetId === 'panel_active_sessions') {
       const sessData = res.data as PanelActiveSessionsWidgetData;
       const canJumpAudit = isTabAllowed('logs', effectivePolicy, currentUser);
@@ -6655,6 +6852,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? Gauge
                 : w.widgetId === 'sdp_technician_ticket_load'
                 ? Headphones
+                : w.widgetId === 'sdp_queue_status_competition'
+                ? ListFilter
+                : w.widgetId === 'sdp_resolution_speed'
+                ? Clock
+                : w.widgetId === 'sdp_most_resolved'
+                ? Trophy
+                : w.widgetId === 'sdp_reopened_tickets'
+                ? RotateCcw
+                : w.widgetId === 'sdp_first_response_sla'
+                ? Timer
+                : w.widgetId === 'sdp_technician_arena'
+                ? Award
                 : w.widgetId === 'panel_active_sessions'
                 ? UserCheck
                 : w.widgetId === 'panel_login_activity_24h'
@@ -6689,7 +6898,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
             const supportedModes = def?.supportedModes || ['number', 'bar', 'donut', 'table'];
             const isFortiWidget = w.widgetId.startsWith('forti');
             const isExchangeWidget = w.widgetId === 'exchange_mailboxes_over_5gb';
-            const isSdpWidget = w.widgetId === 'sdp_technician_ticket_load';
+            const isSdpCompetitive = isSdpCompetitiveWidgetId(w.widgetId);
+            const isSdpWidget = w.widgetId === 'sdp_technician_ticket_load' || isSdpCompetitive;
             const isAuditLoginWidget =
               w.widgetId === 'panel_active_sessions' ||
               w.widgetId === 'panel_login_activity_24h' ||
@@ -6757,6 +6967,21 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
                 : isFortiWidget && (telemetry[w.instanceId]?.data as any)?.hostname
                 ? String((telemetry[w.instanceId]?.data as any).hostname)
+                : isSdpCompetitive
+                ? `${
+                    (telemetry[w.instanceId]?.data as any)?.connectorName ||
+                    sdpConnectors.find((c) => c.id === w.connectorId)?.name ||
+                    'ServiceDesk Plus'
+                  } · ${getSdpPresetLabel(
+                    w.sdpTimeframe || resolveDefaultSdpWidgetTimeframe(w.widgetId),
+                    isEn
+                  )}${
+                    w.widgetId === 'sdp_resolution_speed'
+                      ? isEn
+                        ? ` · Last ${w.sdpRecentTicketCount ?? 20}`
+                        : ` · ${w.sdpRecentTicketCount ?? 20} تیکت آخر`
+                      : ''
+                  }`
                 : isSdpWidget && (telemetry[w.instanceId]?.data as any)?.connectorName
                 ? String((telemetry[w.instanceId]?.data as any).connectorName)
                 : isImagicleWidget
@@ -7375,7 +7600,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 )}
 
                 {/* Per-Widget ManageEngine ServiceDesk Plus Connector / Limit Drawer */}
-                {isSdpWidget && isConfigOpen && (
+                {w.widgetId === 'sdp_technician_ticket_load' && isConfigOpen && (
                   <div className={`rounded-lg border p-3 space-y-2.5 text-xs min-w-0 ${subSurfaceBg}`}>
                     {sdpConnectors.length > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -7432,6 +7657,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       </div>
                     </div>
                   </div>
+                )}
+
+                {/* Per-Widget Competitive ServiceDesk Plus Configuration Drawer */}
+                {isSdpCompetitive && isConfigOpen && (
+                  <SdpCompetitiveConfigDrawer
+                    widget={w}
+                    data={telemetry[w.instanceId]?.data as any}
+                    sdpConnectors={sdpConnectors}
+                    isLightMode={isLightMode}
+                    isEn={isEn}
+                    onUpdate={(patch, refetch) => handleUpdateWidget(w.instanceId, patch, refetch)}
+                  />
                 )}
 
                 {/* Per-Widget Imagicle VoIP Configuration Drawer (Multi-instance Org / Department / Time Range / Leaderboard Controls) */}

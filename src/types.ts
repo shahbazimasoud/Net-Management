@@ -9714,6 +9714,12 @@ export type HomeWidgetId =
   | 'contracts_overview'
   | 'licenses_overview'
   | 'sdp_technician_ticket_load'
+  | 'sdp_queue_status_competition'
+  | 'sdp_resolution_speed'
+  | 'sdp_most_resolved'
+  | 'sdp_reopened_tickets'
+  | 'sdp_first_response_sla'
+  | 'sdp_technician_arena'
   | 'panel_active_sessions'
   | 'panel_login_activity_24h'
   | 'panel_failed_logins_blocked'
@@ -9778,6 +9784,11 @@ export interface HomeWidgetConfig {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  sdpTimeframe?: ManageEngineSdpDateRangePreset;
+  sdpTechnicians?: string[];
+  sdpStatuses?: string[];
+  sdpRecentTicketCount?: number;
+  sdpRecentScope?: 'per_tech' | 'overall';
 }
 
 export interface UserHomeDashboardLayout {
@@ -9998,6 +10009,175 @@ export interface SdpTechnicianTicketLoadWidgetData {
       color?: string;
       bucket: SdpStatusBucket;
     }>;
+  }>;
+}
+
+export interface SdpWidgetOptionItem {
+  name: string;
+  count: number;
+  isClosed?: boolean;
+  color?: string;
+  email?: string;
+}
+
+export interface SdpCompetitiveWidgetBaseData {
+  connectorId: string;
+  connectorName: string;
+  baseUrl: string;
+  timeframe: ManageEngineSdpDateRangePreset;
+  rangeStartIso: string | null;
+  rangeEndIso: string | null;
+  scannedCount: number;
+  totalAvailableInSdp: number;
+  truncated: boolean;
+  selectedTechnicians: string[];
+  availableTechnicians: SdpWidgetOptionItem[];
+  availableStatuses: SdpWidgetOptionItem[];
+  warnings: string[];
+}
+
+export interface SdpQueueStatusCompetitionWidgetData extends SdpCompetitiveWidgetBaseData {
+  selectedStatuses: string[];
+  totalMatchingTickets: number;
+  overdueCount: number;
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    total: number;
+    overdueCount: number;
+    unansweredCount: number;
+    statusBreakdown: Array<{
+      name: string;
+      count: number;
+      color?: string;
+      isClosed: boolean;
+    }>;
+    rank: number;
+    badge: 'top_heavy' | 'clean' | 'normal';
+  }>;
+}
+
+export interface SdpResolutionSpeedWidgetData extends SdpCompetitiveWidgetBaseData {
+  recentTicketCount: number;
+  recentScope: 'per_tech' | 'overall';
+  overallAvgMs: number | null;
+  overallMedianMs: number | null;
+  fastestTechKey: string | null;
+  slowestTechKey: string | null;
+  evaluatedTicketsCount: number;
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    resolvedSampleCount: number;
+    avgResolutionMs: number | null;
+    medianResolutionMs: number | null;
+    fastestResolutionMs: number | null;
+    slowestResolutionMs: number | null;
+    slaOnTimePct: number | null;
+    rank: number;
+    badge: 'fastest' | 'slowest' | 'normal';
+  }>;
+  recentTicketsSample: Array<{
+    id: string;
+    displayId: string;
+    subject: string;
+    technicianName: string;
+    statusName: string;
+    durationMs: number;
+    resolvedAt: string | null;
+  }>;
+}
+
+export interface SdpMostResolvedWidgetData extends SdpCompetitiveWidgetBaseData {
+  totalResolvedInWindow: number;
+  avgResolvedPerTech: number;
+  leaderKey: string | null;
+  laggardKey: string | null;
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    resolvedCount: number;
+    slaOnTimeCount: number;
+    slaOnTimePct: number;
+    overdueResolvedCount: number;
+    avgResolutionMs: number | null;
+    sharePct: number;
+    rank: number;
+    badge: 'leader_1' | 'leader_2' | 'leader_3' | 'low_output' | 'normal';
+  }>;
+}
+
+export interface SdpReopenedTicketsWidgetData extends SdpCompetitiveWidgetBaseData {
+  totalReopenedInWindow: number;
+  totalReopenEvents: number;
+  totalEvaluatedTickets: number;
+  overallReopenRatePct: number;
+  worstOffenderKey: string | null;
+  cleanChampionKeys: string[];
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    totalHandled: number;
+    reopenedTicketsCount: number;
+    totalReopenEvents: number;
+    reopenRatePct: number;
+    reopenedTicketIds: string[];
+    rank: number;
+    badge: 'offender' | 'clean' | 'normal';
+  }>;
+}
+
+export interface SdpFirstResponseSlaWidgetData extends SdpCompetitiveWidgetBaseData {
+  overallAvgResponseMs: number | null;
+  overallSlaCompliancePct: number;
+  totalRespondedTickets: number;
+  totalBreachedTickets: number;
+  fastestKey: string | null;
+  breachRiskKey: string | null;
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    totalAssigned: number;
+    respondedCount: number;
+    avgFirstResponseMs: number | null;
+    slaOnTimePct: number;
+    firstResponseOverdueCount: number;
+    activeOverdueCount: number;
+    rank: number;
+    badge: 'fastest' | 'breach_risk' | 'normal';
+  }>;
+}
+
+export interface SdpTechnicianArenaWidgetData extends SdpCompetitiveWidgetBaseData {
+  totalResolved: number;
+  totalReopened: number;
+  championKey: string | null;
+  attentionKey: string | null;
+  technicians: Array<{
+    key: string;
+    technicianId: string;
+    technicianName: string;
+    email: string;
+    score: number;
+    resolvedCount: number;
+    avgResolutionMs: number | null;
+    avgFirstResponseMs: number | null;
+    slaOnTimePct: number;
+    reopenedCount: number;
+    activeQueueCount: number;
+    overdueCount: number;
+    rank: number;
+    badge: 'champion' | 'podium_2' | 'podium_3' | 'attention' | 'normal';
   }>;
 }
 

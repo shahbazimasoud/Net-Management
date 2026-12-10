@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.598.0';
+export const APP_VERSION = '1.599.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.599.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن ۶ ویجت رقابتی و مانیتوری سرویس‌دسک‌پلاس (ManageEngine SDP) به داشبورد اصلی',
+    title_en: 'Add 6 Competitive Wallboard ManageEngine SDP Widgets to Home Dashboard',
+    changes: [
+      'افزودن ۶ ویجت زنده و قابل تنظیم برای نمایش رقابتی روی مانیتور کارشناسان: کارتابل وضعیت‌های انتخابی، سرعت حل تیکت (N تیکت آخر)، برترین‌های حل تیکت، پایش تیکت‌های بازگشایی‌شده، سرعت پاسخ اولیه و انضباط SLA و میدان رقابت امتیاز ترکیبی سرویس‌دسک.',
+      'امکان انتخاب چندگانه کارشناسان، انتخاب وضعیت‌های دلخواه کارتابل، تعیین تعداد N تیکت آخر (به ازای هر کارشناس یا کل تیم) و بازه‌های زمانی امروز، دیروز، ۷، ۱۴، ۳۰، ۶۰، ۹۰، ۱۸۰ روز و ۱ سال گذشته در هر ویجت به صورت مجزا.',
+      'نمایش نمودارهای عددی/گیج، میله‌ای، دایره‌ای و ماتریس رتبه‌بندی به همراه نشان‌های متمایز نفر اول/سکو، سریع‌ترین، کندترین، بیشترین بازگشایی و ریسک SLA همراه با اشتراک‌گذاری کش بین ویجت‌ها و خروجی گزارش HTML.'
+    ],
+    changes_en: [
+      'Added 6 live wallboard-ready ManageEngine ServiceDesk Plus widgets: Custom Status Queue, Resolution Speed (Last N Tickets), Most Resolved Competition, Reopened Tickets Watch, First Response & SLA Discipline, and ServiceDesk Live Arena composite scoreboard.',
+      'Enabled per-widget multi-select technician rosters, multi-select queue statuses, configurable Last N ticket sample size (per-technician or team pool), and Today through 1-Year timeframe presets.',
+      'Delivered KPI, bar, donut, and ranked leaderboard views with prominent podium, fastest, slowest, highest-reopen, clean, and SLA-risk badges plus shared SDP dataset caching and HTML report export.'
+    ]
+  },
   {
     version: '1.598.0',
     releaseDate: '2026-12-10',
