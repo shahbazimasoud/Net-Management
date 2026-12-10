@@ -33763,9 +33763,10 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
     const sanitizedPayload = {
       selectedConnectorId: String(rawPrefs.selectedConnectorId || '').slice(0, 120),
       maxTickets: Math.min(1000, Math.max(50, Number(rawPrefs.maxTickets) || 100)),
-      refreshIntervalSec: [0, 30, 60, 120].includes(Number(rawPrefs.refreshIntervalSec))
+      refreshIntervalSec: [0, 30, 60, 120, 300, 600, 900].includes(Number(rawPrefs.refreshIntervalSec))
         ? Number(rawPrefs.refreshIntervalSec)
-        : 0,
+        : 300,
+      refreshDefaultApplied: rawPrefs.refreshDefaultApplied === true,
       rememberFilters: rawPrefs.rememberFilters !== false,
       activeFilters:
         rawPrefs.activeFilters && typeof rawPrefs.activeFilters === 'object'

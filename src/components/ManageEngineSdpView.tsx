@@ -109,10 +109,13 @@ const DEFAULT_FILTERS: ManageEngineSdpFilterState = {
   sortBy: 'created_desc',
 };
 
+const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 30, 60, 120, 300, 600, 900]);
+
 const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
   selectedConnectorId: '',
   maxTickets: 100,
-  refreshIntervalSec: 0,
+  refreshIntervalSec: 300,
+  refreshDefaultApplied: true,
   rememberFilters: true,
   activeFilters: DEFAULT_FILTERS,
   savedPresets: [],
@@ -215,13 +218,18 @@ function sanitizePrefs(raw: any): ManageEngineSdpUserPreferences {
         }))
     : [];
 
+  const rawInterval = Number(p.refreshIntervalSec);
+  const parsedInterval = ALLOWED_REFRESH_INTERVALS.has(rawInterval)
+    ? (rawInterval as ManageEngineSdpUserPreferences['refreshIntervalSec'])
+    : 300;
+  const effectiveInterval =
+    !p.refreshDefaultApplied && parsedInterval === 0 ? 300 : parsedInterval;
+
   return {
     selectedConnectorId: typeof p.selectedConnectorId === 'string' ? p.selectedConnectorId : '',
     maxTickets: Math.min(1000, Math.max(50, Number(p.maxTickets) || 100)),
-    refreshIntervalSec:
-      p.refreshIntervalSec === 30 || p.refreshIntervalSec === 60 || p.refreshIntervalSec === 120
-        ? p.refreshIntervalSec
-        : 0,
+    refreshIntervalSec: effectiveInterval,
+    refreshDefaultApplied: true,
     rememberFilters: p.rememberFilters !== false,
     activeFilters: sanitizeFilterState(p.activeFilters),
     savedPresets,
@@ -1708,19 +1716,27 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             {/* Auto-Refresh Interval */}
             <select
               value={prefs.refreshIntervalSec}
-              onChange={(e) =>
+              onChange={(e) => {
+                const rawVal = Number(e.target.value);
+                const nextSec = ALLOWED_REFRESH_INTERVALS.has(rawVal)
+                  ? (rawVal as ManageEngineSdpUserPreferences['refreshIntervalSec'])
+                  : 300;
                 updatePrefs((prev) => ({
                   ...prev,
-                  refreshIntervalSec: (Number(e.target.value) as 0 | 30 | 60 | 120) || 0,
-                }))
-              }
+                  refreshIntervalSec: nextSec,
+                  refreshDefaultApplied: true,
+                }));
+              }}
               className={`px-2.5 py-2 rounded-lg text-xs font-medium ${inputCls}`}
               aria-label={isEn ? 'Auto refresh interval' : 'بازه بروزرسانی خودکار'}
             >
               <option value={0}>{isEn ? 'Auto: Manual' : 'بروزرسانی: دستی'}</option>
               <option value={30}>{isEn ? 'Auto: 30s' : 'خودکار: ۳۰ ثانیه'}</option>
-              <option value={60}>{isEn ? 'Auto: 60s' : 'خودکار: ۱ دقیقه'}</option>
-              <option value={120}>{isEn ? 'Auto: 120s' : 'خودکار: ۲ دقیقه'}</option>
+              <option value={60}>{isEn ? 'Auto: 1m' : 'خودکار: ۱ دقیقه'}</option>
+              <option value={120}>{isEn ? 'Auto: 2m' : 'خودکار: ۲ دقیقه'}</option>
+              <option value={300}>{isEn ? 'Auto: 5m (Default)' : 'خودکار: ۵ دقیقه (پیش‌فرض)'}</option>
+              <option value={600}>{isEn ? 'Auto: 10m' : 'خودکار: ۱۰ دقیقه'}</option>
+              <option value={900}>{isEn ? 'Auto: 15m' : 'خودکار: ۱۵ دقیقه'}</option>
             </select>
 
             {/* Force Refresh */}

@@ -10835,7 +10835,8 @@ export interface ManageEngineSdpSavedPreset {
 export interface ManageEngineSdpUserPreferences {
   selectedConnectorId: string;
   maxTickets: number;
-  refreshIntervalSec: 0 | 30 | 60 | 120;
+  refreshIntervalSec: 0 | 30 | 60 | 120 | 300 | 600 | 900;
+  refreshDefaultApplied?: boolean;
   rememberFilters: boolean;
   activeFilters: ManageEngineSdpFilterState;
   savedPresets: ManageEngineSdpSavedPreset[];

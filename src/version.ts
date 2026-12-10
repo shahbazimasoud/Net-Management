@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.593.1';
+export const APP_VERSION = '1.594.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.594.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'تنظیم پیش‌فرض بروزرسانی خودکار صفحه ManageEngine تیکتینگ روی ۵ دقیقه و افزودن بازه‌های ۵، ۱۰ و ۱۵ دقیقه',
+    title_en: 'Set ManageEngine Ticketing Default Auto-Refresh to 5 Minutes & Add 5m, 10m, 15m Intervals',
+    changes: [
+      'افزودن گزینه‌های ۵ دقیقه (پیش‌فرض)، ۱۰ دقیقه و ۱۵ دقیقه به منوی بروزرسانی خودکار در صفحه ManageEngine — تیکتینگ.',
+      'تنظیم بازه پیش‌فرض بروزرسانی خودکار روی ۵ دقیقه (۳۰۰ ثانیه) در کلاینت و سرور همراه با حفظ امکان انتخاب حالت دستی.'
+    ],
+    changes_en: [
+      'Added 5-minute (300s), 10-minute (600s), and 15-minute (900s) intervals to the ManageEngine — Ticketing auto-refresh selector.',
+      'Set the default auto-refresh interval to 5 minutes (300 seconds) across both client preferences and PostgreSQL persistence while preserving manual selection.'
+    ]
+  },
   {
     version: '1.593.1',
     releaseDate: '2026-12-10',
