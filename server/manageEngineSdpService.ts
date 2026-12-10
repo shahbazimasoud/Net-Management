@@ -4914,9 +4914,28 @@ export async function fetchSdpUserTicketHistory(params: {
     totalAvailableInSdp = Math.max(totalAvailableInSdp, rawMatchedMap.size);
   }
 
-  // Step 3: Normalize matched tickets and enrich missing Access Follow-Up tags
+  // Step 3: Normalize matched tickets and enrich missing Access Follow-Up tags, resolved timestamps, and reopen history
   const tagColorMap: Record<string, string> = {};
-  const normalizedRows: Array<{ tk: SdpTicketItem; tags: string[]; hasTagsData: boolean }> = [];
+  const probeState = connectorReportProbeCache.get(connector.id) || {};
+  const CLOSED_STATUS_RE =
+    /(resolv|close|complet|done|cancel|finish|solve|حل|مرتفع|بسته|تکمیل|انجام\s*شده|خاتمه|پایان|لغو)/i;
+  const OPEN_STATUS_RE =
+    /(open|reopen|progress|work|assign|hold|pending|wait|active|new|باز|بازگشایی|جریان|اقدام|تعلیق|انتظار|ارجاع|پیگیری|جدید|مجدد|فعال)/i;
+  const REOPEN_TEXT_RE =
+    /(\breopen(ed|ing)?\b|بازگشایی|(?:from|از)\s+[\w\u0600-\u06FF\s]{1,28}(?:resolv|close|complet|حل|مرتفع|بسته)[\w\u0600-\u06FF\s]{0,16}(?:to|به)\s+[\w\u0600-\u06FF\s]{0,16}(?:open|reopen|progress|hold|pending|باز|جریان|اقدام|انتظار))/i;
+
+  const normalizedRows: Array<{
+    tk: SdpTicketItem;
+    raw: any;
+    tags: string[];
+    hasTagsData: boolean;
+    resolvedAt: string | null;
+    resolvedAtMs: number | null;
+    resolvedDisplay: string;
+    isReopened: boolean;
+    reopenedCount: number;
+    hasHistoryData: boolean;
+  }> = [];
 
   for (const r of rawMatchedMap.values()) {
     const tk = normalizeSdpTicket(r);
@@ -4929,27 +4948,76 @@ export async function fetchSdpUserTicketHistory(params: {
     }
     const cacheKey = `${connector.id}::${tk.id}`;
     const enr = !params.forceRefresh ? reportTicketEnrichCache.get(cacheKey) : undefined;
+    const enrValid = Boolean(enr && enr.expiresAt > Date.now());
     const mergedTags =
-      enr && enr.expiresAt > Date.now() && Array.isArray(enr.tags) && enr.tags.length > 0
+      enrValid && enr && Array.isArray(enr.tags) && enr.tags.length > 0
         ? Array.from(new Set([...tagObjs.map((t) => t.name), ...enr.tags]))
         : tagObjs.map((t) => t.name);
 
+    const rawResolvedTs = parseSdpTimestamp(
+      r?.resolved_time ?? r?.completed_time ?? r?.closed_time
+    );
+    let resolvedAt = rawResolvedTs.iso;
+    let resolvedAtMs = rawResolvedTs.ms;
+    let resolvedDisplay = rawResolvedTs.display;
+    if (!resolvedAtMs && enrValid && enr?.resolvedAtMs) {
+      resolvedAtMs = enr.resolvedAtMs;
+      resolvedAt = new Date(resolvedAtMs).toISOString();
+      if (!resolvedDisplay) {
+        resolvedDisplay = resolvedAt.slice(0, 16).replace('T', ' ');
+      }
+    }
+
+    const inlineReopenCount = Math.max(0, Number(r?.reopen_count || 0) || 0);
+    const inlineReopenFlag =
+      r?.is_reopened === true ||
+      String(r?.is_reopened || '').toLowerCase() === 'true' ||
+      r?.reopened === true ||
+      inlineReopenCount > 0 ||
+      Boolean(r?.reopened_time) ||
+      Boolean(r?.reopened_by) ||
+      /(reopen|بازگشایی)/i.test(tk.status.name) ||
+      Boolean(enrValid && enr?.isReopened);
+    const reopenedCount = Math.max(
+      inlineReopenCount,
+      enrValid && enr ? enr.reopenedCount || 0 : 0,
+      inlineReopenFlag ? 1 : 0
+    );
+
     normalizedRows.push({
       tk,
+      raw: r,
       tags: mergedTags,
       hasTagsData:
-        Boolean(enr && enr.expiresAt > Date.now() && enr.hasTagsApiData) ||
+        Boolean(enrValid && enr?.hasTagsApiData) ||
         tagObjs.length > 0 ||
         'tags' in r ||
         'request_tags' in r,
+      resolvedAt,
+      resolvedAtMs,
+      resolvedDisplay,
+      isReopened: inlineReopenFlag || reopenedCount > 0,
+      reopenedCount,
+      hasHistoryData: Boolean(enrValid && enr?.hasHistoryApiData),
     });
   }
 
   // Sort newest first
   normalizedRows.sort((a, b) => (b.tk.createdAtMs || 0) - (a.tk.createdAtMs || 0));
 
-  // Enrich up to 160 user tickets missing tag data within remaining time budget
-  const enrichQueue = normalizedRows.filter((item) => !item.hasTagsData).slice(0, 160);
+  // Enrich up to 160 user tickets missing tags, closed resolved timestamps, or history reopen checks within time budget
+  const enrichQueue = normalizedRows
+    .filter(
+      (item) =>
+        !item.hasTagsData ||
+        (item.tk.status.isClosed && !item.resolvedAtMs && !item.resolvedDisplay) ||
+        !item.hasHistoryData
+    )
+    .slice(0, 160);
+
+  let consecutiveHistUnsupported = 0;
+  let historySupported = probeState.historySupported !== false;
+
   if (enrichQueue.length > 0 && Date.now() < deadlineAt - 1800) {
     let cursor = 0;
     const ENRICH_CONC = 8;
@@ -4958,28 +5026,56 @@ export async function fetchSdpUserTicketHistory(params: {
         const item = enrichQueue[cursor++];
         if (!item) break;
         const encId = encodeURIComponent(item.tk.id);
+        const missingResolved = item.tk.status.isClosed && !item.resolvedAtMs && !item.resolvedDisplay;
+        const missingDetailFlags = !item.hasTagsData || missingResolved || !item.isReopened;
+
         try {
-          const detResp = await invokeExternalApiConnector<any>(connector.id, {
-            method: 'GET',
-            relativePath: `/api/v3/requests/${encId}`,
-            headers: { Accept: SDP_ACCEPT_HEADER },
-            timeoutMs: Math.min(3500, Math.max(1200, deadlineAt - Date.now() - 400)),
-          }).catch(() => null);
-          if (detResp?.ok && detResp.data?.request) {
-            const rawDet = detResp.data.request;
-            const extracted = extractSdpTicketTags(rawDet);
-            for (const tg of extracted) {
-              if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
-                tagColorMap[tg.name.toLowerCase()] = tg.color;
+          if (missingDetailFlags) {
+            const detResp = await invokeExternalApiConnector<any>(connector.id, {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encId}`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: Math.min(3500, Math.max(1200, deadlineAt - Date.now() - 400)),
+            }).catch(() => null);
+            if (detResp?.ok && detResp.data?.request) {
+              const rawDet = detResp.data.request;
+              const extracted = extractSdpTicketTags(rawDet);
+              for (const tg of extracted) {
+                if (tg.color && !tagColorMap[tg.name.toLowerCase()]) {
+                  tagColorMap[tg.name.toLowerCase()] = tg.color;
+                }
               }
-            }
-            if (extracted.length > 0 || 'tags' in rawDet || 'request_tags' in rawDet) {
-              item.hasTagsData = true;
-              if (extracted.length > 0) {
-                item.tags = Array.from(new Set([...item.tags, ...extracted.map((t) => t.name)]));
+              if (extracted.length > 0 || 'tags' in rawDet || 'request_tags' in rawDet) {
+                item.hasTagsData = true;
+                if (extracted.length > 0) {
+                  item.tags = Array.from(new Set([...item.tags, ...extracted.map((t) => t.name)]));
+                }
+              }
+              if (missingResolved) {
+                const detResTs = parseSdpTimestamp(
+                  rawDet?.resolved_time ?? rawDet?.completed_time ?? rawDet?.closed_time
+                );
+                if (detResTs.ms || detResTs.display) {
+                  item.resolvedAt = detResTs.iso;
+                  item.resolvedAtMs = detResTs.ms;
+                  item.resolvedDisplay = detResTs.display;
+                }
+              }
+              const detReopenCnt = Math.max(0, Number(rawDet?.reopen_count || 0) || 0);
+              if (
+                rawDet?.is_reopened === true ||
+                String(rawDet?.is_reopened || '').toLowerCase() === 'true' ||
+                rawDet?.reopened === true ||
+                detReopenCnt > 0 ||
+                Boolean(rawDet?.reopened_time) ||
+                Boolean(rawDet?.reopened_by)
+              ) {
+                item.isReopened = true;
+                item.reopenedCount = Math.max(item.reopenedCount, detReopenCnt || 1);
               }
             }
           }
+
           if (!item.hasTagsData && Date.now() < deadlineAt - 800) {
             const tResp = await invokeExternalApiConnector<any>(connector.id, {
               method: 'GET',
@@ -5000,12 +5096,136 @@ export async function fetchSdpUserTicketHistory(params: {
               }
             }
           }
-          if (item.hasTagsData || item.tags.length > 0) {
-            const cacheKey = `${connector.id}::${item.tk.id}`;
-            const existingEnr = reportTicketEnrichCache.get(cacheKey);
-            if (existingEnr) {
+
+          // Inspect history audit for accurate reopen detection when not yet cached
+          if (!item.hasHistoryData && historySupported && Date.now() < deadlineAt - 800) {
+            const defaultHistOrder = ['history', '_history', 'histories', 'audit_history'];
+            const suffixes = probeState.historySuffix
+              ? [probeState.historySuffix, ...defaultHistOrder.filter((s) => s !== probeState.historySuffix)]
+              : defaultHistOrder;
+
+            let histResp: InvokeExternalApiResponse<any> | null = null;
+            for (const suffix of suffixes) {
+              const cand = await fetchSdpGetWithFallback(
+                connector.id,
+                `/api/v3/requests/${encId}/${suffix}`,
+                100,
+                Math.min(3000, Math.max(1000, deadlineAt - Date.now() - 300))
+              ).catch(() => null);
+              if (cand?.ok && !extractSdpResponseError(cand.data, cand.httpCode, cand.rawText)) {
+                histResp = cand;
+                probeState.historySuffix = suffix;
+                break;
+              }
+              if (cand && cand.httpCode !== 404 && cand.httpCode !== 400) break;
+            }
+
+            if (histResp?.ok && histResp.data) {
+              item.hasHistoryData = true;
+              consecutiveHistUnsupported = 0;
+              const rawHist: any[] =
+                (Array.isArray(histResp.data?.history) ? histResp.data.history : null) ??
+                (Array.isArray(histResp.data?.history?.operations) ? histResp.data.history.operations : null) ??
+                (Array.isArray(histResp.data?.histories) ? histResp.data.histories : null) ??
+                (Array.isArray(histResp.data?.request_history) ? histResp.data.request_history : null) ??
+                (Array.isArray(histResp.data?.request_histories) ? histResp.data.request_histories : null) ??
+                (Array.isArray(histResp.data?.audit_history) ? histResp.data.audit_history : null) ??
+                (Array.isArray(histResp.data?.history_details) ? histResp.data.history_details : null) ??
+                [];
+
+              const parsedHist = rawHist
+                .map((h, idx) => {
+                  const ts = parseSdpTimestamp(
+                    h?.time ??
+                      h?.logged_time ??
+                      h?.operation_time ??
+                      h?.history_time ??
+                      h?.created_time ??
+                      h?.performed_time ??
+                      h?.updated_time
+                  );
+                  const operation = String(
+                    h?.operation?.name ?? h?.operation ?? h?.action?.name ?? h?.action ?? ''
+                  ).trim();
+                  const textSummary = htmlToSafePlainText(
+                    h?.description ??
+                      h?.operation_description ??
+                      h?.message ??
+                      h?.comments ??
+                      h?.summary ??
+                      '',
+                    500
+                  );
+                  const changes = normalizeSdpHistoryChanges(h);
+                  return { ms: ts.ms, idx, operation, textSummary, changes };
+                })
+                .sort((a, b) => {
+                  if (a.ms !== null && b.ms !== null) return a.ms - b.ms;
+                  if (a.ms !== null) return -1;
+                  if (b.ms !== null) return 1;
+                  return a.idx - b.idx;
+                });
+
+              let reopenHits = 0;
+              let prevStatusSeen = '';
+              for (const entry of parsedHist) {
+                let counted = false;
+                if (/REOPEN|بازگشایی/i.test(entry.operation)) {
+                  reopenHits++;
+                  counted = true;
+                } else if (entry.textSummary && REOPEN_TEXT_RE.test(entry.textSummary)) {
+                  reopenHits++;
+                  counted = true;
+                }
+                for (const ch of entry.changes) {
+                  if (/status|state|وضعیت/i.test(ch.field)) {
+                    const effOld = ch.oldValue || prevStatusSeen;
+                    const effNew = ch.newValue;
+                    const newIsOpenOrReopen =
+                      OPEN_STATUS_RE.test(effNew) &&
+                      (!CLOSED_STATUS_RE.test(effNew) || /(reopen|بازگشایی)/i.test(effNew));
+                    if (
+                      !counted &&
+                      ((effOld && CLOSED_STATUS_RE.test(effOld) && newIsOpenOrReopen) ||
+                        /(reopen|بازگشایی)/i.test(effNew))
+                    ) {
+                      reopenHits++;
+                      counted = true;
+                    }
+                    if (effNew) prevStatusSeen = effNew;
+                  }
+                }
+              }
+
+              if (reopenHits > 0) {
+                item.isReopened = true;
+                item.reopenedCount = Math.max(item.reopenedCount, reopenHits);
+              }
+            } else {
+              consecutiveHistUnsupported++;
+              if (consecutiveHistUnsupported >= 5 && probeState.historySupported !== true) {
+                historySupported = false;
+                probeState.historySupported = false;
+              }
+            }
+          }
+
+          const cacheKey = `${connector.id}::${item.tk.id}`;
+          const existingEnr = reportTicketEnrichCache.get(cacheKey);
+          if (existingEnr) {
+            if (item.hasTagsData || item.tags.length > 0) {
               existingEnr.tags = item.tags;
               existingEnr.hasTagsApiData = true;
+            }
+            if (item.resolvedAtMs && !existingEnr.resolvedAtMs) {
+              existingEnr.resolvedAtMs = item.resolvedAtMs;
+            }
+            if (item.isReopened) {
+              existingEnr.isReopened = true;
+              existingEnr.reopenedCount = Math.max(existingEnr.reopenedCount, item.reopenedCount);
+            }
+            if (item.hasHistoryData) {
+              existingEnr.hasHistoryApiData = true;
             }
           }
         } catch {
@@ -5017,10 +5237,12 @@ export async function fetchSdpUserTicketHistory(params: {
       Array.from({ length: Math.min(ENRICH_CONC, enrichQueue.length) }, () => worker())
     );
   }
+  connectorReportProbeCache.set(connector.id, probeState);
 
   // Step 4: Build complete aggregations & return User Ticket History payload
   let resolvedTickets = 0;
   let openTickets = 0;
+  let reopenedTickets = 0;
   let overdueTickets = 0;
   let unrepliedTickets = 0;
   let minCreatedMs: number | null = null;
@@ -5058,6 +5280,7 @@ export async function fetchSdpUserTicketHistory(params: {
     const isClosed = Boolean(tk.status.isClosed);
     if (isClosed) resolvedTickets++;
     else openTickets++;
+    if (item.isReopened) reopenedTickets++;
     if (tk.isOverdue) overdueTickets++;
     if (tk.hasUnrepliedResponse) unrepliedTickets++;
 
@@ -5075,8 +5298,8 @@ export async function fetchSdpUserTicketHistory(params: {
     }
 
     let resolutionHours: number | null = null;
-    if (isClosed && tk.createdAtMs && (tk.lastResponseAtMs || tk.lastUpdatedAtMs)) {
-      const endMs = tk.lastUpdatedAtMs || tk.lastResponseAtMs || tk.createdAtMs;
+    if (isClosed && tk.createdAtMs && (item.resolvedAtMs || tk.lastResponseAtMs || tk.lastUpdatedAtMs)) {
+      const endMs = item.resolvedAtMs || tk.lastUpdatedAtMs || tk.lastResponseAtMs || tk.createdAtMs;
       if (endMs >= tk.createdAtMs) {
         resolutionHours = Math.round(((endMs - tk.createdAtMs) / 3_600_000) * 10) / 10;
         resHoursSum += resolutionHours;
@@ -5158,6 +5381,9 @@ export async function fetchSdpUserTicketHistory(params: {
       createdAt: tk.createdAt,
       createdAtMs: tk.createdAtMs,
       createdDisplay: tk.createdDisplay,
+      resolvedAt: item.resolvedAt,
+      resolvedAtMs: item.resolvedAtMs,
+      resolvedDisplay: item.resolvedDisplay,
       lastResponseAt: tk.lastResponseAt,
       lastResponseAtMs: tk.lastResponseAtMs,
       lastResponseDisplay: tk.lastResponseDisplay,
@@ -5165,6 +5391,8 @@ export async function fetchSdpUserTicketHistory(params: {
       dueByAtMs: tk.dueByAtMs,
       isOverdue: tk.isOverdue,
       isFirstResponseOverdue: tk.isFirstResponseOverdue,
+      isReopened: item.isReopened,
+      reopenedCount: item.reopenedCount,
       hasNotes: tk.hasNotes,
       hasConversation: tk.hasConversation,
       hasUnrepliedResponse: tk.hasUnrepliedResponse,
@@ -5210,6 +5438,8 @@ export async function fetchSdpUserTicketHistory(params: {
       totalTickets,
       resolvedTickets,
       openTickets,
+      reopenedTickets,
+      reopenedRatePct: pctVal(reopenedTickets, totalTickets),
       overdueTickets,
       unrepliedTickets,
       firstTicketAt: minCreatedIso,

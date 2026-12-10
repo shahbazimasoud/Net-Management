@@ -11229,6 +11229,9 @@ export interface SdpUserTicketRow {
   createdAt: string | null;
   createdAtMs: number | null;
   createdDisplay: string;
+  resolvedAt: string | null;
+  resolvedAtMs: number | null;
+  resolvedDisplay: string;
   lastResponseAt: string | null;
   lastResponseAtMs: number | null;
   lastResponseDisplay: string;
@@ -11236,6 +11239,8 @@ export interface SdpUserTicketRow {
   dueByAtMs: number | null;
   isOverdue: boolean;
   isFirstResponseOverdue: boolean;
+  isReopened: boolean;
+  reopenedCount: number;
   hasNotes: boolean;
   hasConversation: boolean;
   hasUnrepliedResponse: boolean;
@@ -11265,6 +11270,8 @@ export interface SdpUserTicketHistoryPayload {
     totalTickets: number;
     resolvedTickets: number;
     openTickets: number;
+    reopenedTickets: number;
+    reopenedRatePct: number;
     overdueTickets: number;
     unrepliedTickets: number;
     firstTicketAt: string | null;

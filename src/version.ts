@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.594.0';
+export const APP_VERSION = '1.595.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.595.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن ستون تاریخ ثبت/مرتفع شده و کارت و فیلتر کلیک‌پذیر تیکت‌های بازگشایی‌شده در جستجوی جامع کاربر',
+    title_en: 'Add Created/Resolved Date Columns & Clickable Reopened Tickets KPI/Filter in User All-Time History',
+    changes: [
+      'افزودن ستون‌های واقعی «تاریخ ثبت شده» و «تاریخ مرتفع شده» (همراه با خروجی CSV و HTML) به جدول فهرست کامل تیکت‌های ثبت‌شده کاربر.',
+      'استخراج واقعی سابقه بازگشایی مجدد تیکت‌ها (Reopened) از سرویس‌دسک‌پلاس و نمایش کارت آماری «بازگشایی مجدد» کنار تیکت‌های باز همراه با امکان کلیک روی کارت‌ها برای فیلتر کردن مستقیم جدول و نمایش نشانگر روی تیکت‌های بازگشایی‌شده.'
+    ],
+    changes_en: [
+      'Added real localized Created Date and Resolved Date columns to the User All-Time Ticket History table and CSV/HTML reports.',
+      'Added real Reopened ticket detection from SDP history and status transitions plus a clickable Reopened KPI card beside Open tickets and interactive KPI filtering.'
+    ]
+  },
   {
     version: '1.594.0',
     releaseDate: '2026-12-10',

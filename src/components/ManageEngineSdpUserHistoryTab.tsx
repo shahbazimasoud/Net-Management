@@ -62,6 +62,30 @@ function escapeCsvCellSafe(v: unknown): string {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+function formatTicketDate(
+  iso?: string | null,
+  fallbackDisplay?: string,
+  isEn?: boolean
+): string {
+  if (iso) {
+    const d = new Date(iso);
+    if (Number.isFinite(d.getTime())) {
+      try {
+        return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+      } catch {
+        return d.toISOString().slice(0, 16).replace('T', ' ');
+      }
+    }
+  }
+  return (fallbackDisplay || '').trim() || '—';
+}
+
 export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryTabProps> = ({
   connectorId,
   isLightMode,
@@ -81,15 +105,44 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
 
   // Table Filters & Pagination
   const [ticketSearch, setTicketSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'resolved' | 'open' | 'overdue' | 'unreplied'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'resolved' | 'open' | 'reopened' | 'overdue' | 'unreplied'
+  >('all');
   const [tagFilter, setTagFilter] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'id_desc'>('newest');
   const [pageSize, setPageSize] = useState<number>(25);
   const [currentPage, setCurrentPage] = useState(1);
 
   const searchWrapperRef = useRef<HTMLDivElement | null>(null);
+  const ticketsSectionRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
   const lastConsumedNonceRef = useRef<number | null>(null);
+
+  const getCreatedText = useCallback(
+    (tk: SdpUserTicketRow) => formatTicketDate(tk.createdAt, tk.createdDisplay, isEn),
+    [isEn]
+  );
+
+  const getResolvedText = useCallback(
+    (tk: SdpUserTicketRow) => {
+      if (!tk.isClosed) return isEn ? 'Open' : 'در حال پیگیری';
+      return formatTicketDate(tk.resolvedAt, tk.resolvedDisplay, isEn);
+    },
+    [isEn]
+  );
+
+  const handleKpiFilterClick = useCallback(
+    (nextFilter: 'all' | 'resolved' | 'open' | 'reopened' | 'overdue' | 'unreplied') => {
+      setStatusFilter((prev) =>
+        nextFilter === 'all' ? 'all' : prev === nextFilter ? 'all' : nextFilter
+      );
+      setCurrentPage(1);
+      window.setTimeout(() => {
+        ticketsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    },
+    []
+  );
 
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200'
@@ -231,6 +284,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     const rows = report.tickets.filter((tk) => {
       if (statusFilter === 'resolved' && !tk.isClosed) return false;
       if (statusFilter === 'open' && tk.isClosed) return false;
+      if (statusFilter === 'reopened' && !tk.isReopened) return false;
       if (statusFilter === 'overdue' && !tk.isOverdue) return false;
       if (statusFilter === 'unreplied' && !tk.hasUnrepliedResponse) return false;
       if (tagFilter && !tk.tags.some((tg) => tg.toLowerCase() === tagFilter.toLowerCase())) {
@@ -247,6 +301,8 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           tk.technicianName,
           tk.category,
           tk.groupName,
+          tk.createdDisplay || '',
+          tk.resolvedDisplay || '',
           ...tk.tags,
         ]
           .join(' ')
@@ -303,12 +359,14 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           'Subject',
           'Status',
           'Closed',
+          'Reopened',
           'Priority',
           'Technician',
           'Category',
           'Subcategory',
           'Access Follow-Up Tags',
           'Created Date',
+          'Resolved Date',
           'Last Response',
           'Resolution Hours',
           'Overdue',
@@ -318,12 +376,14 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           'عنوان',
           'وضعیت',
           'بسته‌شده',
+          'بازگشایی مجدد',
           'اولویت',
           'کارشناس مسئول',
           'دسته‌بندی',
           'زیردسته',
           'تگ‌های پیگیری دسترسی',
-          'تاریخ ثبت',
+          'تاریخ ثبت شده',
+          'تاریخ مرتفع شده',
           'آخرین پاسخ',
           'مدت زمان حل (ساعت)',
           'تاخیر (Overdue)',
@@ -334,12 +394,20 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
       tk.subject,
       tk.statusName,
       tk.isClosed ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر',
+      tk.isReopened
+        ? isEn
+          ? `Yes (${tk.reopenedCount}x)`
+          : `بله (${tk.reopenedCount} بار)`
+        : isEn
+        ? 'No'
+        : 'خیر',
       tk.priorityName,
       tk.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : tk.technicianName,
       tk.category || '-',
       tk.subcategory || '-',
       tk.tags.join(' | ') || '-',
-      tk.createdAt || tk.createdDisplay || '',
+      getCreatedText(tk),
+      getResolvedText(tk),
       tk.lastResponseAt || tk.lastResponseDisplay || '',
       tk.resolutionHours !== null ? String(tk.resolutionHours) : '-',
       tk.isOverdue ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر',
@@ -400,12 +468,19 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
         (tk) => `<tr>
           <td>#${escapeHtmlSafe(tk.displayId || tk.id)}</td>
           <td>${escapeHtmlSafe(tk.subject)}</td>
-          <td>${escapeHtmlSafe(tk.statusName)}</td>
+          <td>${escapeHtmlSafe(tk.statusName)}${
+          tk.isReopened
+            ? ` <span class="badge-reopen">${escapeHtmlSafe(
+                isEn ? `Reopened ${tk.reopenedCount}x` : `بازگشایی ${tk.reopenedCount}×`
+              )}</span>`
+            : ''
+        }</td>
           <td>${escapeHtmlSafe(tk.priorityName)}</td>
           <td>${escapeHtmlSafe(tk.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : tk.technicianName)}</td>
           <td>${escapeHtmlSafe(tk.category || '-')}</td>
           <td>${escapeHtmlSafe(tk.tags.join(', ') || '-')}</td>
-          <td>${escapeHtmlSafe(tk.createdDisplay || tk.createdAt || '-')}</td>
+          <td>${escapeHtmlSafe(getCreatedText(tk))}</td>
+          <td>${escapeHtmlSafe(getResolvedText(tk))}</td>
           <td>${escapeHtmlSafe(tk.resolutionHours !== null ? `${tk.resolutionHours}h` : '-')}</td>
         </tr>`
       )
@@ -421,10 +496,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     h1 { font-size: 20px; margin: 0 0 6px; color: #0f766e; }
     h2 { font-size: 15px; margin: 22px 0 8px; color: #0f172a; border-bottom: 2px solid #cbd5e1; padding-bottom: 4px; }
     .meta { color: #475569; margin-bottom: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
+    .grid { display: grid; grid-template-columns: repeat(5, minmax(130px, 1fr)); gap: 10px; margin: 12px 0; }
     .kpi { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
     .kpi .label { color: #64748b; font-size: 11px; }
     .kpi .val { font-size: 18px; font-weight: bold; margin-top: 4px; color: #0f172a; }
+    .badge-reopen { display: inline-block; background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; border-radius: 4px; padding: 1px 5px; font-size: 10px; margin-inline-start: 4px; }
     table { width: 100%; border-collapse: collapse; background: #fff; margin-top: 8px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: start; }
     th { background: #f1f5f9; font-weight: bold; }
@@ -451,6 +527,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Total Tickets Ever Submitted' : 'کل تیکت‌های ثبت‌شده تا امروز')}</div><div class="val">${escapeHtmlSafe(report.summary.totalTickets)}</div></div>
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Resolved' : 'حل‌شده')}</div><div class="val">${escapeHtmlSafe(report.summary.resolvedTickets)} (${escapeHtmlSafe(report.summary.resolutionRatePct)}%)</div></div>
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Open / Active' : 'باز / در جریان')}</div><div class="val">${escapeHtmlSafe(report.summary.openTickets)}</div></div>
+    <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Reopened Tickets' : 'تیکت‌های بازگشایی‌شده')}</div><div class="val">${escapeHtmlSafe(report.summary.reopenedTickets || 0)} (${escapeHtmlSafe(report.summary.reopenedRatePct || 0)}%)</div></div>
     <div class="kpi"><div class="label">${escapeHtmlSafe(isEn ? 'Avg Resolution Hours' : 'میانگین زمان حل (ساعت)')}</div><div class="val">${escapeHtmlSafe(report.summary.avgResolutionHours !== null ? report.summary.avgResolutionHours : '-')}</div></div>
   </div>
 
@@ -481,7 +558,8 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
       <th>${escapeHtmlSafe(isEn ? 'Technician' : 'کارشناس')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Category' : 'دسته')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Access Tags' : 'تگ دسترسی')}</th>
-      <th>${escapeHtmlSafe(isEn ? 'Created' : 'تاریخ ثبت')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'Created Date' : 'تاریخ ثبت شده')}</th>
+      <th>${escapeHtmlSafe(isEn ? 'Resolved Date' : 'تاریخ مرتفع شده')}</th>
       <th>${escapeHtmlSafe(isEn ? 'Resolution' : 'مدت حل')}</th>
     </tr></thead>
     <tbody>${ticketsHtml}</tbody>
@@ -955,9 +1033,17 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
             </div>
           </div>
 
-          {/* All-Time KPI Summary Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <div className={`rounded-xl border p-3.5 ${surfaceBg}`}>
+          {/* All-Time KPI Summary Grid (Clickable Filter Cards) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+            <button
+              type="button"
+              onClick={() => handleKpiFilterClick('all')}
+              className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} ${
+                statusFilter === 'all'
+                  ? 'ring-2 ring-teal-500/70 border-teal-500/50'
+                  : 'hover:border-teal-500/40'
+              }`}
+            >
               <div className={`text-[11px] font-medium ${textMuted}`}>
                 {isEn ? 'Total Tickets Submitted' : 'کل تیکت‌ها تا امروز'}
               </div>
@@ -973,9 +1059,17 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   ? 'All-time count'
                   : 'آمار کل تاریخچه'}
               </div>
-            </div>
+            </button>
 
-            <div className={`rounded-xl border p-3.5 ${surfaceBg}`}>
+            <button
+              type="button"
+              onClick={() => handleKpiFilterClick('resolved')}
+              className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} ${
+                statusFilter === 'resolved'
+                  ? 'ring-2 ring-emerald-500/80 border-emerald-500/60'
+                  : 'hover:border-emerald-500/40'
+              }`}
+            >
               <div className={`text-[11px] font-medium ${textMuted}`}>
                 {isEn ? 'Resolved & Rate' : 'تیکت‌های حل‌شده'}
               </div>
@@ -985,9 +1079,17 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               <div className={`text-[10px] font-mono mt-0.5 ${textMuted}`}>
                 {fmt(report.summary.resolutionRatePct, 1)}% {isEn ? 'resolved' : 'نرخ حل'}
               </div>
-            </div>
+            </button>
 
-            <div className={`rounded-xl border p-3.5 ${surfaceBg}`}>
+            <button
+              type="button"
+              onClick={() => handleKpiFilterClick('open')}
+              className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} ${
+                statusFilter === 'open'
+                  ? 'ring-2 ring-sky-500/80 border-sky-500/60'
+                  : 'hover:border-sky-500/40'
+              }`}
+            >
               <div className={`text-[11px] font-medium ${textMuted}`}>
                 {isEn ? 'Open / Active' : 'باز / در دست اقدام'}
               </div>
@@ -997,9 +1099,47 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               <div className={`text-[10px] mt-0.5 ${textMuted}`}>
                 {isEn ? 'Currently non-closed' : 'هنوز بسته نشده'}
               </div>
-            </div>
+            </button>
 
-            <div className={`rounded-xl border p-3.5 ${surfaceBg}`}>
+            <button
+              type="button"
+              onClick={() => handleKpiFilterClick('reopened')}
+              className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} ${
+                statusFilter === 'reopened'
+                  ? 'ring-2 ring-amber-500/85 border-amber-500/70'
+                  : 'hover:border-amber-500/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className={`text-[11px] font-medium ${textMuted}`}>
+                  {isEn ? 'Reopened Tickets' : 'بازگشایی مجدد'}
+                </span>
+                <RotateCcw className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-amber-500">
+                {fmt(report.summary.reopenedTickets || 0)}
+              </div>
+              <div className={`text-[10px] font-mono mt-0.5 ${textMuted}`}>
+                {fmt(report.summary.reopenedRatePct || 0, 1)}% ·{' '}
+                {statusFilter === 'reopened'
+                  ? isEn
+                    ? 'Filtered ✓'
+                    : 'فیلتر فعال ✓'
+                  : isEn
+                  ? 'Click to filter'
+                  : 'کلیک برای فیلتر'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleKpiFilterClick('overdue')}
+              className={`rounded-xl border p-3.5 text-start transition cursor-pointer ${surfaceBg} ${
+                statusFilter === 'overdue'
+                  ? 'ring-2 ring-rose-500/80 border-rose-500/60'
+                  : 'hover:border-rose-500/40'
+              }`}
+            >
               <div className={`text-[11px] font-medium ${textMuted}`}>
                 {isEn ? 'Overdue / Unreplied' : 'تاخیر SLA / بی‌پاسخ'}
               </div>
@@ -1009,7 +1149,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
               <div className={`text-[10px] font-mono mt-0.5 ${textMuted}`}>
                 {fmt(report.summary.unrepliedTickets)} {isEn ? 'unreplied' : 'نیاز به پاسخ'}
               </div>
-            </div>
+            </button>
 
             <div className={`rounded-xl border p-3.5 ${surfaceBg}`}>
               <div className={`text-[11px] font-medium ${textMuted}`}>
@@ -1021,7 +1161,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   : '—'}
               </div>
               <div className={`text-[10px] mt-0.5 ${textMuted}`}>
-                {isEn ? 'Mean hours to close' : 'ساعت از ثبت تا آخرین پاسخ'}
+                {isEn ? 'Mean hours to close' : 'ساعت از ثبت تا حل'}
               </div>
             </div>
 
@@ -1367,7 +1507,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           </div>
 
           {/* All-Time Tickets Data Grid */}
-          <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+          <div ref={ticketsSectionRef} className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
             <div className="px-4 py-3.5 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <History className="w-4 h-4 text-teal-500 shrink-0" />
@@ -1407,7 +1547,13 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   value={statusFilter}
                   onChange={(e) =>
                     setStatusFilter(
-                      e.target.value as 'all' | 'resolved' | 'open' | 'overdue' | 'unreplied'
+                      e.target.value as
+                        | 'all'
+                        | 'resolved'
+                        | 'open'
+                        | 'reopened'
+                        | 'overdue'
+                        | 'unreplied'
                     )
                   }
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${inputCls}`}
@@ -1415,6 +1561,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                   <option value="all">{isEn ? 'All Statuses' : 'همه وضعیت‌ها'}</option>
                   <option value="resolved">{isEn ? 'Resolved / Closed' : 'حل‌شده / بسته'}</option>
                   <option value="open">{isEn ? 'Open / Active' : 'باز / در جریان'}</option>
+                  <option value="reopened">{isEn ? 'Reopened Tickets' : 'تیکت‌های بازگشایی‌شده'}</option>
                   <option value="overdue">{isEn ? 'Overdue SLA' : 'تاخیر SLA'}</option>
                   <option value="unreplied">{isEn ? 'Unreplied' : 'نیاز به پاسخ'}</option>
                 </select>
@@ -1479,9 +1626,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                     <th className="py-2.5 px-3 text-start">
                       {isEn ? 'Access Tags' : 'تگ پیگیری دسترسی'}
                     </th>
-                    <th className="py-2.5 px-3 text-start">{isEn ? 'Created' : 'تاریخ ثبت'}</th>
                     <th className="py-2.5 px-3 text-start">
-                      {isEn ? 'Last Response / SLA' : 'آخرین پاسخ / حل'}
+                      {isEn ? 'Created Date' : 'تاریخ ثبت شده'}
+                    </th>
+                    <th className="py-2.5 px-3 text-start">
+                      {isEn ? 'Resolved Date' : 'تاریخ مرتفع شده'}
                     </th>
                     <th className="py-2.5 px-3 text-end">{isEn ? 'Open' : 'جزئیات'}</th>
                   </tr>
@@ -1532,6 +1681,23 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                           )}
                           <span>{tk.statusName}</span>
                         </span>
+                        {tk.isReopened && (
+                          <div className="mt-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                isLightMode
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : 'bg-amber-950/50 text-amber-300 border-amber-500/30'
+                              }`}
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              <span>
+                                {isEn ? 'Reopened' : 'بازگشایی مجدد'}
+                                {tk.reopenedCount > 1 ? ` ×${fmt(tk.reopenedCount)}` : ''}
+                              </span>
+                            </span>
+                          </div>
+                        )}
                         {tk.isOverdue && (
                           <div className="text-[10px] font-bold text-rose-500 mt-0.5">
                             {isEn ? 'Overdue' : 'تاخیر SLA'}
@@ -1573,11 +1739,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                         )}
                       </td>
                       <td className={`py-2.5 px-3 font-mono text-[11px] whitespace-nowrap ${textMuted}`}>
-                        {tk.createdDisplay || tk.createdAt || '—'}
+                        {getCreatedText(tk)}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
-                        <div className={textMuted}>
-                          {tk.lastResponseDisplay || tk.lastResponseAt || '—'}
+                        <div className={tk.isClosed ? textPrimary : textMuted}>
+                          {getResolvedText(tk)}
                         </div>
                         {tk.resolutionHours !== null && (
                           <div className="text-[10px] text-teal-500 font-semibold">
