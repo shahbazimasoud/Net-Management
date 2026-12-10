@@ -27,6 +27,7 @@ import {
   ManageEngineSdpUserPreferences,
   ManageEngineSdpDateRangePreset,
   SdpTicketsReportPayload,
+  SdpDepartmentInvolvementReportPayload,
   SslCertificateItem,
   SslCertificatesSummary,
   SslCertificateProbeResult,
@@ -15668,6 +15669,36 @@ export async function fetchManageEngineSdpTicketsReport(payload: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus ticketing report');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpDepartmentInvolvement(payload: {
+  connectorId: string;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+  tzOffsetMinutes?: number;
+  forceRefresh?: boolean;
+}): Promise<{ success: boolean; report: SdpDepartmentInvolvementReportPayload }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/reports/department-involvement`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(
+      res,
+      'Failed to load ServiceDesk Plus department involvement analytics'
+    );
   }
   return res.json();
 }

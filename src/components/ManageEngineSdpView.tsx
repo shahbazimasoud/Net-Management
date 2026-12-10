@@ -47,6 +47,7 @@ import {
 import {
   createManageEngineSdpTicket,
   fetchManageEngineSdpConnectors,
+  fetchManageEngineSdpDepartmentInvolvement,
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
   fetchManageEngineSdpTicketDetail,
@@ -63,6 +64,7 @@ import {
   ManageEngineSdpUserPreferences,
   SdpApprovalState,
   SdpConnectorSummary,
+  SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
   SdpStatusBucket,
   SdpTechnicianStat,
@@ -74,6 +76,7 @@ import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
+import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
 import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
 
 interface ManageEngineSdpViewProps {
@@ -677,12 +680,24 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   overviewRef.current = overview;
 
   // UI View States
-  const [workspaceTab, setWorkspaceTab] = useState<'queue' | 'report'>('queue');
+  const [workspaceTab, setWorkspaceTab] = useState<'queue' | 'report' | 'involvement'>('queue');
   const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(null);
   const reportRequestSeqRef = useRef(0);
+
+  // Department Involvement & Top Requesters Analytics Tab State
+  const [deptInvData, setDeptInvData] = useState<SdpDepartmentInvolvementReportPayload | null>(null);
+  const [deptInvLoading, setDeptInvLoading] = useState(false);
+  const [deptInvError, setDeptInvError] = useState<string | null>(null);
+  const [deptInvDateRangePreset, setDeptInvDateRangePreset] =
+    useState<ManageEngineSdpDateRangePreset>('30d');
+  const [deptInvDateField, setDeptInvDateField] = useState<'created' | 'lastResponse'>('created');
+  const [deptInvDateFrom, setDeptInvDateFrom] = useState('');
+  const [deptInvDateTo, setDeptInvDateTo] = useState('');
+  const deptInvRequestSeqRef = useRef(0);
+
   const maxTicketsRef = useRef(prefs.maxTickets);
   maxTicketsRef.current = prefs.maxTickets;
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>('cards');
@@ -993,6 +1008,65 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       void loadReport(false);
     }
   }, [workspaceTab, connectorsLoading, activeConnectorId, loadReport]);
+
+  // Fetch Department Involvement, Department Ticket Volumes & Top 10 Requesters Report
+  const loadDeptInvolvement = useCallback(
+    async (force?: boolean) => {
+      if (!activeConnectorId) return;
+      if (deptInvDateRangePreset === 'custom' && !deptInvDateFrom && !deptInvDateTo) {
+        return;
+      }
+      const reqSeq = ++deptInvRequestSeqRef.current;
+      setDeptInvLoading(true);
+      setDeptInvError(null);
+      try {
+        const { minDateMs, maxDateMs } = computeClientDateBounds({
+          dateRangePreset: deptInvDateRangePreset,
+          dateFrom: deptInvDateFrom,
+          dateTo: deptInvDateTo,
+        });
+        const res = await fetchManageEngineSdpDepartmentInvolvement({
+          connectorId: activeConnectorId,
+          dateField: deptInvDateField,
+          dateRangePreset: deptInvDateRangePreset,
+          dateFrom: deptInvDateFrom || undefined,
+          dateTo: deptInvDateTo || undefined,
+          clientRangeStartMs: minDateMs,
+          clientRangeEndMs: maxDateMs,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+          forceRefresh: Boolean(force),
+        });
+        if (reqSeq !== deptInvRequestSeqRef.current) return;
+        setDeptInvData(res.report);
+      } catch (err: any) {
+        if (reqSeq !== deptInvRequestSeqRef.current) return;
+        setDeptInvError(
+          isEnRef.current
+            ? err?.message || 'Failed to compute department involvement analytics.'
+            : err?.errorFa ||
+                err?.message ||
+                'خطا در محاسبه آمار درصد درگیری دپارتمان‌ها و کاربران پرتیکت.'
+        );
+      } finally {
+        if (reqSeq === deptInvRequestSeqRef.current) {
+          setDeptInvLoading(false);
+        }
+      }
+    },
+    [
+      activeConnectorId,
+      deptInvDateField,
+      deptInvDateRangePreset,
+      deptInvDateFrom,
+      deptInvDateTo,
+    ]
+  );
+
+  useEffect(() => {
+    if (workspaceTab === 'involvement' && !connectorsLoading && activeConnectorId) {
+      void loadDeptInvolvement(false);
+    }
+  }, [workspaceTab, connectorsLoading, activeConnectorId, loadDeptInvolvement]);
 
   // Build facet option lists with live ticket counts
   const statusFilterOptions = useMemo(() => {
@@ -1569,13 +1643,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               )}
             </select>
 
-            {/* Fetch Window Size (bypassed automatically for date-bounded reports) */}
-            {workspaceTab === 'report' && prefs.activeFilters.dateRangePreset !== 'all' ? (
+            {/* Fetch Window Size (bypassed automatically for date-bounded reports & involvement analytics) */}
+            {(workspaceTab === 'report' && prefs.activeFilters.dateRangePreset !== 'all') ||
+            workspaceTab === 'involvement' ? (
               <div
                 title={
                   isEn
-                    ? 'When a date range is selected in Report mode, the recent-tickets limit is ignored and all tickets within the selected date window are fetched.'
-                    : 'در حالت گزارش با بازه تاریخ مشخص، محدودیت «تعداد تیکت اخیر» اعمال نمی‌شود و تمام تیکت‌های موجود در آن بازه تاریخ محاسبه می‌گردند.'
+                    ? 'When a date range is selected in Report or Department Involvement mode, the recent-tickets limit is ignored and all tickets within the selected date window are fetched.'
+                    : 'در حالت گزارش یا تحلیل درصد درگیری با بازه تاریخ مشخص، محدودیت «تعداد تیکت اخیر» اعمال نمی‌شود و تمام تیکت‌های موجود در آن بازه تاریخ محاسبه می‌گردند.'
                 }
                 className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap ${
                   isLightMode
@@ -1631,9 +1706,17 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 void loadOverview({ force: true, silent: Boolean(overview) });
                 if (workspaceTab === 'report') {
                   void loadReport(true);
+                } else if (workspaceTab === 'involvement') {
+                  void loadDeptInvolvement(true);
                 }
               }}
-              disabled={!activeConnectorId || loading || refreshing || (workspaceTab === 'report' && reportLoading)}
+              disabled={
+                !activeConnectorId ||
+                loading ||
+                refreshing ||
+                (workspaceTab === 'report' && reportLoading) ||
+                (workspaceTab === 'involvement' && deptInvLoading)
+              }
               className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                 isLightMode
                   ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
@@ -1642,7 +1725,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  loading || refreshing || (workspaceTab === 'report' && reportLoading)
+                  loading ||
+                  refreshing ||
+                  (workspaceTab === 'report' && reportLoading) ||
+                  (workspaceTab === 'involvement' && deptInvLoading)
                     ? 'animate-spin text-teal-500'
                     : ''
                 }`}
@@ -2752,10 +2838,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </div>
           </div>
 
-          {/* Workspace View Switcher: Tickets Queue | Report */}
+          {/* Workspace View Switcher: Tickets Queue | Report | Department Involvement */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
-              className={`inline-flex rounded-xl border p-1 ${
+              className={`inline-flex flex-wrap rounded-xl border p-1 ${
                 isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
               }`}
             >
@@ -2790,6 +2876,20 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               >
                 <BarChart3 className="w-4 h-4" />
                 <span>{isEn ? 'Report' : 'ریپورت'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('involvement')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  workspaceTab === 'involvement'
+                    ? isLightMode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'bg-teal-600 text-white'
+                    : textMuted
+                }`}
+              >
+                <Layers className="w-4 h-4" />
+                <span>{isEn ? 'Dept Involvement & Top 10' : 'درصد درگیری و دپارتمان‌ها'}</span>
               </button>
             </div>
           </div>
@@ -2865,6 +2965,97 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                   createdAt: repRow?.createdAt || null,
                   createdAtMs: repRow?.createdAtMs || null,
                   createdDisplay: repRow?.createdDisplay || '',
+                  lastResponseAt: null,
+                  lastResponseAtMs: null,
+                  lastResponseDisplay: '',
+                  lastResponseSource: 'none',
+                  lastUpdatedAt: null,
+                  lastUpdatedAtMs: null,
+                  dueByAt: null,
+                  dueByAtMs: null,
+                  isOverdue: false,
+                  isFirstResponseOverdue: false,
+                  hasNotes: false,
+                  hasConversation: false,
+                  hasUnrepliedResponse: false,
+                };
+                void openTicketDrawer(fallbackItem);
+              }}
+            />
+          ) : workspaceTab === 'involvement' ? (
+            <ManageEngineSdpDepartmentInvolvementTab
+              report={deptInvData}
+              loading={deptInvLoading}
+              error={deptInvError}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              dateRangePreset={deptInvDateRangePreset}
+              dateField={deptInvDateField}
+              dateFrom={deptInvDateFrom}
+              dateTo={deptInvDateTo}
+              onChangeDateRange={(patch) => {
+                if (patch.dateRangePreset !== undefined) {
+                  setDeptInvDateRangePreset(patch.dateRangePreset);
+                }
+                if (patch.dateField !== undefined) {
+                  setDeptInvDateField(patch.dateField);
+                }
+                if (patch.dateFrom !== undefined) {
+                  setDeptInvDateFrom(patch.dateFrom);
+                }
+                if (patch.dateTo !== undefined) {
+                  setDeptInvDateTo(patch.dateTo);
+                }
+              }}
+              onRefresh={(force) => void loadDeptInvolvement(force)}
+              onOpenTicketById={(idOrDisplayId) => {
+                const existing = (overview?.tickets || []).find(
+                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
+                );
+                if (existing) {
+                  void openTicketDrawer(existing);
+                  return;
+                }
+                const compactRow = (deptInvData?.tickets || []).find(
+                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
+                );
+                const fallbackItem: SdpTicketItem = {
+                  id: compactRow?.id || idOrDisplayId,
+                  displayId: compactRow?.displayId || idOrDisplayId,
+                  subject: compactRow?.subject || `#${idOrDisplayId}`,
+                  shortDescription: '',
+                  status: {
+                    id: compactRow?.isClosed ? 'closed' : 'open',
+                    name: compactRow?.isClosed ? 'Closed' : 'Open',
+                    isClosed: Boolean(compactRow?.isClosed),
+                    bucket: compactRow?.isClosed ? 'closed' : 'open',
+                  },
+                  technician: {
+                    id: compactRow?.technicianId || '__unassigned__',
+                    name: compactRow?.technicianName || 'Unassigned',
+                    isUnassigned: Boolean(compactRow?.isUnassigned),
+                  },
+                  requester: {
+                    id: compactRow?.requesterKey || '',
+                    name: compactRow?.requesterName || '-',
+                    email: compactRow?.requesterEmail || undefined,
+                    department: compactRow?.isUnspecifiedDept ? undefined : compactRow?.department,
+                  },
+                  group: {
+                    id: '-',
+                    name: '-',
+                  },
+                  priority: {
+                    id: '-',
+                    name: '-',
+                  },
+                  category: compactRow?.category || '',
+                  subcategory: '',
+                  requestType: '',
+                  site: '',
+                  createdAt: null,
+                  createdAtMs: null,
+                  createdDisplay: '',
                   lastResponseAt: null,
                   lastResponseAtMs: null,
                   lastResponseDisplay: '',

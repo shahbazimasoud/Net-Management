@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.588.0';
+export const APP_VERSION = '1.589.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.589.0',
+    releaseDate: '2026-12-10',
+    type: 'minor',
+    title: 'افزودن تب «درصد درگیری و دپارتمان‌ها» در صفحه ManageEngine — تیکتینگ (محاسبه درگیری نیروها، تیکت دپارتمان‌ها، ۱۰ کاربر پرتیکت و مشکل اصلی از پیگیری دسترسی)',
+    title_en: 'Add Department Involvement, Submitted Volumes & Top 10 Requesters Analytics Tab in ManageEngine Ticketing',
+    changes: [
+      'افزودن تب سوم «درصد درگیری و دپارتمان‌ها» در کنار تب‌های «صف تیکت‌ها» و «ریپورت» در صفحه ManageEngine — تیکتینگ با بازه زمانی اختصاصی (۱ ماه، ۳ ماه، ۶ ماه، ۱ سال و تاریخ دلخواه).',
+      'محاسبه دقیق درصد درگیری هر نیروی انتخاب‌شده با دپارتمان‌های هدف (یا کل دپارتمان‌ها) بر اساس نسبت تیکت‌های حل‌شده نیروی فنی در هر دپارتمان به کل تیکت‌های حل‌شده او همراه با جدول ماتریس کارشناس × دپارتمان و نمودار سهم نسبی.',
+      'نمایش گزارش جامع تعداد تیکت‌های ثبت‌شده به تفکیک هر دپارتمان (تعداد کل، سهم درصدی، حل‌شده/باز، کاربران یکتا، برترین کارشناسان و بیشترین مشکل)، به‌همراه لیست ۱۰ نفر اول پرتیکت و استخراج بیشترین نوع مشکل هر کاربر از تگ‌های واقعی «پیگیری دسترسی» (Request Tags) و قابلیت خروجی CSV و HTML.'
+    ],
+    changes_en: [
+      'Added a third "Dept Involvement & Top 10" workspace tab alongside "Tickets Queue" and "Report" inside ManageEngine ServiceDesk Plus Ticketing with dedicated 1M, 3M, 6M, 1Y, and custom date range filters.',
+      'Implemented interactive technician and department multi-select filtering to compute each staff member’s exact resolution involvement percentage per target department (or all departments), complete with proportional breakdown bars and a Technician × Department matrix.',
+      'Added full department ticket volume counts, Top 10 highest-submitting requesters (global or scoped), and primary issue attribution derived directly from authentic ManageEngine SDP ticket tags ("Access Follow-Up" tags) with multi-layer requester department resolution and safe CSV/HTML exports.'
+    ]
+  },
   {
     version: '1.588.0',
     releaseDate: '2026-12-10',

@@ -11050,6 +11050,134 @@ export interface SdpTicketsReportPayload {
   warnings: string[];
 }
 
+export interface SdpDeptBreakdownCount {
+  department: string;
+  isUnspecified: boolean;
+  resolvedCount: number;
+  resolvedPct: number;
+  assignedTotalCount: number;
+  ticketIds: string[];
+}
+
+export interface SdpDeptInvolvementTechRow {
+  technicianId: string;
+  technicianName: string;
+  email: string;
+  isUnassigned: boolean;
+  totalAssignedCount: number;
+  totalResolvedCount: number;
+  totalActiveCount: number;
+  departmentBreakdown: SdpDeptBreakdownCount[];
+  resolvedTicketIds: string[];
+}
+
+export interface SdpDeptVolumeRow {
+  department: string;
+  isUnspecified: boolean;
+  totalSubmittedCount: number;
+  sharePct: number;
+  resolvedCount: number;
+  activeCount: number;
+  uniqueRequestersCount: number;
+  topTechnicians: Array<{ technicianName: string; resolvedCount: number; sharePct: number }>;
+  topTags: Array<{ tagName: string; color?: string; count: number; sharePct: number }>;
+  topCategories: Array<{ category: string; count: number }>;
+  sampleTicketIds: string[];
+}
+
+export interface SdpRequesterTagSummary {
+  tagName: string;
+  color?: string;
+  count: number;
+  sharePct: number;
+}
+
+export interface SdpTopRequesterRow {
+  requesterKey: string;
+  requesterId: string;
+  requesterName: string;
+  email: string;
+  department: string;
+  isUnspecifiedDept: boolean;
+  totalSubmittedCount: number;
+  shareOfAllPct: number;
+  resolvedCount: number;
+  activeCount: number;
+  topProblemTag: SdpRequesterTagSummary | null;
+  topTags: SdpRequesterTagSummary[];
+  topCategory: string;
+  sampleTicketIds: string[];
+}
+
+export interface SdpAccessIssueTagRow {
+  tagName: string;
+  color?: string;
+  totalCount: number;
+  shareOfAllTicketsPct: number;
+  shareOfTaggedTicketsPct: number;
+  resolvedCount: number;
+  topDepartments: Array<{ department: string; count: number }>;
+  topRequesters: Array<{ requesterName: string; department: string; count: number }>;
+  topTechnicians: Array<{ technicianName: string; count: number }>;
+  sampleTicketIds: string[];
+}
+
+export interface SdpDeptInvolvementTicketCompact {
+  id: string;
+  displayId: string;
+  subject: string;
+  technicianId: string;
+  technicianName: string;
+  isUnassigned: boolean;
+  requesterKey: string;
+  requesterName: string;
+  requesterEmail: string;
+  department: string;
+  isUnspecifiedDept: boolean;
+  isClosed: boolean;
+  category: string;
+  tags: string[];
+}
+
+export interface SdpDepartmentInvolvementReportPayload {
+  connector: {
+    id: string;
+    name: string;
+    slug: string;
+    baseUrl: string;
+  };
+  generatedAt: string;
+  latencyMs: number;
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateField: 'created' | 'lastResponse';
+  rangeStartIso: string | null;
+  rangeEndIso: string | null;
+  rangeDays: number;
+  totalAvailableInSdp: number;
+  scannedCount: number;
+  inRangeCount: number;
+  resolvedCount: number;
+  truncated: boolean;
+  departmentsResolvedCount: number;
+  departmentResolutionSources: {
+    ticketDirect: number;
+    requesterDirectory: number;
+    assetsDb: number;
+    ticketDetail: number;
+    unspecified: number;
+  };
+  taggedTicketsCount: number;
+  taggedTicketsPct: number;
+  departments: Array<{ name: string; isUnspecified: boolean; totalCount: number; resolvedCount: number }>;
+  technicians: SdpDeptInvolvementTechRow[];
+  departmentVolumes: SdpDeptVolumeRow[];
+  topRequestersAll: SdpTopRequesterRow[];
+  accessIssueTags: SdpAccessIssueTagRow[];
+  tagColors: Record<string, string>;
+  tickets: SdpDeptInvolvementTicketCompact[];
+  warnings: string[];
+}
+
 // ============================================================================
 // ManageEngine ServiceDesk Plus — Assets & Custody History
 // ============================================================================

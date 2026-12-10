@@ -809,6 +809,7 @@ import {
   fetchSdpOverview,
   fetchSdpTicketDetail,
   fetchSdpTicketsReport,
+  fetchSdpDepartmentInvolvementReport,
   updateSdpTicket,
   replyOrNoteSdpTicket,
   createSdpTicket,
@@ -33278,6 +33279,93 @@ apiRouter.post('/manageengine-sdp/reports/tickets', async (req: Request, res: Re
     });
   }
 });
+
+apiRouter.post(
+  '/manageengine-sdp/reports/department-involvement',
+  async (req: Request, res: Response) => {
+    try {
+      const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+      if (!auth.ok) {
+        return sendHelpdeskAuthFailure(res, auth);
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      let connectorId = String(body.connectorId || '').trim();
+      if (!connectorId) {
+        const list = await listAvailableSdpConnectors();
+        if (list.length === 0) {
+          const msg =
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+          return res.status(404).json({
+            success: false,
+            code: 'NO_SDP_CONNECTOR',
+            error: msg,
+            error_en: msg,
+            errorFa:
+              'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+          });
+        }
+        connectorId = list[0].id;
+      }
+
+      const allowedPresets = new Set([
+        'all',
+        'today',
+        'yesterday',
+        '7d',
+        '14d',
+        '30d',
+        '90d',
+        '180d',
+        '1y',
+        'custom',
+      ]);
+      const rawPreset = String(body.dateRangePreset || '30d').trim();
+      const dateRangePreset = allowedPresets.has(rawPreset) ? (rawPreset as any) : '30d';
+
+      const report = await fetchSdpDepartmentInvolvementReport({
+        connectorId,
+        dateField: body.dateField === 'lastResponse' ? 'lastResponse' : 'created',
+        dateRangePreset,
+        dateFrom: typeof body.dateFrom === 'string' ? body.dateFrom.trim().slice(0, 32) : undefined,
+        dateTo: typeof body.dateTo === 'string' ? body.dateTo.trim().slice(0, 32) : undefined,
+        clientRangeStartMs:
+          typeof body.clientRangeStartMs === 'number' && Number.isFinite(body.clientRangeStartMs)
+            ? body.clientRangeStartMs
+            : null,
+        clientRangeEndMs:
+          typeof body.clientRangeEndMs === 'number' && Number.isFinite(body.clientRangeEndMs)
+            ? body.clientRangeEndMs
+            : null,
+        tzOffsetMinutes:
+          typeof body.tzOffsetMinutes === 'number' && Number.isFinite(body.tzOffsetMinutes)
+            ? body.tzOffsetMinutes
+            : undefined,
+        forceRefresh: Boolean(body.forceRefresh),
+      });
+
+      return res.json({
+        success: true,
+        report,
+      });
+    } catch (err: any) {
+      const status = err instanceof SdpApiServiceError ? err.status : 500;
+      const errMsg =
+        String(err?.message || '').trim() ||
+        (err?.code
+          ? `ServiceDesk Plus connection error (${String(err.code)})`
+          : 'Failed to build Department Involvement analytics report');
+      return res.status(status).json({
+        success: false,
+        error: errMsg,
+        error_en: errMsg,
+        errorFa:
+          err instanceof SdpApiServiceError
+            ? err.errorFa
+            : errMsg || 'خطا در تهیه تحلیل درصد درگیری دپارتمان‌ها و نیروها',
+      });
+    }
+  }
+);
 
 apiRouter.get('/manageengine-sdp/tickets/:id', async (req: Request, res: Response) => {
   try {
