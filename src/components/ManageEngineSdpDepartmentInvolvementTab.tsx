@@ -236,14 +236,20 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     return { totalResolved, resolvedSelected, pct: pctVal };
   }, [involvementRows]);
 
-  // Department Matrix Top Columns (up to top 7 non-selected or all selected departments)
+  // Department Matrix Columns: show all selected departments OR every single department in report (no slice cap)
+  const [matrixDeptFilter, setMatrixDeptFilter] = useState('');
   const matrixDepartments = useMemo(() => {
     if (!report) return [];
-    if (selectedDepartments.length > 0) {
-      return report.departments.filter((d) => selectedDepartments.includes(d.name));
-    }
-    return report.departments.slice(0, 8);
-  }, [report, selectedDepartments]);
+    const base =
+      selectedDepartments.length > 0
+        ? report.departments.filter((d) => selectedDepartments.includes(d.name))
+        : report.departments;
+    const q = matrixDeptFilter.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((d) =>
+      formatDeptLabel(d.name, d.isUnspecified).toLowerCase().includes(q)
+    );
+  }, [report, selectedDepartments, matrixDeptFilter, isEn]);
 
   // Department Ticket Volumes Table (with search filter)
   const displayedDeptVolumes = useMemo(() => {
@@ -562,6 +568,41 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  // Dedicated Full Matrix CSV Download (all departments as columns)
+  const handleDownloadMatrixCsv = () => {
+    if (!report || matrixDepartments.length === 0) return;
+    const header = [
+      isEn ? 'Technician' : 'نام نیرو',
+      isEn ? 'Total Resolved' : 'کل تیکت حل‌شده',
+      ...matrixDepartments.map((md) => formatDeptLabel(md.name, md.isUnspecified)),
+    ]
+      .map(escapeCsvCellSafe)
+      .join(',');
+    const rows = involvementRows.map((row) => {
+      const byDept = new Map(row.departmentBreakdown.map((d) => [d.department, d]));
+      const cells = [
+        formatTechLabel(row.technicianName, row.isUnassigned),
+        String(row.totalResolvedCount),
+        ...matrixDepartments.map((md) => {
+          const hit = byDept.get(md.name);
+          return hit && hit.resolvedCount > 0 ? `${hit.resolvedPct}% (${hit.resolvedCount})` : '0%';
+        }),
+      ];
+      return cells.map(escapeCsvCellSafe).join(',');
+    });
+    const blob = new Blob([`\uFEFF${[header, ...rows].join('\r\n')}`], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sdp-involvement-matrix-${dateRangePreset}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   // HTML Report Download Handler
   const handleDownloadHtml = () => {
     if (!report) return;
@@ -634,6 +675,30 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       )
       .join('');
 
+    const matrixHeadersHtml = matrixDepartments
+      .map(
+        (md) =>
+          `<th class="num">${escapeHtmlSafe(formatDeptLabel(md.name, md.isUnspecified))}</th>`
+      )
+      .join('');
+
+    const matrixRowsHtml = involvementRows
+      .map((row) => {
+        const byDept = new Map(row.departmentBreakdown.map((d) => [d.department, d]));
+        const deptCells = matrixDepartments
+          .map((md) => {
+            const hit = byDept.get(md.name);
+            return hit && hit.resolvedCount > 0
+              ? `<td class="num"><strong>${hit.resolvedPct}%</strong> (${hit.resolvedCount})</td>`
+              : `<td class="num">0%</td>`;
+          })
+          .join('');
+        return `<tr><td><strong>${escapeHtmlSafe(
+          formatTechLabel(row.technicianName, row.isUnassigned)
+        )}</strong></td><td class="num">${row.totalResolvedCount}</td>${deptCells}</tr>`;
+      })
+      .join('');
+
     const html = `<!DOCTYPE html>
 <html lang="${isEn ? 'en' : 'fa'}" dir="${dir}">
 <head>
@@ -641,12 +706,13 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
 <title>${escapeHtmlSafe(title)}</title>
 <style>
   body { font-family: Tahoma, Arial, sans-serif; background:#f8fafc; color:#0f172a; margin:0; padding:24px; line-height:1.6; }
-  .wrap { max-width:1100px; margin:0 auto; background:#fff; border:1px solid #cbd5e1; border-radius:12px; padding:24px; }
+  .wrap { max-width:1400px; margin:0 auto; background:#fff; border:1px solid #cbd5e1; border-radius:12px; padding:24px; overflow-x:auto; }
   h1 { font-size:20px; margin:0 0 6px 0; }
   h2 { font-size:15px; margin:24px 0 8px 0; border-bottom:1px solid #e2e8f0; padding-bottom:6px; }
   .meta { color:#475569; font-size:12px; margin-bottom:16px; }
+  .tbl-wrap { overflow-x:auto; margin-bottom:12px; }
   table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:12px; }
-  th, td { border-bottom:1px solid #e2e8f0; padding:8px 10px; text-align:${isEn ? 'left' : 'right'}; }
+  th, td { border-bottom:1px solid #e2e8f0; padding:8px 10px; text-align:${isEn ? 'left' : 'right'}; white-space:nowrap; }
   th { background:#f1f5f9; font-weight:700; }
   .num { font-family: monospace; text-align:end; }
 </style>
@@ -658,25 +724,29 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       isEn ? 'Tickets in Range' : 'تعداد تیکت در بازه'
     }: ${report.inRangeCount} · ${isEn ? 'Resolved' : 'حل‌شده'}: ${report.resolvedCount}</div>
   <h2>${isEn ? 'Technician Involvement (%)' : 'درصد درگیری نیروها در دپارتمان‌ها'}</h2>
-  <table><thead><tr><th>${isEn ? 'Technician' : 'نیرو'}</th><th class="num">${
+  <div class="tbl-wrap"><table><thead><tr><th>${isEn ? 'Technician' : 'نیرو'}</th><th class="num">${
       isEn ? 'Total Resolved' : 'کل حل‌شده'
     }</th><th class="num">${isEn ? 'Selected Depts' : 'دپارتمان منتخب'}</th><th class="num">${
       isEn ? 'Involvement %' : 'درصد درگیری'
-    }</th><th>${isEn ? 'Breakdown' : 'تفکیک'}</th></tr></thead><tbody>${techRowsHtml}</tbody></table>
+    }</th><th>${isEn ? 'Breakdown' : 'تفکیک'}</th></tr></thead><tbody>${techRowsHtml}</tbody></table></div>
+  <h2>${isEn ? 'Staff × All Departments Resolution Matrix (%)' : 'ماتریس کامل درصد درگیری نیروها به تفکیک همه دپارتمان‌ها'}</h2>
+  <div class="tbl-wrap"><table><thead><tr><th>${isEn ? 'Technician' : 'نیرو'}</th><th class="num">${
+      isEn ? 'Resolved' : 'کل حل‌شده'
+    }</th>${matrixHeadersHtml}</tr></thead><tbody>${matrixRowsHtml}</tbody></table></div>
   <h2>${isEn ? 'Submitted Tickets by Department' : 'تعداد تیکت ثبت‌شده هر دپارتمان'}</h2>
-  <table><thead><tr><th>${isEn ? 'Department' : 'دپارتمان'}</th><th class="num">${
+  <div class="tbl-wrap"><table><thead><tr><th>${isEn ? 'Department' : 'دپارتمان'}</th><th class="num">${
       isEn ? 'Submitted' : 'ثبت‌شده'
     }</th><th class="num">${isEn ? 'Share %' : 'سهم ٪'}</th><th class="num">${
       isEn ? 'Resolved' : 'حل‌شده'
     }</th><th class="num">${isEn ? 'Active' : 'باز'}</th><th>${
       isEn ? 'Top Access Tag' : 'بیشترین مشکل (پیگیری دسترسی)'
-    }</th></tr></thead><tbody>${deptRowsHtml}</tbody></table>
+    }</th></tr></thead><tbody>${deptRowsHtml}</tbody></table></div>
   <h2>${isEn ? 'Top 10 Requesters & Primary Problem (Access Follow-Up)' : '۱۰ نفری که بیشترین تیکت را زده‌اند و بیشترین مشکل آن‌ها (پیگیری دسترسی)'}</h2>
-  <table><thead><tr><th class="num">#</th><th>${isEn ? 'Requester' : 'کاربر'}</th><th>${
+  <div class="tbl-wrap"><table><thead><tr><th class="num">#</th><th>${isEn ? 'Requester' : 'کاربر'}</th><th>${
       isEn ? 'Department' : 'دپارتمان'
     }</th><th class="num">${isEn ? 'Tickets' : 'تعداد'}</th><th class="num">${
       isEn ? 'Share %' : 'سهم ٪'
-    }</th><th>${isEn ? 'Primary Problem (Access Follow-Up)' : 'بیشترین مشکل (پیگیری دسترسی)'}</th></tr></thead><tbody>${reqRowsHtml}</tbody></table>
+    }</th><th>${isEn ? 'Primary Problem (Access Follow-Up)' : 'بیشترین مشکل (پیگیری دسترسی)'}</th></tr></thead><tbody>${reqRowsHtml}</tbody></table></div>
 </div>
 </body>
 </html>`;
@@ -1428,35 +1498,67 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
             )}
           </div>
 
-          {/* SECTION 1B: Technician × Department Percentage Matrix */}
-          {involvementRows.length > 0 && matrixDepartments.length > 0 && (
+          {/* SECTION 1B: Technician × All Departments Percentage Matrix */}
+          {involvementRows.length > 0 && report.departments.length > 0 && (
             <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
               <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs">
-                  <BarChart3 className="w-4 h-4 text-indigo-500" />
-                  <span className={`font-bold ${textPrimary}`}>
-                    {isEn
-                      ? 'Staff × Department Resolution Share Matrix (%)'
-                      : 'ماتریس درصد درگیری نیروها به تفکیک هر دپارتمان (٪ از تیکت‌های حل‌شده نیرو)'}
-                  </span>
+                  <BarChart3 className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <div>
+                    <span className={`font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Staff × Department Resolution Share Matrix (%)'
+                        : 'ماتریس درصد درگیری نیروها به تفکیک هر دپارتمان (٪ از تیکت‌های حل‌شده نیرو)'}
+                    </span>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn
+                        ? `Showing all ${matrixDepartments.length} department column(s) — scroll horizontally for wide reports or export Matrix CSV.`
+                        : `نمایش کامل تمامی ${fmt(matrixDepartments.length)} ستون دپارتمان (برای گزارش‌های گسترده اسکرول افقی کنید یا خروجی CSV ماتریس بگیرید).`}
+                    </div>
+                  </div>
                 </div>
-                <span className={`text-[11px] ${textMuted}`}>
-                  {isEn
-                    ? `Columns: ${matrixDepartments.length} department(s)`
-                    : `ستون‌ها: ${fmt(matrixDepartments.length)} دپارتمان`}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-44">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute top-2 start-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={matrixDeptFilter}
+                      onChange={(e) => setMatrixDeptFilter(e.target.value)}
+                      placeholder={isEn ? 'Filter dept columns...' : 'فیلتر ستون دپارتمان...'}
+                      className={`w-full ps-8 pe-2.5 py-1 rounded-lg text-[11px] ${inputCls}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMatrixCsv}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                        : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>{isEn ? 'Export Matrix CSV' : 'خروجی CSV ماتریس'}</span>
+                  </button>
+                </div>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+              <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr
-                      className={`border-b text-[11px] font-semibold ${
+                      className={`border-b text-[11px] font-semibold sticky top-0 z-20 ${
                         isLightMode
                           ? 'bg-slate-50 border-slate-200 text-slate-600'
-                          : 'bg-slate-950/60 border-slate-800 text-slate-400'
+                          : 'bg-slate-950 border-slate-800 text-slate-400'
                       }`}
                     >
-                      <th className="py-2.5 px-3 text-start whitespace-nowrap">
+                      <th
+                        className={`py-2.5 px-3 text-start whitespace-nowrap sticky start-0 z-30 border-e ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-200'
+                            : 'bg-slate-950 border-slate-800'
+                        }`}
+                      >
                         {isEn ? 'Technician' : 'نیرو'}
                       </th>
                       <th className="py-2.5 px-3 text-end font-mono whitespace-nowrap">
@@ -1465,7 +1567,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                       {matrixDepartments.map((md) => (
                         <th
                           key={md.name}
-                          className="py-2.5 px-3 text-end whitespace-nowrap max-w-[140px] truncate"
+                          className="py-2.5 px-3 text-end whitespace-nowrap min-w-[115px]"
                           title={formatDeptLabel(md.name, md.isUnspecified)}
                         >
                           {formatDeptLabel(md.name, md.isUnspecified)}
@@ -1480,8 +1582,14 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                       );
                       return (
                         <tr key={`mat-${row.technicianName}`}>
-                          <td className={`py-2.5 px-3 font-sans font-semibold whitespace-nowrap ${textPrimary}`}>
-                            {row.technicianName}
+                          <td
+                            className={`py-2.5 px-3 font-sans font-semibold whitespace-nowrap sticky start-0 z-10 border-e ${
+                              isLightMode
+                                ? 'bg-white border-slate-200 text-slate-900'
+                                : 'bg-slate-900 border-slate-800 text-slate-100'
+                            }`}
+                          >
+                            {formatTechLabel(row.technicianName, row.isUnassigned)}
                           </td>
                           <td className={`py-2.5 px-3 text-end font-bold ${textPrimary}`}>
                             {fmt(row.totalResolvedCount)}
@@ -1518,6 +1626,13 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                         </tr>
                       );
                     })}
+                    {matrixDepartments.length === 0 && (
+                      <tr>
+                        <td colSpan={2} className={`py-6 px-4 text-center font-sans ${textMuted}`}>
+                          {isEn ? 'No departments match filter.' : 'دپارتمانی با این فیلتر یافت نشد.'}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

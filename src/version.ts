@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.589.0';
+export const APP_VERSION = '1.589.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.589.1',
+    releaseDate: '2026-12-10',
+    type: 'patch',
+    title: 'نمایش تمامی دپارتمان‌ها در ماتریس درصد درگیری نیروها همراه با ستون ثابت، فیلتر ستون و خروجی کامل CSV و HTML',
+    title_en: 'Show All Departments as Columns in Staff Resolution Matrix with Sticky Columns & Full CSV/HTML Matrix Export',
+    changes: [
+      'رفع محدودیت ۸ ستونه در جدول «ماتریس درصد درگیری نیروها به تفکیک هر دپارتمان» برای نمایش کامل تمامی دپارتمان‌ها.',
+      'ثابت‌سازی ستون نام نیرو (Sticky) و هدر جدول هنگام اسکرول افقی/عمودی همراه با کادر فیلتر سریع ستون دپارتمان‌ها.',
+      'افزودن دکمه اختصاصی «خروجی CSV ماتریس» و درج جدول ماتریس کامل همه دپارتمان‌ها در فایل گزارش HTML.'
+    ],
+    changes_en: [
+      'Removed the 8-department column slice in the Staff × Department Resolution Share Matrix so every department column is displayed for full reporting.',
+      'Pinned the Technician column and header row during horizontal/vertical scrolling and added a live department column filter input.',
+      'Added a dedicated "Export Matrix CSV" button and included the full multi-department matrix table inside standalone HTML exports.'
+    ]
+  },
   {
     version: '1.589.0',
     releaseDate: '2026-12-10',
