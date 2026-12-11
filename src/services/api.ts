@@ -15775,7 +15775,9 @@ export async function fetchManageEngineSdpOverview(params?: {
 }> {
   const qs = new URLSearchParams();
   if (params?.connectorId) qs.set('connectorId', params.connectorId);
-  if (params?.maxTickets) qs.set('maxTickets', String(params.maxTickets));
+  if (params?.maxTickets !== undefined && params?.maxTickets !== null) {
+    qs.set('maxTickets', String(params.maxTickets));
+  }
   if (params?.force) qs.set('force', '1');
   qs.set('tz', String(new Date().getTimezoneOffset()));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';

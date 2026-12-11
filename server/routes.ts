@@ -33495,10 +33495,19 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       return sendHelpdeskAuthFailure(res, auth);
     }
     let connectorId = String(req.query.connectorId || '').trim();
-    const maxTicketsRaw = Number(req.query.maxTickets || 100);
-    const maxTickets = Number.isFinite(maxTicketsRaw)
-      ? Math.min(1000, Math.max(50, Math.round(maxTicketsRaw)))
-      : 100;
+    const rawMaxParam = String(req.query.maxTickets ?? '').trim().toLowerCase();
+    let maxTickets = 100;
+    if (rawMaxParam === 'all' || rawMaxParam === '-1' || rawMaxParam === '0') {
+      maxTickets = -1;
+    } else if (rawMaxParam) {
+      const maxTicketsRaw = Number(rawMaxParam);
+      if (Number.isFinite(maxTicketsRaw)) {
+        maxTickets =
+          maxTicketsRaw <= 0
+            ? -1
+            : Math.min(100_000, Math.max(50, Math.round(maxTicketsRaw)));
+      }
+    }
     const forceRefresh = req.query.force === '1' || req.query.force === 'true';
     const tzRaw = req.query.tz !== undefined ? Number(req.query.tz) : undefined;
     const tzOffsetMinutes =
@@ -33591,7 +33600,10 @@ apiRouter.post('/manageengine-sdp/reports/tickets', async (req: Request, res: Re
       overdueOnly: Boolean(body.overdueOnly),
       unassignedOnly: Boolean(body.unassignedOnly),
       unansweredOnly: Boolean(body.unansweredOnly),
-      maxScanTickets: body.maxScanTickets ? Number(body.maxScanTickets) : undefined,
+      maxScanTickets:
+        body.maxScanTickets !== undefined && body.maxScanTickets !== null
+          ? Number(body.maxScanTickets)
+          : undefined,
       ictHeadcountOverride:
         typeof body.ictHeadcountOverride === 'number' ? body.ictHeadcountOverride : null,
       surveyQueryReportId:
@@ -34128,9 +34140,21 @@ apiRouter.put('/manageengine-sdp/preferences', async (req: Request, res: Respons
       });
     }
 
+    const rawMaxPref = rawPrefs.maxTickets;
+    const sanitizedMaxTickets =
+      rawMaxPref === -1 ||
+      rawMaxPref === '-1' ||
+      rawMaxPref === 0 ||
+      rawMaxPref === '0' ||
+      String(rawMaxPref ?? '').trim().toLowerCase() === 'all'
+        ? -1
+        : Number.isFinite(Number(rawMaxPref)) && Number(rawMaxPref) < 0
+        ? -1
+        : Math.min(100_000, Math.max(50, Number(rawMaxPref) || 100));
+
     const sanitizedPayload = {
       selectedConnectorId: String(rawPrefs.selectedConnectorId || '').slice(0, 120),
-      maxTickets: Math.min(1000, Math.max(50, Number(rawPrefs.maxTickets) || 100)),
+      maxTickets: sanitizedMaxTickets,
       refreshIntervalSec: [0, 30, 60, 120, 300, 600, 900].includes(Number(rawPrefs.refreshIntervalSec))
         ? Number(rawPrefs.refreshIntervalSec)
         : 300,

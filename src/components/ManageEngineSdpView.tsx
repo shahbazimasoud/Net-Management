@@ -116,6 +116,22 @@ const DEFAULT_FILTERS: ManageEngineSdpFilterState = {
 
 const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 30, 60, 120, 300, 600, 900]);
 
+function sanitizeSdpMaxTickets(raw: unknown): number {
+  if (
+    raw === -1 ||
+    raw === '-1' ||
+    raw === 0 ||
+    raw === '0' ||
+    String(raw ?? '').trim().toLowerCase() === 'all'
+  ) {
+    return -1;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 100;
+  if (parsed < 0) return -1;
+  return Math.min(100_000, Math.max(50, Math.round(parsed)));
+}
+
 const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
   selectedConnectorId: '',
   maxTickets: 100,
@@ -235,7 +251,7 @@ function sanitizePrefs(raw: any): ManageEngineSdpUserPreferences {
 
   return {
     selectedConnectorId: typeof p.selectedConnectorId === 'string' ? p.selectedConnectorId : '',
-    maxTickets: Math.min(1000, Math.max(50, Number(p.maxTickets) || 100)),
+    maxTickets: sanitizeSdpMaxTickets(p.maxTickets),
     refreshIntervalSec: effectiveInterval,
     refreshDefaultApplied: true,
     rememberFilters: p.rememberFilters !== false,
@@ -1094,7 +1110,12 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           unansweredOnly: f.unansweredOnly,
           ...(isDateBoundedReport
             ? {}
-            : { maxScanTickets: Math.max(maxTicketsRef.current, 1000) }),
+            : {
+                maxScanTickets:
+                  maxTicketsRef.current === -1
+                    ? -1
+                    : Math.max(maxTicketsRef.current, 1000),
+              }),
           ictHeadcountOverride,
           surveyQueryReportId: prefs.surveyQueryReportId || undefined,
           forceRefresh: Boolean(force),
@@ -1837,7 +1858,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               <select
                 value={prefs.maxTickets}
                 onChange={(e) =>
-                  updatePrefs((prev) => ({ ...prev, maxTickets: Number(e.target.value) || 100 }))
+                  updatePrefs((prev) => ({
+                    ...prev,
+                    maxTickets: sanitizeSdpMaxTickets(e.target.value),
+                  }))
                 }
                 className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
                 aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
@@ -1847,7 +1871,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
                 <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
                 <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
-                <option value={1000}>{isEn ? 'Latest 1000' : '۱۰۰۰ تیکت اخیر'}</option>
+                <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
+                <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
+                <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
+                <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
+                <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
+                <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
+                <option value={-1}>{isEn ? 'All Tickets' : 'همه'}</option>
               </select>
             )}
 

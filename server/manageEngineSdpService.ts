@@ -1358,14 +1358,37 @@ export async function fetchSdpOverview(params: {
   tzOffsetMinutes?: number;
 }): Promise<SdpOverviewPayload> {
   const startedAt = Date.now();
-  const OVERALL_DEADLINE_MS = 18_000;
+  const rawMaxTicketsNum = Number(params.maxTickets);
+  const isAllTickets =
+    params.maxTickets === -1 ||
+    String(params.maxTickets ?? '').trim().toLowerCase() === 'all' ||
+    rawMaxTicketsNum === -1 ||
+    rawMaxTicketsNum === 0;
+  const maxTickets = isAllTickets
+    ? 500_000
+    : Math.min(
+        100_000,
+        Math.max(
+          50,
+          Number.isFinite(rawMaxTicketsNum) && rawMaxTicketsNum > 0
+            ? Math.round(rawMaxTicketsNum)
+            : 100
+        )
+      );
+  const OVERALL_DEADLINE_MS =
+    isAllTickets || maxTickets > 20_000
+      ? 110_000
+      : maxTickets > 5_000
+      ? 70_000
+      : maxTickets > 1_000
+      ? 40_000
+      : 20_000;
   const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
-  const maxTickets = Math.min(1000, Math.max(50, Number(params.maxTickets) || 100));
   const tzOffsetMinutes =
     typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
       ? Math.round(params.tzOffsetMinutes)
       : new Date().getTimezoneOffset();
-  const cacheKey = `${params.connectorId}::${maxTickets}::${tzOffsetMinutes}`;
+  const cacheKey = `${params.connectorId}::${isAllTickets ? 'all' : maxTickets}::${tzOffsetMinutes}`;
 
   if (!params.forceRefresh) {
     const cached = overviewCache.get(cacheKey);
@@ -1495,24 +1518,58 @@ export async function fetchSdpOverview(params: {
     (Boolean(firstListInfo.has_more_rows) ||
       (firstList.length >= pageSize && rawRequests.length < maxTickets));
 
-  for (let page = 2; page <= maxPages && hasMore && rawRequests.length < maxTickets; page++) {
+  const explicitTotalCount = Number(firstListInfo.total_count);
+  const effectiveTotalPages =
+    Number.isFinite(explicitTotalCount) && explicitTotalCount > 0
+      ? Math.min(maxPages, Math.ceil(explicitTotalCount / pageSize))
+      : maxPages;
+  const PAGE_BATCH = maxTickets >= 5000 ? 6 : 4;
+  const tailReserveMs = maxTickets > 2000 ? 4500 : 3500;
+  let nextPage = 2;
+
+  while (nextPage <= effectiveTotalPages && hasMore && rawRequests.length < maxTickets) {
     const remainingMs = deadlineAt - Date.now();
-    if (remainingMs < 3500) {
+    if (remainingMs < tailReserveMs) {
       warnings.push(
-        `Loaded ${rawRequests.length} recent tickets cleanly within the fast-response budget (SDP took too long for page ${page}).`
+        `Loaded ${rawRequests.length.toLocaleString()} tickets cleanly within the fast-response budget (paused before page ${nextPage} to keep the dashboard responsive).`
       );
       truncated = true;
       break;
     }
-    const startIndex = (page - 1) * pageSize + 1;
-    try {
-      const pageResp = await runRequestsPage(
-        activeQueryMode,
-        startIndex,
-        Math.min(9000, Math.max(3000, remainingMs - 1500))
-      );
-      if (!pageResp.ok || !Array.isArray(pageResp.data?.requests)) {
-        warnings.push(`Stopped pagination cleanly at page ${page} (HTTP ${pageResp.httpCode}).`);
+
+    const batchPages: number[] = [];
+    for (let b = 0; b < PAGE_BATCH && nextPage <= effectiveTotalPages; b++, nextPage++) {
+      batchPages.push(nextPage);
+    }
+
+    const perPageTimeout = Math.min(9000, Math.max(3000, remainingMs - 1500));
+    const batchResults = await Promise.all(
+      batchPages.map(async (pg) => {
+        const startIndex = (pg - 1) * pageSize + 1;
+        try {
+          const pageResp = await runRequestsPage(activeQueryMode, startIndex, perPageTimeout);
+          return { pg, pageResp, err: null as any };
+        } catch (pageErr: any) {
+          return { pg, pageResp: null, err: pageErr };
+        }
+      })
+    );
+
+    let batchStopped = false;
+    for (const { pg, pageResp, err: pageErr } of batchResults) {
+      if (pageErr) {
+        const unwrapped = unwrapNetworkError(pageErr);
+        warnings.push(`Pagination warning on page ${pg}: ${unwrapped.message || 'timeout'}`);
+        batchStopped = true;
+        hasMore = false;
+        break;
+      }
+      if (!pageResp || !pageResp.ok || !Array.isArray(pageResp.data?.requests)) {
+        warnings.push(
+          `Stopped pagination cleanly at page ${pg} (HTTP ${pageResp?.httpCode ?? 'error'}).`
+        );
+        batchStopped = true;
+        hasMore = false;
         break;
       }
       const rows = pageResp.data.requests;
@@ -1526,12 +1583,19 @@ export async function fetchSdpOverview(params: {
         if (rawRequests.length >= maxTickets) break;
       }
       const pInfo = pageResp.data.list_info || {};
-      hasMore = addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
-    } catch (pageErr: any) {
-      const unwrapped = unwrapNetworkError(pageErr);
-      warnings.push(`Pagination warning on page ${page}: ${unwrapped.message || 'timeout'}`);
-      break;
+      const pageHasMore =
+        addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+      if (!pageHasMore) {
+        hasMore = false;
+        batchStopped = true;
+        break;
+      }
+      if (rawRequests.length >= maxTickets) {
+        batchStopped = true;
+        break;
+      }
     }
+    if (batchStopped) break;
   }
 
   if (totalAvailableInSdp > rawRequests.length) {
@@ -9393,11 +9457,23 @@ export async function fetchSdpTicketsReport(params: {
   // When a specific date window is active, NEVER cap the report by the "Recent Tickets" limit!
   const isDateBounded =
     dateRangePreset !== 'all' && (minDateMs !== null || maxDateMs !== null);
-  const OVERALL_DEADLINE_MS = isDateBounded ? 55_000 : 35_000;
-  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+  const rawScanNum = Number(params.maxScanTickets);
+  const isUnlimitedScan =
+    params.maxScanTickets === -1 ||
+    String(params.maxScanTickets ?? '').trim().toLowerCase() === 'all' ||
+    rawScanNum === -1 ||
+    rawScanNum === 0;
   const maxScanTickets = isDateBounded
-    ? 10_000
-    : Math.min(5000, Math.max(500, Number(params.maxScanTickets) || 1000));
+    ? 100_000
+    : isUnlimitedScan
+    ? 500_000
+    : Math.min(
+        100_000,
+        Math.max(500, Number.isFinite(rawScanNum) && rawScanNum > 0 ? Math.round(rawScanNum) : 1000)
+      );
+  const OVERALL_DEADLINE_MS =
+    isDateBounded || isUnlimitedScan || maxScanTickets > 5_000 ? 95_000 : 35_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
 
   const tzOffsetMinutes =
     typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
@@ -9610,9 +9686,10 @@ export async function fetchSdpTicketsReport(params: {
       hasMore = false;
     }
 
-    // Fetch subsequent pages in parallel batches of 3 for fast full date-window coverage
-    const SCAN_STOP_AT = startedAt + (isDateBounded ? 28_000 : 16_000);
-    const PAGE_BATCH = 3;
+    // Fetch subsequent pages in parallel batches for fast full date-window / high-limit coverage
+    const SCAN_STOP_AT =
+      startedAt + (isDateBounded || isUnlimitedScan || maxScanTickets > 5_000 ? 68_000 : 16_000);
+    const PAGE_BATCH = isUnlimitedScan || maxScanTickets >= 5_000 ? 6 : 3;
     let nextPage = 2;
 
     while (nextPage <= maxPages && hasMore && rawRequests.length < maxScanTickets) {

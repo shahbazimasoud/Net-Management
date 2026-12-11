@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.605.0';
+export const APP_VERSION = '1.606.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.606.0',
+    releaseDate: '2026-12-11',
+    type: 'minor',
+    title: 'افزودن گزینه‌های ۲۰۰۰ تا ۱۰۰٬۰۰۰ و «همه تیکت‌ها» در بخش ManageEngine — تیکتینگ',
+    title_en: 'Added 2,000 to 100,000 and All Tickets Options in ManageEngine Ticketing',
+    changes: [
+      'افزودن گزینه‌های ۲۰۰۰، ۵۰۰۰، ۱۰٬۰۰۰، ۲۰٬۰۰۰، ۱۰۰٬۰۰۰ تیکت اخیر و «همه» به منوی انتخاب حجم دریافت تیکت در بخش ManageEngine — تیکتینگ (با پشتیبانی کامل از ذخیره تنظیمات در PostgreSQL و استفاده در تب‌های صف تیکت‌ها و گزارش).',
+      'ارتقای موتور صفحه‌بندی دریافت تیکت‌ها در سرویس ManageEngine SDP به بارگذاری موازی دسته‌ای همراه با زمان‌بندی پویا متناسب با حجم درخواستی برای دریافت سریع‌تر بازه‌های بزرگ.',
+    ],
+    changes_en: [
+      'Added 2,000, 5,000, 10,000, 20,000, 100,000, and All Tickets options to the ManageEngine Ticketing ticket volume selector with full persistence and integration across both Tickets Queue and Report tabs.',
+      'Upgraded `fetchSdpOverview` and `fetchSdpTicketsReport` pagination in `server/manageEngineSdpService.ts` to use concurrent batch page fetching with scaled deadline budgets for high-volume and All-Tickets scans.',
+    ],
+  },
   {
     version: '1.605.0',
     releaseDate: '2026-12-11',
