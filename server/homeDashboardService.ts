@@ -116,8 +116,10 @@ export interface HomeWidgetConfig {
   titleOverride?: string;
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
+  imagicleUsers?: string[];
   imagicleRange?: HomeImagicleTimeRange;
   imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleLeaderboardTabs?: HomeImagicleLeaderboardTab[];
   imagicleShowUserCount?: boolean;
   imagicleMinInbound?: number;
   imagicleIncludeZeroCallUsers?: boolean;
@@ -272,8 +274,12 @@ export function computeWidgetConfigSignature(w: HomeWidgetConfig): string {
     exchangeServer: w.exchangeServer || '',
     imagicleScope: w.imagicleScope || '',
     imagicleDepartment: w.imagicleDepartment || '',
+    imagicleUsers: Array.isArray(w.imagicleUsers) ? [...w.imagicleUsers].sort() : [],
     imagicleRange: w.imagicleRange || '',
     imagicleLeaderboardTab: w.imagicleLeaderboardTab || '',
+    imagicleLeaderboardTabs: Array.isArray(w.imagicleLeaderboardTabs)
+      ? [...w.imagicleLeaderboardTabs]
+      : [],
     imagicleShowUserCount: w.imagicleShowUserCount ?? null,
     imagicleMinInbound: w.imagicleMinInbound ?? null,
     imagicleIncludeZeroCallUsers: w.imagicleIncludeZeroCallUsers ?? null,
@@ -598,6 +604,10 @@ export async function listHomeImagicleConnectors() {
   return Promise.all(
     list.map(async (c) => {
       let departments: string[] = [];
+      const departmentMembers: Record<
+        string,
+        Array<{ key: string; displayName: string; primaryExtension: string; department: string }>
+      > = {};
       try {
         const known = await getImagicleKnownMembersFromDb(c.id);
         const deptSet = new Set<string>();
@@ -605,9 +615,19 @@ export async function listHomeImagicleConnectors() {
           const d = String(m.department || '').trim();
           if (d && !/^unassigned$/i.test(d)) {
             deptSet.add(d);
+            if (!departmentMembers[d]) departmentMembers[d] = [];
+            departmentMembers[d].push({
+              key: m.extension,
+              displayName: m.displayName || m.extension,
+              primaryExtension: m.extension,
+              department: d,
+            });
           }
         }
         departments = Array.from(deptSet).sort((a, b) => a.localeCompare(b));
+        for (const d of Object.keys(departmentMembers)) {
+          departmentMembers[d].sort((a, b) => a.displayName.localeCompare(b.displayName));
+        }
       } catch {
         departments = [];
       }
@@ -619,6 +639,7 @@ export async function listHomeImagicleConnectors() {
         authType: c.authType,
         lastTestStatus: c.lastTestStatus,
         departments,
+        departmentMembers,
       };
     })
   );
@@ -715,6 +736,15 @@ export function sanitizeHomeDashboardLayout(
     if (typeof item.imagicleDepartment === 'string' && item.imagicleDepartment.trim()) {
       cleaned.imagicleDepartment = item.imagicleDepartment.trim().slice(0, 128);
     }
+    if (Array.isArray(item.imagicleUsers)) {
+      cleaned.imagicleUsers = Array.from(
+        new Set<string>(
+          item.imagicleUsers
+            .map((x: any) => String(x || '').trim().slice(0, 128))
+            .filter(Boolean)
+        )
+      ).slice(0, 200);
+    }
     if (
       item.imagicleRange === 'today' ||
       item.imagicleRange === 'yesterday' ||
@@ -732,6 +762,22 @@ export function sanitizeHomeDashboardLayout(
       item.imagicleLeaderboardTab === 'missed'
     ) {
       cleaned.imagicleLeaderboardTab = item.imagicleLeaderboardTab;
+    }
+    if (Array.isArray(item.imagicleLeaderboardTabs)) {
+      const validTabs = Array.from(
+        new Set<HomeImagicleLeaderboardTab>(
+          item.imagicleLeaderboardTabs.filter(
+            (t: any): t is HomeImagicleLeaderboardTab =>
+              t === 'callees' || t === 'internal' || t === 'external' || t === 'missed'
+          )
+        )
+      ).slice(0, 4);
+      if (validTabs.length > 0) {
+        cleaned.imagicleLeaderboardTabs = validTabs;
+        if (!cleaned.imagicleLeaderboardTab || !validTabs.includes(cleaned.imagicleLeaderboardTab)) {
+          cleaned.imagicleLeaderboardTab = validTabs[0];
+        }
+      }
     }
     if (typeof item.imagicleShowUserCount === 'boolean') {
       cleaned.imagicleShowUserCount = item.imagicleShowUserCount;
@@ -2881,22 +2927,47 @@ export async function collectHomeDashboardTelemetry(params: {
       const targetDept = String(w.imagicleDepartment || '').trim();
       const scope: HomeImagicleScope =
         w.imagicleScope === 'department' && targetDept ? 'department' : 'org';
+      const validLbSet = new Set<HomeImagicleLeaderboardTab>([
+        'callees',
+        'internal',
+        'external',
+        'missed',
+      ]);
+      const rawTabs = Array.isArray(w.imagicleLeaderboardTabs)
+        ? Array.from(
+            new Set<HomeImagicleLeaderboardTab>(
+              w.imagicleLeaderboardTabs.filter((t): t is HomeImagicleLeaderboardTab =>
+                validLbSet.has(t)
+              )
+            )
+          )
+        : [];
+      const fallbackSingleTab: HomeImagicleLeaderboardTab = validLbSet.has(
+        w.imagicleLeaderboardTab as any
+      )
+        ? (w.imagicleLeaderboardTab as HomeImagicleLeaderboardTab)
+        : 'callees';
+      const leaderboardTabs: HomeImagicleLeaderboardTab[] =
+        rawTabs.length > 0 ? rawTabs : [fallbackSingleTab];
       const leaderboardTab: HomeImagicleLeaderboardTab =
-        w.imagicleLeaderboardTab === 'internal' ||
-        w.imagicleLeaderboardTab === 'external' ||
-        w.imagicleLeaderboardTab === 'missed'
-          ? w.imagicleLeaderboardTab
-          : 'callees';
+        validLbSet.has(w.imagicleLeaderboardTab as any) &&
+        leaderboardTabs.includes(w.imagicleLeaderboardTab as HomeImagicleLeaderboardTab)
+          ? (w.imagicleLeaderboardTab as HomeImagicleLeaderboardTab)
+          : leaderboardTabs[0];
+
       const minInbound =
         typeof w.imagicleMinInbound === 'number' && Number.isFinite(w.imagicleMinInbound)
           ? Math.max(0, Math.min(500, Math.round(w.imagicleMinInbound)))
           : 2;
       const topLimit = Math.min(50, Math.max(3, Number(w.topLimit) || 10));
       const showUserCount = w.imagicleShowUserCount !== false;
+      const selectedUsers = Array.isArray(w.imagicleUsers)
+        ? Array.from(new Set(w.imagicleUsers.map((x) => String(x || '').trim()).filter(Boolean)))
+        : [];
       const includeZeroCallUsers =
         typeof w.imagicleIncludeZeroCallUsers === 'boolean'
           ? w.imagicleIncludeZeroCallUsers
-          : scope === 'department';
+          : scope === 'department' || selectedUsers.length > 0;
       const showDuration = w.imagicleShowDuration !== false;
       const showDepartment = w.imagicleShowDepartment !== false;
 
@@ -2905,23 +2976,61 @@ export async function collectHomeDashboardTelemetry(params: {
           ? (ov.users || []).filter((u) => u.department.toLowerCase() === targetDept.toLowerCase())
           : [...(ov.users || [])];
 
-      const totalDepartmentUsers = scopedUsers.length;
+      const availableUsers = [...scopedUsers]
+        .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        .slice(0, 500)
+        .map((u) => ({
+          key: u.key,
+          displayName: u.displayName,
+          primaryExtension: u.primaryExtension || '',
+          department: u.department || '',
+        }));
 
-      let ranked = scopedUsers.filter((u) => {
-        if (leaderboardTab === 'missed') {
+      const totalDepartmentUsers = scopedUsers.length;
+      const selectedUserSet = new Set(selectedUsers.map((x) => x.toLowerCase()));
+      const userFilteredScopedUsers =
+        selectedUserSet.size > 0
+          ? scopedUsers.filter((u) => {
+              const keys = [
+                u.key,
+                u.primaryExtension,
+                u.username,
+                u.displayName,
+                ...(u.extensions || []),
+              ]
+                .map((v) => String(v || '').trim().toLowerCase())
+                .filter(Boolean);
+              return keys.some((k) => selectedUserSet.has(k));
+            })
+          : scopedUsers;
+
+      const userMatchesTab = (u: (typeof scopedUsers)[number], tab: HomeImagicleLeaderboardTab) => {
+        if (tab === 'missed') {
           if (minInbound > 0 && u.inboundCalls < minInbound) return false;
           if (!includeZeroCallUsers && u.missedInboundCalls <= 0) return false;
           return true;
         }
-        if (leaderboardTab === 'callees' && minInbound > 0 && !includeZeroCallUsers) {
-          return u.inboundCalls >= minInbound;
+        if (tab === 'callees') {
+          if (minInbound > 0 && !includeZeroCallUsers) return u.inboundCalls >= minInbound;
+          return includeZeroCallUsers ? true : u.inboundCalls > 0;
         }
-        if (!includeZeroCallUsers) {
-          if (leaderboardTab === 'callees') return u.inboundCalls > 0;
-          if (leaderboardTab === 'internal') return u.internalOutboundCalls > 0;
-          if (leaderboardTab === 'external') return u.externalOutboundCalls > 0;
+        if (tab === 'internal') {
+          return includeZeroCallUsers ? true : u.internalOutboundCalls > 0;
+        }
+        if (tab === 'external') {
+          return includeZeroCallUsers ? true : u.externalOutboundCalls > 0;
         }
         return true;
+      };
+
+      let ranked = userFilteredScopedUsers.filter((u) => {
+        if (includeZeroCallUsers) {
+          if (leaderboardTabs.length === 1 && leaderboardTabs[0] === 'missed' && minInbound > 0) {
+            return u.inboundCalls >= minInbound;
+          }
+          return true;
+        }
+        return leaderboardTabs.some((tb) => userMatchesTab(u, tb));
       });
 
       if (leaderboardTab === 'callees') {
@@ -2956,7 +3065,11 @@ export async function collectHomeDashboardTelemetry(params: {
       }
 
       const totalMatchingUsers = ranked.length;
-      const rows = ranked.slice(0, topLimit).map((u) => ({
+      const effectiveLimit =
+        selectedUsers.length > 0
+          ? Math.min(100, Math.max(topLimit, selectedUsers.length))
+          : topLimit;
+      const rows = ranked.slice(0, effectiveLimit).map((u) => ({
         key: u.key,
         displayName: u.displayName,
         primaryExtension: u.primaryExtension || '',
@@ -2990,7 +3103,10 @@ export async function collectHomeDashboardTelemetry(params: {
                 targetDept
               : '',
           availableDepartments,
+          availableUsers,
+          selectedUsers,
           leaderboardTab,
+          leaderboardTabs,
           minInbound,
           topLimit,
           showUserCount,

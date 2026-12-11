@@ -9777,8 +9777,10 @@ export interface HomeWidgetConfig {
   titleOverride?: string;
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
+  imagicleUsers?: string[];
   imagicleRange?: HomeImagicleTimeRange;
   imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleLeaderboardTabs?: HomeImagicleLeaderboardTab[];
   imagicleShowUserCount?: boolean;
   imagicleMinInbound?: number;
   imagicleIncludeZeroCallUsers?: boolean;
@@ -10595,6 +10597,15 @@ export interface HomeImagicleConnectorOption {
   authType?: string;
   lastTestStatus?: string;
   departments?: string[];
+  departmentMembers?: Record<
+    string,
+    Array<{
+      key: string;
+      displayName: string;
+      primaryExtension: string;
+      department: string;
+    }>
+  >;
 }
 
 export interface ImagicleTotalCallsWidgetData {
@@ -10649,6 +10660,14 @@ export interface ImagicleUserLeaderboardWidgetData {
   department: string;
   availableDepartments: string[];
   leaderboardTab: HomeImagicleLeaderboardTab;
+  leaderboardTabs?: HomeImagicleLeaderboardTab[];
+  selectedUsers?: string[];
+  availableUsers?: Array<{
+    key: string;
+    displayName: string;
+    primaryExtension: string;
+    department: string;
+  }>;
   minInbound: number;
   topLimit: number;
   showUserCount: boolean;

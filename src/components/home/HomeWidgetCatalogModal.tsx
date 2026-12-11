@@ -442,9 +442,9 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     titleEn: 'Imagicle User Performance Leaderboard',
     titleFa: 'رتبه‌بندی عملکرد کاربران ایمجیکل',
     descriptionEn:
-      'Configurable VoIP user ranking widget: select any leaderboard tab (Most Called, Top Internal, Top External, Highest Missed Rate), scope to Whole Organization or a specific Department, toggle user counts, set min inbound threshold, and add multiple instances.',
+      'Configurable VoIP user ranking widget: multi-select one or more metrics (Inbound, Internal, External, Highest Missed Rate), scope to Whole Organization or a specific Department with optional specific-user selection, toggle user counts, and add multiple instances.',
     descriptionFa:
-      'ویجت رتبه‌بندی عملکرد کاربران ایمجیکل با قابلیت انتخاب هر تب (ورودی، داخلی، بیرون سازمان، نرخ بی‌پاسخ)، محدوده کل سازمان یا دپارتمان خاص، نمایش یا عدم نمایش تعداد کاربران، تنظیم حداقل تماس ورودی و افزودن چند نمونه مجزا.',
+      'ویجت رتبه‌بندی عملکرد کاربران ایمجیکل با قابلیت انتخاب تکی یا چندگانه معیارها (ورودی، داخلی، بیرون سازمان، نرخ بی‌پاسخ)، محدوده کل سازمان یا دپارتمان خاص همراه با انتخاب کاربران دلخواه، تنظیم حداقل تماس ورودی و افزودن چند نمونه مجزا.',
     supportedModes: ['table', 'bar', 'donut', 'number'],
     defaultMode: 'table',
     defaultSize: '2',
@@ -458,8 +458,10 @@ export interface HomeWidgetAddExtras {
   topLimit?: number;
   imagicleScope?: HomeImagicleScope;
   imagicleDepartment?: string;
+  imagicleUsers?: string[];
   imagicleRange?: HomeImagicleTimeRange;
   imagicleLeaderboardTab?: HomeImagicleLeaderboardTab;
+  imagicleLeaderboardTabs?: HomeImagicleLeaderboardTab[];
   imagicleShowUserCount?: boolean;
   imagicleMinInbound?: number;
   imagicleIncludeZeroCallUsers?: boolean;
@@ -514,11 +516,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
     Record<string, HomeImagicleScope>
   >({});
   const [selectedImagicleDepts, setSelectedImagicleDepts] = useState<Record<string, string>>({});
+  const [selectedImagicleUsers, setSelectedImagicleUsers] = useState<Record<string, string[]>>({});
+  const [imagicleCatalogUserSearch, setImagicleCatalogUserSearch] = useState<Record<string, string>>({});
   const [selectedImagicleRanges, setSelectedImagicleRanges] = useState<
     Record<string, HomeImagicleTimeRange>
   >({});
   const [selectedImagicleTabs, setSelectedImagicleTabs] = useState<
     Record<string, HomeImagicleLeaderboardTab>
+  >({});
+  const [selectedImagicleTabLists, setSelectedImagicleTabLists] = useState<
+    Record<string, HomeImagicleLeaderboardTab[]>
   >({});
   const [selectedImagicleTopLimits, setSelectedImagicleTopLimits] = useState<
     Record<string, number>
@@ -1150,12 +1157,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 </span>
                                 <select
                                   value={activeConnId}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
                                     setSelectedConnectors((prev) => ({
                                       ...prev,
                                       [def.widgetId]: e.target.value,
-                                    }))
-                                  }
+                                    }));
+                                    setSelectedImagicleUsers((prev) => ({
+                                      ...prev,
+                                      [def.widgetId]: [],
+                                    }));
+                                  }}
                                   className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
                                     isLightMode
                                       ? 'bg-white border-slate-300 text-slate-800'
@@ -1212,12 +1223,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   <button
                                     key={sc.id}
                                     type="button"
-                                    onClick={() =>
+                                    onClick={() => {
                                       setSelectedImagicleScopes((prev) => ({
                                         ...prev,
                                         [def.widgetId]: sc.id,
-                                      }))
-                                    }
+                                      }));
+                                      setSelectedImagicleUsers((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: [],
+                                      }));
+                                    }}
                                     className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
                                       activeScope === sc.id
                                         ? 'bg-indigo-600 border-indigo-600 text-white'
@@ -1240,12 +1255,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 {deptList.length > 0 ? (
                                   <select
                                     value={activeDept}
-                                    onChange={(e) =>
+                                    onChange={(e) => {
                                       setSelectedImagicleDepts((prev) => ({
                                         ...prev,
                                         [def.widgetId]: e.target.value,
-                                      }))
-                                    }
+                                      }));
+                                      setSelectedImagicleUsers((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: [],
+                                      }));
+                                    }}
                                     className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
                                       isLightMode
                                         ? 'bg-white border-slate-300 text-slate-800'
@@ -1262,12 +1281,16 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                   <input
                                     type="text"
                                     value={selectedImagicleDepts[def.widgetId] || ''}
-                                    onChange={(e) =>
+                                    onChange={(e) => {
                                       setSelectedImagicleDepts((prev) => ({
                                         ...prev,
                                         [def.widgetId]: e.target.value,
-                                      }))
-                                    }
+                                      }));
+                                      setSelectedImagicleUsers((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: [],
+                                      }));
+                                    }}
                                     placeholder={isEn ? 'Enter department name...' : 'نام واحد سازمانی...'}
                                     className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
                                       isLightMode
@@ -1279,9 +1302,122 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                               </div>
                             )}
 
+                            {def.widgetId === 'imagicle_user_leaderboard' && activeScope === 'department' && activeDept && (() => {
+                              const deptUsers = activeConn?.departmentMembers?.[activeDept] || [];
+                              if (deptUsers.length === 0) return null;
+                              const pickedUsers = selectedImagicleUsers[def.widgetId] || [];
+                              const pickedSet = new Set(pickedUsers.map((x) => x.toLowerCase()));
+                              const q = (imagicleCatalogUserSearch[def.widgetId] || '').trim().toLowerCase();
+                              const filteredUsers = q
+                                ? deptUsers.filter(
+                                    (u) =>
+                                      u.displayName.toLowerCase().includes(q) ||
+                                      u.primaryExtension.toLowerCase().includes(q)
+                                  )
+                                : deptUsers;
+                              return (
+                                <div className="space-y-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800/80 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                      {isEn
+                                        ? `Department Users (${pickedUsers.length || 'All'}):`
+                                        : `کاربران واحد (${pickedUsers.length > 0 ? pickedUsers.length : 'همه'}):`}
+                                    </span>
+                                    <div className="flex items-center gap-2 text-[10px]">
+                                      {pickedUsers.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedImagicleUsers((prev) => ({
+                                              ...prev,
+                                              [def.widgetId]: [],
+                                            }))
+                                          }
+                                          className="text-indigo-500 hover:underline cursor-pointer"
+                                        >
+                                          {isEn ? 'All Users' : 'همه کاربران'}
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedImagicleUsers((prev) => ({
+                                            ...prev,
+                                            [def.widgetId]: deptUsers.map((u) => u.key),
+                                          }))
+                                        }
+                                        className="text-slate-500 hover:underline cursor-pointer"
+                                      >
+                                        {isEn ? 'Select All' : 'انتخاب همه'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                  {deptUsers.length > 5 && (
+                                    <input
+                                      type="text"
+                                      value={imagicleCatalogUserSearch[def.widgetId] || ''}
+                                      onChange={(e) =>
+                                        setImagicleCatalogUserSearch((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={isEn ? 'Filter user or ext...' : 'جستجوی کاربر یا داخلی...'}
+                                      className={`w-full px-2 py-1 rounded border text-[11px] outline-none ${
+                                        isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-800'
+                                          : 'bg-slate-900 border-slate-700 text-slate-200'
+                                      }`}
+                                    />
+                                  )}
+                                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto custom-scrollbar">
+                                    {filteredUsers.map((u) => {
+                                      const checked = pickedSet.has(u.key.toLowerCase());
+                                      return (
+                                        <button
+                                          key={u.key}
+                                          type="button"
+                                          onClick={() => {
+                                            const next = checked
+                                              ? pickedUsers.filter((x) => x.toLowerCase() !== u.key.toLowerCase())
+                                              : [...pickedUsers, u.key];
+                                            setSelectedImagicleUsers((prev) => ({
+                                              ...prev,
+                                              [def.widgetId]: next,
+                                            }));
+                                          }}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                                            checked
+                                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                                              : isLightMode
+                                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                          }`}
+                                        >
+                                          {checked && <Check className="w-2.5 h-2.5 shrink-0" />}
+                                          <span>{u.displayName}</span>
+                                          {u.primaryExtension && (
+                                            <span className="opacity-75 font-mono">({u.primaryExtension})</span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
                             {def.widgetId === 'imagicle_user_leaderboard' && (() => {
-                              const activeTab: HomeImagicleLeaderboardTab =
-                                selectedImagicleTabs[def.widgetId] || 'callees';
+                              const activeTabs: HomeImagicleLeaderboardTab[] =
+                                selectedImagicleTabLists[def.widgetId] &&
+                                selectedImagicleTabLists[def.widgetId].length > 0
+                                  ? selectedImagicleTabLists[def.widgetId]
+                                  : [selectedImagicleTabs[def.widgetId] || 'callees'];
+                              const activePrimaryTab: HomeImagicleLeaderboardTab =
+                                selectedImagicleTabs[def.widgetId] &&
+                                activeTabs.includes(selectedImagicleTabs[def.widgetId])
+                                  ? selectedImagicleTabs[def.widgetId]
+                                  : activeTabs[0];
                               const activeTopLimit = selectedImagicleTopLimits[def.widgetId] ?? 10;
                               const activeMinInbound = selectedImagicleMinInbound[def.widgetId] ?? 3;
                               const activeShowUserCount =
@@ -1292,39 +1428,117 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 selectedImagicleShowDuration[def.widgetId] ?? true;
                               const activeShowDept =
                                 selectedImagicleShowDept[def.widgetId] ?? true;
+                              const tabOptions: Array<{
+                                id: HomeImagicleLeaderboardTab;
+                                en: string;
+                                fa: string;
+                              }> = [
+                                { id: 'callees', en: 'Inbound', fa: 'ورودی' },
+                                { id: 'internal', en: 'Internal', fa: 'داخلی' },
+                                { id: 'external', en: 'External', fa: 'بیرون سازمان' },
+                                { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
+                              ];
                               return (
                                 <div className="space-y-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80">
-                                  <div className="flex items-center justify-between gap-2 text-xs">
-                                    <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
-                                      {isEn ? 'Leaderboard Tab:' : 'تب رتبه‌بندی:'}
-                                    </span>
-                                    <select
-                                      value={activeTab}
-                                      onChange={(e) =>
-                                        setSelectedImagicleTabs((prev) => ({
-                                          ...prev,
-                                          [def.widgetId]: e.target.value as HomeImagicleLeaderboardTab,
-                                        }))
-                                      }
-                                      className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[195px] ${
-                                        isLightMode
-                                          ? 'bg-white border-slate-300 text-slate-800'
-                                          : 'bg-slate-900 border-slate-700 text-slate-200'
-                                      }`}
-                                    >
-                                      <option value="callees">
-                                        {isEn ? 'Most Called (Inbound)' : 'پرتماس‌ترین ورودی‌ها'}
-                                      </option>
-                                      <option value="internal">
-                                        {isEn ? 'Top Internal Callers' : 'بیشترین تماس داخلی'}
-                                      </option>
-                                      <option value="external">
-                                        {isEn ? 'Top External Callers' : 'بیشترین تماس بیرون سازمان'}
-                                      </option>
-                                      <option value="missed">
-                                        {isEn ? 'Highest Missed Rate' : 'بیشترین نرخ بی‌پاسخ'}
-                                      </option>
-                                    </select>
+                                  <div className="space-y-1.5 text-xs">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                        {isEn ? 'Metrics (Multi-Select):' : 'معیارها (چندانتخابی):'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const allIds: HomeImagicleLeaderboardTab[] = [
+                                            'callees',
+                                            'internal',
+                                            'external',
+                                            'missed',
+                                          ];
+                                          setSelectedImagicleTabLists((prev) => ({
+                                            ...prev,
+                                            [def.widgetId]: allIds,
+                                          }));
+                                          if (!activePrimaryTab) {
+                                            setSelectedImagicleTabs((prev) => ({
+                                              ...prev,
+                                              [def.widgetId]: 'callees',
+                                            }));
+                                          }
+                                        }}
+                                        className="text-[10px] text-indigo-500 hover:underline cursor-pointer"
+                                      >
+                                        {isEn ? 'Select All 4' : 'انتخاب هر ۴ مورد'}
+                                      </button>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {tabOptions.map((tb) => {
+                                        const isOn = activeTabs.includes(tb.id);
+                                        return (
+                                          <button
+                                            key={tb.id}
+                                            type="button"
+                                            onClick={() => {
+                                              let nextTabs = isOn
+                                                ? activeTabs.filter((t) => t !== tb.id)
+                                                : [...activeTabs, tb.id];
+                                              if (nextTabs.length === 0) {
+                                                nextTabs = [tb.id];
+                                              }
+                                              setSelectedImagicleTabLists((prev) => ({
+                                                ...prev,
+                                                [def.widgetId]: nextTabs,
+                                              }));
+                                              if (!nextTabs.includes(activePrimaryTab)) {
+                                                setSelectedImagicleTabs((prev) => ({
+                                                  ...prev,
+                                                  [def.widgetId]: nextTabs[0],
+                                                }));
+                                              }
+                                            }}
+                                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                              isOn
+                                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                                : isLightMode
+                                                ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                            }`}
+                                          >
+                                            {isOn && <Check className="w-3 h-3 shrink-0" />}
+                                            <span>{isEn ? tb.en : tb.fa}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    {activeTabs.length > 1 && (
+                                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                                        <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
+                                          {isEn ? 'Sort By:' : 'مرتب‌سازی:'}
+                                        </span>
+                                        <select
+                                          value={activePrimaryTab}
+                                          onChange={(e) =>
+                                            setSelectedImagicleTabs((prev) => ({
+                                              ...prev,
+                                              [def.widgetId]: e.target
+                                                .value as HomeImagicleLeaderboardTab,
+                                            }))
+                                          }
+                                          className={`px-2 py-0.5 rounded border text-[11px] outline-none ${
+                                            isLightMode
+                                              ? 'bg-white border-slate-300 text-slate-800'
+                                              : 'bg-slate-900 border-slate-700 text-slate-200'
+                                          }`}
+                                        >
+                                          {tabOptions
+                                            .filter((tb) => activeTabs.includes(tb.id))
+                                            .map((tb) => (
+                                              <option key={tb.id} value={tb.id}>
+                                                {isEn ? tb.en : tb.fa}
+                                              </option>
+                                            ))}
+                                        </select>
+                                      </div>
+                                    )}
                                   </div>
 
                                   <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1546,25 +1760,43 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                     : {}),
                                   imagicleScope: activeImagicleScope,
                                   ...(activeImagicleScope === 'department' && activeImagicleDept
-                                    ? { imagicleDepartment: activeImagicleDept }
+                                    ? {
+                                        imagicleDepartment: activeImagicleDept,
+                                        ...(selectedImagicleUsers[def.widgetId] &&
+                                        selectedImagicleUsers[def.widgetId].length > 0
+                                          ? { imagicleUsers: selectedImagicleUsers[def.widgetId] }
+                                          : {}),
+                                      }
                                     : {}),
                                   imagicleRange: activeImagicleRange,
                                   ...(isImagicleLeaderboard
-                                    ? {
-                                        topLimit: selectedImagicleTopLimits[def.widgetId] ?? 10,
-                                        imagicleLeaderboardTab:
-                                          selectedImagicleTabs[def.widgetId] || 'callees',
-                                        imagicleShowUserCount:
-                                          selectedImagicleShowUserCount[def.widgetId] ?? true,
-                                        imagicleMinInbound:
-                                          selectedImagicleMinInbound[def.widgetId] ?? 3,
-                                        imagicleIncludeZeroCallUsers:
-                                          selectedImagicleIncludeZero[def.widgetId] ?? false,
-                                        imagicleShowDuration:
-                                          selectedImagicleShowDuration[def.widgetId] ?? true,
-                                        imagicleShowDepartment:
-                                          selectedImagicleShowDept[def.widgetId] ?? true,
-                                      }
+                                    ? (() => {
+                                        const tabList =
+                                          selectedImagicleTabLists[def.widgetId] &&
+                                          selectedImagicleTabLists[def.widgetId].length > 0
+                                            ? selectedImagicleTabLists[def.widgetId]
+                                            : [selectedImagicleTabs[def.widgetId] || 'callees'];
+                                        const primaryTab =
+                                          selectedImagicleTabs[def.widgetId] &&
+                                          tabList.includes(selectedImagicleTabs[def.widgetId])
+                                            ? selectedImagicleTabs[def.widgetId]
+                                            : tabList[0];
+                                        return {
+                                          topLimit: selectedImagicleTopLimits[def.widgetId] ?? 10,
+                                          imagicleLeaderboardTab: primaryTab,
+                                          imagicleLeaderboardTabs: tabList,
+                                          imagicleShowUserCount:
+                                            selectedImagicleShowUserCount[def.widgetId] ?? true,
+                                          imagicleMinInbound:
+                                            selectedImagicleMinInbound[def.widgetId] ?? 3,
+                                          imagicleIncludeZeroCallUsers:
+                                            selectedImagicleIncludeZero[def.widgetId] ?? false,
+                                          imagicleShowDuration:
+                                            selectedImagicleShowDuration[def.widgetId] ?? true,
+                                          imagicleShowDepartment:
+                                            selectedImagicleShowDept[def.widgetId] ?? true,
+                                        };
+                                      })()
                                     : {}),
                                   ...(customTitle ? { titleOverride: customTitle } : {}),
                                 }

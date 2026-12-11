@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.601.2';
+export const APP_VERSION = '1.602.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.602.0',
+    releaseDate: '2026-12-11',
+    type: 'minor',
+    title: 'انتخاب چندگانه معیارهای تماس و فیلتر کاربران اختصاصی دپارتمان در ویجت رتبه‌بندی Imagicle',
+    title_en: 'Multi-Select Call Metrics & Per-Department Specific User Selection in Imagicle Leaderboard Widget',
+    changes: [
+      'افزودن امکان انتخاب چندگانه همزمان برای معیارهای ویجت رتبه‌بندی کاربران ایمجیکل (ورودی، داخلی، بیرون سازمان و نرخ بی‌پاسخ) با دکمه انتخاب هر ۴ معیار، انتخاب معیار مرتب‌سازی اصلی، و نمایش همزمان ستون‌ها و خلاصه آمار همه معیارهای انتخاب‌شده در حالت‌های جدول، میله‌ای، دایره‌ای، عددی و خروجی HTML.',
+      'افزودن بخش انتخاب کاربران مشخص هنگام انتخاب دپارتمان (یا کل سازمان) با قابلیت جستجو بر اساس نام و داخلی، انتخاب همه یا بازگشت به نمایش همه کاربران دپارتمان و همگام‌سازی کامل با کلید کش سرور و دیتابیس.',
+    ],
+    changes_en: [
+      'Added multi-select support for Imagicle User Leaderboard metrics (Inbound, Internal, External, Missed %), including "Select All 4", interactive primary-sort metric selection, multi-column table rendering, multi-metric summaries in Bar/Donut/KPI modes, and HTML report exports.',
+      'Added searchable per-department (and organization-wide) specific user multi-selection in both the widget configuration drawer and widget catalog, with backend telemetry caching signature support and automatic reset when switching departments.',
+    ],
+  },
   {
     version: '1.601.2',
     releaseDate: '2026-12-11',
