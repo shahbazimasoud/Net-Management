@@ -63,6 +63,7 @@ export interface AdReportFilterRule {
 export interface AdReportQuerySpec {
   departments?: string[];
   ous?: string[];
+  excludedOus?: string[];
   accountStatus?: 'all' | 'enabled' | 'disabled' | 'locked';
   filterLogic?: 'AND' | 'OR';
   rules?: AdReportFilterRule[];
@@ -583,6 +584,10 @@ export function filterAdReportUsers(
     Array.isArray(spec.ous) && spec.ous.length > 0
       ? new Set(spec.ous.map((o) => String(o || '').trim().toLowerCase()))
       : null;
+  const excludedOuSet =
+    Array.isArray(spec.excludedOus) && spec.excludedOus.length > 0
+      ? new Set(spec.excludedOus.map((o) => String(o || '').trim().toLowerCase()))
+      : null;
   const rules = Array.isArray(spec.rules)
     ? spec.rules.filter((r) => Boolean(r && r.attribute && r.operator))
     : [];
@@ -597,6 +602,10 @@ export function filterAdReportUsers(
     if (ouSet) {
       const uOu = (u.ouPath || '').trim().toLowerCase();
       if (!ouSet.has(uOu)) return false;
+    }
+    if (excludedOuSet) {
+      const uOu = (u.ouPath || '').trim().toLowerCase();
+      if (excludedOuSet.has(uOu)) return false;
     }
     if (spec.accountStatus === 'enabled' && !u.accountEnabled) return false;
     if (spec.accountStatus === 'disabled' && u.accountEnabled) return false;

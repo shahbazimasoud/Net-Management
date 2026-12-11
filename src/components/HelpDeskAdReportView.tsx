@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FileSpreadsheet,
@@ -40,6 +40,7 @@ import {
   SlidersHorizontal,
   UserCheck,
   Layers,
+  Ban,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -448,6 +449,10 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
   const [columnSearch, setColumnSearch] = useState('');
   const [showDeptPicker, setShowDeptPicker] = useState(false);
   const [deptFilterSearch, setDeptFilterSearch] = useState('');
+  const [showExcludeOuPicker, setShowExcludeOuPicker] = useState(false);
+  const [excludeOuSearch, setExcludeOuSearch] = useState('');
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
 
@@ -475,6 +480,24 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     if (!hasAccess || ram.presetsLoaded) return;
     void loadAdReportPresetsIntoRam();
   }, [hasAccess, ram.presetsLoaded]);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isExportMenuOpen]);
 
   const panelAdConfig = useMemo(() => {
     try {
@@ -523,6 +546,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
       {
         departments: ram.selectedDepartments,
         ous: ram.selectedOus,
+        excludedOus: ram.excludedOus,
         accountStatus: ram.accountStatus,
         filterLogic: ram.filterLogic,
         rules: ram.rules,
@@ -550,6 +574,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     ram.reportData,
     ram.selectedDepartments,
     ram.selectedOus,
+    ram.excludedOus,
     ram.accountStatus,
     ram.filterLogic,
     ram.rules,
@@ -558,12 +583,31 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     sortDir,
   ]);
 
+  // OU user counts across scanned users for selectable OU exclusion checklist
+  const ouUserCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of ram.reportData?.users || []) {
+      const ou = (u.ouPath || '').trim() || '-';
+      counts.set(ou, (counts.get(ou) || 0) + 1);
+    }
+    return counts;
+  }, [ram.reportData?.users]);
+
+  const selectableOus = useMemo(() => {
+    const list = [...(ram.reportData?.ous || [])];
+    if (ouUserCounts.has('-') && !list.includes('-')) {
+      list.push('-');
+    }
+    return list;
+  }, [ram.reportData?.ous, ouUserCounts]);
+
   useEffect(() => {
     setPage(1);
   }, [
     searchQuery,
     ram.selectedDepartments,
     ram.selectedOus,
+    ram.excludedOus,
     ram.accountStatus,
     ram.filterLogic,
     ram.rules,
@@ -653,6 +697,14 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     patchHelpdeskAdReportRamSnapshot({ selectedDepartments: next, activePresetId: null });
   };
 
+  const handleToggleExcludeOu = (ouValue: string) => {
+    const exists = ram.excludedOus.includes(ouValue);
+    const next = exists
+      ? ram.excludedOus.filter((o) => o !== ouValue)
+      : [...ram.excludedOus, ouValue];
+    patchHelpdeskAdReportRamSnapshot({ excludedOus: next, activePresetId: null });
+  };
+
   const handleAddRule = () => {
     const nextRule: AdReportFilterRule = {
       id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -692,6 +744,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     patchHelpdeskAdReportRamSnapshot({
       selectedDepartments: preset.departments || [],
       selectedOus: preset.ous || [],
+      excludedOus: preset.excludedOus || [],
       accountStatus: preset.accountStatus || 'all',
       filterLogic: preset.filterLogic || 'AND',
       rules: (preset.rules || []).map((r, idx) => ({
@@ -715,6 +768,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
       name: trimmed,
       departments: ram.selectedDepartments,
       ous: ram.selectedOus,
+      excludedOus: ram.excludedOus,
       accountStatus: ram.accountStatus,
       filterLogic: ram.filterLogic,
       rules: ram.rules,
@@ -757,6 +811,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     patchHelpdeskAdReportRamSnapshot({
       selectedDepartments: [],
       selectedOus: [],
+      excludedOus: [],
       accountStatus: 'all',
       filterLogic: 'AND',
       rules: [],
@@ -863,6 +918,11 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     if (ram.selectedOus.length > 0) {
       parts.push(`${isEn ? 'OUs' : 'OU'}: ${ram.selectedOus.length}`);
     }
+    if (ram.excludedOus.length > 0) {
+      parts.push(
+        `${isEn ? 'Excluded OUs' : 'OUهای حذف‌شده'}: ${ram.excludedOus.join(', ')}`
+      );
+    }
     if (ram.accountStatus !== 'all') {
       parts.push(`${isEn ? 'Status' : 'وضعیت'}: ${ram.accountStatus}`);
     }
@@ -889,6 +949,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
   }, [
     ram.selectedDepartments,
     ram.selectedOus,
+    ram.excludedOus,
     ram.accountStatus,
     ram.rules,
     ram.filterLogic,
@@ -1103,15 +1164,15 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                   infoWhatEn="Queries live Active Directory user accounts over LDAPS/LDAP and lets you filter any combination of departments, OUs, flags, and 75+ standard or custom schema attributes."
                   infoWhatFa="مستقیماً از طریق LDAPS/LDAP به دامین کنترلر متصل شده و اجازه می‌دهد بر اساس دپارتمان، OU و هر ترکیب از بیش از ۷۵ ویژگی کاربر (یا اتریبیوت‌های سفارشی اسکیما) گزارش دقیق بسازید."
                   infoWhyEn="Quickly answer cross-cutting questions like which users in a department have Password Never Expires, missing IP extensions, missing emails, or custom HR attributes—then export rich HTML, CSV, or JSON."
-                  infoWhyFa="برای پاسخ سریع به نیازهای مدیریتی و ممیزی مثل یافتن کاربران فاقد داخلی یا ایمیل در یک دپارتمان، اکانت‌های Password Never Expires و خروجی گرفتن با فرمت HTML زیبا، اکسل CSV و JSON ضروری است."
+                  infoWhyFa="برای پاسخ سریع به نیازهای مدیریتی و ممیزی مثل یافتن کاربران فاقد داخلی یا ایمیل در یک دپارتمان، اکانت‌های Password Never Expires و خروجی گرفتن با فرمت HTML، اکسل CSV و JSON ضروری است."
                   infoExampleEn="Filter: Department = Sales AND telephoneNumber is Empty -> Export Searchable HTML"
                   infoExampleFa="مثال: دپارتمان فروش و فیلد تلفن یا داخلی خالی باشد -> خروجی HTML قابل جستجو"
                 />
               </div>
               <p className={`text-xs sm:text-sm ${textMuted}`}>
                 {isEn
-                  ? 'Build custom queries across departments & all AD user attributes (Password Never Expires, extensions, phones, emails, titles, UAC flags & custom schema fields) with rich HTML / CSV / JSON exports.'
-                  : 'ساخت گزارش‌های سفارشی بر اساس دپارتمان و تمام ویژگی‌های کاربران اکتیو دایرکتوری (رمز بدون انقضا، شماره داخلی، تلفن، ایمیل، سمت، پرچم‌های امنیتی و فیلدهای دلخواه) با خروجی HTML زیبا، CSV و JSON.'}
+                  ? 'Build custom queries across departments & all AD user attributes (Password Never Expires, extensions, phones, emails, titles, UAC flags & custom schema fields) with HTML / CSV / JSON exports.'
+                  : 'ساخت گزارش‌های سفارشی بر اساس دپارتمان و تمام ویژگی‌های کاربران اکتیو دایرکتوری (رمز بدون انقضا، شماره داخلی، تلفن، ایمیل، سمت، پرچم‌های امنیتی و فیلدهای دلخواه) با خروجی HTML، CSV و JSON.'}
               </p>
             </div>
           </div>
@@ -1539,6 +1600,26 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowExcludeOuPicker((p) => !p)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                ram.excludedOus.length > 0
+                  ? isLightMode
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                  : isLightMode
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              <Ban className="w-3.5 h-3.5" />
+              <span>
+                {isEn ? 'Exclude OUs' : 'حذف OUها'}
+                {ram.excludedOus.length > 0 ? ` (${ram.excludedOus.length})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowColumnPicker((p) => !p)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
                 showColumnPicker
@@ -1724,6 +1805,107 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                       >
                         {dept}
                       </button>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Multi-Select Exclude OUs Panel */}
+        {showExcludeOuPicker && (
+          <div className={`rounded-xl border p-3 space-y-2.5 ${subCardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Ban className="w-4 h-4 text-rose-500" />
+                <span className="text-xs font-bold">
+                  {isEn
+                    ? 'Select Organizational Units (OUs) to Exclude'
+                    : 'انتخاب واحدهای سازمانی (OU) جهت حذف و عدم نمایش در گزارش'}
+                </span>
+                <FieldInfoTooltip
+                  isLightMode={isLightMode}
+                  isEn={isEn}
+                  title={isEn ? 'Exclude Specific OUs' : 'حذف OUهای انتخابی از گزارش'}
+                  infoWhatEn="Check one or more Active Directory OUs whose users should be omitted from both the live results table and all exported reports."
+                  infoWhatFa="با تیک زدن یک یا چند OU، تمام کاربران مستقر در آن مسیرها از جدول و خروجی‌های گزارش حذف می‌شوند."
+                  infoWhyEn="Useful for ignoring Service Accounts, Disabled Users, Test Labs, or Contractors OUs when auditing regular staff."
+                  infoWhyFa="برای نادیده‌گرفتن OUهای حساب‌های سیستمی، کاربران غیرفعال قدیمی، تست یا مهمان هنگام تهیه گزارش پرسنل بسیار ضروری است."
+                  infoExampleEn="Exclude: Service Accounts, Disabled Users -> Report only active personnel OUs"
+                  infoExampleFa="مثال: حذف OUهای Disabled Users و Service Accounts از گزارش پرسنل"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="search"
+                  value={excludeOuSearch}
+                  onChange={(e) => setExcludeOuSearch(e.target.value)}
+                  placeholder={isEn ? 'Search OUs...' : 'جستجوی OU...'}
+                  className={`px-2.5 py-1 rounded-lg border text-xs ${inputCls}`}
+                />
+                {ram.excludedOus.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => patchHelpdeskAdReportRamSnapshot({ excludedOus: [] })}
+                    className="text-xs text-rose-500 hover:underline cursor-pointer"
+                  >
+                    {isEn ? 'Clear All' : 'حذف همه'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!ram.reportData ? (
+              <div className={`text-xs ${textMuted}`}>
+                {isEn
+                  ? 'Run an Active Directory scan first to load Organizational Units (OUs).'
+                  : 'ابتدا اسکن زنده اکتیو دایرکتوری را اجرا کنید تا لیست مسیرهای OU بارگذاری شود.'}
+              </div>
+            ) : selectableOus.length === 0 ? (
+              <div className={`text-xs ${textMuted}`}>
+                {isEn ? 'No Organizational Units found.' : 'هیچ مسیر OU در اسکن یافت نشد.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pt-1">
+                {selectableOus
+                  .filter((ou) =>
+                    !excludeOuSearch.trim()
+                      ? true
+                      : ou.toLowerCase().includes(excludeOuSearch.trim().toLowerCase())
+                  )
+                  .map((ou) => {
+                    const isExcluded = ram.excludedOus.includes(ou);
+                    const count = ouUserCounts.get(ou) || 0;
+                    const displayOu =
+                      ou === '-' ? (isEn ? 'Users Container (No OU)' : 'کانتینر Users (بدون OU)') : ou;
+                    return (
+                      <label
+                        key={ou}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
+                          isExcluded
+                            ? isLightMode
+                              ? 'bg-rose-50 border-rose-300 text-rose-900 font-medium'
+                              : 'bg-rose-500/15 border-rose-500/45 text-rose-200 font-medium'
+                            : isLightMode
+                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isExcluded}
+                            onChange={() => handleToggleExcludeOu(ou)}
+                            className="rounded border-slate-400 text-rose-600 focus:ring-rose-500 shrink-0"
+                          />
+                          <span className="truncate" dir="ltr" title={displayOu}>
+                            {displayOu}
+                          </span>
+                        </span>
+                        <span className={`font-mono text-[11px] tabular-nums shrink-0 ${textMuted}`}>
+                          {count}
+                        </span>
+                      </label>
                     );
                   })}
               </div>
@@ -2114,81 +2296,158 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className={`inline-flex rounded-lg border p-0.5 ${subCardBg}`}>
-                  <button
-                    type="button"
-                    onClick={() => setExportScope('filtered')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
-                      exportScope === 'filtered'
-                        ? 'bg-emerald-600 text-white'
-                        : textMuted
+              <div className="relative" ref={exportMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsExportMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isEn ? 'Export' : 'خروجی'}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      isExportMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isExportMenuOpen && (
+                  <div
+                    className={`absolute end-0 mt-2 w-72 rounded-xl border shadow-2xl z-40 p-2 space-y-1.5 ${
+                      isLightMode
+                        ? 'bg-white border-slate-200 text-slate-900'
+                        : 'bg-slate-900 border-slate-700 text-slate-100'
                     }`}
                   >
-                    {isEn ? `Filtered (${filteredUsers.length})` : `مطابق فیلتر (${filteredUsers.length})`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExportScope('full')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
-                      exportScope === 'full'
-                        ? 'bg-cyan-600 text-white'
-                        : textMuted
-                    }`}
-                  >
-                    {isEn
-                      ? `All (${ram.reportData.users.length})`
-                      : `کلی (${ram.reportData.users.length})`}
-                  </button>
-                </div>
+                    <div
+                      className={`p-2 rounded-lg border space-y-1.5 ${
+                        isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'
+                      }`}
+                    >
+                      <div className={`text-[11px] font-semibold ${textMuted}`}>
+                        {isEn ? 'Export Scope' : 'محدوده خروجی'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setExportScope('filtered')}
+                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer tabular-nums ${
+                            exportScope === 'filtered'
+                              ? 'bg-emerald-600 text-white'
+                              : isLightMode
+                                ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                : 'bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {isEn ? `Filtered (${filteredUsers.length})` : `فیلترشده (${filteredUsers.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExportScope('full')}
+                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer tabular-nums ${
+                            exportScope === 'full'
+                              ? 'bg-cyan-600 text-white'
+                              : isLightMode
+                                ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                : 'bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {isEn
+                            ? `All (${ram.reportData.users.length})`
+                            : `کلی (${ram.reportData.users.length})`}
+                        </button>
+                      </div>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={handleExportHtml}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
-                >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Export Rich HTML' : 'خروجی HTML زیبا'}</span>
-                </button>
+                    <div className={`text-[11px] font-semibold px-2 pt-1 ${textMuted}`}>
+                      {isEn ? 'Select Export Format' : 'انتخاب نوع خروجی'}
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                    isLightMode
-                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportHtml();
+                        setIsExportMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                        isLightMode ? 'hover:bg-emerald-50' : 'hover:bg-emerald-500/15'
+                      }`}
+                    >
+                      <FileCode2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">
+                          {isEn ? 'HTML Report' : 'خروجی HTML'}
+                        </div>
+                        <div className={`text-[11px] truncate ${textMuted}`}>
+                          {isEn ? 'Interactive searchable web report (.html)' : 'فایل گزارش تعاملی قابل جستجو (.html)'}
+                        </div>
+                      </div>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={handleExportJson}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                    isLightMode
-                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <FileJson className="w-3.5 h-3.5" />
-                  <span>JSON</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportCsv();
+                        setIsExportMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Download className="w-4 h-4 text-cyan-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">
+                          {isEn ? 'CSV Spreadsheet' : 'خروجی CSV (اکسل)'}
+                        </div>
+                        <div className={`text-[11px] truncate ${textMuted}`}>
+                          {isEn ? 'UTF-8 Excel-compatible table (.csv)' : 'جدول اکسل با پشتیبانی حروف فارسی (.csv)'}
+                        </div>
+                      </div>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                    isLightMode
-                      ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Print' : 'چاپ'}</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportJson();
+                        setIsExportMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <FileJson className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">
+                          {isEn ? 'JSON Data' : 'خروجی JSON'}
+                        </div>
+                        <div className={`text-[11px] truncate ${textMuted}`}>
+                          {isEn ? 'Full structured data & attributes (.json)' : 'داده کامل ساختاریافته و اتریبیوت‌ها (.json)'}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsExportMenuOpen(false);
+                        setTimeout(() => window.print(), 60);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Printer className="w-4 h-4 text-amber-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">
+                          {isEn ? 'Print / PDF' : 'چاپ / ذخیره PDF'}
+                        </div>
+                        <div className={`text-[11px] truncate ${textMuted}`}>
+                          {isEn ? 'Print report view or save as PDF' : 'چاپ گزارش یا ذخیره خروجی PDF'}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 

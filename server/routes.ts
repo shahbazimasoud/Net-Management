@@ -15493,6 +15493,9 @@ apiRouter.put('/helpdesk/ad-report/presets', async (req: Request, res: Response)
         description: String(p.description || '').trim().slice(0, 300),
         departments: Array.isArray(p.departments) ? p.departments.map((d: any) => String(d)).slice(0, 100) : [],
         ous: Array.isArray(p.ous) ? p.ous.map((o: any) => String(o)).slice(0, 100) : [],
+        excludedOus: Array.isArray(p.excludedOus)
+          ? p.excludedOus.map((o: any) => String(o)).slice(0, 100)
+          : [],
         accountStatus:
           p.accountStatus === 'enabled' || p.accountStatus === 'disabled' || p.accountStatus === 'locked'
             ? p.accountStatus

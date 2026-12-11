@@ -15276,6 +15276,7 @@ export interface AdReportFilterRule {
 export interface AdReportQuerySpec {
   departments?: string[];
   ous?: string[];
+  excludedOus?: string[];
   accountStatus?: 'all' | 'enabled' | 'disabled' | 'locked';
   filterLogic?: 'AND' | 'OR';
   rules?: AdReportFilterRule[];
@@ -15443,6 +15444,7 @@ export interface AdReportSavedPreset {
   description?: string;
   departments: string[];
   ous: string[];
+  excludedOus?: string[];
   accountStatus: 'all' | 'enabled' | 'disabled' | 'locked';
   filterLogic: 'AND' | 'OR';
   rules: AdReportFilterRule[];

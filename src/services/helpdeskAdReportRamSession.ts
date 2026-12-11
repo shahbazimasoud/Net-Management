@@ -26,6 +26,7 @@ export interface HelpdeskAdReportRamState {
   // Query Builder State
   selectedDepartments: string[];
   selectedOus: string[];
+  excludedOus: string[];
   accountStatus: 'all' | 'enabled' | 'disabled' | 'locked';
   filterLogic: 'AND' | 'OR';
   rules: AdReportFilterRule[];
@@ -71,6 +72,7 @@ function createInitialState(): HelpdeskAdReportRamState {
 
     selectedDepartments: [],
     selectedOus: [],
+    excludedOus: [],
     accountStatus: 'all',
     filterLogic: 'AND',
     rules: [],
@@ -179,6 +181,7 @@ function buildPayloadFromRam(): AdReportScanPayload {
     querySpec: {
       departments: ramState.selectedDepartments,
       ous: ramState.selectedOus,
+      excludedOus: ramState.excludedOus,
       accountStatus: ramState.accountStatus,
       filterLogic: ramState.filterLogic,
       rules: ramState.rules,
@@ -359,6 +362,10 @@ export function filterAdReportUsersClient(
     Array.isArray(spec.ous) && spec.ous.length > 0
       ? new Set(spec.ous.map((o) => String(o || '').trim().toLowerCase()))
       : null;
+  const excludedOuSet =
+    Array.isArray(spec.excludedOus) && spec.excludedOus.length > 0
+      ? new Set(spec.excludedOus.map((o) => String(o || '').trim().toLowerCase()))
+      : null;
   const rules = Array.isArray(spec.rules)
     ? spec.rules.filter((r) => Boolean(r && r.attribute && r.operator))
     : [];
@@ -373,6 +380,10 @@ export function filterAdReportUsersClient(
     if (ouSet) {
       const uOu = (u.ouPath || '').trim().toLowerCase();
       if (!ouSet.has(uOu)) return false;
+    }
+    if (excludedOuSet) {
+      const uOu = (u.ouPath || '').trim().toLowerCase();
+      if (excludedOuSet.has(uOu)) return false;
     }
     if (spec.accountStatus === 'enabled' && !u.accountEnabled) return false;
     if (spec.accountStatus === 'disabled' && u.accountEnabled) return false;

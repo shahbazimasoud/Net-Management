@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.603.0';
+export const APP_VERSION = '1.604.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.604.0',
+    releaseDate: '2026-12-11',
+    type: 'minor',
+    title: 'فیلتر انتخابی حذف OUها و منوی کشویی یکپارچه خروجی در Active Directory Report',
+    title_en: 'Multi-Select OU Exclusion Filter & Unified Export Dropdown Menu in Active Directory Report',
+    changes: [
+      'افزودن کنترل انتخابی چندگزینه‌ای «حذف OUها» (Exclude OUs) در بخش طراح شروط سفارشی جهت مستثنی کردن واحدهای سازمانی انتخاب‌شده از جدول زنده و تمام خروجی‌های گزارش همراه با ذخیره و بازیابی در قالب‌های سفارشی دیتابیس PostgreSQL.',
+      'تجمیع تمامی گزینه‌های خروجی و محدوده گزارش (مطابق فیلتر / کلی) زیر یک دکمه کشویی واحد «خروجی» شامل فرمت‌های HTML، CSV (اکسل)، JSON و چاپ / PDF و حذف واژه اضافی از برچسب «خروجی HTML».',
+    ],
+    changes_en: [
+      'Added searchable multi-select "Exclude OUs" picker inside the Custom Department & Attribute Rule Builder to omit selected Organizational Units from live results and all exported reports, with PostgreSQL preset persistence.',
+      'Consolidated all export formats (HTML Report, CSV Spreadsheet, JSON Data, Print / PDF) and Filtered/Full scope toggles under a single unified "Export" dropdown button menu and simplified the HTML export button label.',
+    ],
+  },
   {
     version: '1.603.0',
     releaseDate: '2026-12-11',
