@@ -442,9 +442,9 @@ export const HOME_WIDGET_CATALOG: HomeWidgetDefinition[] = [
     titleEn: 'Imagicle User Performance Leaderboard',
     titleFa: 'رتبه‌بندی عملکرد کاربران ایمجیکل',
     descriptionEn:
-      'Configurable VoIP user ranking widget: multi-select one or more metrics (Inbound, Internal, External, Highest Missed Rate), scope to Whole Organization or a specific Department with optional specific-user selection, toggle user counts, and add multiple instances.',
+      'Configurable VoIP user ranking widget: multi-select one or more metrics (Inbound, Internal, External, Self Calls, Highest Missed Rate), scope to Whole Organization or a specific Department with global cross-department user search, toggle user counts, and add multiple instances.',
     descriptionFa:
-      'ویجت رتبه‌بندی عملکرد کاربران ایمجیکل با قابلیت انتخاب تکی یا چندگانه معیارها (ورودی، داخلی، بیرون سازمان، نرخ بی‌پاسخ)، محدوده کل سازمان یا دپارتمان خاص همراه با انتخاب کاربران دلخواه، تنظیم حداقل تماس ورودی و افزودن چند نمونه مجزا.',
+      'ویجت رتبه‌بندی عملکرد کاربران ایمجیکل با قابلیت انتخاب تکی یا چندگانه معیارها (ورودی، داخلی، بیرون سازمان، تماس با خود، نرخ بی‌پاسخ)، محدوده کل سازمان یا دپارتمان خاص همراه با جستجوی کاربران در کل سازمان فارغ از دپارتمان، تنظیم حداقل تماس ورودی و افزودن چند نمونه مجزا.',
     supportedModes: ['table', 'bar', 'donut', 'number'],
     defaultMode: 'table',
     defaultSize: '2',
@@ -1228,10 +1228,6 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         ...prev,
                                         [def.widgetId]: sc.id,
                                       }));
-                                      setSelectedImagicleUsers((prev) => ({
-                                        ...prev,
-                                        [def.widgetId]: [],
-                                      }));
                                     }}
                                     className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
                                       activeScope === sc.id
@@ -1260,10 +1256,6 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         ...prev,
                                         [def.widgetId]: e.target.value,
                                       }));
-                                      setSelectedImagicleUsers((prev) => ({
-                                        ...prev,
-                                        [def.widgetId]: [],
-                                      }));
                                     }}
                                     className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
                                       isLightMode
@@ -1286,10 +1278,6 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         ...prev,
                                         [def.widgetId]: e.target.value,
                                       }));
-                                      setSelectedImagicleUsers((prev) => ({
-                                        ...prev,
-                                        [def.widgetId]: [],
-                                      }));
                                     }}
                                     placeholder={isEn ? 'Enter department name...' : 'نام واحد سازمانی...'}
                                     className={`px-2 py-1 rounded-md border text-xs outline-none max-w-[190px] ${
@@ -1302,26 +1290,69 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                               </div>
                             )}
 
-                            {def.widgetId === 'imagicle_user_leaderboard' && activeScope === 'department' && activeDept && (() => {
-                              const deptUsers = activeConn?.departmentMembers?.[activeDept] || [];
-                              if (deptUsers.length === 0) return null;
+                            {def.widgetId === 'imagicle_user_leaderboard' && (() => {
+                              const orgUserMap = new Map<
+                                string,
+                                { key: string; displayName: string; primaryExtension: string; department: string }
+                              >();
+                              const addOrgUser = (u: {
+                                key: string;
+                                displayName: string;
+                                primaryExtension: string;
+                                department: string;
+                              }) => {
+                                const dedup = (u.primaryExtension || u.key || u.displayName)
+                                  .trim()
+                                  .toLowerCase();
+                                if (!dedup || orgUserMap.has(dedup)) return;
+                                orgUserMap.set(dedup, u);
+                              };
+                              for (const u of activeConn?.allUsers || []) addOrgUser(u);
+                              for (const members of Object.values(activeConn?.departmentMembers || {})) {
+                                for (const m of members) addOrgUser(m);
+                              }
+                              const allOrgUsers = Array.from(orgUserMap.values()).sort((a, b) =>
+                                a.displayName.localeCompare(b.displayName)
+                              );
+                              if (allOrgUsers.length === 0) return null;
+
+                              const deptUsers =
+                                activeScope === 'department' && activeDept
+                                  ? activeConn?.departmentMembers?.[activeDept] || []
+                                  : [];
                               const pickedUsers = selectedImagicleUsers[def.widgetId] || [];
                               const pickedSet = new Set(pickedUsers.map((x) => x.toLowerCase()));
                               const q = (imagicleCatalogUserSearch[def.widgetId] || '').trim().toLowerCase();
-                              const filteredUsers = q
-                                ? deptUsers.filter(
+
+                              // Global cross-department search whenever user enters a query;
+                              // when query is empty, show active department users (plus any picked cross-dept users) or org users
+                              let displayUsers = q
+                                ? allOrgUsers.filter(
                                     (u) =>
                                       u.displayName.toLowerCase().includes(q) ||
-                                      u.primaryExtension.toLowerCase().includes(q)
+                                      u.primaryExtension.toLowerCase().includes(q) ||
+                                      u.department.toLowerCase().includes(q)
                                   )
-                                : deptUsers;
+                                : activeScope === 'department' && deptUsers.length > 0
+                                ? [
+                                    ...allOrgUsers.filter(
+                                      (u) =>
+                                        pickedSet.has(u.key.toLowerCase()) &&
+                                        !deptUsers.some((du) => du.key.toLowerCase() === u.key.toLowerCase())
+                                    ),
+                                    ...deptUsers,
+                                  ]
+                                : allOrgUsers.slice(0, 60);
+
+                              const selectAllTarget = q ? displayUsers : activeScope === 'department' && deptUsers.length > 0 ? deptUsers : allOrgUsers;
+
                               return (
                                 <div className="space-y-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800/80 text-xs">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className={isLightMode ? 'text-slate-600' : 'text-slate-400'}>
                                       {isEn
-                                        ? `Department Users (${pickedUsers.length || 'All'}):`
-                                        : `کاربران واحد (${pickedUsers.length > 0 ? pickedUsers.length : 'همه'}):`}
+                                        ? `Monitor Users (${pickedUsers.length || 'Scope Default'} · ${allOrgUsers.length} total):`
+                                        : `کاربران مانیتور (${pickedUsers.length > 0 ? pickedUsers.length : 'کل محدوده'} · از ${allOrgUsers.length} کاربر):`}
                                     </span>
                                     <div className="flex items-center gap-2 text-[10px]">
                                       {pickedUsers.length > 0 && (
@@ -1335,7 +1366,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                           }
                                           className="text-indigo-500 hover:underline cursor-pointer"
                                         >
-                                          {isEn ? 'All Users' : 'همه کاربران'}
+                                          {isEn ? 'Clear Selection' : 'پاک کردن انتخاب‌ها'}
                                         </button>
                                       )}
                                       <button
@@ -1343,39 +1374,41 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         onClick={() =>
                                           setSelectedImagicleUsers((prev) => ({
                                             ...prev,
-                                            [def.widgetId]: deptUsers.map((u) => u.key),
+                                            [def.widgetId]: selectAllTarget.map((u) => u.key),
                                           }))
                                         }
                                         className="text-slate-500 hover:underline cursor-pointer"
                                       >
-                                        {isEn ? 'Select All' : 'انتخاب همه'}
+                                        {isEn ? 'Select Shown' : 'انتخاب نمایش‌داده‌شده‌ها'}
                                       </button>
                                     </div>
                                   </div>
-                                  {deptUsers.length > 5 && (
-                                    <input
-                                      type="text"
-                                      value={imagicleCatalogUserSearch[def.widgetId] || ''}
-                                      onChange={(e) =>
-                                        setImagicleCatalogUserSearch((prev) => ({
-                                          ...prev,
-                                          [def.widgetId]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder={isEn ? 'Filter user or ext...' : 'جستجوی کاربر یا داخلی...'}
-                                      className={`w-full px-2 py-1 rounded border text-[11px] outline-none ${
-                                        isLightMode
-                                          ? 'bg-white border-slate-300 text-slate-800'
-                                          : 'bg-slate-900 border-slate-700 text-slate-200'
-                                      }`}
-                                    />
-                                  )}
-                                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto custom-scrollbar">
-                                    {filteredUsers.map((u) => {
+                                  <input
+                                    type="text"
+                                    value={imagicleCatalogUserSearch[def.widgetId] || ''}
+                                    onChange={(e) =>
+                                      setImagicleCatalogUserSearch((prev) => ({
+                                        ...prev,
+                                        [def.widgetId]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={
+                                      isEn
+                                        ? 'Search any user or ext across all departments...'
+                                        : 'جستجوی نام، داخلی یا واحد در کل سازمان...'
+                                    }
+                                    className={`w-full px-2 py-1 rounded border text-[11px] outline-none ${
+                                      isLightMode
+                                        ? 'bg-white border-slate-300 text-slate-800'
+                                        : 'bg-slate-900 border-slate-700 text-slate-200'
+                                    }`}
+                                  />
+                                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto custom-scrollbar">
+                                    {displayUsers.slice(0, 120).map((u) => {
                                       const checked = pickedSet.has(u.key.toLowerCase());
                                       return (
                                         <button
-                                          key={u.key}
+                                          key={u.primaryExtension || u.key}
                                           type="button"
                                           onClick={() => {
                                             const next = checked
@@ -1399,9 +1432,19 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                           {u.primaryExtension && (
                                             <span className="opacity-75 font-mono">({u.primaryExtension})</span>
                                           )}
+                                          {u.department &&
+                                            (activeScope !== 'department' ||
+                                              u.department.toLowerCase() !== activeDept.toLowerCase()) && (
+                                              <span className="opacity-70 text-[9px]">· {u.department}</span>
+                                            )}
                                         </button>
                                       );
                                     })}
+                                    {displayUsers.length === 0 && (
+                                      <span className={`text-[10px] ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                                        {isEn ? 'No user matched search.' : 'کاربری با این جستجو یافت نشد.'}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               );
@@ -1436,6 +1479,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 { id: 'callees', en: 'Inbound', fa: 'ورودی' },
                                 { id: 'internal', en: 'Internal', fa: 'داخلی' },
                                 { id: 'external', en: 'External', fa: 'بیرون سازمان' },
+                                { id: 'self', en: 'Self Calls', fa: 'تماس با خود' },
                                 { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
                               ];
                               return (
@@ -1452,6 +1496,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                             'callees',
                                             'internal',
                                             'external',
+                                            'self',
                                             'missed',
                                           ];
                                           setSelectedImagicleTabLists((prev) => ({
@@ -1467,7 +1512,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         }}
                                         className="text-[10px] text-indigo-500 hover:underline cursor-pointer"
                                       >
-                                        {isEn ? 'Select All 4' : 'انتخاب هر ۴ مورد'}
+                                        {isEn ? 'Select All 5' : 'انتخاب هر ۵ مورد'}
                                       </button>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
@@ -1760,13 +1805,11 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                     : {}),
                                   imagicleScope: activeImagicleScope,
                                   ...(activeImagicleScope === 'department' && activeImagicleDept
-                                    ? {
-                                        imagicleDepartment: activeImagicleDept,
-                                        ...(selectedImagicleUsers[def.widgetId] &&
-                                        selectedImagicleUsers[def.widgetId].length > 0
-                                          ? { imagicleUsers: selectedImagicleUsers[def.widgetId] }
-                                          : {}),
-                                      }
+                                    ? { imagicleDepartment: activeImagicleDept }
+                                    : {}),
+                                  ...(selectedImagicleUsers[def.widgetId] &&
+                                  selectedImagicleUsers[def.widgetId].length > 0
+                                    ? { imagicleUsers: selectedImagicleUsers[def.widgetId] }
                                     : {}),
                                   imagicleRange: activeImagicleRange,
                                   ...(isImagicleLeaderboard

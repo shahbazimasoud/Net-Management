@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.604.0';
+export const APP_VERSION = '1.605.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.605.0',
+    releaseDate: '2026-12-11',
+    type: 'minor',
+    title: 'جستجوی سراسری کاربران فارغ از دپارتمان و افزودن معیار «تماس با خود» در ویجت رتبه‌بندی ایمجیکل',
+    title_en: 'Cross-Department Global User Search & Self-Calls Metric in Imagicle User Leaderboard Widget',
+    changes: [
+      'افزودن قابلیت جستجو و انتخاب کاربران در کل سازمان فارغ از دپارتمان یا محدوده انتخاب‌شده در ویجت رتبه‌بندی تماس‌های ایمجیکل (هم در مودال افزودن ویجت و هم در پنل ویرایش داشبورد) به همراه نمایش برچسب دپارتمان و پایش فوری کاربران انتخابی از واحدهای مختلف.',
+      'افزودن معیار جدید «تماس با خود» (Self Calls) به موتور تحلیل CDR ایمجیکل، سرویس تل‌متری داشبورد، جدول/نمودارها/KPI، انتخاب چندگانه معیارها و خروجی HTML برای ردیابی تماس‌هایی که کاربر با داخلی خود برقرار کرده است.',
+    ],
+    changes_en: [
+      'Enabled global cross-department user search and monitoring in the Imagicle User Leaderboard widget (both Add Widget Catalog modal and live Dashboard widget config drawer) regardless of which department or scope is selected.',
+      'Added "Self Calls" (`self`) metric tracking self-dialed/own-extension calls across CDR aggregation, dashboard telemetry ranking/sorting, multi-select metric columns, charts, KPI cards, and HTML exports.',
+    ],
+  },
   {
     version: '1.604.0',
     releaseDate: '2026-12-11',

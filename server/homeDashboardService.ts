@@ -8,6 +8,7 @@ import {
   extractBaseUsernameForBlockMatch,
   getAllDevices,
   getAllRemoteServers,
+  getImagicleDirectoryCacheFromDb,
   getImagicleKnownMembersFromDb,
   getPgPool,
   getUserLoginReports,
@@ -98,7 +99,7 @@ export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
-export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -608,20 +609,78 @@ export async function listHomeImagicleConnectors() {
         string,
         Array<{ key: string; displayName: string; primaryExtension: string; department: string }>
       > = {};
+      const allUsersMap = new Map<
+        string,
+        { key: string; displayName: string; primaryExtension: string; department: string }
+      >();
+      const registerOrgUser = (raw: {
+        key?: string;
+        displayName?: string;
+        primaryExtension?: string;
+        department?: string;
+      }) => {
+        const ext = String(raw.primaryExtension || '').trim();
+        const keyVal = String(raw.key || ext || '').trim();
+        if (!keyVal) return;
+        const name = String(raw.displayName || ext || keyVal).trim();
+        const dept = String(raw.department || '').trim();
+        const cleanDept = dept && !/^unassigned$/i.test(dept) ? dept : '';
+        const dedupId = (ext || keyVal).toLowerCase();
+        const existing = allUsersMap.get(dedupId);
+        if (!existing) {
+          allUsersMap.set(dedupId, {
+            key: keyVal,
+            displayName: name,
+            primaryExtension: ext,
+            department: cleanDept,
+          });
+        } else {
+          if (
+            (!existing.displayName || existing.displayName === existing.primaryExtension) &&
+            name &&
+            name !== existing.primaryExtension
+          ) {
+            existing.displayName = name;
+          }
+          if (!existing.department && cleanDept) {
+            existing.department = cleanDept;
+          }
+          if (!existing.primaryExtension && ext) {
+            existing.primaryExtension = ext;
+          }
+        }
+      };
+
       try {
-        const known = await getImagicleKnownMembersFromDb(c.id);
-        const deptSet = new Set<string>();
-        for (const m of known) {
-          const d = String(m.department || '').trim();
-          if (d && !/^unassigned$/i.test(d)) {
-            deptSet.add(d);
-            if (!departmentMembers[d]) departmentMembers[d] = [];
-            departmentMembers[d].push({
-              key: m.extension,
-              displayName: m.displayName || m.extension,
-              primaryExtension: m.extension,
-              department: d,
+        const [known, cachedDir] = await Promise.all([
+          getImagicleKnownMembersFromDb(c.id),
+          getImagicleDirectoryCacheFromDb(c.id).catch(() => []),
+        ]);
+        if (Array.isArray(cachedDir)) {
+          for (const du of cachedDir as any[]) {
+            registerOrgUser({
+              key: du?.key || du?.primaryExtension || du?.username,
+              displayName: du?.displayName || du?.username || du?.primaryExtension,
+              primaryExtension: du?.primaryExtension || '',
+              department: du?.department || '',
             });
+          }
+        }
+        for (const m of known) {
+          registerOrgUser({
+            key: m.extension,
+            displayName: m.displayName || m.extension,
+            primaryExtension: m.extension,
+            department: m.department || '',
+          });
+        }
+
+        const deptSet = new Set<string>();
+        for (const u of allUsersMap.values()) {
+          if (u.department) {
+            deptSet.add(u.department);
+            if (!departmentMembers[u.department]) departmentMembers[u.department] = [];
+            departmentMembers[u.department].push({ ...u });
           }
         }
         departments = Array.from(deptSet).sort((a, b) => a.localeCompare(b));
@@ -631,6 +690,11 @@ export async function listHomeImagicleConnectors() {
       } catch {
         departments = [];
       }
+
+      const allUsers = Array.from(allUsersMap.values()).sort((a, b) =>
+        a.displayName.localeCompare(b.displayName)
+      );
+
       return {
         id: c.id,
         name: c.name,
@@ -640,6 +704,7 @@ export async function listHomeImagicleConnectors() {
         lastTestStatus: c.lastTestStatus,
         departments,
         departmentMembers,
+        allUsers,
       };
     })
   );
@@ -759,6 +824,7 @@ export function sanitizeHomeDashboardLayout(
       item.imagicleLeaderboardTab === 'callees' ||
       item.imagicleLeaderboardTab === 'internal' ||
       item.imagicleLeaderboardTab === 'external' ||
+      item.imagicleLeaderboardTab === 'self' ||
       item.imagicleLeaderboardTab === 'missed'
     ) {
       cleaned.imagicleLeaderboardTab = item.imagicleLeaderboardTab;
@@ -768,10 +834,14 @@ export function sanitizeHomeDashboardLayout(
         new Set<HomeImagicleLeaderboardTab>(
           item.imagicleLeaderboardTabs.filter(
             (t: any): t is HomeImagicleLeaderboardTab =>
-              t === 'callees' || t === 'internal' || t === 'external' || t === 'missed'
+              t === 'callees' ||
+              t === 'internal' ||
+              t === 'external' ||
+              t === 'self' ||
+              t === 'missed'
           )
         )
-      ).slice(0, 4);
+      ).slice(0, 5);
       if (validTabs.length > 0) {
         cleaned.imagicleLeaderboardTabs = validTabs;
         if (!cleaned.imagicleLeaderboardTab || !validTabs.includes(cleaned.imagicleLeaderboardTab)) {
@@ -2931,6 +3001,7 @@ export async function collectHomeDashboardTelemetry(params: {
         'callees',
         'internal',
         'external',
+        'self',
         'missed',
       ]);
       const rawTabs = Array.isArray(w.imagicleLeaderboardTabs)
@@ -2971,14 +3042,16 @@ export async function collectHomeDashboardTelemetry(params: {
       const showDuration = w.imagicleShowDuration !== false;
       const showDepartment = w.imagicleShowDepartment !== false;
 
+      const allOrgUsers = [...(ov.users || [])];
       const scopedUsers =
         scope === 'department'
-          ? (ov.users || []).filter((u) => u.department.toLowerCase() === targetDept.toLowerCase())
-          : [...(ov.users || [])];
+          ? allOrgUsers.filter((u) => u.department.toLowerCase() === targetDept.toLowerCase())
+          : allOrgUsers;
 
-      const availableUsers = [...scopedUsers]
+      // Return ALL organization users so global search & cross-department user selection works regardless of selected department
+      const availableUsers = [...allOrgUsers]
         .sort((a, b) => a.displayName.localeCompare(b.displayName))
-        .slice(0, 500)
+        .slice(0, 2000)
         .map((u) => ({
           key: u.key,
           displayName: u.displayName,
@@ -2988,9 +3061,10 @@ export async function collectHomeDashboardTelemetry(params: {
 
       const totalDepartmentUsers = scopedUsers.length;
       const selectedUserSet = new Set(selectedUsers.map((x) => x.toLowerCase()));
+      // When explicit users are chosen for monitoring, match across the entire organization so cross-department users work regardless of department filter
       const userFilteredScopedUsers =
         selectedUserSet.size > 0
-          ? scopedUsers.filter((u) => {
+          ? allOrgUsers.filter((u) => {
               const keys = [
                 u.key,
                 u.primaryExtension,
@@ -3019,6 +3093,9 @@ export async function collectHomeDashboardTelemetry(params: {
         }
         if (tab === 'external') {
           return includeZeroCallUsers ? true : u.externalOutboundCalls > 0;
+        }
+        if (tab === 'self') {
+          return includeZeroCallUsers ? true : (u.selfCalls || 0) > 0;
         }
         return true;
       };
@@ -3054,6 +3131,14 @@ export async function collectHomeDashboardTelemetry(params: {
             b.totalCalls - a.totalCalls ||
             a.displayName.localeCompare(b.displayName)
         );
+      } else if (leaderboardTab === 'self') {
+        ranked.sort(
+          (a, b) =>
+            (b.selfCalls || 0) - (a.selfCalls || 0) ||
+            (b.selfDurationSec || 0) - (a.selfDurationSec || 0) ||
+            b.totalCalls - a.totalCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
       } else {
         ranked.sort(
           (a, b) =>
@@ -3081,6 +3166,8 @@ export async function collectHomeDashboardTelemetry(params: {
         missedRatePct: u.missedRatePct || 0,
         internalOutboundCalls: u.internalOutboundCalls || 0,
         externalOutboundCalls: u.externalOutboundCalls || 0,
+        selfCalls: u.selfCalls || 0,
+        selfDurationSec: u.selfDurationSec || 0,
         totalDurationSec: u.totalDurationSec || 0,
       }));
 

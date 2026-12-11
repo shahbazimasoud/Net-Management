@@ -9733,7 +9733,7 @@ export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | '
 export type HomeAuditWidgetTimeframe = '1h' | '24h' | '7d' | '30d';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
-export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -10607,6 +10607,12 @@ export interface HomeImagicleConnectorOption {
       department: string;
     }>
   >;
+  allUsers?: Array<{
+    key: string;
+    displayName: string;
+    primaryExtension: string;
+    department: string;
+  }>;
 }
 
 export interface ImagicleTotalCallsWidgetData {
@@ -10647,6 +10653,8 @@ export interface ImagicleUserLeaderboardWidgetRow {
   missedRatePct: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  selfCalls?: number;
+  selfDurationSec?: number;
   totalDurationSec: number;
 }
 

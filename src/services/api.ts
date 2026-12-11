@@ -16225,6 +16225,8 @@ export interface ImagicleUserSummary {
   outboundCalls: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  selfCalls?: number;
+  selfDurationSec?: number;
   inboundCalls: number;
   internalInboundCalls: number;
   externalInboundCalls: number;

@@ -181,6 +181,8 @@ function formatImagicleLeaderboardTabLabel(
       return isEn ? 'Top Internal Callers' : 'بیشترین تماس داخلی';
     case 'external':
       return isEn ? 'Top External Callers' : 'بیشترین تماس بیرون سازمان';
+    case 'self':
+      return isEn ? 'Top Self-Call Users' : 'تماس با خود';
     case 'missed':
       return isEn ? 'Highest Missed Rate' : 'بیشترین نرخ بی‌پاسخ';
     case 'callees':
@@ -198,6 +200,8 @@ function formatImagicleLeaderboardTabShortLabel(
       return isEn ? 'Internal' : 'داخلی';
     case 'external':
       return isEn ? 'External' : 'بیرون سازمان';
+    case 'self':
+      return isEn ? 'Self Calls' : 'تماس با خود';
     case 'missed':
       return isEn ? 'Missed %' : 'نرخ بی‌پاسخ';
     case 'callees':
@@ -214,6 +218,7 @@ function resolveImagicleTabsList(
     'callees',
     'internal',
     'external',
+    'self',
     'missed',
   ]);
   const list = Array.isArray(tabs)
@@ -1012,6 +1017,7 @@ function exportHomeDashboardHtmlReport(params: {
           const formatMetricCell = (r: any, tb: HomeImagicleLeaderboardTab): string => {
             if (tb === 'internal') return `${r.internalOutboundCalls ?? 0}`;
             if (tb === 'external') return `${r.externalOutboundCalls ?? 0}`;
+            if (tb === 'self') return `${r.selfCalls ?? 0}`;
             if (tb === 'missed') {
               return `${r.missedRatePct ?? 0}% (${r.missedInboundCalls ?? 0}/${r.inboundCalls ?? 0})`;
             }
@@ -5130,6 +5136,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           ? '#0EA5E9'
           : t === 'external'
           ? '#7C3AED'
+          : t === 'self'
+          ? '#F59E0B'
           : '#16A34A';
 
       const tabColor = getTabColor(tab);
@@ -5140,6 +5148,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       ): number => {
         if (targetTab === 'internal') return r.internalOutboundCalls;
         if (targetTab === 'external') return r.externalOutboundCalls;
+        if (targetTab === 'self') return r.selfCalls ?? 0;
         if (targetTab === 'missed') return r.missedRatePct;
         return r.inboundCalls;
       };
@@ -5165,6 +5174,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           return isEn
             ? `${r.answeredInboundCalls} ans · ${r.missedInboundCalls} miss`
             : `${r.answeredInboundCalls} پاسخ · ${r.missedInboundCalls} بی‌پاسخ`;
+        }
+        if (targetTab === 'self') {
+          return r.selfDurationSec
+            ? formatDurationCompact(r.selfDurationSec, isEn)
+            : isEn
+            ? `${r.totalCalls} total`
+            : `کل: ${r.totalCalls}`;
         }
         return isEn ? `${r.totalCalls} total` : `کل: ${r.totalCalls}`;
       };
@@ -5246,6 +5262,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   ? isLightMode
                     ? 'bg-violet-50 border-violet-200 text-violet-700'
                     : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                  : tb === 'self'
+                  ? isLightMode
+                    ? 'bg-amber-50 border-amber-200 text-amber-700'
+                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
                   : isLightMode
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                   : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
@@ -8048,7 +8068,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     ? (imData as ImagicleUserLeaderboardWidgetData | undefined)
                     : undefined;
 
-                  // Merge live availableUsers from telemetry + known department members from connector
+                  // Merge ALL organization users across all departments + telemetry availableUsers
+                  // so searching by name or extension ALWAYS works regardless of selected department
                   const userOptionMap = new Map<
                     string,
                     { key: string; displayName: string; primaryExtension: string; department: string }
@@ -8063,51 +8084,29 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       .trim()
                       .toLowerCase();
                     if (!dedupKey) return;
-                    if (!userOptionMap.has(dedupKey)) {
+                    const existing = userOptionMap.get(dedupKey);
+                    if (!existing) {
                       userOptionMap.set(dedupKey, u);
+                    } else if (!existing.department && u.department) {
+                      userOptionMap.set(dedupKey, { ...existing, department: u.department });
                     }
                   };
-                  if (
-                    lbData &&
-                    lbData.scope === activeScope &&
-                    (activeScope === 'org' ||
-                      lbData.department.toLowerCase() === activeDeptName.toLowerCase())
-                  ) {
-                    for (const u of lbData.availableUsers || []) {
+                  if (lbData && Array.isArray(lbData.availableUsers)) {
+                    for (const u of lbData.availableUsers) {
                       addUserOpt(u);
                     }
                   }
-                  if (activeScope === 'department' && activeDeptName) {
-                    const knownDeptKey = Object.keys(connObj?.departmentMembers || {}).find(
-                      (k) => k.toLowerCase() === activeDeptName.toLowerCase()
-                    );
-                    if (knownDeptKey) {
-                      for (const m of connObj?.departmentMembers?.[knownDeptKey] || []) {
-                        addUserOpt(m);
-                      }
-                    }
-                  } else if (activeScope === 'org' && userOptionMap.size === 0) {
-                    for (const members of Object.values(connObj?.departmentMembers || {})) {
-                      for (const m of members) {
-                        addUserOpt(m);
-                      }
+                  for (const u of connObj?.allUsers || []) {
+                    addUserOpt(u);
+                  }
+                  for (const members of Object.values(connObj?.departmentMembers || {})) {
+                    for (const m of members) {
+                      addUserOpt(m);
                     }
                   }
-                  const allUserOptions = Array.from(userOptionMap.values()).sort((a, b) =>
+                  const allOrgUserOptions = Array.from(userOptionMap.values()).sort((a, b) =>
                     a.displayName.localeCompare(b.displayName)
                   );
-                  const userQuery = (imagicleUserSearchByInstance[w.instanceId] || '')
-                    .trim()
-                    .toLowerCase();
-                  const filteredUserOptions = userQuery
-                    ? allUserOptions.filter(
-                        (u) =>
-                          u.displayName.toLowerCase().includes(userQuery) ||
-                          u.primaryExtension.toLowerCase().includes(userQuery) ||
-                          u.department.toLowerCase().includes(userQuery)
-                      )
-                    : allUserOptions;
-
                   const isUserOptChecked = (u: {
                     key: string;
                     displayName: string;
@@ -8119,6 +8118,26 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       .filter(Boolean)
                       .some((v) => setLower.has(v));
                   };
+
+                  const userQuery = (imagicleUserSearchByInstance[w.instanceId] || '')
+                    .trim()
+                    .toLowerCase();
+                  const deptFilteredOptions =
+                    activeScope === 'department' && activeDeptName
+                      ? allOrgUserOptions.filter(
+                          (u) =>
+                            u.department.toLowerCase() === activeDeptName.toLowerCase() ||
+                            isUserOptChecked(u)
+                        )
+                      : allOrgUserOptions;
+                  const filteredUserOptions = userQuery
+                    ? allOrgUserOptions.filter(
+                        (u) =>
+                          u.displayName.toLowerCase().includes(userQuery) ||
+                          u.primaryExtension.toLowerCase().includes(userQuery) ||
+                          u.department.toLowerCase().includes(userQuery)
+                      )
+                    : deptFilteredOptions;
 
                   const toggleUserOpt = (u: {
                     key: string;
@@ -8145,6 +8164,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     { id: 'callees', en: 'Inbound', fa: 'ورودی' },
                     { id: 'internal', en: 'Internal', fa: 'داخلی' },
                     { id: 'external', en: 'External', fa: 'بیرون سازمان' },
+                    { id: 'self', en: 'Self Calls', fa: 'تماس با خود' },
                     { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
                   ];
 
@@ -8194,12 +8214,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                     ? 'Leaderboard Multi-Select Metrics'
                                     : 'انتخاب تکی یا چندگانه معیارهای رتبه‌بندی'
                                 }
-                                infoWhatEn="Choose one or multiple call performance metrics (Inbound, Internal, External, Missed Rate) to display simultaneously in this widget."
-                                infoWhatFa="می‌توانید یک یا چند معیار تماس (ورودی، داخلی، بیرون سازمان، نرخ بی‌پاسخ) را همزمان انتخاب کنید تا ستون‌ها و آمار همه آن‌ها در ویجت نمایش داده شود."
-                                infoWhyEn="Allows comparing internal calls alongside outbound external calls or missed-call rate for each employee in a single view."
-                                infoWhyFa="به شما امکان می‌دهد عملکرد تماس داخلی، بیرون سازمان، ورودی و نرخ بی‌پاسخ هر کاربر را به صورت همزمان در یک ویجت مقایسه کنید."
-                                infoExampleEn="Select Internal + External + Missed % and sort by Internal"
-                                infoExampleFa="انتخاب همزمان داخلی + بیرون سازمان + نرخ بی‌پاسخ و مرتب‌سازی بر اساس داخلی"
+                                infoWhatEn="Choose one or multiple call performance metrics (Inbound, Internal, External, Self Calls, Missed Rate) to display simultaneously in this widget."
+                                infoWhatFa="می‌توانید یک یا چند معیار تماس (ورودی، داخلی، بیرون سازمان، تماس با خود، نرخ بی‌پاسخ) را همزمان انتخاب کنید تا ستون‌ها و آمار همه آن‌ها در ویجت نمایش داده شود."
+                                infoWhyEn="Allows comparing internal, external, self-dialed calls, and missed-call rate for each employee in a single view."
+                                infoWhyFa="به شما امکان می‌دهد عملکرد تماس داخلی، بیرون سازمان، تماس با خود و نرخ بی‌پاسخ هر کاربر را به صورت همزمان در یک ویجت مقایسه کنید."
+                                infoExampleEn="Select External + Self Calls + Missed % and sort by External"
+                                infoExampleFa="انتخاب همزمان بیرون سازمان + تماس با خود + نرخ بی‌پاسخ و مرتب‌سازی بر اساس بیرون سازمان"
                               />
                             </div>
                             <button
@@ -8208,7 +8228,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                 handleUpdateWidget(
                                   w.instanceId,
                                   {
-                                    imagicleLeaderboardTabs: ['callees', 'internal', 'external', 'missed'],
+                                    imagicleLeaderboardTabs: ['callees', 'internal', 'external', 'self', 'missed'],
                                     imagicleLeaderboardTab: activeLbTab,
                                   },
                                   true
@@ -8216,7 +8236,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               }
                               className="text-[11px] text-indigo-500 hover:underline cursor-pointer"
                             >
-                              {isEn ? 'Select All 4' : 'انتخاب هر ۴ مورد'}
+                              {isEn ? 'Select All 5' : 'انتخاب هر ۵ مورد'}
                             </button>
                           </div>
                           <div className="flex flex-wrap items-center gap-1 max-w-full">
@@ -8313,7 +8333,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                   w.instanceId,
                                   {
                                     imagicleScope: sc.id,
-                                    imagicleUsers: [],
                                     ...(sc.id === 'department' && !w.imagicleDepartment && mergedDepts[0]
                                       ? { imagicleDepartment: mergedDepts[0] }
                                       : {}),
@@ -8349,7 +8368,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                   {
                                     imagicleScope: 'department',
                                     imagicleDepartment: e.target.value,
-                                    imagicleUsers: [],
                                   },
                                   true
                                 )
@@ -8376,7 +8394,6 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                   {
                                     imagicleScope: 'department',
                                     imagicleDepartment: e.target.value.trim(),
-                                    imagicleUsers: [],
                                   },
                                   true
                                 )
@@ -8398,26 +8415,22 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                             <div className="flex items-center gap-1.5 min-w-0">
                               <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                               <span className={textMuted}>
-                                {activeScope === 'department'
-                                  ? isEn
-                                    ? `Users in ${activeDeptName || 'Department'}:`
-                                    : `کاربران واحد ${activeDeptName || ''}:`
-                                  : isEn
-                                  ? 'Users to Display:'
-                                  : 'کاربران نمایش داده‌شده:'}
+                                {isEn
+                                  ? `Monitor Users (${activeSelectedUsers.length || 'Scope Default'} · ${allOrgUserOptions.length} total):`
+                                  : `کاربران مانیتور (${activeSelectedUsers.length > 0 ? activeSelectedUsers.length : 'کل محدوده'} · از ${allOrgUserOptions.length} کاربر):`}
                               </span>
                               <FieldInfoTooltip
                                 isLightMode={isLightMode}
                                 isEn={isEn}
                                 fieldName={
-                                  isEn ? 'Select Specific Users' : 'انتخاب کاربران مشخص برای نمایش'
+                                  isEn ? 'Global User Search & Selection' : 'جستجو و انتخاب کاربران در کل سازمان'
                                 }
-                                infoWhatEn="Optionally pick one or more specific users from the selected department (or organization) so only those users appear in this widget."
-                                infoWhatFa="به شما اجازه می‌دهد در صورت نیاز یک یا چند کاربر مشخص از دپارتمان (یا سازمان) را انتخاب کنید تا فقط همان کاربران در ویجت نمایش داده شوند."
-                                infoWhyEn="When monitoring a team or helpdesk unit, you may want to track only specific agents without clutter from other extensions in the same department."
-                                infoWhyFa="هنگام پایش یک دپارتمان، گاهی لازم است تنها عملکرد چند کارشناس یا کاربر خاص را بدون نمایش سایر افراد آن واحد بررسی کنید."
-                                infoExampleEn="Select Department = IT Support, then pick 3 specific support agents (leave unselected to show all)."
-                                infoExampleFa="انتخاب واحد IT و انتخاب ۳ کاربر خاص؛ یا رها کردن بدون تیک برای نمایش همه اعضای واحد."
+                                infoWhatEn="Search and pick any user across the entire organization—even from other departments regardless of the selected department—to monitor in this widget."
+                                infoWhatFa="می‌توانید فارغ از اینکه کدام دپارتمان انتخاب شده، نام یا داخلی هر کاربر را در کل سازمان جستجو و انتخاب کنید تا در این ویجت مانیتور شود."
+                                infoWhyEn="Lets you monitor specific VIPs, supervisors, or cross-team staff together in one leaderboard without being locked to a single department list."
+                                infoWhyFa="امکان می‌دهد افراد مشخصی از واحدهای مختلف یا کل سازمان را با هم در یک لیست رتبه‌بندی پایش کنید بدون اینکه محدود به اعضای یک دپارتمان بمانید."
+                                infoExampleEn="Search a colleague's name or extension across any department and click to add them to the monitor list."
+                                infoExampleFa="نام یا داخلی کاربر را جستجو کرده و بدون وابستگی به دپارتمان انتخاب‌شده به لیست مانیتور اضافه کنید."
                               />
                             </div>
                             <div className="flex items-center gap-2 text-[10px]">
@@ -8432,66 +8445,75 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                   {isEn ? 'All Users (Default)' : 'همه کاربران (پیش‌فرض)'}
                                 </button>
                               )}
-                              {allUserOptions.length > 0 && (
+                              {filteredUserOptions.length > 0 && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     handleUpdateWidget(
                                       w.instanceId,
-                                      { imagicleUsers: allUserOptions.map((u) => u.key) },
+                                      {
+                                        imagicleUsers: Array.from(
+                                          new Set([
+                                            ...activeSelectedUsers,
+                                            ...filteredUserOptions.slice(0, 100).map((u) => u.key),
+                                          ])
+                                        ),
+                                      },
                                       true
                                     )
                                   }
                                   className="text-slate-500 hover:underline cursor-pointer"
                                 >
-                                  {isEn ? 'Select All' : 'انتخاب همه'}
+                                  {isEn ? 'Select Shown' : 'انتخاب نمایش‌داده‌شده‌ها'}
                                 </button>
                               )}
                             </div>
                           </div>
 
-                          {allUserOptions.length === 0 ? (
+                          {allOrgUserOptions.length === 0 ? (
                             <div className={`text-[11px] py-0.5 ${textMuted}`}>
                               {isEn
-                                ? 'No users loaded for this scope yet — refresh the widget to load department users.'
-                                : 'لیست کاربران این محدوده هنوز بارگذاری نشده است؛ برای دریافت کاربران یک‌بار ویجت را رفرش کنید.'}
+                                ? 'No users loaded yet — refresh the widget to load organization users.'
+                                : 'لیست کاربران هنوز بارگذاری نشده است؛ برای دریافت کاربران یک‌بار ویجت را رفرش کنید.'}
                             </div>
                           ) : (
                             <>
-                              {allUserOptions.length > 5 && (
-                                <div className="relative">
-                                  <Search
-                                    className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 ${
-                                      isEn ? 'left-2' : 'right-2'
-                                    } ${textMuted}`}
-                                  />
-                                  <input
-                                    type="text"
-                                    value={imagicleUserSearchByInstance[w.instanceId] || ''}
-                                    onChange={(e) =>
-                                      setImagicleUserSearchByInstance((prev) => ({
-                                        ...prev,
-                                        [w.instanceId]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder={
-                                      isEn
-                                        ? 'Search user name or extension...'
-                                        : 'جستجوی نام کاربر یا داخلی...'
-                                    }
-                                    className={`w-full ${
-                                      isEn ? 'pl-7 pr-2' : 'pr-7 pl-2'
-                                    } py-1 rounded border text-[11px] outline-none ${
-                                      isLightMode
-                                        ? 'bg-white border-slate-300 text-slate-800'
-                                        : 'bg-slate-900 border-slate-700 text-slate-200'
-                                    }`}
-                                  />
-                                </div>
-                              )}
-                              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto custom-scrollbar pt-0.5">
-                                {filteredUserOptions.map((u) => {
+                              <div className="relative">
+                                <Search
+                                  className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 ${
+                                    isEn ? 'left-2' : 'right-2'
+                                  } ${textMuted}`}
+                                />
+                                <input
+                                  type="text"
+                                  value={imagicleUserSearchByInstance[w.instanceId] || ''}
+                                  onChange={(e) =>
+                                    setImagicleUserSearchByInstance((prev) => ({
+                                      ...prev,
+                                      [w.instanceId]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={
+                                    isEn
+                                      ? 'Search any user, ext, or department across org...'
+                                      : 'جستجوی نام کاربر، داخلی یا واحد در کل سازمان...'
+                                  }
+                                  className={`w-full ${
+                                    isEn ? 'pl-7 pr-2' : 'pr-7 pl-2'
+                                  } py-1 rounded border text-[11px] outline-none ${
+                                    isLightMode
+                                      ? 'bg-white border-slate-300 text-slate-800'
+                                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                                  }`}
+                                />
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto custom-scrollbar pt-0.5">
+                                {filteredUserOptions.slice(0, 120).map((u) => {
                                   const checked = isUserOptChecked(u);
+                                  const showDeptTag =
+                                    Boolean(u.department) &&
+                                    (activeScope !== 'department' ||
+                                      u.department.toLowerCase() !== activeDeptName.toLowerCase());
                                   return (
                                     <button
                                       key={u.primaryExtension || u.key}
@@ -8510,6 +8532,11 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                       {u.primaryExtension && (
                                         <span className="opacity-75 font-mono text-[10px]">
                                           ({u.primaryExtension})
+                                        </span>
+                                      )}
+                                      {showDeptTag && (
+                                        <span className="opacity-70 text-[9px] truncate max-w-[90px]">
+                                          · {u.department}
                                         </span>
                                       )}
                                     </button>

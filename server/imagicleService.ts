@@ -97,6 +97,8 @@ export interface ImagicleUserSummary {
   outboundCalls: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  selfCalls: number;
+  selfDurationSec: number;
   inboundCalls: number;
   internalInboundCalls: number;
   externalInboundCalls: number;
@@ -3484,6 +3486,8 @@ function ensureUserBucket(
       outboundCalls: 0,
       internalOutboundCalls: 0,
       externalOutboundCalls: 0,
+      selfCalls: 0,
+      selfDurationSec: 0,
       inboundCalls: 0,
       internalInboundCalls: 0,
       externalInboundCalls: 0,
@@ -3829,6 +3833,9 @@ function buildAnalyticsSnapshot(params: {
         calleeBucket.totalCalls += 1;
         calleeBucket.totalDurationSec += call.durationSec;
         if (call.durationSec > calleeBucket.maxDurationSec) calleeBucket.maxDurationSec = call.durationSec;
+      } else {
+        callerBucket.selfCalls += 1;
+        callerBucket.selfDurationSec += call.durationSec;
       }
       calleeBucket.inboundCalls += 1;
       if (call.scope === 'internal') calleeBucket.internalInboundCalls += 1;
@@ -5431,6 +5438,8 @@ export async function collectImagicleUserDetail(params: {
   let outboundCalls = 0;
   let internalOutboundCalls = 0;
   let externalOutboundCalls = 0;
+  let selfCalls = 0;
+  let selfDurationSec = 0;
   let inboundCalls = 0;
   let internalInboundCalls = 0;
   let externalInboundCalls = 0;
@@ -5471,6 +5480,10 @@ export async function collectImagicleUserDetail(params: {
       else externalOutboundCalls += 1;
       outboundDurationSec += call.durationSec;
       totalCost += call.cost;
+    }
+    if (isCallerSide && isCalleeSide) {
+      selfCalls += 1;
+      selfDurationSec += call.durationSec;
     }
     if (isCalleeSide || (!isCallerSide && call.direction === 'inbound')) {
       inboundCalls += 1;
@@ -5589,6 +5602,8 @@ export async function collectImagicleUserDetail(params: {
         outboundCalls,
         internalOutboundCalls,
         externalOutboundCalls,
+        selfCalls,
+        selfDurationSec,
         inboundCalls,
         internalInboundCalls,
         externalInboundCalls,
@@ -5616,6 +5631,8 @@ export async function collectImagicleUserDetail(params: {
         outboundCalls,
         internalOutboundCalls,
         externalOutboundCalls,
+        selfCalls,
+        selfDurationSec,
         inboundCalls,
         internalInboundCalls,
         externalInboundCalls,
