@@ -11,6 +11,9 @@ import {
   AdGpoOuLinkItem,
   AdGpoReportResult,
   AdGpoStatusType,
+  AdReportAttributeMeta,
+  AdReportScanResult,
+  AdReportUserRecord,
 } from '../services/api';
 
 export type AdReportExportScope = 'full' | 'filtered';
@@ -1490,3 +1493,344 @@ export function buildAdGpoHtmlReport(params: {
 </body>
 </html>`;
 }
+
+function getUserAttrForHtml(user: AdReportUserRecord, key: string): unknown {
+  if (key in user && key !== 'attributes') {
+    return (user as any)[key];
+  }
+  const low = key.toLowerCase();
+  for (const [k, v] of Object.entries(user)) {
+    if (k !== 'attributes' && k.toLowerCase() === low) return v;
+  }
+  return user.attributes?.[low] ?? '';
+}
+
+function formatCustomCellHtml(
+  val: unknown,
+  meta: AdReportAttributeMeta | undefined,
+  isEn: boolean
+): string {
+  if (meta?.valueType === 'boolean' || typeof val === 'boolean') {
+    const boolVal = Boolean(val);
+    if (meta?.key === 'accountEnabled') {
+      return boolVal
+        ? `<span class="badge b-emerald">${isEn ? 'Enabled' : 'فعال'}</span>`
+        : `<span class="badge b-rose">${isEn ? 'Disabled' : 'غیرفعال'}</span>`;
+    }
+    if (
+      meta?.key === 'passwordNeverExpires' ||
+      meta?.key === 'accountLocked' ||
+      meta?.key === 'passwordExpired' ||
+      meta?.key === 'dontRequirePreauth' ||
+      meta?.key === 'passwordNotRequired' ||
+      meta?.key === 'desKeyOnly'
+    ) {
+      return boolVal
+        ? `<span class="badge b-amber">${isEn ? 'Yes' : 'بله'}</span>`
+        : `<span class="badge b-slate">${isEn ? 'No' : 'خیر'}</span>`;
+    }
+    return boolVal
+      ? `<span class="badge b-indigo">${isEn ? 'Yes' : 'بله'}</span>`
+      : `<span class="muted">${isEn ? 'No' : 'خیر'}</span>`;
+  }
+  if (meta?.valueType === 'date' && typeof val === 'string' && val) {
+    return `<span class="mono">${escapeHtml(fmtDate(val, isEn))}</span>`;
+  }
+  if (Array.isArray(val)) {
+    if (val.length === 0) return '<span class="muted">—</span>';
+    return escapeHtml(val.slice(0, 8).join(', ')) + (val.length > 8 ? ` (+${val.length - 8})` : '');
+  }
+  const str = String(val ?? '').trim();
+  if (!str) return '<span class="muted">—</span>';
+  if (
+    [
+      'samAccountName',
+      'telephoneNumber',
+      'ipPhone',
+      'mobile',
+      'employeeID',
+      'employeeNumber',
+      'userPrincipalName',
+      'mail',
+      'objectSid',
+      'objectGuid',
+      'primaryGroupID',
+    ].includes(meta?.key || '')
+  ) {
+    return `<span class="mono" dir="ltr">${escapeHtml(str)}</span>`;
+  }
+  return escapeHtml(str);
+}
+
+export function buildAdCustomUserHtmlReport(params: {
+  data: AdReportScanResult;
+  users: AdReportUserRecord[];
+  columns: string[];
+  catalogMap: Record<string, AdReportAttributeMeta>;
+  reportTitle: string;
+  scope: AdReportExportScope;
+  filterSummaryText: string;
+  isEn: boolean;
+  isLightMode: boolean;
+}): string {
+  const { data, users, columns, catalogMap, reportTitle, scope, filterSummaryText, isEn, isLightMode } = params;
+  const activeColumns =
+    columns.length > 0
+      ? columns
+      : ['displayName', 'samAccountName', 'department', 'title', 'mail', 'telephoneNumber', 'ipPhone', 'accountEnabled', 'passwordNeverExpires'];
+
+  const head = buildSharedStylesAndHead({
+    title: `${reportTitle} — ${data.connectionInfo.domainName}`,
+    isEn,
+    isLightMode,
+    accentHex: '#059669',
+    accent2Hex: '#0284c7',
+  });
+
+  const deptCountsMap = new Map<string, { total: number; enabled: number; pne: number; noPhone: number }>();
+  for (const u of users) {
+    const key = u.department.trim() || (isEn ? '(No Department)' : '(بدون دپارتمان)');
+    const cur = deptCountsMap.get(key) || { total: 0, enabled: 0, pne: 0, noPhone: 0 };
+    cur.total += 1;
+    if (u.accountEnabled) cur.enabled += 1;
+    if (u.passwordNeverExpires) cur.pne += 1;
+    if (!u.telephoneNumber && !u.ipPhone && !u.mobile) cur.noPhone += 1;
+    deptCountsMap.set(key, cur);
+  }
+  const deptRows = Array.from(deptCountsMap.entries()).sort((a, b) => b[1].total - a[1].total);
+
+  const usersTableRowsHtml = users
+    .map((u, idx) => {
+      const cellsHtml = activeColumns
+        .map((colKey) => {
+          const meta = catalogMap[colKey] || catalogMap[colKey.toLowerCase()];
+          const val = getUserAttrForHtml(u, colKey);
+          return `<td>${formatCustomCellHtml(val, meta, isEn)}</td>`;
+        })
+        .join('');
+
+      const tags = [
+        u.accountEnabled ? 'enabled' : 'disabled',
+        u.accountLocked ? 'locked' : '',
+        u.passwordNeverExpires ? 'never_expires' : '',
+        !u.telephoneNumber && !u.ipPhone ? 'missing_phone' : '',
+        !u.mail ? 'missing_mail' : '',
+        !u.title ? 'missing_title' : '',
+      ]
+        .filter(Boolean)
+        .join(',');
+
+      const searchParts = [
+        u.displayName,
+        u.samAccountName,
+        u.userPrincipalName,
+        u.department,
+        u.title,
+        u.mail,
+        u.telephoneNumber,
+        u.ipPhone,
+        u.mobile,
+        u.ouPath,
+        ...activeColumns.map((k) => String(getUserAttrForHtml(u, k) ?? '')),
+      ];
+
+      return `<tr data-row="1" data-search="${escapeHtml(searchParts.join(' '))}" data-tags="${escapeHtml(tags)}">
+        <td class="mono muted">${idx + 1}</td>
+        ${cellsHtml}
+      </tr>`;
+    })
+    .join('\n');
+
+  const deptTableRowsHtml = deptRows
+    .map(([deptName, stat]) => {
+      const tags = [stat.pne > 0 ? 'never_expires' : '', stat.noPhone > 0 ? 'missing_phone' : '']
+        .filter(Boolean)
+        .join(',');
+      return `<tr data-row="1" data-search="${escapeHtml(deptName)}" data-tags="${escapeHtml(tags)}">
+        <td><strong>${escapeHtml(deptName)}</strong></td>
+        <td class="mono">${stat.total}</td>
+        <td class="mono"><span class="badge b-emerald">${stat.enabled}</span></td>
+        <td class="mono"><span class="badge ${stat.total - stat.enabled > 0 ? 'b-rose' : 'b-slate'}">${stat.total - stat.enabled}</span></td>
+        <td class="mono"><span class="badge ${stat.pne > 0 ? 'b-amber' : 'b-slate'}">${stat.pne}</span></td>
+        <td class="mono"><span class="badge ${stat.noPhone > 0 ? 'b-amber' : 'b-slate'}">${stat.noPhone}</span></td>
+      </tr>`;
+    })
+    .join('\n');
+
+  const enabledMatched = users.filter((u) => u.accountEnabled).length;
+  const pneMatched = users.filter((u) => u.passwordNeverExpires).length;
+  const missingPhoneMatched = users.filter((u) => !u.telephoneNumber && !u.ipPhone).length;
+  const missingMailMatched = users.filter((u) => !u.mail).length;
+
+  return `${head}
+<body>
+  <div class="page-wrap">
+    <header class="hero">
+      <div>
+        <h1>
+          <span>${escapeHtml(reportTitle)}</span>
+          <span class="hero-badge">${
+            scope === 'filtered'
+              ? isEn
+                ? 'Custom Filtered Report'
+                : 'گزارش سفارشی فیلترشده'
+              : isEn
+              ? 'Full Domain AD Report'
+              : 'گزارش کامل کاربران دامین'
+          }</span>
+        </h1>
+        <div class="hero-meta">
+          <span class="hero-chip">${isEn ? 'Domain' : 'دامین'}: <strong>${escapeHtml(data.connectionInfo.domainName)}</strong></span>
+          <span class="hero-chip">DC: <strong class="mono">${escapeHtml(data.connectionInfo.domainController)}</strong></span>
+          <span class="hero-chip">${data.connectionInfo.method.toUpperCase()}:${data.connectionInfo.port}</span>
+          <span class="hero-chip">${isEn ? 'Columns:' : 'ستون‌ها:'} <strong>${activeColumns.length}</strong></span>
+          <span class="hero-chip">${isEn ? 'Generated:' : 'زمان:'} ${escapeHtml(fmtDate(data.collectedAt, isEn))}</span>
+        </div>
+      </div>
+      <div class="hero-actions">
+        <button type="button" class="hero-btn" onclick="window.__toggleTheme()">🌗 ${isEn ? 'Theme' : 'تغییر تم'}</button>
+        <button type="button" class="hero-btn" onclick="window.print()">🖨️ ${isEn ? 'Print / PDF' : 'چاپ / PDF'}</button>
+      </div>
+    </header>
+
+    <div class="scope-banner">
+      <div>
+        <strong>${isEn ? 'Active Criteria & Scope:' : 'شرایط و فیلترهای گزارش:'}</strong>
+        <span class="badge ${scope === 'filtered' ? 'b-amber' : 'b-emerald'}">${
+          scope === 'filtered'
+            ? isEn
+              ? `Filtered (${users.length} / ${data.summary.totalUsersScanned})`
+              : `فیلترشده (${users.length} از ${data.summary.totalUsersScanned})`
+            : isEn
+            ? `All Scanned (${users.length})`
+            : `کل کاربران (${users.length})`
+        }</span>
+        <span class="muted" style="margin-inline-start:8px;">${escapeHtml(filterSummaryText)}</span>
+      </div>
+      <div class="muted">${isEn ? 'Records:' : 'تعداد رکورد:'} <strong>${users.length}</strong></div>
+    </div>
+
+    <section class="kpi-grid">
+      <button type="button" class="kpi-card" style="--kpi-accent:#0284c7;" data-jump="users" data-quick="all">
+        <div class="kpi-lbl">${isEn ? 'Exported Users' : 'کاربران خروجی'}</div>
+        <div class="kpi-val">${users.length}</div>
+        <div class="kpi-sub">${enabledMatched} ${isEn ? 'enabled' : 'فعال'} • ${users.length - enabledMatched} ${isEn ? 'disabled' : 'غیرفعال'}</div>
+      </button>
+      <button type="button" class="kpi-card" style="--kpi-accent:#10b981;" data-jump="departments" data-quick="all">
+        <div class="kpi-lbl">${isEn ? 'Departments' : 'دپارتمان‌ها'}</div>
+        <div class="kpi-val">${deptRows.length}</div>
+        <div class="kpi-sub">${isEn ? 'Distinct departments' : 'دپارتمان یکتا'}</div>
+      </button>
+      <button type="button" class="kpi-card" style="--kpi-accent:#f59e0b;" data-jump="users" data-quick="never_expires">
+        <div class="kpi-lbl">${isEn ? 'Password Never Expires' : 'رمز بدون انقضا'}</div>
+        <div class="kpi-val">${pneMatched}</div>
+        <div class="kpi-sub">${isEn ? 'UAC 0x10000 Flag' : 'پرچم DONT_EXPIRE_PASSWORD'}</div>
+      </button>
+      <button type="button" class="kpi-card" style="--kpi-accent:#6366f1;" data-jump="users" data-quick="missing_phone">
+        <div class="kpi-lbl">${isEn ? 'Missing Phone / Ext' : 'فاقد تلفن / داخلی'}</div>
+        <div class="kpi-val">${missingPhoneMatched}</div>
+        <div class="kpi-sub">${isEn ? 'No telephoneNumber & ipPhone' : 'بدون شماره تلفن و داخلی'}</div>
+      </button>
+      <button type="button" class="kpi-card" style="--kpi-accent:#e11d48;" data-jump="users" data-quick="missing_mail">
+        <div class="kpi-lbl">${isEn ? 'Missing Email' : 'فاقد ایمیل'}</div>
+        <div class="kpi-val">${missingMailMatched}</div>
+        <div class="kpi-sub">${isEn ? 'Empty mail attribute' : 'فیلد mail خالی'}</div>
+      </button>
+    </section>
+
+    <div class="toolbar" id="reportToolbar">
+      <div class="tabs-row">
+        <button type="button" class="tab-btn active" data-sec="users">
+          <span>${isEn ? 'Users & Extracted Attributes' : 'کاربران و ویژگی‌های استخراج‌شده'}</span>
+          <span class="tab-cnt">${users.length}</span>
+        </button>
+        <button type="button" class="tab-btn" data-sec="departments">
+          <span>${isEn ? 'Department Breakdown' : 'خلاصه تفکیک دپارتمان‌ها'}</span>
+          <span class="tab-cnt">${deptRows.length}</span>
+        </button>
+      </div>
+      <div class="controls-row">
+        <div class="search-box">
+          <input type="search" id="reportSearch" class="search-input" placeholder="${
+            isEn
+              ? 'Live search name, username, department, phone, extension, email...'
+              : 'جستجوی زنده نام، نام کاربری، دپارتمان، تلفن، داخلی، ایمیل و سایر فیلدها...'
+          }" />
+        </div>
+        <div class="filter-group">
+          <select id="reportQuickFilter" class="filter-select">
+            <option value="all">${isEn ? 'All Records' : 'همه موارد'}</option>
+            <option value="enabled">${isEn ? 'Enabled Only' : 'فقط فعال'}</option>
+            <option value="disabled">${isEn ? 'Disabled Only' : 'فقط غیرفعال'}</option>
+            <option value="never_expires">${isEn ? 'Password Never Expires' : 'رمز بدون انقضا'}</option>
+            <option value="missing_phone">${isEn ? 'Missing Phone & Ext' : 'فاقد تلفن و داخلی'}</option>
+            <option value="missing_mail">${isEn ? 'Missing Email' : 'فاقد ایمیل'}</option>
+            <option value="missing_title">${isEn ? 'Missing Job Title' : 'فاقد سمت سازمانی'}</option>
+          </select>
+          <button type="button" id="resetFiltersBtn" class="btn-reset">${isEn ? 'Reset' : 'بازنشانی'}</button>
+          <span id="visibleRowCount" class="count-pill">0 / 0</span>
+        </div>
+      </div>
+    </div>
+
+    <section class="panel section-pane active" data-sec="users">
+      <div class="panel-head">
+        <h2 class="panel-title">${isEn ? 'Active Directory Users Report' : 'جدول گزارش کاربران اکتیو دایرکتوری'}</h2>
+        <span class="count-pill">${users.length}</span>
+      </div>
+      ${
+        users.length === 0
+          ? `<div class="empty-msg">${isEn ? 'No users matched your report criteria.' : 'هیچ کاربری مطابق شرایط گزارش یافت نشد.'}</div>`
+          : `<div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th>#</th>
+                  ${activeColumns
+                    .map((colKey) => {
+                      const meta = catalogMap[colKey] || catalogMap[colKey.toLowerCase()];
+                      const lbl = meta ? (isEn ? meta.labelEn : meta.labelFa) : colKey;
+                      return `<th>${escapeHtml(lbl)}</th>`;
+                    })
+                    .join('')}
+                </tr></thead>
+                <tbody>${usersTableRowsHtml}</tbody>
+              </table>
+              <div class="empty-msg dynamic-empty" style="display:none;">${
+                isEn ? 'No users match the current search or quick filter.' : 'هیچ کاربری مطابق با جستجو یا فیلتر سریع یافت نشد.'
+              }</div>
+            </div>`
+      }
+    </section>
+
+    <section class="panel section-pane" data-sec="departments">
+      <div class="panel-head">
+        <h2 class="panel-title">${isEn ? 'Department Summary Breakdown' : 'خلاصه وضعیت بر اساس دپارتمان'}</h2>
+        <span class="count-pill">${deptRows.length}</span>
+      </div>
+      ${
+        deptRows.length === 0
+          ? `<div class="empty-msg">${isEn ? 'No department records available.' : 'دپارتمانی یافت نشد.'}</div>`
+          : `<div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th>${isEn ? 'Department' : 'دپارتمان'}</th>
+                  <th>${isEn ? 'Total Users' : 'کل کاربران'}</th>
+                  <th>${isEn ? 'Enabled' : 'فعال'}</th>
+                  <th>${isEn ? 'Disabled' : 'غیرفعال'}</th>
+                  <th>${isEn ? 'Never Expires' : 'رمز بدون انقضا'}</th>
+                  <th>${isEn ? 'Missing Phone' : 'فاقد تلفن/موبایل'}</th>
+                </tr></thead>
+                <tbody>${deptTableRowsHtml}</tbody>
+              </table>
+              <div class="empty-msg dynamic-empty" style="display:none;">${
+                isEn ? 'No departments match filter.' : 'دپارتمانی یافت نشد.'
+              }</div>
+            </div>`
+      }
+    </section>
+  </div>
+  ${buildInteractiveReportScript('users')}
+</body>
+</html>`;
+}
+

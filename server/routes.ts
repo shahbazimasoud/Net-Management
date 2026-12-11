@@ -212,6 +212,11 @@ import {
   AdComputersConnectionInput,
 } from './helpdeskAdComputersService';
 import {
+  AD_USER_REPORT_ATTRIBUTES,
+  AdReportScanInput,
+  collectAdCustomUserReport,
+} from './helpdeskAdReportService';
+import {
   checkFortigateMonitorRateLimit,
   collectFortigateInterfaceTrafficHistory,
   collectFortigateMonitorSnapshot,
@@ -8690,6 +8695,7 @@ async function resolveHelpdeskAuth(
     | 'ad_investigator'
     | 'ad_gpo'
     | 'ad_computers'
+    | 'ad_report'
     | 'manageengine_sdp'
     | 'manageengine_assets'
     | 'manageengine_any'
@@ -8799,6 +8805,11 @@ async function resolveHelpdeskAuth(
     (effectivePolicy?.canViewHelpdeskGroups !== undefined
       ? effectivePolicy.canViewHelpdeskGroups === true
       : canView && effectivePolicy?.canInspectHelpdeskDomainUsers === true);
+  const canAdReport =
+    hasFullHelpdeskAccess ||
+    ((effectivePolicy as any)?.canViewHelpdeskAdReport !== undefined
+      ? (effectivePolicy as any).canViewHelpdeskAdReport === true
+      : canAdUsers || canAdGroups || (effectivePolicy as any)?.canViewHelpdeskAdAudit === true);
   const canAdAudit =
     hasFullHelpdeskAccess ||
     ((effectivePolicy as any)?.canViewHelpdeskAdAudit !== undefined
@@ -8887,6 +8898,7 @@ async function resolveHelpdeskAuth(
     canView ||
     canAdUsers ||
     canAdGroups ||
+    canAdReport ||
     canSwitchLocator ||
     canFortigate ||
     canFortigateMonitor ||
@@ -9057,6 +9069,8 @@ async function resolveHelpdeskAuth(
       ? canAdGpo
       : requiredPerm === 'ad_computers'
       ? canAdComputers
+      : requiredPerm === 'ad_report'
+      ? canAdReport
       : requiredPerm === 'manageengine_sdp'
       ? canManageEngineSdp
       : requiredPerm === 'manageengine_assets'
@@ -9361,6 +9375,10 @@ async function resolveHelpdeskAuth(
         en: 'Access denied: Your policy does not permit accessing Active Directory Computer Reports (canViewHelpdeskAdComputers).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده صفحه گزارش کامپیوترهای اکتیو دایرکتوری (canViewHelpdeskAdComputers) است.',
       },
+      ad_report: {
+        en: 'Access denied: Your policy does not permit accessing Active Directory Report (canViewHelpdeskAdReport).',
+        fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز دسترسی به صفحه گزارش‌ساز اکتیو دایرکتوری (canViewHelpdeskAdReport) است.',
+      },
       manageengine_sdp: {
         en: 'Access denied: Your policy does not permit accessing ManageEngine Ticketing (canViewManageEngineSdp).',
         fa: 'عدم دسترسی: پالیسی دسترسی شما فاقد مجوز مشاهده بخش ManageEngine تیکتینگ (canViewManageEngineSdp) است.',
@@ -9525,6 +9543,7 @@ async function resolveHelpdeskAuth(
       canViewHelpdesk: canView,
       canViewHelpdeskUsers: canAdUsers,
       canViewHelpdeskGroups: canAdGroups,
+      canViewHelpdeskAdReport: canAdReport,
       canViewHelpdeskAdAudit: canAdAudit,
       canViewHelpdeskAdInvestigator: canAdInvestigator,
       canViewHelpdeskAdGpo: canAdGpo,
@@ -15324,6 +15343,191 @@ apiRouter.post('/helpdesk/ad-computers/report', async (req: Request, res: Respon
       success: false,
       error: msg,
       errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// ============================================================================
+// CUSTOM ACTIVE DIRECTORY REPORT BUILDER & SAVED TEMPLATES (POSTGRES RBAC)
+// ============================================================================
+
+function extractAdReportScanInput(body: any): AdReportScanInput {
+  const rawLdap = String(body?.ldapProtocol || 'auto').trim().toLowerCase();
+  const ldapProtocol: 'auto' | 'ldaps' | 'ldap' =
+    rawLdap === 'ldaps' || rawLdap === 'ldap' ? rawLdap : 'auto';
+  return {
+    domainController: body?.domainController ? String(body.domainController).trim() : undefined,
+    ldapProtocol,
+    adminUsername: String(body?.adminUsername || '').trim(),
+    adminPassword: String(body?.adminPassword || ''),
+    extraAttributes: Array.isArray(body?.extraAttributes)
+      ? body.extraAttributes.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : undefined,
+    includeAllSchemaAttributes: body?.includeAllSchemaAttributes === true,
+    excludeComputerAccounts: body?.excludeComputerAccounts !== false,
+    excludeSystemAccounts: body?.excludeSystemAccounts === true,
+    querySpec: body?.querySpec && typeof body.querySpec === 'object' ? body.querySpec : undefined,
+  };
+}
+
+// POST /helpdesk/ad-report/scan - Live AD user & attribute extraction scan
+apiRouter.post('/helpdesk/ad-report/scan', async (req: Request, res: Response) => {
+  let actorName = 'system';
+  let actorRole = 'user';
+  let clientIp = req.ip || '';
+  let targetDc = '';
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'ad_report');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    actorName = auth.actorName;
+    actorRole = auth.actorRole;
+    clientIp = auth.clientIp;
+
+    const input = extractAdReportScanInput(req.body);
+    targetDc = input.domainController || '';
+
+    const data = await collectAdCustomUserReport(input);
+    await addPortalAuditLog({
+      category: 'helpdesk',
+      action: 'helpdesk_ad_report_scan',
+      title: `گزارش‌ساز سفارشی اکتیو دایرکتوری (${data.connectionInfo.domainName})`,
+      title_en: `Custom AD Report Scan (${data.connectionInfo.domainName})`,
+      details: `کاربران بررسی‌شده: ${data.summary.totalUsersScanned} | دپارتمان‌ها: ${data.summary.departmentsCount} | بدون انقضا: ${data.summary.passwordNeverExpiresCount}`,
+      details_en: `Scanned ${data.summary.totalUsersScanned} AD user(s) via ${data.connectionInfo.domainController} across ${data.summary.departmentsCount} department(s).`,
+      userName: actorName,
+      userRole: actorRole,
+      status: 'success',
+      severity: 'info',
+      target: {
+        type: 'ad_domain',
+        name: data.connectionInfo.domainName || data.connectionInfo.domainController,
+        metadata: {
+          domainController: data.connectionInfo.domainController,
+          authSource: data.authSource,
+          totalUsersScanned: data.summary.totalUsersScanned,
+          matchedUsersCount: data.summary.matchedUsersCount,
+          includeAllSchemaAttributes: data.connectionInfo.includeAllSchemaAttributes,
+        },
+      },
+      clientIp,
+    }).catch(() => {});
+
+    return res.json({ success: true, data });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Active Directory Report scan failed');
+    await logHelpdeskErrorAudit({
+      actorName,
+      actorRole,
+      clientIp,
+      action: 'helpdesk_ad_report_scan_failed',
+      title: 'خطا در اجرای گزارش‌ساز اکتیو دایرکتوری',
+      title_en: 'AD Custom Report Scan Failed',
+      targetIp: targetDc || 'AD Domain',
+      errorMsg: msg,
+      metadata: { domainController: targetDc },
+    }).catch(() => {});
+    if (res.headersSent) return;
+    const statusCode =
+      typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : /not configured|required|invalid/i.test(msg)
+        ? 400
+        : 502;
+    return res.status(statusCode).json({
+      success: false,
+      error: msg,
+      errorFa: err?.reasonFa || msg,
+    });
+  }
+});
+
+// GET /helpdesk/ad-report/presets - Load saved custom AD report presets for current user
+apiRouter.get('/helpdesk/ad-report/presets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'ad_report');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const baseKey = resolveHomeDashboardUserKey(auth.user);
+    const storeKey = baseKey ? `ad_report_presets:${baseKey}` : '';
+    const saved = storeKey ? await getUserDashboardLayoutFromDb(storeKey) : null;
+    const presets = Array.isArray(saved?.presets) ? saved.presets : [];
+    return res.json({
+      success: true,
+      presets,
+      defaultCatalogCount: AD_USER_REPORT_ATTRIBUTES.length,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: String(err?.message || 'Failed to load AD report presets'),
+      errorFa: String(err?.message || 'خطا در بارگذاری قالب‌های گزارش اکتیو دایرکتوری'),
+    });
+  }
+});
+
+// PUT /helpdesk/ad-report/presets - Persist custom AD report presets in PostgreSQL
+apiRouter.put('/helpdesk/ad-report/presets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'ad_report');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const baseKey = resolveHomeDashboardUserKey(auth.user);
+    const storeKey = baseKey ? `ad_report_presets:${baseKey}` : '';
+    if (!storeKey) {
+      return res.status(400).json({
+        success: false,
+        error: 'Unable to resolve user key for report presets.',
+        errorFa: 'شناسه کاربر برای ذخیره قالب گزارش یافت نشد.',
+      });
+    }
+    const rawPresets = Array.isArray(req.body?.presets) ? req.body.presets.slice(0, 60) : [];
+    const cleanPresets = rawPresets
+      .filter((p: any) => p && typeof p.id === 'string' && typeof p.name === 'string' && p.name.trim())
+      .map((p: any) => ({
+        id: String(p.id).slice(0, 80),
+        name: String(p.name).trim().slice(0, 120),
+        description: String(p.description || '').trim().slice(0, 300),
+        departments: Array.isArray(p.departments) ? p.departments.map((d: any) => String(d)).slice(0, 100) : [],
+        ous: Array.isArray(p.ous) ? p.ous.map((o: any) => String(o)).slice(0, 100) : [],
+        accountStatus:
+          p.accountStatus === 'enabled' || p.accountStatus === 'disabled' || p.accountStatus === 'locked'
+            ? p.accountStatus
+            : 'all',
+        filterLogic: p.filterLogic === 'OR' ? 'OR' : 'AND',
+        rules: Array.isArray(p.rules)
+          ? p.rules
+              .filter((r: any) => r && typeof r.attribute === 'string' && typeof r.operator === 'string')
+              .slice(0, 30)
+              .map((r: any) => ({
+                id: String(r.id || ''),
+                attribute: String(r.attribute).slice(0, 80),
+                operator: String(r.operator).slice(0, 32),
+                value: r.value !== undefined ? String(r.value).slice(0, 200) : '',
+              }))
+          : [],
+        columns: Array.isArray(p.columns)
+          ? p.columns.map((c: any) => String(c)).filter(Boolean).slice(0, 80)
+          : [],
+        extraAttributes: Array.isArray(p.extraAttributes)
+          ? p.extraAttributes.map((c: any) => String(c)).filter(Boolean).slice(0, 40)
+          : [],
+        updatedAt: String(p.updatedAt || new Date().toISOString()),
+      }));
+
+    await saveUserDashboardLayoutInDb(storeKey, {
+      presets: cleanPresets,
+      updatedAt: new Date().toISOString(),
+    });
+    return res.json({ success: true, presets: cleanPresets });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: String(err?.message || 'Failed to save AD report presets'),
+      errorFa: String(err?.message || 'خطا در ذخیره قالب گزارش اکتیو دایرکتوری'),
     });
   }
 });

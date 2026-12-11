@@ -422,6 +422,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       canViewHelpdesk: false,
       canViewHelpdeskUsers: false,
       canViewHelpdeskGroups: false,
+      canViewHelpdeskAdReport: false,
       canViewHelpdeskAdAudit: false,
       canViewHelpdeskAdInvestigator: false,
       canViewHelpdeskAdGpo: false,
@@ -874,6 +875,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     if (policy.canViewHelpdesk === true) count++;
     if (policy.canViewHelpdeskUsers === true) count++;
     if (policy.canViewHelpdeskGroups === true) count++;
+    if (policy.canViewHelpdeskAdReport === true) count++;
     if (policy.canViewHelpdeskAdAudit === true) count++;
     if (policy.canViewHelpdeskAdInvestigator === true) count++;
     if (policy.canViewHelpdeskAdGpo === true) count++;
@@ -1160,6 +1162,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
     const hasEndpoint = isSuper || Boolean(policy.canViewHelpdesk);
     const hasAdUser = isSuper || Boolean(policy.canViewHelpdeskUsers);
     const hasAdGroup = isSuper || Boolean(policy.canViewHelpdeskGroups);
+    const hasAdReport = isSuper || Boolean(policy.canViewHelpdeskAdReport);
     const hasAdAudit = isSuper || Boolean(policy.canViewHelpdeskAdAudit);
     const hasAdInvestigator = isSuper || Boolean(policy.canViewHelpdeskAdInvestigator);
     const hasAdGpo = isSuper || Boolean(policy.canViewHelpdeskAdGpo);
@@ -1180,6 +1183,7 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
       !hasEndpoint &&
       !hasAdUser &&
       !hasAdGroup &&
+      !hasAdReport &&
       !hasAdAudit &&
       !hasAdInvestigator &&
       !hasAdGpo &&
@@ -1262,6 +1266,13 @@ export const AccessControlTab: React.FC<AccessControlTabProps> = ({
               isLight ? 'bg-indigo-100 text-indigo-800' : 'bg-indigo-500/20 text-indigo-300'
             }`}>
               AD-G
+            </span>
+          )}
+          {hasAdReport && (
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
+              isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+            }`}>
+              AD-Rep
             </span>
           )}
           {hasAdAudit && (

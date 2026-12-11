@@ -12,6 +12,7 @@ import {
   patchHelpdeskGroupRamSnapshot,
   wipeHelpdeskGroupRamOnLogout,
 } from './services/helpdeskGroupRamSession';
+import { wipeHelpdeskAdReportRamOnLogout } from './services/helpdeskAdReportRamSession';
 import { wipeHelpdeskAdAuditRamOnLogout } from './services/helpdeskAdAuditRamSession';
 import {
   handoffAndInvestigateFromAdAudit,
@@ -68,6 +69,7 @@ const SslCertificatesView = lazyWithRetry(() => import('./components/licenses/Ss
 const HelpDeskView = lazyWithRetry(() => import('./components/HelpDeskView'), 'HelpDeskView');
 const HelpDeskUsersView = lazyWithRetry(() => import('./components/HelpDeskUsersView'), 'HelpDeskUsersView');
 const HelpDeskGroupsView = lazyWithRetry(() => import('./components/HelpDeskGroupsView'), 'HelpDeskGroupsView');
+const HelpDeskAdReportView = lazyWithRetry(() => import('./components/HelpDeskAdReportView'), 'HelpDeskAdReportView');
 const HelpDeskAdAuditView = lazyWithRetry(() => import('./components/HelpDeskAdAuditView'), 'HelpDeskAdAuditView');
 const HelpDeskAdInvestigatorView = lazyWithRetry(() => import('./components/HelpDeskAdInvestigatorView'), 'HelpDeskAdInvestigatorView');
 const HelpDeskAdGpoView = lazyWithRetry(() => import('./components/HelpDeskAdGpoView'), 'HelpDeskAdGpoView');
@@ -189,6 +191,7 @@ const TAB_PRELOADERS: Partial<Record<ActiveTab, () => Promise<any>>> = {
   helpdesk: () => HelpDeskView.preload(),
   'helpdesk-users': () => HelpDeskUsersView.preload(),
   'helpdesk-groups': () => HelpDeskGroupsView.preload(),
+  'helpdesk-ad-report': () => HelpDeskAdReportView.preload(),
   'helpdesk-ad-audit': () => HelpDeskAdAuditView.preload(),
   'helpdesk-ad-investigator': () => HelpDeskAdInvestigatorView.preload(),
   'helpdesk-ad-gpo': () => HelpDeskAdGpoView.preload(),
@@ -641,6 +644,7 @@ export default function App() {
         'helpdesk',
         'helpdesk-users',
         'helpdesk-groups',
+        'helpdesk-ad-report',
         'helpdesk-ad-audit',
         'helpdesk-ad-investigator',
         'helpdesk-ad-gpo',
@@ -960,6 +964,7 @@ export default function App() {
       wipeHelpdeskRamOnLogout();
       wipeHelpdeskUserRamOnLogout();
       wipeHelpdeskGroupRamOnLogout();
+      wipeHelpdeskAdReportRamOnLogout();
       wipeHelpdeskAdAuditRamOnLogout();
       wipeHelpdeskAdInvestigatorRamOnLogout();
       wipeHelpdeskAdGpoRamOnLogout();
@@ -2625,6 +2630,27 @@ export default function App() {
                 currentUser={user}
                 onNavigateToEndpointHelpdesk={() => setActiveTab('helpdesk')}
                 onNavigateToUserHelpdesk={() => setActiveTab('helpdesk-users')}
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('helpdesk-ad-report') && (
+            <div className={activeTab === 'helpdesk-ad-report' ? 'contents' : 'hidden'}>
+              <HelpDeskAdReportView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToUserHelpdesk={
+                  isTabAllowed('helpdesk-users', effectivePolicy, user)
+                    ? (username) => {
+                        if (username) {
+                          patchHelpdeskUserRamSnapshot({ targetUsername: username });
+                        }
+                        setActiveTab('helpdesk-users');
+                      }
+                    : undefined
+                }
               />
             </div>
           )}

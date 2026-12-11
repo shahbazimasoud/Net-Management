@@ -248,6 +248,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
             (initialPolicy.priority || 0) >= 100 ||
             (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
         ),
+      canViewHelpdeskAdReport:
+        initialPolicy.canViewHelpdeskAdReport ??
+        Boolean(
+          initialPolicy.id === 'policy-super-admin' ||
+            (initialPolicy.priority || 0) >= 100 ||
+            initialPolicy.canViewHelpdeskUsers ||
+            initialPolicy.canViewHelpdeskGroups ||
+            initialPolicy.canViewHelpdeskAdAudit ||
+            (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+        ),
       canViewHelpdeskAdAudit:
         initialPolicy.canViewHelpdeskAdAudit ??
         Boolean(
@@ -902,6 +912,16 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
           Boolean(
             initialPolicy.id === 'policy-super-admin' ||
               (initialPolicy.priority || 0) >= 100 ||
+              (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
+          ),
+        canViewHelpdeskAdReport:
+          initialPolicy.canViewHelpdeskAdReport ??
+          Boolean(
+            initialPolicy.id === 'policy-super-admin' ||
+              (initialPolicy.priority || 0) >= 100 ||
+              initialPolicy.canViewHelpdeskUsers ||
+              initialPolicy.canViewHelpdeskGroups ||
+              initialPolicy.canViewHelpdeskAdAudit ||
               (initialPolicy.canViewHelpdesk && initialPolicy.canInspectHelpdeskDomainUsers)
           ),
         canViewHelpdeskAdAudit:
@@ -2166,6 +2186,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdesk: enabled,
         canViewHelpdeskUsers: enabled,
         canViewHelpdeskGroups: enabled,
+        canViewHelpdeskAdReport: enabled,
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
         canViewHelpdeskAdGpo: enabled,
@@ -2288,6 +2309,7 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
         canViewHelpdesk: enabled,
         canViewHelpdeskUsers: enabled,
         canViewHelpdeskGroups: enabled,
+        canViewHelpdeskAdReport: enabled,
         canViewHelpdeskAdAudit: enabled,
         canViewHelpdeskAdInvestigator: enabled,
         canViewHelpdeskAdGpo: enabled,
@@ -4703,6 +4725,20 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyNeededFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به صورت مستقل از پشتیبانی ایستگاه‌های کاری کنترل می‌کند.',
                         practicalExampleEn: 'Enable for AD Support Engineers, Security Auditors, and Administrators',
                         practicalExampleFa: 'برای مهندسان AD، ممیزان امنیت و مدیران زیرساخت فعال شود',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdReport',
+                        labelEn: 'HelpDesk (Active Directory Report)',
+                        labelFa: 'هلپ‌دسک: گزارش‌ساز سفارشی اکتیو دایرکتوری (Active Directory Report)',
+                        descEn: 'Custom AD user & department attribute report builder (Never Expires, phones/extensions, emails, titles, all schema fields & HTML/CSV export)',
+                        descFa: 'گزارش‌ساز سفارشی ویژگی‌های کاربران AD و دپارتمان‌ها (رمز بدون انقضا، تلفن/داخلی، ایمیل، سمت و خروجی HTML)',
+                        icon: FileText,
+                        whatIsItEn: 'Controls sidebar visibility and backend API authorization for the Active Directory Report custom query and attribute extraction workspace.',
+                        whatIsItFa: 'مجوز مشاهده و استعلام در صفحه گزارش‌ساز سفارشی Active Directory Report در زیرمنوی هلپ‌دسک.',
+                        whyNeededEn: 'Lets administrators decide which HelpDesk agents, HR/IT auditors, or team leads can query domain user attributes and export directories.',
+                        whyNeededFa: 'به ادمین امکان می‌دهد مشخص کند کدام کاربران اجازه استخراج گزارش‌های سفارشی ویژگی‌های کاربران اکتیو دایرکتوری و دریافت خروجی را داشته باشند.',
+                        practicalExampleEn: 'Enable for AD Engineers, HelpDesk Leads, Security Auditors, and Administrators',
+                        practicalExampleFa: 'برای مهندسان AD، سرپرستان هلپ‌دسک، ممیزان و مدیران سیستم فعال شود',
                       },
                       {
                         key: 'canViewHelpdeskAdAudit',
@@ -10467,6 +10503,19 @@ export const AccessPolicyModal: React.FC<AccessPolicyModalProps> = ({
                         whyFa: 'دسترسی بررسی و ممیزی گروه‌های دامین را به‌صورت مجزا کنترل می‌کند.',
                         example: 'Enabled for AD Engineers, Security Auditors & Administrators',
                         exampleFa: 'فعال برای مهندسان AD، ممیزان امنیت و مدیران سیستم',
+                      },
+                      {
+                        key: 'canViewHelpdeskAdReport',
+                        labelEn: 'HelpDesk: Active Directory Report',
+                        labelFa: 'هلپ‌دسک: گزارش‌ساز اکتیو دایرکتوری (Active Directory Report)',
+                        descEn: 'Custom AD user attributes, departments, PasswordNeverExpires, phones, extensions & styled HTML export',
+                        descFa: 'استخراج سفارشی ویژگی‌های کاربران، دپارتمان، رمز بدون انقضا، تلفن/داخلی و خروجی HTML',
+                        what: 'Controls visibility and backend authorization for the custom Active Directory Report sub-page under HelpDesk.',
+                        whatFa: 'مجوز دسترسی و اجرای گزارش‌ساز سفارشی کاربران و اتریبیوت‌های اکتیو دایرکتوری.',
+                        why: 'Allows controlling who can inspect all user attributes, phone/extension directories, and security flags across departments.',
+                        whyFa: 'امکان کنترل دسترسی به گزارش‌گیری جامع از فیلدهای کاربران و خروجی اطلاعات پرسنل و امنیتی AD را فراهم می‌کند.',
+                        example: 'Enabled for AD Engineers, HelpDesk Leads, Auditors & Administrators',
+                        exampleFa: 'فعال برای مهندسان AD، سرپرستان هلپ‌دسک و ممیزان',
                       },
                       {
                         key: 'canViewHelpdeskAdAudit',

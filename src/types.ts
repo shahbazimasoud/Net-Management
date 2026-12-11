@@ -1068,6 +1068,7 @@ export interface AccessPolicy {
   canViewHelpdesk?: boolean;
   canViewHelpdeskUsers?: boolean;
   canViewHelpdeskGroups?: boolean;
+  canViewHelpdeskAdReport?: boolean;
   canViewHelpdeskAdAudit?: boolean;
   canViewHelpdeskAdInvestigator?: boolean;
   canViewHelpdeskAdGpo?: boolean;

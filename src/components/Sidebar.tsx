@@ -39,6 +39,7 @@ import {
   Boxes,
   Waypoints,
   PhoneCall,
+  FileSpreadsheet,
   X
 } from 'lucide-react';
 import { useLanguage } from '../i18n';
@@ -89,6 +90,7 @@ export type ActiveTab =
   | 'helpdesk'
   | 'helpdesk-users'
   | 'helpdesk-groups'
+  | 'helpdesk-ad-report'
   | 'helpdesk-ad-audit'
   | 'helpdesk-ad-investigator'
   | 'helpdesk-ad-gpo'
@@ -393,6 +395,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_groups',
           icon: Users,
           badge: 'Group',
+        },
+        {
+          id: 'helpdesk-ad-report',
+          labelKey: 'tab_helpdesk_ad_report',
+          icon: FileSpreadsheet,
+          badge: 'Report',
         },
         {
           id: 'helpdesk-switch-locator',

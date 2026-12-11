@@ -851,6 +851,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
+    canViewHelpdeskAdReport: true,
     canViewHelpdeskSwitchLocator: true,
     canViewHelpdeskFortigate: true,
     canViewHelpdeskFortigateMonitor: true,
@@ -1000,6 +1001,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
+    canViewHelpdeskAdReport: false,
     canViewHelpdeskSwitchLocator: false,
     canViewHelpdeskFortigate: false,
     canViewHelpdeskFortigateMonitor: false,
@@ -1149,6 +1151,7 @@ export const DEFAULT_ACCESS_POLICIES = [
     canViewHelpdesk: true,
     canViewHelpdeskUsers: true,
     canViewHelpdeskGroups: true,
+    canViewHelpdeskAdReport: true,
     canViewHelpdeskAdAudit: true,
     canViewHelpdeskAdInvestigator: true,
     canViewHelpdeskAdGpo: true,
@@ -2423,6 +2426,18 @@ async function syncFallbackToPostgres(client: PoolClient, initialData: FallbackS
         const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
         pData.canViewHelpdeskGroups =
           isSuper || isHelpdesk || (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
+        changed = true;
+      }
+      if (pData.canViewHelpdeskAdReport === undefined) {
+        const isSuper = r.id === 'policy-super-admin' || (r.priority || 0) >= 100;
+        const isHelpdesk = r.id === 'policy-helpdesk' || r.id === 'policy-helpdesk-tech';
+        pData.canViewHelpdeskAdReport =
+          isSuper ||
+          isHelpdesk ||
+          Boolean(pData.canViewHelpdeskUsers) ||
+          Boolean(pData.canViewHelpdeskGroups) ||
+          Boolean(pData.canViewHelpdeskAdAudit) ||
+          (Boolean(pData.canViewHelpdesk) && Boolean(pData.canInspectHelpdeskDomainUsers));
         changed = true;
       }
       if (pData.canViewHomeDashboard === undefined) {
@@ -6166,6 +6181,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdesk: false,
       canViewHelpdeskUsers: false,
       canViewHelpdeskGroups: false,
+      canViewHelpdeskAdReport: false,
       canViewHelpdeskAdAudit: false,
       canViewHelpdeskAdInvestigator: false,
       canViewHelpdeskAdGpo: false,
@@ -6591,6 +6607,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
       canViewHelpdesk: true,
       canViewHelpdeskUsers: true,
       canViewHelpdeskGroups: true,
+      canViewHelpdeskAdReport: true,
       canViewHelpdeskAdAudit: true,
       canViewHelpdeskAdInvestigator: true,
       canViewHelpdeskAdGpo: true,
@@ -6777,6 +6794,7 @@ export async function getEffectivePolicyForUser(userOrId: any): Promise<any> {
     canViewHelpdesk: false,
     canViewHelpdeskUsers: false,
     canViewHelpdeskGroups: false,
+    canViewHelpdeskAdReport: false,
     canViewHelpdeskAdAudit: false,
     canViewHelpdeskAdInvestigator: false,
     canViewHelpdeskAdGpo: false,

@@ -1217,6 +1217,7 @@ export async function fetchHelpdeskStatus(): Promise<{
     canViewHelpdesk: boolean;
     canViewHelpdeskUsers?: boolean;
     canViewHelpdeskGroups?: boolean;
+    canViewHelpdeskAdReport?: boolean;
     canViewHelpdeskAdAudit?: boolean;
     canViewHelpdeskAdInvestigator?: boolean;
     canViewHelpdeskAdGpo?: boolean;
@@ -15224,6 +15225,281 @@ export async function runAdComputersReport(
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Active Directory Computer report failed');
+  }
+  return res.json();
+}
+
+export type AdReportAttributeCategory =
+  | 'identity'
+  | 'organization'
+  | 'contact'
+  | 'security'
+  | 'lifecycle'
+  | 'location'
+  | 'profile'
+  | 'extensions'
+  | 'custom';
+
+export type AdReportAttributeValueType = 'string' | 'boolean' | 'number' | 'date' | 'list';
+
+export interface AdReportAttributeMeta {
+  key: string;
+  ldapName?: string;
+  labelEn: string;
+  labelFa: string;
+  category: AdReportAttributeCategory;
+  valueType: AdReportAttributeValueType;
+  defaultSelected?: boolean;
+  isComputed?: boolean;
+}
+
+export type AdReportRuleOperator =
+  | 'exists'
+  | 'missing'
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'starts_with'
+  | 'is_true'
+  | 'is_false'
+  | 'gt'
+  | 'lt';
+
+export interface AdReportFilterRule {
+  id: string;
+  attribute: string;
+  operator: AdReportRuleOperator;
+  value?: string;
+}
+
+export interface AdReportQuerySpec {
+  departments?: string[];
+  ous?: string[];
+  accountStatus?: 'all' | 'enabled' | 'disabled' | 'locked';
+  filterLogic?: 'AND' | 'OR';
+  rules?: AdReportFilterRule[];
+}
+
+export interface AdReportScanPayload {
+  domainController?: string;
+  ldapProtocol?: 'auto' | 'ldaps' | 'ldap';
+  adminUsername?: string;
+  adminPassword?: string;
+  extraAttributes?: string[];
+  includeAllSchemaAttributes?: boolean;
+  excludeComputerAccounts?: boolean;
+  excludeSystemAccounts?: boolean;
+  querySpec?: AdReportQuerySpec;
+}
+
+export interface AdReportUserRecord {
+  dn: string;
+  samAccountName: string;
+  userPrincipalName: string;
+  displayName: string;
+  cn: string;
+  givenName: string;
+  sn: string;
+  initials: string;
+  middleName: string;
+  ouPath: string;
+  department: string;
+  title: string;
+  company: string;
+  division: string;
+  office: string;
+  employeeID: string;
+  employeeNumber: string;
+  employeeType: string;
+  managerDn: string;
+  managerDisplay: string;
+  directReportsCount: number;
+  description: string;
+  info: string;
+  mail: string;
+  proxyAddresses: string[];
+  telephoneNumber: string;
+  ipPhone: string;
+  otherTelephone: string[];
+  otherIpPhone: string[];
+  mobile: string;
+  otherMobile: string[];
+  homePhone: string;
+  pager: string;
+  fax: string;
+  webPage: string;
+  sipAddress: string;
+  streetAddress: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  countryCode: string;
+  accountEnabled: boolean;
+  accountLocked: boolean;
+  passwordNeverExpires: boolean;
+  mustChangePasswordNextLogon: boolean;
+  userCannotChangePassword: boolean;
+  passwordNotRequired: boolean;
+  passwordExpired: boolean;
+  smartcardRequired: boolean;
+  dontRequirePreauth: boolean;
+  trustedForDelegation: boolean;
+  desKeyOnly: boolean;
+  adminCount: number;
+  isServiceAccount: boolean;
+  userAccountControl: number;
+  uacFlags: string[];
+  pwdLastSet: string | null;
+  passwordAgeDays: number | null;
+  passwordExpiresAt: string | null;
+  lastLogon: string | null;
+  daysSinceLastLogon: number | null;
+  neverLoggedOn: boolean;
+  logonCount: number;
+  badPwdCount: number;
+  badPasswordTime: string | null;
+  lockoutTime: string | null;
+  accountExpires: string | null;
+  accountNeverExpires: boolean;
+  accountIsExpired: boolean;
+  whenCreated: string | null;
+  whenChanged: string | null;
+  profilePath: string;
+  scriptPath: string;
+  homeDirectory: string;
+  homeDrive: string;
+  userWorkstations: string;
+  logonHoursRestricted: boolean;
+  logonHoursSummary: string;
+  primaryGroupID: string;
+  memberOfCount: number;
+  memberOfNames: string[];
+  mailNickname: string;
+  homeMDB: string;
+  hasExchangeMailbox: boolean;
+  servicePrincipalNameCount: number;
+  objectSid: string;
+  objectGuid: string;
+  attributes: Record<string, string>;
+}
+
+export interface AdReportDepartmentStat {
+  department: string;
+  total: number;
+  enabled: number;
+  disabled: number;
+  passwordNeverExpires: number;
+  missingPhone: number;
+  missingEmail: number;
+  missingTitle: number;
+}
+
+export interface AdReportScanResult {
+  collectedAt: string;
+  authSource: 'ram_admin' | 'panel_ad_config';
+  connectionInfo: {
+    domainName: string;
+    domainController: string;
+    port: number;
+    method: 'ldaps' | 'ldap';
+    pdcHost: string;
+    defaultNamingContext: string;
+    includeAllSchemaAttributes: boolean;
+  };
+  domainPolicy: {
+    maxPwdAgeDays: number | null;
+    lockoutThreshold: number | null;
+    lockoutDurationMinutes: number | null;
+  };
+  summary: {
+    totalUsersScanned: number;
+    matchedUsersCount: number;
+    enabledCount: number;
+    disabledCount: number;
+    lockedCount: number;
+    passwordNeverExpiresCount: number;
+    missingPhoneCount: number;
+    missingExtensionCount: number;
+    missingEmailCount: number;
+    missingTitleCount: number;
+    missingDepartmentCount: number;
+    neverLoggedOnCount: number;
+    departmentsCount: number;
+  };
+  departments: string[];
+  departmentStats: AdReportDepartmentStat[];
+  ous: string[];
+  discoveredAttributes: string[];
+  extraAttributesRequested: string[];
+  attributeCatalog: AdReportAttributeMeta[];
+  users: AdReportUserRecord[];
+}
+
+export interface AdReportSavedPreset {
+  id: string;
+  name: string;
+  description?: string;
+  departments: string[];
+  ous: string[];
+  accountStatus: 'all' | 'enabled' | 'disabled' | 'locked';
+  filterLogic: 'AND' | 'OR';
+  rules: AdReportFilterRule[];
+  columns: string[];
+  extraAttributes: string[];
+  updatedAt: string;
+}
+
+export async function runAdCustomReportScan(
+  payload: AdReportScanPayload
+): Promise<{ success: boolean; data: AdReportScanResult }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-report/scan`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Active Directory Report scan failed');
+  }
+  return res.json();
+}
+
+export async function fetchAdReportPresets(): Promise<{
+  success: boolean;
+  presets: AdReportSavedPreset[];
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-report/presets`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load Active Directory Report presets');
+  }
+  return res.json();
+}
+
+export async function saveAdReportPresetsApi(
+  presets: AdReportSavedPreset[]
+): Promise<{ success: boolean; presets: AdReportSavedPreset[] }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/helpdesk/ad-report/presets`,
+    {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ presets }),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to save Active Directory Report presets');
   }
   return res.json();
 }

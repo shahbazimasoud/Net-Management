@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.602.0';
+export const APP_VERSION = '1.603.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.603.0',
+    releaseDate: '2026-12-11',
+    type: 'minor',
+    title: 'ماژول جامع گزارش‌ساز سفارشی اکتیو دایرکتوری (Active Directory Report) همراه با کنترل دسترسی RBAC',
+    title_en: 'Custom Active Directory Report Builder with Multi-Attribute Filtering, Full Attribute Extraction & PostgreSQL RBAC',
+    changes: [
+      'افزودن زیرمنوی جدید «Active Directory Report» در بخش هلپ‌دسک بلافاصله پس از «پشتیبانی گروه‌های اکتیو دایرکتوری».',
+      'مهندسی موتور گزارش‌ساز زنده LDAPS/LDAP با پشتیبانی از استخراج بیش از ۷۵ فیلد ساختاریافته کاربر (هویت، دپارتمان، سمت، شماره تلفن، داخلی ipPhone، موبایل، ایمیل، پرچم‌های امنیتی رمز عبور بدون انقضا، عمر پسورد، وضعیت قفل، تاریخچه لاگین، اکسچنج و extensionAttribute1-15) و قابلیت اسکن کامل تمام اتریبیوت‌های اسکیما (*).',
+      'طراحی گزارش‌ساز سفارشی چندشرطی (AND/OR) برای فیلتر کردن کاربران بر اساس دپارتمان‌ها، OU، وضعیت اکانت و داشتن یا نداشتن هر ویژگی دلخواه (مانند Password Never Expires، تلفن، داخلی یا ایمیل) به همراه الگوهای آماده ممیزی و ذخیره گزارش‌های اختصاصی کاربر در دیتابیس PostgreSQL.',
+      'افزودن خروجی HTML تعاملی زیبا (دارای جستجوی زنده، تغییر تم تیره/روشن، تفکیک دپارتمان و چاپ/PDF)، خروجی CSV امن، JSON و مودال بازرس کامل ویژگی‌های کاربر با دکمه‌های تمام‌صفحه، مینیمایز و بستن.',
+      'اعمال کامل کنترل دسترسی PostgreSQL RBAC (`canViewHelpdeskAdReport`) در سرور، مدل پالیسی‌ها و پنل مدیریت دسترسی‌ها جهت تعیین مجاز بودن یا نبودن دسترسی هر نقش و کاربر.',
+    ],
+    changes_en: [
+      'Added new "Active Directory Report" submenu item in the HelpDesk section immediately after AD Group Support.',
+      'Engineered a live LDAPS/LDAP custom reporting engine extracting 75+ structured user fields (identity, department, job title, telephoneNumber, ipPhone extension, mobile, mail, Password Never Expires, password age, lock state, logon metrics, Exchange attributes, extensionAttribute1-15) plus optional full schema wildcard discovery (*).',
+      'Built a multi-condition (AND/OR) custom query builder supporting multi-department filtering, OU scope, account state, has/missing/equals/contains/numeric rules on any user attribute, one-click audit templates, and per-user saved presets stored in PostgreSQL.',
+      'Added rich searchable Light/Dark HTML report export with department breakdown, formula-safe CSV export, JSON export, and a complete Per-User Attribute Inspector modal supporting Minimize, Maximize, and Close.',
+      'Integrated full PostgreSQL-authoritative RBAC (`canViewHelpdeskAdReport`) across backend routes, DB defaults, and the Access Control policy editor.',
+    ],
+  },
   {
     version: '1.602.0',
     releaseDate: '2026-12-11',
