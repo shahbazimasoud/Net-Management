@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.601.1';
+export const APP_VERSION = '1.601.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.601.2',
+    releaseDate: '2026-12-11',
+    type: 'patch',
+    title: 'رفع خطای ۵۰۰ در صفحه ManageEngine — تیکتینگ (نبود ایمپورت useEffect و خطای کش تاریخچه کاربر)',
+    title_en: 'Fix HTTP 500 Crash in ManageEngine — Ticketing (Missing useEffect Import & User History Cache Constant)',
+    changes: [
+      'رفع خطای رندرینگ `ReferenceError: useEffect is not defined` در کامپوننت `ManageEngineSdpDepartmentInvolvementTab` که هنگام ورود یا کلیک از ویجت داشبورد به بخش «ManageEngine — تیکتینگ» و پس از دریافت داده‌های تیکت باعث بروز صفحه خطای ۵۰۰ می‌شد.',
+      'رفع خطای سمت سرور `ENRICH_CACHE_TTL_MS is not defined` در سرویس تاریخچه تیکت‌های کاربر ManageEngine ServiceDesk Plus (`TICKET_ENRICH_CACHE_TTL_MS`) و تکمیل تایپ‌اسکریپت تنظیمات ستون‌های ویجت تیکتینگ.',
+    ],
+    changes_en: [
+      'Fixed `ReferenceError: useEffect is not defined` in `ManageEngineSdpDepartmentInvolvementTab`, which caused the 500 ErrorBoundary crash immediately upon entering ManageEngine — Ticketing (including via Dashboard widget drill-down) once ticket overview data loaded.',
+      'Fixed backend `ENRICH_CACHE_TTL_MS` ReferenceError (`TICKET_ENRICH_CACHE_TTL_MS`) in ManageEngine ServiceDesk Plus user ticket history enrichment cache and aligned TypeScript definitions for report probe cache and SDP dashboard widget visible columns.',
+    ],
+  },
   {
     version: '1.601.1',
     releaseDate: '2026-12-10',

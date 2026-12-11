@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -19,6 +19,7 @@ import {
 import {
   ManageEngineSdpDateRangePreset,
   SdpDepartmentInvolvementReportPayload,
+  SdpDeptBreakdownCount,
   SdpDeptInvolvementTicketCompact,
 } from '../types';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
@@ -736,7 +737,9 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       .map(escapeCsvCellSafe)
       .join(',');
     const rows = involvementRows.map((row) => {
-      const byDept = new Map(row.departmentBreakdown.map((d) => [d.department, d]));
+      const byDept = new Map<string, SdpDeptBreakdownCount>(
+        row.departmentBreakdown.map((d) => [d.department, d])
+      );
       const cells = [
         formatTechLabel(row.technicianName, row.isUnassigned),
         String(row.totalResolvedCount),
@@ -841,7 +844,9 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
 
     const matrixRowsHtml = involvementRows
       .map((row) => {
-        const byDept = new Map(row.departmentBreakdown.map((d) => [d.department, d]));
+        const byDept = new Map<string, SdpDeptBreakdownCount>(
+          row.departmentBreakdown.map((d) => [d.department, d])
+        );
         const deptCells = matrixDepartments
           .map((md) => {
             const hit = byDept.get(md.name);
@@ -1763,7 +1768,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                   </thead>
                   <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
                     {involvementRows.map((row) => {
-                      const byDept = new Map(
+                      const byDept = new Map<string, SdpDeptBreakdownCount>(
                         row.departmentBreakdown.map((d) => [d.department, d])
                       );
                       return (

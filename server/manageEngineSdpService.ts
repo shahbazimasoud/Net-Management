@@ -422,6 +422,7 @@ const connectorReportProbeCache = new Map<
   string,
   {
     historySuffix?: string;
+    historySupported?: boolean;
     worklogSupported?: boolean;
     worklogRoute?: string;
     bulkWorklogsSupported?: boolean;
@@ -5897,7 +5898,7 @@ export async function fetchSdpUserTicketHistory(params: {
 
           const cacheKey = `${connector.id}::${item.tk.id}`;
           userTicketLifecycleCache.set(cacheKey, {
-            expiresAt: Date.now() + ENRICH_CACHE_TTL_MS,
+            expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
             firstResponseAtMs: item.firstResponseAtMs,
             hasFirstResponseChecked: true,
             hasApproval: item.hasApproval,

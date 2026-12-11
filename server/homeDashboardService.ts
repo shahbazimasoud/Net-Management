@@ -126,6 +126,7 @@ export interface HomeWidgetConfig {
   sdpTimeframe?: ManageEngineSdpDateRangePreset;
   sdpTechnicians?: string[];
   sdpStatuses?: string[];
+  sdpVisibleColumns?: string[];
   sdpRecentTicketCount?: number;
   sdpRecentScope?: 'per_tech' | 'overall';
 }

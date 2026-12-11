@@ -15,4 +15,4 @@ export interface ReleaseNote {
 export const APP_VERSION: string =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__
-    : '1.601.1';
+    : '1.601.2';
