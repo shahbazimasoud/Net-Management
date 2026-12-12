@@ -3,6 +3,9 @@ import type {
   ImagicleDailyPoint,
   ImagicleDepartmentSummary,
   ImagicleDurationBucket,
+  ImagicleDurationBucketDetailPayload,
+  ImagicleDurationBucketKey,
+  ImagicleDurationBucketUserRow,
   ImagicleExternalNumberStat,
   ImagicleHourlyPoint,
   ImagicleOverviewSnapshot,
@@ -812,5 +815,225 @@ export function computeFilteredImagicleSnapshotClient(
     topExternalNumbers,
     users: finalUsers,
     recentCalls: [...filteredCalls].sort((a, b) => b.startedAtMs - a.startedAtMs),
+  };
+}
+
+export function matchesImagicleDurationBucket(
+  durationSec: number,
+  bucketKey: ImagicleDurationBucketKey
+): boolean {
+  const sec = Math.max(0, Number(durationSec || 0));
+  if (bucketKey === 'lt1m') return sec < 60;
+  if (bucketKey === '1to5m') return sec >= 60 && sec < 300;
+  if (bucketKey === '5to15m') return sec >= 300 && sec < 900;
+  return sec >= 900;
+}
+
+export function computeDurationBucketDetailClient(
+  filteredSnapshot: ImagicleOverviewSnapshot,
+  bucketKey: ImagicleDurationBucketKey,
+  filters?: Partial<ImagicleClientFilters>
+): ImagicleDurationBucketDetailPayload {
+  const dept = String(filters?.department || '').trim();
+  const knownExtSet = new Set<string>();
+  const userByExt = new Map<string, ImagicleUserSummary>();
+  for (const u of filteredSnapshot.users) {
+    if (u.primaryExtension) {
+      knownExtSet.add(u.primaryExtension.toLowerCase());
+      userByExt.set(u.primaryExtension.toLowerCase(), u);
+    }
+    for (const ex of u.extensions) {
+      if (ex) {
+        knownExtSet.add(ex.toLowerCase());
+        userByExt.set(ex.toLowerCase(), u);
+      }
+    }
+    if (u.key) userByExt.set(u.key.toLowerCase(), u);
+    if (u.username) userByExt.set(u.username.toLowerCase(), u);
+  }
+
+  if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
+    return {
+      bucketKey,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: filteredSnapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const bucketCalls = filteredSnapshot.recentCalls.filter((c) =>
+    matchesImagicleDurationBucket(c.durationSec, bucketKey)
+  );
+
+  const userRows = new Map<string, ImagicleDurationBucketUserRow>();
+  const ensureRow = (
+    key: string,
+    fallbackName: string,
+    fallbackExt: string,
+    fallbackDept: string
+  ): ImagicleDurationBucketUserRow => {
+    const cleanKey = key.toLowerCase();
+    const existing = userRows.get(cleanKey);
+    if (existing) return existing;
+    const baseUser =
+      userByExt.get(cleanKey) ||
+      (fallbackExt ? userByExt.get(fallbackExt.toLowerCase()) : undefined);
+    const created: ImagicleDurationBucketUserRow = {
+      key: baseUser?.key || cleanKey,
+      displayName: baseUser?.displayName || fallbackName || fallbackExt || cleanKey,
+      username: baseUser?.username || '',
+      primaryExtension: baseUser?.primaryExtension || fallbackExt || cleanKey,
+      extensions: baseUser?.extensions?.length
+        ? [...baseUser.extensions]
+        : fallbackExt
+        ? [fallbackExt]
+        : [],
+      department: baseUser?.department || fallbackDept || 'Unassigned',
+      totalCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      inboundCalls: 0,
+      outboundCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      minDurationSec: 0,
+      maxDurationSec: 0,
+      sharePct: 0,
+      totalCost: 0,
+      lastCallAt: null,
+    };
+    userRows.set(cleanKey, created);
+    return created;
+  };
+
+  let answeredCalls = 0;
+  let missedCalls = 0;
+  let internalCalls = 0;
+  let externalCalls = 0;
+  let totalDurationSec = 0;
+  let maxDurationSec = 0;
+
+  for (const call of bucketCalls) {
+    if (call.status === 'answered') answeredCalls += 1;
+    else missedCalls += 1;
+    if (call.scope === 'internal') internalCalls += 1;
+    else externalCalls += 1;
+    totalDurationSec += call.durationSec;
+    if (call.durationSec > maxDurationSec) maxDurationSec = call.durationSec;
+
+    const callerInternal = looksLikeInternalExtension(call.callerNumber, knownExtSet);
+    const calleeInternal = looksLikeInternalExtension(call.calleeNumber, knownExtSet);
+
+    let callerRow: ImagicleDurationBucketUserRow | null = null;
+    if (callerInternal && call.callerNumber !== 'Unknown') {
+      const cKey = (
+        userByExt.get(call.callerNumber.toLowerCase())?.key ||
+        call.callerNumber ||
+        call.callerName
+      ).toLowerCase();
+      callerRow = ensureRow(cKey, call.callerName, call.callerNumber, call.callerDepartment);
+      callerRow.totalCalls += 1;
+      callerRow.outboundCalls += 1;
+      if (call.scope === 'internal') callerRow.internalCalls += 1;
+      else callerRow.externalCalls += 1;
+      if (call.status === 'answered') callerRow.answeredCalls += 1;
+      else callerRow.missedCalls += 1;
+      callerRow.totalDurationSec += call.durationSec;
+      callerRow.minDurationSec =
+        callerRow.minDurationSec === 0
+          ? call.durationSec
+          : Math.min(callerRow.minDurationSec, call.durationSec);
+      if (call.durationSec > callerRow.maxDurationSec) {
+        callerRow.maxDurationSec = call.durationSec;
+      }
+      callerRow.totalCost += call.cost;
+      if (!callerRow.lastCallAt || call.startedAt > callerRow.lastCallAt) {
+        callerRow.lastCallAt = call.startedAt;
+      }
+    }
+
+    if (calleeInternal && call.calleeNumber !== 'Unknown') {
+      const dKey = (
+        userByExt.get(call.calleeNumber.toLowerCase())?.key ||
+        call.calleeNumber ||
+        call.calleeName
+      ).toLowerCase();
+      const calleeRow = ensureRow(dKey, call.calleeName, call.calleeNumber, call.calleeDepartment);
+      if (!callerRow || callerRow.key !== calleeRow.key) {
+        calleeRow.totalCalls += 1;
+        if (call.scope === 'internal') calleeRow.internalCalls += 1;
+        else calleeRow.externalCalls += 1;
+        if (call.status === 'answered') calleeRow.answeredCalls += 1;
+        else calleeRow.missedCalls += 1;
+        calleeRow.totalDurationSec += call.durationSec;
+        calleeRow.minDurationSec =
+          calleeRow.minDurationSec === 0
+            ? call.durationSec
+            : Math.min(calleeRow.minDurationSec, call.durationSec);
+        if (call.durationSec > calleeRow.maxDurationSec) {
+          calleeRow.maxDurationSec = call.durationSec;
+        }
+      }
+      calleeRow.inboundCalls += 1;
+      if (!calleeRow.lastCallAt || call.startedAt > calleeRow.lastCallAt) {
+        calleeRow.lastCallAt = call.startedAt;
+      }
+    }
+  }
+
+  const totalMatchingCalls = bucketCalls.length;
+  const totalOrgCallsInScope = filteredSnapshot.summary.totalCalls;
+  let finalUsers = Array.from(userRows.values())
+    .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
+    .map((u) => ({
+      ...u,
+      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+      sharePct:
+        totalMatchingCalls > 0 ? Math.round((u.totalCalls / totalMatchingCalls) * 1000) / 10 : 0,
+      totalCost: Math.round(u.totalCost * 100) / 100,
+    }));
+
+  if (dept) {
+    finalUsers = finalUsers.filter((u) => u.department === dept);
+  }
+  finalUsers.sort(
+    (a, b) =>
+      b.totalCalls - a.totalCalls ||
+      b.totalDurationSec - a.totalDurationSec ||
+      a.displayName.localeCompare(b.displayName)
+  );
+
+  return {
+    bucketKey,
+    isSummaryOnly: false,
+    totalMatchingCalls,
+    totalOrgCallsInScope,
+    pctOfCalls:
+      totalOrgCallsInScope > 0
+        ? Math.round((totalMatchingCalls / totalOrgCallsInScope) * 1000) / 10
+        : 0,
+    answeredCalls,
+    missedCalls,
+    internalCalls,
+    externalCalls,
+    totalDurationSec,
+    avgDurationSec: totalMatchingCalls > 0 ? Math.round(totalDurationSec / totalMatchingCalls) : 0,
+    maxDurationSec,
+    uniqueUsersCount: finalUsers.length,
+    users: finalUsers,
+    calls: [...bucketCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
   };
 }

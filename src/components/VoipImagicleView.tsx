@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -44,10 +44,15 @@ import {
 } from 'lucide-react';
 import {
   exportImagicleReport,
+  fetchImagicleDurationBucketUsers,
   fetchImagicleSyncStatus,
   ImagicleCallRecord,
   ImagicleDepartmentSummary,
+  ImagicleDurationBucket,
+  ImagicleDurationBucketDetailPayload,
+  ImagicleDurationBucketKey,
   ImagicleEndpointDiagnostic,
+  ImagicleHourlyPoint,
   ImagicleOverviewSnapshot,
   ImagicleSyncStatusPayload,
   ImagicleTimeRange,
@@ -80,6 +85,11 @@ import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import { ImagicleCustomReportModal } from './voip/ImagicleCustomReportModal';
 import { SearchableUserDropdown } from './voip/SearchableUserDropdown';
 import {
+  getDurationBucketShortLabel,
+  ImagicleDurationBucketModal,
+} from './voip/ImagicleDurationBucketModal';
+import {
+  computeDurationBucketDetailClient,
   computeFilteredImagicleSnapshotClient,
   matchesImagicleUserSearch,
 } from '../utils/imagicleFilterSnapshot';
@@ -511,6 +521,206 @@ const InteractiveCallTrendChart: React.FC<TrendChartProps> = ({
   );
 };
 
+type HourlyOrDurationTipState =
+  | {
+      kind: 'hour';
+      bucket: ImagicleHourlyPoint;
+      isPeak: boolean;
+      anchorRect: { top: number; bottom: number; left: number; right: number; width: number };
+    }
+  | {
+      kind: 'duration';
+      bucket: ImagicleDurationBucket;
+      anchorRect: { top: number; bottom: number; left: number; right: number; width: number };
+    };
+
+const HourlyAndDurationHoverTooltip: React.FC<{
+  tip: HourlyOrDurationTipState | null;
+  cardRef: React.RefObject<HTMLDivElement | null>;
+  totalCallsInScope: number;
+  isLightMode: boolean;
+  isEn: boolean;
+}> = ({ tip, cardRef, totalCallsInScope, isLightMode, isEn }) => {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; maxWidth: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!tip || typeof window === 'undefined') {
+      setCoords(null);
+      return;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const footerClearance = 44;
+    const cardRect = cardRef.current?.getBoundingClientRect();
+
+    const boundLeft = cardRect ? Math.max(margin, cardRect.left + 6) : margin;
+    const boundRight = cardRect ? Math.min(vw - margin, cardRect.right - 6) : vw - margin;
+    const maxAllowedW = Math.min(272, Math.max(200, boundRight - boundLeft));
+
+    const boxRect = boxRef.current?.getBoundingClientRect();
+    const tipW = boxRect?.width ? Math.min(maxAllowedW, boxRect.width) : maxAllowedW;
+    const tipH = boxRect?.height || 136;
+
+    const anchorCenterX = tip.anchorRect.left + tip.anchorRect.width / 2;
+    let left = anchorCenterX - tipW / 2;
+    left = Math.max(boundLeft, Math.min(left, boundRight - tipW));
+    left = Math.max(margin, Math.min(left, vw - tipW - margin));
+
+    const spaceAbove = tip.anchorRect.top - margin;
+    const spaceBelow = vh - footerClearance - tip.anchorRect.bottom;
+    let top: number;
+    if (spaceAbove >= tipH + 8 || spaceAbove >= spaceBelow) {
+      top = Math.max(margin, tip.anchorRect.top - tipH - 8);
+    } else {
+      top = Math.min(vh - footerClearance - tipH, tip.anchorRect.bottom + 8);
+      top = Math.max(margin, top);
+    }
+
+    setCoords({ top, left, maxWidth: maxAllowedW });
+  }, [tip, cardRef]);
+
+  if (!tip || typeof document === 'undefined') return null;
+
+  const boxStyle: React.CSSProperties = coords
+    ? { position: 'fixed', top: coords.top, left: coords.left, width: coords.maxWidth, zIndex: 1000005 }
+    : { position: 'fixed', top: -9999, left: -9999, width: 264, zIndex: 1000005 };
+
+  const surfaceCls = isLightMode
+    ? 'bg-white border-slate-300 text-slate-900 shadow-xl'
+    : 'bg-slate-900 border-slate-700 text-slate-100 shadow-2xl';
+  const mutedCls = isLightMode ? 'text-slate-500' : 'text-slate-400';
+
+  if (tip.kind === 'hour') {
+    const h = tip.bucket;
+    const endHr = `${String((h.hour + 1) % 24).padStart(2, '0')}:00`;
+    const sharePct =
+      totalCallsInScope > 0 ? Math.round((h.totalCalls / totalCallsInScope) * 1000) / 10 : 0;
+    const answerPct =
+      h.totalCalls > 0 ? Math.round((h.answeredCalls / h.totalCalls) * 1000) / 10 : 0;
+    const missedPct =
+      h.totalCalls > 0 ? Math.round((h.missedCalls / h.totalCalls) * 1000) / 10 : 0;
+
+    return createPortal(
+      <div
+        ref={boxRef}
+        dir={isEn ? 'ltr' : 'rtl'}
+        style={boxStyle}
+        className={`pointer-events-none rounded-xl border p-3 text-xs space-y-2 ${surfaceCls}`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b pb-1.5 border-slate-500/20">
+          <div className="font-bold font-mono tabular-nums" dir="ltr">
+            {h.label} – {endHr}
+          </div>
+          {tip.isPeak ? (
+            <span className="text-[11px] font-bold text-amber-500">
+              {isEn ? 'Peak Hour' : 'ساعت اوج'}
+            </span>
+          ) : (
+            <span className={`text-[11px] font-mono tabular-nums ${mutedCls}`}>
+              {sharePct}% {isEn ? 'share' : 'سهم'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className={mutedCls}>{isEn ? 'Total:' : 'کل تماس‌ها:'}</span>
+            <strong className="font-mono tabular-nums">{h.totalCalls.toLocaleString()}</strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className={mutedCls}>{isEn ? 'Share:' : 'سهم روز:'}</span>
+            <strong className="font-mono tabular-nums">{sharePct}%</strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-emerald-500">{isEn ? 'Answered:' : 'پاسخ:'}</span>
+            <strong className="font-mono tabular-nums text-emerald-500">
+              {h.answeredCalls.toLocaleString()} ({answerPct}%)
+            </strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-rose-500">{isEn ? 'Missed:' : 'بی‌پاسخ:'}</span>
+            <strong className="font-mono tabular-nums text-rose-500">
+              {h.missedCalls.toLocaleString()} ({missedPct}%)
+            </strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-sky-500">{isEn ? 'Internal:' : 'داخلی:'}</span>
+            <strong className="font-mono tabular-nums text-sky-500">
+              {h.internalCalls.toLocaleString()}
+            </strong>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-violet-500">{isEn ? 'External:' : 'بیرونی:'}</span>
+            <strong className="font-mono tabular-nums text-violet-500">
+              {h.externalCalls.toLocaleString()}
+            </strong>
+          </div>
+        </div>
+
+        {h.totalCalls > 0 && (
+          <div
+            className={`h-1.5 rounded-full overflow-hidden flex ${
+              isLightMode ? 'bg-slate-200' : 'bg-slate-800'
+            }`}
+          >
+            <div className="bg-emerald-500 h-full" style={{ width: `${answerPct}%` }} />
+            <div className="bg-rose-500 h-full" style={{ width: `${missedPct}%` }} />
+          </div>
+        )}
+      </div>,
+      document.body
+    );
+  }
+
+  const d = tip.bucket;
+  const label = getDurationBucketShortLabel(d.bucketKey, isEn);
+  const rangeDesc =
+    d.bucketKey === 'lt1m'
+      ? isEn
+        ? '0 – 59 seconds'
+        : '۰ تا ۵۹ ثانیه'
+      : d.bucketKey === '1to5m'
+      ? isEn
+        ? '1 – 5 minutes (60s – 299s)'
+        : '۱ تا ۵ دقیقه (۶۰ تا ۲۹۹ ثانیه)'
+      : d.bucketKey === '5to15m'
+      ? isEn
+        ? '5 – 15 minutes (300s – 899s)'
+        : '۵ تا ۱۵ دقیقه (۳۰۰ تا ۸۹۹ ثانیه)'
+      : isEn
+      ? '15+ minutes (900s or longer)'
+      : '۱۵ دقیقه به بالا (۹۰۰ ثانیه و بیشتر)';
+
+  return createPortal(
+    <div
+      ref={boxRef}
+      dir={isEn ? 'ltr' : 'rtl'}
+      style={boxStyle}
+      className={`pointer-events-none rounded-xl border p-3 text-xs space-y-1.5 ${surfaceCls}`}
+    >
+      <div className="flex items-center justify-between gap-2 border-b pb-1.5 border-slate-500/20">
+        <span className="font-bold text-indigo-500">{label}</span>
+        <span className="font-mono tabular-nums font-bold">{d.pct}%</span>
+      </div>
+      <div className={`text-[11px] ${mutedCls}`}>{rangeDesc}</div>
+      <div className="flex items-center justify-between text-[11px]">
+        <span className={mutedCls}>{isEn ? 'Matching Calls:' : 'تعداد مکالمات:'}</span>
+        <strong className="font-mono tabular-nums">
+          {d.count.toLocaleString()} {isEn ? 'calls' : 'تماس'}
+        </strong>
+      </div>
+      <div className="text-[11px] font-semibold text-sky-500 pt-0.5">
+        {isEn
+          ? 'Click to view associated personnel & export report'
+          : 'برای مشاهده لیست نفرات و گزارش خروجی کلیک کنید'}
+      </div>
+    </div>,
+    document.body
+  );
+};
+
 export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   isLightMode,
   isEn,
@@ -593,6 +803,25 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [isUserModalMaximized, setIsUserModalMaximized] = useState(false);
   const [userDetailChartMode, setUserDetailChartMode] = useState<ChartVisualMode>('bar');
   const [userCallFilter, setUserCallFilter] = useState('');
+
+  // 24h Hourly + Duration Distribution tooltip & click drill-down modal state
+  const hourlyDurationCardRef = useRef<HTMLDivElement | null>(null);
+  const [hoveredChartTip, setHoveredChartTip] = useState<HourlyOrDurationTipState | null>(null);
+  const [selectedDurationBucket, setSelectedDurationBucket] =
+    useState<ImagicleDurationBucketKey | null>(null);
+  const [isDurationModalOpen, setIsDurationModalOpen] = useState(false);
+  const [isDurationModalMaximized, setIsDurationModalMaximized] = useState(false);
+  const [durationModalDetail, setDurationModalDetail] =
+    useState<ImagicleDurationBucketDetailPayload | null>(null);
+  const [isDurationModalLoading, setIsDurationModalLoading] = useState(false);
+  const [durationModalError, setDurationModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!hoveredChartTip) return;
+    const clearTip = () => setHoveredChartTip(null);
+    window.addEventListener('scroll', clearTip, true);
+    return () => window.removeEventListener('scroll', clearTip, true);
+  }, [hoveredChartTip]);
 
   // Load connectors once
   useEffect(() => {
@@ -825,6 +1054,105 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const handleCloseUserModal = () => {
     setIsUserModalOpen(false);
     undockModal('voip-imagicle-user-inspector');
+  };
+
+  // Clear duration drill-down docked tab when open
+  useEffect(() => {
+    if (isDurationModalOpen) {
+      undockModal('voip-imagicle-duration-drilldown');
+    }
+  }, [isDurationModalOpen, undockModal]);
+
+  const loadDurationBucketDetail = useCallback(
+    async (bucketKey: ImagicleDurationBucketKey) => {
+      if (!snapshot) return;
+      setDurationModalError(null);
+      const canComputeOnClient =
+        !snapshot.isSummaryOnly && snapshot.recentCalls.length >= snapshot.summary.totalCalls;
+      if (canComputeOnClient) {
+        const computed = computeDurationBucketDetailClient(snapshot, bucketKey, {
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: searchQuery,
+        });
+        setDurationModalDetail(computed);
+        setIsDurationModalLoading(false);
+        return;
+      }
+
+      if (!cacheState.selectedConnectorId) return;
+      setIsDurationModalLoading(true);
+      try {
+        const res = await fetchImagicleDurationBucketUsers({
+          connectorId: cacheState.selectedConnectorId,
+          bucketKey,
+          range: cacheState.timeRange,
+          from: cacheState.customFrom,
+          to: cacheState.customTo,
+          endpointOverride: cacheState.endpointOverride,
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: debouncedSearchQuery,
+        });
+        setDurationModalDetail(res.detail);
+      } catch (err: any) {
+        setDurationModalError(
+          isEn
+            ? String(err?.message || 'Failed to load duration bucket personnel list.')
+            : String(err?.errorFa || err?.message || 'خطا در دریافت فهرست نفرات این بازه.')
+        );
+      } finally {
+        setIsDurationModalLoading(false);
+      }
+    },
+    [
+      snapshot,
+      selectedDepartment,
+      directionFilter,
+      statusFilter,
+      searchQuery,
+      debouncedSearchQuery,
+      cacheState.selectedConnectorId,
+      cacheState.timeRange,
+      cacheState.customFrom,
+      cacheState.customTo,
+      cacheState.endpointOverride,
+      isEn,
+    ]
+  );
+
+  const openDurationBucketModal = useCallback(
+    (bucketKey: ImagicleDurationBucketKey) => {
+      setHoveredChartTip(null);
+      setSelectedDurationBucket(bucketKey);
+      setIsDurationModalOpen(true);
+      undockModal('voip-imagicle-duration-drilldown');
+      void loadDurationBucketDetail(bucketKey);
+    },
+    [loadDurationBucketDetail, undockModal]
+  );
+
+  const handleMinimizeDurationModal = () => {
+    const bucketLabel = selectedDurationBucket
+      ? getDurationBucketShortLabel(selectedDurationBucket, isEn)
+      : '';
+    setIsDurationModalOpen(false);
+    dockModal({
+      id: 'voip-imagicle-duration-drilldown',
+      labelEn: `Duration Users: ${bucketLabel}`,
+      labelFa: `نفرات بازه مکالمه: ${bucketLabel}`,
+      category: 'tools',
+      ownerTab: 'voip-imagicle',
+      onRestore: () => setIsDurationModalOpen(true),
+      onClose: () => setIsDurationModalOpen(false),
+    });
+  };
+
+  const handleCloseDurationModal = () => {
+    setIsDurationModalOpen(false);
+    undockModal('voip-imagicle-duration-drilldown');
   };
 
   // Sync PostgreSQL storage status from active snapshot or status endpoint
@@ -1440,6 +1768,24 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   };
 
   const isMinimizedUserInspector = isDocked('voip-imagicle-user-inspector');
+  const isMinimizedDurationModal = isDocked('voip-imagicle-duration-drilldown');
+
+  const activeFiltersSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    if (selectedDepartment) {
+      parts.push(`${isEn ? 'Dept' : 'واحد'}: ${selectedDepartment}`);
+    }
+    if (directionFilter !== 'all') {
+      parts.push(`${isEn ? 'Direction' : 'جهت'}: ${directionFilter}`);
+    }
+    if (statusFilter !== 'all') {
+      parts.push(`${isEn ? 'Status' : 'وضعیت'}: ${statusFilter}`);
+    }
+    if (searchQuery.trim()) {
+      parts.push(`${isEn ? 'Search' : 'جستجو'}: "${searchQuery.trim()}"`);
+    }
+    return parts.join(' · ');
+  }, [selectedDepartment, directionFilter, statusFilter, searchQuery, isEn]);
 
   return (
     <div
@@ -2513,13 +2859,18 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             </div>
 
             {/* 24h Hourly + Duration Distribution */}
-            <div className={`xl:col-span-5 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
+            <div
+              ref={hourlyDurationCardRef}
+              className={`xl:col-span-5 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}
+            >
               <div>
                 <h2 className="text-sm sm:text-base font-bold">
                   {isEn ? '24h Hourly Load & Call Length Distribution' : 'الگوی ساعتی ۲۴ ساعته و بازه‌های زمان مکالمه'}
                 </h2>
                 <p className={`text-xs ${mutedCls}`}>
-                  {isEn ? 'Hourly load curve + talk-time duration breakdown' : 'توزیع تماس‌ها در ساعات شبانه‌روز و فراوانی مدت مکالمات'}
+                  {isEn
+                    ? 'Hover bars for breakdown · Click any talk-duration bucket for personnel & export'
+                    : 'برای جزئیات روی میله‌ها هاور کنید · برای لیست نفرات و خروجی روی بازه‌های مدت مکالمه کلیک کنید'}
                 </p>
               </div>
 
@@ -2531,22 +2882,48 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     return effectiveHourlyView.buckets.map((h) => {
                       const pct = Math.max(4, Math.round((h.totalCalls / maxH) * 100));
                       const isPeak = effectiveHourlyView.peakHour?.hour === h.hour && h.totalCalls > 0;
+                      const isBarHovered =
+                        hoveredChartTip?.kind === 'hour' && hoveredChartTip.bucket.hour === h.hour;
+                      const showTip = (el: HTMLElement) => {
+                        const rect = el.getBoundingClientRect();
+                        setHoveredChartTip({
+                          kind: 'hour',
+                          bucket: h,
+                          isPeak,
+                          anchorRect: {
+                            top: rect.top,
+                            bottom: rect.bottom,
+                            left: rect.left,
+                            right: rect.right,
+                            width: rect.width,
+                          },
+                        });
+                      };
                       return (
                         <div
                           key={h.hour}
-                          title={`${h.label}: ${h.totalCalls} (${h.missedCalls} ${isEn ? 'missed' : 'بی‌پاسخ'})`}
-                          className="flex-1 flex flex-col items-center justify-end h-full group"
+                          tabIndex={0}
+                          aria-label={`${h.label}: ${h.totalCalls} ${isEn ? 'calls' : 'تماس'} (${h.missedCalls} ${isEn ? 'missed' : 'بی‌پاسخ'})`}
+                          onMouseEnter={(e) => showTip(e.currentTarget)}
+                          onMouseMove={(e) => showTip(e.currentTarget)}
+                          onMouseLeave={() => setHoveredChartTip(null)}
+                          onFocus={(e) => showTip(e.currentTarget)}
+                          onBlur={() => setHoveredChartTip(null)}
+                          className="flex-1 flex flex-col items-center justify-end h-full group cursor-pointer outline-none"
                         >
                           <div
                             style={{ height: `${h.totalCalls > 0 ? pct : 3}%` }}
-                            className={`w-full rounded-t transition-opacity ${
-                              isPeak
+                            className={`w-full rounded-t transition-all ${
+                              isBarHovered
+                                ? 'ring-2 ring-sky-400/70 brightness-110 ' +
+                                  (isPeak ? 'bg-amber-500' : 'bg-sky-400')
+                                : isPeak
                                 ? 'bg-amber-500'
                                 : h.totalCalls > 0
                                 ? 'bg-sky-500/80 group-hover:bg-sky-400'
                                 : isLightMode
-                                ? 'bg-slate-200'
-                                : 'bg-slate-800'
+                                ? 'bg-slate-200 group-hover:bg-slate-300'
+                                : 'bg-slate-800 group-hover:bg-slate-700'
                             }`}
                           />
                         </div>
@@ -2563,42 +2940,71 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 </div>
               </div>
 
-              {/* Duration buckets */}
+              {/* Duration buckets (Interactive: hover tooltip + click for full personnel list & export) */}
               <div className="space-y-2 pt-1">
-                <div className={`text-xs font-semibold ${mutedCls}`}>
-                  {isEn ? 'Talk Duration Distribution' : 'توزیع مدت مکالمات'}
+                <div className="flex items-center justify-between gap-2">
+                  <div className={`text-xs font-semibold ${mutedCls}`}>
+                    {isEn ? 'Talk Duration Distribution' : 'توزیع مدت مکالمات'}
+                  </div>
+                  <div className="text-[11px] text-sky-500 font-medium">
+                    {isEn ? 'Click a range for users' : 'کلیک برای لیست نفرات'}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {snapshot.durationBuckets.map((b) => {
-                    const label =
-                      b.bucketKey === 'lt1m'
-                        ? isEn
-                          ? '< 1 min'
-                          : 'کمتر از ۱ دقیقه'
-                        : b.bucketKey === '1to5m'
-                        ? isEn
-                          ? '1 – 5 min'
-                          : '۱ تا ۵ دقیقه'
-                        : b.bucketKey === '5to15m'
-                        ? isEn
-                          ? '5 – 15 min'
-                          : '۵ تا ۱۵ دقیقه'
-                        : isEn
-                        ? '> 15 min'
-                        : 'بیش از ۱۵ دقیقه';
+                    const label = getDurationBucketShortLabel(b.bucketKey, isEn);
+                    const isHoveredDur =
+                      hoveredChartTip?.kind === 'duration' &&
+                      hoveredChartTip.bucket.bucketKey === b.bucketKey;
+                    const showDurationTip = (el: HTMLElement) => {
+                      const rect = el.getBoundingClientRect();
+                      setHoveredChartTip({
+                        kind: 'duration',
+                        bucket: b,
+                        anchorRect: {
+                          top: rect.top,
+                          bottom: rect.bottom,
+                          left: rect.left,
+                          right: rect.right,
+                          width: rect.width,
+                        },
+                      });
+                    };
                     return (
-                      <div key={b.bucketKey} className={`p-2.5 rounded-xl border ${subSurface}`}>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium">{label}</span>
-                          <span className="font-mono tabular-nums font-bold">{b.pct}%</span>
+                      <button
+                        key={b.bucketKey}
+                        type="button"
+                        onClick={() => openDurationBucketModal(b.bucketKey)}
+                        onMouseEnter={(e) => showDurationTip(e.currentTarget)}
+                        onMouseMove={(e) => showDurationTip(e.currentTarget)}
+                        onMouseLeave={() => setHoveredChartTip(null)}
+                        onFocus={(e) => showDurationTip(e.currentTarget)}
+                        onBlur={() => setHoveredChartTip(null)}
+                        className={`p-2.5 rounded-xl border text-start transition cursor-pointer group ${subSurface} ${
+                          isHoveredDur
+                            ? 'border-indigo-500/70 ring-1 ring-indigo-500/30'
+                            : 'hover:border-indigo-500/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs gap-1">
+                          <span className="font-medium truncate group-hover:text-indigo-500 transition-colors">
+                            {label}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold shrink-0">{b.pct}%</span>
                         </div>
                         <div className={`mt-1.5 h-1.5 rounded-full overflow-hidden ${isLightMode ? 'bg-slate-200' : 'bg-slate-800'}`}>
                           <div className="h-full bg-indigo-500" style={{ width: `${Math.min(100, b.pct)}%` }} />
                         </div>
-                        <div className={`mt-1 text-[10px] font-mono tabular-nums ${mutedCls}`}>
-                          {b.count.toLocaleString()} {isEn ? 'calls' : 'تماس'}
+                        <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
+                          <span className={`font-mono tabular-nums ${mutedCls}`}>
+                            {b.count.toLocaleString()} {isEn ? 'calls' : 'تماس'}
+                          </span>
+                          <span className="text-sky-500 font-semibold opacity-80 group-hover:opacity-100 inline-flex items-center gap-0.5">
+                            <Users className="w-3 h-3" />
+                            <span>{isEn ? 'Users' : 'نفرات'}</span>
+                          </span>
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -3599,6 +4005,63 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             {isEn ? 'Restore Inspector' : 'بازکردن مجدد'}
           </button>
         </div>
+      )}
+
+      {/* Minimized Duration Bucket Personnel Drill-Down Reminder */}
+      {isMinimizedDurationModal && !isDurationModalOpen && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 flex items-center justify-between text-xs ${subSurface}`}
+        >
+          <span>
+            {isEn
+              ? 'Talk Duration Personnel Breakdown modal is minimized in the bottom dock.'
+              : 'پنجره فهرست نفرات و گزارش بازه مدت مکالمه در نوار پایین مینیمایز شده است.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              restoreModal('voip-imagicle-duration-drilldown');
+            }}
+            className="text-indigo-500 font-semibold hover:underline cursor-pointer"
+          >
+            {isEn ? 'Restore Breakdown' : 'بازکردن مجدد'}
+          </button>
+        </div>
+      )}
+
+      {/* Portal-clamped hover tooltip for 24h hourly load bars & talk duration buckets */}
+      <HourlyAndDurationHoverTooltip
+        tip={hoveredChartTip}
+        cardRef={hourlyDurationCardRef}
+        totalCallsInScope={snapshot?.summary.totalCalls || 0}
+        isLightMode={isLightMode}
+        isEn={isEn}
+      />
+
+      {/* Duration Bucket Personnel Drill-Down & Export Modal */}
+      {selectedDurationBucket && (
+        <ImagicleDurationBucketModal
+          isOpen={isDurationModalOpen}
+          isMaximized={isDurationModalMaximized}
+          onToggleMaximize={() => setIsDurationModalMaximized((p) => !p)}
+          onMinimize={handleMinimizeDurationModal}
+          onClose={handleCloseDurationModal}
+          bucketKey={selectedDurationBucket}
+          onSelectBucket={(nextKey) => openDurationBucketModal(nextKey)}
+          detail={durationModalDetail}
+          isLoading={isDurationModalLoading}
+          error={durationModalError}
+          isLightMode={isLightMode}
+          isEn={isEn}
+          canExport={canExport}
+          connectorName={snapshot?.connectorName}
+          rangeLabel={cacheState.timeRange}
+          activeFiltersSummary={activeFiltersSummaryText}
+          onInspectUser={(userKey) => {
+            handleMinimizeDurationModal();
+            openUserInspector(userKey);
+          }}
+        />
       )}
 
       {/* Single-User 360° Inspector Modal (Universal Footer-Safe Portal: bottom-8, Min/Max/Close, Light/Dark contrast) */}

@@ -253,9 +253,11 @@ import {
 } from './macIpTrackerService';
 import {
   checkImagicleRateLimit,
+  collectImagicleDurationBucketUsers,
   collectImagicleOverview,
   collectImagicleUserDetail,
   getImagicleSyncStatus,
+  ImagicleDurationBucketKey,
   listAvailableImagicleConnectors,
   triggerImagicleConnectorSync,
   updateImagicleSyncSettings,
@@ -34705,6 +34707,79 @@ apiRouter.get('/voip/imagicle/sync-status', async (req: Request, res: Response) 
   } catch (err: any) {
     const msg = String(err?.message || 'Failed to read Imagicle sync status');
     return res.status(/not found/i.test(msg) ? 404 : 500).json({
+      success: false,
+      error: msg,
+      errorFa: msg,
+    });
+  }
+});
+
+apiRouter.get('/voip/imagicle/duration-bucket-users', async (req: Request, res: Response) => {
+  const auth = await resolveHelpdeskAuth(req, 'voip_imagicle');
+  if (!auth.ok) {
+    return sendHelpdeskAuthFailure(res, auth);
+  }
+
+  const connectorId = String(req.query.connectorId || '').trim();
+  const bucketKeyRaw = String(req.query.bucketKey || '').trim();
+  const allowedBuckets: ImagicleDurationBucketKey[] = ['lt1m', '1to5m', '5to15m', 'gt15m'];
+  if (!allowedBuckets.includes(bucketKeyRaw as ImagicleDurationBucketKey)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Valid duration bucketKey (lt1m, 1to5m, 5to15m, gt15m) is required.',
+      errorFa: 'بازه مدت مکالمه معتبر (lt1m, 1to5m, 5to15m, gt15m) الزامی است.',
+    });
+  }
+
+  const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'duration-bucket', true);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rl.error,
+      errorFa: rl.errorFa,
+      retryAfterSec: rl.retryAfterSec,
+      rateLimit: rl,
+    });
+  }
+
+  try {
+    let targetConnectorId = connectorId;
+    if (!targetConnectorId) {
+      const list = await listAvailableImagicleConnectors();
+      if (list.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'NO_IMAGICLE_CONNECTOR',
+          error: 'No enabled Imagicle API connector found in Settings -> API Integrations.',
+          errorFa: 'هیچ کانکتور فعال Imagicle در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      targetConnectorId = list[0].id;
+    }
+
+    const detail = await collectImagicleDurationBucketUsers({
+      connectorId: targetConnectorId,
+      bucketKey: bucketKeyRaw as ImagicleDurationBucketKey,
+      range: String(req.query.range || '30d').trim(),
+      from: req.query.from ? String(req.query.from).trim() : undefined,
+      to: req.query.to ? String(req.query.to).trim() : undefined,
+      endpointOverride: req.query.endpointOverride
+        ? String(req.query.endpointOverride).trim()
+        : undefined,
+      department: req.query.department ? String(req.query.department).trim() : undefined,
+      direction: req.query.direction ? String(req.query.direction).trim() : undefined,
+      status: req.query.status ? String(req.query.status).trim() : undefined,
+      q: req.query.q ? String(req.query.q).trim() : undefined,
+    });
+
+    return res.json({
+      success: true,
+      detail,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to compute duration bucket personnel list');
+    return res.status(/401|403/.test(msg) ? 502 : /required|invalid|not found/i.test(msg) ? 400 : 500).json({
       success: false,
       error: msg,
       errorFa: msg,

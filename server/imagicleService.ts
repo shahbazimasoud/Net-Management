@@ -315,6 +315,49 @@ export interface ImagicleUserDetailPayload {
   calls: ImagicleCallRecord[];
 }
 
+export type ImagicleDurationBucketKey = 'lt1m' | '1to5m' | '5to15m' | 'gt15m';
+
+export interface ImagicleDurationBucketUserRow {
+  key: string;
+  displayName: string;
+  username: string;
+  primaryExtension: string;
+  extensions: string[];
+  department: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  inboundCalls: number;
+  outboundCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  minDurationSec: number;
+  maxDurationSec: number;
+  sharePct: number;
+  totalCost: number;
+  lastCallAt: string | null;
+}
+
+export interface ImagicleDurationBucketDetailPayload {
+  bucketKey: ImagicleDurationBucketKey;
+  isSummaryOnly: boolean;
+  totalMatchingCalls: number;
+  totalOrgCallsInScope: number;
+  pctOfCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  uniqueUsersCount: number;
+  users: ImagicleDurationBucketUserRow[];
+  calls: ImagicleCallRecord[];
+}
+
 // ============================================================================
 // Server-Side In-Memory Cache & Rate Guard
 // ============================================================================
@@ -5547,48 +5590,11 @@ function buildFilteredSnapshotFromBundle(
     };
   }
 
-  const filteredCalls = bundle.allCalls.filter((c) => {
-    if (dept) {
-      const cDept = c.callerDepartment || bundle.lookup.byExt.get(c.callerNumber.toLowerCase())?.department || '';
-      const dDept = c.calleeDepartment || bundle.lookup.byExt.get(c.calleeNumber.toLowerCase())?.department || '';
-      if (c.ownerDepartment !== dept && cDept !== dept && dDept !== dept) {
-        return false;
-      }
-    }
-    if (dir !== 'all' && c.direction !== dir) return false;
-    if (st !== 'all' && c.status !== st) return false;
-    if (qLower) {
-      const dirLabel =
-        c.direction === 'internal'
-          ? 'internal داخلی سازمان'
-          : c.direction === 'outbound'
-          ? 'outbound external out خروجی بیرون سازمان'
-          : c.scope === 'external'
-          ? 'inbound external in ورودی بیرون سازمان'
-          : 'inbound ورودی';
-      const statusLabel =
-        c.status === 'answered' ? 'answered پاسخ داده شده' : 'missed unanswered بی پاسخ بی‌پاسخ';
-      const callerDirUser = bundle.lookup.byExt.get(c.callerNumber.toLowerCase());
-      const calleeDirUser = bundle.lookup.byExt.get(c.calleeNumber.toLowerCase());
-      const matches =
-        c.callerNumber.toLowerCase().includes(qLower) ||
-        c.callerName.toLowerCase().includes(qLower) ||
-        c.calleeNumber.toLowerCase().includes(qLower) ||
-        c.calleeName.toLowerCase().includes(qLower) ||
-        c.ownerDisplayName.toLowerCase().includes(qLower) ||
-        c.ownerDepartment.toLowerCase().includes(qLower) ||
-        c.callerDepartment.toLowerCase().includes(qLower) ||
-        c.calleeDepartment.toLowerCase().includes(qLower) ||
-        c.trunk.toLowerCase().includes(qLower) ||
-        (callerDirUser?.username || '').toLowerCase().includes(qLower) ||
-        (callerDirUser?.displayName || '').toLowerCase().includes(qLower) ||
-        (calleeDirUser?.username || '').toLowerCase().includes(qLower) ||
-        (calleeDirUser?.displayName || '').toLowerCase().includes(qLower) ||
-        dirLabel.includes(qLower) ||
-        statusLabel.includes(qLower);
-      if (!matches) return false;
-    }
-    return true;
+  const filteredCalls = filterImagicleBundleCalls(bundle, {
+    department: filters.department,
+    direction: filters.direction,
+    status: filters.status,
+    q: filters.q,
   });
 
   const built = buildAnalyticsSnapshot({
@@ -5684,6 +5690,80 @@ function buildFilteredSnapshotFromBundle(
   };
 }
 
+function filterImagicleBundleCalls(
+  bundle: CachedImagicleBundle,
+  filters: {
+    department?: string;
+    direction?: string;
+    status?: string;
+    q?: string;
+  }
+): ImagicleCallRecord[] {
+  const dept = String(filters.department || '').trim();
+  const dir = String(filters.direction || 'all').trim().toLowerCase() || 'all';
+  const st = String(filters.status || 'all').trim().toLowerCase() || 'all';
+  const qLower = String(filters.q || '').trim().toLowerCase();
+
+  if (!dept && dir === 'all' && st === 'all' && !qLower) {
+    return bundle.allCalls;
+  }
+
+  return bundle.allCalls.filter((c) => {
+    if (dept) {
+      const cDept = c.callerDepartment || bundle.lookup.byExt.get(c.callerNumber.toLowerCase())?.department || '';
+      const dDept = c.calleeDepartment || bundle.lookup.byExt.get(c.calleeNumber.toLowerCase())?.department || '';
+      if (c.ownerDepartment !== dept && cDept !== dept && dDept !== dept) {
+        return false;
+      }
+    }
+    if (dir !== 'all' && c.direction !== dir) return false;
+    if (st !== 'all' && c.status !== st) return false;
+    if (qLower) {
+      const dirLabel =
+        c.direction === 'internal'
+          ? 'internal داخلی سازمان'
+          : c.direction === 'outbound'
+          ? 'outbound external out خروجی بیرون سازمان'
+          : c.scope === 'external'
+          ? 'inbound external in ورودی بیرون سازمان'
+          : 'inbound ورودی';
+      const statusLabel =
+        c.status === 'answered' ? 'answered پاسخ داده شده' : 'missed unanswered بی پاسخ بی‌پاسخ';
+      const callerDirUser = bundle.lookup.byExt.get(c.callerNumber.toLowerCase());
+      const calleeDirUser = bundle.lookup.byExt.get(c.calleeNumber.toLowerCase());
+      const matches =
+        c.callerNumber.toLowerCase().includes(qLower) ||
+        c.callerName.toLowerCase().includes(qLower) ||
+        c.calleeNumber.toLowerCase().includes(qLower) ||
+        c.calleeName.toLowerCase().includes(qLower) ||
+        c.ownerDisplayName.toLowerCase().includes(qLower) ||
+        c.ownerDepartment.toLowerCase().includes(qLower) ||
+        c.callerDepartment.toLowerCase().includes(qLower) ||
+        c.calleeDepartment.toLowerCase().includes(qLower) ||
+        c.trunk.toLowerCase().includes(qLower) ||
+        (callerDirUser?.username || '').toLowerCase().includes(qLower) ||
+        (callerDirUser?.displayName || '').toLowerCase().includes(qLower) ||
+        (calleeDirUser?.username || '').toLowerCase().includes(qLower) ||
+        (calleeDirUser?.displayName || '').toLowerCase().includes(qLower) ||
+        dirLabel.includes(qLower) ||
+        statusLabel.includes(qLower);
+      if (!matches) return false;
+    }
+    return true;
+  });
+}
+
+function matchesImagicleDurationBucketServer(
+  durationSec: number,
+  bucketKey: ImagicleDurationBucketKey
+): boolean {
+  const sec = Math.max(0, Number(durationSec || 0));
+  if (bucketKey === 'lt1m') return sec < 60;
+  if (bucketKey === '1to5m') return sec >= 60 && sec < 300;
+  if (bucketKey === '5to15m') return sec >= 300 && sec < 900;
+  return sec >= 900;
+}
+
 export async function collectImagicleOverview(params: {
   connectorId: string;
   range?: string;
@@ -5704,6 +5784,220 @@ export async function collectImagicleOverview(params: {
     status: params.status,
     q: params.q,
   });
+}
+
+export async function collectImagicleDurationBucketUsers(params: {
+  connectorId: string;
+  bucketKey: ImagicleDurationBucketKey;
+  range?: string;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}): Promise<ImagicleDurationBucketDetailPayload> {
+  const bundle = await collectImagicleBundleInternal(params);
+  const dept = String(params.department || '').trim();
+
+  if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
+    return {
+      bucketKey: params.bucketKey,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: bundle.snapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const scopedCalls = filterImagicleBundleCalls(bundle, {
+    department: params.department,
+    direction: params.direction,
+    status: params.status,
+    q: params.q,
+  });
+  const bucketCalls = scopedCalls.filter((c) =>
+    matchesImagicleDurationBucketServer(c.durationSec, params.bucketKey)
+  );
+
+  const knownExtSet = new Set<string>(bundle.lookup.byExt.keys());
+  const userRows = new Map<string, ImagicleDurationBucketUserRow>();
+
+  const ensureRow = (
+    key: string,
+    fallbackName: string,
+    fallbackExt: string,
+    fallbackDept: string
+  ): ImagicleDurationBucketUserRow => {
+    const cleanKey = key.toLowerCase();
+    const existing = userRows.get(cleanKey);
+    if (existing) return existing;
+    const baseUser =
+      bundle.lookup.byExt.get(cleanKey) ||
+      (fallbackExt ? bundle.lookup.byExt.get(fallbackExt.toLowerCase()) : undefined) ||
+      bundle.lookup.allUsers.find((u) => u.key.toLowerCase() === cleanKey);
+    const created: ImagicleDurationBucketUserRow = {
+      key: baseUser?.key || cleanKey,
+      displayName: baseUser?.displayName || fallbackName || fallbackExt || cleanKey,
+      username: baseUser?.username || '',
+      primaryExtension: baseUser?.primaryExtension || fallbackExt || cleanKey,
+      extensions: baseUser?.extensions?.length
+        ? [...baseUser.extensions]
+        : fallbackExt
+        ? [fallbackExt]
+        : [],
+      department: baseUser?.department || fallbackDept || 'Unassigned',
+      totalCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      inboundCalls: 0,
+      outboundCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      minDurationSec: 0,
+      maxDurationSec: 0,
+      sharePct: 0,
+      totalCost: 0,
+      lastCallAt: null,
+    };
+    userRows.set(cleanKey, created);
+    return created;
+  };
+
+  let answeredCalls = 0;
+  let missedCalls = 0;
+  let internalCalls = 0;
+  let externalCalls = 0;
+  let totalDurationSec = 0;
+  let maxDurationSec = 0;
+
+  for (const call of bucketCalls) {
+    if (call.status === 'answered') answeredCalls += 1;
+    else missedCalls += 1;
+    if (call.scope === 'internal') internalCalls += 1;
+    else externalCalls += 1;
+    totalDurationSec += call.durationSec;
+    if (call.durationSec > maxDurationSec) maxDurationSec = call.durationSec;
+
+    const callerInternal =
+      Boolean(bundle.lookup.byExt.get(call.callerNumber.toLowerCase())) ||
+      looksLikeInternalExtension(call.callerNumber, knownExtSet);
+    const calleeInternal =
+      Boolean(bundle.lookup.byExt.get(call.calleeNumber.toLowerCase())) ||
+      looksLikeInternalExtension(call.calleeNumber, knownExtSet);
+
+    let callerRow: ImagicleDurationBucketUserRow | null = null;
+    if (callerInternal && call.callerNumber !== 'Unknown') {
+      const cKey = (
+        bundle.lookup.byExt.get(call.callerNumber.toLowerCase())?.key ||
+        call.callerNumber ||
+        call.callerName
+      ).toLowerCase();
+      callerRow = ensureRow(cKey, call.callerName, call.callerNumber, call.callerDepartment);
+      callerRow.totalCalls += 1;
+      callerRow.outboundCalls += 1;
+      if (call.scope === 'internal') callerRow.internalCalls += 1;
+      else callerRow.externalCalls += 1;
+      if (call.status === 'answered') callerRow.answeredCalls += 1;
+      else callerRow.missedCalls += 1;
+      callerRow.totalDurationSec += call.durationSec;
+      callerRow.minDurationSec =
+        callerRow.minDurationSec === 0
+          ? call.durationSec
+          : Math.min(callerRow.minDurationSec, call.durationSec);
+      if (call.durationSec > callerRow.maxDurationSec) {
+        callerRow.maxDurationSec = call.durationSec;
+      }
+      callerRow.totalCost += call.cost;
+      if (!callerRow.lastCallAt || call.startedAt > callerRow.lastCallAt) {
+        callerRow.lastCallAt = call.startedAt;
+      }
+    }
+
+    if (calleeInternal && call.calleeNumber !== 'Unknown') {
+      const dKey = (
+        bundle.lookup.byExt.get(call.calleeNumber.toLowerCase())?.key ||
+        call.calleeNumber ||
+        call.calleeName
+      ).toLowerCase();
+      const calleeRow = ensureRow(dKey, call.calleeName, call.calleeNumber, call.calleeDepartment);
+      if (!callerRow || callerRow.key !== calleeRow.key) {
+        calleeRow.totalCalls += 1;
+        if (call.scope === 'internal') calleeRow.internalCalls += 1;
+        else calleeRow.externalCalls += 1;
+        if (call.status === 'answered') calleeRow.answeredCalls += 1;
+        else calleeRow.missedCalls += 1;
+        calleeRow.totalDurationSec += call.durationSec;
+        calleeRow.minDurationSec =
+          calleeRow.minDurationSec === 0
+            ? call.durationSec
+            : Math.min(calleeRow.minDurationSec, call.durationSec);
+        if (call.durationSec > calleeRow.maxDurationSec) {
+          calleeRow.maxDurationSec = call.durationSec;
+        }
+      }
+      calleeRow.inboundCalls += 1;
+      if (!calleeRow.lastCallAt || call.startedAt > calleeRow.lastCallAt) {
+        calleeRow.lastCallAt = call.startedAt;
+      }
+    }
+  }
+
+  const totalMatchingCalls = bucketCalls.length;
+  const totalOrgCallsInScope = scopedCalls.length;
+  let finalUsers = Array.from(userRows.values())
+    .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
+    .map((u) => ({
+      ...u,
+      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+      sharePct:
+        totalMatchingCalls > 0 ? Math.round((u.totalCalls / totalMatchingCalls) * 1000) / 10 : 0,
+      totalCost: Math.round(u.totalCost * 100) / 100,
+    }));
+
+  if (dept) {
+    finalUsers = finalUsers.filter((u) => u.department === dept);
+  }
+  finalUsers.sort(
+    (a, b) =>
+      b.totalCalls - a.totalCalls ||
+      b.totalDurationSec - a.totalDurationSec ||
+      a.displayName.localeCompare(b.displayName)
+  );
+
+  return {
+    bucketKey: params.bucketKey,
+    isSummaryOnly: false,
+    totalMatchingCalls,
+    totalOrgCallsInScope,
+    pctOfCalls:
+      totalOrgCallsInScope > 0
+        ? Math.round((totalMatchingCalls / totalOrgCallsInScope) * 1000) / 10
+        : 0,
+    answeredCalls,
+    missedCalls,
+    internalCalls,
+    externalCalls,
+    totalDurationSec,
+    avgDurationSec: totalMatchingCalls > 0 ? Math.round(totalDurationSec / totalMatchingCalls) : 0,
+    maxDurationSec,
+    uniqueUsersCount: finalUsers.length,
+    users: finalUsers,
+    calls: [...bucketCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
+  };
 }
 
 export async function collectImagicleUserDetail(params: {

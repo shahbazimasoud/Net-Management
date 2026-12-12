@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.610.2';
+export const APP_VERSION = '1.611.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.611.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'افزودن تولتیپ شناور مهارشده روی نمودار ساعتی ۲۴ ساعته و مودال لیست نفرات و خروجی بازه‌های مدت مکالمه در صفحه Imagicle',
+    title_en: 'Added Clamped Hover Tooltips for 24h Hourly/Duration Charts & Personnel Drill-Down Modal with Export in Imagicle Analytics',
+    changes: [
+      'افزودن تولتیپ اختصاصی و شناور (`createPortal`) برای میله‌های نمودار «الگوی ساعتی ۲۴ ساعته» و کارت‌های «توزیع مدت مکالمات» با محاسبه هوشمند و مهار چهارجهته درون کادر کارت و پنجره صفحه (برای نمایش کامل تعداد تماس‌ها، سهم، پاسخ‌داده‌شده، بی‌پاسخ، داخلی/بیرونی و نوار وضعیت بدون خروج از کادر).',
+      'تعاملی کردن هر چهار بازه «توزیع مدت مکالمات» (کمتر از ۱ دقیقه، ۱ تا ۵ دقیقه، ۵ تا ۱۵ دقیقه و بیش از ۱۵ دقیقه) به‌طوری که با کلیک روی هر بازه، مودال اختصاصی لیست نفرات مرتبط همراه با آمار کامل هر کاربر (داخلی‌ها، واحد سازمانی، خروجی، ورودی، داخلی/بیرونی، پاسخ/بی‌پاسخ، مجموع/میانگین/کمینه/بیشینه مدت مکالمه و ریز تماس‌ها) روی کل رکوردهای فیلترشده باز می‌شود.',
+      'افزودن دکمه‌های خروجی کامل (CSV، گزارش HTML با نمودار توزیع نفرات، و چاپ/PDF) و دکمه‌های سه‌گانه مینیمایز/تمام‌صفحه/بستن و پشتیبانی کامل تم تیره/روشن و دوزبانه در مودال بازه‌های مدت مکالمه.',
+    ],
+    changes_en: [
+      'Added viewport- and card-clamped portal hover tooltips (`HourlyAndDurationHoverTooltip`) for the 24h Hourly Load bars and Talk Duration Distribution cards displaying hour/range breakdown, share %, answered/missed counts, and internal/external totals without clipping.',
+      'Made all four Talk Duration Distribution buckets (< 1m, 1–5m, 5–15m, > 15m) clickable to open `ImagicleDurationBucketModal`, backed by `/api/voip/imagicle/duration-bucket-users` (plus instant client calculation for <= 1,500 calls) with complete per-user metrics and call records.',
+      'Added full CSV, standalone HTML report (with personnel distribution bars), and Print/PDF exports alongside universal Minimize/Maximize/Close controls, light/dark parity, and bilingual UI.',
+    ],
+  },
   {
     version: '1.610.2',
     releaseDate: '2026-12-12',

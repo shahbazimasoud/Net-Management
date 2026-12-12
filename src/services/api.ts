@@ -16644,6 +16644,86 @@ export async function fetchImagicleUserDetail(params: {
   return res.json();
 }
 
+export type ImagicleDurationBucketKey = 'lt1m' | '1to5m' | '5to15m' | 'gt15m';
+
+export interface ImagicleDurationBucketUserRow {
+  key: string;
+  displayName: string;
+  username: string;
+  primaryExtension: string;
+  extensions: string[];
+  department: string;
+  totalCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  inboundCalls: number;
+  outboundCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  minDurationSec: number;
+  maxDurationSec: number;
+  sharePct: number;
+  totalCost: number;
+  lastCallAt: string | null;
+}
+
+export interface ImagicleDurationBucketDetailPayload {
+  bucketKey: ImagicleDurationBucketKey;
+  isSummaryOnly: boolean;
+  totalMatchingCalls: number;
+  totalOrgCallsInScope: number;
+  pctOfCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  uniqueUsersCount: number;
+  users: ImagicleDurationBucketUserRow[];
+  calls: ImagicleCallRecord[];
+}
+
+export async function fetchImagicleDurationBucketUsers(params: {
+  connectorId?: string;
+  bucketKey: ImagicleDurationBucketKey;
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}): Promise<{
+  success: boolean;
+  detail: ImagicleDurationBucketDetailPayload;
+}> {
+  const qs = new URLSearchParams();
+  if (params.connectorId) qs.set('connectorId', params.connectorId);
+  qs.set('bucketKey', params.bucketKey);
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
+  if (params.department) qs.set('department', params.department);
+  if (params.direction && params.direction !== 'all') qs.set('direction', params.direction);
+  if (params.status && params.status !== 'all') qs.set('status', params.status);
+  if (params.q) qs.set('q', params.q);
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/duration-bucket-users?${qs.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load duration bucket personnel list');
+  }
+  return res.json();
+}
+
 export interface ImagicleCustomReportSections {
   executiveKpis: boolean;
   weeklyTrendChart: boolean;
