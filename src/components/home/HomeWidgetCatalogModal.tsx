@@ -467,6 +467,7 @@ export interface HomeWidgetAddExtras {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  imagicleShowTotalCalls?: boolean;
   sdpTimeframe?: ManageEngineSdpDateRangePreset;
   sdpRecentTicketCount?: number;
   sdpRecentScope?: 'per_tech' | 'overall';
@@ -543,6 +544,9 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
     Record<string, boolean>
   >({});
   const [selectedImagicleShowDept, setSelectedImagicleShowDept] = useState<
+    Record<string, boolean>
+  >({});
+  const [selectedImagicleShowTotalCalls, setSelectedImagicleShowTotalCalls] = useState<
     Record<string, boolean>
   >({});
   const [selectedSdpTimeframes, setSelectedSdpTimeframes] = useState<
@@ -1471,6 +1475,8 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 selectedImagicleShowDuration[def.widgetId] ?? true;
                               const activeShowDept =
                                 selectedImagicleShowDept[def.widgetId] ?? true;
+                              const activeShowTotalCalls =
+                                selectedImagicleShowTotalCalls[def.widgetId] ?? true;
                               const tabOptions: Array<{
                                 id: HomeImagicleLeaderboardTab;
                                 en: string;
@@ -1481,6 +1487,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                 { id: 'external', en: 'External', fa: 'بیرون سازمان' },
                                 { id: 'self', en: 'Self Calls', fa: 'تماس با خود' },
                                 { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
+                                { id: 'total', en: 'Total Calls', fa: 'کل تماس‌ها' },
                               ];
                               return (
                                 <div className="space-y-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80">
@@ -1498,6 +1505,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                             'external',
                                             'self',
                                             'missed',
+                                            'total',
                                           ];
                                           setSelectedImagicleTabLists((prev) => ({
                                             ...prev,
@@ -1512,7 +1520,7 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                         }}
                                         className="text-[10px] text-indigo-500 hover:underline cursor-pointer"
                                       >
-                                        {isEn ? 'Select All 5' : 'انتخاب هر ۵ مورد'}
+                                        {isEn ? 'Select All 6' : 'انتخاب هر ۶ مورد'}
                                       </button>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
@@ -1713,6 +1721,24 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                     >
                                       {isEn ? 'Show Dept' : 'نمایش واحد'}
                                     </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedImagicleShowTotalCalls((prev) => ({
+                                          ...prev,
+                                          [def.widgetId]: !activeShowTotalCalls,
+                                        }))
+                                      }
+                                      className={`px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                                        activeShowTotalCalls
+                                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                                          : isLightMode
+                                          ? 'bg-white border-slate-300 text-slate-600'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {isEn ? 'Show Call Count' : 'نمایش تعداد تماس'}
+                                    </button>
                                   </div>
                                 </div>
                               );
@@ -1838,6 +1864,8 @@ export const HomeWidgetCatalogModal: React.FC<HomeWidgetCatalogModalProps> = ({
                                             selectedImagicleShowDuration[def.widgetId] ?? true,
                                           imagicleShowDepartment:
                                             selectedImagicleShowDept[def.widgetId] ?? true,
+                                          imagicleShowTotalCalls:
+                                            selectedImagicleShowTotalCalls[def.widgetId] ?? true,
                                         };
                                       })()
                                     : {}),

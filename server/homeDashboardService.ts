@@ -99,7 +99,7 @@ export type HomeWidgetChartMode = 'number' | 'bar' | 'donut' | 'table';
 export type HomeWidgetSize = '1' | '2' | '3' | '4';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
-export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed' | 'total';
 
 export interface HomeWidgetConfig {
   instanceId: string;
@@ -126,6 +126,7 @@ export interface HomeWidgetConfig {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  imagicleShowTotalCalls?: boolean;
   sdpTimeframe?: ManageEngineSdpDateRangePreset;
   sdpTechnicians?: string[];
   sdpStatuses?: string[];
@@ -827,7 +828,8 @@ export function sanitizeHomeDashboardLayout(
       item.imagicleLeaderboardTab === 'internal' ||
       item.imagicleLeaderboardTab === 'external' ||
       item.imagicleLeaderboardTab === 'self' ||
-      item.imagicleLeaderboardTab === 'missed'
+      item.imagicleLeaderboardTab === 'missed' ||
+      item.imagicleLeaderboardTab === 'total'
     ) {
       cleaned.imagicleLeaderboardTab = item.imagicleLeaderboardTab;
     }
@@ -840,10 +842,11 @@ export function sanitizeHomeDashboardLayout(
               t === 'internal' ||
               t === 'external' ||
               t === 'self' ||
-              t === 'missed'
+              t === 'missed' ||
+              t === 'total'
           )
         )
-      ).slice(0, 5);
+      ).slice(0, 6);
       if (validTabs.length > 0) {
         cleaned.imagicleLeaderboardTabs = validTabs;
         if (!cleaned.imagicleLeaderboardTab || !validTabs.includes(cleaned.imagicleLeaderboardTab)) {
@@ -865,6 +868,9 @@ export function sanitizeHomeDashboardLayout(
     }
     if (typeof item.imagicleShowDepartment === 'boolean') {
       cleaned.imagicleShowDepartment = item.imagicleShowDepartment;
+    }
+    if (typeof item.imagicleShowTotalCalls === 'boolean') {
+      cleaned.imagicleShowTotalCalls = item.imagicleShowTotalCalls;
     }
     if (
       typeof item.sdpTimeframe === 'string' &&
@@ -3005,6 +3011,7 @@ export async function collectHomeDashboardTelemetry(params: {
         'external',
         'self',
         'missed',
+        'total',
       ]);
       const rawTabs = Array.isArray(w.imagicleLeaderboardTabs)
         ? Array.from(
@@ -3043,6 +3050,7 @@ export async function collectHomeDashboardTelemetry(params: {
           : scope === 'department' || selectedUsers.length > 0;
       const showDuration = w.imagicleShowDuration !== false;
       const showDepartment = w.imagicleShowDepartment !== false;
+      const showTotalCalls = w.imagicleShowTotalCalls !== false;
 
       const allOrgUsers = [...(ov.users || [])];
       const scopedUsers =
@@ -3081,6 +3089,9 @@ export async function collectHomeDashboardTelemetry(params: {
           : scopedUsers;
 
       const userMatchesTab = (u: (typeof scopedUsers)[number], tab: HomeImagicleLeaderboardTab) => {
+        if (tab === 'total') {
+          return includeZeroCallUsers ? true : (u.totalCalls || 0) > 0;
+        }
         if (tab === 'missed') {
           if (minInbound > 0 && u.inboundCalls < minInbound) return false;
           if (!includeZeroCallUsers && u.missedInboundCalls <= 0) return false;
@@ -3112,7 +3123,14 @@ export async function collectHomeDashboardTelemetry(params: {
         return leaderboardTabs.some((tb) => userMatchesTab(u, tb));
       });
 
-      if (leaderboardTab === 'callees') {
+      if (leaderboardTab === 'total') {
+        ranked.sort(
+          (a, b) =>
+            b.totalCalls - a.totalCalls ||
+            b.inboundCalls - a.inboundCalls ||
+            a.displayName.localeCompare(b.displayName)
+        );
+      } else if (leaderboardTab === 'callees') {
         ranked.sort(
           (a, b) =>
             b.inboundCalls - a.inboundCalls ||
@@ -3151,6 +3169,55 @@ export async function collectHomeDashboardTelemetry(params: {
         );
       }
 
+      const computeFilteredUserCalls = (u: (typeof scopedUsers)[number]): number => {
+        if (leaderboardTabs.includes('total')) return u.totalCalls || 0;
+        const hasInbound = leaderboardTabs.includes('callees');
+        const hasInternalOut = leaderboardTabs.includes('internal');
+        const hasExternalOut = leaderboardTabs.includes('external');
+        const hasSelf = leaderboardTabs.includes('self');
+        const hasMissedOnly =
+          !hasInbound && !hasInternalOut && !hasExternalOut && !hasSelf && leaderboardTabs.includes('missed');
+        if (hasMissedOnly) return u.inboundCalls || 0;
+
+        let sum = 0;
+        if (hasInbound) sum += u.inboundCalls || 0;
+        if (hasInternalOut) sum += u.internalOutboundCalls || 0;
+        if (hasExternalOut) sum += u.externalOutboundCalls || 0;
+        if (hasInbound && hasInternalOut) {
+          sum -= Math.min(
+            u.selfCalls || 0,
+            Math.min(u.inboundCalls || 0, u.internalOutboundCalls || 0)
+          );
+        } else if (hasSelf && !hasInbound && !hasInternalOut) {
+          sum += u.selfCalls || 0;
+        }
+        return Math.max(0, sum);
+      };
+
+      const matchedSummary = ranked.reduce(
+        (acc, u) => {
+          acc.totalCalls += u.totalCalls || 0;
+          acc.filteredCalls += computeFilteredUserCalls(u);
+          acc.inboundCalls += u.inboundCalls || 0;
+          acc.answeredInboundCalls += u.answeredInboundCalls || 0;
+          acc.missedInboundCalls += u.missedInboundCalls || 0;
+          acc.internalOutboundCalls += u.internalOutboundCalls || 0;
+          acc.externalOutboundCalls += u.externalOutboundCalls || 0;
+          acc.selfCalls += u.selfCalls || 0;
+          return acc;
+        },
+        {
+          totalCalls: 0,
+          filteredCalls: 0,
+          inboundCalls: 0,
+          answeredInboundCalls: 0,
+          missedInboundCalls: 0,
+          internalOutboundCalls: 0,
+          externalOutboundCalls: 0,
+          selfCalls: 0,
+        }
+      );
+
       const totalMatchingUsers = ranked.length;
       const effectiveLimit =
         selectedUsers.length > 0
@@ -3162,12 +3229,16 @@ export async function collectHomeDashboardTelemetry(params: {
         primaryExtension: u.primaryExtension || '',
         department: u.department || '',
         totalCalls: u.totalCalls || 0,
+        outboundCalls: u.outboundCalls || 0,
         inboundCalls: u.inboundCalls || 0,
+        internalInboundCalls: u.internalInboundCalls || 0,
+        externalInboundCalls: u.externalInboundCalls || 0,
         answeredInboundCalls: u.answeredInboundCalls || 0,
         missedInboundCalls: u.missedInboundCalls || 0,
         missedRatePct: u.missedRatePct || 0,
         internalOutboundCalls: u.internalOutboundCalls || 0,
         externalOutboundCalls: u.externalOutboundCalls || 0,
+        filteredCalls: computeFilteredUserCalls(u),
         selfCalls: u.selfCalls || 0,
         selfDurationSec: u.selfDurationSec || 0,
         totalDurationSec: u.totalDurationSec || 0,
@@ -3202,8 +3273,10 @@ export async function collectHomeDashboardTelemetry(params: {
           includeZeroCallUsers,
           showDuration,
           showDepartment,
+          showTotalCalls,
           totalMatchingUsers,
           totalDepartmentUsers,
+          matchedSummary,
           rows,
           servedFromDb: ov.servedFromDb,
         },

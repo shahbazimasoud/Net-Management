@@ -9733,7 +9733,7 @@ export type HomeWidgetCategory = 'infra' | 'ad' | 'fortigate' | 'governance' | '
 export type HomeAuditWidgetTimeframe = '1h' | '24h' | '7d' | '30d';
 export type HomeImagicleTimeRange = 'today' | 'yesterday' | '7d' | '30d' | '90d' | '180d';
 export type HomeImagicleScope = 'org' | 'department';
-export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed';
+export type HomeImagicleLeaderboardTab = 'callees' | 'internal' | 'external' | 'self' | 'missed' | 'total';
 
 export const DEFAULT_HOME_WIDGET_REFRESH_SECONDS = 30;
 
@@ -9787,6 +9787,7 @@ export interface HomeWidgetConfig {
   imagicleIncludeZeroCallUsers?: boolean;
   imagicleShowDuration?: boolean;
   imagicleShowDepartment?: boolean;
+  imagicleShowTotalCalls?: boolean;
   sdpTimeframe?: ManageEngineSdpDateRangePreset;
   sdpTechnicians?: string[];
   sdpStatuses?: string[];
@@ -10653,6 +10654,10 @@ export interface ImagicleUserLeaderboardWidgetRow {
   missedRatePct: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  outboundCalls?: number;
+  internalInboundCalls?: number;
+  externalInboundCalls?: number;
+  filteredCalls?: number;
   selfCalls?: number;
   selfDurationSec?: number;
   totalDurationSec: number;
@@ -10683,8 +10688,19 @@ export interface ImagicleUserLeaderboardWidgetData {
   includeZeroCallUsers: boolean;
   showDuration: boolean;
   showDepartment: boolean;
+  showTotalCalls?: boolean;
   totalMatchingUsers: number;
   totalDepartmentUsers: number;
+  matchedSummary?: {
+    totalCalls: number;
+    filteredCalls: number;
+    inboundCalls: number;
+    answeredInboundCalls: number;
+    missedInboundCalls: number;
+    internalOutboundCalls: number;
+    externalOutboundCalls: number;
+    selfCalls: number;
+  };
   rows: ImagicleUserLeaderboardWidgetRow[];
   servedFromDb?: boolean;
 }

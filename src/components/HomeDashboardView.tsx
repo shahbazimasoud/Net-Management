@@ -177,6 +177,8 @@ function formatImagicleLeaderboardTabLabel(
   isEn: boolean
 ): string {
   switch (tab) {
+    case 'total':
+      return isEn ? 'Total Calls' : 'کل تماس‌ها';
     case 'internal':
       return isEn ? 'Top Internal Callers' : 'بیشترین تماس داخلی';
     case 'external':
@@ -196,6 +198,8 @@ function formatImagicleLeaderboardTabShortLabel(
   isEn: boolean
 ): string {
   switch (tab) {
+    case 'total':
+      return isEn ? 'Total Calls' : 'کل تماس‌ها';
     case 'internal':
       return isEn ? 'Internal' : 'داخلی';
     case 'external':
@@ -220,6 +224,7 @@ function resolveImagicleTabsList(
     'external',
     'self',
     'missed',
+    'total',
   ]);
   const list = Array.isArray(tabs)
     ? Array.from(new Set(tabs.filter((t): t is HomeImagicleLeaderboardTab => valid.has(t))))
@@ -233,6 +238,41 @@ function resolveImagicleTabsList(
       ? (singleTab as HomeImagicleLeaderboardTab)
       : resolved[0];
   return { tabs: resolved, primary };
+}
+
+function computeFilteredImagicleUserCalls(
+  r: {
+    totalCalls?: number;
+    inboundCalls?: number;
+    internalOutboundCalls?: number;
+    externalOutboundCalls?: number;
+    selfCalls?: number;
+    filteredCalls?: number;
+  },
+  activeTabs: HomeImagicleLeaderboardTab[]
+): number {
+  if (activeTabs.includes('total')) return r.totalCalls ?? 0;
+  const hasInbound = activeTabs.includes('callees');
+  const hasInternalOut = activeTabs.includes('internal');
+  const hasExternalOut = activeTabs.includes('external');
+  const hasSelf = activeTabs.includes('self');
+  const hasMissedOnly =
+    !hasInbound && !hasInternalOut && !hasExternalOut && !hasSelf && activeTabs.includes('missed');
+  if (hasMissedOnly) return r.inboundCalls ?? 0;
+
+  let sum = 0;
+  if (hasInbound) sum += r.inboundCalls ?? 0;
+  if (hasInternalOut) sum += r.internalOutboundCalls ?? 0;
+  if (hasExternalOut) sum += r.externalOutboundCalls ?? 0;
+  if (hasInbound && hasInternalOut) {
+    sum -= Math.min(
+      r.selfCalls ?? 0,
+      Math.min(r.inboundCalls ?? 0, r.internalOutboundCalls ?? 0)
+    );
+  } else if (hasSelf && !hasInbound && !hasInternalOut) {
+    sum += r.selfCalls ?? 0;
+  }
+  return Math.max(0, sum);
 }
 
 function formatImagicleLeaderboardMultiLabel(
@@ -1014,7 +1054,9 @@ function exportHomeDashboardHtmlReport(params: {
               : 'کل سازمان';
           const resolved = resolveImagicleTabsList(d.leaderboardTabs, d.leaderboardTab);
           const tabLabel = formatImagicleLeaderboardMultiLabel(resolved.tabs, isEn);
+          const showCallsCol = d.showTotalCalls !== false && !resolved.tabs.includes('total');
           const formatMetricCell = (r: any, tb: HomeImagicleLeaderboardTab): string => {
+            if (tb === 'total') return `${r.totalCalls ?? 0}`;
             if (tb === 'internal') return `${r.internalOutboundCalls ?? 0}`;
             if (tb === 'external') return `${r.externalOutboundCalls ?? 0}`;
             if (tb === 'self') return `${r.selfCalls ?? 0}`;
@@ -1028,11 +1070,14 @@ function exportHomeDashboardHtmlReport(params: {
               const metricColsHtml = resolved.tabs
                 .map((tb) => `<td><strong>${escapeHtmlStr(formatMetricCell(r, tb))}</strong></td>`)
                 .join('');
+              const rowFilteredCalls = computeFilteredImagicleUserCalls(r, resolved.tabs);
               return `<tr><td>#${idx + 1}</td><td>${escapeHtmlStr(r.displayName)} (${escapeHtmlStr(
                 r.primaryExtension || '—'
               )})</td>${
                 d.showDepartment !== false ? `<td>${escapeHtmlStr(r.department || '—')}</td>` : ''
               }${metricColsHtml}${
+                showCallsCol ? `<td><strong>${rowFilteredCalls}</strong></td>` : ''
+              }${
                 d.showDuration !== false
                   ? `<td>${escapeHtmlStr(formatDurationCompact(r.totalDurationSec ?? 0, isEn))}</td>`
                   : ''
@@ -1053,17 +1098,29 @@ function exportHomeDashboardHtmlReport(params: {
             Array.isArray(d.selectedUsers) && d.selectedUsers.length > 0
               ? ` · ${isEn ? 'Selected Users' : 'کاربران انتخابی'}: ${d.selectedUsers.length}`
               : '';
+          const totalFilteredSum =
+            d.matchedSummary?.filteredCalls ??
+            (d.rows || []).reduce(
+              (acc: number, r: any) => acc + computeFilteredImagicleUserCalls(r, resolved.tabs),
+              0
+            );
           bodyHtml = `<p>${escapeHtmlStr(d.connectorName || 'Imagicle')} · ${escapeHtmlStr(
             tabLabel
           )} · ${scopeLabel}${selectedUsersHint} · ${escapeHtmlStr(formatImagicleRangeLabel(d.range, isEn))}${
             d.showUserCount !== false
               ? ` · ${isEn ? 'Users' : 'کاربران'}: <strong>${d.totalMatchingUsers ?? 0}</strong>`
               : ''
+          }${
+            d.showTotalCalls !== false
+              ? ` · ${isEn ? 'Filtered Calls' : 'تعداد تماس (فیلترشده)'}: <strong>${totalFilteredSum}</strong>`
+              : ''
           }</p>${
             rowsHtml
               ? `<table><thead><tr><th>#</th><th>${isEn ? 'User' : 'کاربر'}</th>${
                   d.showDepartment !== false ? `<th>${isEn ? 'Department' : 'واحد'}</th>` : ''
                 }${metricHeadersHtml}${
+                  showCallsCol ? `<th>${isEn ? 'Calls' : 'تعداد تماس'}</th>` : ''
+                }${
                   d.showDuration !== false ? `<th>${isEn ? 'Duration' : 'مدت'}</th>` : ''
                 }</tr></thead><tbody>${rowsHtml}</tbody></table>`
               : `<p class="muted">${
@@ -2024,6 +2081,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     imagicleIncludeZeroCallUsers: extras?.imagicleIncludeZeroCallUsers ?? false,
                     imagicleShowDuration: extras?.imagicleShowDuration ?? true,
                     imagicleShowDepartment: extras?.imagicleShowDepartment ?? true,
+                    imagicleShowTotalCalls: extras?.imagicleShowTotalCalls ?? true,
                   };
                 })()
               : {}),
@@ -5130,7 +5188,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const tab = resolvedTabsInfo.primary;
 
       const getTabColor = (t: HomeImagicleLeaderboardTab): string =>
-        t === 'missed'
+        t === 'total'
+          ? '#0284C7'
+          : t === 'missed'
           ? '#E11D48'
           : t === 'internal'
           ? '#0EA5E9'
@@ -5141,11 +5201,14 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           : '#16A34A';
 
       const tabColor = getTabColor(tab);
+      const showTotalCalls = im.showTotalCalls !== false;
+      const showDedicatedTotalCol = showTotalCalls && !activeTabs.includes('total');
 
       const getMetricValue = (
         r: (typeof rows)[number],
         targetTab: HomeImagicleLeaderboardTab
       ): number => {
+        if (targetTab === 'total') return r.totalCalls;
         if (targetTab === 'internal') return r.internalOutboundCalls;
         if (targetTab === 'external') return r.externalOutboundCalls;
         if (targetTab === 'self') return r.selfCalls ?? 0;
@@ -5167,6 +5230,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         r: (typeof rows)[number],
         targetTab: HomeImagicleLeaderboardTab
       ): string => {
+        if (targetTab === 'total') {
+          const outSum = (r.internalOutboundCalls || 0) + (r.externalOutboundCalls || 0);
+          return isEn
+            ? `${r.inboundCalls} in · ${outSum} out`
+            : `${r.inboundCalls} ورودی · ${outSum} خروجی`;
+        }
         if (targetTab === 'missed') {
           return `${r.missedInboundCalls}/${r.inboundCalls}`;
         }
@@ -5188,10 +5257,44 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       const getPrimaryValue = (r: (typeof rows)[number]): number => getMetricValue(r, tab);
       const formatPrimaryValue = (r: (typeof rows)[number]): string => formatMetricValue(r, tab);
 
+      const getRowFilteredCalls = (r: (typeof rows)[number]): number =>
+        computeFilteredImagicleUserCalls(r, activeTabs);
+
+      const summaryTotals = im.matchedSummary ?? rows.reduce(
+        (acc, r) => {
+          acc.totalCalls += r.totalCalls || 0;
+          acc.filteredCalls += getRowFilteredCalls(r);
+          acc.inboundCalls += r.inboundCalls || 0;
+          acc.answeredInboundCalls += r.answeredInboundCalls || 0;
+          acc.missedInboundCalls += r.missedInboundCalls || 0;
+          acc.internalOutboundCalls += r.internalOutboundCalls || 0;
+          acc.externalOutboundCalls += r.externalOutboundCalls || 0;
+          acc.selfCalls += r.selfCalls || 0;
+          return acc;
+        },
+        {
+          totalCalls: 0,
+          filteredCalls: 0,
+          inboundCalls: 0,
+          answeredInboundCalls: 0,
+          missedInboundCalls: 0,
+          internalOutboundCalls: 0,
+          externalOutboundCalls: 0,
+          selfCalls: 0,
+        }
+      );
+
       const formatMultiSummaryLine = (r: (typeof rows)[number]): string => {
         const parts = activeTabs.map(
           (t) => `${formatImagicleLeaderboardTabShortLabel(t, isEn)}: ${formatMetricValue(r, t)}`
         );
+        if (showDedicatedTotalCol) {
+          parts.push(
+            isEn
+              ? `Calls: ${getRowFilteredCalls(r).toLocaleString()}`
+              : `تعداد تماس: ${getRowFilteredCalls(r).toLocaleString()}`
+          );
+        }
         if (im.showDuration) {
           parts.push(formatDurationCompact(r.totalDurationSec, isEn));
         }
@@ -5211,111 +5314,185 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
       ];
 
       const headerMetaBar = (
-        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
-                im.scope === 'department'
-                  ? isLightMode
-                    ? 'bg-sky-50 border-sky-200 text-sky-700'
-                    : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
-                  : isLightMode
-                  ? 'bg-slate-100 border-slate-200 text-slate-700'
-                  : 'bg-slate-800 border-slate-700 text-slate-300'
-              }`}
-            >
-              <Building2 className="w-3 h-3 shrink-0" />
-              <span className="truncate max-w-[140px]">
-                {im.scope === 'department' && im.department
-                  ? im.department
-                  : isEn
-                  ? 'Whole Org'
-                  : 'کل سازمان'}
-              </span>
-            </span>
-            {Array.isArray(im.selectedUsers) && im.selectedUsers.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
-                  isLightMode
-                    ? 'bg-amber-50 border-amber-200 text-amber-700'
-                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
+                  im.scope === 'department'
+                    ? isLightMode
+                      ? 'bg-sky-50 border-sky-200 text-sky-700'
+                      : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                    : isLightMode
+                    ? 'bg-slate-100 border-slate-200 text-slate-700'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
                 }`}
               >
-                <Users className="w-3 h-3 shrink-0" />
-                {isEn
-                  ? `${im.selectedUsers.length} selected`
-                  : `${im.selectedUsers.length} کاربر انتخابی`}
-              </span>
-            )}
-            {activeTabs.map((tb) => {
-              const isSortTab = tb === tab;
-              const badgeCls =
-                tb === 'missed'
-                  ? isLightMode
-                    ? 'bg-rose-50 border-rose-200 text-rose-700'
-                    : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-                  : tb === 'internal'
-                  ? isLightMode
-                    ? 'bg-cyan-50 border-cyan-200 text-cyan-700'
-                    : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
-                  : tb === 'external'
-                  ? isLightMode
-                    ? 'bg-violet-50 border-violet-200 text-violet-700'
-                    : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
-                  : tb === 'self'
-                  ? isLightMode
-                    ? 'bg-amber-50 border-amber-200 text-amber-700'
-                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                  : isLightMode
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
-              if (activeTabs.length > 1) {
-                return (
-                  <button
-                    key={tb}
-                    type="button"
-                    onClick={() =>
-                      handleUpdateWidget(w.instanceId, { imagicleLeaderboardTab: tb }, true)
-                    }
-                    title={
-                      isEn ? 'Sort leaderboard by this metric' : 'مرتب‌سازی بر اساس این معیار'
-                    }
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium cursor-pointer transition ${badgeCls} ${
-                      isSortTab ? 'ring-1 ring-indigo-500/70' : 'opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    {isSortTab && <ArrowDown className="w-2.5 h-2.5 shrink-0" />}
-                    <span>{formatImagicleLeaderboardTabShortLabel(tb, isEn)}</span>
-                  </button>
-                );
-              }
-              return (
-                <span
-                  key={tb}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${badgeCls}`}
-                >
-                  {formatImagicleLeaderboardTabLabel(tb, isEn)}
+                <Building2 className="w-3 h-3 shrink-0" />
+                <span className="truncate max-w-[140px]">
+                  {im.scope === 'department' && im.department
+                    ? im.department
+                    : isEn
+                    ? 'Whole Org'
+                    : 'کل سازمان'}
                 </span>
-              );
-            })}
-          </div>
-          <div className={`flex flex-wrap items-center gap-2 font-mono tabular-nums ${textMuted}`}>
-            {im.showUserCount && (
-              <span className="inline-flex items-center gap-1">
-                <Users className="w-3 h-3 shrink-0" />
-                {isEn
-                  ? `${rows.length} / ${im.totalMatchingUsers}`
-                  : `${rows.length} از ${im.totalMatchingUsers} کاربر`}
               </span>
-            )}
-            {(activeTabs.includes('missed') ||
-              (activeTabs.includes('callees') && im.minInbound > 0)) &&
-              im.minInbound > 0 && (
-                <span>
-                  {isEn ? `Min In ≥${im.minInbound}` : `حداقل ورودی ≥${im.minInbound}`}
+              {Array.isArray(im.selectedUsers) && im.selectedUsers.length > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${
+                    isLightMode
+                      ? 'bg-amber-50 border-amber-200 text-amber-700'
+                      : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                  }`}
+                >
+                  <Users className="w-3 h-3 shrink-0" />
+                  {isEn
+                    ? `${im.selectedUsers.length} selected`
+                    : `${im.selectedUsers.length} کاربر انتخابی`}
                 </span>
               )}
+              {activeTabs.map((tb) => {
+                const isSortTab = tb === tab;
+                const badgeCls =
+                  tb === 'total'
+                    ? isLightMode
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                      : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                    : tb === 'missed'
+                    ? isLightMode
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                    : tb === 'internal'
+                    ? isLightMode
+                      ? 'bg-cyan-50 border-cyan-200 text-cyan-700'
+                      : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                    : tb === 'external'
+                    ? isLightMode
+                      ? 'bg-violet-50 border-violet-200 text-violet-700'
+                      : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                    : tb === 'self'
+                    ? isLightMode
+                      ? 'bg-amber-50 border-amber-200 text-amber-700'
+                      : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    : isLightMode
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300';
+                if (activeTabs.length > 1) {
+                  return (
+                    <button
+                      key={tb}
+                      type="button"
+                      onClick={() =>
+                        handleUpdateWidget(w.instanceId, { imagicleLeaderboardTab: tb }, true)
+                      }
+                      title={
+                        isEn ? 'Sort leaderboard by this metric' : 'مرتب‌سازی بر اساس این معیار'
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium cursor-pointer transition ${badgeCls} ${
+                        isSortTab ? 'ring-1 ring-indigo-500/70' : 'opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      {isSortTab && <ArrowDown className="w-2.5 h-2.5 shrink-0" />}
+                      <span>{formatImagicleLeaderboardTabShortLabel(tb, isEn)}</span>
+                    </button>
+                  );
+                }
+                return (
+                  <span
+                    key={tb}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium ${badgeCls}`}
+                  >
+                    {formatImagicleLeaderboardTabLabel(tb, isEn)}
+                  </span>
+                );
+              })}
+            </div>
+            <div className={`flex flex-wrap items-center gap-2 font-mono tabular-nums ${textMuted}`}>
+              {im.showUserCount && (
+                <span className="inline-flex items-center gap-1">
+                  <Users className="w-3 h-3 shrink-0" />
+                  {isEn
+                    ? `${rows.length} / ${im.totalMatchingUsers}`
+                    : `${rows.length} از ${im.totalMatchingUsers} کاربر`}
+                </span>
+              )}
+              {(activeTabs.includes('missed') ||
+                (activeTabs.includes('callees') && im.minInbound > 0)) &&
+                im.minInbound > 0 && (
+                  <span>
+                    {isEn ? `Min In ≥${im.minInbound}` : `حداقل ورودی ≥${im.minInbound}`}
+                  </span>
+                )}
+            </div>
           </div>
+
+          {showTotalCalls && rows.length > 0 && (
+            <div
+              className={`flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] ${
+                isLightMode
+                  ? 'bg-slate-50/90 border-slate-200 text-slate-700'
+                  : 'bg-slate-900/70 border-slate-800 text-slate-200'
+              }`}
+            >
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold font-mono tabular-nums ${
+                  isLightMode
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                }`}
+              >
+                <PhoneCall className="w-3 h-3 shrink-0" />
+                <span>
+                  {isEn ? 'Filtered Calls:' : 'جمع تماس‌های فیلترشده:'}{' '}
+                  {summaryTotals.filteredCalls.toLocaleString()}
+                </span>
+                {summaryTotals.totalCalls !== summaryTotals.filteredCalls && (
+                  <span className="opacity-75 font-normal">
+                    ({isEn ? 'All:' : 'کل:'} {summaryTotals.totalCalls.toLocaleString()})
+                  </span>
+                )}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono tabular-nums ${
+                  isLightMode
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                }`}
+              >
+                {isEn ? 'To Specialists:' : 'تماس به کارشناسان:'}{' '}
+                <strong>{summaryTotals.inboundCalls.toLocaleString()}</strong>
+                <span className="opacity-80">
+                  ({summaryTotals.answeredInboundCalls.toLocaleString()}{' '}
+                  {isEn ? 'ans' : 'پاسخ'} / {summaryTotals.missedInboundCalls.toLocaleString()}{' '}
+                  {isEn ? 'miss' : 'بی‌پاسخ'})
+                </span>
+              </span>
+              {activeTabs.includes('internal') && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono tabular-nums ${
+                    isLightMode
+                      ? 'bg-cyan-50 border-cyan-200 text-cyan-700'
+                      : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
+                  }`}
+                >
+                  {isEn ? 'Internal Out:' : 'داخلی:'}{' '}
+                  <strong>{summaryTotals.internalOutboundCalls.toLocaleString()}</strong>
+                </span>
+              )}
+              {activeTabs.includes('external') && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono tabular-nums ${
+                    isLightMode
+                      ? 'bg-violet-50 border-violet-200 text-violet-700'
+                      : 'bg-violet-500/10 border-violet-500/30 text-violet-300'
+                  }`}
+                >
+                  {isEn ? 'External Out:' : 'بیرون سازمان:'}{' '}
+                  <strong>{summaryTotals.externalOutboundCalls.toLocaleString()}</strong>
+                </span>
+              )}
+            </div>
+          )}
         </div>
       );
 
@@ -5334,18 +5511,34 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           activeTabs.length > 1
             ? formatMultiSummaryLine(r)
             : tab === 'missed'
-            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})`
+            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})${
+                showDedicatedTotalCol ? ` · Calls: ${getRowFilteredCalls(r).toLocaleString()}` : ''
+              }`
             : im.showDuration
-            ? `${formatPrimaryValue(r)} · ${formatDurationCompact(r.totalDurationSec, isEn)}`
-            : formatPrimaryValue(r),
+            ? `${formatPrimaryValue(r)}${
+                showDedicatedTotalCol ? ` · Calls: ${getRowFilteredCalls(r).toLocaleString()}` : ''
+              } · ${formatDurationCompact(r.totalDurationSec, isEn)}`
+            : `${formatPrimaryValue(r)}${
+                showDedicatedTotalCol ? ` · Calls: ${getRowFilteredCalls(r).toLocaleString()}` : ''
+              }`,
         subLabelFa:
           activeTabs.length > 1
             ? formatMultiSummaryLine(r)
             : tab === 'missed'
-            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})`
+            ? `${r.missedRatePct}% (${r.missedInboundCalls}/${r.inboundCalls})${
+                showDedicatedTotalCol ? ` · تعداد تماس: ${getRowFilteredCalls(r).toLocaleString()}` : ''
+              }`
             : im.showDuration
-            ? `${formatPrimaryValue(r)} · ${formatDurationCompact(r.totalDurationSec, isEn)}`
-            : formatPrimaryValue(r),
+            ? `${formatPrimaryValue(r)}${
+                showDedicatedTotalCol
+                  ? ` · تعداد تماس: ${getRowFilteredCalls(r).toLocaleString()}`
+                  : ''
+              } · ${formatDurationCompact(r.totalDurationSec, isEn)}`
+            : `${formatPrimaryValue(r)}${
+                showDedicatedTotalCol
+                  ? ` · تعداد تماس: ${getRowFilteredCalls(r).toLocaleString()}`
+                  : ''
+              }`,
       }));
 
       if (w.chartMode === 'bar') {
@@ -5428,6 +5621,18 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 color: tabColor,
               }}
               stats={[
+                ...(showTotalCalls
+                  ? [
+                      {
+                        key: 'filtered_total',
+                        labelEn: 'Filtered Calls',
+                        labelFa: 'تماس‌های فیلترشده',
+                        value: summaryTotals.filteredCalls,
+                        color: '#0284C7',
+                        onClick: jumpImagicle,
+                      },
+                    ]
+                  : []),
                 ...(im.showUserCount
                   ? [
                       {
@@ -5482,9 +5687,21 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               {formatMetricValue(r, tb)}
                             </span>
                           ))}
+                          {showDedicatedTotalCol && (
+                            <span className="text-sky-500">
+                              ({isEn ? 'Calls' : 'تماس'}: {getRowFilteredCalls(r).toLocaleString()})
+                            </span>
+                          )}
                         </span>
                       ) : (
-                        <span style={{ color: tabColor }}>{formatPrimaryValue(r)}</span>
+                        <span style={{ color: tabColor }}>
+                          {formatPrimaryValue(r)}
+                          {showDedicatedTotalCol && (
+                            <span className={`ms-1.5 text-[10px] font-normal ${textMuted}`}>
+                              ({isEn ? 'Calls' : 'تماس'}: {getRowFilteredCalls(r).toLocaleString()})
+                            </span>
+                          )}
+                        </span>
                       )}
                     </span>
                   </button>
@@ -5495,7 +5712,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         );
       }
 
-      // Default: 'table' mode — supports single OR multi-selected metric columns cleanly
+      // Default: 'table' mode — supports single OR multi-selected metric columns + Filtered Call Count per specialist
       return (
         <div className="space-y-2.5">
           {headerMetaBar}
@@ -5553,6 +5770,13 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                         </th>
                       );
                     })}
+                    {showDedicatedTotalCol && (
+                      <th className="py-1.5 px-1.5 text-end font-semibold whitespace-nowrap">
+                        <span className="text-sky-500">
+                          {isEn ? 'Calls (Filtered)' : 'تعداد تماس'}
+                        </span>
+                      </th>
+                    )}
                     {im.showDuration && (
                       <th className="py-1.5 px-1.5 text-end font-semibold whitespace-nowrap">
                         {isEn ? 'Duration' : 'مدت'}
@@ -5564,6 +5788,9 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                   {rows.map((r, idx) => {
                     const val = getPrimaryValue(r);
                     const pct = Math.max(4, Math.min(100, Math.round((val / maxVal) * 100)));
+                    const filteredCallsCount = getRowFilteredCalls(r);
+                    const outboundCount =
+                      (r.internalOutboundCalls || 0) + (r.externalOutboundCalls || 0);
                     const rankBadgeClass =
                       idx === 0
                         ? 'bg-amber-500/20 text-amber-500 border-amber-500/40'
@@ -5630,6 +5857,22 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                             </div>
                           </td>
                         ))}
+                        {showDedicatedTotalCol && (
+                          <td className="py-1.5 px-1.5 text-end align-middle whitespace-nowrap">
+                            <div className="font-mono tabular-nums font-bold text-sky-500">
+                              {filteredCallsCount.toLocaleString()}
+                            </div>
+                            <div className={`text-[10px] font-mono tabular-nums ${textMuted}`}>
+                              {filteredCallsCount !== r.totalCalls
+                                ? isEn
+                                  ? `All: ${r.totalCalls.toLocaleString()}`
+                                  : `کل: ${r.totalCalls.toLocaleString()}`
+                                : isEn
+                                ? `${r.inboundCalls} in · ${outboundCount} out`
+                                : `${r.inboundCalls} ورودی · ${outboundCount} خروجی`}
+                            </div>
+                          </td>
+                        )}
                         {im.showDuration && (
                           <td className={`py-1.5 px-1.5 text-end font-mono tabular-nums whitespace-nowrap ${textMuted}`}>
                             {formatDurationCompact(r.totalDurationSec, isEn)}
@@ -8062,6 +8305,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                       : activeScope === 'department' || activeSelectedUsers.length > 0;
                   const activeShowDuration = w.imagicleShowDuration !== false;
                   const activeShowDept = w.imagicleShowDepartment !== false;
+                  const activeShowTotalCalls = w.imagicleShowTotalCalls !== false;
 
                   const activeDeptName = w.imagicleDepartment || mergedDepts[0] || '';
                   const lbData = isLeaderboard
@@ -8166,6 +8410,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     { id: 'external', en: 'External', fa: 'بیرون سازمان' },
                     { id: 'self', en: 'Self Calls', fa: 'تماس با خود' },
                     { id: 'missed', en: 'Missed %', fa: 'نرخ بی‌پاسخ' },
+                    { id: 'total', en: 'Total Calls', fa: 'کل تماس‌ها' },
                   ];
 
                   return (
@@ -8228,7 +8473,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                                 handleUpdateWidget(
                                   w.instanceId,
                                   {
-                                    imagicleLeaderboardTabs: ['callees', 'internal', 'external', 'self', 'missed'],
+                                    imagicleLeaderboardTabs: ['callees', 'internal', 'external', 'self', 'missed', 'total'],
                                     imagicleLeaderboardTab: activeLbTab,
                                   },
                                   true
@@ -8236,7 +8481,7 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               }
                               className="text-[11px] text-indigo-500 hover:underline cursor-pointer"
                             >
-                              {isEn ? 'Select All 5' : 'انتخاب هر ۵ مورد'}
+                              {isEn ? 'Select All 6' : 'انتخاب هر ۶ مورد'}
                             </button>
                           </div>
                           <div className="flex flex-wrap items-center gap-1 max-w-full">
@@ -8722,6 +8967,25 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                               }`}
                             >
                               {isEn ? 'Show Dept' : 'نمایش واحد'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateWidget(
+                                  w.instanceId,
+                                  { imagicleShowTotalCalls: !activeShowTotalCalls },
+                                  true
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
+                                activeShowTotalCalls
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : isLightMode
+                                  ? 'bg-white border-slate-300 text-slate-600'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {isEn ? 'Show Call Count' : 'نمایش تعداد تماس'}
                             </button>
                           </div>
                         </>

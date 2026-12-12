@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.609.1';
+export const APP_VERSION = '1.610.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.610.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'افزودن تعداد تماس هر کارشناس بر اساس فیلترهای فعال و متریک «کل تماس‌ها» در ویجت جدول/رتبه‌بندی Imagicle',
+    title_en: 'Added Filter-Aware Per-Specialist Call Count, Summary Strip & Total Calls Metric to Imagicle Leaderboard Widget',
+    changes: [
+      'افزودن ستون و شمارنده «تعداد تماس» برای هر کارشناس در ویجت «رتبه‌بندی کاربران Imagicle» (`imagicle_user_leaderboard`) به‌صورت کاملاً پویا و دقیق بر اساس فیلترهای فعال (بازه زمانی، واحد/دپارتمان، جستجو و نوع تماس‌های انتخابی شامل ورودی، داخلی، بیرون سازمان، تماس با خود و نرخ بی‌پاسخ) در تمامی حالت‌های نمایش (جدول، نمودار میله‌ای، دونات، کارت عدد شاخص و خروجی HTML).',
+      'افزودن نوار خلاصه تماس‌های فیلترشده در بالای ویجت شامل جمع کل تماس‌های فیلترشده، تماس‌های وارده (پاسخ‌داده‌شده / بی‌پاسخ)، داخلی و بیرون سازمان روی تمام کارشناسان منطبق با فیلتر، همراه با جلوگیری از شمارش مضاعف تماس‌های با خود.',
+      'افزودن متریک ششم «کل تماس‌ها» (`total`) برای رتبه‌بندی مستقیم بر اساس مجموع تماس‌های هر کارشناس و کلید «نمایش تعداد تماس» در کاتالوگ افزودن ویجت و پنل تنظیمات داخل ویجت.',
+    ],
+    changes_en: [
+      'Added a dedicated filter-aware per-specialist Call Count column and counters to the Imagicle User Leaderboard dashboard widget (`imagicle_user_leaderboard`) across table, bar chart, donut chart, single KPI number, and HTML export views, dynamically computed from active filters (timeframe, department/scope, search, and selected call categories) without double-counting self-calls.',
+      'Added a Filtered Calls summary strip displaying aggregate filtered calls, answered/missed inbound breakdown, and internal/external totals across all matching specialists.',
+      'Added the sixth "Total Calls" (`total`) metric option and "Show Call Count" toggle in both the Widget Catalog modal and in-widget settings panel.',
+    ],
+  },
   {
     version: '1.609.1',
     releaseDate: '2026-12-12',
