@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.610.1';
+export const APP_VERSION = '1.610.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.610.2',
+    releaseDate: '2026-12-12',
+    type: 'patch',
+    title: 'افزودن قابلیت جستجو در منوی کشویی «انتخاب و بررسی تک‌کاربر» در صفحه تحلیل تماس‌های Imagicle',
+    title_en: 'Added Live Search inside Single-User Inspector Dropdown on Imagicle Call Analytics Page',
+    changes: [
+      'افزودن منوی بازشونده جستجوپذیر (`SearchableUserDropdown`) برای بخش «انتخاب و بررسی تک‌کاربر» در نوار ابزار بالای صفحه تحلیل تماس‌های Imagicle و همچنین منوی «تغییر کاربر» داخل مودال گزارش کامل تک‌کاربر.',
+      'پشتیبانی از جستجوی لحظه‌ای بر اساس نام، نام کاربری، شماره داخلی، تمامی داخلی‌های کاربر و واحد سازمانی (با نرمال‌سازی ارقام فارسی/عربی و کلیدهای جهت/Enter)، نمایش شمارنده کاربران منطبق و مهار چهارجهته پورتال داخل کادر صفحه.',
+    ],
+    changes_en: [
+      'Replaced the plain user selector in the Imagicle Call Analytics toolbar ("Inspect User") and inside the Single-User 360° Inspector modal header ("Switch User") with a portal-based searchable dropdown (`SearchableUserDropdown`).',
+      'Added instant filtering across display name, username, primary/secondary extensions, and department (with Persian/Arabic digit normalization, keyboard navigation, and 4-way viewport clamping).',
+    ],
+  },
   {
     version: '1.610.1',
     releaseDate: '2026-12-12',

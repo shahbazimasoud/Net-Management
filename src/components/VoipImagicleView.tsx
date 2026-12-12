@@ -78,6 +78,7 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import { ImagicleCustomReportModal } from './voip/ImagicleCustomReportModal';
+import { SearchableUserDropdown } from './voip/SearchableUserDropdown';
 import {
   computeFilteredImagicleSnapshotClient,
   matchesImagicleUserSearch,
@@ -2026,25 +2027,20 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           </div>
 
           <div className="md:col-span-2">
-            <select
-              aria-label={isEn ? 'Inspect Single User' : 'بررسی سریع کاربر'}
-              value=""
-              onChange={(e) => {
-                if (e.target.value) openUserInspector(e.target.value);
-              }}
-              className={`${inputCls} w-full font-semibold`}
-            >
-              <option value="">
-                {isEn
+            <SearchableUserDropdown
+              ariaLabel={isEn ? 'Inspect Single User' : 'انتخاب و بررسی تک‌کاربر'}
+              users={snapshot?.users || baseSnapshot?.users || []}
+              selectedKey=""
+              onSelect={(userKey) => openUserInspector(userKey)}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              placeholder={
+                isEn
                   ? `Inspect User (${(snapshot?.users || baseSnapshot?.users || []).length})...`
-                  : `انتخاب و بررسی تک‌کاربر (${(snapshot?.users || baseSnapshot?.users || []).length})...`}
-              </option>
-              {(snapshot?.users || baseSnapshot?.users || []).map((u) => (
-                <option key={u.key} value={u.key}>
-                  {u.displayName} {u.primaryExtension ? `(${u.primaryExtension})` : ''} — {u.totalCalls}
-                </option>
-              ))}
-            </select>
+                  : `انتخاب و بررسی تک‌کاربر (${(snapshot?.users || baseSnapshot?.users || []).length})...`
+              }
+              className="w-full"
+            />
           </div>
         </div>
 
@@ -3669,18 +3665,15 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 {/* User Switcher + Exports + Min/Max/Close Controls */}
                 <div className="flex items-center gap-2 flex-wrap">
                   {snapshot && snapshot.users.length > 0 && (
-                    <select
-                      aria-label={isEn ? 'Switch User' : 'تغییر کاربر'}
-                      value={cacheState.selectedUserKey}
-                      onChange={(e) => openUserInspector(e.target.value)}
-                      className={inputCls}
-                    >
-                      {snapshot.users.map((u) => (
-                        <option key={u.key} value={u.key}>
-                          {u.displayName} ({u.primaryExtension || u.username})
-                        </option>
-                      ))}
-                    </select>
+                    <SearchableUserDropdown
+                      ariaLabel={isEn ? 'Switch User' : 'تغییر کاربر'}
+                      users={snapshot.users}
+                      selectedKey={cacheState.selectedUserKey}
+                      onSelect={(userKey) => openUserInspector(userKey)}
+                      isLightMode={isLightMode}
+                      isEn={isEn}
+                      className="min-w-[210px] max-w-[280px]"
+                    />
                   )}
 
                   {canExport && userDetail && (
