@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.608.0';
+export const APP_VERSION = '1.609.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.609.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'افزودن منوی خروجی HTML و CSV با بخش نمای کلی و نمودارها در مودال مدیریت سرور لینوکسی',
+    title_en: 'Added HTML & CSV Report Export Menu with Overview & Charts Header in Linux Server Management Modal',
+    changes: [
+      'افزودن دکمه و منوی بازشونده «خروجی» (HTML و CSV) در نوار کنترل مودال مدیریت سرور لینوکسی (`LinuxServerMonitorModal`) برای ۶ تب کاربران و نشست‌ها، کرون‌جاب‌ها، سرویس‌های سیستم، کارت شبکه سیستم، ذخیره‌سازی و دیسک‌ها، و لاگ‌های سیستم و سرویس‌های لینوکس.',
+      'تعبیه بخش اختصاصی «نمای کلی سرور و نمودارهای زنده منابع» (شامل مشخصات سیستم‌عامل و کرنل، کارت‌های CPU/RAM/Swap/دیسک، نمودار روند زنده CPU/RAM و نمودار توزیع تب انتخابی) در ابتدای هر دو خروجی HTML و CSV پیش از جداول تفصیلی تب مربوطه.',
+    ],
+    changes_en: [
+      'Added an Export dropdown menu (HTML Report & CSV Data) in `LinuxServerMonitorModal` for Users & Sessions, Cron Jobs, System Services, Network Interfaces, Storage & Disks, and Linux System Logs tabs.',
+      'Prepended a full System Overview & Live Telemetry Charts section (OS/kernel details, CPU/RAM/Swap/Disk KPIs, live CPU & RAM timeline SVG chart, resource saturation bars, and tab-specific distribution SVG chart) at the top of every HTML and CSV export before the requested tab tables.',
+    ],
+  },
   {
     version: '1.608.0',
     releaseDate: '2026-12-12',

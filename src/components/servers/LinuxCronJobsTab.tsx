@@ -37,6 +37,7 @@ import {
 } from '../../services/api';
 import { logServerCommandEvent } from '../../services/auditLogger';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import type { LinuxCronReportSnapshot } from '../../utils/linuxServerReportExport';
 import { LinuxEditCronModal } from './LinuxEditCronModal';
 import { LinuxCronRunOutputModal } from './LinuxCronRunOutputModal';
 
@@ -45,6 +46,7 @@ interface LinuxCronJobsTabProps {
   ephemeralPassword?: string;
   isLightMode?: boolean;
   isEn?: boolean;
+  onSnapshotChange?: (snapshot: LinuxCronReportSnapshot) => void;
 }
 
 export const LinuxCronJobsTab: React.FC<LinuxCronJobsTabProps> = ({
@@ -52,6 +54,7 @@ export const LinuxCronJobsTab: React.FC<LinuxCronJobsTabProps> = ({
   ephemeralPassword,
   isLightMode = false,
   isEn = true,
+  onSnapshotChange,
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -302,6 +305,25 @@ export const LinuxCronJobsTab: React.FC<LinuxCronJobsTabProps> = ({
       return true;
     });
   }, [overview, searchQuery, statusFilter, userFilter, sourceFilter]);
+
+  useEffect(() => {
+    onSnapshotChange?.({
+      overview,
+      filteredJobs,
+      statusFilter,
+      userFilter,
+      sourceFilter,
+      searchQuery,
+    });
+  }, [
+    onSnapshotChange,
+    overview,
+    filteredJobs,
+    statusFilter,
+    userFilter,
+    sourceFilter,
+    searchQuery,
+  ]);
 
   // Human-readable schedule helper
   const formatScheduleHuman = (schedule: string): string => {

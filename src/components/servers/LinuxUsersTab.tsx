@@ -35,6 +35,7 @@ import {
   createLinuxGroup,
 } from '../../services/api';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import type { LinuxUsersReportSnapshot } from '../../utils/linuxServerReportExport';
 import { CreateUserModal } from './users/CreateUserModal';
 import { EditUserModal } from './users/EditUserModal';
 import { UserInfoModal } from './users/UserInfoModal';
@@ -51,6 +52,7 @@ interface LinuxUsersTabProps {
   ephemeralPassword?: string;
   isLightMode?: boolean;
   isEn?: boolean;
+  onSnapshotChange?: (snapshot: LinuxUsersReportSnapshot) => void;
 }
 
 export const LinuxUsersTab: React.FC<LinuxUsersTabProps> = ({
@@ -58,6 +60,7 @@ export const LinuxUsersTab: React.FC<LinuxUsersTabProps> = ({
   ephemeralPassword,
   isLightMode = false,
   isEn = true,
+  onSnapshotChange,
 }) => {
   const { user: authUser, effectivePolicy } = useAuth();
   const canSendUserMessage = Boolean(
@@ -224,6 +227,29 @@ export const LinuxUsersTab: React.FC<LinuxUsersTabProps> = ({
         g.members.some((m) => m.toLowerCase().includes(q))
     );
   }, [systemGroups, groupSearch]);
+
+  useEffect(() => {
+    onSnapshotChange?.({
+      loggedInUsers,
+      systemUsers,
+      systemGroups,
+      filteredSystemUsers,
+      filteredGroups,
+      userCategory,
+      userSearch,
+      activeSubView,
+    });
+  }, [
+    onSnapshotChange,
+    loggedInUsers,
+    systemUsers,
+    systemGroups,
+    filteredSystemUsers,
+    filteredGroups,
+    userCategory,
+    userSearch,
+    activeSubView,
+  ]);
 
   return (
     <div className="space-y-6">

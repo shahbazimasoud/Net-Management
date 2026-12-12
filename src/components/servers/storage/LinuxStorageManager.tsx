@@ -46,19 +46,24 @@ import { LinuxExtendLvModal } from './LinuxExtendLvModal';
 import { LinuxCreateLvModal } from './LinuxCreateLvModal';
 import { LinuxCreateVgModal } from './LinuxCreateVgModal';
 import { FieldInfoTooltip } from '../../vpn/FieldInfoTooltip';
+import type { LinuxStorageReportSnapshot } from '../../../utils/linuxServerReportExport';
 
 export interface LinuxStorageManagerProps {
   server: RemoteServer;
+  ephemeralPassword?: string;
   isLightMode?: boolean;
   onRefreshParent?: () => void;
+  onSnapshotChange?: (snapshot: LinuxStorageReportSnapshot) => void;
 }
 
 type StorageTab = 'all' | 'filesystems' | 'disks' | 'pvs' | 'vgs' | 'lvs';
 
 export const LinuxStorageManager: React.FC<LinuxStorageManagerProps> = ({
   server,
+  ephemeralPassword,
   isLightMode = false,
   onRefreshParent,
+  onSnapshotChange,
 }) => {
   const { isEn } = useLanguage();
 
@@ -89,7 +94,7 @@ export const LinuxStorageManager: React.FC<LinuxStorageManagerProps> = ({
   const loadStorageData = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
     try {
-      const res = await fetchLinuxStorageOverview(server.id);
+      const res = await fetchLinuxStorageOverview(server.id, ephemeralPassword);
       if (res.success) {
         setData({
           filesystems: res.filesystems || [],
@@ -124,11 +129,18 @@ export const LinuxStorageManager: React.FC<LinuxStorageManagerProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [server.id, isEn]);
+  }, [server.id, ephemeralPassword, isEn]);
 
   useEffect(() => {
     loadStorageData();
   }, [loadStorageData]);
+
+  useEffect(() => {
+    onSnapshotChange?.({
+      storage: data,
+      activeSubTab: activeTab,
+    });
+  }, [onSnapshotChange, data, activeTab]);
 
   // Real SCSI & Block Rescan
   const handleScanDisks = async () => {

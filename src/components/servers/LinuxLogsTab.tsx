@@ -36,12 +36,14 @@ import {
 import { fetchLinuxServerLogs, truncateLinuxServerLog } from '../../services/api';
 import { LINUX_LOG_CATEGORIES } from './logs/linuxLogCategories';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import type { LinuxLogsReportSnapshot } from '../../utils/linuxServerReportExport';
 
 export interface LinuxLogsTabProps {
   server: RemoteServer;
   ephemeralPassword?: string;
   isLightMode?: boolean;
   isEn?: boolean;
+  onSnapshotChange?: (snapshot: LinuxLogsReportSnapshot) => void;
 }
 
 export const LinuxLogsTab: React.FC<LinuxLogsTabProps> = ({
@@ -49,6 +51,7 @@ export const LinuxLogsTab: React.FC<LinuxLogsTabProps> = ({
   ephemeralPassword,
   isLightMode = false,
   isEn = true,
+  onSnapshotChange,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<LinuxLogCategory>('journal');
   const [logsResponse, setLogsResponse] = useState<LinuxSystemLogsResponse | null>(null);
@@ -164,6 +167,25 @@ export const LinuxLogsTab: React.FC<LinuxLogsTabProps> = ({
       return true;
     });
   }, [logsResponse, levelFilter, searchQuery]);
+
+  useEffect(() => {
+    onSnapshotChange?.({
+      logsResponse,
+      filteredLogs,
+      selectedCategory,
+      levelFilter,
+      searchQuery,
+      lines,
+    });
+  }, [
+    onSnapshotChange,
+    logsResponse,
+    filteredLogs,
+    selectedCategory,
+    levelFilter,
+    searchQuery,
+    lines,
+  ]);
 
   // Copy logs to clipboard
   const handleCopyLogs = () => {

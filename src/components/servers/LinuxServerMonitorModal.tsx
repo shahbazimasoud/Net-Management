@@ -47,6 +47,10 @@ import {
   ArrowDownCircle,
   ArrowUpCircle,
   CalendarClock,
+  Download,
+  ChevronDown,
+  FileCode2,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   RemoteServer,
@@ -65,6 +69,10 @@ import {
   fetchLinuxServerSysConfig,
   fetchLinuxNetworkStack,
   unmountLinuxFilesystem,
+  fetchLinuxServerUsers,
+  fetchLinuxCronOverview,
+  fetchLinuxStorageOverview,
+  fetchLinuxServerLogs,
 } from '../../services/api';
 import { logServerCommandEvent } from '../../services/auditLogger';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
@@ -82,6 +90,17 @@ import { LinuxDirectoryPolicyTab } from './LinuxDirectoryPolicyTab';
 import { LinuxStorageManager } from './storage';
 import { LinuxCronJobsTab } from './LinuxCronJobsTab';
 import { useModalDock } from '../../context/ModalDockContext';
+import {
+  LINUX_EXPORTABLE_TABS,
+  LinuxCronReportSnapshot,
+  LinuxExportableTab,
+  LinuxLogsReportSnapshot,
+  LinuxStorageReportSnapshot,
+  LinuxUsersReportSnapshot,
+  exportLinuxServerTabCsv,
+  exportLinuxServerTabHtml,
+  getLinuxTabReportLabel,
+} from '../../utils/linuxServerReportExport';
 
 export interface LinuxServerMonitorModalProps {
   isOpen: boolean;
@@ -169,6 +188,28 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
   // Storage & Mount State
   const [showMountModal, setShowMountModal] = useState(false);
   const [unmountingMount, setUnmountingMount] = useState<string | null>(null);
+
+  // Tab Export Menu State & Live Tab Snapshots
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'html' | 'csv' | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const usersSnapshotRef = useRef<LinuxUsersReportSnapshot | null>(null);
+  const cronSnapshotRef = useRef<LinuxCronReportSnapshot | null>(null);
+  const storageSnapshotRef = useRef<LinuxStorageReportSnapshot | null>(null);
+  const logsSnapshotRef = useRef<LinuxLogsReportSnapshot | null>(null);
+
+  const handleUsersSnapshot = useCallback((snap: LinuxUsersReportSnapshot) => {
+    usersSnapshotRef.current = snap;
+  }, []);
+  const handleCronSnapshot = useCallback((snap: LinuxCronReportSnapshot) => {
+    cronSnapshotRef.current = snap;
+  }, []);
+  const handleStorageSnapshot = useCallback((snap: LinuxStorageReportSnapshot) => {
+    storageSnapshotRef.current = snap;
+  }, []);
+  const handleLogsSnapshot = useCallback((snap: LinuxLogsReportSnapshot) => {
+    logsSnapshotRef.current = snap;
+  }, []);
 
   const { dockModal, undockModal } = useModalDock();
 
@@ -299,8 +340,35 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
       setSysInfo(null);
       setDetailedInterfaces([]);
       setNetworkStackInfo(null);
+      usersSnapshotRef.current = null;
+      cronSnapshotRef.current = null;
+      storageSnapshotRef.current = null;
+      logsSnapshotRef.current = null;
+      setExportMenuOpen(false);
     }
   }, [isOpen, server?.id, fetchMetrics, loadSysConfig, loadNetworkStack]);
+
+  useEffect(() => {
+    setExportMenuOpen(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   useEffect(() => {
     // Only poll automatically if on telemetry tabs to avoid disrupting configuration tabs (SysConfig, Users, Logs)
@@ -611,6 +679,204 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
       });
     } finally {
       setProcessActionLoading(false);
+      setTimeout(() => setActionFeedback(null), 5000);
+    }
+  };
+
+  // Export Overview + Charts + Tab Report (HTML or CSV)
+  const handleExportTabReport = async (format: 'html' | 'csv') => {
+    if (!server || !LINUX_EXPORTABLE_TABS.has(activeTab as LinuxExportableTab)) return;
+    const exportTab = activeTab as LinuxExportableTab;
+    setExportMenuOpen(false);
+    setExportingFormat(format);
+
+    try {
+      let effectiveMetrics = metrics;
+      if (!effectiveMetrics) {
+        try {
+          const mRes = await fetchLinuxServerLiveMetrics(server.id, ephemeralPassword);
+          if (mRes?.success && mRes.metrics) {
+            effectiveMetrics = mRes.metrics;
+            setMetrics(mRes.metrics);
+          }
+        } catch {
+          // Keep null if unreachable; report honestly indicates unavailability
+        }
+      }
+
+      let usersData = usersSnapshotRef.current || undefined;
+      let cronData = cronSnapshotRef.current || undefined;
+      let servicesData =
+        exportTab === 'services'
+          ? {
+              services,
+              filteredServices,
+              statusFilter: serviceStatusFilter,
+              searchQuery: serviceSearch,
+            }
+          : undefined;
+      let networkData =
+        exportTab === 'network'
+          ? {
+              interfaces:
+                detailedInterfaces.length > 0
+                  ? detailedInterfaces
+                  : (effectiveMetrics?.networks || []).map((net) => ({
+                      name: net.interface,
+                      state: 'UP' as const,
+                      mac: '',
+                      ipv4: '',
+                      netmask: '',
+                      cidr: 24,
+                      ipv6: '',
+                      gateway: '',
+                      mtu: 1500,
+                      type: net.interface === 'lo' ? ('loopback' as const) : ('physical' as const),
+                      rxBytes: net.rxBytes,
+                      txBytes: net.txBytes,
+                      rxPackets: net.rxPackets,
+                      txPackets: net.txPackets,
+                    })),
+              networkStackInfo,
+            }
+          : undefined;
+      let storageData = storageSnapshotRef.current || undefined;
+      let logsData = logsSnapshotRef.current || undefined;
+
+      if (
+        exportTab === 'users' &&
+        (!usersData || (usersData.systemUsers.length === 0 && usersData.loggedInUsers.length === 0))
+      ) {
+        const res = await fetchLinuxServerUsers(server.id, ephemeralPassword);
+        if (res.success) {
+          usersData = {
+            loggedInUsers: res.loggedInUsers || [],
+            systemUsers: res.systemUsers || [],
+            systemGroups: res.systemGroups || [],
+          };
+          usersSnapshotRef.current = usersData;
+        }
+      } else if (exportTab === 'cron' && !cronData?.overview) {
+        const res = await fetchLinuxCronOverview(server.id, ephemeralPassword);
+        if (res.success) {
+          cronData = {
+            overview: {
+              jobs: res.jobs || [],
+              systemUsers: res.systemUsers || ['root'],
+              cronDaemonStatus: res.cronDaemonStatus || {
+                serviceName: 'cron',
+                active: true,
+                running: true,
+                enabled: true,
+              },
+              currentUser: res.currentUser || server.ssh_username || 'root',
+            },
+          };
+          cronSnapshotRef.current = cronData;
+        }
+      } else if (exportTab === 'services' && services.length === 0) {
+        const res = await fetchLinuxServerServices(server.id, ephemeralPassword);
+        if (res.success && res.services) {
+          setServices(res.services);
+          servicesData = {
+            services: res.services,
+            filteredServices: res.services,
+            statusFilter: 'all',
+            searchQuery: '',
+          };
+        }
+      } else if (exportTab === 'network' && detailedInterfaces.length === 0) {
+        try {
+          const res = await fetchLinuxNetworkStack(server.id, ephemeralPassword);
+          if (res?.success) {
+            if (res.stackInfo) setNetworkStackInfo(res.stackInfo);
+            if (res.interfaces?.length) setDetailedInterfaces(res.interfaces);
+            networkData = {
+              interfaces: res.interfaces?.length ? res.interfaces : networkData?.interfaces || [],
+              networkStackInfo: res.stackInfo || networkStackInfo,
+            };
+          }
+        } catch {
+          // Fallback to existing metrics.networks snapshot
+        }
+      } else if (exportTab === 'disks' && !storageData?.storage) {
+        const res = await fetchLinuxStorageOverview(server.id, ephemeralPassword);
+        if (res.success) {
+          storageData = {
+            storage: {
+              filesystems: res.filesystems || [],
+              physicalDisks: res.physicalDisks || [],
+              physicalVolumes: res.physicalVolumes || [],
+              volumeGroups: res.volumeGroups || [],
+              logicalVolumes: res.logicalVolumes || [],
+              summary: res.summary || {
+                totalDiskCount: (res.physicalDisks || []).length,
+                availableDiskCount: (res.physicalDisks || []).filter((d) => d.isAvailable).length,
+                totalMountedCount: (res.filesystems || []).length,
+                totalVgCount: (res.volumeGroups || []).length,
+                totalLvCount: (res.logicalVolumes || []).length,
+              },
+              lvmInstalled: res.lvmInstalled ?? true,
+              pvs: res.pvs || [],
+              vgs: res.vgs || [],
+              lvs: res.lvs || [],
+              availableDisks: res.availableDisks || [],
+            },
+          };
+          storageSnapshotRef.current = storageData;
+        }
+      } else if (exportTab === 'logs' && !logsData?.logsResponse) {
+        const resp = await fetchLinuxServerLogs(
+          server.id,
+          { category: 'journal', lines: 200 },
+          ephemeralPassword
+        );
+        logsData = {
+          logsResponse: resp,
+          filteredLogs: resp.logs || [],
+          selectedCategory: 'journal',
+        };
+        logsSnapshotRef.current = logsData;
+      }
+
+      const payload = {
+        tab: exportTab,
+        server,
+        metrics: effectiveMetrics,
+        sysInfo,
+        history,
+        isEn,
+        isLightMode,
+        usersData,
+        cronData,
+        servicesData,
+        networkData,
+        storageData,
+        logsData,
+      };
+
+      if (format === 'html') {
+        exportLinuxServerTabHtml(payload);
+      } else {
+        exportLinuxServerTabCsv(payload);
+      }
+
+      const label = getLinuxTabReportLabel(exportTab, isEn);
+      setActionFeedback({
+        type: 'success',
+        message: isEn
+          ? `${format.toUpperCase()} report exported for "${label}" (including Overview & Charts).`
+          : `فایل خروجی ${format.toUpperCase()} برای تب «${label}» (به همراه نمای کلی و نمودارها) با موفقیت آماده و دانلود شد.`,
+      });
+    } catch (err: any) {
+      setActionFeedback({
+        type: 'error',
+        message:
+          err?.message ||
+          (isEn ? 'Failed to export report from server data.' : 'خطا در تهیه خروجی گزارش سرور.'),
+      });
+    } finally {
+      setExportingFormat(null);
       setTimeout(() => setActionFeedback(null), 5000);
     }
   };
@@ -1204,8 +1470,115 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
             </button>
           </div>
 
-          {/* Polling Interval and Refresh Action */}
+          {/* Export Menu, Polling Interval & Refresh Action */}
           <div className="flex items-center gap-2">
+            {LINUX_EXPORTABLE_TABS.has(activeTab as LinuxExportableTab) && (
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => setExportMenuOpen((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                    isLightMode
+                      ? 'bg-teal-50 border-teal-300 text-teal-800 hover:bg-teal-100'
+                      : 'bg-teal-500/15 border-teal-500/40 text-teal-300 hover:bg-teal-500/25'
+                  }`}
+                  aria-expanded={exportMenuOpen}
+                  aria-haspopup="menu"
+                >
+                  {exportingFormat ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isEn ? 'Export' : 'خروجی'}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      exportMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    className={`absolute top-full mt-1.5 ${
+                      isEn ? 'right-0' : 'left-0'
+                    } w-72 rounded-xl border shadow-2xl z-50 overflow-hidden ${
+                      isLightMode
+                        ? 'bg-white border-slate-200 text-slate-800'
+                        : 'bg-slate-900 border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <div
+                      className={`px-3 py-2 border-b text-[11px] ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-600'
+                          : 'bg-slate-950/80 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <div className="font-bold text-teal-500 truncate">
+                        {getLinuxTabReportLabel(activeTab as LinuxExportableTab, isEn)}
+                      </div>
+                      <div className="mt-0.5 text-[10px]">
+                        {isEn
+                          ? 'Starts with System Overview & Charts + Tab Report'
+                          : 'شامل نمای کلی و نمودارها در ابتدا + گزارش کامل تب'}
+                      </div>
+                    </div>
+
+                    <div className="p-1.5 space-y-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleExportTabReport('html')}
+                        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                          isLightMode
+                            ? 'hover:bg-slate-100 text-slate-800'
+                            : 'hover:bg-slate-800 text-slate-100'
+                        }`}
+                      >
+                        <FileCode2 className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">
+                            {isEn ? 'Export HTML Report' : 'خروجی HTML (گزارش گرافیکی)'}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {isEn
+                              ? 'Overview KPIs, SVG telemetry charts, search & printable layout'
+                              : 'کارت‌های نمای کلی، نمودارهای SVG، جستجو و قابلیت چاپ'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleExportTabReport('csv')}
+                        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                          isLightMode
+                            ? 'hover:bg-slate-100 text-slate-800'
+                            : 'hover:bg-slate-800 text-slate-100'
+                        }`}
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">
+                            {isEn ? 'Export CSV Data' : 'خروجی CSV (فایل اکسل)'}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {isEn
+                              ? 'UTF-8 BOM spreadsheet with overview summary + tab rows'
+                              : 'فایل اکسل ساختاریافته شامل خلاصه نمای کلی + ردیف‌های تب'}
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <span className="text-[11px] text-slate-400 font-mono flex items-center gap-1">
               <Clock className="w-3 h-3" />
               <span>{isEn ? 'Auto-Refresh:' : 'بازخوانی خودکار:'}</span>
@@ -1837,8 +2210,10 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
 
                   <LinuxStorageManager
                     server={server}
+                    ephemeralPassword={ephemeralPassword}
                     isLightMode={isLightMode}
                     onRefreshParent={() => fetchMetrics(ephemeralPassword)}
+                    onSnapshotChange={handleStorageSnapshot}
                   />
                 </div>
               )}
@@ -2482,6 +2857,7 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
                   ephemeralPassword={ephemeralPassword}
                   isLightMode={isLightMode}
                   isEn={isEn}
+                  onSnapshotChange={handleUsersSnapshot}
                 />
               )}
 
@@ -2517,6 +2893,7 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
                   ephemeralPassword={ephemeralPassword}
                   isLightMode={isLightMode}
                   isEn={isEn}
+                  onSnapshotChange={handleLogsSnapshot}
                 />
               )}
 
@@ -2537,6 +2914,7 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
                   ephemeralPassword={ephemeralPassword}
                   isLightMode={isLightMode}
                   isEn={isEn}
+                  onSnapshotChange={handleCronSnapshot}
                 />
               )}
         </div>
