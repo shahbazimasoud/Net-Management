@@ -45,6 +45,7 @@ import {
 import {
   exportImagicleReport,
   fetchImagicleDurationBucketUsers,
+  fetchImagicleHourBucketCalls,
   fetchImagicleSyncStatus,
   ImagicleCallRecord,
   ImagicleDepartmentSummary,
@@ -52,6 +53,7 @@ import {
   ImagicleDurationBucketDetailPayload,
   ImagicleDurationBucketKey,
   ImagicleEndpointDiagnostic,
+  ImagicleHourBucketDetailPayload,
   ImagicleHourlyPoint,
   ImagicleOverviewSnapshot,
   ImagicleSyncStatusPayload,
@@ -89,8 +91,13 @@ import {
   ImagicleDurationBucketModal,
 } from './voip/ImagicleDurationBucketModal';
 import {
+  formatHourWindowLabel,
+  ImagicleHourBucketModal,
+} from './voip/ImagicleHourBucketModal';
+import {
   computeDurationBucketDetailClient,
   computeFilteredImagicleSnapshotClient,
+  computeHourBucketDetailClient,
   matchesImagicleUserSearch,
 } from '../utils/imagicleFilterSnapshot';
 
@@ -669,6 +676,11 @@ const HourlyAndDurationHoverTooltip: React.FC<{
             <div className="bg-rose-500 h-full" style={{ width: `${missedPct}%` }} />
           </div>
         )}
+        <div className="text-[11px] font-semibold text-sky-500 pt-0.5">
+          {isEn
+            ? 'Click to view call log report & export for this hour'
+            : 'برای مشاهده لیست گزارش تماس‌های این ساعت و خروجی کلیک کنید'}
+        </div>
       </div>,
       document.body
     );
@@ -815,6 +827,13 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     useState<ImagicleDurationBucketDetailPayload | null>(null);
   const [isDurationModalLoading, setIsDurationModalLoading] = useState(false);
   const [durationModalError, setDurationModalError] = useState<string | null>(null);
+  const [selectedHourBucket, setSelectedHourBucket] = useState<number | null>(null);
+  const [isHourModalOpen, setIsHourModalOpen] = useState(false);
+  const [isHourModalMaximized, setIsHourModalMaximized] = useState(false);
+  const [hourModalDetail, setHourModalDetail] =
+    useState<ImagicleHourBucketDetailPayload | null>(null);
+  const [isHourModalLoading, setIsHourModalLoading] = useState(false);
+  const [hourModalError, setHourModalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hoveredChartTip) return;
@@ -1153,6 +1172,105 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const handleCloseDurationModal = () => {
     setIsDurationModalOpen(false);
     undockModal('voip-imagicle-duration-drilldown');
+  };
+
+  // Clear hour drill-down docked tab when open
+  useEffect(() => {
+    if (isHourModalOpen) {
+      undockModal('voip-imagicle-hour-drilldown');
+    }
+  }, [isHourModalOpen, undockModal]);
+
+  const loadHourBucketDetail = useCallback(
+    async (hour: number) => {
+      if (!snapshot) return;
+      setHourModalError(null);
+      const canComputeOnClient =
+        !snapshot.isSummaryOnly && snapshot.recentCalls.length >= snapshot.summary.totalCalls;
+      if (canComputeOnClient) {
+        const computed = computeHourBucketDetailClient(snapshot, hour, {
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: searchQuery,
+        });
+        setHourModalDetail(computed);
+        setIsHourModalLoading(false);
+        return;
+      }
+
+      if (!cacheState.selectedConnectorId) return;
+      setIsHourModalLoading(true);
+      try {
+        const res = await fetchImagicleHourBucketCalls({
+          connectorId: cacheState.selectedConnectorId,
+          hour,
+          range: cacheState.timeRange,
+          from: cacheState.customFrom,
+          to: cacheState.customTo,
+          endpointOverride: cacheState.endpointOverride,
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: debouncedSearchQuery,
+        });
+        setHourModalDetail(res.detail);
+      } catch (err: any) {
+        setHourModalError(
+          isEn
+            ? String(err?.message || 'Failed to load hourly call log report.')
+            : String(err?.errorFa || err?.message || 'خطا در دریافت گزارش تماس‌های این بازه ساعتی.')
+        );
+      } finally {
+        setIsHourModalLoading(false);
+      }
+    },
+    [
+      snapshot,
+      selectedDepartment,
+      directionFilter,
+      statusFilter,
+      searchQuery,
+      debouncedSearchQuery,
+      cacheState.selectedConnectorId,
+      cacheState.timeRange,
+      cacheState.customFrom,
+      cacheState.customTo,
+      cacheState.endpointOverride,
+      isEn,
+    ]
+  );
+
+  const openHourBucketModal = useCallback(
+    (hour: number) => {
+      const hr = Math.max(0, Math.min(23, Math.floor(Number(hour || 0))));
+      setHoveredChartTip(null);
+      setSelectedHourBucket(hr);
+      setIsHourModalOpen(true);
+      undockModal('voip-imagicle-hour-drilldown');
+      void loadHourBucketDetail(hr);
+    },
+    [loadHourBucketDetail, undockModal]
+  );
+
+  const handleMinimizeHourModal = () => {
+    const hourLabel =
+      selectedHourBucket !== null ? formatHourWindowLabel(selectedHourBucket) : '';
+    setIsHourModalOpen(false);
+    dockModal({
+      id: 'voip-imagicle-hour-drilldown',
+      labelEn: `Hourly Calls: ${hourLabel}`,
+      labelFa: `گزارش تماس ساعت: ${hourLabel}`,
+      category: 'tools',
+      ownerTab: 'voip-imagicle',
+      onRestore: () => setIsHourModalOpen(true),
+      onClose: () => setIsHourModalOpen(false),
+    });
+  };
+
+  const handleCloseHourModal = () => {
+    setIsHourModalOpen(false);
+    undockModal('voip-imagicle-hour-drilldown');
   };
 
   // Sync PostgreSQL storage status from active snapshot or status endpoint
@@ -1769,6 +1887,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
   const isMinimizedUserInspector = isDocked('voip-imagicle-user-inspector');
   const isMinimizedDurationModal = isDocked('voip-imagicle-duration-drilldown');
+  const isMinimizedHourModal = isDocked('voip-imagicle-hour-drilldown');
 
   const activeFiltersSummaryText = useMemo(() => {
     const parts: string[] = [];
@@ -2869,8 +2988,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 </h2>
                 <p className={`text-xs ${mutedCls}`}>
                   {isEn
-                    ? 'Hover bars for breakdown · Click any talk-duration bucket for personnel & export'
-                    : 'برای جزئیات روی میله‌ها هاور کنید · برای لیست نفرات و خروجی روی بازه‌های مدت مکالمه کلیک کنید'}
+                    ? 'Hover bars for summary · Click any 24h bar for call log report or any duration card for personnel & export'
+                    : 'برای جزئیات هاور کنید · روی میله‌های ساعتی برای لیست تماس‌ها یا روی بازه‌های مدت مکالمه برای نفرات و خروجی کلیک کنید'}
                 </p>
               </div>
 
@@ -2902,8 +3021,16 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                       return (
                         <div
                           key={h.hour}
+                          role="button"
                           tabIndex={0}
-                          aria-label={`${h.label}: ${h.totalCalls} ${isEn ? 'calls' : 'تماس'} (${h.missedCalls} ${isEn ? 'missed' : 'بی‌پاسخ'})`}
+                          aria-label={`${h.label}: ${h.totalCalls} ${isEn ? 'calls' : 'تماس'} (${h.missedCalls} ${isEn ? 'missed' : 'بی‌پاسخ'}) — ${isEn ? 'click to view hourly call report' : 'کلیک برای مشاهده گزارش تماس‌های این ساعت'}`}
+                          onClick={() => openHourBucketModal(h.hour)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openHourBucketModal(h.hour);
+                            }
+                          }}
                           onMouseEnter={(e) => showTip(e.currentTarget)}
                           onMouseMove={(e) => showTip(e.currentTarget)}
                           onMouseLeave={() => setHoveredChartTip(null)}
@@ -4029,6 +4156,28 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         </div>
       )}
 
+      {/* Minimized Hourly Call Report Drill-Down Reminder */}
+      {isMinimizedHourModal && !isHourModalOpen && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 flex items-center justify-between text-xs ${subSurface}`}
+        >
+          <span>
+            {isEn
+              ? 'Hourly Call Report modal is minimized in the bottom dock.'
+              : 'پنجره گزارش تماس‌های بازه ساعتی در نوار پایین مینیمایز شده است.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              restoreModal('voip-imagicle-hour-drilldown');
+            }}
+            className="text-sky-500 font-semibold hover:underline cursor-pointer"
+          >
+            {isEn ? 'Restore Hourly Report' : 'بازکردن مجدد'}
+          </button>
+        </div>
+      )}
+
       {/* Portal-clamped hover tooltip for 24h hourly load bars & talk duration buckets */}
       <HourlyAndDurationHoverTooltip
         tip={hoveredChartTip}
@@ -4037,6 +4186,33 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         isLightMode={isLightMode}
         isEn={isEn}
       />
+
+      {/* 24h Hour Window Call Log Report & Export Modal */}
+      {selectedHourBucket !== null && (
+        <ImagicleHourBucketModal
+          isOpen={isHourModalOpen}
+          isMaximized={isHourModalMaximized}
+          onToggleMaximize={() => setIsHourModalMaximized((p) => !p)}
+          onMinimize={handleMinimizeHourModal}
+          onClose={handleCloseHourModal}
+          hour={selectedHourBucket}
+          hourlyBuckets={effectiveHourlyView.buckets}
+          onSelectHour={(nextHour) => openHourBucketModal(nextHour)}
+          detail={hourModalDetail}
+          isLoading={isHourModalLoading}
+          error={hourModalError}
+          isLightMode={isLightMode}
+          isEn={isEn}
+          canExport={canExport}
+          connectorName={snapshot?.connectorName}
+          rangeLabel={cacheState.timeRange}
+          activeFiltersSummary={activeFiltersSummaryText}
+          onInspectUser={(userKey) => {
+            handleMinimizeHourModal();
+            openUserInspector(userKey);
+          }}
+        />
+      )}
 
       {/* Duration Bucket Personnel Drill-Down & Export Modal */}
       {selectedDurationBucket && (

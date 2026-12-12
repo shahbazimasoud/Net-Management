@@ -16724,6 +16724,62 @@ export async function fetchImagicleDurationBucketUsers(params: {
   return res.json();
 }
 
+export interface ImagicleHourBucketDetailPayload {
+  hour: number;
+  hourLabel: string;
+  isSummaryOnly: boolean;
+  totalMatchingCalls: number;
+  totalOrgCallsInScope: number;
+  pctOfCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  uniqueUsersCount: number;
+  users: ImagicleDurationBucketUserRow[];
+  calls: ImagicleCallRecord[];
+}
+
+export async function fetchImagicleHourBucketCalls(params: {
+  connectorId?: string;
+  hour: number;
+  range?: ImagicleTimeRange;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}): Promise<{
+  success: boolean;
+  detail: ImagicleHourBucketDetailPayload;
+}> {
+  const qs = new URLSearchParams();
+  if (params.connectorId) qs.set('connectorId', params.connectorId);
+  qs.set('hour', String(params.hour));
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
+  if (params.department) qs.set('department', params.department);
+  if (params.direction && params.direction !== 'all') qs.set('direction', params.direction);
+  if (params.status && params.status !== 'all') qs.set('status', params.status);
+  if (params.q) qs.set('q', params.q);
+  const res = await fetchWithRetry(
+    `${API_BASE}/voip/imagicle/hour-bucket-calls?${qs.toString()}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load hourly call report');
+  }
+  return res.json();
+}
+
 export interface ImagicleCustomReportSections {
   executiveKpis: boolean;
   weeklyTrendChart: boolean;

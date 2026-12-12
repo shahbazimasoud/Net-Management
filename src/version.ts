@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.611.0';
+export const APP_VERSION = '1.612.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.612.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'تعاملی شدن میله‌های نمودار «الگوی ساعتی ۲۴ ساعته» و نمایش مودال گزارش کامل تماس‌ها و خروجی بازه ساعتی در صفحه Imagicle',
+    title_en: 'Clickable 24h Hourly Load Bars with Full Hourly Call Log Report Modal, Personnel Breakdown & Export in Imagicle Analytics',
+    changes: [
+      'تعاملی کردن هر ۲۴ میله نمودار «الگوی ساعتی ۲۴ ساعته» (00:00 تا 23:00) به‌طوری که با کلیک روی هر ساعت، مودال اختصاصی `ImagicleHourBucketModal` با فهرست کامل گزارش تماس‌های آن بازه ساعتی (تاریخ و زمان، جهت، تماس‌گیرنده، مخاطب، واحد، مدت و وضعیت) باز می‌شود.',
+      'افزودن اندپوینت بک‌اند `/api/voip/imagicle/hour-bucket-calls` و محاسبه‌گر سریع سمت کلاینت (`computeHourBucketDetailClient`) با اعمال صددرصدی تمام فیلترهای بالای صفحه (بازه زمانی، واحد سازمانی، جهت تماس، وضعیت و جستجو)، همراه با منوی جابه‌جایی سریع بین ۲۴ ساعت، تب تفکیک نفرات مرتبط و خروجی کامل CSV / HTML / چاپ و PDF.',
+      'رعایت کامل استاندارد مودال‌ها شامل دکمه‌های مینیمایز، تمام‌صفحه و بستن، رندر پورتال و حریم فوتر (`bottom-8`)، راهنمای سه‌بخشی Info، و سازگاری کامل با تم روشن/تیره و حالت دوزبانه.',
+    ],
+    changes_en: [
+      'Made all 24 bars in the "24h Hourly Load" chart clickable (and keyboard-accessible) to open `ImagicleHourBucketModal`, displaying the full call log report (timestamp, direction, caller, callee, department, duration, and status) and associated personnel breakdown for that exact hour window.',
+      'Added backend endpoint `GET /api/voip/imagicle/hour-bucket-calls` and instant client computation (`computeHourBucketDetailClient`) honoring all active top filters (time range, department, direction, status, search), plus prev/next/dropdown 24-hour switching and CSV / standalone HTML / Print-PDF exports.',
+      'Enforced full Universal Modal compliance with Minimize/Maximize/Close controls, footer-safe portal (`bottom-8`), 3-part Info tooltips, light/dark theme parity, and strict bilingual text.',
+    ],
+  },
   {
     version: '1.611.0',
     releaseDate: '2026-12-12',

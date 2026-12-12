@@ -358,6 +358,25 @@ export interface ImagicleDurationBucketDetailPayload {
   calls: ImagicleCallRecord[];
 }
 
+export interface ImagicleHourBucketDetailPayload {
+  hour: number;
+  hourLabel: string;
+  isSummaryOnly: boolean;
+  totalMatchingCalls: number;
+  totalOrgCallsInScope: number;
+  pctOfCalls: number;
+  answeredCalls: number;
+  missedCalls: number;
+  internalCalls: number;
+  externalCalls: number;
+  totalDurationSec: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  uniqueUsersCount: number;
+  users: ImagicleDurationBucketUserRow[];
+  calls: ImagicleCallRecord[];
+}
+
 // ============================================================================
 // Server-Side In-Memory Cache & Rate Guard
 // ============================================================================
@@ -5786,51 +5805,12 @@ export async function collectImagicleOverview(params: {
   });
 }
 
-export async function collectImagicleDurationBucketUsers(params: {
-  connectorId: string;
-  bucketKey: ImagicleDurationBucketKey;
-  range?: string;
-  from?: string;
-  to?: string;
-  endpointOverride?: string;
-  department?: string;
-  direction?: string;
-  status?: string;
-  q?: string;
-}): Promise<ImagicleDurationBucketDetailPayload> {
-  const bundle = await collectImagicleBundleInternal(params);
-  const dept = String(params.department || '').trim();
-
-  if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
-    return {
-      bucketKey: params.bucketKey,
-      isSummaryOnly: true,
-      totalMatchingCalls: 0,
-      totalOrgCallsInScope: bundle.snapshot.summary.totalCalls,
-      pctOfCalls: 0,
-      answeredCalls: 0,
-      missedCalls: 0,
-      internalCalls: 0,
-      externalCalls: 0,
-      totalDurationSec: 0,
-      avgDurationSec: 0,
-      maxDurationSec: 0,
-      uniqueUsersCount: 0,
-      users: [],
-      calls: [],
-    };
-  }
-
-  const scopedCalls = filterImagicleBundleCalls(bundle, {
-    department: params.department,
-    direction: params.direction,
-    status: params.status,
-    q: params.q,
-  });
-  const bucketCalls = scopedCalls.filter((c) =>
-    matchesImagicleDurationBucketServer(c.durationSec, params.bucketKey)
-  );
-
+function summarizeImagicleCallSlice(
+  bundle: CachedImagicleBundle,
+  sliceCalls: ImagicleCallRecord[],
+  totalOrgCallsInScope: number,
+  dept: string
+): Omit<ImagicleDurationBucketDetailPayload, 'bucketKey'> {
   const knownExtSet = new Set<string>(bundle.lookup.byExt.keys());
   const userRows = new Map<string, ImagicleDurationBucketUserRow>();
 
@@ -5884,7 +5864,7 @@ export async function collectImagicleDurationBucketUsers(params: {
   let totalDurationSec = 0;
   let maxDurationSec = 0;
 
-  for (const call of bucketCalls) {
+  for (const call of sliceCalls) {
     if (call.status === 'answered') answeredCalls += 1;
     else missedCalls += 1;
     if (call.scope === 'internal') internalCalls += 1;
@@ -5956,8 +5936,7 @@ export async function collectImagicleDurationBucketUsers(params: {
     }
   }
 
-  const totalMatchingCalls = bucketCalls.length;
-  const totalOrgCallsInScope = scopedCalls.length;
+  const totalMatchingCalls = sliceCalls.length;
   let finalUsers = Array.from(userRows.values())
     .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
     .map((u) => ({
@@ -5979,7 +5958,6 @@ export async function collectImagicleDurationBucketUsers(params: {
   );
 
   return {
-    bucketKey: params.bucketKey,
     isSummaryOnly: false,
     totalMatchingCalls,
     totalOrgCallsInScope,
@@ -5996,7 +5974,114 @@ export async function collectImagicleDurationBucketUsers(params: {
     maxDurationSec,
     uniqueUsersCount: finalUsers.length,
     users: finalUsers,
-    calls: [...bucketCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
+    calls: [...sliceCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
+  };
+}
+
+export async function collectImagicleDurationBucketUsers(params: {
+  connectorId: string;
+  bucketKey: ImagicleDurationBucketKey;
+  range?: string;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}): Promise<ImagicleDurationBucketDetailPayload> {
+  const bundle = await collectImagicleBundleInternal(params);
+  const dept = String(params.department || '').trim();
+
+  if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
+    return {
+      bucketKey: params.bucketKey,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: bundle.snapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const scopedCalls = filterImagicleBundleCalls(bundle, {
+    department: params.department,
+    direction: params.direction,
+    status: params.status,
+    q: params.q,
+  });
+  const bucketCalls = scopedCalls.filter((c) =>
+    matchesImagicleDurationBucketServer(c.durationSec, params.bucketKey)
+  );
+
+  return {
+    bucketKey: params.bucketKey,
+    ...summarizeImagicleCallSlice(bundle, bucketCalls, scopedCalls.length, dept),
+  };
+}
+
+export async function collectImagicleHourBucketCalls(params: {
+  connectorId: string;
+  hour: number;
+  range?: string;
+  from?: string;
+  to?: string;
+  endpointOverride?: string;
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}): Promise<ImagicleHourBucketDetailPayload> {
+  const bundle = await collectImagicleBundleInternal(params);
+  const dept = String(params.department || '').trim();
+  const hr = Math.max(0, Math.min(23, Math.floor(Number(params.hour || 0))));
+  const hourLabel = `${String(hr).padStart(2, '0')}:00 – ${String((hr + 1) % 24).padStart(2, '0')}:00`;
+
+  if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
+    return {
+      hour: hr,
+      hourLabel,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: bundle.snapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const scopedCalls = filterImagicleBundleCalls(bundle, {
+    department: params.department,
+    direction: params.direction,
+    status: params.status,
+    q: params.q,
+  });
+  const hourCalls = scopedCalls.filter((c) => {
+    const dt = new Date(c.startedAtMs);
+    return dt.getHours() === hr;
+  });
+
+  return {
+    hour: hr,
+    hourLabel,
+    ...summarizeImagicleCallSlice(bundle, hourCalls, scopedCalls.length, dept),
   };
 }
 

@@ -7,6 +7,7 @@ import type {
   ImagicleDurationBucketKey,
   ImagicleDurationBucketUserRow,
   ImagicleExternalNumberStat,
+  ImagicleHourBucketDetailPayload,
   ImagicleHourlyPoint,
   ImagicleOverviewSnapshot,
   ImagicleUserSummary,
@@ -829,11 +830,11 @@ export function matchesImagicleDurationBucket(
   return sec >= 900;
 }
 
-export function computeDurationBucketDetailClient(
+function summarizeImagicleCallSliceClient(
   filteredSnapshot: ImagicleOverviewSnapshot,
-  bucketKey: ImagicleDurationBucketKey,
+  sliceCalls: ImagicleCallRecord[],
   filters?: Partial<ImagicleClientFilters>
-): ImagicleDurationBucketDetailPayload {
+): Omit<ImagicleDurationBucketDetailPayload, 'bucketKey'> {
   const dept = String(filters?.department || '').trim();
   const knownExtSet = new Set<string>();
   const userByExt = new Map<string, ImagicleUserSummary>();
@@ -851,30 +852,6 @@ export function computeDurationBucketDetailClient(
     if (u.key) userByExt.set(u.key.toLowerCase(), u);
     if (u.username) userByExt.set(u.username.toLowerCase(), u);
   }
-
-  if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
-    return {
-      bucketKey,
-      isSummaryOnly: true,
-      totalMatchingCalls: 0,
-      totalOrgCallsInScope: filteredSnapshot.summary.totalCalls,
-      pctOfCalls: 0,
-      answeredCalls: 0,
-      missedCalls: 0,
-      internalCalls: 0,
-      externalCalls: 0,
-      totalDurationSec: 0,
-      avgDurationSec: 0,
-      maxDurationSec: 0,
-      uniqueUsersCount: 0,
-      users: [],
-      calls: [],
-    };
-  }
-
-  const bucketCalls = filteredSnapshot.recentCalls.filter((c) =>
-    matchesImagicleDurationBucket(c.durationSec, bucketKey)
-  );
 
   const userRows = new Map<string, ImagicleDurationBucketUserRow>();
   const ensureRow = (
@@ -926,7 +903,7 @@ export function computeDurationBucketDetailClient(
   let totalDurationSec = 0;
   let maxDurationSec = 0;
 
-  for (const call of bucketCalls) {
+  for (const call of sliceCalls) {
     if (call.status === 'answered') answeredCalls += 1;
     else missedCalls += 1;
     if (call.scope === 'internal') internalCalls += 1;
@@ -994,7 +971,7 @@ export function computeDurationBucketDetailClient(
     }
   }
 
-  const totalMatchingCalls = bucketCalls.length;
+  const totalMatchingCalls = sliceCalls.length;
   const totalOrgCallsInScope = filteredSnapshot.summary.totalCalls;
   let finalUsers = Array.from(userRows.values())
     .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
@@ -1017,7 +994,6 @@ export function computeDurationBucketDetailClient(
   );
 
   return {
-    bucketKey,
     isSummaryOnly: false,
     totalMatchingCalls,
     totalOrgCallsInScope,
@@ -1034,6 +1010,82 @@ export function computeDurationBucketDetailClient(
     maxDurationSec,
     uniqueUsersCount: finalUsers.length,
     users: finalUsers,
-    calls: [...bucketCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
+    calls: [...sliceCalls].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 1500),
+  };
+}
+
+export function computeDurationBucketDetailClient(
+  filteredSnapshot: ImagicleOverviewSnapshot,
+  bucketKey: ImagicleDurationBucketKey,
+  filters?: Partial<ImagicleClientFilters>
+): ImagicleDurationBucketDetailPayload {
+  if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
+    return {
+      bucketKey,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: filteredSnapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const bucketCalls = filteredSnapshot.recentCalls.filter((c) =>
+    matchesImagicleDurationBucket(c.durationSec, bucketKey)
+  );
+
+  return {
+    bucketKey,
+    ...summarizeImagicleCallSliceClient(filteredSnapshot, bucketCalls, filters),
+  };
+}
+
+export function computeHourBucketDetailClient(
+  filteredSnapshot: ImagicleOverviewSnapshot,
+  hour: number,
+  filters?: Partial<ImagicleClientFilters>
+): ImagicleHourBucketDetailPayload {
+  const hr = Math.max(0, Math.min(23, Math.floor(Number(hour || 0))));
+  const hourLabel = `${String(hr).padStart(2, '0')}:00 – ${String((hr + 1) % 24).padStart(2, '0')}:00`;
+
+  if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
+    return {
+      hour: hr,
+      hourLabel,
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: filteredSnapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+    };
+  }
+
+  const hourCalls = filteredSnapshot.recentCalls.filter((c) => {
+    const dt = new Date(c.startedAtMs || Date.parse(c.startedAt));
+    return dt.getHours() === hr;
+  });
+
+  return {
+    hour: hr,
+    hourLabel,
+    ...summarizeImagicleCallSliceClient(filteredSnapshot, hourCalls, filters),
   };
 }
