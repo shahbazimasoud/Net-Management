@@ -247,7 +247,7 @@ function buildTimelineSvgChart(history: LinuxTimelineSample[], isEn: boolean): s
     })
     .join('');
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" xmlns="http://www.w3.org/2000/svg">
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="direction:ltr;unicode-bidi:bidi-override;" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="cpuG" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.32" />
@@ -278,32 +278,21 @@ function buildHorizontalBarSvgChart(params: {
   if (items.length === 0) {
     return `<div class="chart-empty">${escapeHtml(params.emptyText)}</div>`;
   }
-  const width = 580;
-  const rowH = 26;
-  const padT = 8;
-  const padB = 8;
-  const labelW = 155;
-  const valueW = 90;
-  const barMaxW = width - labelW - valueW - 18;
-  const height = padT + padB + items.length * rowH;
   const maxVal = params.maxValue ?? Math.max(1, ...items.map((i) => i.value));
 
-  const rowsSvg = items
-    .map((item, idx) => {
-      const y = padT + idx * rowH;
-      const ratio = Math.min(1, Math.max(0, item.value / maxVal));
-      const bw = Math.max(3, ratio * barMaxW);
-      const shortLabel = item.label.length > 22 ? `${item.label.slice(0, 20)}..` : item.label;
-      return `<g>
-        <text x="4" y="${y + 16}" fill="currentColor" font-size="11" font-family="monospace">${escapeHtml(shortLabel)}</text>
-        <rect x="${labelW}" y="${y + 5}" width="${barMaxW}" height="14" rx="4" fill="rgba(148,163,184,0.16)" />
-        <rect x="${labelW}" y="${y + 5}" width="${bw.toFixed(1)}" height="14" rx="4" fill="${item.color}" />
-        <text x="${width - 6}" y="${y + 16}" text-anchor="end" fill="#94a3b8" font-size="11" font-family="monospace">${escapeHtml(item.displayValue)}</text>
-      </g>`;
+  const rowsHtml = items
+    .map((item) => {
+      const ratio = maxVal > 0 ? Math.min(1, Math.max(0, item.value / maxVal)) : 0;
+      const pct = item.value <= 0 ? 0 : Math.max(2, ratio * 100);
+      return `<div class="hbar-row">
+        <span class="hbar-label">${escapeHtml(item.label)}</span>
+        <div class="hbar-track"><div class="hbar-fill" style="width:${pct.toFixed(1)}%;background:${item.color}"></div></div>
+        <span class="hbar-val">${escapeHtml(item.displayValue)}</span>
+      </div>`;
     })
     .join('');
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" xmlns="http://www.w3.org/2000/svg" style="color:var(--text)">${rowsSvg}</svg>`;
+  return `<div class="hbar-list">${rowsHtml}</div>`;
 }
 
 // ============================================================================
@@ -1086,6 +1075,44 @@ export function buildLinuxServerTabReportHtml(input: LinuxTabExportInput): strin
     .card-head h3 { margin: 0; font-size: 13.5px; font-weight: 700; }
     .card-body { padding: 14px 16px; }
     .chart-empty { padding: 28px 12px; text-align: center; color: var(--text-muted); font-size: 12px; }
+    .hbar-list { display: flex; flex-direction: column; gap: 10px; }
+    .hbar-row {
+      display: grid;
+      grid-template-columns: minmax(120px, 185px) minmax(90px, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .hbar-label {
+      color: var(--text);
+      font-weight: 600;
+      text-align: start;
+      line-height: 1.4;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .hbar-track {
+      width: 100%;
+      height: 12px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+    .hbar-fill { height: 100%; border-radius: 999px; }
+    .hbar-val {
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      direction: ltr;
+      text-align: ${isEn ? 'right' : 'left'};
+      white-space: nowrap;
+    }
+    @media (max-width: 560px) {
+      .hbar-row { grid-template-columns: 1fr auto; gap: 6px 10px; }
+      .hbar-track { grid-column: 1 / -1; }
+    }
     .legend { display: flex; align-items: center; gap: 14px; font-size: 11px; color: var(--text-muted); font-family: monospace; }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-inline-end: 5px; }
     .meta-grid { padding: 14px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; font-size: 12px; }
@@ -1121,6 +1148,7 @@ export function buildLinuxServerTabReportHtml(input: LinuxTabExportInput): strin
       body { background: #fff !important; color: #0f172a !important; }
       .page { padding: 0; max-width: none; }
       .card, .kpi { break-inside: avoid; border-color: #cbd5e1 !important; }
+      .hbar-fill, .bar-fill, .badge, .hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   </style>
 </head>

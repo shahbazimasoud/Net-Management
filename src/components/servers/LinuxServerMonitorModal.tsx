@@ -192,7 +192,15 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
   // Tab Export Menu State & Live Tab Snapshots
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'html' | 'csv' | null>(null);
-  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [exportMenuPos, setExportMenuPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  const modalBoxRef = useRef<HTMLDivElement | null>(null);
+  const exportBtnRef = useRef<HTMLButtonElement | null>(null);
+  const exportPortalMenuRef = useRef<HTMLDivElement | null>(null);
   const usersSnapshotRef = useRef<LinuxUsersReportSnapshot | null>(null);
   const cronSnapshotRef = useRef<LinuxCronReportSnapshot | null>(null);
   const storageSnapshotRef = useRef<LinuxStorageReportSnapshot | null>(null);
@@ -348,27 +356,84 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
     }
   }, [isOpen, server?.id, fetchMetrics, loadSysConfig, loadNetworkStack]);
 
+  const recalculateExportMenuPosition = useCallback(() => {
+    const btn = exportBtnRef.current;
+    if (!btn) return;
+    const btnRect = btn.getBoundingClientRect();
+    const modalRect = modalBoxRef.current?.getBoundingClientRect();
+    const margin = 8;
+    const viewportMaxBottom = window.innerHeight - 40; // Stay above bottom-8 footer + margin
+    const minLeft = modalRect ? Math.max(12, modalRect.left + margin) : 12;
+    const maxRight = modalRect
+      ? Math.min(window.innerWidth - 12, modalRect.right - margin)
+      : window.innerWidth - 12;
+    const minTop = modalRect ? Math.max(12, modalRect.top + margin) : 12;
+    const maxBottom = modalRect
+      ? Math.min(viewportMaxBottom, modalRect.bottom - margin)
+      : viewportMaxBottom;
+
+    const availW = Math.max(180, maxRight - minLeft);
+    const menuW = Math.min(288, availW);
+    const measuredH = exportPortalMenuRef.current?.offsetHeight || 204;
+
+    const preferredLeft = isEn ? btnRect.right - menuW : btnRect.left;
+    const clampedLeft = Math.min(
+      Math.max(preferredLeft, minLeft),
+      Math.max(minLeft, maxRight - menuW)
+    );
+
+    const spaceBelow = maxBottom - (btnRect.bottom + 6);
+    const spaceAbove = btnRect.top - 6 - minTop;
+    const openAbove = spaceBelow < measuredH && spaceAbove > spaceBelow;
+    const desiredTop = openAbove ? btnRect.top - 6 - measuredH : btnRect.bottom + 6;
+    const clampedTop = Math.min(
+      Math.max(desiredTop, minTop),
+      Math.max(minTop, maxBottom - measuredH)
+    );
+
+    setExportMenuPos({
+      top: Math.round(clampedTop),
+      left: Math.round(clampedLeft),
+      width: Math.round(menuW),
+      maxHeight: Math.max(120, Math.round(maxBottom - minTop)),
+    });
+  }, [isEn]);
+
   useEffect(() => {
     setExportMenuOpen(false);
   }, [activeTab]);
 
   useEffect(() => {
-    if (!exportMenuOpen) return;
+    if (!exportMenuOpen) {
+      setExportMenuPos(null);
+      return;
+    }
+    recalculateExportMenuPosition();
+    const rafId = window.requestAnimationFrame(() => recalculateExportMenuPosition());
+
     const onMouseDown = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setExportMenuOpen(false);
-      }
+      const target = e.target as Node;
+      if (exportBtnRef.current?.contains(target)) return;
+      if (exportPortalMenuRef.current?.contains(target)) return;
+      setExportMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setExportMenuOpen(false);
     };
+    const onReposition = () => recalculateExportMenuPosition();
+
     document.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
     return () => {
+      window.cancelAnimationFrame(rafId);
       document.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
     };
-  }, [exportMenuOpen]);
+  }, [exportMenuOpen, recalculateExportMenuPosition]);
 
   useEffect(() => {
     // Only poll automatically if on telemetry tabs to avoid disrupting configuration tabs (SysConfig, Users, Logs)
@@ -1137,6 +1202,7 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
       dir={isEn ? 'ltr' : 'rtl'}
     >
       <div
+        ref={modalBoxRef}
         className={`flex flex-col overflow-hidden transition-all duration-200 shadow-2xl ${
           isMaximized
             ? 'w-full h-full max-w-none max-h-full rounded-none border-none'
@@ -1265,7 +1331,7 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
           }`}
         >
           {/* Navigation Tabs */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 flex-wrap">
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
@@ -1471,10 +1537,11 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
           </div>
 
           {/* Export Menu, Polling Interval & Refresh Action */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {LINUX_EXPORTABLE_TABS.has(activeTab as LinuxExportableTab) && (
-              <div ref={exportMenuRef} className="relative">
+              <div className="relative">
                 <button
+                  ref={exportBtnRef}
                   type="button"
                   disabled={exportingFormat !== null}
                   onClick={() => setExportMenuOpen((prev) => !prev)}
@@ -1499,83 +1566,93 @@ export const LinuxServerMonitorModal: React.FC<LinuxServerMonitorModalProps> = (
                   />
                 </button>
 
-                {exportMenuOpen && (
-                  <div
-                    role="menu"
-                    className={`absolute top-full mt-1.5 ${
-                      isEn ? 'right-0' : 'left-0'
-                    } w-72 rounded-xl border shadow-2xl z-50 overflow-hidden ${
-                      isLightMode
-                        ? 'bg-white border-slate-200 text-slate-800'
-                        : 'bg-slate-900 border-slate-700 text-slate-100'
-                    }`}
-                  >
+                {exportMenuOpen &&
+                  exportMenuPos &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
                     <div
-                      className={`px-3 py-2 border-b text-[11px] ${
+                      ref={exportPortalMenuRef}
+                      role="menu"
+                      dir={isEn ? 'ltr' : 'rtl'}
+                      style={{
+                        top: exportMenuPos.top,
+                        left: exportMenuPos.left,
+                        width: exportMenuPos.width,
+                        maxHeight: exportMenuPos.maxHeight,
+                      }}
+                      className={`fixed z-[99995] rounded-xl border shadow-2xl overflow-y-auto ${
                         isLightMode
-                          ? 'bg-slate-50 border-slate-200 text-slate-600'
-                          : 'bg-slate-950/80 border-slate-800 text-slate-400'
+                          ? 'bg-white border-slate-200 text-slate-800'
+                          : 'bg-slate-900 border-slate-700 text-slate-100'
                       }`}
                     >
-                      <div className="font-bold text-teal-500 truncate">
-                        {getLinuxTabReportLabel(activeTab as LinuxExportableTab, isEn)}
-                      </div>
-                      <div className="mt-0.5 text-[10px]">
-                        {isEn
-                          ? 'Starts with System Overview & Charts + Tab Report'
-                          : 'شامل نمای کلی و نمودارها در ابتدا + گزارش کامل تب'}
-                      </div>
-                    </div>
-
-                    <div className="p-1.5 space-y-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => void handleExportTabReport('html')}
-                        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                      <div
+                        className={`px-3 py-2 border-b text-[11px] ${
                           isLightMode
-                            ? 'hover:bg-slate-100 text-slate-800'
-                            : 'hover:bg-slate-800 text-slate-100'
+                            ? 'bg-slate-50 border-slate-200 text-slate-600'
+                            : 'bg-slate-950/80 border-slate-800 text-slate-400'
                         }`}
                       >
-                        <FileCode2 className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold">
-                            {isEn ? 'Export HTML Report' : 'خروجی HTML (گزارش گرافیکی)'}
-                          </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {isEn
-                              ? 'Overview KPIs, SVG telemetry charts, search & printable layout'
-                              : 'کارت‌های نمای کلی، نمودارهای SVG، جستجو و قابلیت چاپ'}
-                          </div>
+                        <div className="font-bold text-teal-500 truncate">
+                          {getLinuxTabReportLabel(activeTab as LinuxExportableTab, isEn)}
                         </div>
-                      </button>
+                        <div className="mt-0.5 text-[10px]">
+                          {isEn
+                            ? 'Starts with System Overview & Charts + Tab Report'
+                            : 'شامل نمای کلی و نمودارها در ابتدا + گزارش کامل تب'}
+                        </div>
+                      </div>
 
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => void handleExportTabReport('csv')}
-                        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
-                          isLightMode
-                            ? 'hover:bg-slate-100 text-slate-800'
-                            : 'hover:bg-slate-800 text-slate-100'
-                        }`}
-                      >
-                        <FileSpreadsheet className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold">
-                            {isEn ? 'Export CSV Data' : 'خروجی CSV (فایل اکسل)'}
+                      <div className="p-1.5 space-y-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleExportTabReport('html')}
+                          className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                            isLightMode
+                              ? 'hover:bg-slate-100 text-slate-800'
+                              : 'hover:bg-slate-800 text-slate-100'
+                          }`}
+                        >
+                          <FileCode2 className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">
+                              {isEn ? 'Export HTML Report' : 'خروجی HTML (گزارش گرافیکی)'}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              {isEn
+                                ? 'Overview KPIs, live telemetry charts, search & printable layout'
+                                : 'کارت‌های نمای کلی، نمودارهای زنده، جستجو و قابلیت چاپ'}
+                            </div>
                           </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {isEn
-                              ? 'UTF-8 BOM spreadsheet with overview summary + tab rows'
-                              : 'فایل اکسل ساختاریافته شامل خلاصه نمای کلی + ردیف‌های تب'}
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleExportTabReport('csv')}
+                          className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                            isLightMode
+                              ? 'hover:bg-slate-100 text-slate-800'
+                              : 'hover:bg-slate-800 text-slate-100'
+                          }`}
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">
+                              {isEn ? 'Export CSV Data' : 'خروجی CSV (فایل اکسل)'}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              {isEn
+                                ? 'UTF-8 BOM spreadsheet with overview summary + tab rows'
+                                : 'فایل اکسل ساختاریافته شامل خلاصه نمای کلی + ردیف‌های تب'}
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                )}
+                        </button>
+                      </div>
+                    </div>,
+                    document.body
+                  )}
               </div>
             )}
 

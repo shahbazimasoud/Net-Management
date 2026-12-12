@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.609.0';
+export const APP_VERSION = '1.609.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.609.1',
+    releaseDate: '2026-12-12',
+    type: 'patch',
+    title: 'رفع بریدگی منوی خروجی مودال لینوکس و اصلاح خوانایی برچسب نمودارهای گزارش HTML در حالت راست‌به‌چپ',
+    title_en: 'Fixed Linux Export Dropdown Clipping & RTL Chart Label Truncation in HTML Reports',
+    changes: [
+      'رندر منوی بازشونده «خروجی» مودال مدیریت سرور لینوکسی از طریق پورتال (`createPortal`) به همراه محاسبه موقعیت پویا و مهار چهارجهته داخل کادر مودال و صفحه (و چرخش خودکار به بالا در صورت کمبود فضا) + افزودن `flex-wrap` به نوار تب‌ها برای جلوگیری کامل از بیرون‌زدگی یا بریده شدن منو.',
+      'بازطراحی نمودارهای میله‌ای افقی گزارش‌های HTML (از جمله نمودار وضعیت اشغال منابع سیستم و توزیع وضعیت سرویس‌های سیستم و سایر تب‌ها) با چیدمان استاندارد HTML/CSS راست‌به‌چپ/چپ‌به‌راست و تثبیت جهت چپ‌به‌راست در محور SVG نمودار روند زنده تا تمامی برچسب‌های فارسی و انگلیسی به‌صورت کامل و بدون تک‌حرفی نمایش داده شوند.',
+    ],
+    changes_en: [
+      'Rendered the Linux Server Export dropdown via `createPortal` with 4-way clamping inside the modal and viewport bounds (plus auto-flip and `flex-wrap` on the tab bar) so the menu never clips or overflows outside the frame.',
+      'Replaced RTL-clipped SVG bar `<text>` rows in exported HTML reports with responsive native HTML/CSS horizontal bar rows and enforced LTR direction on the timeline SVG axes so all Persian and English chart labels render cleanly without single-character truncation.',
+    ],
+  },
   {
     version: '1.609.0',
     releaseDate: '2026-12-12',
