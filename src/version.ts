@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.606.0';
+export const APP_VERSION = '1.607.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.607.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'افزودن هشدار قرمز سطرها بر اساس سن تاریخ ایجاد و آخرین پاسخ در فیلترهای ذخیره‌شده ManageEngine — تیکتینگ',
+    title_en: 'Added Created Age & Last Response Age Red Row Alert Thresholds to ManageEngine Ticketing Saved Filters',
+    changes: [
+      'افزودن قوانین قابل تنظیم آستانه زمانی برای «تاریخ ایجاد بیشتر از...» و «آخرین پاسخ بیشتر از...» (به دقیقه، ساعت یا روز) در پنل فیلترهای صفحه ManageEngine — تیکتینگ با ذخیره خودکار در فیلترهای ذخیره‌شده (Saved Views) و پایگاه داده PostgreSQL.',
+      'قرمز شدن خودکار رنگ سطر جدول، نمایش آیکون هشدار و مشخص‌شدن دلیل عبور از آستانه در ستون‌های تاریخ ایجاد / آخرین پاسخ هنگام بیش‌تر بودن سن تیکت یا زمان سپری‌شده از آخرین پاسخ (با سازگاری کامل برای تم تیره و روشن).',
+    ],
+    changes_en: [
+      'Added configurable "Created >" and "Last Response >" age thresholds (in minutes, hours, or days) to the ManageEngine Ticketing filter bar and Saved Filter Views with automatic PostgreSQL persistence.',
+      'Automatically highlights exceeding ticket rows in red with warning indicators and inline breach badges on Created Date / Last Response cells across both light and dark themes.',
+    ],
+  },
   {
     version: '1.606.0',
     releaseDate: '2026-12-11',

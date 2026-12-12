@@ -67,6 +67,7 @@ import {
   SdpConnectorSummary,
   SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
+  SdpRowAlertTimeUnit,
   SdpStatusBucket,
   SdpTechnicianStat,
   SdpTicketDetailPayload,
@@ -81,6 +82,7 @@ import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
 import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
 import { ManageEngineSdpUserHistoryTab } from './ManageEngineSdpUserHistoryTab';
 import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
+import { FieldInfoTooltip } from './vpn/FieldInfoTooltip';
 import {
   getManageEngineSdpSessionBucket,
   resolveSdpSessionUserKey,
@@ -112,6 +114,10 @@ const DEFAULT_FILTERS: ManageEngineSdpFilterState = {
   dateFrom: '',
   dateTo: '',
   sortBy: 'created_desc',
+  alertCreatedOlderThanValue: null,
+  alertCreatedOlderThanUnit: 'hours',
+  alertLastResponseOlderThanValue: null,
+  alertLastResponseOlderThanUnit: 'hours',
 };
 
 const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 30, 60, 120, 300, 600, 900]);
@@ -201,6 +207,91 @@ function computeClientDateBounds(
   return { minDateMs, maxDateMs };
 }
 
+function sanitizeAlertThresholdValue(raw: unknown): number | null {
+  if (raw === '' || raw === null || raw === undefined) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(100_000, Math.round(n * 100) / 100);
+}
+
+function sanitizeAlertThresholdUnit(raw: unknown): SdpRowAlertTimeUnit {
+  if (raw === 'minutes' || raw === 'days') return raw;
+  return 'hours';
+}
+
+function thresholdToMs(
+  value: number | null | undefined,
+  unit: SdpRowAlertTimeUnit | undefined
+): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  const mult = unit === 'minutes' ? 60_000 : unit === 'days' ? 86_400_000 : 3_600_000;
+  return value * mult;
+}
+
+function formatThresholdShort(
+  value: number | null | undefined,
+  unit: SdpRowAlertTimeUnit | undefined,
+  isEn: boolean
+): string {
+  if (!value || value <= 0) return '';
+  const unitLabel =
+    unit === 'minutes'
+      ? isEn
+        ? 'm'
+        : 'دقیقه'
+      : unit === 'days'
+      ? isEn
+        ? 'd'
+        : 'روز'
+      : isEn
+      ? 'h'
+      : 'ساعت';
+  const valStr = isEn ? String(value) : value.toLocaleString('fa-IR');
+  return isEn ? `${valStr}${unitLabel}` : `${valStr} ${unitLabel}`;
+}
+
+function evaluateTicketRowAlert(
+  tk: SdpTicketItem,
+  filters: ManageEngineSdpFilterState,
+  nowMs: number
+): {
+  isAlert: boolean;
+  createdBreached: boolean;
+  responseBreached: boolean;
+  responseMissingBreached: boolean;
+} {
+  const createdLimitMs = thresholdToMs(
+    filters.alertCreatedOlderThanValue,
+    filters.alertCreatedOlderThanUnit
+  );
+  const responseLimitMs = thresholdToMs(
+    filters.alertLastResponseOlderThanValue,
+    filters.alertLastResponseOlderThanUnit
+  );
+  const createdBreached = Boolean(
+    createdLimitMs && tk.createdAtMs && nowMs - tk.createdAtMs > createdLimitMs
+  );
+  const responseBreached = Boolean(
+    responseLimitMs && tk.lastResponseAtMs && nowMs - tk.lastResponseAtMs > responseLimitMs
+  );
+  const responseMissingBreached = Boolean(
+    responseLimitMs &&
+      !tk.lastResponseAtMs &&
+      !tk.hasConversation &&
+      !tk.hasNotes &&
+      tk.createdAtMs &&
+      nowMs - tk.createdAtMs > responseLimitMs
+  );
+  return {
+    isAlert: createdBreached || responseBreached || responseMissingBreached,
+    createdBreached,
+    responseBreached,
+    responseMissingBreached,
+  };
+}
+
 function sanitizeFilterState(raw: any): ManageEngineSdpFilterState {
   const f = raw && typeof raw === 'object' ? raw : {};
   const presetRaw = String(f.dateRangePreset || '') as ManageEngineSdpDateRangePreset;
@@ -225,6 +316,12 @@ function sanitizeFilterState(raw: any): ManageEngineSdpFilterState {
       f.sortBy === 'id_desc'
         ? f.sortBy
         : 'created_desc',
+    alertCreatedOlderThanValue: sanitizeAlertThresholdValue(f.alertCreatedOlderThanValue),
+    alertCreatedOlderThanUnit: sanitizeAlertThresholdUnit(f.alertCreatedOlderThanUnit),
+    alertLastResponseOlderThanValue: sanitizeAlertThresholdValue(
+      f.alertLastResponseOlderThanValue
+    ),
+    alertLastResponseOlderThanUnit: sanitizeAlertThresholdUnit(f.alertLastResponseOlderThanUnit),
   };
 }
 
@@ -457,6 +554,8 @@ function countActiveFilters(f: ManageEngineSdpFilterState): number {
   if (f.unansweredOnly) n++;
   if (f.hideClosed) n++;
   if (f.dateRangePreset !== 'all') n++;
+  if (f.alertCreatedOlderThanValue && f.alertCreatedOlderThanValue > 0) n++;
+  if (f.alertLastResponseOlderThanValue && f.alertLastResponseOlderThanValue > 0) n++;
   return n;
 }
 
@@ -1448,6 +1547,25 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
 
     return sorted;
   }, [overview, prefs.activeFilters]);
+
+  const hasAnyRowAlertThreshold = Boolean(
+    (prefs.activeFilters.alertCreatedOlderThanValue &&
+      prefs.activeFilters.alertCreatedOlderThanValue > 0) ||
+      (prefs.activeFilters.alertLastResponseOlderThanValue &&
+        prefs.activeFilters.alertLastResponseOlderThanValue > 0)
+  );
+
+  const rowAlertCountInFiltered = useMemo(() => {
+    if (!hasAnyRowAlertThreshold || filteredTickets.length === 0) return 0;
+    const nowMs = Date.now();
+    let count = 0;
+    for (const tk of filteredTickets) {
+      if (evaluateTicketRowAlert(tk, prefs.activeFilters, nowMs).isAlert) {
+        count++;
+      }
+    }
+    return count;
+  }, [filteredTickets, hasAnyRowAlertThreshold, prefs.activeFilters]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTickets.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -2693,6 +2811,12 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
 
                 {prefs.savedPresets.map((preset) => {
                   const isActive = prefs.activePresetId === preset.id;
+                  const hasPresetAlert = Boolean(
+                    (preset.filters.alertCreatedOlderThanValue &&
+                      preset.filters.alertCreatedOlderThanValue > 0) ||
+                      (preset.filters.alertLastResponseOlderThanValue &&
+                        preset.filters.alertLastResponseOlderThanValue > 0)
+                  );
                   return (
                     <div
                       key={preset.id}
@@ -2712,6 +2836,12 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                         className="px-2.5 py-1 font-medium hover:opacity-85 cursor-pointer flex items-center gap-1.5"
                       >
                         {preset.isDefault && <Pin className="w-3 h-3 text-teal-500" />}
+                        {hasPresetAlert && (
+                          <AlertTriangle
+                            className="w-3 h-3 text-rose-500 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
                         <span>{preset.name}</span>
                       </button>
                       <button
@@ -3044,6 +3174,150 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                   </>
                 )}
               </div>
+            </div>
+
+            {/* Red Row Alert Thresholds (Saved automatically inside Saved Views / Presets) */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t ${
+                isLightMode ? 'border-slate-200/80' : 'border-slate-800/80'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  <span className={textPrimary}>
+                    {isEn ? 'Red Row Alert:' : 'هشدار قرمز سطرها:'}
+                  </span>
+                  <FieldInfoTooltip
+                    isEn={isEn}
+                    isLightMode={isLightMode}
+                    title={isEn ? 'Red Row Alert Thresholds' : 'قوانین قرمز شدن سطر تیکت'}
+                    infoWhatEn="Highlights ticket rows in red whenever Created Date age or Last Response age exceeds the threshold you configure here."
+                    infoWhatFa="اگر سن تاریخ ایجاد یا زمان سپری‌شده از آخرین پاسخ تیکت بیشتر از مقدار مشخص‌شده شود، کل سطر جدول به رنگ قرمز مشخص می‌شود."
+                    infoWhyEn="Helps spot aging or neglected tickets immediately in queues and Saved Filter Views."
+                    infoWhyFa="برای شناسایی سریع تیکت‌های معطل‌مانده یا بی‌جواب در صف و ذخیره دائمی این شرط در فیلترهای ذخیره‌شده ضروری است."
+                    infoExampleEn="Created > 48 Hours OR Last Response > 12 Hours -> saves into any Saved View preset."
+                    infoExampleFa="مثال: تاریخ ایجاد بیشتر از ۲ روز یا آخرین پاسخ بیشتر از ۱۲ ساعت (با کلیک روی ذخیره فیلتر فعلی برای همیشه ذخیره می‌شود)."
+                  />
+                </div>
+
+                {/* Created Age Threshold */}
+                <div className="flex items-center gap-1.5">
+                  <span className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Created >' : 'تاریخ ایجاد بیشتر از'}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100000}
+                    step="any"
+                    value={prefs.activeFilters.alertCreatedOlderThanValue ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      updateFilters({
+                        alertCreatedOlderThanValue:
+                          raw === '' ? null : sanitizeAlertThresholdValue(raw),
+                      });
+                    }}
+                    placeholder={isEn ? 'Off' : 'غیرفعال'}
+                    className={`w-20 px-2 py-1 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                    aria-label={isEn ? 'Highlight red if created older than' : 'هشدار قرمز اگر تاریخ ایجاد بیشتر از'}
+                  />
+                  <select
+                    value={prefs.activeFilters.alertCreatedOlderThanUnit || 'hours'}
+                    onChange={(e) =>
+                      updateFilters({
+                        alertCreatedOlderThanUnit: sanitizeAlertThresholdUnit(e.target.value),
+                      })
+                    }
+                    className={`px-2 py-1 rounded-lg text-xs ${inputCls}`}
+                    aria-label={isEn ? 'Created threshold unit' : 'واحد زمان تاریخ ایجاد'}
+                  >
+                    <option value="minutes">{isEn ? 'Minutes' : 'دقیقه'}</option>
+                    <option value="hours">{isEn ? 'Hours' : 'ساعت'}</option>
+                    <option value="days">{isEn ? 'Days' : 'روز'}</option>
+                  </select>
+                  {prefs.activeFilters.alertCreatedOlderThanValue ? (
+                    <button
+                      type="button"
+                      onClick={() => updateFilters({ alertCreatedOlderThanValue: null })}
+                      title={isEn ? 'Clear created alert threshold' : 'پاک کردن شرط تاریخ ایجاد'}
+                      className={`p-1 rounded hover:text-rose-500 cursor-pointer ${textMuted}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Last Response Age Threshold */}
+                <div className="flex items-center gap-1.5">
+                  <span className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Last Response >' : 'آخرین پاسخ بیشتر از'}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100000}
+                    step="any"
+                    value={prefs.activeFilters.alertLastResponseOlderThanValue ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      updateFilters({
+                        alertLastResponseOlderThanValue:
+                          raw === '' ? null : sanitizeAlertThresholdValue(raw),
+                      });
+                    }}
+                    placeholder={isEn ? 'Off' : 'غیرفعال'}
+                    className={`w-20 px-2 py-1 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                    aria-label={isEn ? 'Highlight red if last response older than' : 'هشدار قرمز اگر آخرین پاسخ بیشتر از'}
+                  />
+                  <select
+                    value={prefs.activeFilters.alertLastResponseOlderThanUnit || 'hours'}
+                    onChange={(e) =>
+                      updateFilters({
+                        alertLastResponseOlderThanUnit: sanitizeAlertThresholdUnit(e.target.value),
+                      })
+                    }
+                    className={`px-2 py-1 rounded-lg text-xs ${inputCls}`}
+                    aria-label={isEn ? 'Last response threshold unit' : 'واحد زمان آخرین پاسخ'}
+                  >
+                    <option value="minutes">{isEn ? 'Minutes' : 'دقیقه'}</option>
+                    <option value="hours">{isEn ? 'Hours' : 'ساعت'}</option>
+                    <option value="days">{isEn ? 'Days' : 'روز'}</option>
+                  </select>
+                  {prefs.activeFilters.alertLastResponseOlderThanValue ? (
+                    <button
+                      type="button"
+                      onClick={() => updateFilters({ alertLastResponseOlderThanValue: null })}
+                      title={isEn ? 'Clear last response alert threshold' : 'پاک کردن شرط آخرین پاسخ'}
+                      className={`p-1 rounded hover:text-rose-500 cursor-pointer ${textMuted}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {hasAnyRowAlertThreshold && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold font-mono tabular-nums ${
+                    rowAlertCountInFiltered > 0
+                      ? isLightMode
+                        ? 'bg-rose-50 border-rose-200 text-rose-700'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : isLightMode
+                      ? 'bg-slate-50 border-slate-200 text-slate-600'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0 text-rose-500" />
+                  <span>
+                    {isEn
+                      ? `${rowAlertCountInFiltered.toLocaleString()} row(s) flagged red`
+                      : `${rowAlertCountInFiltered.toLocaleString('fa-IR')} سطر قرمز شده`}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -3465,130 +3739,225 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
-                    {paginatedTickets.map((tk) => (
-                      <tr
-                        key={tk.id}
-                        onClick={() => void openTicketDrawer(tk)}
-                        className={`cursor-pointer transition ${
-                          isLightMode ? 'hover:bg-slate-50/90' : 'hover:bg-slate-800/40'
-                        }`}
-                      >
-                        <td className="py-3 px-3 align-top font-mono tabular-nums whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`font-bold ${textPrimary}`}>#{tk.displayId}</span>
-                            {tk.isOverdue && !tk.status.isClosed && (
-                              <span
-                                className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
-                                title={isEn ? 'SLA Overdue' : 'تاخیر SLA'}
-                              />
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3 align-top">
-                          <div className={`font-semibold leading-snug line-clamp-2 ${textPrimary}`}>
-                            {tk.subject}
-                          </div>
-                          <div className={`mt-1 text-[11px] flex flex-wrap items-center gap-x-1.5 ${textMuted}`}>
-                            <span>{tk.requester.name}</span>
-                            {tk.group.name !== '-' && <span>· {tk.group.name}</span>}
-                            {tk.category && <span>· {tk.category}</span>}
-                            {tk.isOverdue && !tk.status.isClosed && (
-                              <span className="text-rose-500 font-semibold">
-                                · {isEn ? 'Overdue' : 'تاخیر SLA'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3 align-top whitespace-nowrap">
-                          <span
-                            className={`font-medium ${
-                              tk.technician.isUnassigned ? 'text-amber-500' : textPrimary
+                    {(() => {
+                      const alertNowMs = Date.now();
+                      const createdThreshTag = formatThresholdShort(
+                        prefs.activeFilters.alertCreatedOlderThanValue,
+                        prefs.activeFilters.alertCreatedOlderThanUnit,
+                        isEn
+                      );
+                      const responseThreshTag = formatThresholdShort(
+                        prefs.activeFilters.alertLastResponseOlderThanValue,
+                        prefs.activeFilters.alertLastResponseOlderThanUnit,
+                        isEn
+                      );
+                      return paginatedTickets.map((tk) => {
+                        const rowAlert = evaluateTicketRowAlert(
+                          tk,
+                          prefs.activeFilters,
+                          alertNowMs
+                        );
+                        return (
+                          <tr
+                            key={tk.id}
+                            onClick={() => void openTicketDrawer(tk)}
+                            className={`cursor-pointer transition ${
+                              rowAlert.isAlert
+                                ? isLightMode
+                                  ? 'bg-rose-50/90 hover:bg-rose-100/90 border-s-4 border-s-rose-600'
+                                  : 'bg-rose-950/45 hover:bg-rose-900/50 border-s-4 border-s-rose-500'
+                                : isLightMode
+                                ? 'hover:bg-slate-50/90'
+                                : 'hover:bg-slate-800/40'
                             }`}
                           >
-                            {tk.technician.isUnassigned && !isEn
-                              ? 'بدون کارشناس'
-                              : tk.technician.name}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-3 align-top whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
-                              tk.status.bucket,
-                              isLightMode
-                            )}`}
-                          >
-                            {tk.status.name}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-3 align-top whitespace-nowrap">
-                          <span className={textPrimary}>{tk.priority.name}</span>
-                        </td>
-
-                        <td className="py-3 px-3 align-top whitespace-nowrap font-mono tabular-nums">
-                          <div className={textPrimary}>
-                            {formatDateTime(tk.createdAt, tk.createdDisplay, isEn)}
-                          </div>
-                          {tk.createdAtMs && (
-                            <div className={`text-[10px] mt-0.5 ${textMuted}`}>
-                              {formatRelativeAge(tk.createdAtMs, isEn)}
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="py-3 px-3 align-top whitespace-nowrap font-mono tabular-nums">
-                          {tk.lastResponseAt || tk.lastResponseDisplay ? (
-                            <>
-                              <div className={textPrimary}>
-                                {formatDateTime(tk.lastResponseAt, tk.lastResponseDisplay, isEn)}
+                            <td className="py-3 px-3 align-top font-mono tabular-nums whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                {rowAlert.isAlert && (
+                                  <span
+                                    title={
+                                      isEn
+                                        ? 'Age alert threshold exceeded'
+                                        : 'هشدار عبور از آستانه زمانی'
+                                    }
+                                    className="inline-flex items-center shrink-0"
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                  </span>
+                                )}
+                                <span
+                                  className={`font-bold ${
+                                    rowAlert.isAlert
+                                      ? isLightMode
+                                        ? 'text-rose-700'
+                                        : 'text-rose-300'
+                                      : textPrimary
+                                  }`}
+                                >
+                                  #{tk.displayId}
+                                </span>
+                                {tk.isOverdue && !tk.status.isClosed && (
+                                  <span
+                                    className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                                    title={isEn ? 'SLA Overdue' : 'تاخیر SLA'}
+                                  />
+                                )}
                               </div>
-                              {tk.lastResponseAtMs && (
-                                <div className={`text-[10px] mt-0.5 ${textMuted}`}>
-                                  {formatRelativeAge(tk.lastResponseAtMs, isEn)}
+                            </td>
+
+                            <td className="py-3 px-3 align-top">
+                              <div className={`font-semibold leading-snug line-clamp-2 ${textPrimary}`}>
+                                {tk.subject}
+                              </div>
+                              <div
+                                className={`mt-1 text-[11px] flex flex-wrap items-center gap-x-1.5 ${textMuted}`}
+                              >
+                                <span>{tk.requester.name}</span>
+                                {tk.group.name !== '-' && <span>· {tk.group.name}</span>}
+                                {tk.category && <span>· {tk.category}</span>}
+                                {tk.isOverdue && !tk.status.isClosed && (
+                                  <span className="text-rose-500 font-semibold">
+                                    · {isEn ? 'Overdue' : 'تاخیر SLA'}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <span
+                                className={`font-medium ${
+                                  tk.technician.isUnassigned ? 'text-amber-500' : textPrimary
+                                }`}
+                              >
+                                {tk.technician.isUnassigned && !isEn
+                                  ? 'بدون کارشناس'
+                                  : tk.technician.name}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
+                                  tk.status.bucket,
+                                  isLightMode
+                                )}`}
+                              >
+                                {tk.status.name}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <span className={textPrimary}>{tk.priority.name}</span>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap font-mono tabular-nums">
+                              <div
+                                className={
+                                  rowAlert.createdBreached
+                                    ? isLightMode
+                                      ? 'text-rose-700 font-semibold'
+                                      : 'text-rose-300 font-semibold'
+                                    : textPrimary
+                                }
+                              >
+                                {formatDateTime(tk.createdAt, tk.createdDisplay, isEn)}
+                              </div>
+                              {tk.createdAtMs && (
+                                <div
+                                  className={`text-[10px] mt-0.5 flex items-center gap-1.5 ${
+                                    rowAlert.createdBreached
+                                      ? 'text-rose-500 font-semibold'
+                                      : textMuted
+                                  }`}
+                                >
+                                  <span>{formatRelativeAge(tk.createdAtMs, isEn)}</span>
+                                  {rowAlert.createdBreached && createdThreshTag && (
+                                    <span>
+                                      · &gt; {createdThreshTag}
+                                    </span>
+                                  )}
                                 </div>
                               )}
-                            </>
-                          ) : tk.hasConversation || tk.hasNotes ? (
-                            <span className="inline-flex items-center gap-1 text-teal-500 font-sans text-[11px] font-medium">
-                              <MessageSquare className="w-3 h-3 shrink-0" />
-                              <span>
-                                {tk.hasConversation
-                                  ? isEn
-                                    ? 'Has conversation'
-                                    : 'دارای مکاتبه'
-                                  : isEn
-                                  ? 'Has notes'
-                                  : 'دارای یادداشت'}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="text-amber-500 font-sans text-[11px]">
-                              {isEn ? 'No response yet' : 'بدون پاسخ'}
-                            </span>
-                          )}
-                        </td>
+                            </td>
 
-                        <td className="py-3 px-3 align-top text-end whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void openTicketDrawer(tk);
-                            }}
-                            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
-                              isLightMode
-                                ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500 hover:text-teal-700'
-                                : 'bg-slate-800 border-slate-700 text-slate-200 hover:border-teal-500 hover:text-teal-300'
-                            }`}
-                          >
-                            {isEn ? 'Open' : 'مشاهده'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            <td className="py-3 px-3 align-top whitespace-nowrap font-mono tabular-nums">
+                              {tk.lastResponseAt || tk.lastResponseDisplay ? (
+                                <>
+                                  <div
+                                    className={
+                                      rowAlert.responseBreached
+                                        ? isLightMode
+                                          ? 'text-rose-700 font-semibold'
+                                          : 'text-rose-300 font-semibold'
+                                        : textPrimary
+                                    }
+                                  >
+                                    {formatDateTime(tk.lastResponseAt, tk.lastResponseDisplay, isEn)}
+                                  </div>
+                                  {tk.lastResponseAtMs && (
+                                    <div
+                                      className={`text-[10px] mt-0.5 flex items-center gap-1.5 ${
+                                        rowAlert.responseBreached
+                                          ? 'text-rose-500 font-semibold'
+                                          : textMuted
+                                      }`}
+                                    >
+                                      <span>{formatRelativeAge(tk.lastResponseAtMs, isEn)}</span>
+                                      {rowAlert.responseBreached && responseThreshTag && (
+                                        <span>· &gt; {responseThreshTag}</span>
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              ) : tk.hasConversation || tk.hasNotes ? (
+                                <span className="inline-flex items-center gap-1 text-teal-500 font-sans text-[11px] font-medium">
+                                  <MessageSquare className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    {tk.hasConversation
+                                      ? isEn
+                                        ? 'Has conversation'
+                                        : 'دارای مکاتبه'
+                                      : isEn
+                                      ? 'Has notes'
+                                      : 'دارای یادداشت'}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span
+                                  className={`font-sans text-[11px] ${
+                                    rowAlert.responseMissingBreached
+                                      ? 'text-rose-500 font-semibold'
+                                      : 'text-amber-500'
+                                  }`}
+                                >
+                                  {isEn ? 'No response yet' : 'بدون پاسخ'}
+                                  {rowAlert.responseMissingBreached && responseThreshTag
+                                    ? ` (> ${responseThreshTag})`
+                                    : ''}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-3 align-top text-end whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void openTicketDrawer(tk);
+                                }}
+                                className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                                  isLightMode
+                                    ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500 hover:text-teal-700'
+                                    : 'bg-slate-800 border-slate-700 text-slate-200 hover:border-teal-500 hover:text-teal-300'
+                                }`}
+                              >
+                                {isEn ? 'Open' : 'مشاهده'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>

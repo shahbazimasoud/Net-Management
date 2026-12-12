@@ -11012,6 +11012,8 @@ export type ManageEngineSdpDateRangePreset =
   | '1y'
   | 'custom';
 
+export type SdpRowAlertTimeUnit = 'minutes' | 'hours' | 'days';
+
 export interface ManageEngineSdpFilterState {
   search: string;
   statuses: string[];
@@ -11032,6 +11034,10 @@ export interface ManageEngineSdpFilterState {
     | 'last_response_desc'
     | 'last_response_asc'
     | 'id_desc';
+  alertCreatedOlderThanValue?: number | null;
+  alertCreatedOlderThanUnit?: SdpRowAlertTimeUnit;
+  alertLastResponseOlderThanValue?: number | null;
+  alertLastResponseOlderThanUnit?: SdpRowAlertTimeUnit;
 }
 
 export interface ManageEngineSdpSavedPreset {
