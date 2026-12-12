@@ -33528,11 +33528,40 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       connectorId = list[0].id;
     }
 
+    const dateField = req.query.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+    const rawDatePreset = String(req.query.dateRangePreset || 'all').trim();
+    const allowedOverviewPresets = new Set([
+      'all',
+      'today',
+      'yesterday',
+      '7d',
+      '14d',
+      '30d',
+      '60d',
+      '90d',
+      '180d',
+      '270d',
+      '1y',
+      '2y',
+      'custom',
+    ]);
+    const dateRangePreset = allowedOverviewPresets.has(rawDatePreset) ? (rawDatePreset as any) : 'all';
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim().slice(0, 32) : undefined;
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim().slice(0, 32) : undefined;
+    const clientRangeStartRaw = req.query.clientRangeStartMs !== undefined ? Number(req.query.clientRangeStartMs) : NaN;
+    const clientRangeEndRaw = req.query.clientRangeEndMs !== undefined ? Number(req.query.clientRangeEndMs) : NaN;
+
     const overview = await fetchSdpOverview({
       connectorId,
       maxTickets,
       forceRefresh,
       tzOffsetMinutes,
+      dateField,
+      dateRangePreset,
+      dateFrom,
+      dateTo,
+      clientRangeStartMs: Number.isFinite(clientRangeStartRaw) ? clientRangeStartRaw : null,
+      clientRangeEndMs: Number.isFinite(clientRangeEndRaw) ? clientRangeEndRaw : null,
     });
     return res.json({
       success: true,
@@ -33670,9 +33699,12 @@ apiRouter.post(
         '7d',
         '14d',
         '30d',
+        '60d',
         '90d',
         '180d',
+        '270d',
         '1y',
+        '2y',
         'custom',
       ]);
       const rawPreset = String(body.dateRangePreset || '30d').trim();
@@ -33804,7 +33836,9 @@ apiRouter.post(
         '60d',
         '90d',
         '180d',
+        '270d',
         '1y',
+        '2y',
       ]);
       const rawPreset = String(body.dateRangePreset || 'all').trim();
       const dateRangePreset = (validPresets.has(rawPreset) ? rawPreset : 'all') as any;

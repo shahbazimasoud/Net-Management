@@ -59,9 +59,12 @@ const QUICK_WINDOWS: Array<{
   en: string;
 }> = [
   { id: '30d', fa: '۱ ماه گذشته', en: '1 Month' },
+  { id: '60d', fa: '۲ ماه گذشته', en: '2 Months' },
   { id: '90d', fa: '۳ ماه گذشته', en: '3 Months' },
   { id: '180d', fa: '۶ ماه گذشته', en: '6 Months' },
+  { id: '270d', fa: '۹ ماه گذشته', en: '9 Months' },
   { id: '1y', fa: '۱ سال گذشته', en: '1 Year' },
+  { id: '2y', fa: '۲ سال گذشته', en: '2 Years' },
   { id: 'custom', fa: 'تاریخ دلخواه', en: 'Custom Range' },
 ];
 

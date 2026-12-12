@@ -11009,7 +11009,9 @@ export type ManageEngineSdpDateRangePreset =
   | '60d'
   | '90d'
   | '180d'
+  | '270d'
   | '1y'
+  | '2y'
   | 'custom';
 
 export type SdpRowAlertTimeUnit = 'minutes' | 'hours' | 'days';

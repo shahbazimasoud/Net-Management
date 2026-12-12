@@ -15768,6 +15768,12 @@ export async function fetchManageEngineSdpOverview(params?: {
   connectorId?: string;
   maxTickets?: number;
   force?: boolean;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
 }): Promise<{
   success: boolean;
   overview: SdpOverviewPayload;
@@ -15779,6 +15785,24 @@ export async function fetchManageEngineSdpOverview(params?: {
     qs.set('maxTickets', String(params.maxTickets));
   }
   if (params?.force) qs.set('force', '1');
+  if (params?.dateField) qs.set('dateField', params.dateField);
+  if (params?.dateRangePreset && params.dateRangePreset !== 'all') {
+    qs.set('dateRangePreset', params.dateRangePreset);
+  }
+  if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params?.dateTo) qs.set('dateTo', params.dateTo);
+  if (
+    typeof params?.clientRangeStartMs === 'number' &&
+    Number.isFinite(params.clientRangeStartMs)
+  ) {
+    qs.set('clientRangeStartMs', String(params.clientRangeStartMs));
+  }
+  if (
+    typeof params?.clientRangeEndMs === 'number' &&
+    Number.isFinite(params.clientRangeEndMs)
+  ) {
+    qs.set('clientRangeEndMs', String(params.clientRangeEndMs));
+  }
   qs.set('tz', String(new Date().getTimezoneOffset()));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithRetry(

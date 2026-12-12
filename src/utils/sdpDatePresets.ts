@@ -14,11 +14,13 @@ export const SDP_TIMEFRAME_PRESETS: SdpDatePresetOption[] = [
   { id: 'yesterday', labelEn: 'Yesterday', labelFa: 'دیروز', shortEn: 'Yest.', shortFa: 'دیروز' },
   { id: '7d', labelEn: 'Last 7 Days', labelFa: '۷ روز گذشته', shortEn: '7d', shortFa: '۷ روز' },
   { id: '14d', labelEn: 'Last 14 Days', labelFa: '۱۴ روز گذشته', shortEn: '14d', shortFa: '۱۴ روز' },
-  { id: '30d', labelEn: 'Last 30 Days', labelFa: '۳۰ روز گذشته', shortEn: '30d', shortFa: '۳۰ روز' },
-  { id: '60d', labelEn: 'Last 60 Days', labelFa: '۶۰ روز گذشته', shortEn: '60d', shortFa: '۶۰ روز' },
-  { id: '90d', labelEn: 'Last 90 Days', labelFa: '۹۰ روز گذشته', shortEn: '90d', shortFa: '۹۰ روز' },
-  { id: '180d', labelEn: 'Last 180 Days', labelFa: '۱۸۰ روز گذشته', shortEn: '180d', shortFa: '۱۸۰ روز' },
+  { id: '30d', labelEn: 'Last 1 Month (30d)', labelFa: '۱ ماه گذشته', shortEn: '1m', shortFa: '۱ ماه' },
+  { id: '60d', labelEn: 'Last 2 Months (60d)', labelFa: '۲ ماه گذشته', shortEn: '2m', shortFa: '۲ ماه' },
+  { id: '90d', labelEn: 'Last 3 Months (90d)', labelFa: '۳ ماه گذشته', shortEn: '3m', shortFa: '۳ ماه' },
+  { id: '180d', labelEn: 'Last 6 Months (180d)', labelFa: '۶ ماه گذشته', shortEn: '6m', shortFa: '۶ ماه' },
+  { id: '270d', labelEn: 'Last 9 Months (270d)', labelFa: '۹ ماه گذشته', shortEn: '9m', shortFa: '۹ ماه' },
   { id: '1y', labelEn: 'Last 1 Year', labelFa: '۱ سال گذشته', shortEn: '1y', shortFa: '۱ سال' },
+  { id: '2y', labelEn: 'Last 2 Years', labelFa: '۲ سال گذشته', shortEn: '2y', shortFa: '۲ سال' },
 ];
 
 export const SDP_COMPETITIVE_TIMEFRAMES: SdpDatePresetOption[] = SDP_TIMEFRAME_PRESETS.filter(
@@ -64,8 +66,14 @@ export function computeSdpClientDateBounds(
     case '180d':
       minDateMs = nowMs - 180 * 86_400_000;
       break;
+    case '270d':
+      minDateMs = nowMs - 270 * 86_400_000;
+      break;
     case '1y':
       minDateMs = nowMs - 365 * 86_400_000;
+      break;
+    case '2y':
+      minDateMs = nowMs - 730 * 86_400_000;
       break;
     case 'custom':
       if (dateFrom) {

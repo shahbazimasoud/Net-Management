@@ -1356,6 +1356,12 @@ export async function fetchSdpOverview(params: {
   maxTickets?: number;
   forceRefresh?: boolean;
   tzOffsetMinutes?: number;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
 }): Promise<SdpOverviewPayload> {
   const startedAt = Date.now();
   const rawMaxTicketsNum = Number(params.maxTickets);
@@ -1375,20 +1381,35 @@ export async function fetchSdpOverview(params: {
             : 100
         )
       );
+  const dateField: 'created' | 'lastResponse' =
+    params.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+  const dateRangePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || 'all';
+  const { minDateMs, maxDateMs } =
+    dateRangePreset !== 'all'
+      ? resolveReportDateWindow({
+          dateRangePreset,
+          dateFrom: params.dateFrom,
+          dateTo: params.dateTo,
+          clientRangeStartMs: params.clientRangeStartMs,
+          clientRangeEndMs: params.clientRangeEndMs,
+        })
+      : { minDateMs: null, maxDateMs: null };
+  const isDateBounded =
+    dateRangePreset !== 'all' && (minDateMs !== null || maxDateMs !== null);
   const OVERALL_DEADLINE_MS =
     isAllTickets || maxTickets > 20_000
       ? 110_000
       : maxTickets > 5_000
       ? 70_000
-      : maxTickets > 1_000
-      ? 40_000
+      : isDateBounded || maxTickets > 1_000
+      ? 45_000
       : 20_000;
   const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
   const tzOffsetMinutes =
     typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
       ? Math.round(params.tzOffsetMinutes)
       : new Date().getTimezoneOffset();
-  const cacheKey = `${params.connectorId}::${isAllTickets ? 'all' : maxTickets}::${tzOffsetMinutes}`;
+  const cacheKey = `${params.connectorId}::${isAllTickets ? 'all' : maxTickets}::${tzOffsetMinutes}::${dateField}::${dateRangePreset}::${minDateMs || 0}::${maxDateMs || 0}`;
 
   if (!params.forceRefresh) {
     const cached = overviewCache.get(cacheKey);
@@ -1416,15 +1437,65 @@ export async function fetchSdpOverview(params: {
   let truncated = false;
 
   // Progressive page-1 query:
-  // 1) Sorted list_info (omits expensive get_total_count: true that slows huge SDP DBs)
-  // 2) Minimal list_info fallback (for SDP instances rejecting sort_field)
-  // 3) Bare GET /api/v3/requests (identical to Settings -> API -> Test)
-  type QueryMode = 'sorted' | 'minimal' | 'bare';
-  let activeQueryMode: QueryMode = 'sorted';
+  // 1) Optional date-bounded search_criteria (for created_time window queries)
+  // 2) Sorted list_info (omits expensive get_total_count: true that slows huge SDP DBs)
+  // 3) Minimal list_info fallback (for SDP instances rejecting sort_field)
+  // 4) Bare GET /api/v3/requests (identical to Settings -> API -> Test)
+  type QueryMode = 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  let activeQueryMode: QueryMode = isDateBounded && dateField === 'created' ? 'date_and' : 'sorted';
+
+  const buildOverviewDateCriteria = (variant: 'date_and' | 'date_between'): any => {
+    if (!isDateBounded || dateField !== 'created') return undefined;
+    if (variant === 'date_between' && minDateMs !== null && maxDateMs !== null) {
+      return {
+        field: 'created_time',
+        condition: 'between',
+        values: [String(minDateMs), String(maxDateMs)],
+      };
+    }
+    if (minDateMs !== null && maxDateMs !== null) {
+      return [
+        {
+          field: 'created_time',
+          condition: 'greater_than',
+          value: String(Math.max(0, minDateMs - 1)),
+        },
+        {
+          field: 'created_time',
+          condition: 'less_than',
+          value: String(maxDateMs + 1),
+          logical_operator: 'AND',
+        },
+      ];
+    }
+    if (minDateMs !== null) {
+      return {
+        field: 'created_time',
+        condition: 'greater_than',
+        value: String(Math.max(0, minDateMs - 1)),
+      };
+    }
+    if (maxDateMs !== null) {
+      return {
+        field: 'created_time',
+        condition: 'less_than',
+        value: String(maxDateMs + 1),
+      };
+    }
+    return undefined;
+  };
 
   const runRequestsPage = async (mode: QueryMode, startIndex: number, timeoutMs: number) => {
     const query =
-      mode === 'sorted'
+      mode === 'date_and' || mode === 'date_between'
+        ? buildSdpInputQuery({
+            row_count: pageSize,
+            start_index: startIndex,
+            sort_field: 'created_time',
+            sort_order: 'desc',
+            search_criteria: buildOverviewDateCriteria(mode),
+          })
+        : mode === 'sorted'
         ? buildSdpInputQuery({
             row_count: pageSize,
             start_index: startIndex,
@@ -1465,10 +1536,33 @@ export async function fetchSdpOverview(params: {
 
   let firstPageResp: InvokeExternalApiResponse<any>;
   try {
-    firstPageResp = await runRequestsPage('sorted', 1, 13000);
+    if (isDateBounded && dateField === 'created') {
+      firstPageResp = await runRequestsPage('date_and', 1, 13000);
+      if (shouldFallbackQuery(firstPageResp)) {
+        const betweenResp = await runRequestsPage('date_between', 1, 11000);
+        if (
+          betweenResp.ok &&
+          !extractSdpResponseError(betweenResp.data, betweenResp.httpCode, betweenResp.rawText) &&
+          betweenResp.data
+        ) {
+          firstPageResp = betweenResp;
+          activeQueryMode = 'date_between';
+        } else {
+          const sortedResp = await runRequestsPage('sorted', 1, 12000);
+          firstPageResp = sortedResp;
+          activeQueryMode = 'sorted';
+        }
+      }
+    } else {
+      firstPageResp = await runRequestsPage('sorted', 1, 13000);
+    }
     if (shouldFallbackQuery(firstPageResp)) {
       const minimalResp = await runRequestsPage('minimal', 1, 10000);
-      if (minimalResp.ok && !extractSdpResponseError(minimalResp.data, minimalResp.httpCode, minimalResp.rawText) && minimalResp.data) {
+      if (
+        minimalResp.ok &&
+        !extractSdpResponseError(minimalResp.data, minimalResp.httpCode, minimalResp.rawText) &&
+        minimalResp.data
+      ) {
         firstPageResp = minimalResp;
         activeQueryMode = 'minimal';
       } else if (shouldFallbackQuery(minimalResp)) {
@@ -1506,25 +1600,46 @@ export async function fetchSdpOverview(params: {
   const firstListInfo = firstPageResp.data.list_info || {};
   totalAvailableInSdp = Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
 
+  let oldestCreatedOnFirstPage: number | null = null;
   for (const r of firstList) {
     const rid = String(r?.id ?? r?.workorderid ?? '').trim();
     if (!rid || seenIds.has(rid)) continue;
     seenIds.add(rid);
     rawRequests.push(r);
+    const cMs = parseSdpTimestamp(r?.created_time).ms;
+    if (cMs && (oldestCreatedOnFirstPage === null || cMs < oldestCreatedOnFirstPage)) {
+      oldestCreatedOnFirstPage = cMs;
+    }
   }
+
+  const isSortedDescByCreated =
+    activeQueryMode === 'sorted' ||
+    activeQueryMode === 'date_and' ||
+    activeQueryMode === 'date_between';
 
   let hasMore =
     activeQueryMode !== 'bare' &&
     (Boolean(firstListInfo.has_more_rows) ||
       (firstList.length >= pageSize && rawRequests.length < maxTickets));
 
+  if (
+    isDateBounded &&
+    isSortedDescByCreated &&
+    dateField === 'created' &&
+    minDateMs !== null &&
+    oldestCreatedOnFirstPage !== null &&
+    oldestCreatedOnFirstPage < minDateMs - 86_400_000
+  ) {
+    hasMore = false;
+  }
+
   const explicitTotalCount = Number(firstListInfo.total_count);
   const effectiveTotalPages =
     Number.isFinite(explicitTotalCount) && explicitTotalCount > 0
       ? Math.min(maxPages, Math.ceil(explicitTotalCount / pageSize))
       : maxPages;
-  const PAGE_BATCH = maxTickets >= 5000 ? 6 : 4;
-  const tailReserveMs = maxTickets > 2000 ? 4500 : 3500;
+  const PAGE_BATCH = maxTickets >= 5000 || isDateBounded ? 6 : 4;
+  const tailReserveMs = maxTickets > 2000 || isDateBounded ? 4500 : 3500;
   let nextPage = 2;
 
   while (nextPage <= effectiveTotalPages && hasMore && rawRequests.length < maxTickets) {
@@ -1574,18 +1689,35 @@ export async function fetchSdpOverview(params: {
       }
       const rows = pageResp.data.requests;
       let addedOnPage = 0;
+      let pageOldestCreated: number | null = null;
       for (const r of rows) {
         const rid = String(r?.id ?? r?.workorderid ?? '').trim();
         if (!rid || seenIds.has(rid)) continue;
         seenIds.add(rid);
         rawRequests.push(r);
         addedOnPage++;
+        const cMs = parseSdpTimestamp(r?.created_time).ms;
+        if (cMs && (pageOldestCreated === null || cMs < pageOldestCreated)) {
+          pageOldestCreated = cMs;
+        }
         if (rawRequests.length >= maxTickets) break;
       }
       const pInfo = pageResp.data.list_info || {};
       const pageHasMore =
         addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
       if (!pageHasMore) {
+        hasMore = false;
+        batchStopped = true;
+        break;
+      }
+      if (
+        isDateBounded &&
+        isSortedDescByCreated &&
+        dateField === 'created' &&
+        minDateMs !== null &&
+        pageOldestCreated !== null &&
+        pageOldestCreated < minDateMs - 86_400_000
+      ) {
         hasMore = false;
         batchStopped = true;
         break;
@@ -1598,7 +1730,7 @@ export async function fetchSdpOverview(params: {
     if (batchStopped) break;
   }
 
-  if (totalAvailableInSdp > rawRequests.length) {
+  if (totalAvailableInSdp > rawRequests.length && (!isDateBounded || hasMore)) {
     truncated = true;
   }
 
@@ -1609,7 +1741,17 @@ export async function fetchSdpOverview(params: {
     groups: rawGroups,
   } = await fetchSdpCatalogsCached(connector.id, deadlineAt);
 
-  const tickets = rawRequests.slice(0, maxTickets).map(normalizeSdpTicket);
+  const normalizedAll = rawRequests.map(normalizeSdpTicket);
+  const dateFilteredTickets = isDateBounded
+    ? normalizedAll.filter((tk) => {
+        const targetMs = dateField === 'lastResponse' ? tk.lastResponseAtMs : tk.createdAtMs;
+        if (!targetMs) return false;
+        if (minDateMs !== null && targetMs < minDateMs) return false;
+        if (maxDateMs !== null && targetMs > maxDateMs) return false;
+        return true;
+      })
+    : normalizedAll;
+  const tickets = isAllTickets ? dateFilteredTickets : dateFilteredTickets.slice(0, maxTickets);
 
   // Hydrate tickets from short-lived ticket detail cache first, then do bounded live enrichment
   // when ManageEngine SDP list view omitted responded_time / last_updated_time on tickets with activity.
@@ -9328,8 +9470,12 @@ function resolveReportDateWindow(params: {
           ? 90
           : dateRangePreset === '180d'
           ? 180
+          : dateRangePreset === '270d'
+          ? 270
           : dateRangePreset === '1y'
           ? 365
+          : dateRangePreset === '2y'
+          ? 730
           : spanDays,
     };
   }
@@ -9359,8 +9505,12 @@ function resolveReportDateWindow(params: {
       return { minDateMs: nowMs - 90 * 86_400_000, maxDateMs: null, presetDays: 90 };
     case '180d':
       return { minDateMs: nowMs - 180 * 86_400_000, maxDateMs: null, presetDays: 180 };
+    case '270d':
+      return { minDateMs: nowMs - 270 * 86_400_000, maxDateMs: null, presetDays: 270 };
     case '1y':
       return { minDateMs: nowMs - 365 * 86_400_000, maxDateMs: null, presetDays: 365 };
+    case '2y':
+      return { minDateMs: nowMs - 730 * 86_400_000, maxDateMs: null, presetDays: 730 };
     case 'custom': {
       let minMs: number | null = null;
       let maxMs: number | null = null;
@@ -11754,7 +11904,9 @@ export function resolveSdpCompetitiveWindow(
     '60d',
     '90d',
     '180d',
+    '270d',
     '1y',
+    '2y',
   ]);
   const cleanPreset: ManageEngineSdpDateRangePreset = validPresets.has(
     preset as ManageEngineSdpDateRangePreset

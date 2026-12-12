@@ -161,7 +161,9 @@ const VALID_DATE_RANGE_PRESETS = new Set<ManageEngineSdpDateRangePreset>([
   '60d',
   '90d',
   '180d',
+  '270d',
   '1y',
+  '2y',
   'custom',
 ]);
 
@@ -192,8 +194,12 @@ function computeClientDateBounds(
     minDateMs = nowMs - 90 * 86_400_000;
   } else if (f.dateRangePreset === '180d') {
     minDateMs = nowMs - 180 * 86_400_000;
+  } else if (f.dateRangePreset === '270d') {
+    minDateMs = nowMs - 270 * 86_400_000;
   } else if (f.dateRangePreset === '1y') {
     minDateMs = nowMs - 365 * 86_400_000;
+  } else if (f.dateRangePreset === '2y') {
+    minDateMs = nowMs - 730 * 86_400_000;
   } else if (f.dateRangePreset === 'custom') {
     if (f.dateFrom) {
       const d = Date.parse(`${f.dateFrom}T00:00:00`);
@@ -1101,7 +1107,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const loadOverview = useCallback(
     async (options?: { force?: boolean; silent?: boolean }) => {
       if (!activeConnectorId) return;
-      const targetKey = `${activeConnectorId}::${prefs.maxTickets}`;
+      const { dateField, dateRangePreset, dateFrom, dateTo } = prefs.activeFilters;
+      const targetKey = `${activeConnectorId}::${prefs.maxTickets}::${dateField}::${dateRangePreset}::${dateFrom || ''}::${dateTo || ''}`;
       if (options?.silent && overviewRef.current) {
         setRefreshing(true);
       } else {
@@ -1109,10 +1116,20 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       }
       setErrorMsg(null);
       try {
+        const { minDateMs, maxDateMs } =
+          dateRangePreset !== 'all'
+            ? computeClientDateBounds({ dateRangePreset, dateFrom, dateTo })
+            : { minDateMs: null, maxDateMs: null };
         const res = await fetchManageEngineSdpOverview({
           connectorId: activeConnectorId,
           maxTickets: prefs.maxTickets,
           force: options?.force,
+          dateField,
+          dateRangePreset,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          clientRangeStartMs: minDateMs,
+          clientRangeEndMs: maxDateMs,
         });
         setOverview(res.overview);
         loadedOverviewKeyRef.current = targetKey;
@@ -1131,19 +1148,39 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         setRefreshing(false);
       }
     },
-    [activeConnectorId, prefs.maxTickets, sessionBucket]
+    [
+      activeConnectorId,
+      prefs.maxTickets,
+      prefs.activeFilters.dateField,
+      prefs.activeFilters.dateRangePreset,
+      prefs.activeFilters.dateFrom,
+      prefs.activeFilters.dateTo,
+      sessionBucket,
+    ]
   );
 
   useEffect(() => {
     if (!connectorsLoading && activeConnectorId) {
-      const targetKey = `${activeConnectorId}::${prefs.maxTickets}`;
+      const { dateField, dateRangePreset, dateFrom, dateTo } = prefs.activeFilters;
+      if (dateRangePreset === 'custom' && !dateFrom && !dateTo) {
+        return;
+      }
+      const targetKey = `${activeConnectorId}::${prefs.maxTickets}::${dateField}::${dateRangePreset}::${dateFrom || ''}::${dateTo || ''}`;
       if (overviewRef.current && loadedOverviewKeyRef.current === targetKey) {
         return;
       }
       void loadOverview({ force: false, silent: Boolean(overviewRef.current) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectorsLoading, activeConnectorId, prefs.maxTickets]);
+  }, [
+    connectorsLoading,
+    activeConnectorId,
+    prefs.maxTickets,
+    prefs.activeFilters.dateField,
+    prefs.activeFilters.dateRangePreset,
+    prefs.activeFilters.dateFrom,
+    prefs.activeFilters.dateTo,
+  ]);
 
   // Auto-Refresh Interval
   useEffect(() => {
@@ -1997,6 +2034,97 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
                 <option value={-1}>{isEn ? 'All Tickets' : 'همه'}</option>
               </select>
+            )}
+
+            {/* Header Date Range Selector (right next to Recent Tickets volume control) */}
+            {workspaceTab !== 'involvement' && workspaceTab !== 'user_history' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                    prefs.activeFilters.dateRangePreset !== 'all'
+                      ? isLightMode
+                        ? 'bg-teal-50/70 border-teal-300'
+                        : 'bg-teal-950/30 border-teal-500/40'
+                      : isLightMode
+                      ? 'bg-white border-slate-300'
+                      : 'bg-slate-950 border-slate-700'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                  <select
+                    value={prefs.activeFilters.dateRangePreset}
+                    onChange={(e) =>
+                      updateFilters({
+                        dateRangePreset: e.target.value as ManageEngineSdpFilterState['dateRangePreset'],
+                      })
+                    }
+                    className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
+                      isLightMode ? 'text-slate-900' : 'text-slate-100'
+                    }`}
+                    aria-label={isEn ? 'Ticket date range' : 'بازه تاریخ تیکت‌ها'}
+                  >
+                    <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'All Dates' : 'همه تاریخ‌ها'}
+                    </option>
+                    <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Today' : 'امروز'}
+                    </option>
+                    <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Yesterday' : 'دیروز'}
+                    </option>
+                    <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
+                    </option>
+                    <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
+                    </option>
+                    <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
+                    </option>
+                    <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
+                    </option>
+                    <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
+                    </option>
+                    <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
+                    </option>
+                    <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
+                    </option>
+                    <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
+                    </option>
+                    <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
+                    </option>
+                    <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                      {isEn ? 'Custom Range' : 'بازه دلخواه'}
+                    </option>
+                  </select>
+                </div>
+
+                {prefs.activeFilters.dateRangePreset === 'custom' && (
+                  <>
+                    <input
+                      type="date"
+                      value={prefs.activeFilters.dateFrom}
+                      onChange={(e) => updateFilters({ dateFrom: e.target.value })}
+                      className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
+                      aria-label={isEn ? 'Custom start date' : 'تاریخ شروع بازه دلخواه'}
+                    />
+                    <span className={`text-xs ${textMuted}`}>—</span>
+                    <input
+                      type="date"
+                      value={prefs.activeFilters.dateTo}
+                      onChange={(e) => updateFilters({ dateTo: e.target.value })}
+                      className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
+                      aria-label={isEn ? 'Custom end date' : 'تاریخ پایان بازه دلخواه'}
+                    />
+                  </>
+                )}
+              </div>
             )}
 
             {/* Auto-Refresh Interval */}
@@ -3148,11 +3276,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                   <option value="yesterday">{isEn ? 'Yesterday' : 'دیروز'}</option>
                   <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
                   <option value="14d">{isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}</option>
-                  <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
-                  <option value="60d">{isEn ? 'Last 60 Days' : '۶۰ روز گذشته'}</option>
-                  <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
-                  <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
-                  <option value="1y">{isEn ? 'Last 1 Year' : 'یک سال گذشته'}</option>
+                  <option value="30d">{isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}</option>
+                  <option value="60d">{isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}</option>
+                  <option value="90d">{isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}</option>
+                  <option value="180d">{isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}</option>
+                  <option value="270d">{isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}</option>
+                  <option value="1y">{isEn ? 'Last 1 Year' : '۱ سال گذشته'}</option>
+                  <option value="2y">{isEn ? 'Last 2 Years' : '۲ سال گذشته'}</option>
                   <option value="custom">{isEn ? 'Custom Range' : 'بازه دلخواه'}</option>
                 </select>
 

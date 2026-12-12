@@ -40,15 +40,19 @@ export function getDatePresetLabel(
     case '14d':
       return isEn ? 'Last 14 Days' : '۱۴ روز گذشته';
     case '30d':
-      return isEn ? 'Last 30 Days' : '۳۰ روز گذشته';
+      return isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته';
     case '60d':
-      return isEn ? 'Last 60 Days' : '۶۰ روز گذشته';
+      return isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته';
     case '90d':
-      return isEn ? 'Last 90 Days' : '۹۰ روز گذشته';
+      return isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته';
     case '180d':
-      return isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته';
+      return isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته';
+    case '270d':
+      return isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته';
     case '1y':
-      return isEn ? 'Last 1 Year' : 'یک سال گذشته';
+      return isEn ? 'Last 1 Year' : '۱ سال گذشته';
+    case '2y':
+      return isEn ? 'Last 2 Years' : '۲ سال گذشته';
     case 'custom':
       return isEn ? 'Custom Range' : 'بازه دلخواه';
     default:

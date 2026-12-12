@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.607.0';
+export const APP_VERSION = '1.608.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.608.0',
+    releaseDate: '2026-12-12',
+    type: 'minor',
+    title: 'افزودن انتخابگر بازه تاریخ (۱ ماه تا ۲ سال گذشته و بازه دلخواه) در کنار «تعداد تیکت اخیر» صفحه ManageEngine — تیکتینگ',
+    title_en: 'Added Header Date Range Selector (1m–2y & Custom Range) Next to Recent Tickets in ManageEngine Ticketing',
+    changes: [
+      'افزودن منوی انتخاب بازه تاریخ مستقیم در هدر صفحه ManageEngine — تیکتینگ درست در کنار «تعداد تیکت اخیر» با گزینه‌های امروز، دیروز، ۷ و ۱۴ روز، ۱، ۲، ۳، ۶ و ۹ ماه گذشته، ۱ و ۲ سال گذشته و بازه دلخواه (با ورودی تاریخ شروع و پایان).',
+      'پشتیبانی کامل سمت سرور و کلاینت از فیلتر بازه تاریخ در دریافت صف تیکت‌ها، آمار کارشناسان، تب گزارش، تحلیل درگیری دپارتمان‌ها، ویجت‌های داشبورد و گزارش ایمیلی به همراه ذخیره دائمی در فیلترهای ذخیره‌شده و PostgreSQL.',
+    ],
+    changes_en: [
+      'Added a dedicated Date Range selector (Today, Yesterday, 7d, 14d, 1 Month, 2 Months, 3 Months, 6 Months, 9 Months, 1 Year, 2 Years, and Custom Range with start/end date inputs) directly beside the Recent Tickets volume control in the ManageEngine Ticketing header.',
+      'Integrated server-side and client-side bounded date filtering for the Tickets Queue, Technician stats, Report tab, Department Involvement analytics, Dashboard widgets, and email reports with full PostgreSQL preference persistence.',
+    ],
+  },
   {
     version: '1.607.0',
     releaseDate: '2026-12-12',

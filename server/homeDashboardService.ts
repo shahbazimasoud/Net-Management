@@ -204,7 +204,9 @@ const SDP_WIDGET_TIMEFRAMES = new Set<ManageEngineSdpDateRangePreset>([
   '60d',
   '90d',
   '180d',
+  '270d',
   '1y',
+  '2y',
 ]);
 
 function resolveDefaultSdpCompetitiveTimeframe(widgetId: HomeWidgetId): ManageEngineSdpDateRangePreset {
