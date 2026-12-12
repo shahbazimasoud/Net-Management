@@ -320,6 +320,14 @@ export interface ImagicleUserDetailPayload {
 // ============================================================================
 
 interface CachedImagicleBundle {
+  connector: ExternalApiIntegrationRecord;
+  range: ImagicleTimeRange;
+  fromDate: Date;
+  toDate: Date;
+  apiSourceLabel: string;
+  lookup: DirectoryLookup;
+  diagnostics: ImagicleEndpointDiagnostic[];
+  noEndpointMatched: boolean;
   snapshot: ImagicleOverviewSnapshot;
   allCalls: ImagicleCallRecord[];
   cachedAtMs: number;
@@ -329,7 +337,11 @@ const IMAGICLE_CACHE_TTL_MS = 120_000;
 const IMAGICLE_BUNDLE_CACHE = new Map<string, CachedImagicleBundle>();
 const IMAGICLE_RATE_WINDOW = new Map<string, number[]>();
 
-export function checkImagicleRateLimit(actor: string, connectorId: string): {
+export function checkImagicleRateLimit(
+  actor: string,
+  connectorId: string,
+  isFilterQuery = false
+): {
   allowed: boolean;
   retryAfterSec: number;
   limit: number;
@@ -338,10 +350,10 @@ export function checkImagicleRateLimit(actor: string, connectorId: string): {
   error: string;
   errorFa: string;
 } {
-  const limit = 30;
+  const limit = isFilterQuery ? 120 : 30;
   const windowSeconds = 60;
   const now = Date.now();
-  const key = `${actor}::${connectorId}`;
+  const key = `${actor}::${connectorId}${isFilterQuery ? '::filter' : ''}`;
   const cutoff = now - windowSeconds * 1000;
   const list = (IMAGICLE_RATE_WINDOW.get(key) || []).filter((ts) => ts > cutoff);
   if (list.length >= limit) {
@@ -5365,12 +5377,311 @@ async function collectImagicleBundleInternal(params: {
   snapshot.syncStatus = syncStatus;
 
   const bundle: CachedImagicleBundle = {
+    connector,
+    range: win.range,
+    fromDate: win.fromDate,
+    toDate: win.toDate,
+    apiSourceLabel: sourceLabel,
+    lookup,
+    diagnostics,
+    noEndpointMatched,
     snapshot,
     allCalls: normalizedCalls,
     cachedAtMs: Date.now(),
   };
   IMAGICLE_BUNDLE_CACHE.set(cacheKey, bundle);
   return bundle;
+}
+
+export interface ImagicleOverviewFilterOptions {
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
+}
+
+function matchesImagicleUserSearch(u: ImagicleUserSummary, term: string): boolean {
+  return (
+    u.displayName.toLowerCase().includes(term) ||
+    u.username.toLowerCase().includes(term) ||
+    u.primaryExtension.toLowerCase().includes(term) ||
+    u.department.toLowerCase().includes(term) ||
+    u.extensions.some((ex) => ex.toLowerCase().includes(term))
+  );
+}
+
+function buildFilteredSnapshotFromBundle(
+  bundle: CachedImagicleBundle,
+  filters: ImagicleOverviewFilterOptions
+): ImagicleOverviewSnapshot {
+  const dept = String(filters.department || '').trim();
+  const dirRaw = String(filters.direction || 'all').trim().toLowerCase();
+  const dir: 'all' | 'internal' | 'outbound' | 'inbound' =
+    dirRaw === 'internal' || dirRaw === 'outbound' || dirRaw === 'inbound' ? dirRaw : 'all';
+  const stRaw = String(filters.status || 'all').trim().toLowerCase();
+  const st: 'all' | 'answered' | 'missed' =
+    stRaw === 'answered' || stRaw === 'missed' ? stRaw : 'all';
+  const qLower = String(filters.q || '').trim().toLowerCase();
+
+  if (!dept && dir === 'all' && st === 'all' && !qLower) {
+    return bundle.snapshot;
+  }
+
+  // Fallback for Summary-Only legacy SOAP mode (no per-call CDRs)
+  if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
+    const base = bundle.snapshot;
+    let fUsers = base.users.filter((u) => {
+      if (dept && u.department !== dept) return false;
+      if (qLower && !matchesImagicleUserSearch(u, qLower)) return false;
+      return true;
+    });
+    let fDepts = base.departmentStats.filter((d) => {
+      if (dept && d.department !== dept) return false;
+      if (
+        qLower &&
+        !d.department.toLowerCase().includes(qLower) &&
+        !(d.topUserName || '').toLowerCase().includes(qLower)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const mapSummaryUser = (u: ImagicleUserSummary): ImagicleUserSummary => {
+      const incInternal = dir === 'all' || dir === 'internal';
+      const incOutExt = dir === 'all' || dir === 'outbound';
+      const incIn = dir === 'all' || dir === 'inbound';
+      const intOut = incInternal ? u.internalOutboundCalls : 0;
+      const extOut = incOutExt ? u.externalOutboundCalls : 0;
+      const inAns = incIn && st !== 'missed' ? u.answeredInboundCalls : 0;
+      const inMiss = incIn && st !== 'answered' ? u.missedInboundCalls : 0;
+      const inTot = inAns + inMiss;
+      const outTot = intOut + extOut;
+      const totCalls = st === 'missed' ? inMiss : outTot + inTot;
+      return {
+        ...u,
+        totalCalls: totCalls,
+        outboundCalls: st === 'missed' ? 0 : outTot,
+        internalOutboundCalls: st === 'missed' ? 0 : intOut,
+        externalOutboundCalls: st === 'missed' ? 0 : extOut,
+        inboundCalls: inTot,
+        externalInboundCalls: inTot,
+        answeredInboundCalls: inAns,
+        missedInboundCalls: inMiss,
+        missedRatePct: inTot > 0 ? Math.round((inMiss / inTot) * 1000) / 10 : 0,
+      };
+    };
+
+    fUsers = fUsers.map(mapSummaryUser);
+    fDepts = fDepts.map((d) => {
+      const intC = dir === 'all' || dir === 'internal' ? (st === 'missed' ? 0 : d.internalCalls) : 0;
+      const extOutC = dir === 'all' || dir === 'outbound' ? (st === 'missed' ? 0 : d.externalOutboundCalls) : 0;
+      const extInC = dir === 'all' || dir === 'inbound' ? d.externalInboundCalls : 0;
+      const rawTot = intC + extOutC + extInC;
+      const missC = st === 'answered' ? 0 : Math.min(d.missedCalls, rawTot);
+      const ansC = st === 'missed' ? 0 : Math.max(0, rawTot - missC);
+      const tot = st === 'missed' ? missC : st === 'answered' ? ansC : rawTot;
+      return {
+        ...d,
+        totalCalls: tot,
+        internalCalls: intC,
+        externalOutboundCalls: extOutC,
+        externalInboundCalls: extInC,
+        answeredCalls: ansC,
+        missedCalls: missC,
+        missedRatePct: tot > 0 ? Math.round((missC / tot) * 1000) / 10 : 0,
+      };
+    });
+
+    const sumFromDepts = !qLower && (!dept || fDepts.length > 0);
+    const totalCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.totalCalls, 0)
+      : fUsers.reduce((s, u) => s + u.totalCalls, 0);
+    const answeredCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.answeredCalls, 0)
+      : fUsers.reduce((s, u) => s + u.outboundCalls + u.answeredInboundCalls, 0);
+    const missedCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.missedCalls, 0)
+      : fUsers.reduce((s, u) => s + u.missedInboundCalls, 0);
+    const internalCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.internalCalls, 0)
+      : fUsers.reduce((s, u) => s + u.internalOutboundCalls, 0);
+    const externalOutboundCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.externalOutboundCalls, 0)
+      : fUsers.reduce((s, u) => s + u.externalOutboundCalls, 0);
+    const externalInboundCalls = sumFromDepts
+      ? fDepts.reduce((s, d) => s + d.externalInboundCalls, 0)
+      : fUsers.reduce((s, u) => s + u.externalInboundCalls, 0);
+    const externalCalls = externalOutboundCalls + externalInboundCalls;
+    const totalDurationSec = fUsers.reduce((s, u) => s + u.totalDurationSec, 0);
+    const maxDurationSec = fUsers.reduce((m, u) => Math.max(m, u.maxDurationSec), 0);
+    const activeUsers = fUsers.filter((u) => u.totalCalls > 0);
+
+    return {
+      ...base,
+      totalRawCallsFetched: totalCalls,
+      summary: {
+        ...base.summary,
+        totalCalls,
+        answeredCalls,
+        missedCalls,
+        answerRatePct: totalCalls > 0 ? Math.round((answeredCalls / totalCalls) * 1000) / 10 : 0,
+        missedRatePct: totalCalls > 0 ? Math.round((missedCalls / totalCalls) * 1000) / 10 : 0,
+        internalCalls,
+        externalCalls,
+        externalOutboundCalls,
+        externalInboundCalls,
+        totalDurationSec,
+        avgDurationSec: totalCalls > 0 ? Math.round(totalDurationSec / totalCalls) : 0,
+        maxDurationSec,
+        uniqueUsersCount: activeUsers.length,
+        uniqueDepartmentsCount: fDepts.filter((d) => d.totalCalls > 0).length,
+      },
+      topCallees: [...activeUsers].filter((u) => u.inboundCalls > 0).sort((a, b) => b.inboundCalls - a.inboundCalls).slice(0, 25),
+      topInternalCallers: [...activeUsers].filter((u) => u.internalOutboundCalls > 0).sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls).slice(0, 25),
+      topExternalCallers: [...activeUsers].filter((u) => u.externalOutboundCalls > 0).sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls).slice(0, 25),
+      topCallers: [...activeUsers].filter((u) => u.outboundCalls > 0).sort((a, b) => b.outboundCalls - a.outboundCalls).slice(0, 25),
+      highestMissedUsers: [...activeUsers].filter((u) => u.missedInboundCalls > 0).sort((a, b) => b.missedRatePct - a.missedRatePct || b.missedInboundCalls - a.missedInboundCalls).slice(0, 30),
+      departmentStats: fDepts,
+      users: fUsers.sort((a, b) => b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName)),
+    };
+  }
+
+  const filteredCalls = bundle.allCalls.filter((c) => {
+    if (dept) {
+      const cDept = c.callerDepartment || bundle.lookup.byExt.get(c.callerNumber.toLowerCase())?.department || '';
+      const dDept = c.calleeDepartment || bundle.lookup.byExt.get(c.calleeNumber.toLowerCase())?.department || '';
+      if (c.ownerDepartment !== dept && cDept !== dept && dDept !== dept) {
+        return false;
+      }
+    }
+    if (dir !== 'all' && c.direction !== dir) return false;
+    if (st !== 'all' && c.status !== st) return false;
+    if (qLower) {
+      const dirLabel =
+        c.direction === 'internal'
+          ? 'internal داخلی سازمان'
+          : c.direction === 'outbound'
+          ? 'outbound external out خروجی بیرون سازمان'
+          : c.scope === 'external'
+          ? 'inbound external in ورودی بیرون سازمان'
+          : 'inbound ورودی';
+      const statusLabel =
+        c.status === 'answered' ? 'answered پاسخ داده شده' : 'missed unanswered بی پاسخ بی‌پاسخ';
+      const callerDirUser = bundle.lookup.byExt.get(c.callerNumber.toLowerCase());
+      const calleeDirUser = bundle.lookup.byExt.get(c.calleeNumber.toLowerCase());
+      const matches =
+        c.callerNumber.toLowerCase().includes(qLower) ||
+        c.callerName.toLowerCase().includes(qLower) ||
+        c.calleeNumber.toLowerCase().includes(qLower) ||
+        c.calleeName.toLowerCase().includes(qLower) ||
+        c.ownerDisplayName.toLowerCase().includes(qLower) ||
+        c.ownerDepartment.toLowerCase().includes(qLower) ||
+        c.callerDepartment.toLowerCase().includes(qLower) ||
+        c.calleeDepartment.toLowerCase().includes(qLower) ||
+        c.trunk.toLowerCase().includes(qLower) ||
+        (callerDirUser?.username || '').toLowerCase().includes(qLower) ||
+        (callerDirUser?.displayName || '').toLowerCase().includes(qLower) ||
+        (calleeDirUser?.username || '').toLowerCase().includes(qLower) ||
+        (calleeDirUser?.displayName || '').toLowerCase().includes(qLower) ||
+        dirLabel.includes(qLower) ||
+        statusLabel.includes(qLower);
+      if (!matches) return false;
+    }
+    return true;
+  });
+
+  const built = buildAnalyticsSnapshot({
+    connector: bundle.connector,
+    range: bundle.range,
+    fromDate: bundle.fromDate,
+    toDate: bundle.toDate,
+    apiSourceLabel: bundle.apiSourceLabel,
+    calls: filteredCalls,
+    lookup: bundle.lookup,
+    diagnostics: bundle.diagnostics,
+    noEndpointMatched: false,
+  });
+
+  let finalUsers = built.users;
+  if (dept) {
+    finalUsers = finalUsers.filter((u) => u.department === dept);
+  }
+  if (qLower) {
+    const directMatches = finalUsers.filter((u) => matchesImagicleUserSearch(u, qLower));
+    if (directMatches.length > 0) {
+      finalUsers = directMatches;
+    } else {
+      finalUsers = finalUsers.filter((u) => u.totalCalls > 0);
+    }
+  }
+  if (dir !== 'all' || st !== 'all') {
+    finalUsers = finalUsers.filter((u) => u.totalCalls > 0);
+  }
+
+  let finalDepts = built.departmentStats;
+  if (dept) {
+    finalDepts = finalDepts.filter((d) => d.department === dept);
+  } else if (qLower) {
+    const directDeptMatches = finalDepts.filter(
+      (d) =>
+        d.department.toLowerCase().includes(qLower) ||
+        (d.topUserName || '').toLowerCase().includes(qLower)
+    );
+    if (directDeptMatches.length > 0) {
+      finalDepts = directDeptMatches;
+    } else {
+      finalDepts = finalDepts.filter((d) => d.totalCalls > 0);
+    }
+  } else if (dir !== 'all' || st !== 'all') {
+    finalDepts = finalDepts.filter((d) => d.totalCalls > 0);
+  }
+
+  const activeUsers = finalUsers.filter((u) => u.totalCalls > 0);
+  const topCallees = [...activeUsers]
+    .filter((u) => u.inboundCalls > 0)
+    .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalDurationSec - a.totalDurationSec)
+    .slice(0, 25);
+  const topInternalCallers = [...activeUsers]
+    .filter((u) => u.internalOutboundCalls > 0)
+    .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.outboundDurationSec - a.outboundDurationSec)
+    .slice(0, 25);
+  const topExternalCallers = [...activeUsers]
+    .filter((u) => u.externalOutboundCalls > 0)
+    .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.outboundDurationSec - a.outboundDurationSec)
+    .slice(0, 25);
+  const topCallers = [...activeUsers]
+    .filter((u) => u.outboundCalls > 0)
+    .sort((a, b) => b.outboundCalls - a.outboundCalls || b.outboundDurationSec - a.outboundDurationSec)
+    .slice(0, 25);
+  const highestMissedUsers = [...activeUsers]
+    .filter((u) => u.missedInboundCalls > 0 && u.inboundCalls > 0)
+    .sort((a, b) => {
+      const aQualified = a.inboundCalls >= 3 ? 1 : 0;
+      const bQualified = b.inboundCalls >= 3 ? 1 : 0;
+      if (aQualified !== bQualified) return bQualified - aQualified;
+      if (b.missedRatePct !== a.missedRatePct) return b.missedRatePct - a.missedRatePct;
+      return b.missedInboundCalls - a.missedInboundCalls;
+    })
+    .slice(0, 30);
+
+  return {
+    ...built,
+    servedFromDb: bundle.snapshot.servedFromDb,
+    syncStatus: bundle.snapshot.syncStatus,
+    summary: {
+      ...built.summary,
+      uniqueUsersCount: activeUsers.length,
+      uniqueDepartmentsCount: finalDepts.filter((d) => d.totalCalls > 0).length,
+    },
+    users: finalUsers,
+    departmentStats: finalDepts,
+    topCallees,
+    topInternalCallers,
+    topExternalCallers,
+    topCallers,
+    highestMissedUsers,
+  };
 }
 
 export async function collectImagicleOverview(params: {
@@ -5381,9 +5692,18 @@ export async function collectImagicleOverview(params: {
   endpointOverride?: string;
   forceRefresh?: boolean;
   syncMode?: 'incremental' | 'full';
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
 }): Promise<ImagicleOverviewSnapshot> {
   const bundle = await collectImagicleBundleInternal(params);
-  return bundle.snapshot;
+  return buildFilteredSnapshotFromBundle(bundle, {
+    department: params.department,
+    direction: params.direction,
+    status: params.status,
+    q: params.q,
+  });
 }
 
 export async function collectImagicleUserDetail(params: {

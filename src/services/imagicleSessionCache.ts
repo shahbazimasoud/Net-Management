@@ -24,6 +24,9 @@ export interface ImagicleUserBucket {
   errorFa: string | null;
 }
 
+export type ImagicleDirectionFilter = 'all' | 'internal' | 'outbound' | 'inbound';
+export type ImagicleStatusFilter = 'all' | 'answered' | 'missed';
+
 export interface ImagicleSessionState {
   ownerUserKey: string | null;
   connectorsLoaded: boolean;
@@ -39,8 +42,12 @@ export interface ImagicleSessionState {
   pollIntervalMs: ImagiclePollInterval;
   endpointOverride: string;
   selectedDepartment: string;
+  directionFilter: ImagicleDirectionFilter;
+  statusFilter: ImagicleStatusFilter;
+  searchQuery: string;
   selectedUserKey: string;
   buckets: Record<string, ImagicleOverviewBucket>;
+  filteredBuckets: Record<string, ImagicleOverviewBucket>;
   userBuckets: Record<string, ImagicleUserBucket>;
   inFlightKeys: string[];
   initialLoadKeys: string[];
@@ -71,6 +78,22 @@ export function makeImagicleBucketKey(
   return `${cleanConn}::${range}::${f}::${t}::${ep}`;
 }
 
+export function makeImagicleFilteredBucketKey(
+  baseBucketKey: string,
+  department?: string,
+  direction?: ImagicleDirectionFilter,
+  status?: ImagicleStatusFilter,
+  q?: string
+): string {
+  if (!baseBucketKey) return '';
+  const d = String(department || '').trim();
+  const dir = direction && direction !== 'all' ? direction : '';
+  const st = status && status !== 'all' ? status : '';
+  const ql = String(q || '').trim().toLowerCase();
+  if (!d && !dir && !st && !ql) return '';
+  return `${baseBucketKey}::flt::${d}::${dir}::${st}::${ql}`;
+}
+
 export function makeImagicleUserBucketKey(
   bucketKey: string,
   userKey: string
@@ -97,8 +120,12 @@ function createInitialState(): ImagicleSessionState {
     pollIntervalMs: 0,
     endpointOverride: '',
     selectedDepartment: '',
+    directionFilter: 'all',
+    statusFilter: 'all',
+    searchQuery: '',
     selectedUserKey: '',
     buckets: {},
+    filteredBuckets: {},
     userBuckets: {},
     inFlightKeys: [],
     initialLoadKeys: [],
@@ -185,6 +212,9 @@ export function setImagicleSelection(patch: {
   pollIntervalMs?: ImagiclePollInterval;
   endpointOverride?: string;
   selectedDepartment?: string;
+  directionFilter?: ImagicleDirectionFilter;
+  statusFilter?: ImagicleStatusFilter;
+  searchQuery?: string;
   selectedUserKey?: string;
 }): void {
   state = {
@@ -203,6 +233,15 @@ export function setImagicleSelection(patch: {
       : {}),
     ...(patch.selectedDepartment !== undefined
       ? { selectedDepartment: patch.selectedDepartment }
+      : {}),
+    ...(patch.directionFilter !== undefined
+      ? { directionFilter: patch.directionFilter }
+      : {}),
+    ...(patch.statusFilter !== undefined
+      ? { statusFilter: patch.statusFilter }
+      : {}),
+    ...(patch.searchQuery !== undefined
+      ? { searchQuery: patch.searchQuery }
       : {}),
     ...(patch.selectedUserKey !== undefined
       ? { selectedUserKey: patch.selectedUserKey }
@@ -288,14 +327,32 @@ export async function fetchImagicleOverviewBucket(params: {
   isInitial?: boolean;
   forceRefresh?: boolean;
   syncMode?: 'incremental' | 'full';
+  department?: string;
+  direction?: ImagicleDirectionFilter;
+  status?: ImagicleStatusFilter;
+  q?: string;
 }): Promise<ImagicleOverviewSnapshot | null> {
   const connectorId = String(params.connectorId || '').trim();
   const range = params.range;
   const from = range === 'custom' ? String(params.from || '').trim() : undefined;
   const to = range === 'custom' ? String(params.to || '').trim() : undefined;
   const endpointOverride = String(params.endpointOverride || '').trim() || undefined;
-  const bucketKey = makeImagicleBucketKey(connectorId, range, from, to, endpointOverride);
-  if (!bucketKey) return null;
+  const baseBucketKey = makeImagicleBucketKey(connectorId, range, from, to, endpointOverride);
+  if (!baseBucketKey) return null;
+
+  const department = String(params.department || '').trim() || undefined;
+  const direction = params.direction && params.direction !== 'all' ? params.direction : undefined;
+  const status = params.status && params.status !== 'all' ? params.status : undefined;
+  const q = String(params.q || '').trim() || undefined;
+  const filteredBucketKey = makeImagicleFilteredBucketKey(
+    baseBucketKey,
+    department,
+    direction,
+    status,
+    q
+  );
+  const isFilteredFetch = Boolean(filteredBucketKey);
+  const bucketKey = filteredBucketKey || baseBucketKey;
 
   const existingInFlight = overviewPromises.get(bucketKey);
   if (existingInFlight && !params.forceRefresh) {
@@ -306,30 +363,35 @@ export async function fetchImagicleOverviewBucket(params: {
   const seq = (bucketSeqMap.get(bucketKey) || 0) + 1;
   bucketSeqMap.set(bucketKey, seq);
 
-  const hadSnapshot = Boolean(state.buckets[bucketKey]?.snapshot);
-  const markInitial = Boolean(params.isInitial && !hadSnapshot);
+  const prevBucket = isFilteredFetch
+    ? state.filteredBuckets[bucketKey]
+    : state.buckets[baseBucketKey];
+  const hadSnapshot = Boolean(prevBucket?.snapshot);
+  const markInitial = Boolean(params.isInitial && !hadSnapshot && !isFilteredFetch);
 
   const nextInFlight = new Set(state.inFlightKeys);
   nextInFlight.add(bucketKey);
   const nextInitial = new Set(state.initialLoadKeys);
   if (markInitial) nextInitial.add(bucketKey);
 
-  const prevBucket = state.buckets[bucketKey];
   state = {
     ...state,
     inFlightKeys: Array.from(nextInFlight),
     initialLoadKeys: Array.from(nextInitial),
     ...(prevBucket
-      ? {
-          buckets: {
-            ...state.buckets,
-            [bucketKey]: {
-              ...prevBucket,
-              errorEn: null,
-              errorFa: null,
+      ? isFilteredFetch
+        ? {
+            filteredBuckets: {
+              ...state.filteredBuckets,
+              [bucketKey]: { ...prevBucket, errorEn: null, errorFa: null },
             },
-          },
-        }
+          }
+        : {
+            buckets: {
+              ...state.buckets,
+              [baseBucketKey]: { ...prevBucket, errorEn: null, errorFa: null },
+            },
+          }
       : {}),
   };
   notifyListeners();
@@ -344,27 +406,61 @@ export async function fetchImagicleOverviewBucket(params: {
         endpointOverride,
         forceRefresh: params.forceRefresh,
         syncMode: params.syncMode,
+        department,
+        direction,
+        status,
+        q,
       });
       if (myEpoch !== activeEpoch) return null;
       if ((bucketSeqMap.get(bucketKey) || 0) !== seq) {
-        return state.buckets[bucketKey]?.snapshot ?? res.data;
+        const cur = isFilteredFetch
+          ? state.filteredBuckets[bucketKey]
+          : state.buckets[baseBucketKey];
+        return cur?.snapshot ?? res.data;
       }
-      state = {
-        ...state,
-        canExportReports:
-          typeof res.canExportReports === 'boolean'
-            ? res.canExportReports
-            : state.canExportReports,
-        buckets: {
-          ...state.buckets,
-          [bucketKey]: {
-            snapshot: res.data,
-            lastFetchedAtMs: Date.now(),
-            errorEn: null,
-            errorFa: null,
+
+      if (isFilteredFetch) {
+        state = {
+          ...state,
+          canExportReports:
+            typeof res.canExportReports === 'boolean'
+              ? res.canExportReports
+              : state.canExportReports,
+          filteredBuckets: {
+            ...state.filteredBuckets,
+            [bucketKey]: {
+              snapshot: res.data,
+              lastFetchedAtMs: Date.now(),
+              errorEn: null,
+              errorFa: null,
+            },
           },
-        },
-      };
+        };
+      } else {
+        // Fresh base fetch/sync invalidates stale filtered caches for this base bucket
+        const nextFiltered = { ...state.filteredBuckets };
+        const prefix = `${baseBucketKey}::flt::`;
+        for (const k of Object.keys(nextFiltered)) {
+          if (k.startsWith(prefix)) delete nextFiltered[k];
+        }
+        state = {
+          ...state,
+          canExportReports:
+            typeof res.canExportReports === 'boolean'
+              ? res.canExportReports
+              : state.canExportReports,
+          buckets: {
+            ...state.buckets,
+            [baseBucketKey]: {
+              snapshot: res.data,
+              lastFetchedAtMs: Date.now(),
+              errorEn: null,
+              errorFa: null,
+            },
+          },
+          filteredBuckets: nextFiltered,
+        };
+      }
       notifyListeners();
       return res.data;
     } catch (err: any) {
@@ -374,23 +470,38 @@ export async function fetchImagicleOverviewBucket(params: {
       const msgFa = String(
         err?.errorFa || err?.message || 'خطا در دریافت داده‌های تماس از Imagicle.'
       );
-      const curBucket = state.buckets[bucketKey] || {
-        snapshot: null,
-        lastFetchedAtMs: Date.now(),
-        errorEn: null,
-        errorFa: null,
-      };
+      const curBucket =
+        (isFilteredFetch ? state.filteredBuckets[bucketKey] : state.buckets[baseBucketKey]) || {
+          snapshot: null,
+          lastFetchedAtMs: Date.now(),
+          errorEn: null,
+          errorFa: null,
+        };
       state = {
         ...state,
-        buckets: {
-          ...state.buckets,
-          [bucketKey]: {
-            ...curBucket,
-            lastFetchedAtMs: Date.now(),
-            errorEn: msgEn,
-            errorFa: msgFa,
-          },
-        },
+        ...(isFilteredFetch
+          ? {
+              filteredBuckets: {
+                ...state.filteredBuckets,
+                [bucketKey]: {
+                  ...curBucket,
+                  lastFetchedAtMs: Date.now(),
+                  errorEn: msgEn,
+                  errorFa: msgFa,
+                },
+              },
+            }
+          : {
+              buckets: {
+                ...state.buckets,
+                [baseBucketKey]: {
+                  ...curBucket,
+                  lastFetchedAtMs: Date.now(),
+                  errorEn: msgEn,
+                  errorFa: msgFa,
+                },
+              },
+            }),
       };
       notifyListeners();
       return null;

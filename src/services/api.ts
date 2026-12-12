@@ -16510,6 +16510,10 @@ export async function fetchImagicleOverview(params: {
   endpointOverride?: string;
   forceRefresh?: boolean;
   syncMode?: 'incremental' | 'full';
+  department?: string;
+  direction?: string;
+  status?: string;
+  q?: string;
 }): Promise<{
   success: boolean;
   data: ImagicleOverviewSnapshot;
@@ -16523,6 +16527,10 @@ export async function fetchImagicleOverview(params: {
   if (params.endpointOverride) qs.set('endpointOverride', params.endpointOverride);
   if (params.forceRefresh) qs.set('force', '1');
   if (params.syncMode) qs.set('syncMode', params.syncMode);
+  if (params.department) qs.set('department', params.department);
+  if (params.direction && params.direction !== 'all') qs.set('direction', params.direction);
+  if (params.status && params.status !== 'all') qs.set('status', params.status);
+  if (params.q) qs.set('q', params.q);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithRetry(
     `${API_BASE}/voip/imagicle/overview${suffix}`,

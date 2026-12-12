@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.610.0';
+export const APP_VERSION = '1.610.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.610.1',
+    releaseDate: '2026-12-12',
+    type: 'patch',
+    title: 'اعمال کامل فیلترهای بالای صفحه روی روند روزانه تماس‌ها، شاخص‌ها، نمودارها و تمام جداول تحلیل تماس Imagicle',
+    title_en: 'Applied All Top Filters Across Daily Trend, KPIs, Charts & Rankings on Imagicle Call Analytics Page',
+    changes: [
+      'رفع مشکل تغییر نکردن نمودار «روند روزانه تماس‌ها»، «نمودار هفتگی و رتبه‌بندی پرکارترین هفته‌ها»، «۶ کارت شاخص کلیدی (KPI)»، «الگوی ساعتی ۲۴ ساعته و ساعت اوج»، «توزیع مدت مکالمات»، «پرتکرارترین شماره‌های بیرون سازمان»، «رتبه‌بندی عملکرد کاربران و واحدهای سازمانی» و خروجی‌ها هنگام تغییر فیلترهای بالای صفحه (جستجو، واحد سازمانی، مسیر تماس و وضعیت پاسخ) در صفحه تحلیل جامع تماس‌های Imagicle.',
+      'افزودن پشتیبانی ترکیبی فیلتر فوری سمت کلاینت (برای تا ۱۵۰۰ رکورد در لحظه) و محاسبه دقیق سمت سرور روی کل داده‌های ذخیره‌شده در دیتابیس برای بازه‌های پرحجم (بیش از ۱۵۰۰ تماس) همراه با حفظ فیلترهای انتخاب‌شده در کش نشست هنگام جابه‌جایی بین صفحات.',
+    ],
+    changes_en: [
+      'Fixed top filters (Search, Department, Call Direction, and Call Status) not updating the Daily Call Traffic Trend chart, Weekly Volume & Peak Weeks table, 6 Executive KPI cards, 24h Hourly Load & Peak Call Hour, Talk Duration Distribution, Most Contacted External Numbers, User/Department Leaderboards, Users Directory, and exports on the Imagicle Call Analytics page.',
+      'Added hybrid zero-latency client filtering (for windows up to 1,500 calls) backed by full-dataset server filtering across all PostgreSQL CDR records (and summary-only SOAP mode) while keeping active filters cached across navigation.',
+    ],
+  },
   {
     version: '1.610.0',
     releaseDate: '2026-12-12',

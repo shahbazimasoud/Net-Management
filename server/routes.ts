@@ -34606,8 +34606,22 @@ apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => 
   const rawSyncMode = String(req.query.syncMode || '').trim().toLowerCase();
   const syncMode: 'incremental' | 'full' | undefined =
     rawSyncMode === 'full' ? 'full' : rawSyncMode === 'incremental' ? 'incremental' : undefined;
+  const department = req.query.department ? String(req.query.department).trim() : undefined;
+  const direction = req.query.direction ? String(req.query.direction).trim() : undefined;
+  const status = req.query.status ? String(req.query.status).trim() : undefined;
+  const q = req.query.q ? String(req.query.q).trim() : undefined;
 
-  const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'none');
+  const isFilterQuery =
+    !forceRefresh &&
+    !syncMode &&
+    Boolean(
+      department ||
+        (direction && direction !== 'all') ||
+        (status && status !== 'all') ||
+        q
+    );
+
+  const rl = checkImagicleRateLimit(auth.actorName, connectorId || 'none', isFilterQuery);
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     return res.status(429).json({
@@ -34642,6 +34656,10 @@ apiRouter.get('/voip/imagicle/overview', async (req: Request, res: Response) => 
       endpointOverride,
       forceRefresh,
       syncMode,
+      department,
+      direction,
+      status,
+      q,
     });
 
     return res.json({

@@ -63,8 +63,11 @@ import {
   fetchImagicleOverviewBucket,
   fetchImagicleUserBucket,
   getImagicleSessionSnapshot,
+  ImagicleDirectionFilter,
   ImagiclePollInterval,
+  ImagicleStatusFilter,
   makeImagicleBucketKey,
+  makeImagicleFilteredBucketKey,
   makeImagicleUserBucketKey,
   setImagicleSelection,
   subscribeImagicleCache,
@@ -75,6 +78,10 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import { ImagicleCustomReportModal } from './voip/ImagicleCustomReportModal';
+import {
+  computeFilteredImagicleSnapshotClient,
+  matchesImagicleUserSearch,
+} from '../utils/imagicleFilterSnapshot';
 
 interface VoipImagicleViewProps {
   isLightMode: boolean;
@@ -535,12 +542,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [dailyChartMode, setDailyChartMode] = useState<ChartVisualMode>('line');
   const [minMissedDenominator, setMinMissedDenominator] = useState<number>(2);
   const [minDeptMissedDenominator, setMinDeptMissedDenominator] = useState<number>(2);
-  const [searchQuery, setSearchQuery] = useState('');
   const [departmentTableSearch, setDepartmentTableSearch] = useState('');
   const [usersTableSearch, setUsersTableSearch] = useState('');
   const [recentCallsSearch, setRecentCallsSearch] = useState('');
-  const [directionFilter, setDirectionFilter] = useState<'all' | 'internal' | 'outbound' | 'inbound'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'answered' | 'missed'>('all');
   const [directorySortKey, setDirectorySortKey] = useState<DirectorySortKey>('totalCalls');
   const [directorySortAsc, setDirectorySortAsc] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
@@ -549,6 +553,23 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [showCustomReportModal, setShowCustomReportModal] = useState(false);
+
+  // Top filters stored in sticky session cache so they survive sidebar navigation
+  const selectedDepartment = cacheState.selectedDepartment;
+  const searchQuery = cacheState.searchQuery;
+  const directionFilter = cacheState.directionFilter;
+  const statusFilter = cacheState.statusFilter;
+
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
+  useEffect(() => {
+    const clean = searchQuery.trim();
+    if (!clean) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearchQuery(clean), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   // PostgreSQL Historical Storage & Direct Backend SOAP Sync state
   const [syncStatus, setSyncStatus] = useState<ImagicleSyncStatusPayload | null>(null);
@@ -596,11 +617,103 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   );
 
   const activeBucket = activeBucketKey ? cacheState.buckets[activeBucketKey] : undefined;
-  const snapshot: ImagicleOverviewSnapshot | null = activeBucket?.snapshot || null;
-  const isFetching = activeBucketKey ? cacheState.inFlightKeys.includes(activeBucketKey) : false;
+  const baseSnapshot: ImagicleOverviewSnapshot | null = activeBucket?.snapshot || null;
+
+  const qLower = searchQuery.trim().toLowerCase();
+  const hasTopFilters = Boolean(
+    selectedDepartment || qLower || directionFilter !== 'all' || statusFilter !== 'all'
+  );
+  // Client can filter 100% accurately without a server round-trip when all CDRs in the window fit inside recentCalls
+  const canFilterFullyOnClient = Boolean(
+    baseSnapshot &&
+      !baseSnapshot.isSummaryOnly &&
+      baseSnapshot.recentCalls.length >= baseSnapshot.totalRawCallsFetched
+  );
+
+  const filteredBucketKey = useMemo(
+    () =>
+      hasTopFilters && baseSnapshot && !canFilterFullyOnClient
+        ? makeImagicleFilteredBucketKey(
+            activeBucketKey,
+            selectedDepartment,
+            directionFilter,
+            statusFilter,
+            debouncedSearchQuery
+          )
+        : '',
+    [
+      hasTopFilters,
+      baseSnapshot,
+      canFilterFullyOnClient,
+      activeBucketKey,
+      selectedDepartment,
+      directionFilter,
+      statusFilter,
+      debouncedSearchQuery,
+    ]
+  );
+
+  const filteredBucket = filteredBucketKey
+    ? cacheState.filteredBuckets[filteredBucketKey]
+    : undefined;
+  const isFilteredFetching = filteredBucketKey
+    ? cacheState.inFlightKeys.includes(filteredBucketKey)
+    : false;
+
+  // Query exact server-filtered snapshot across ALL records when dataset exceeds client recentCalls cap (e.g. >1500 calls) or summary-only
+  useEffect(() => {
+    if (!cacheState.selectedConnectorId || !baseSnapshot || !filteredBucketKey) return;
+    if (filteredBucket?.snapshot || filteredBucket?.lastFetchedAtMs) return;
+    void fetchImagicleOverviewBucket({
+      connectorId: cacheState.selectedConnectorId,
+      range: cacheState.timeRange,
+      from: cacheState.customFrom,
+      to: cacheState.customTo,
+      endpointOverride: cacheState.endpointOverride,
+      department: selectedDepartment,
+      direction: directionFilter,
+      status: statusFilter,
+      q: debouncedSearchQuery,
+    });
+  }, [
+    cacheState.selectedConnectorId,
+    cacheState.timeRange,
+    cacheState.customFrom,
+    cacheState.customTo,
+    cacheState.endpointOverride,
+    baseSnapshot,
+    filteredBucketKey,
+    filteredBucket?.snapshot,
+    filteredBucket?.lastFetchedAtMs,
+    selectedDepartment,
+    directionFilter,
+    statusFilter,
+    debouncedSearchQuery,
+  ]);
+
+  const clientFilteredSnapshot = useMemo(() => {
+    if (!baseSnapshot || !hasTopFilters) return null;
+    return computeFilteredImagicleSnapshotClient(baseSnapshot, {
+      department: selectedDepartment,
+      direction: directionFilter,
+      status: statusFilter,
+      q: searchQuery,
+    });
+  }, [baseSnapshot, hasTopFilters, selectedDepartment, directionFilter, statusFilter, searchQuery]);
+
+  const snapshot: ImagicleOverviewSnapshot | null = useMemo(() => {
+    if (!baseSnapshot) return null;
+    if (!hasTopFilters) return baseSnapshot;
+    if (canFilterFullyOnClient) return clientFilteredSnapshot || baseSnapshot;
+    return filteredBucket?.snapshot || clientFilteredSnapshot || baseSnapshot;
+  }, [baseSnapshot, hasTopFilters, canFilterFullyOnClient, clientFilteredSnapshot, filteredBucket?.snapshot]);
+
+  const isFetching =
+    (activeBucketKey ? cacheState.inFlightKeys.includes(activeBucketKey) : false) ||
+    isFilteredFetching;
   const isInitialLoading =
     cacheState.connectorsLoading ||
-    (activeBucketKey ? cacheState.initialLoadKeys.includes(activeBucketKey) && !snapshot : false);
+    (activeBucketKey ? cacheState.initialLoadKeys.includes(activeBucketKey) && !baseSnapshot : false);
 
   // Initial fetch only if this bucket has not been fetched yet (keeps cached data across tab switches!)
   useEffect(() => {
@@ -847,6 +960,20 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       endpointOverride: cacheState.endpointOverride,
       forceRefresh: true,
       syncMode: 'incremental',
+    }).then(() => {
+      if (hasTopFilters && !canFilterFullyOnClient) {
+        void fetchImagicleOverviewBucket({
+          connectorId: cacheState.selectedConnectorId,
+          range: cacheState.timeRange,
+          from: cacheState.customFrom,
+          to: cacheState.customTo,
+          endpointOverride: cacheState.endpointOverride,
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: debouncedSearchQuery,
+        });
+      }
     });
     if (cacheState.selectedUserKey && isUserModalOpen) {
       void fetchImagicleUserBucket({
@@ -861,9 +988,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     }
   };
 
-  // Filtered datasets
-  const selectedDepartment = cacheState.selectedDepartment;
-  const qLower = searchQuery.trim().toLowerCase();
+  // Filtered datasets (snapshot already incorporates selectedDepartment, directionFilter, statusFilter, qLower)
   const deptSearchLower = departmentTableSearch.trim().toLowerCase();
   const usersSearchLower = usersTableSearch.trim().toLowerCase();
   const callsSearchLower = recentCallsSearch.trim().toLowerCase();
@@ -875,25 +1000,15 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       (d.topUserName || '').toLowerCase().includes(term);
 
     return snapshot.departmentStats.filter((d) => {
-      if (qLower && !matchesDeptTerm(d, qLower)) return false;
       if (deptSearchLower && !matchesDeptTerm(d, deptSearchLower)) return false;
       return true;
     });
-  }, [snapshot, qLower, deptSearchLower]);
+  }, [snapshot, deptSearchLower]);
 
   const filteredUsers = useMemo(() => {
     if (!snapshot) return [];
-    const matchesUserTerm = (u: ImagicleUserSummary, term: string) =>
-      u.displayName.toLowerCase().includes(term) ||
-      u.username.toLowerCase().includes(term) ||
-      u.primaryExtension.toLowerCase().includes(term) ||
-      u.department.toLowerCase().includes(term) ||
-      u.extensions.some((ex) => ex.toLowerCase().includes(term));
-
     const list = snapshot.users.filter((u) => {
-      if (selectedDepartment && u.department !== selectedDepartment) return false;
-      if (qLower && !matchesUserTerm(u, qLower)) return false;
-      if (usersSearchLower && !matchesUserTerm(u, usersSearchLower)) return false;
+      if (usersSearchLower && !matchesImagicleUserSearch(u, usersSearchLower)) return false;
       return true;
     });
     return [...list].sort((a, b) => {
@@ -901,10 +1016,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       const bv = Number((b as any)[directorySortKey] || 0);
       return directorySortAsc ? av - bv : bv - av;
     });
-  }, [snapshot, selectedDepartment, qLower, usersSearchLower, directorySortKey, directorySortAsc]);
+  }, [snapshot, usersSearchLower, directorySortKey, directorySortAsc]);
 
   const filteredCalls = useMemo(() => {
     if (!snapshot) return [];
+    if (!callsSearchLower) return snapshot.recentCalls;
     const matchesCallTerm = (c: ImagicleCallRecord, term: string) => {
       const dirLabel =
         c.direction === 'internal'
@@ -930,78 +1046,44 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       );
     };
 
-    return snapshot.recentCalls.filter((c) => {
-      if (selectedDepartment) {
-        const matchDept =
-          c.ownerDepartment === selectedDepartment ||
-          c.callerDepartment === selectedDepartment ||
-          c.calleeDepartment === selectedDepartment;
-        if (!matchDept) return false;
-      }
-      if (directionFilter !== 'all' && c.direction !== directionFilter) return false;
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (qLower && !matchesCallTerm(c, qLower)) return false;
-      if (callsSearchLower && !matchesCallTerm(c, callsSearchLower)) return false;
-      return true;
-    });
-  }, [snapshot, selectedDepartment, directionFilter, statusFilter, qLower, callsSearchLower]);
+    return snapshot.recentCalls.filter((c) => matchesCallTerm(c, callsSearchLower));
+  }, [snapshot, callsSearchLower]);
 
   const activeLeaderboardRows = useMemo(() => {
     if (!snapshot) return [];
-    let base: ImagicleUserSummary[] = [];
+    const maxRows = selectedDepartment || hasTopFilters ? 100 : 15;
     if (leaderboardTab === 'callees') {
-      base = selectedDepartment
-        ? snapshot.users
-            .filter((u) => u.department === selectedDepartment)
-            .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        : snapshot.topCallees;
-    } else if (leaderboardTab === 'internal') {
-      base = selectedDepartment
-        ? snapshot.users
-            .filter((u) => u.department === selectedDepartment)
-            .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        : snapshot.topInternalCallers;
-    } else if (leaderboardTab === 'external') {
-      base = selectedDepartment
-        ? snapshot.users
-            .filter((u) => u.department === selectedDepartment)
-            .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        : snapshot.topExternalCallers;
-    } else {
-      base = snapshot.users
-        .filter((u) => {
-          if (selectedDepartment) return u.department === selectedDepartment;
-          return u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0;
-        })
-        .sort(
-          (a, b) =>
-            b.missedRatePct - a.missedRatePct ||
-            b.missedInboundCalls - a.missedInboundCalls ||
-            b.totalCalls - a.totalCalls
-        );
+      return [...snapshot.users]
+        .filter((u) => u.inboundCalls > 0)
+        .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
+        .slice(0, maxRows);
     }
-    const maxRows = selectedDepartment ? 100 : 15;
-    if (!qLower) return base.slice(0, maxRows);
-    return base
-      .filter(
-        (u) =>
-          u.displayName.toLowerCase().includes(qLower) ||
-          u.primaryExtension.toLowerCase().includes(qLower) ||
-          u.department.toLowerCase().includes(qLower)
+    if (leaderboardTab === 'internal') {
+      return [...snapshot.users]
+        .filter((u) => u.internalOutboundCalls > 0)
+        .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
+        .slice(0, maxRows);
+    }
+    if (leaderboardTab === 'external') {
+      return [...snapshot.users]
+        .filter((u) => u.externalOutboundCalls > 0)
+        .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
+        .slice(0, maxRows);
+    }
+    return [...snapshot.users]
+      .filter((u) => u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0)
+      .sort(
+        (a, b) =>
+          b.missedRatePct - a.missedRatePct ||
+          b.missedInboundCalls - a.missedInboundCalls ||
+          b.totalCalls - a.totalCalls
       )
       .slice(0, maxRows);
-  }, [snapshot, leaderboardTab, selectedDepartment, minMissedDenominator, qLower]);
+  }, [snapshot, leaderboardTab, selectedDepartment, hasTopFilters, minMissedDenominator]);
 
   const activeDepartmentLeaderboardRows = useMemo(() => {
     if (!snapshot) return [];
     let base = [...snapshot.departmentStats];
-    if (qLower) {
-      base = base.filter(
-        (d) =>
-          d.department.toLowerCase().includes(qLower) ||
-          (d.topUserName || '').toLowerCase().includes(qLower)
-      );
-    }
     if (deptLeaderboardTab === 'missed') {
       base = base
         .filter((d) => d.totalCalls >= minDeptMissedDenominator && d.missedCalls > 0)
@@ -1048,7 +1130,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       );
     }
     return base.slice(0, 20);
-  }, [snapshot, deptLeaderboardTab, minDeptMissedDenominator, qLower]);
+  }, [snapshot, deptLeaderboardTab, minDeptMissedDenominator]);
 
   const rankedWeeks = useMemo(() => {
     if (!snapshot) return [];
@@ -1092,7 +1174,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   }, [snapshot]);
 
   // Compute accurate local-timezone 24h distribution & Peak Call Hour so browser TZ matches call timestamps
-  // and respects active department filters (falling back to server aggregate when totalCalls > recentCalls cap).
+  // and respects all active filters (falling back to server aggregate when totalCalls > recentCalls cap).
   const effectiveHourlyView = useMemo(() => {
     if (!snapshot) {
       return {
@@ -1107,21 +1189,13 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       return `${start} – ${end}`;
     };
 
-    const sourceCalls = selectedDepartment
-      ? snapshot.recentCalls.filter(
-          (c) =>
-            c.ownerDepartment === selectedDepartment ||
-            c.callerDepartment === selectedDepartment ||
-            c.calleeDepartment === selectedDepartment
-        )
-      : snapshot.recentCalls;
-
+    const sourceCalls = snapshot.recentCalls;
     const useLocalBuckets =
+      !snapshot.isSummaryOnly &&
       sourceCalls.length > 0 &&
-      (Boolean(selectedDepartment) ||
-        sourceCalls.length >= snapshot.summary.totalCalls ||
-        !snapshot.summary.peakHour ||
-        snapshot.summary.peakHour.hour === 0);
+      (sourceCalls.length >= snapshot.summary.totalCalls ||
+        (snapshot.summary.totalCalls > 0 &&
+          (!snapshot.summary.peakHour || snapshot.summary.peakHour.hour === 0)));
 
     if (useLocalBuckets) {
       const buckets = Array.from({ length: 24 }, (_, hour) => ({
@@ -1175,7 +1249,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             }
           : null,
     };
-  }, [snapshot, selectedDepartment]);
+  }, [snapshot]);
 
   const filteredUserDetailCalls = useMemo(() => {
     if (!userDetail) return [];
@@ -1890,7 +1964,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => setImagicleSelection({ searchQuery: e.target.value })}
               placeholder={
                 isEn
                   ? 'Search user, extension, phone number, department...'
@@ -1908,7 +1982,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               className={`${inputCls} w-full`}
             >
               <option value="">{isEn ? 'All Departments' : 'همه واحدها'}</option>
-              {(snapshot?.departmentStats || []).map((d) => (
+              {(baseSnapshot?.departmentStats || snapshot?.departmentStats || []).map((d) => (
                 <option key={d.department} value={d.department}>
                   {d.department} ({d.totalCalls})
                 </option>
@@ -1920,7 +1994,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             <select
               aria-label={isEn ? 'Direction Filter' : 'فیلتر جهت تماس'}
               value={directionFilter}
-              onChange={(e) => setDirectionFilter(e.target.value as any)}
+              onChange={(e) =>
+                setImagicleSelection({
+                  directionFilter: e.target.value as ImagicleDirectionFilter,
+                })
+              }
               className={`${inputCls} w-full`}
             >
               <option value="all">{isEn ? 'All Directions' : 'همه مسیرها'}</option>
@@ -1934,7 +2012,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             <select
               aria-label={isEn ? 'Call Status Filter' : 'فیلتر وضعیت پاسخ'}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as any)}
+              onChange={(e) =>
+                setImagicleSelection({
+                  statusFilter: e.target.value as ImagicleStatusFilter,
+                })
+              }
               className={`${inputCls} w-full`}
             >
               <option value="all">{isEn ? 'All Call Statuses' : 'همه وضعیت‌ها'}</option>
@@ -1954,10 +2036,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             >
               <option value="">
                 {isEn
-                  ? `Inspect User (${snapshot?.users.length || 0})...`
-                  : `انتخاب و بررسی تک‌کاربر (${snapshot?.users.length || 0})...`}
+                  ? `Inspect User (${(snapshot?.users || baseSnapshot?.users || []).length})...`
+                  : `انتخاب و بررسی تک‌کاربر (${(snapshot?.users || baseSnapshot?.users || []).length})...`}
               </option>
-              {(snapshot?.users || []).map((u) => (
+              {(snapshot?.users || baseSnapshot?.users || []).map((u) => (
                 <option key={u.key} value={u.key}>
                   {u.displayName} {u.primaryExtension ? `(${u.primaryExtension})` : ''} — {u.totalCalls}
                 </option>
@@ -1971,19 +2053,29 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             <div className={`flex flex-wrap items-center gap-2 ${mutedCls}`}>
               <Filter className="w-3.5 h-3.5 text-sky-500" />
               <span>
-                {isEn ? 'Active filters applied across leaderboards, users & call log' : 'فیلتر فعال روی جداول کاربران و مکالمات اعمال شده است'}
+                {isEn
+                  ? 'Active filters applied across all KPIs, trends, charts, leaderboards, users & call log'
+                  : 'فیلتر فعال روی تمام شاخص‌ها، نمودارهای روزانه/هفتگی/ساعتی، رتبه‌بندی‌ها، واحدها و ریز مکالمات اعمال شده است'}
               </span>
               {selectedDepartment && (
                 <span className="font-semibold text-sky-500">· {selectedDepartment}</span>
+              )}
+              {isFilteredFetching && (
+                <span className="inline-flex items-center gap-1 text-sky-500 font-medium">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>{isEn ? 'Recalculating full dataset...' : 'در حال محاسبه روی کل رکوردها...'}</span>
+                </span>
               )}
             </div>
             <button
               type="button"
               onClick={() => {
-                setImagicleSelection({ selectedDepartment: '' });
-                setSearchQuery('');
-                setDirectionFilter('all');
-                setStatusFilter('all');
+                setImagicleSelection({
+                  selectedDepartment: '',
+                  searchQuery: '',
+                  directionFilter: 'all',
+                  statusFilter: 'all',
+                });
               }}
               className="text-sky-500 hover:underline font-semibold cursor-pointer"
             >
@@ -3945,7 +4037,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           document.body
         )}
 
-      {showCustomReportModal && snapshot && (
+      {showCustomReportModal && (baseSnapshot || snapshot) && (
         <ImagicleCustomReportModal
           isOpen={showCustomReportModal}
           onClose={() => setShowCustomReportModal(false)}
@@ -3956,7 +4048,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           initialFrom={cacheState.customFrom}
           initialTo={cacheState.customTo}
           initialDepartment={selectedDepartment}
-          snapshot={snapshot}
+          snapshot={(baseSnapshot || snapshot)!}
           onDownloadHtml={(filename, html) => triggerHtmlDownload(filename, html)}
           onPrintHtml={(html) => triggerHiddenIframePrint(html)}
         />
