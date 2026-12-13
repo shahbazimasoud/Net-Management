@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.615.4';
+export const APP_VERSION = '1.616.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.616.0',
+    releaseDate: '2026-12-13',
+    type: 'minor',
+    title: 'دریافت تدریجی و بدون محدودیت تیکت‌های ManageEngine SDP (بالای ۱۰٬۰۰۰ تا کل تیکت‌ها) با کنترل نرخ درخواست و کش PostgreSQL',
+    title_en: 'ManageEngine SDP Unlimited Progressive Chunked Ticket Sync (10k–All), Per-Connector Rate Limiter & PostgreSQL Ticket Cache',
+    changes: [
+      'حذف محدودیت بودجه زمانی و خطای توقف در صفحه ۱۰۴ (۱۰٬۳۰۰ تیکت) هنگام انتخاب حجم‌های بالا (۲۰٬۰۰۰، ۱۰۰٬۰۰۰ یا همه تیکت‌ها) با معماری جدید دریافت تدریجی و همگام‌سازی پس‌زمینه.',
+      'افزودن موتور کنترل نرخ درخواست (`SdpConnectorRateLimiter`) اختصاصی برای هر کانکتور با توزیع یکنواخت حداکثر ۱۵۰ درخواست در دقیقه جهت رعایت کامل سهمیه ۱۸۰ درخواست/دقیقه ManageEngine SDP و وقفه محافظتی خودکار به‌همراه کاهش نرخ تطبیقی در صورت دریافت خطای HTTP 429.',
+      'تشخیص تطبیقی حداکثر سایز صفحه پشتیبانی‌شده سرور (`row_count = 200` با بازگشت خودکار و شفاف به `100` در صورت خطا یا محدودیت پنهان سرور) برای نصف شدن تعداد درخواست‌های API.',
+      'افزودن جداول کش ماندگار تیکت‌ها و وضعیت همگام‌سازی در پایگاه‌داده PostgreSQL (`manageengine_sdp_tickets_cache` و `manageengine_sdp_ticket_sync_state`) جهت بازگشت فوری دسته اول در کمتر از ۹ ثانیه، ادامه تدریجی در بازه‌های دقیقه‌ای بعدی با امکان توقف موقت، ادامه از آخرین صفحه و دریافت کامل مجدد.',
+      'افزودن نوار وضعیت زنده پیشرفت همگام‌سازی، شمارنده درصد، صفحه فعلی، نرخ لحظه‌ای درخواست در دقیقه، تخمین زمان باقیمانده (ETA)، شمارش معکوس وقفه 429 و راهنمای سه‌بخشی Info در صفحه تیکتینگ ManageEngine.',
+    ],
+    changes_en: [
+      'Eliminated the fast-response budget cutoff around page 104 (10,300 tickets) when loading 20,000, 100,000, or All ManageEngine ServiceDesk Plus tickets via progressive chunked pagination and persistent background sync.',
+      'Added per-connector sliding-window rate pacing (`SdpConnectorRateLimiter`, ≤150 req/min with smooth inter-request spacing to stay safely beneath SDP ~180 req/min quotas) plus automatic HTTP 429 cooldown backoff and adaptive rate step-down.',
+      'Added adaptive `row_count` probing (`200` rows/page with transparent fallback to `100` on HTTP rejection or silent server cap) to halve API call volume where supported.',
+      'Added PostgreSQL ticket & sync-state persistence (`manageengine_sdp_tickets_cache`, `manageengine_sdp_ticket_sync_state`) enabling sub-9s initial table rendering, multi-minute resumable background sync, and dedicated Pause / Resume / Full Re-sync endpoints.',
+      'Integrated live background sync polling (`2.5s`), a Light/Dark & EN/FA-compliant progress banner with ETA, page/rate telemetry, 429 cooldown countdown, and 3-part `FieldInfoTooltip` in `ManageEngineSdpView`.',
+    ],
+  },
   {
     version: '1.615.4',
     releaseDate: '2026-12-13',

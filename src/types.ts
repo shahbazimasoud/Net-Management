@@ -10913,6 +10913,25 @@ export interface SdpTechnicianStat {
   statusBreakdown: SdpTechnicianStatusCount[];
 }
 
+export interface SdpTicketSyncProgress {
+  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'error';
+  isSyncing: boolean;
+  targetMaxTickets: number;
+  loadedCount: number;
+  targetCount: number;
+  totalAvailableInSdp: number;
+  currentPage: number;
+  effectivePageSize: number;
+  rateLimitPerMin: number;
+  requestsLastMinute: number;
+  cooldownRemainingSec: number;
+  etaSeconds: number | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  dataSource: 'live_sdp' | 'database_cache' | 'incremental_sync';
+  lastError: string | null;
+}
+
 export interface SdpOverviewPayload {
   connector: {
     id: string;
@@ -10946,6 +10965,7 @@ export interface SdpOverviewPayload {
     groups: SdpNamedOption[];
   };
   warnings: string[];
+  syncProgress?: SdpTicketSyncProgress;
 }
 
 export interface SdpConversationEntry {

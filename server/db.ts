@@ -329,6 +329,8 @@ export interface FallbackStore {
   manageengine_asset_sync_settings?: Record<string, any>;
   manageengine_assets_cache?: Record<string, any[]>;
   manageengine_asset_custody_history?: Record<string, any[]>;
+  manageengine_sdp_ticket_sync_state?: Record<string, any>;
+  manageengine_sdp_tickets_cache?: Record<string, any[]>;
   imagicle_sync_settings?: Record<string, any>;
   imagicle_call_records?: Record<string, any[]>;
   imagicle_summary_snapshots?: Record<string, any[]>;
@@ -1970,6 +1972,12 @@ export function loadFallbackStore(): FallbackStore {
   }
   if (!store.manageengine_asset_custody_history || typeof store.manageengine_asset_custody_history !== 'object') {
     store.manageengine_asset_custody_history = {};
+  }
+  if (!store.manageengine_sdp_ticket_sync_state || typeof store.manageengine_sdp_ticket_sync_state !== 'object') {
+    store.manageengine_sdp_ticket_sync_state = {};
+  }
+  if (!store.manageengine_sdp_tickets_cache || typeof store.manageengine_sdp_tickets_cache !== 'object') {
+    store.manageengine_sdp_tickets_cache = {};
   }
   if (!store.imagicle_sync_settings || typeof store.imagicle_sync_settings !== 'object') {
     store.imagicle_sync_settings = {};
@@ -4012,6 +4020,46 @@ export async function initDatabase(): Promise<void> {
       );
       await client.query(
         "CREATE INDEX IF NOT EXISTS idx_me_asset_custody_ownership ON manageengine_asset_custody_history(connector_id, is_ownership_change, event_time_ms DESC)"
+      );
+
+      // 36a2. ManageEngine SDP Tickets Persistent Cache & Chunked Sync State Tables
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS manageengine_sdp_ticket_sync_state (
+          connector_id VARCHAR(128) PRIMARY KEY,
+          target_max_tickets INTEGER NOT NULL DEFAULT 100,
+          status VARCHAR(32) NOT NULL DEFAULT 'idle',
+          loaded_count INTEGER NOT NULL DEFAULT 0,
+          total_available_in_sdp INTEGER NOT NULL DEFAULT 0,
+          current_page INTEGER NOT NULL DEFAULT 0,
+          effective_page_size INTEGER NOT NULL DEFAULT 100,
+          next_start_index INTEGER NOT NULL DEFAULT 1,
+          rate_limit_per_min INTEGER NOT NULL DEFAULT 150,
+          cooldown_until_ms BIGINT,
+          synced_since_ms BIGINT,
+          last_error TEXT,
+          started_at TIMESTAMP WITH TIME ZONE,
+          completed_at TIMESTAMP WITH TIME ZONE,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS manageengine_sdp_tickets_cache (
+          id VARCHAR(256) PRIMARY KEY,
+          connector_id VARCHAR(128) NOT NULL,
+          ticket_id VARCHAR(128) NOT NULL,
+          created_at_ms BIGINT,
+          last_updated_at_ms BIGINT,
+          last_response_at_ms BIGINT,
+          is_closed BOOLEAN NOT NULL DEFAULT FALSE,
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_sdp_tickets_conn_created ON manageengine_sdp_tickets_cache(connector_id, created_at_ms DESC NULLS LAST, ticket_id DESC)"
+      );
+      await client.query(
+        "CREATE INDEX IF NOT EXISTS idx_me_sdp_tickets_conn_updated ON manageengine_sdp_tickets_cache(connector_id, last_updated_at_ms DESC NULLS LAST)"
       );
 
       // 36b. Imagicle Direct Backend SOAP Historical Storage & Incremental Sync Tables
@@ -22478,6 +22526,609 @@ export async function purgeImagicleConnectorCacheInDb(connectorId: string): Prom
     } catch {}
   });
 }
+
+// ============================================================================
+// MANAGEENGINE SDP TICKETS PERSISTENT CACHE & CHUNKED SYNC STATE
+// ============================================================================
+
+export interface ManageEngineSdpTicketSyncStateRecord {
+  connectorId: string;
+  targetMaxTickets: number;
+  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'error';
+  loadedCount: number;
+  totalAvailableInSdp: number;
+  currentPage: number;
+  effectivePageSize: number;
+  nextStartIndex: number;
+  rateLimitPerMin: number;
+  cooldownUntilMs: number | null;
+  syncedSinceMs: number | null;
+  lastError: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+const meSdpTicketsSyncStateRamCache = new Map<string, ManageEngineSdpTicketSyncStateRecord>();
+const meSdpTicketsCacheRamCache = new Map<
+  string,
+  { tickets: any[]; lastSyncedAt: string | null; expiresAt: number }
+>();
+const meSdpTicketsCountRamCache = new Map<string, { count: number; expiresAt: number }>();
+const meSdpTicketsWriteQueue = new Map<string, Promise<void>>();
+let meSdpTicketsTablesEnsured = false;
+
+function buildDefaultMeSdpTicketSyncState(connectorId: string): ManageEngineSdpTicketSyncStateRecord {
+  return {
+    connectorId,
+    targetMaxTickets: 100,
+    status: 'idle',
+    loadedCount: 0,
+    totalAvailableInSdp: 0,
+    currentPage: 0,
+    effectivePageSize: 100,
+    nextStartIndex: 1,
+    rateLimitPerMin: 150,
+    cooldownUntilMs: null,
+    syncedSinceMs: null,
+    lastError: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function enqueueMeSdpTicketsWrite(key: string, task: () => Promise<void>): Promise<void> {
+  const prev = meSdpTicketsWriteQueue.get(key) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      if (meSdpTicketsWriteQueue.get(key) === next) {
+        meSdpTicketsWriteQueue.delete(key);
+      }
+    });
+  meSdpTicketsWriteQueue.set(key, next);
+  return next;
+}
+
+async function ensureManageEngineSdpTicketsTables(): Promise<void> {
+  if (meSdpTicketsTablesEnsured || !isPostgresReady || !pool) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS manageengine_sdp_ticket_sync_state (
+      connector_id VARCHAR(128) PRIMARY KEY,
+      target_max_tickets INTEGER NOT NULL DEFAULT 100,
+      status VARCHAR(32) NOT NULL DEFAULT 'idle',
+      loaded_count INTEGER NOT NULL DEFAULT 0,
+      total_available_in_sdp INTEGER NOT NULL DEFAULT 0,
+      current_page INTEGER NOT NULL DEFAULT 0,
+      effective_page_size INTEGER NOT NULL DEFAULT 100,
+      next_start_index INTEGER NOT NULL DEFAULT 1,
+      rate_limit_per_min INTEGER NOT NULL DEFAULT 150,
+      cooldown_until_ms BIGINT,
+      synced_since_ms BIGINT,
+      last_error TEXT,
+      started_at TIMESTAMP WITH TIME ZONE,
+      completed_at TIMESTAMP WITH TIME ZONE,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS manageengine_sdp_tickets_cache (
+      id VARCHAR(256) PRIMARY KEY,
+      connector_id VARCHAR(128) NOT NULL,
+      ticket_id VARCHAR(128) NOT NULL,
+      created_at_ms BIGINT,
+      last_updated_at_ms BIGINT,
+      last_response_at_ms BIGINT,
+      is_closed BOOLEAN NOT NULL DEFAULT FALSE,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      last_synced_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_me_sdp_tickets_conn_created ON manageengine_sdp_tickets_cache(connector_id, created_at_ms DESC NULLS LAST, ticket_id DESC)'
+  );
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_me_sdp_tickets_conn_updated ON manageengine_sdp_tickets_cache(connector_id, last_updated_at_ms DESC NULLS LAST)'
+  );
+  meSdpTicketsTablesEnsured = true;
+}
+
+function normalizeMeSdpTicketSyncStateRow(
+  connectorId: string,
+  row: any
+): ManageEngineSdpTicketSyncStateRecord {
+  const base = buildDefaultMeSdpTicketSyncState(connectorId);
+  if (!row || typeof row !== 'object') return base;
+  const statusRaw = String(row.status ?? 'idle').trim();
+  const allowedStatuses = new Set(['idle', 'syncing', 'cooldown', 'completed', 'paused', 'error']);
+  const rawTarget = Number(row.target_max_tickets ?? row.targetMaxTickets ?? 100);
+  const rawRate = Number(row.rate_limit_per_min ?? row.rateLimitPerMin ?? 150);
+  const rawPageSize = Number(row.effective_page_size ?? row.effectivePageSize ?? 100);
+  const rawCooldown = row.cooldown_until_ms ?? row.cooldownUntilMs;
+  const rawSyncedSince = row.synced_since_ms ?? row.syncedSinceMs;
+  return {
+    connectorId,
+    targetMaxTickets: Number.isFinite(rawTarget) ? (rawTarget <= 0 ? -1 : Math.round(rawTarget)) : 100,
+    status: (allowedStatuses.has(statusRaw)
+      ? statusRaw
+      : 'idle') as ManageEngineSdpTicketSyncStateRecord['status'],
+    loadedCount: Math.max(0, Number(row.loaded_count ?? row.loadedCount ?? 0) || 0),
+    totalAvailableInSdp: Math.max(
+      0,
+      Number(row.total_available_in_sdp ?? row.totalAvailableInSdp ?? 0) || 0
+    ),
+    currentPage: Math.max(0, Number(row.current_page ?? row.currentPage ?? 0) || 0),
+    effectivePageSize:
+      Number.isFinite(rawPageSize) && rawPageSize >= 25 ? Math.min(500, Math.round(rawPageSize)) : 100,
+    nextStartIndex: Math.max(1, Number(row.next_start_index ?? row.nextStartIndex ?? 1) || 1),
+    rateLimitPerMin:
+      Number.isFinite(rawRate) && rawRate >= 30 ? Math.min(180, Math.round(rawRate)) : 150,
+    cooldownUntilMs:
+      rawCooldown !== null && rawCooldown !== undefined && Number.isFinite(Number(rawCooldown))
+        ? Number(rawCooldown)
+        : null,
+    syncedSinceMs:
+      rawSyncedSince !== null && rawSyncedSince !== undefined && Number.isFinite(Number(rawSyncedSince))
+        ? Number(rawSyncedSince)
+        : null,
+    lastError: row.last_error ?? row.lastError ?? null,
+    startedAt:
+      row.started_at || row.startedAt
+        ? new Date(row.started_at || row.startedAt).toISOString()
+        : null,
+    completedAt:
+      row.completed_at || row.completedAt
+        ? new Date(row.completed_at || row.completedAt).toISOString()
+        : null,
+    updatedAt:
+      row.updated_at || row.updatedAt
+        ? new Date(row.updated_at || row.updatedAt).toISOString()
+        : new Date().toISOString(),
+  };
+}
+
+export async function getManageEngineSdpTicketSyncStateFromDb(
+  connectorId: string
+): Promise<ManageEngineSdpTicketSyncStateRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultMeSdpTicketSyncState('default');
+
+  const ram = meSdpTicketsSyncStateRamCache.get(cleanId);
+  if (ram) return ram;
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineSdpTicketsTables();
+      const res = await pool.query(
+        `SELECT * FROM manageengine_sdp_ticket_sync_state WHERE connector_id = $1 LIMIT 1`,
+        [cleanId]
+      );
+      if (res.rows.length > 0) {
+        const normalized = normalizeMeSdpTicketSyncStateRow(cleanId, res.rows[0]);
+        meSdpTicketsSyncStateRamCache.set(cleanId, normalized);
+        return normalized;
+      }
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineSdpTicketSyncStateFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const raw = store.manageengine_sdp_ticket_sync_state?.[cleanId];
+  const normalized = normalizeMeSdpTicketSyncStateRow(cleanId, raw);
+  meSdpTicketsSyncStateRamCache.set(cleanId, normalized);
+  return normalized;
+}
+
+export async function upsertManageEngineSdpTicketSyncStateInDb(
+  connectorId: string,
+  patch: Partial<ManageEngineSdpTicketSyncStateRecord>
+): Promise<ManageEngineSdpTicketSyncStateRecord> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return buildDefaultMeSdpTicketSyncState('default');
+
+  let result = buildDefaultMeSdpTicketSyncState(cleanId);
+  await enqueueMeSdpTicketsWrite(`state:${cleanId}`, async () => {
+    const current = await getManageEngineSdpTicketSyncStateFromDb(cleanId);
+    const merged = normalizeMeSdpTicketSyncStateRow(cleanId, {
+      ...current,
+      ...patch,
+      connectorId: cleanId,
+      updatedAt: new Date().toISOString(),
+    });
+    result = merged;
+    meSdpTicketsSyncStateRamCache.set(cleanId, merged);
+
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureManageEngineSdpTicketsTables();
+        await pool.query(
+          `INSERT INTO manageengine_sdp_ticket_sync_state (
+             connector_id, target_max_tickets, status, loaded_count, total_available_in_sdp,
+             current_page, effective_page_size, next_start_index, rate_limit_per_min,
+             cooldown_until_ms, synced_since_ms, last_error, started_at, completed_at, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CURRENT_TIMESTAMP)
+           ON CONFLICT (connector_id) DO UPDATE SET
+             target_max_tickets = EXCLUDED.target_max_tickets,
+             status = EXCLUDED.status,
+             loaded_count = EXCLUDED.loaded_count,
+             total_available_in_sdp = EXCLUDED.total_available_in_sdp,
+             current_page = EXCLUDED.current_page,
+             effective_page_size = EXCLUDED.effective_page_size,
+             next_start_index = EXCLUDED.next_start_index,
+             rate_limit_per_min = EXCLUDED.rate_limit_per_min,
+             cooldown_until_ms = EXCLUDED.cooldown_until_ms,
+             synced_since_ms = EXCLUDED.synced_since_ms,
+             last_error = EXCLUDED.last_error,
+             started_at = EXCLUDED.started_at,
+             completed_at = EXCLUDED.completed_at,
+             updated_at = CURRENT_TIMESTAMP`,
+          [
+            merged.connectorId,
+            merged.targetMaxTickets,
+            merged.status,
+            merged.loadedCount,
+            merged.totalAvailableInSdp,
+            merged.currentPage,
+            merged.effectivePageSize,
+            merged.nextStartIndex,
+            merged.rateLimitPerMin,
+            merged.cooldownUntilMs,
+            merged.syncedSinceMs,
+            merged.lastError,
+            merged.startedAt,
+            merged.completedAt,
+          ]
+        );
+        persistedToPg = true;
+      } catch (e: any) {
+        console.warn('[DB] upsertManageEngineSdpTicketSyncStateInDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.manageengine_sdp_ticket_sync_state || typeof store.manageengine_sdp_ticket_sync_state !== 'object') {
+          store.manageengine_sdp_ticket_sync_state = {};
+        }
+        store.manageengine_sdp_ticket_sync_state[cleanId] = merged;
+        saveFallbackStore(store);
+      } catch {}
+    }
+  });
+
+  return result;
+}
+
+export async function getManageEngineSdpTicketsCacheCountFromDb(connectorId: string): Promise<number> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return 0;
+
+  const cachedCnt = meSdpTicketsCountRamCache.get(cleanId);
+  if (cachedCnt && cachedCnt.expiresAt > Date.now()) {
+    return cachedCnt.count;
+  }
+
+  const cachedRows = meSdpTicketsCacheRamCache.get(cleanId);
+  if (cachedRows && cachedRows.expiresAt > Date.now()) {
+    meSdpTicketsCountRamCache.set(cleanId, {
+      count: cachedRows.tickets.length,
+      expiresAt: Date.now() + 15_000,
+    });
+    return cachedRows.tickets.length;
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineSdpTicketsTables();
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM manageengine_sdp_tickets_cache WHERE connector_id = $1`,
+        [cleanId]
+      );
+      const cnt = Number(res.rows[0]?.cnt || 0);
+      meSdpTicketsCountRamCache.set(cleanId, { count: cnt, expiresAt: Date.now() + 15_000 });
+      return cnt;
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineSdpTicketsCacheCountFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const rows = Array.isArray(store.manageengine_sdp_tickets_cache?.[cleanId])
+    ? store.manageengine_sdp_tickets_cache[cleanId]
+    : [];
+  const cnt = rows.length;
+  meSdpTicketsCountRamCache.set(cleanId, { count: cnt, expiresAt: Date.now() + 15_000 });
+  return cnt;
+}
+
+export async function getManageEngineSdpTicketsCacheFromDb(
+  connectorId: string,
+  opts?: { limit?: number }
+): Promise<{
+  tickets: any[];
+  totalCached: number;
+  lastSyncedAt: string | null;
+}> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return { tickets: [], totalCached: 0, lastSyncedAt: null };
+  const limitNum =
+    opts?.limit !== undefined && Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0
+      ? Math.round(Number(opts.limit))
+      : null;
+
+  const ram = meSdpTicketsCacheRamCache.get(cleanId);
+  if (ram && ram.expiresAt > Date.now()) {
+    return {
+      tickets: limitNum ? ram.tickets.slice(0, limitNum) : ram.tickets,
+      totalCached: ram.tickets.length,
+      lastSyncedAt: ram.lastSyncedAt,
+    };
+  }
+
+  await ensurePostgresConnection();
+  if (isPostgresReady && pool) {
+    try {
+      await ensureManageEngineSdpTicketsTables();
+      const res = await pool.query(
+        `SELECT payload, last_synced_at
+         FROM manageengine_sdp_tickets_cache
+         WHERE connector_id = $1
+         ORDER BY created_at_ms DESC NULLS LAST, ticket_id DESC`,
+        [cleanId]
+      );
+      let latestIso: string | null = null;
+      const tickets: any[] = [];
+      for (const row of res.rows) {
+        const parsed =
+          typeof row.payload === 'string'
+            ? JSON.parse(row.payload)
+            : row.payload && typeof row.payload === 'object'
+            ? row.payload
+            : null;
+        if (parsed && parsed.id) {
+          tickets.push(parsed);
+        }
+        if (row.last_synced_at) {
+          const iso = new Date(row.last_synced_at).toISOString();
+          if (!latestIso || iso > latestIso) latestIso = iso;
+        }
+      }
+      // Keep at most 2 connectors in RAM cache to bound memory on large datasets
+      if (meSdpTicketsCacheRamCache.size >= 2 && !meSdpTicketsCacheRamCache.has(cleanId)) {
+        const oldestKey = meSdpTicketsCacheRamCache.keys().next().value;
+        if (oldestKey) meSdpTicketsCacheRamCache.delete(oldestKey);
+      }
+      meSdpTicketsCacheRamCache.set(cleanId, {
+        tickets,
+        lastSyncedAt: latestIso,
+        expiresAt: Date.now() + 25_000,
+      });
+      meSdpTicketsCountRamCache.set(cleanId, {
+        count: tickets.length,
+        expiresAt: Date.now() + 15_000,
+      });
+      return {
+        tickets: limitNum ? tickets.slice(0, limitNum) : tickets,
+        totalCached: tickets.length,
+        lastSyncedAt: latestIso,
+      };
+    } catch (e: any) {
+      console.warn('[DB] getManageEngineSdpTicketsCacheFromDb pg error:', e?.message || e);
+    }
+  }
+
+  const store = loadFallbackStore();
+  const rows = Array.isArray(store.manageengine_sdp_tickets_cache?.[cleanId])
+    ? store.manageengine_sdp_tickets_cache[cleanId]
+    : [];
+  let latestIso: string | null = null;
+  const tickets: any[] = [];
+  for (const r of rows) {
+    const payload = r?.payload && typeof r.payload === 'object' ? r.payload : r;
+    if (payload && payload.id) tickets.push(payload);
+    const ts = r?.lastSyncedAt || r?.last_synced_at;
+    if (ts && (!latestIso || ts > latestIso)) latestIso = ts;
+  }
+  tickets.sort((a, b) => (b?.createdAtMs || 0) - (a?.createdAtMs || 0));
+  meSdpTicketsCacheRamCache.set(cleanId, {
+    tickets,
+    lastSyncedAt: latestIso,
+    expiresAt: Date.now() + 25_000,
+  });
+  meSdpTicketsCountRamCache.set(cleanId, {
+    count: tickets.length,
+    expiresAt: Date.now() + 15_000,
+  });
+  return {
+    tickets: limitNum ? tickets.slice(0, limitNum) : tickets,
+    totalCached: tickets.length,
+    lastSyncedAt: latestIso,
+  };
+}
+
+export async function upsertManageEngineSdpTicketsCacheInDb(
+  connectorId: string,
+  tickets: any[]
+): Promise<{ upsertedCount: number; totalCached: number; syncedAt: string }> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  const nowIso = new Date().toISOString();
+  if (!cleanId || !Array.isArray(tickets) || tickets.length === 0) {
+    const existingCnt = cleanId ? await getManageEngineSdpTicketsCacheCountFromDb(cleanId) : 0;
+    return { upsertedCount: 0, totalCached: existingCnt, syncedAt: nowIso };
+  }
+
+  const normalizedMap = new Map<string, any>();
+  for (const tk of tickets) {
+    const tid = String(tk?.id || '').trim();
+    if (!tid) continue;
+    normalizedMap.set(tid, tk);
+  }
+  const uniqueTickets = Array.from(normalizedMap.values());
+  if (uniqueTickets.length === 0) {
+    const existingCnt = await getManageEngineSdpTicketsCacheCountFromDb(cleanId);
+    return { upsertedCount: 0, totalCached: existingCnt, syncedAt: nowIso };
+  }
+
+  let totalCached = uniqueTickets.length;
+
+  await enqueueMeSdpTicketsWrite(`tickets:${cleanId}`, async () => {
+    meSdpTicketsCacheRamCache.delete(cleanId);
+    meSdpTicketsCountRamCache.delete(cleanId);
+
+    let persistedToPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      const client = await pool.connect();
+      try {
+        await ensureManageEngineSdpTicketsTables();
+        await client.query('BEGIN');
+
+        const CHUNK = 200;
+        for (let i = 0; i < uniqueTickets.length; i += CHUNK) {
+          const chunk = uniqueTickets.slice(i, i + CHUNK);
+          const params: any[] = [nowIso];
+          const placeholders: string[] = [];
+          for (const tk of chunk) {
+            const base = params.length;
+            const createdMs =
+              typeof tk.createdAtMs === 'number' && Number.isFinite(tk.createdAtMs)
+                ? Math.round(tk.createdAtMs)
+                : null;
+            const updatedMs =
+              typeof tk.lastUpdatedAtMs === 'number' && Number.isFinite(tk.lastUpdatedAtMs)
+                ? Math.round(tk.lastUpdatedAtMs)
+                : null;
+            const respMs =
+              typeof tk.lastResponseAtMs === 'number' && Number.isFinite(tk.lastResponseAtMs)
+                ? Math.round(tk.lastResponseAtMs)
+                : null;
+            params.push(
+              `${cleanId}::${tk.id}`,
+              cleanId,
+              String(tk.id).slice(0, 128),
+              createdMs,
+              updatedMs,
+              respMs,
+              Boolean(tk.status?.isClosed),
+              JSON.stringify(tk)
+            );
+            placeholders.push(
+              `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8}::jsonb,$1)`
+            );
+          }
+
+          await client.query(
+            `INSERT INTO manageengine_sdp_tickets_cache (
+               id, connector_id, ticket_id, created_at_ms, last_updated_at_ms,
+               last_response_at_ms, is_closed, payload, last_synced_at
+             ) VALUES ${placeholders.join(',')}
+             ON CONFLICT (id) DO UPDATE SET
+               created_at_ms = COALESCE(EXCLUDED.created_at_ms, manageengine_sdp_tickets_cache.created_at_ms),
+               last_updated_at_ms = COALESCE(EXCLUDED.last_updated_at_ms, manageengine_sdp_tickets_cache.last_updated_at_ms),
+               last_response_at_ms = COALESCE(EXCLUDED.last_response_at_ms, manageengine_sdp_tickets_cache.last_response_at_ms),
+               is_closed = EXCLUDED.is_closed,
+               payload = EXCLUDED.payload,
+               last_synced_at = EXCLUDED.last_synced_at`,
+            params
+          );
+        }
+
+        const cntRes = await client.query(
+          `SELECT COUNT(*)::int AS cnt FROM manageengine_sdp_tickets_cache WHERE connector_id = $1`,
+          [cleanId]
+        );
+        totalCached = Number(cntRes.rows[0]?.cnt || uniqueTickets.length);
+        await client.query('COMMIT');
+        persistedToPg = true;
+      } catch (e: any) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.warn('[DB] upsertManageEngineSdpTicketsCacheInDb pg error:', e?.message || e);
+      } finally {
+        client.release();
+      }
+    }
+
+    if (!persistedToPg) {
+      try {
+        const store = loadFallbackStore();
+        if (!store.manageengine_sdp_tickets_cache || typeof store.manageengine_sdp_tickets_cache !== 'object') {
+          store.manageengine_sdp_tickets_cache = {};
+        }
+        const existingList = Array.isArray(store.manageengine_sdp_tickets_cache[cleanId])
+          ? store.manageengine_sdp_tickets_cache[cleanId]
+          : [];
+        const byId = new Map<string, any>();
+        for (const row of existingList) {
+          const tid = String(row?.ticketId || row?.payload?.id || row?.id || '').trim();
+          if (tid) byId.set(tid, row);
+        }
+        for (const tk of uniqueTickets) {
+          byId.set(String(tk.id), {
+            id: `${cleanId}::${tk.id}`,
+            connectorId: cleanId,
+            ticketId: String(tk.id),
+            lastSyncedAt: nowIso,
+            payload: tk,
+          });
+        }
+        const mergedList = Array.from(byId.values()).sort(
+          (a, b) => (b?.payload?.createdAtMs || 0) - (a?.payload?.createdAtMs || 0)
+        );
+        // Keep fallback JSON safely bounded to 25,000 tickets if PG is down
+        store.manageengine_sdp_tickets_cache[cleanId] = mergedList.slice(0, 25_000);
+        totalCached = store.manageengine_sdp_tickets_cache[cleanId].length;
+        saveFallbackStore(store);
+      } catch (e: any) {
+        console.warn('[DB] upsertManageEngineSdpTicketsCacheInDb fallback warning:', e?.message || e);
+      }
+    }
+
+    meSdpTicketsCacheRamCache.delete(cleanId);
+    meSdpTicketsCountRamCache.set(cleanId, {
+      count: totalCached,
+      expiresAt: Date.now() + 15_000,
+    });
+  });
+
+  return { upsertedCount: uniqueTickets.length, totalCached, syncedAt: nowIso };
+}
+
+export async function clearManageEngineSdpTicketsCacheInDb(connectorId: string): Promise<void> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId) return;
+  meSdpTicketsCacheRamCache.delete(cleanId);
+  meSdpTicketsCountRamCache.delete(cleanId);
+
+  await enqueueMeSdpTicketsWrite(`tickets:${cleanId}`, async () => {
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureManageEngineSdpTicketsTables();
+        await pool.query(`DELETE FROM manageengine_sdp_tickets_cache WHERE connector_id = $1`, [cleanId]);
+      } catch (e: any) {
+        console.warn('[DB] clearManageEngineSdpTicketsCacheInDb pg warning:', e?.message || e);
+      }
+    }
+    try {
+      const store = loadFallbackStore();
+      if (store.manageengine_sdp_tickets_cache) {
+        delete store.manageengine_sdp_tickets_cache[cleanId];
+        saveFallbackStore(store);
+      }
+    } catch {}
+    meSdpTicketsCacheRamCache.delete(cleanId);
+    meSdpTicketsCountRamCache.delete(cleanId);
+  });
+}
+
 
 
 

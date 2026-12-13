@@ -8,16 +8,23 @@ import {
 } from './externalApiService';
 import {
   appendManageEngineAssetCustodyEventsInDb,
+  clearManageEngineSdpTicketsCacheInDb,
   getManageEngineAssetCustodyEventsFromDb,
   getManageEngineAssetsCacheCountFromDb,
   getManageEngineAssetsCacheFromDb,
   getManageEngineAssetSyncSettingsFromDb,
   getManageEngineCustodySummaryByConnectorFromDb,
+  getManageEngineSdpTicketsCacheCountFromDb,
+  getManageEngineSdpTicketsCacheFromDb,
+  getManageEngineSdpTicketSyncStateFromDb,
   listExternalApiIntegrationsRawFromDb,
   ManageEngineAssetCustodyHistoryRecord,
   ManageEngineAssetSyncSettingsRecord,
+  ManageEngineSdpTicketSyncStateRecord,
   upsertManageEngineAssetsCacheInDb,
   upsertManageEngineAssetSyncSettingsInDb,
+  upsertManageEngineSdpTicketsCacheInDb,
+  upsertManageEngineSdpTicketSyncStateInDb,
 } from './db';
 import type {
   ManageEngineSdpDateRangePreset,
@@ -35,6 +42,7 @@ import type {
   SdpReportTimeBucket,
   SdpSurveySentiment,
   SdpTicketsReportPayload,
+  SdpTicketSyncProgress,
   SdpCompetitiveWidgetBaseData,
   SdpFirstResponseSlaWidgetData,
   SdpMostResolvedWidgetData,
@@ -255,6 +263,7 @@ export interface SdpOverviewPayload {
     groups: SdpNamedOption[];
   };
   warnings: string[];
+  syncProgress?: SdpTicketSyncProgress;
 }
 
 export interface SdpConversationEntry {
@@ -431,6 +440,7 @@ const connectorReportProbeCache = new Map<
     surveySupported?: boolean;
     surveyRoute?: string;
     tagsSubSupported?: boolean;
+    maxRowCount?: 100 | 200;
     detectedQueryReports?: Array<{ id: string; name: string }>;
   }
 >();
@@ -1351,410 +1361,1046 @@ async function sendSdpMutation(
   return resp.data;
 }
 
-export async function fetchSdpOverview(params: {
+// ============================================================================
+// PER-CONNECTOR SLIDING-WINDOW RATE LIMITER & HTTP 429 ADAPTIVE COOLDOWN
+// ManageEngine SDP enforces ~180 API requests/min; cap sustained bulk scans at
+// 150 req/min (~2.5 req/s) with smooth token pacing & automatic 429 backoff.
+// ============================================================================
+
+const SDP_RATE_LIMIT_PER_MIN_DEFAULT = 150;
+const SDP_RATE_LIMIT_BURST_ALLOWANCE = 4;
+const SDP_TICKET_CACHE_FRESH_TTL_MS = 3 * 60_000;
+const SDP_INITIAL_SYNC_RESPONSE_BUDGET_MS = 8_500;
+const SDP_INITIAL_SYNC_MAX_TICKETS = 1_500;
+
+interface SdpRateLimiterBucket {
+  timestamps: number[];
+  nextAllowedAtMs: number;
+  cooldownUntilMs: number;
+  consecutiveRateLimits: number;
+  reducedLimitUntilMs: number;
+  queue: Promise<void>;
+}
+
+export class SdpConnectorRateLimiter {
+  private buckets = new Map<string, SdpRateLimiterBucket>();
+  private readonly maxPerMinute: number;
+  private readonly windowMs: number;
+  private readonly burstAllowance: number;
+
+  constructor(opts?: {
+    maxPerMinute?: number;
+    windowMs?: number;
+    burstAllowance?: number;
+  }) {
+    this.maxPerMinute = Math.max(10, Math.min(180, opts?.maxPerMinute ?? SDP_RATE_LIMIT_PER_MIN_DEFAULT));
+    this.windowMs = Math.max(1_000, opts?.windowMs ?? 60_000);
+    this.burstAllowance = Math.max(1, opts?.burstAllowance ?? SDP_RATE_LIMIT_BURST_ALLOWANCE);
+  }
+
+  private getBucket(connectorId: string): SdpRateLimiterBucket {
+    let b = this.buckets.get(connectorId);
+    if (!b) {
+      b = {
+        timestamps: [],
+        nextAllowedAtMs: 0,
+        cooldownUntilMs: 0,
+        consecutiveRateLimits: 0,
+        reducedLimitUntilMs: 0,
+        queue: Promise.resolve(),
+      };
+      this.buckets.set(connectorId, b);
+    }
+    return b;
+  }
+
+  private getEffectiveLimit(b: SdpRateLimiterBucket, now: number): number {
+    if (b.reducedLimitUntilMs > now) {
+      return Math.max(10, Math.floor(this.maxPerMinute * 0.8));
+    }
+    return this.maxPerMinute;
+  }
+
+  private prune(b: SdpRateLimiterBucket, now: number): void {
+    const cutoff = now - this.windowMs;
+    while (b.timestamps.length > 0 && b.timestamps[0] <= cutoff) {
+      b.timestamps.shift();
+    }
+  }
+
+  public getStats(connectorId: string): {
+    requestsLastMinute: number;
+    effectiveLimitPerMin: number;
+    cooldownRemainingSec: number;
+    cooldownUntilMs: number | null;
+  } {
+    const b = this.getBucket(connectorId);
+    const now = Date.now();
+    this.prune(b, now);
+    const cooldownRemainingMs = Math.max(0, b.cooldownUntilMs - now);
+    return {
+      requestsLastMinute: b.timestamps.length,
+      effectiveLimitPerMin: this.getEffectiveLimit(b, now),
+      cooldownRemainingSec: Math.ceil(cooldownRemainingMs / 1000),
+      cooldownUntilMs: cooldownRemainingMs > 0 ? b.cooldownUntilMs : null,
+    };
+  }
+
+  public recordRateLimitHit(connectorId: string, retryAfterMs?: number): number {
+    const b = this.getBucket(connectorId);
+    const now = Date.now();
+    b.consecutiveRateLimits++;
+    const schedule = [20_000, 35_000, 55_000, 75_000];
+    const fallbackWait = schedule[Math.min(b.consecutiveRateLimits - 1, schedule.length - 1)];
+    const waitMs = Math.max(
+      2_000,
+      Math.min(120_000, retryAfterMs && retryAfterMs > 0 ? retryAfterMs : fallbackWait)
+    );
+    b.cooldownUntilMs = Math.max(b.cooldownUntilMs, now + waitMs);
+    b.nextAllowedAtMs = Math.max(b.nextAllowedAtMs, b.cooldownUntilMs);
+    b.reducedLimitUntilMs = now + 5 * 60_000;
+    return waitMs;
+  }
+
+  public recordSuccess(connectorId: string): void {
+    const b = this.getBucket(connectorId);
+    if (b.consecutiveRateLimits > 0) {
+      b.consecutiveRateLimits = 0;
+    }
+  }
+
+  public acquireSlot(
+    connectorId: string,
+    opts?: {
+      checkCancelled?: () => boolean;
+      onCooldownWait?: (cooldownUntilMs: number) => void;
+    }
+  ): Promise<void> {
+    const b = this.getBucket(connectorId);
+    const run = b.queue.catch(() => {}).then(async () => {
+      while (true) {
+        if (opts?.checkCancelled?.()) {
+          throw new Error('SYNC_CANCELLED');
+        }
+        const now = Date.now();
+        this.prune(b, now);
+        const effectiveLimit = this.getEffectiveLimit(b, now);
+        const minSpacingMs = Math.ceil(this.windowMs / effectiveLimit);
+
+        if (b.cooldownUntilMs > now) {
+          opts?.onCooldownWait?.(b.cooldownUntilMs);
+          const sleepMs = Math.min(500, b.cooldownUntilMs - now);
+          await new Promise((r) => setTimeout(r, sleepMs));
+          continue;
+        }
+
+        if (b.timestamps.length >= effectiveLimit && b.timestamps[0] !== undefined) {
+          const waitUntil = b.timestamps[0] + this.windowMs + 15;
+          const sleepMs = Math.min(500, Math.max(25, waitUntil - now));
+          await new Promise((r) => setTimeout(r, sleepMs));
+          continue;
+        }
+
+        if (b.timestamps.length >= this.burstAllowance && b.nextAllowedAtMs > now) {
+          const sleepMs = Math.min(500, b.nextAllowedAtMs - now);
+          await new Promise((r) => setTimeout(r, sleepMs));
+          continue;
+        }
+
+        const slotNow = Date.now();
+        b.timestamps.push(slotNow);
+        b.nextAllowedAtMs = Math.max(b.nextAllowedAtMs, slotNow) + minSpacingMs;
+        return;
+      }
+    });
+    b.queue = run.catch(() => {});
+    return run;
+  }
+}
+
+export const sdpConnectorRateLimiter = new SdpConnectorRateLimiter();
+
+export function detectSdpRateLimitSignal(
+  resp: Pick<InvokeExternalApiResponse<any>, 'ok' | 'httpCode' | 'data' | 'rawText'> | null | undefined
+): { isRateLimited: boolean; retryAfterMs?: number; reason?: string } {
+  if (!resp) return { isRateLimited: false };
+  const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText) || '';
+  const combined = `${errMsg} ${String(resp.rawText || '').slice(0, 600)}`;
+  const explicit429 = resp.httpCode === 429;
+  const keywordMatch =
+    /(?:rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests|quota[\s_-]*exceeded|throttl|requests?\s+per\s+minute|limit\s+reached|try\s+again\s+after)/i.test(
+      combined
+    );
+  const statusCode = Number(resp.data?.response_status?.status_code || 0);
+  const isRateStatusCode = statusCode === 429 || statusCode === 4029;
+  if (
+    !explicit429 &&
+    !isRateStatusCode &&
+    !(keywordMatch && (!resp.ok || resp.httpCode === 400 || resp.httpCode === 403 || resp.httpCode === 503))
+  ) {
+    return { isRateLimited: false };
+  }
+
+  let retryAfterMs: number | undefined;
+  const rawRetryAfter = Number((resp.data as any)?.retry_after ?? (resp.data as any)?.retryAfter);
+  if (Number.isFinite(rawRetryAfter) && rawRetryAfter > 0) {
+    retryAfterMs = rawRetryAfter < 1000 ? rawRetryAfter * 1000 : rawRetryAfter;
+  } else {
+    const secMatch = combined.match(/(?:retry\s*after|wait|in)\s*(\d{1,3})\s*(?:s|sec|seconds)/i);
+    if (secMatch) {
+      retryAfterMs = Number(secMatch[1]) * 1000;
+    } else if (/minute/i.test(combined)) {
+      retryAfterMs = 60_000;
+    }
+  }
+
+  return {
+    isRateLimited: true,
+    retryAfterMs,
+    reason: errMsg || `HTTP ${resp.httpCode} rate limit`,
+  };
+}
+
+export async function invokeSdpApiPaced<T = any>(
+  connectorId: string,
+  reqOptions: {
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    relativePath: string;
+    query?: Record<string, string>;
+    headers?: Record<string, string>;
+    body?: any;
+    timeoutMs?: number;
+  },
+  opts?: {
+    limiter?: SdpConnectorRateLimiter;
+    maxRetries?: number;
+    checkCancelled?: () => boolean;
+    onCooldownWait?: (cooldownUntilMs: number) => void;
+    invoker?: typeof invokeExternalApiConnector;
+  }
+): Promise<InvokeExternalApiResponse<T>> {
+  const limiter = opts?.limiter || sdpConnectorRateLimiter;
+  const invoker = opts?.invoker || invokeExternalApiConnector;
+  const maxRetries = Math.max(1, opts?.maxRetries ?? 3);
+
+  let lastResp: InvokeExternalApiResponse<T> | null = null;
+  let lastErr: any = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (opts?.checkCancelled?.()) {
+      throw new Error('SYNC_CANCELLED');
+    }
+
+    await limiter.acquireSlot(connectorId, {
+      checkCancelled: opts?.checkCancelled,
+      onCooldownWait: opts?.onCooldownWait,
+    });
+
+    try {
+      const resp = await invoker<T>(connectorId, reqOptions as any);
+      lastResp = resp;
+      const rl = detectSdpRateLimitSignal(resp);
+      if (rl.isRateLimited) {
+        const waitMs = limiter.recordRateLimitHit(connectorId, rl.retryAfterMs);
+        opts?.onCooldownWait?.(Date.now() + waitMs);
+        if (attempt < maxRetries) {
+          continue;
+        }
+        return resp;
+      }
+
+      if (resp.ok) {
+        limiter.recordSuccess(connectorId);
+        return resp;
+      }
+
+      // Retry transient 502/503/504 errors cleanly; immediately return deterministic 4xx (like 400/401/404)
+      if (resp.httpCode >= 400 && resp.httpCode < 500) {
+        return resp;
+      }
+
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, Math.min(4_000, 750 * attempt)));
+        continue;
+      }
+      return resp;
+    } catch (err: any) {
+      if (err?.message === 'SYNC_CANCELLED' || opts?.checkCancelled?.()) {
+        throw new Error('SYNC_CANCELLED');
+      }
+      lastErr = err;
+      const unwrapped = unwrapNetworkError(err);
+      const isAuth = /authtoken|unauthorized|401|403/i.test(unwrapped.message || '');
+      if (isAuth || attempt >= maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, Math.min(4_000, 800 * attempt)));
+    }
+  }
+
+  if (lastResp) return lastResp;
+  throw lastErr || new Error('ManageEngine SDP API call failed');
+}
+
+interface SdpActiveTicketSyncJob {
+  connectorId: string;
+  targetMaxTickets: number; // -1 = all
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  minDateMs: number | null;
+  maxDateMs: number | null;
+  activeQueryMode: 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  status: 'syncing' | 'cooldown' | 'completed' | 'paused' | 'error';
+  isRunning: boolean;
+  cancelRequested: boolean;
+  loadedCount: number;
+  totalAvailableInSdp: number;
+  currentPage: number;
+  effectivePageSize: number;
+  nextStartIndex: number;
+  cooldownUntilMs: number | null;
+  startedAtMs: number;
+  completedAtMs: number | null;
+  lastError: string | null;
+  promise: Promise<void> | null;
+}
+
+const activeSdpTicketSyncJobs = new Map<string, SdpActiveTicketSyncJob>();
+
+function computeSdpSyncEtaSeconds(params: {
+  loadedCount: number;
+  targetCount: number;
+  startedAtMs: number;
+  cooldownRemainingSec: number;
+}): number | null {
+  const { loadedCount, targetCount, startedAtMs, cooldownRemainingSec } = params;
+  if (targetCount <= 0 || loadedCount >= targetCount) return 0;
+  const elapsedSec = Math.max(1, (Date.now() - startedAtMs) / 1000);
+  const remainingTickets = Math.max(0, targetCount - loadedCount);
+  // Blend observed throughput with realistic 150 req/min rate estimate once > 100 rows loaded
+  const observedRatePerSec = loadedCount >= 200 ? loadedCount / elapsedSec : 0;
+  const expectedPerSec = observedRatePerSec > 5 ? observedRatePerSec : (150 / 60) * 100;
+  return Math.max(1, Math.round(remainingTickets / Math.max(1, expectedPerSec) + cooldownRemainingSec));
+}
+
+function buildSdpSyncProgressSnapshot(
+  connectorId: string,
+  state?: ManageEngineSdpTicketSyncStateRecord | null,
+  dataSource: SdpTicketSyncProgress['dataSource'] = 'live_sdp'
+): SdpTicketSyncProgress {
+  const job = activeSdpTicketSyncJobs.get(connectorId);
+  const rlStats = sdpConnectorRateLimiter.getStats(connectorId);
+  const effectiveTargetMax = job ? job.targetMaxTickets : state?.targetMaxTickets ?? 100;
+  const totalAvail = job
+    ? job.totalAvailableInSdp
+    : state?.totalAvailableInSdp ?? 0;
+  const loaded = job ? job.loadedCount : state?.loadedCount ?? 0;
+  const targetCount =
+    effectiveTargetMax <= 0
+      ? totalAvail > 0
+        ? totalAvail
+        : loaded
+      : totalAvail > 0
+      ? Math.min(effectiveTargetMax, totalAvail)
+      : effectiveTargetMax;
+  const isCooldown = rlStats.cooldownRemainingSec > 0 || job?.status === 'cooldown';
+  const status: SdpTicketSyncProgress['status'] = job?.isRunning
+    ? isCooldown
+      ? 'cooldown'
+      : 'syncing'
+    : state?.status || 'idle';
+  const startedAtMs = job
+    ? job.startedAtMs
+    : state?.startedAt
+    ? Date.parse(state.startedAt) || Date.now()
+    : Date.now();
+
+  return {
+    status,
+    isSyncing: Boolean(job?.isRunning),
+    targetMaxTickets: effectiveTargetMax,
+    loadedCount: loaded,
+    targetCount,
+    totalAvailableInSdp: Math.max(totalAvail, loaded),
+    currentPage: job ? job.currentPage : state?.currentPage ?? 0,
+    effectivePageSize: job ? job.effectivePageSize : state?.effectivePageSize ?? 100,
+    rateLimitPerMin: rlStats.effectiveLimitPerMin,
+    requestsLastMinute: rlStats.requestsLastMinute,
+    cooldownRemainingSec: rlStats.cooldownRemainingSec,
+    etaSeconds:
+      job?.isRunning
+        ? computeSdpSyncEtaSeconds({
+            loadedCount: loaded,
+            targetCount,
+            startedAtMs,
+            cooldownRemainingSec: rlStats.cooldownRemainingSec,
+          })
+        : null,
+    startedAt: job ? new Date(job.startedAtMs).toISOString() : state?.startedAt ?? null,
+    completedAt: job?.completedAtMs
+      ? new Date(job.completedAtMs).toISOString()
+      : state?.completedAt ?? null,
+    dataSource,
+    lastError: job ? job.lastError : state?.lastError ?? null,
+  };
+}
+
+export async function getManageEngineSdpTicketSyncProgress(
+  connectorId: string
+): Promise<SdpTicketSyncProgress> {
+  const state = await getManageEngineSdpTicketSyncStateFromDb(connectorId);
+  const active = activeSdpTicketSyncJobs.get(connectorId);
+  return buildSdpSyncProgressSnapshot(
+    connectorId,
+    state,
+    active?.isRunning ? 'incremental_sync' : 'database_cache'
+  );
+}
+
+export async function stopManageEngineSdpTicketSync(
+  connectorId: string
+): Promise<SdpTicketSyncProgress> {
+  const job = activeSdpTicketSyncJobs.get(connectorId);
+  if (job && job.isRunning) {
+    job.cancelRequested = true;
+    job.status = 'paused';
+    await Promise.race([
+      job.promise?.catch(() => {}) || Promise.resolve(),
+      new Promise((r) => setTimeout(r, 1_500)),
+    ]);
+  }
+  const state = await getManageEngineSdpTicketSyncStateFromDb(connectorId);
+  if (state.status === 'syncing' || state.status === 'cooldown') {
+    await upsertManageEngineSdpTicketSyncStateInDb(connectorId, {
+      status: 'paused',
+    });
+  }
+  const latest = await getManageEngineSdpTicketSyncStateFromDb(connectorId);
+  return buildSdpSyncProgressSnapshot(connectorId, latest, 'database_cache');
+}
+
+export async function startManageEngineSdpTicketSync(params: {
   connectorId: string;
   maxTickets?: number;
-  forceRefresh?: boolean;
-  tzOffsetMinutes?: number;
+  fullResync?: boolean;
   dateField?: 'created' | 'lastResponse';
   dateRangePreset?: ManageEngineSdpDateRangePreset;
   dateFrom?: string;
   dateTo?: string;
   clientRangeStartMs?: number | null;
   clientRangeEndMs?: number | null;
-}): Promise<SdpOverviewPayload> {
-  const startedAt = Date.now();
-  const rawMaxTicketsNum = Number(params.maxTickets);
-  const isAllTickets =
-    params.maxTickets === -1 ||
-    String(params.maxTickets ?? '').trim().toLowerCase() === 'all' ||
-    rawMaxTicketsNum === -1 ||
-    rawMaxTicketsNum === 0;
-  const maxTickets = isAllTickets
-    ? 500_000
-    : Math.min(
-        100_000,
-        Math.max(
-          50,
-          Number.isFinite(rawMaxTicketsNum) && rawMaxTicketsNum > 0
-            ? Math.round(rawMaxTicketsNum)
-            : 100
-        )
-      );
-  const dateField: 'created' | 'lastResponse' =
-    params.dateField === 'lastResponse' ? 'lastResponse' : 'created';
-  const dateRangePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || 'all';
-  const { minDateMs, maxDateMs } =
-    dateRangePreset !== 'all'
-      ? resolveReportDateWindow({
-          dateRangePreset,
-          dateFrom: params.dateFrom,
-          dateTo: params.dateTo,
-          clientRangeStartMs: params.clientRangeStartMs,
-          clientRangeEndMs: params.clientRangeEndMs,
-        })
-      : { minDateMs: null, maxDateMs: null };
-  const isDateBounded =
-    dateRangePreset !== 'all' && (minDateMs !== null || maxDateMs !== null);
-  const OVERALL_DEADLINE_MS =
-    isAllTickets || maxTickets > 20_000
-      ? 110_000
-      : maxTickets > 5_000
-      ? 70_000
-      : isDateBounded || maxTickets > 1_000
-      ? 45_000
-      : 20_000;
-  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
-  const tzOffsetMinutes =
-    typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
-      ? Math.round(params.tzOffsetMinutes)
-      : new Date().getTimezoneOffset();
-  const cacheKey = `${params.connectorId}::${isAllTickets ? 'all' : maxTickets}::${tzOffsetMinutes}::${dateField}::${dateRangePreset}::${minDateMs || 0}::${maxDateMs || 0}`;
-
-  if (!params.forceRefresh) {
-    const cached = overviewCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.payload;
-    }
+}): Promise<SdpTicketSyncProgress> {
+  const { fullResync = false } = params;
+  if (fullResync) {
+    await stopManageEngineSdpTicketSync(params.connectorId);
+    await clearManageEngineSdpTicketsCacheInDb(params.connectorId);
+    await upsertManageEngineSdpTicketSyncStateInDb(params.connectorId, {
+      status: 'idle',
+      loadedCount: 0,
+      currentPage: 0,
+      nextStartIndex: 1,
+      completedAt: null,
+      lastError: null,
+    });
+    invalidateSdpOverviewCache(params.connectorId);
   }
+  const overview = await fetchSdpOverview({
+    ...params,
+    forceRefresh: true,
+    forceFullResync: fullResync,
+  });
+  return (
+    overview.syncProgress ||
+    (await getManageEngineSdpTicketSyncProgress(params.connectorId))
+  );
+}
 
-  const connectors = await listAvailableSdpConnectors();
-  const connector = connectors.find((c) => c.id === params.connectorId);
-  if (!connector) {
-    throw new SdpApiServiceError(
-      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
-      404,
-      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
-    );
+function buildSdpOverviewDateCriteria(
+  dateField: 'created' | 'lastResponse',
+  isDateBounded: boolean,
+  minDateMs: number | null,
+  maxDateMs: number | null,
+  variant: 'date_and' | 'date_between'
+): any {
+  if (!isDateBounded || dateField !== 'created') return undefined;
+  if (variant === 'date_between' && minDateMs !== null && maxDateMs !== null) {
+    return {
+      field: 'created_time',
+      condition: 'between',
+      values: [String(minDateMs), String(maxDateMs)],
+    };
   }
-
-  const warnings: string[] = [];
-  const pageSize = Math.min(100, maxTickets);
-  const maxPages = Math.ceil(maxTickets / pageSize);
-  const rawRequests: any[] = [];
-  const seenIds = new Set<string>();
-  let totalAvailableInSdp = 0;
-  let truncated = false;
-
-  // Progressive page-1 query:
-  // 1) Optional date-bounded search_criteria (for created_time window queries)
-  // 2) Sorted list_info (omits expensive get_total_count: true that slows huge SDP DBs)
-  // 3) Minimal list_info fallback (for SDP instances rejecting sort_field)
-  // 4) Bare GET /api/v3/requests (identical to Settings -> API -> Test)
-  type QueryMode = 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
-  let activeQueryMode: QueryMode = isDateBounded && dateField === 'created' ? 'date_and' : 'sorted';
-
-  const buildOverviewDateCriteria = (variant: 'date_and' | 'date_between'): any => {
-    if (!isDateBounded || dateField !== 'created') return undefined;
-    if (variant === 'date_between' && minDateMs !== null && maxDateMs !== null) {
-      return {
-        field: 'created_time',
-        condition: 'between',
-        values: [String(minDateMs), String(maxDateMs)],
-      };
-    }
-    if (minDateMs !== null && maxDateMs !== null) {
-      return [
-        {
-          field: 'created_time',
-          condition: 'greater_than',
-          value: String(Math.max(0, minDateMs - 1)),
-        },
-        {
-          field: 'created_time',
-          condition: 'less_than',
-          value: String(maxDateMs + 1),
-          logical_operator: 'AND',
-        },
-      ];
-    }
-    if (minDateMs !== null) {
-      return {
+  if (minDateMs !== null && maxDateMs !== null) {
+    return [
+      {
         field: 'created_time',
         condition: 'greater_than',
         value: String(Math.max(0, minDateMs - 1)),
-      };
-    }
-    if (maxDateMs !== null) {
-      return {
+      },
+      {
         field: 'created_time',
         condition: 'less_than',
         value: String(maxDateMs + 1),
-      };
-    }
-    return undefined;
-  };
+        logical_operator: 'AND',
+      },
+    ];
+  }
+  if (minDateMs !== null) {
+    return {
+      field: 'created_time',
+      condition: 'greater_than',
+      value: String(Math.max(0, minDateMs - 1)),
+    };
+  }
+  if (maxDateMs !== null) {
+    return {
+      field: 'created_time',
+      condition: 'less_than',
+      value: String(maxDateMs + 1),
+    };
+  }
+  return undefined;
+}
 
-  const runRequestsPage = async (mode: QueryMode, startIndex: number, timeoutMs: number) => {
+export interface ChunkedSdpTicketFetchMeta {
+  totalAvailableInSdp: number;
+  effectivePageSize: number;
+  activeQueryMode: 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  currentPage: number;
+  nextStartIndex: number;
+  hasMore: boolean;
+  pausedByTimeBudget: boolean;
+  cancelled: boolean;
+  warnings: string[];
+}
+
+/**
+ * Reusable progressive, rate-limited & adaptive page-size SDP ticket fetcher.
+ * Supports multi-minute pagination across 10,000 -> 100,000+ tickets cleanly
+ * without tripping ManageEngine SDP's ~180 req/min limit.
+ */
+export async function runChunkedSdpTicketFetch(params: {
+  connectorId: string;
+  baseUrl?: string;
+  authType?: string;
+  targetMaxTickets: number; // -1 for unlimited/all
+  startPage?: number;
+  startCursorIndex?: number;
+  initialPageSize?: number;
+  initialQueryMode?: 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  knownTotalAvailable?: number;
+  dateField: 'created' | 'lastResponse';
+  isDateBounded: boolean;
+  minDateMs: number | null;
+  maxDateMs: number | null;
+  timeBudgetMs?: number; // If set, pauses cleanly once timeBudgetMs elapsed so caller can hand off to background sync
+  batchConcurrency?: number;
+  flushEveryPages?: number;
+  seedSeenIds?: Set<string>;
+  limiter?: SdpConnectorRateLimiter;
+  invoker?: typeof invokeExternalApiConnector;
+  checkCancelled?: () => boolean;
+  onCooldownWait?: (cooldownUntilMs: number) => void;
+  onBatch?: (
+    batchTickets: SdpTicketItem[],
+    meta: {
+      currentPage: number;
+      nextStartIndex: number;
+      totalAvailableInSdp: number;
+      effectivePageSize: number;
+      totalFetchedSoFar: number;
+    }
+  ) => Promise<void> | void;
+}): Promise<{
+  tickets: SdpTicketItem[];
+  meta: ChunkedSdpTicketFetchMeta;
+}> {
+  const {
+    connectorId,
+    targetMaxTickets,
+    dateField,
+    isDateBounded,
+    minDateMs,
+    maxDateMs,
+  } = params;
+  const isAll = targetMaxTickets <= 0;
+  const maxLimit = isAll ? 500_000 : targetMaxTickets;
+  const startedAt = Date.now();
+  const limiter = params.limiter || sdpConnectorRateLimiter;
+  const invoker = params.invoker || invokeExternalApiConnector;
+  const probeState = connectorReportProbeCache.get(connectorId) || {};
+  const warnings: string[] = [];
+
+  const seenIds = params.seedSeenIds ? new Set<string>(params.seedSeenIds) : new Set<string>();
+  const collected: SdpTicketItem[] = [];
+
+  type QueryMode = 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  let activeQueryMode: QueryMode =
+    params.initialQueryMode || (isDateBounded && dateField === 'created' ? 'date_and' : 'sorted');
+
+  // Adaptive row_count probe: try 200 if allowed and needed, fall back transparently to 100
+  let effectivePageSize =
+    params.initialPageSize ||
+    (probeState.maxRowCount === 100
+      ? Math.min(100, maxLimit)
+      : maxLimit >= 200
+      ? 200
+      : Math.min(100, maxLimit));
+
+  const runPage = async (mode: QueryMode, startIdx: number, rowCount: number, timeoutMs: number) => {
+    const criteria =
+      mode === 'date_and' || mode === 'date_between'
+        ? buildSdpOverviewDateCriteria(dateField, isDateBounded, minDateMs, maxDateMs, mode)
+        : undefined;
     const query =
       mode === 'date_and' || mode === 'date_between'
         ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
+            row_count: rowCount,
+            start_index: startIdx,
             sort_field: 'created_time',
             sort_order: 'desc',
-            search_criteria: buildOverviewDateCriteria(mode),
+            ...(criteria ? { search_criteria: criteria } : {}),
           })
         : mode === 'sorted'
         ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
+            row_count: rowCount,
+            start_index: startIdx,
             sort_field: 'created_time',
             sort_order: 'desc',
           })
         : mode === 'minimal'
         ? buildSdpInputQuery({
-            row_count: pageSize,
-            start_index: startIndex,
+            row_count: rowCount,
+            start_index: startIdx,
           })
         : undefined;
 
-    return invokeExternalApiConnector<any>(connector.id, {
-      method: 'GET',
-      relativePath: '/api/v3/requests',
-      ...(query ? { query } : {}),
-      headers: {
-        Accept: SDP_ACCEPT_HEADER,
+    return invokeSdpApiPaced<any>(
+      connectorId,
+      {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        ...(query ? { query } : {}),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs,
       },
-      timeoutMs,
-    });
+      {
+        limiter,
+        maxRetries: 5,
+        checkCancelled: params.checkCancelled,
+        onCooldownWait: params.onCooldownWait,
+        invoker,
+      }
+    );
   };
 
   const shouldFallbackQuery = (resp: InvokeExternalApiResponse<any>): boolean => {
     if (!resp.ok) {
-      return (
-        resp.httpCode === 400 ||
-        resp.httpCode === 404 ||
-        resp.httpCode === 406 ||
-        resp.httpCode === 412 ||
-        resp.httpCode === 415
-      );
+      return [400, 404, 406, 412, 415].includes(resp.httpCode);
     }
     const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
     return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
   };
 
-  let firstPageResp: InvokeExternalApiResponse<any>;
-  try {
-    if (isDateBounded && dateField === 'created') {
-      firstPageResp = await runRequestsPage('date_and', 1, 13000);
-      if (shouldFallbackQuery(firstPageResp)) {
-        const betweenResp = await runRequestsPage('date_between', 1, 11000);
-        if (
-          betweenResp.ok &&
-          !extractSdpResponseError(betweenResp.data, betweenResp.httpCode, betweenResp.rawText) &&
-          betweenResp.data
-        ) {
-          firstPageResp = betweenResp;
-          activeQueryMode = 'date_between';
-        } else {
-          const sortedResp = await runRequestsPage('sorted', 1, 12000);
-          firstPageResp = sortedResp;
-          activeQueryMode = 'sorted';
-        }
-      }
-    } else {
-      firstPageResp = await runRequestsPage('sorted', 1, 13000);
-    }
-    if (shouldFallbackQuery(firstPageResp)) {
-      const minimalResp = await runRequestsPage('minimal', 1, 10000);
-      if (
-        minimalResp.ok &&
-        !extractSdpResponseError(minimalResp.data, minimalResp.httpCode, minimalResp.rawText) &&
-        minimalResp.data
-      ) {
-        firstPageResp = minimalResp;
-        activeQueryMode = 'minimal';
-      } else if (shouldFallbackQuery(minimalResp)) {
-        const bareResp = await runRequestsPage('bare', 1, 10000);
-        firstPageResp = bareResp;
-        activeQueryMode = 'bare';
-      } else {
-        firstPageResp = minimalResp;
-      }
-    }
-  } catch (err: any) {
-    throw classifySdpConnectionError(err, connector.baseUrl);
-  }
+  let currentPage = Math.max(0, (params.startPage || 1) - 1);
+  let nextStartIndex = Math.max(1, params.startCursorIndex || 1);
+  let totalAvailableInSdp = params.knownTotalAvailable || 0;
+  let hasMore = true;
+  let pausedByTimeBudget = false;
+  let cancelled = false;
+  let pendingBatchBuffer: SdpTicketItem[] = [];
 
-  const firstErr = extractSdpResponseError(
-    firstPageResp.data,
-    firstPageResp.httpCode,
-    firstPageResp.rawText
-  );
-  if (!firstPageResp.ok || firstErr || !firstPageResp.data) {
-    throw buildSdpResponseFailure(
-      firstPageResp,
-      connector.baseUrl,
-      'Failed to load tickets from ManageEngine ServiceDesk Plus',
-      'خطای دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
-      connector.authType
-    );
-  }
-
-  const firstList: any[] = Array.isArray(firstPageResp.data.requests)
-    ? firstPageResp.data.requests
-    : firstPageResp.data.request
-    ? [firstPageResp.data.request]
-    : [];
-  const firstListInfo = firstPageResp.data.list_info || {};
-  totalAvailableInSdp = Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
-
-  let oldestCreatedOnFirstPage: number | null = null;
-  for (const r of firstList) {
-    const rid = String(r?.id ?? r?.workorderid ?? '').trim();
-    if (!rid || seenIds.has(rid)) continue;
-    seenIds.add(rid);
-    rawRequests.push(r);
-    const cMs = parseSdpTimestamp(r?.created_time).ms;
-    if (cMs && (oldestCreatedOnFirstPage === null || cMs < oldestCreatedOnFirstPage)) {
-      oldestCreatedOnFirstPage = cMs;
-    }
-  }
-
-  const isSortedDescByCreated =
+  const isSortedDescByCreated = () =>
     activeQueryMode === 'sorted' ||
     activeQueryMode === 'date_and' ||
     activeQueryMode === 'date_between';
 
-  let hasMore =
-    activeQueryMode !== 'bare' &&
-    (Boolean(firstListInfo.has_more_rows) ||
-      (firstList.length >= pageSize && rawRequests.length < maxTickets));
+  // If starting at Page 1, run progressive query mode & row_count probe
+  if (nextStartIndex === 1) {
+    let firstPageResp: InvokeExternalApiResponse<any>;
+    try {
+      const attemptFirstWithSize = async (mode: QueryMode, rCount: number, tMs: number) =>
+        runPage(mode, 1, rCount, tMs);
 
-  if (
-    isDateBounded &&
-    isSortedDescByCreated &&
-    dateField === 'created' &&
-    minDateMs !== null &&
-    oldestCreatedOnFirstPage !== null &&
-    oldestCreatedOnFirstPage < minDateMs - 86_400_000
-  ) {
-    hasMore = false;
+      if (isDateBounded && dateField === 'created') {
+        firstPageResp = await attemptFirstWithSize('date_and', effectivePageSize, 13_000);
+        if (shouldFallbackQuery(firstPageResp)) {
+          const betweenResp = await attemptFirstWithSize('date_between', effectivePageSize, 11_000);
+          if (
+            betweenResp.ok &&
+            !extractSdpResponseError(betweenResp.data, betweenResp.httpCode, betweenResp.rawText) &&
+            betweenResp.data
+          ) {
+            firstPageResp = betweenResp;
+            activeQueryMode = 'date_between';
+          } else {
+            firstPageResp = await attemptFirstWithSize('sorted', effectivePageSize, 12_000);
+            activeQueryMode = 'sorted';
+          }
+        }
+      } else {
+        firstPageResp = await attemptFirstWithSize('sorted', effectivePageSize, 13_000);
+      }
+
+      if (shouldFallbackQuery(firstPageResp) && effectivePageSize > 100) {
+        effectivePageSize = 100;
+        probeState.maxRowCount = 100;
+        connectorReportProbeCache.set(connectorId, probeState);
+        firstPageResp = await attemptFirstWithSize(activeQueryMode, effectivePageSize, 12_000);
+      }
+
+      if (shouldFallbackQuery(firstPageResp)) {
+        const minimalResp = await attemptFirstWithSize('minimal', effectivePageSize, 10_000);
+        if (
+          minimalResp.ok &&
+          !extractSdpResponseError(minimalResp.data, minimalResp.httpCode, minimalResp.rawText) &&
+          minimalResp.data
+        ) {
+          firstPageResp = minimalResp;
+          activeQueryMode = 'minimal';
+        } else if (shouldFallbackQuery(minimalResp)) {
+          firstPageResp = await attemptFirstWithSize('bare', effectivePageSize, 10_000);
+          activeQueryMode = 'bare';
+        } else {
+          firstPageResp = minimalResp;
+        }
+      }
+    } catch (err: any) {
+      if (err?.message === 'SYNC_CANCELLED') {
+        return {
+          tickets: collected,
+          meta: {
+            totalAvailableInSdp,
+            effectivePageSize,
+            activeQueryMode,
+            currentPage,
+            nextStartIndex,
+            hasMore: true,
+            pausedByTimeBudget: false,
+            cancelled: true,
+            warnings,
+          },
+        };
+      }
+      throw classifySdpConnectionError(err, params.baseUrl || '');
+    }
+
+    const firstErr = extractSdpResponseError(
+      firstPageResp.data,
+      firstPageResp.httpCode,
+      firstPageResp.rawText
+    );
+    if (!firstPageResp.ok || firstErr || !firstPageResp.data) {
+      throw buildSdpResponseFailure(
+        firstPageResp,
+        params.baseUrl || '',
+        'Failed to load tickets from ManageEngine ServiceDesk Plus',
+        'خطای دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
+        params.authType
+      );
+    }
+
+    const firstList: any[] = Array.isArray(firstPageResp.data.requests)
+      ? firstPageResp.data.requests
+      : firstPageResp.data.request
+      ? [firstPageResp.data.request]
+      : [];
+    const firstListInfo = firstPageResp.data.list_info || {};
+    totalAvailableInSdp = Number(firstListInfo.total_count ?? firstList.length) || firstList.length;
+
+    // Detect if SDP silently capped row_count (e.g. asked 200, returned 100 with has_more_rows: true)
+    if (effectivePageSize > 100 && firstList.length > 0 && firstList.length < effectivePageSize && Boolean(firstListInfo.has_more_rows)) {
+      effectivePageSize = firstList.length;
+      if (effectivePageSize <= 100) {
+        probeState.maxRowCount = 100;
+        connectorReportProbeCache.set(connectorId, probeState);
+      }
+    } else if (effectivePageSize === 200 && firstList.length === 200) {
+      probeState.maxRowCount = 200;
+      connectorReportProbeCache.set(connectorId, probeState);
+    }
+
+    let oldestCreatedOnFirstPage: number | null = null;
+    for (const r of firstList) {
+      const tk = normalizeSdpTicket(r);
+      if (!tk.id || seenIds.has(tk.id)) continue;
+      seenIds.add(tk.id);
+      collected.push(tk);
+      pendingBatchBuffer.push(tk);
+      if (tk.createdAtMs && (oldestCreatedOnFirstPage === null || tk.createdAtMs < oldestCreatedOnFirstPage)) {
+        oldestCreatedOnFirstPage = tk.createdAtMs;
+      }
+      if (collected.length >= maxLimit) break;
+    }
+
+    currentPage = 1;
+    nextStartIndex = 1 + firstList.length;
+    hasMore =
+      activeQueryMode !== 'bare' &&
+      firstList.length > 0 &&
+      (Boolean(firstListInfo.has_more_rows) ||
+        (firstList.length >= effectivePageSize && collected.length < maxLimit));
+
+    if (
+      isDateBounded &&
+      isSortedDescByCreated() &&
+      dateField === 'created' &&
+      minDateMs !== null &&
+      oldestCreatedOnFirstPage !== null &&
+      oldestCreatedOnFirstPage < minDateMs - 86_400_000
+    ) {
+      hasMore = false;
+    }
+
+    if (pendingBatchBuffer.length > 0 && params.onBatch) {
+      await params.onBatch(pendingBatchBuffer, {
+        currentPage,
+        nextStartIndex,
+        totalAvailableInSdp,
+        effectivePageSize,
+        totalFetchedSoFar: collected.length,
+      });
+      pendingBatchBuffer = [];
+    }
   }
 
-  const explicitTotalCount = Number(firstListInfo.total_count);
-  const effectiveTotalPages =
-    Number.isFinite(explicitTotalCount) && explicitTotalCount > 0
-      ? Math.min(maxPages, Math.ceil(explicitTotalCount / pageSize))
-      : maxPages;
-  const PAGE_BATCH = maxTickets >= 5000 || isDateBounded ? 6 : 4;
-  const tailReserveMs = maxTickets > 2000 || isDateBounded ? 4500 : 3500;
-  let nextPage = 2;
+  const batchConcurrency = Math.max(1, Math.min(4, params.batchConcurrency ?? 2));
+  const flushEveryPages = Math.max(1, params.flushEveryPages ?? 5);
+  let pagesSinceFlush = 0;
 
-  while (nextPage <= effectiveTotalPages && hasMore && rawRequests.length < maxTickets) {
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs < tailReserveMs) {
-      warnings.push(
-        `Loaded ${rawRequests.length.toLocaleString()} tickets cleanly within the fast-response budget (paused before page ${nextPage} to keep the dashboard responsive).`
-      );
-      truncated = true;
+  while (hasMore && collected.length < maxLimit) {
+    if (params.checkCancelled?.()) {
+      cancelled = true;
+      break;
+    }
+    if (params.timeBudgetMs && Date.now() - startedAt >= params.timeBudgetMs) {
+      pausedByTimeBudget = true;
+      break;
+    }
+    if (totalAvailableInSdp > 0 && nextStartIndex > totalAvailableInSdp) {
+      hasMore = false;
       break;
     }
 
-    const batchPages: number[] = [];
-    for (let b = 0; b < PAGE_BATCH && nextPage <= effectiveTotalPages; b++, nextPage++) {
-      batchPages.push(nextPage);
+    const batchStarts: Array<{ pg: number; startIdx: number }> = [];
+    const remainingCapacity = maxLimit - collected.length;
+    const neededBatches = Math.max(1, Math.ceil(remainingCapacity / Math.max(1, effectivePageSize)));
+    const countInBatch = Math.min(batchConcurrency, neededBatches);
+    for (let b = 0; b < countInBatch; b++) {
+      const candidateStart = nextStartIndex + b * effectivePageSize;
+      if (totalAvailableInSdp > 0 && candidateStart > totalAvailableInSdp) break;
+      batchStarts.push({ pg: currentPage + 1 + b, startIdx: candidateStart });
+    }
+    if (batchStarts.length === 0) {
+      hasMore = false;
+      break;
     }
 
-    const perPageTimeout = Math.min(9000, Math.max(3000, remainingMs - 1500));
-    const batchResults = await Promise.all(
-      batchPages.map(async (pg) => {
-        const startIndex = (pg - 1) * pageSize + 1;
-        try {
-          const pageResp = await runRequestsPage(activeQueryMode, startIndex, perPageTimeout);
-          return { pg, pageResp, err: null as any };
-        } catch (pageErr: any) {
-          return { pg, pageResp: null, err: pageErr };
-        }
-      })
-    );
+    let batchResults: Array<{
+      pg: number;
+      startIdx: number;
+      pageResp: InvokeExternalApiResponse<any> | null;
+      err: any;
+    }>;
 
-    let batchStopped = false;
-    for (const { pg, pageResp, err: pageErr } of batchResults) {
+    try {
+      batchResults = await Promise.all(
+        batchStarts.map(async ({ pg, startIdx }) => {
+          try {
+            const pageResp = await runPage(activeQueryMode, startIdx, effectivePageSize, 14_000);
+            return { pg, startIdx, pageResp, err: null as any };
+          } catch (pageErr: any) {
+            return { pg, startIdx, pageResp: null, err: pageErr };
+          }
+        })
+      );
+    } catch (err: any) {
+      if (err?.message === 'SYNC_CANCELLED') {
+        cancelled = true;
+        break;
+      }
+      throw err;
+    }
+
+    let stopLoop = false;
+    for (const { pg, startIdx, pageResp, err: pageErr } of batchResults) {
+      if (pageErr?.message === 'SYNC_CANCELLED' || params.checkCancelled?.()) {
+        cancelled = true;
+        stopLoop = true;
+        break;
+      }
       if (pageErr) {
         const unwrapped = unwrapNetworkError(pageErr);
-        warnings.push(`Pagination warning on page ${pg}: ${unwrapped.message || 'timeout'}`);
-        batchStopped = true;
+        warnings.push(`Stopped cleanly at page ${pg}: ${unwrapped.message || 'network timeout'}`);
         hasMore = false;
+        stopLoop = true;
         break;
       }
       if (!pageResp || !pageResp.ok || !Array.isArray(pageResp.data?.requests)) {
+        const errMsg = pageResp
+          ? extractSdpResponseError(pageResp.data, pageResp.httpCode, pageResp.rawText)
+          : '';
         warnings.push(
-          `Stopped pagination cleanly at page ${pg} (HTTP ${pageResp?.httpCode ?? 'error'}).`
+          `Stopped cleanly at page ${pg} (HTTP ${pageResp?.httpCode ?? 'error'}${errMsg ? `: ${errMsg}` : ''}).`
         );
-        batchStopped = true;
         hasMore = false;
+        stopLoop = true;
         break;
       }
+
       const rows = pageResp.data.requests;
+      currentPage = pg;
+      nextStartIndex = Math.max(nextStartIndex, startIdx + rows.length);
+      pagesSinceFlush++;
+
       let addedOnPage = 0;
       let pageOldestCreated: number | null = null;
       for (const r of rows) {
-        const rid = String(r?.id ?? r?.workorderid ?? '').trim();
-        if (!rid || seenIds.has(rid)) continue;
-        seenIds.add(rid);
-        rawRequests.push(r);
+        const tk = normalizeSdpTicket(r);
+        if (!tk.id || seenIds.has(tk.id)) continue;
+        seenIds.add(tk.id);
+        collected.push(tk);
+        pendingBatchBuffer.push(tk);
         addedOnPage++;
-        const cMs = parseSdpTimestamp(r?.created_time).ms;
-        if (cMs && (pageOldestCreated === null || cMs < pageOldestCreated)) {
-          pageOldestCreated = cMs;
+        if (tk.createdAtMs && (pageOldestCreated === null || tk.createdAtMs < pageOldestCreated)) {
+          pageOldestCreated = tk.createdAtMs;
         }
-        if (rawRequests.length >= maxTickets) break;
+        if (collected.length >= maxLimit) break;
       }
+
       const pInfo = pageResp.data.list_info || {};
+      if (Number(pInfo.total_count || 0) > totalAvailableInSdp) {
+        totalAvailableInSdp = Number(pInfo.total_count);
+      }
+
       const pageHasMore =
-        addedOnPage > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+        rows.length > 0 &&
+        addedOnPage > 0 &&
+        (Boolean(pInfo.has_more_rows) || rows.length >= effectivePageSize);
+
       if (!pageHasMore) {
         hasMore = false;
-        batchStopped = true;
+        stopLoop = true;
         break;
       }
       if (
         isDateBounded &&
-        isSortedDescByCreated &&
+        isSortedDescByCreated() &&
         dateField === 'created' &&
         minDateMs !== null &&
         pageOldestCreated !== null &&
         pageOldestCreated < minDateMs - 86_400_000
       ) {
         hasMore = false;
-        batchStopped = true;
+        stopLoop = true;
         break;
       }
-      if (rawRequests.length >= maxTickets) {
-        batchStopped = true;
+      if (collected.length >= maxLimit) {
+        stopLoop = true;
         break;
       }
     }
-    if (batchStopped) break;
+
+    if (
+      pendingBatchBuffer.length > 0 &&
+      params.onBatch &&
+      (pagesSinceFlush >= flushEveryPages || stopLoop || !hasMore || collected.length >= maxLimit)
+    ) {
+      await params.onBatch(pendingBatchBuffer, {
+        currentPage,
+        nextStartIndex,
+        totalAvailableInSdp,
+        effectivePageSize,
+        totalFetchedSoFar: collected.length,
+      });
+      pendingBatchBuffer = [];
+      pagesSinceFlush = 0;
+    }
+
+    if (stopLoop) break;
   }
 
-  if (totalAvailableInSdp > rawRequests.length && (!isDateBounded || hasMore)) {
-    truncated = true;
+  if (pendingBatchBuffer.length > 0 && params.onBatch) {
+    await params.onBatch(pendingBatchBuffer, {
+      currentPage,
+      nextStartIndex,
+      totalAvailableInSdp,
+      effectivePageSize,
+      totalFetchedSoFar: collected.length,
+    });
   }
+
+  return {
+    tickets: collected,
+    meta: {
+      totalAvailableInSdp,
+      effectivePageSize,
+      activeQueryMode,
+      currentPage,
+      nextStartIndex,
+      hasMore,
+      pausedByTimeBudget,
+      cancelled,
+      warnings,
+    },
+  };
+}
+
+function buildSdpOverviewPayloadFromTickets(params: {
+  connector: SdpConnectorSummary;
+  ticketsInput: SdpTicketItem[];
+  catalogs: { techs: any[]; statuses: any[]; priorities: any[]; groups: any[] };
+  maxTickets: number;
+  isAllTickets: boolean;
+  isDateBounded: boolean;
+  dateField: 'created' | 'lastResponse';
+  minDateMs: number | null;
+  maxDateMs: number | null;
+  tzOffsetMinutes: number;
+  totalAvailableInSdp: number;
+  truncated: boolean;
+  warnings: string[];
+  startedAt: number;
+  syncProgress?: SdpTicketSyncProgress;
+}): SdpOverviewPayload {
+  const {
+    connector,
+    ticketsInput,
+    catalogs,
+    maxTickets,
+    isAllTickets,
+    isDateBounded,
+    dateField,
+    minDateMs,
+    maxDateMs,
+    tzOffsetMinutes,
+    totalAvailableInSdp,
+    truncated,
+    warnings,
+    startedAt,
+    syncProgress,
+  } = params;
 
   const {
     techs: rawTechs,
     statuses: rawStatuses,
     priorities: rawPriorities,
     groups: rawGroups,
-  } = await fetchSdpCatalogsCached(connector.id, deadlineAt);
+  } = catalogs;
 
-  const normalizedAll = rawRequests.map(normalizeSdpTicket);
   const dateFilteredTickets = isDateBounded
-    ? normalizedAll.filter((tk) => {
+    ? ticketsInput.filter((tk) => {
         const targetMs = dateField === 'lastResponse' ? tk.lastResponseAtMs : tk.createdAtMs;
         if (!targetMs) return false;
         if (minDateMs !== null && targetMs < minDateMs) return false;
         if (maxDateMs !== null && targetMs > maxDateMs) return false;
         return true;
       })
-    : normalizedAll;
+    : ticketsInput;
+
   const tickets = isAllTickets ? dateFilteredTickets : dateFilteredTickets.slice(0, maxTickets);
 
-  // Hydrate tickets from short-lived ticket detail cache first, then do bounded live enrichment
-  // when ManageEngine SDP list view omitted responded_time / last_updated_time on tickets with activity.
+  // Hydrate tickets from short-lived ticket detail cache
   const nowMs = Date.now();
   for (let i = 0; i < tickets.length; i++) {
     const tk = tickets[i];
@@ -1775,118 +2421,6 @@ export async function fetchSdpOverview(params: {
     }
   }
 
-  const remainingForEnrich = deadlineAt - Date.now();
-  if (remainingForEnrich > 3200) {
-    // Prioritize tickets that SDP indicates have conversations/notes or are open without response timestamp
-    const candidatesToEnrich = tickets
-      .map((tk, idx) => ({ tk, idx }))
-      .filter(({ tk }) => !tk.lastResponseAtMs && !tk.lastResponseDisplay && (tk.hasConversation || tk.hasNotes || !tk.status.isClosed))
-      .sort((a, b) => {
-        const scoreA = (a.tk.hasConversation ? 4 : 0) + (a.tk.hasNotes ? 2 : 0) + (!a.tk.status.isClosed ? 1 : 0);
-        const scoreB = (b.tk.hasConversation ? 4 : 0) + (b.tk.hasNotes ? 2 : 0) + (!b.tk.status.isClosed ? 1 : 0);
-        return scoreB - scoreA;
-      })
-      .slice(0, 25);
-
-    if (candidatesToEnrich.length > 0) {
-      const enrichDeadline = Math.min(deadlineAt - 1200, Date.now() + 4200);
-      const CONCURRENCY = 5;
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < candidatesToEnrich.length && Date.now() < enrichDeadline) {
-          const item = candidatesToEnrich[cursor++];
-          if (!item) break;
-          const tk = item.tk;
-          try {
-            const perCallTimeout = Math.min(3500, Math.max(1500, enrichDeadline - Date.now()));
-            if (perCallTimeout < 1200) break;
-
-            // Fetch single request detail (contains responded_time, last_updated_time, approval_status)
-            const detResp = await invokeExternalApiConnector<any>(connector.id, {
-              method: 'GET',
-              relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}`,
-              headers: { Accept: SDP_ACCEPT_HEADER },
-              timeoutMs: perCallTimeout,
-            }).catch(() => null);
-
-            let enriched = detResp?.ok && detResp.data?.request ? normalizeSdpTicket(detResp.data.request) : tk;
-
-            // If ticket still lacks a response timestamp despite having conversations/notes, read latest conversation timestamp
-            if (
-              !enriched.lastResponseAtMs &&
-              !enriched.lastResponseDisplay &&
-              (enriched.hasConversation || tk.hasConversation) &&
-              Date.now() + 1200 < enrichDeadline
-            ) {
-              let convListResp = await invokeExternalApiConnector<any>(connector.id, {
-                method: 'GET',
-                relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
-                query: buildSdpInputQuery({ row_count: 25, start_index: 1 }),
-                headers: { Accept: SDP_ACCEPT_HEADER },
-                timeoutMs: Math.min(3000, Math.max(1200, enrichDeadline - Date.now())),
-              }).catch(() => null);
-
-              if (
-                convListResp &&
-                (!convListResp.ok || !Array.isArray(convListResp.data?.conversations)) &&
-                (convListResp.httpCode === 400 || convListResp.httpCode === 404 || convListResp.httpCode === 406 || convListResp.httpCode === 412)
-              ) {
-                convListResp = await invokeExternalApiConnector<any>(connector.id, {
-                  method: 'GET',
-                  relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
-                  headers: { Accept: SDP_ACCEPT_HEADER },
-                  timeoutMs: Math.min(2500, Math.max(1200, enrichDeadline - Date.now())),
-                }).catch(() => null);
-              }
-
-              const convArr: any[] = Array.isArray(convListResp?.data?.conversations)
-                ? convListResp.data.conversations
-                : [];
-              let bestTs = { iso: null as string | null, ms: null as number | null, display: '' };
-              for (const c of convArr) {
-                const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
-                if (cts.ms && (!bestTs.ms || cts.ms > bestTs.ms)) {
-                  bestTs = cts;
-                } else if (!bestTs.ms && !bestTs.display && cts.display) {
-                  bestTs = cts;
-                }
-              }
-              if (bestTs.ms || bestTs.display) {
-                enriched = {
-                  ...enriched,
-                  lastResponseAt: bestTs.iso,
-                  lastResponseAtMs: bestTs.ms,
-                  lastResponseDisplay: bestTs.display,
-                  lastResponseSource: 'conversations',
-                  hasConversation: true,
-                  hasUnrepliedResponse: false,
-                };
-              }
-            }
-
-            tickets[item.idx] = enriched;
-            ticketEnrichCache.set(`${connector.id}::${tk.id}`, {
-              expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
-              lastResponseAt: enriched.lastResponseAt,
-              lastResponseAtMs: enriched.lastResponseAtMs,
-              lastResponseDisplay: enriched.lastResponseDisplay,
-              lastResponseSource: enriched.lastResponseSource,
-              hasConversation: enriched.hasConversation,
-              hasNotes: enriched.hasNotes,
-              hasUnrepliedResponse: enriched.hasUnrepliedResponse,
-              approvalStatus: enriched.approvalStatus,
-            });
-          } catch {
-            // Non-fatal per-ticket enrichment failure
-          }
-        }
-      };
-
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidatesToEnrich.length) }, () => worker()));
-    }
-  }
-
   // Build Per-Technician Statistics
   const techMap = new Map<
     string,
@@ -1897,7 +2431,6 @@ export async function fetchSdpOverview(params: {
     }
   >();
 
-  // Seed technicians from catalog so even 0-ticket technicians show up in assignment dropdown (stats only keep techs with tickets or catalog? Keep techs with >=1 ticket + Unassigned cleanly, and put full catalog in facets)
   const techEmailLookup = new Map<string, string>();
   for (const rt of rawTechs) {
     const tName = String(rt?.name || '').trim();
@@ -2016,7 +2549,6 @@ export async function fetchSdpOverview(params: {
       return b.total - a.total;
     });
 
-  // Merge catalog facets + observed ticket facets cleanly
   const statusMap = new Map<string, SdpNamedOption>();
   for (const rs of rawStatuses) {
     const name = String(rs?.name || '').trim();
@@ -2107,7 +2639,7 @@ export async function fetchSdpOverview(params: {
     }
   }
 
-  const payload: SdpOverviewPayload = {
+  return {
     connector: {
       id: connector.id,
       name: connector.name,
@@ -2123,7 +2655,11 @@ export async function fetchSdpOverview(params: {
     technicianStats,
     summary: {
       total: tickets.length,
-      active: totalOpen + totalInProgress + totalOnHold + (tickets.length - totalOpen - totalInProgress - totalOnHold - totalResolvedClosed),
+      active:
+        totalOpen +
+        totalInProgress +
+        totalOnHold +
+        (tickets.length - totalOpen - totalInProgress - totalOnHold - totalResolvedClosed),
       open: totalOpen,
       inProgress: totalInProgress,
       onHold: totalOnHold,
@@ -2140,7 +2676,825 @@ export async function fetchSdpOverview(params: {
       groups: Array.from(groupFacetMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
     },
     warnings,
+    ...(syncProgress ? { syncProgress } : {}),
   };
+}
+
+function launchSdpBackgroundTicketSync(params: {
+  connector: SdpConnectorSummary;
+  targetMaxTickets: number;
+  isAllTickets: boolean;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  isDateBounded: boolean;
+  minDateMs: number | null;
+  maxDateMs: number | null;
+  activeQueryMode: 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+  effectivePageSize: number;
+  startPage: number;
+  nextStartIndex: number;
+  initialLoadedCount: number;
+  totalAvailableInSdp: number;
+  seedSeenIds: Set<string>;
+  startedAtMs: number;
+}): SdpActiveTicketSyncJob {
+  const existing = activeSdpTicketSyncJobs.get(params.connector.id);
+  if (existing?.isRunning) {
+    existing.cancelRequested = true;
+  }
+
+  const job: SdpActiveTicketSyncJob = {
+    connectorId: params.connector.id,
+    targetMaxTickets: params.isAllTickets ? -1 : params.targetMaxTickets,
+    dateField: params.dateField,
+    dateRangePreset: params.dateRangePreset,
+    minDateMs: params.minDateMs,
+    maxDateMs: params.maxDateMs,
+    activeQueryMode: params.activeQueryMode,
+    status: 'syncing',
+    isRunning: true,
+    cancelRequested: false,
+    loadedCount: params.initialLoadedCount,
+    totalAvailableInSdp: params.totalAvailableInSdp,
+    currentPage: Math.max(1, params.startPage - 1),
+    effectivePageSize: params.effectivePageSize,
+    nextStartIndex: params.nextStartIndex,
+    cooldownUntilMs: null,
+    startedAtMs: params.startedAtMs,
+    completedAtMs: null,
+    lastError: null,
+    promise: null,
+  };
+  activeSdpTicketSyncJobs.set(params.connector.id, job);
+
+  const runWorker = async () => {
+    try {
+      await upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+        targetMaxTickets: job.targetMaxTickets,
+        status: 'syncing',
+        loadedCount: job.loadedCount,
+        totalAvailableInSdp: job.totalAvailableInSdp,
+        currentPage: job.currentPage,
+        effectivePageSize: job.effectivePageSize,
+        nextStartIndex: job.nextStartIndex,
+        rateLimitPerMin: sdpConnectorRateLimiter.getStats(params.connector.id).effectiveLimitPerMin,
+        cooldownUntilMs: null,
+        syncedSinceMs: params.isDateBounded ? params.minDateMs : null,
+        lastError: null,
+        startedAt: new Date(job.startedAtMs).toISOString(),
+        completedAt: null,
+      });
+
+      const remainingTarget =
+        job.targetMaxTickets <= 0
+          ? -1
+          : Math.max(1, job.targetMaxTickets - params.seedSeenIds.size);
+
+      const res = await runChunkedSdpTicketFetch({
+        connectorId: params.connector.id,
+        baseUrl: params.connector.baseUrl,
+        authType: params.connector.authType,
+        targetMaxTickets: remainingTarget,
+        startPage: params.startPage,
+        startCursorIndex: params.nextStartIndex,
+        initialPageSize: params.effectivePageSize,
+        initialQueryMode: params.activeQueryMode,
+        knownTotalAvailable: params.totalAvailableInSdp,
+        dateField: params.dateField,
+        isDateBounded: params.isDateBounded,
+        minDateMs: params.minDateMs,
+        maxDateMs: params.maxDateMs,
+        batchConcurrency: 2,
+        flushEveryPages: 5,
+        seedSeenIds: params.seedSeenIds,
+        checkCancelled: () => job.cancelRequested || activeSdpTicketSyncJobs.get(params.connector.id) !== job,
+        onCooldownWait: (cooldownUntilMs) => {
+          job.status = 'cooldown';
+          job.cooldownUntilMs = cooldownUntilMs;
+          void upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+            status: 'cooldown',
+            cooldownUntilMs,
+            rateLimitPerMin: sdpConnectorRateLimiter.getStats(params.connector.id).effectiveLimitPerMin,
+          });
+        },
+        onBatch: async (batchTickets, meta) => {
+          job.status = 'syncing';
+          job.cooldownUntilMs = null;
+          job.currentPage = meta.currentPage;
+          job.nextStartIndex = meta.nextStartIndex;
+          job.effectivePageSize = meta.effectivePageSize;
+          if (meta.totalAvailableInSdp > job.totalAvailableInSdp) {
+            job.totalAvailableInSdp = meta.totalAvailableInSdp;
+          }
+          const saved = await upsertManageEngineSdpTicketsCacheInDb(params.connector.id, batchTickets);
+          job.loadedCount = Math.max(saved.totalCached, params.initialLoadedCount + meta.totalFetchedSoFar);
+          await upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+            targetMaxTickets: job.targetMaxTickets,
+            status: 'syncing',
+            loadedCount: job.loadedCount,
+            totalAvailableInSdp: job.totalAvailableInSdp,
+            currentPage: job.currentPage,
+            effectivePageSize: job.effectivePageSize,
+            nextStartIndex: job.nextStartIndex,
+            cooldownUntilMs: null,
+            rateLimitPerMin: sdpConnectorRateLimiter.getStats(params.connector.id).effectiveLimitPerMin,
+          });
+          invalidateSdpOverviewCache(params.connector.id);
+        },
+      });
+
+      const finalTotalCached = await getManageEngineSdpTicketsCacheCountFromDb(params.connector.id);
+      job.loadedCount = Math.max(job.loadedCount, finalTotalCached);
+      if (res.meta.totalAvailableInSdp > job.totalAvailableInSdp) {
+        job.totalAvailableInSdp = res.meta.totalAvailableInSdp;
+      }
+
+      if (res.meta.cancelled || job.cancelRequested) {
+        job.status = 'paused';
+        await upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+          status: 'paused',
+          loadedCount: job.loadedCount,
+          totalAvailableInSdp: job.totalAvailableInSdp,
+          currentPage: res.meta.currentPage,
+          nextStartIndex: res.meta.nextStartIndex,
+          cooldownUntilMs: null,
+        });
+      } else {
+        const stopWarning = res.meta.warnings.find((w) => /Stopped cleanly/i.test(w)) || null;
+        job.status = stopWarning ? 'paused' : 'completed';
+        job.completedAtMs = stopWarning ? null : Date.now();
+        job.lastError = stopWarning;
+        await upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+          targetMaxTickets: job.targetMaxTickets,
+          status: stopWarning ? 'partial' : 'completed',
+          loadedCount: job.loadedCount,
+          totalAvailableInSdp: Math.max(job.totalAvailableInSdp, job.loadedCount),
+          currentPage: res.meta.currentPage,
+          nextStartIndex: res.meta.nextStartIndex,
+          cooldownUntilMs: null,
+          lastError: stopWarning,
+          completedAt: job.completedAtMs ? new Date(job.completedAtMs).toISOString() : null,
+        });
+      }
+      invalidateSdpOverviewCache(params.connector.id);
+    } catch (err: any) {
+      const msg = sanitizeSyncErrorMessage(err?.message || 'Background ticket sync failed');
+      job.status = 'error';
+      job.lastError = msg;
+      await upsertManageEngineSdpTicketSyncStateInDb(params.connector.id, {
+        status: 'error',
+        lastError: msg,
+        cooldownUntilMs: null,
+      }).catch(() => {});
+    } finally {
+      job.isRunning = false;
+    }
+  };
+
+  job.promise = runWorker();
+  return job;
+}
+
+export async function fetchSdpOverview(params: {
+  connectorId: string;
+  maxTickets?: number;
+  forceRefresh?: boolean;
+  forceFullResync?: boolean;
+  tzOffsetMinutes?: number;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+}): Promise<SdpOverviewPayload> {
+  const startedAt = Date.now();
+  const rawMaxTicketsNum = Number(params.maxTickets);
+  const isAllTickets =
+    params.maxTickets === -1 ||
+    String(params.maxTickets ?? '').trim().toLowerCase() === 'all' ||
+    rawMaxTicketsNum === -1 ||
+    rawMaxTicketsNum === 0;
+  const maxTickets = isAllTickets
+    ? 500_000
+    : Math.min(
+        100_000,
+        Math.max(
+          50,
+          Number.isFinite(rawMaxTicketsNum) && rawMaxTicketsNum > 0
+            ? Math.round(rawMaxTicketsNum)
+            : 100
+        )
+      );
+  const dateField: 'created' | 'lastResponse' =
+    params.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+  const dateRangePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || 'all';
+  const { minDateMs, maxDateMs } =
+    dateRangePreset !== 'all'
+      ? resolveReportDateWindow({
+          dateRangePreset,
+          dateFrom: params.dateFrom,
+          dateTo: params.dateTo,
+          clientRangeStartMs: params.clientRangeStartMs,
+          clientRangeEndMs: params.clientRangeEndMs,
+        })
+      : { minDateMs: null, maxDateMs: null };
+  const isDateBounded =
+    dateRangePreset !== 'all' && (minDateMs !== null || maxDateMs !== null);
+  const isDeepRequest = isAllTickets || maxTickets > SDP_INITIAL_SYNC_MAX_TICKETS;
+  const tzOffsetMinutes =
+    typeof params.tzOffsetMinutes === 'number' && Number.isFinite(params.tzOffsetMinutes)
+      ? Math.round(params.tzOffsetMinutes)
+      : new Date().getTimezoneOffset();
+  const cacheKey = `${params.connectorId}::${isAllTickets ? 'all' : maxTickets}::${tzOffsetMinutes}::${dateField}::${dateRangePreset}::${minDateMs || 0}::${maxDateMs || 0}`;
+
+  if (!params.forceRefresh && !params.forceFullResync) {
+    const cached = overviewCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const running = activeSdpTicketSyncJobs.get(params.connectorId);
+      if (running?.isRunning) {
+        return {
+          ...cached.payload,
+          syncProgress: buildSdpSyncProgressSnapshot(params.connectorId, null, 'incremental_sync'),
+        };
+      }
+      return cached.payload;
+    }
+  }
+
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const activeJob = activeSdpTicketSyncJobs.get(connector.id);
+
+  // Case 1: Progressive Background Sync is ALREADY running for this connector
+  if (isDeepRequest && activeJob?.isRunning && !params.forceFullResync) {
+    const needWiderDateRange =
+      activeJob.minDateMs !== null &&
+      (minDateMs === null || minDateMs < activeJob.minDateMs);
+    if (!needWiderDateRange) {
+      if (isAllTickets && activeJob.targetMaxTickets !== -1) {
+        activeJob.targetMaxTickets = -1;
+      } else if (!isAllTickets && activeJob.targetMaxTickets !== -1 && maxTickets > activeJob.targetMaxTickets) {
+        activeJob.targetMaxTickets = maxTickets;
+      }
+
+      // If user explicitly clicked Refresh mid-sync, also refresh page 1 top tickets gently
+      if (params.forceRefresh) {
+        try {
+          const topPage = await runChunkedSdpTicketFetch({
+            connectorId: connector.id,
+            baseUrl: connector.baseUrl,
+            authType: connector.authType,
+            targetMaxTickets: 100,
+            dateField,
+            isDateBounded: false,
+            minDateMs: null,
+            maxDateMs: null,
+            batchConcurrency: 1,
+          });
+          if (topPage.tickets.length > 0) {
+            await upsertManageEngineSdpTicketsCacheInDb(connector.id, topPage.tickets);
+          }
+        } catch {}
+      }
+
+      const [dbSnapshot, catalogs] = await Promise.all([
+        getManageEngineSdpTicketsCacheFromDb(connector.id, {
+          limit: isAllTickets ? undefined : maxTickets * 2,
+        }),
+        fetchSdpCatalogsCached(connector.id, Date.now() + 8_000),
+      ]);
+      const syncProgress = buildSdpSyncProgressSnapshot(connector.id, null, 'incremental_sync');
+      const payload = buildSdpOverviewPayloadFromTickets({
+        connector,
+        ticketsInput: dbSnapshot.tickets as SdpTicketItem[],
+        catalogs,
+        maxTickets,
+        isAllTickets,
+        isDateBounded,
+        dateField,
+        minDateMs,
+        maxDateMs,
+        tzOffsetMinutes,
+        totalAvailableInSdp: Math.max(activeJob.totalAvailableInSdp, dbSnapshot.totalCached),
+        truncated: false,
+        warnings: [],
+        startedAt,
+        syncProgress,
+      });
+      overviewCache.set(cacheKey, {
+        expiresAt: Date.now() + 5_000,
+        payload,
+      });
+      return payload;
+    }
+    // User widened date scope beyond active job -> stop old job cleanly and restart
+    await stopManageEngineSdpTicketSync(connector.id);
+  }
+
+  // Case 2: Deep Request (>1,500 or All) — DB Cache & Progressive Background Chunked Sync
+  if (isDeepRequest) {
+    const syncState = await getManageEngineSdpTicketSyncStateFromDb(connector.id);
+    const dbSnapshot = await getManageEngineSdpTicketsCacheFromDb(connector.id);
+    const lastCompletedMs = syncState.completedAt
+      ? Date.parse(syncState.completedAt)
+      : Date.parse(syncState.updatedAt || '');
+
+    const scopeMatchesDb =
+      syncState.syncedSinceMs === null ||
+      (minDateMs !== null && syncState.syncedSinceMs <= minDateMs);
+    const coverageMatchesDb =
+      syncState.targetMaxTickets === -1 ||
+      (!isAllTickets && syncState.targetMaxTickets >= maxTickets) ||
+      (syncState.totalAvailableInSdp > 0 && dbSnapshot.totalCached >= syncState.totalAvailableInSdp);
+    const dbFreshCompleted =
+      !params.forceFullResync &&
+      syncState.status === 'completed' &&
+      dbSnapshot.totalCached > 0 &&
+      scopeMatchesDb &&
+      coverageMatchesDb;
+
+    // 2a. Fresh DB cache already covers the full requested window -> return immediately (<150ms)
+    if (
+      dbFreshCompleted &&
+      !params.forceRefresh &&
+      Number.isFinite(lastCompletedMs) &&
+      Date.now() - lastCompletedMs < SDP_TICKET_CACHE_FRESH_TTL_MS
+    ) {
+      const catalogs = await fetchSdpCatalogsCached(connector.id, Date.now() + 8_000);
+      const syncProgress = buildSdpSyncProgressSnapshot(connector.id, syncState, 'database_cache');
+      const payload = buildSdpOverviewPayloadFromTickets({
+        connector,
+        ticketsInput: dbSnapshot.tickets as SdpTicketItem[],
+        catalogs,
+        maxTickets,
+        isAllTickets,
+        isDateBounded,
+        dateField,
+        minDateMs,
+        maxDateMs,
+        tzOffsetMinutes,
+        totalAvailableInSdp: Math.max(syncState.totalAvailableInSdp, dbSnapshot.totalCached),
+        truncated: !isAllTickets && Math.max(syncState.totalAvailableInSdp, dbSnapshot.totalCached) > maxTickets,
+        warnings: [],
+        startedAt,
+        syncProgress,
+      });
+      overviewCache.set(cacheKey, {
+        expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+        payload,
+      });
+      return payload;
+    }
+
+    // 2b. DB already holds complete depth, user clicked normal Refresh -> fast incremental top delta refresh
+    if (dbFreshCompleted && params.forceRefresh && !params.forceFullResync) {
+      const existingNewestUpdated = Math.max(
+        0,
+        ...dbSnapshot.tickets.slice(0, 50).map((t: any) => Number(t?.lastUpdatedAtMs || t?.createdAtMs || 0))
+      );
+      const deltaRes = await runChunkedSdpTicketFetch({
+        connectorId: connector.id,
+        baseUrl: connector.baseUrl,
+        authType: connector.authType,
+        targetMaxTickets: 600,
+        dateField: 'created',
+        isDateBounded: false,
+        minDateMs: null,
+        maxDateMs: null,
+        timeBudgetMs: 7_000,
+        batchConcurrency: 2,
+      });
+      if (deltaRes.tickets.length > 0) {
+        await upsertManageEngineSdpTicketsCacheInDb(connector.id, deltaRes.tickets);
+      }
+      const updatedTotalAvail = Math.max(
+        deltaRes.meta.totalAvailableInSdp,
+        syncState.totalAvailableInSdp,
+        dbSnapshot.totalCached
+      );
+      const updatedDb = await getManageEngineSdpTicketsCacheFromDb(connector.id);
+      const nextState = await upsertManageEngineSdpTicketSyncStateInDb(connector.id, {
+        loadedCount: updatedDb.totalCached,
+        totalAvailableInSdp: updatedTotalAvail,
+        completedAt: new Date().toISOString(),
+        lastError: null,
+      });
+      const catalogs = await fetchSdpCatalogsCached(connector.id, Date.now() + 6_000);
+      const syncProgress = buildSdpSyncProgressSnapshot(connector.id, nextState, 'incremental_sync');
+      const payload = buildSdpOverviewPayloadFromTickets({
+        connector,
+        ticketsInput: updatedDb.tickets as SdpTicketItem[],
+        catalogs,
+        maxTickets,
+        isAllTickets,
+        isDateBounded,
+        dateField,
+        minDateMs,
+        maxDateMs,
+        tzOffsetMinutes,
+        totalAvailableInSdp: updatedTotalAvail,
+        truncated: !isAllTickets && updatedTotalAvail > maxTickets,
+        warnings: existingNewestUpdated > 0 ? [] : deltaRes.meta.warnings,
+        startedAt,
+        syncProgress,
+      });
+      overviewCache.set(cacheKey, {
+        expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+        payload,
+      });
+      return payload;
+    }
+
+    // 2c. Resume paused/partial DB sync cleanly OR start initial paced chunk and hand off to background worker!
+    if (
+      !params.forceFullResync &&
+      !params.forceRefresh &&
+      (syncState.status === 'paused' || syncState.status === 'partial') &&
+      syncState.nextStartIndex > 1 &&
+      scopeMatchesDb &&
+      dbSnapshot.totalCached > 0
+    ) {
+      const seedSeenIds = new Set<string>();
+      for (const tk of dbSnapshot.tickets as SdpTicketItem[]) {
+        if (tk?.id) seedSeenIds.add(tk.id);
+      }
+      const resumePageSize = syncState.effectivePageSize === 200 ? 200 : 100;
+      const safeResumeCursor = Math.max(1, syncState.nextStartIndex - resumePageSize);
+      const safeResumePage = Math.max(1, Math.floor((safeResumeCursor - 1) / resumePageSize) + 1);
+      const totalAvail = Math.max(syncState.totalAvailableInSdp, dbSnapshot.totalCached);
+      const needMoreToTarget =
+        (isAllTickets || dbSnapshot.totalCached < maxTickets) &&
+        (totalAvail === 0 || safeResumeCursor <= totalAvail);
+
+      if (needMoreToTarget) {
+        // Refresh page 1 gently so newest tickets appear immediately
+        try {
+          const topRes = await runChunkedSdpTicketFetch({
+            connectorId: connector.id,
+            baseUrl: connector.baseUrl,
+            authType: connector.authType,
+            targetMaxTickets: resumePageSize,
+            dateField: 'created',
+            isDateBounded: false,
+            minDateMs: null,
+            maxDateMs: null,
+            timeBudgetMs: 4_000,
+            batchConcurrency: 1,
+          });
+          if (topRes.tickets.length > 0) {
+            await upsertManageEngineSdpTicketsCacheInDb(connector.id, topRes.tickets);
+            for (const tk of topRes.tickets) {
+              if (tk?.id) seedSeenIds.add(tk.id);
+            }
+          }
+        } catch {}
+
+        launchSdpBackgroundTicketSync({
+          connector,
+          targetMaxTickets: isAllTickets ? -1 : maxTickets,
+          isAllTickets,
+          dateField,
+          dateRangePreset,
+          isDateBounded,
+          minDateMs,
+          maxDateMs,
+          activeQueryMode: isDateBounded && dateField === 'created' ? 'date_and' : 'sorted',
+          effectivePageSize: resumePageSize,
+          startPage: safeResumePage,
+          nextStartIndex: safeResumeCursor,
+          initialLoadedCount: dbSnapshot.totalCached,
+          totalAvailableInSdp: totalAvail,
+          seedSeenIds,
+          startedAtMs: syncState.startedAt ? Date.parse(syncState.startedAt) || startedAt : startedAt,
+        });
+
+        const [refreshedDb, catalogs] = await Promise.all([
+          getManageEngineSdpTicketsCacheFromDb(connector.id),
+          fetchSdpCatalogsCached(connector.id, Date.now() + 6_000),
+        ]);
+        const syncProgress = buildSdpSyncProgressSnapshot(connector.id, null, 'incremental_sync');
+        const payload = buildSdpOverviewPayloadFromTickets({
+          connector,
+          ticketsInput: refreshedDb.tickets as SdpTicketItem[],
+          catalogs,
+          maxTickets,
+          isAllTickets,
+          isDateBounded,
+          dateField,
+          minDateMs,
+          maxDateMs,
+          tzOffsetMinutes,
+          totalAvailableInSdp: totalAvail,
+          truncated: false,
+          warnings: [],
+          startedAt,
+          syncProgress,
+        });
+        overviewCache.set(cacheKey, {
+          expiresAt: Date.now() + 5_000,
+          payload,
+        });
+        return payload;
+      }
+    }
+
+    const initialBudget = Math.min(SDP_INITIAL_SYNC_RESPONSE_BUDGET_MS, 9_500);
+    const seedSeenIds = new Set<string>();
+    const initialRes = await runChunkedSdpTicketFetch({
+      connectorId: connector.id,
+      baseUrl: connector.baseUrl,
+      authType: connector.authType,
+      targetMaxTickets: isAllTickets ? -1 : maxTickets,
+      dateField,
+      isDateBounded,
+      minDateMs,
+      maxDateMs,
+      timeBudgetMs: initialBudget,
+      batchConcurrency: 2,
+      flushEveryPages: 4,
+      seedSeenIds,
+    });
+
+    for (const tk of initialRes.tickets) {
+      if (tk.id) seedSeenIds.add(tk.id);
+    }
+    if (initialRes.tickets.length > 0) {
+      await upsertManageEngineSdpTicketsCacheInDb(connector.id, initialRes.tickets);
+    }
+
+    const totalAvail = Math.max(initialRes.meta.totalAvailableInSdp, initialRes.tickets.length);
+    const needMoreInBg =
+      initialRes.meta.hasMore &&
+      (isAllTickets || initialRes.tickets.length < maxTickets) &&
+      (totalAvail === 0 || initialRes.meta.nextStartIndex <= totalAvail);
+
+    const catalogs = await fetchSdpCatalogsCached(connector.id, Date.now() + 6_000);
+
+    if (needMoreInBg) {
+      launchSdpBackgroundTicketSync({
+        connector,
+        targetMaxTickets: isAllTickets ? -1 : maxTickets,
+        isAllTickets,
+        dateField,
+        dateRangePreset,
+        isDateBounded,
+        minDateMs,
+        maxDateMs,
+        activeQueryMode: initialRes.meta.activeQueryMode,
+        effectivePageSize: initialRes.meta.effectivePageSize,
+        startPage: initialRes.meta.currentPage + 1,
+        nextStartIndex: initialRes.meta.nextStartIndex,
+        initialLoadedCount: initialRes.tickets.length,
+        totalAvailableInSdp: totalAvail,
+        seedSeenIds,
+        startedAtMs: startedAt,
+      });
+
+      const mergedDb = await getManageEngineSdpTicketsCacheFromDb(connector.id);
+      const mergedTickets =
+        mergedDb.tickets.length >= initialRes.tickets.length
+          ? (mergedDb.tickets as SdpTicketItem[])
+          : initialRes.tickets;
+      const syncProgress = buildSdpSyncProgressSnapshot(connector.id, null, 'incremental_sync');
+      const payload = buildSdpOverviewPayloadFromTickets({
+        connector,
+        ticketsInput: mergedTickets,
+        catalogs,
+        maxTickets,
+        isAllTickets,
+        isDateBounded,
+        dateField,
+        minDateMs,
+        maxDateMs,
+        tzOffsetMinutes,
+        totalAvailableInSdp: totalAvail,
+        truncated: false,
+        warnings: [],
+        startedAt,
+        syncProgress,
+      });
+      overviewCache.set(cacheKey, {
+        expiresAt: Date.now() + 5_000,
+        payload,
+      });
+      return payload;
+    }
+
+    // Completed all pages within the initial response budget!
+    const doneState = await upsertManageEngineSdpTicketSyncStateInDb(connector.id, {
+      targetMaxTickets: isAllTickets ? -1 : maxTickets,
+      status: 'completed',
+      loadedCount: initialRes.tickets.length,
+      totalAvailableInSdp: totalAvail,
+      currentPage: initialRes.meta.currentPage,
+      effectivePageSize: initialRes.meta.effectivePageSize,
+      nextStartIndex: initialRes.meta.nextStartIndex,
+      cooldownUntilMs: null,
+      syncedSinceMs: isDateBounded ? minDateMs : null,
+      lastError: null,
+      startedAt: new Date(startedAt).toISOString(),
+      completedAt: new Date().toISOString(),
+    });
+    const syncProgress = buildSdpSyncProgressSnapshot(connector.id, doneState, 'live_sdp');
+    const payload = buildSdpOverviewPayloadFromTickets({
+      connector,
+      ticketsInput: initialRes.tickets,
+      catalogs,
+      maxTickets,
+      isAllTickets,
+      isDateBounded,
+      dateField,
+      minDateMs,
+      maxDateMs,
+      tzOffsetMinutes,
+      totalAvailableInSdp: totalAvail,
+      truncated: totalAvail > initialRes.tickets.length && initialRes.meta.hasMore && !isAllTickets,
+      warnings: initialRes.meta.warnings,
+      startedAt,
+      syncProgress,
+    });
+    overviewCache.set(cacheKey, {
+      expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+      payload,
+    });
+    return payload;
+  }
+
+  // Case 3: Standard Fast Query (<= 1,500 tickets) — immediate synchronous paced load
+  const OVERALL_DEADLINE_MS = isDateBounded || maxTickets > 1_000 ? 45_000 : 25_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+  const res = await runChunkedSdpTicketFetch({
+    connectorId: connector.id,
+    baseUrl: connector.baseUrl,
+    authType: connector.authType,
+    targetMaxTickets: maxTickets,
+    dateField,
+    isDateBounded,
+    minDateMs,
+    maxDateMs,
+    timeBudgetMs: OVERALL_DEADLINE_MS - 4_500,
+    batchConcurrency: maxTickets >= 1000 ? 3 : 2,
+  });
+
+  if (res.tickets.length > 0) {
+    void upsertManageEngineSdpTicketsCacheInDb(connector.id, res.tickets).catch(() => {});
+  }
+
+  const catalogs = await fetchSdpCatalogsCached(connector.id, deadlineAt);
+  const tickets = res.tickets.slice(0, maxTickets);
+
+  // Bounded live enrichment for tickets lacking responded_time / last_updated_time on small fast views
+  const remainingForEnrich = deadlineAt - Date.now();
+  if (remainingForEnrich > 3200) {
+    const candidatesToEnrich = tickets
+      .map((tk, idx) => ({ tk, idx }))
+      .filter(({ tk }) => !tk.lastResponseAtMs && !tk.lastResponseDisplay && (tk.hasConversation || tk.hasNotes || !tk.status.isClosed))
+      .sort((a, b) => {
+        const scoreA = (a.tk.hasConversation ? 4 : 0) + (a.tk.hasNotes ? 2 : 0) + (!a.tk.status.isClosed ? 1 : 0);
+        const scoreB = (b.tk.hasConversation ? 4 : 0) + (b.tk.hasNotes ? 2 : 0) + (!b.tk.status.isClosed ? 1 : 0);
+        return scoreB - scoreA;
+      })
+      .slice(0, 20);
+
+    if (candidatesToEnrich.length > 0) {
+      const enrichDeadline = Math.min(deadlineAt - 1200, Date.now() + 4200);
+      const CONCURRENCY = 3;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < candidatesToEnrich.length && Date.now() < enrichDeadline) {
+          const item = candidatesToEnrich[cursor++];
+          if (!item) break;
+          const tk = item.tk;
+          try {
+            const perCallTimeout = Math.min(3500, Math.max(1500, enrichDeadline - Date.now()));
+            if (perCallTimeout < 1200) break;
+
+            const detResp = await invokeSdpApiPaced<any>(
+              connector.id,
+              {
+                method: 'GET',
+                relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}`,
+                headers: { Accept: SDP_ACCEPT_HEADER },
+                timeoutMs: perCallTimeout,
+              },
+              { maxRetries: 1 }
+            ).catch(() => null);
+
+            let enriched = detResp?.ok && detResp.data?.request ? normalizeSdpTicket(detResp.data.request) : tk;
+
+            if (
+              !enriched.lastResponseAtMs &&
+              !enriched.lastResponseDisplay &&
+              (enriched.hasConversation || tk.hasConversation) &&
+              Date.now() + 1200 < enrichDeadline
+            ) {
+              let convListResp = await invokeSdpApiPaced<any>(
+                connector.id,
+                {
+                  method: 'GET',
+                  relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+                  query: buildSdpInputQuery({ row_count: 25, start_index: 1 }),
+                  headers: { Accept: SDP_ACCEPT_HEADER },
+                  timeoutMs: Math.min(3000, Math.max(1200, enrichDeadline - Date.now())),
+                },
+                { maxRetries: 1 }
+              ).catch(() => null);
+
+              if (
+                convListResp &&
+                (!convListResp.ok || !Array.isArray(convListResp.data?.conversations)) &&
+                (convListResp.httpCode === 400 || convListResp.httpCode === 404 || convListResp.httpCode === 406 || convListResp.httpCode === 412)
+              ) {
+                convListResp = await invokeSdpApiPaced<any>(
+                  connector.id,
+                  {
+                    method: 'GET',
+                    relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+                    headers: { Accept: SDP_ACCEPT_HEADER },
+                    timeoutMs: Math.min(2500, Math.max(1200, enrichDeadline - Date.now())),
+                  },
+                  { maxRetries: 1 }
+                ).catch(() => null);
+              }
+
+              const convArr: any[] = Array.isArray(convListResp?.data?.conversations)
+                ? convListResp.data.conversations
+                : [];
+              let bestTs = { iso: null as string | null, ms: null as number | null, display: '' };
+              for (const c of convArr) {
+                const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+                if (cts.ms && (!bestTs.ms || cts.ms > bestTs.ms)) {
+                  bestTs = cts;
+                } else if (!bestTs.ms && !bestTs.display && cts.display) {
+                  bestTs = cts;
+                }
+              }
+              if (bestTs.ms || bestTs.display) {
+                enriched = {
+                  ...enriched,
+                  lastResponseAt: bestTs.iso,
+                  lastResponseAtMs: bestTs.ms,
+                  lastResponseDisplay: bestTs.display,
+                  lastResponseSource: 'conversations',
+                  hasConversation: true,
+                  hasUnrepliedResponse: false,
+                };
+              }
+            }
+
+            tickets[item.idx] = enriched;
+            ticketEnrichCache.set(`${connector.id}::${tk.id}`, {
+              expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
+              lastResponseAt: enriched.lastResponseAt,
+              lastResponseAtMs: enriched.lastResponseAtMs,
+              lastResponseDisplay: enriched.lastResponseDisplay,
+              lastResponseSource: enriched.lastResponseSource,
+              hasConversation: enriched.hasConversation,
+              hasNotes: enriched.hasNotes,
+              hasUnrepliedResponse: enriched.hasUnrepliedResponse,
+              approvalStatus: enriched.approvalStatus,
+            });
+          } catch {
+            // Non-fatal per-ticket enrichment failure
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidatesToEnrich.length) }, () => worker()));
+    }
+  }
+
+  const totalAvail = res.meta.totalAvailableInSdp;
+  const truncated =
+    Boolean(res.meta.pausedByTimeBudget) ||
+    (totalAvail > tickets.length && (!isDateBounded || res.meta.hasMore));
+
+  const payload = buildSdpOverviewPayloadFromTickets({
+    connector,
+    ticketsInput: tickets,
+    catalogs,
+    maxTickets,
+    isAllTickets,
+    isDateBounded,
+    dateField,
+    minDateMs,
+    maxDateMs,
+    tzOffsetMinutes,
+    totalAvailableInSdp: totalAvail,
+    truncated,
+    warnings: res.meta.warnings,
+    startedAt,
+  });
 
   overviewCache.set(cacheKey, {
     expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
@@ -3593,7 +4947,7 @@ export async function fetchSdpDepartmentInvolvementReport(params: {
           start_index: startIndex,
         });
       }
-      return invokeExternalApiConnector<any>(connector.id, {
+      return invokeSdpApiPaced<any>(connector.id, {
         method: 'GET',
         relativePath: '/api/v3/requests',
         ...(query ? { query } : {}),
@@ -9727,7 +11081,7 @@ export async function fetchSdpTicketsReport(params: {
         });
       }
 
-      return invokeExternalApiConnector<any>(connector.id, {
+      return invokeSdpApiPaced<any>(connector.id, {
         method: 'GET',
         relativePath: '/api/v3/requests',
         ...(query ? { query } : {}),
@@ -9840,7 +11194,7 @@ export async function fetchSdpTicketsReport(params: {
     // Fetch subsequent pages in parallel batches for fast full date-window / high-limit coverage
     const SCAN_STOP_AT =
       startedAt + (isDateBounded || isUnlimitedScan || maxScanTickets > 5_000 ? 68_000 : 16_000);
-    const PAGE_BATCH = isUnlimitedScan || maxScanTickets >= 5_000 ? 6 : 3;
+    const PAGE_BATCH = isUnlimitedScan || maxScanTickets >= 5_000 ? 3 : 2;
     let nextPage = 2;
 
     while (nextPage <= maxPages && hasMore && rawRequests.length < maxScanTickets) {
@@ -12025,7 +13379,7 @@ export async function fetchSdpCompetitiveDataset(params: {
             })
           : undefined;
 
-      return invokeExternalApiConnector<any>(connector.id, {
+      return invokeSdpApiPaced<any>(connector.id, {
         method: 'GET',
         relativePath: '/api/v3/requests',
         ...(query ? { query } : {}),

@@ -5,8 +5,11 @@ import {
   BarChart3,
   Bookmark,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Database,
   Download,
   Filter,
   FolderKanban,
@@ -14,7 +17,9 @@ import {
   Layers,
   Loader2,
   MessageSquare,
+  Pause,
   Pin,
+  Play,
   Plus,
   Printer,
   RefreshCw,
@@ -34,7 +39,10 @@ import {
   fetchManageEngineSdpConnectors,
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
+  fetchManageEngineSdpTicketSyncStatus,
   saveManageEngineSdpPreferences,
+  startManageEngineSdpTicketSync,
+  stopManageEngineSdpTicketSync,
 } from '../services/api';
 import {
   AccessPolicy,
@@ -46,6 +54,7 @@ import {
   SdpRowAlertTimeUnit,
   SdpTechnicianStat,
   SdpTicketItem,
+  SdpTicketSyncProgress,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
@@ -244,12 +253,17 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const [overview, setOverview] = useState<SdpOverviewPayload | null>(() => sessionBucket.overview);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncActionBusy, setSyncActionBusy] = useState<'start' | 'stop' | 'full' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const isEnRef = useRef(isEn);
   isEnRef.current = isEn;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
   const loadedOverviewKeyRef = useRef<string | null>(sessionBucket.loadedOverviewKey);
+  const lastSyncOverviewPullRef = useRef<{ count: number; atMs: number }>({
+    count: 0,
+    atMs: 0,
+  });
 
   // UI View States
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>(
@@ -546,6 +560,123 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     }, prefs.refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
   }, [activeConnectorId, prefs.refreshIntervalSec, loadOverview]);
+
+  const loadOverviewRef = useRef(loadOverview);
+  loadOverviewRef.current = loadOverview;
+
+  const isBgTicketSyncing = Boolean(overview?.syncProgress?.isSyncing);
+
+  // Live polling while ManageEngine SDP background chunked sync is active
+  useEffect(() => {
+    if (!activeConnectorId || !isBgTicketSyncing) return;
+    let cancelled = false;
+
+    const pollTick = async () => {
+      try {
+        const res = await fetchManageEngineSdpTicketSyncStatus(activeConnectorId);
+        if (cancelled || !res?.syncProgress) return;
+        const nextProg = res.syncProgress;
+
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                syncProgress: nextProg,
+                totalAvailableInSdp: Math.max(
+                  prev.totalAvailableInSdp,
+                  nextProg.totalAvailableInSdp || 0
+                ),
+              }
+            : prev
+        );
+
+        const nowMs = Date.now();
+        const prevPull = lastSyncOverviewPullRef.current;
+        const deltaLoaded = nextProg.loadedCount - prevPull.count;
+        const enoughGrowth = deltaLoaded >= 500 || (deltaLoaded >= 100 && nowMs - prevPull.atMs >= 8_000);
+
+        if (!nextProg.isSyncing) {
+          lastSyncOverviewPullRef.current = { count: nextProg.loadedCount, atMs: nowMs };
+          void loadOverviewRef.current({ force: false, silent: true });
+        } else if (enoughGrowth && nowMs - prevPull.atMs >= 4_000) {
+          lastSyncOverviewPullRef.current = { count: nextProg.loadedCount, atMs: nowMs };
+          void loadOverviewRef.current({ force: false, silent: true });
+        }
+      } catch {
+        // Silently retry on next polling tick
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollTick();
+    }, 2_500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [activeConnectorId, isBgTicketSyncing]);
+
+  const handlePauseTicketSync = useCallback(async () => {
+    if (!activeConnectorId || syncActionBusy) return;
+    setSyncActionBusy('stop');
+    try {
+      const res = await stopManageEngineSdpTicketSync(activeConnectorId);
+      setOverview((prev) => (prev ? { ...prev, syncProgress: res.syncProgress } : prev));
+      void loadOverviewRef.current({ force: false, silent: true });
+    } catch (err: any) {
+      setErrorMsg(
+        isEnRef.current
+          ? err?.message || 'Failed to pause background ticket sync.'
+          : err?.errorFa || err?.message || 'خطا در توقف موقت همگام‌سازی تیکت‌ها.'
+      );
+    } finally {
+      setSyncActionBusy(null);
+    }
+  }, [activeConnectorId, syncActionBusy]);
+
+  const handleStartTicketSync = useCallback(
+    async (fullResync: boolean) => {
+      if (!activeConnectorId || syncActionBusy) return;
+      setSyncActionBusy(fullResync ? 'full' : 'start');
+      setErrorMsg(null);
+      try {
+        const { dateField, dateRangePreset, dateFrom, dateTo } = prefs.activeFilters;
+        const { minDateMs, maxDateMs } =
+          dateRangePreset !== 'all'
+            ? computeClientDateBounds({ dateRangePreset, dateFrom, dateTo })
+            : { minDateMs: null, maxDateMs: null };
+        const res = await startManageEngineSdpTicketSync({
+          connectorId: activeConnectorId,
+          maxTickets: prefs.maxTickets,
+          fullResync,
+          dateField,
+          dateRangePreset,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          clientRangeStartMs: minDateMs,
+          clientRangeEndMs: maxDateMs,
+        });
+        lastSyncOverviewPullRef.current = {
+          count: res.syncProgress?.loadedCount || 0,
+          atMs: Date.now(),
+        };
+        setOverview((prev) => (prev ? { ...prev, syncProgress: res.syncProgress } : prev));
+        if (!res.syncProgress?.isSyncing) {
+          void loadOverviewRef.current({ force: false, silent: true });
+        }
+      } catch (err: any) {
+        setErrorMsg(
+          isEnRef.current
+            ? err?.message || 'Failed to start background ticket sync.'
+            : err?.errorFa || err?.message || 'خطا در آغاز همگام‌سازی پس‌زمینه تیکت‌ها.'
+        );
+      } finally {
+        setSyncActionBusy(null);
+      }
+    },
+    [activeConnectorId, prefs.maxTickets, prefs.activeFilters, syncActionBusy]
+  );
 
 
   // Build facet option lists with live ticket counts
@@ -1389,6 +1520,258 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       {/* Main Content once overview is available */}
       {overview && (
         <>
+          {/* Progressive Rate-Limited Background Ticket Sync Status Banner */}
+          {(() => {
+            const sp: SdpTicketSyncProgress | undefined = overview.syncProgress;
+            if (!sp) return null;
+            const isDeepDepth = prefs.maxTickets === -1 || prefs.maxTickets > 1500;
+            const shouldShowBanner =
+              sp.isSyncing ||
+              sp.status === 'cooldown' ||
+              sp.status === 'paused' ||
+              sp.status === 'partial' ||
+              sp.status === 'error' ||
+              isDeepDepth;
+            if (!shouldShowBanner) return null;
+
+            const denominator =
+              sp.targetCount > 0
+                ? sp.totalAvailableInSdp > 0
+                  ? Math.min(sp.targetCount, sp.totalAvailableInSdp)
+                  : sp.targetCount
+                : sp.totalAvailableInSdp > 0
+                ? sp.totalAvailableInSdp
+                : sp.loadedCount;
+            const pct =
+              denominator > 0
+                ? Math.min(100, Math.max(sp.isSyncing ? 2 : 0, Math.round((sp.loadedCount / denominator) * 100)))
+                : sp.status === 'completed'
+                ? 100
+                : 0;
+
+            const isCooldown = sp.status === 'cooldown' || (sp.cooldownRemainingSec ?? 0) > 0;
+            const formatEta = (sec: number | null) => {
+              if (!sec || sec <= 0) return null;
+              const mins = Math.floor(sec / 60);
+              const remSec = sec % 60;
+              if (mins >= 60) {
+                const hrs = Math.floor(mins / 60);
+                const remMin = mins % 60;
+                return isEn ? `~${hrs}h ${remMin}m left` : `حدود ${hrs} ساعت و ${remMin} دقیقه باقیمانده`;
+              }
+              if (mins > 0) {
+                return isEn ? `~${mins}m ${remSec}s left` : `حدود ${mins} دقیقه و ${remSec} ثانیه باقیمانده`;
+              }
+              return isEn ? `~${remSec}s left` : `حدود ${remSec} ثانیه باقیمانده`;
+            };
+            const etaLabel = formatEta(sp.etaSeconds);
+
+            const bannerTone = isCooldown
+              ? isLightMode
+                ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                : 'bg-amber-950/35 border-amber-500/40 text-amber-100'
+              : sp.status === 'error'
+              ? isLightMode
+                ? 'bg-rose-50/90 border-rose-300 text-rose-950'
+                : 'bg-rose-950/35 border-rose-500/40 text-rose-100'
+              : sp.isSyncing
+              ? isLightMode
+                ? 'bg-teal-50/85 border-teal-300 text-slate-900'
+                : 'bg-teal-950/30 border-teal-500/35 text-slate-100'
+              : sp.status === 'paused' || sp.status === 'partial'
+              ? isLightMode
+                ? 'bg-sky-50/90 border-sky-300 text-slate-900'
+                : 'bg-sky-950/30 border-sky-500/35 text-slate-100'
+              : isLightMode
+              ? 'bg-emerald-50/75 border-emerald-200 text-slate-900'
+              : 'bg-slate-900/90 border-emerald-500/30 text-slate-100';
+
+            const statusTitle = isCooldown
+              ? isEn
+                ? `Rate-Limit Cooldown — Auto-resuming in ${sp.cooldownRemainingSec}s`
+                : `وقفه محافظتی محدودیت درخواست — ادامه خودکار تا ${sp.cooldownRemainingSec} ثانیه دیگر`
+              : sp.isSyncing
+              ? isEn
+                ? 'Progressive Chunked Ticket Sync Active'
+                : 'در حال دریافت تدریجی و کنترل‌شده تیکت‌ها در پس‌زمینه'
+              : sp.status === 'paused' || sp.status === 'partial'
+              ? isEn
+                ? 'Ticket Sync Paused (Saved Progress Preserved)'
+                : 'دریافت تدریجی متوقف شده (پیشرفت در دیتابیس ذخیره شد)'
+              : sp.status === 'error'
+              ? isEn
+                ? 'Background Ticket Sync Interrupted'
+                : 'همگام‌سازی پس‌زمینه با وقفه مواجه شد'
+              : isEn
+              ? 'Deep Ticket Cache Synced'
+              : 'کش کامل تیکت‌ها در پایگاه‌داده آماده است';
+
+            const sourceLabel =
+              sp.dataSource === 'database_cache'
+                ? isEn
+                  ? 'DB Cache'
+                  : 'کش پایگاه‌داده'
+                : sp.dataSource === 'incremental_sync'
+                ? isEn
+                  ? 'Streaming + DB'
+                  : 'دریافت تدریجی + DB'
+                : isEn
+                ? 'Live API'
+                : 'API زنده';
+
+            return (
+              <div className={`rounded-xl border px-4 py-3 space-y-2.5 ${bannerTone}`}>
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                    <div className="shrink-0 mt-0.5 sm:mt-0">
+                      {isCooldown ? (
+                        <Clock className="w-4 h-4 text-amber-500 animate-pulse" />
+                      ) : sp.isSyncing ? (
+                        <Loader2 className="w-4 h-4 text-teal-500 animate-spin" />
+                      ) : sp.status === 'error' ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-500" />
+                      ) : sp.status === 'paused' || sp.status === 'partial' ? (
+                        <Pause className="w-4 h-4 text-sky-500" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                        <span>{statusTitle}</span>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={
+                            isEn
+                              ? 'Rate-Limited Chunked Ticket Sync'
+                              : 'معماری دریافت تدریجی و محدودسازی نرخ درخواست (Rate-Limit Aware)'
+                          }
+                          infoWhatEn="A background pagination engine that fetches 10,000+ or all ManageEngine ServiceDesk Plus tickets in smooth, rate-controlled batches and persists them in PostgreSQL."
+                          infoWhatFa="موتور دریافت صفحه‌به‌صفحه در پس‌زمینه که بیش از ۱۰٬۰۰۰ یا کل تیکت‌های ManageEngine ServiceDesk Plus را در بسته‌های کنترل‌شده دریافت و در پایگاه‌داده PostgreSQL ذخیره می‌کند."
+                          infoWhyEn="ManageEngine SDP caps API bursts (~180 requests/min). Smooth pacing (≤150 req/min), adaptive 200/100 page sizing, and automatic HTTP 429 cooldown prevent rate-limit lockouts and UI timeouts."
+                          infoWhyFa="سرور ManageEngine SDP حدود ۱۸۰ درخواست در دقیقه محدودیت دارد. کنترل نرم سرعت (حداکثر ۱۵۰ درخواست در دقیقه)، تنظیم خودکار سایز صفحه (۲۰۰ یا ۱۰۰ تیکت) و وقفه خودکار در خطای 429 مانع خطای بودجه یا بلاک شدن پنل می‌شود."
+                          infoExampleEn="Select 20,000, 100,000, or All Tickets: the initial batch displays within seconds while the remaining history streams safely across minute windows."
+                          infoExampleFa="با انتخاب ۲۰٬۰۰۰، ۱۰۰٬۰۰۰ یا همه تیکت‌ها، دسته اول بلافاصله نمایش داده شده و مابقی صفحات بدون وقفه در بازه‌های دقیقه‌ای بعدی تکمیل می‌شوند."
+                        />
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono ${
+                            isLightMode
+                              ? 'bg-white/80 border border-slate-300 text-slate-700'
+                              : 'bg-slate-900/80 border border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          <Database className="w-3 h-3 text-teal-500" />
+                          {sourceLabel}
+                        </span>
+                      </div>
+                      <div className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums ${textMuted}`}>
+                        <span>
+                          {sp.loadedCount.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
+                          {denominator > 0
+                            ? ` / ${denominator.toLocaleString(isEn ? 'en-US' : 'fa-IR')} (${pct}%)`
+                            : ''}
+                        </span>
+                        <span>
+                          {isEn
+                            ? `Page ${sp.currentPage} · ${sp.effectivePageSize} rows/req`
+                            : `صفحه ${sp.currentPage.toLocaleString('fa-IR')} · ${sp.effectivePageSize.toLocaleString('fa-IR')} تیکت/درخواست`}
+                        </span>
+                        <span>
+                          {isEn
+                            ? `Rate ${sp.requestsLastMinute}/${sp.rateLimitPerMin} req/min`
+                            : `سرعت ${sp.requestsLastMinute.toLocaleString('fa-IR')}/${sp.rateLimitPerMin.toLocaleString('fa-IR')} req/min`}
+                        </span>
+                        {etaLabel && <span>{etaLabel}</span>}
+                      </div>
+                      {sp.lastError && sp.status === 'error' && (
+                        <div className="mt-1 text-[11px] text-rose-500 break-words">
+                          {sp.lastError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {sp.isSyncing ? (
+                      <button
+                        type="button"
+                        onClick={() => void handlePauseTicketSync()}
+                        disabled={syncActionBusy !== null}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                          isLightMode
+                            ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                        }`}
+                      >
+                        {syncActionBusy === 'stop' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5 text-amber-500" />
+                        )}
+                        <span>{isEn ? 'Pause Sync' : 'توقف موقت'}</span>
+                      </button>
+                    ) : (sp.status === 'paused' || sp.status === 'partial' || sp.status === 'error') ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleStartTicketSync(false)}
+                        disabled={syncActionBusy !== null}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {syncActionBusy === 'start' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isEn ? 'Resume Sync' : 'ادامه همگام‌سازی'}</span>
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleStartTicketSync(true)}
+                      disabled={syncActionBusy !== null}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                        isLightMode
+                          ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                          : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {syncActionBusy === 'full' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-500" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5 text-teal-500" />
+                      )}
+                      <span>{isEn ? 'Full Re-sync' : 'دریافت کامل مجدد'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Progress Track */}
+                <div
+                  className={`h-2 w-full rounded-full overflow-hidden ${
+                    isLightMode ? 'bg-slate-200/90' : 'bg-slate-800'
+                  }`}
+                >
+                  <div
+                    className={`h-full transition-all duration-500 ${
+                      isCooldown
+                        ? 'bg-amber-500'
+                        : sp.status === 'error'
+                        ? 'bg-rose-500'
+                        : sp.status === 'paused' || sp.status === 'partial'
+                        ? 'bg-sky-500'
+                        : sp.status === 'completed'
+                        ? 'bg-emerald-500'
+                        : 'bg-teal-500'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <div className={`rounded-xl border p-4 ${surfaceBg}`}>

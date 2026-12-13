@@ -19,6 +19,7 @@ import {
   HomeWidgetTelemetryResult,
   SdpConnectorSummary,
   SdpOverviewPayload,
+  SdpTicketSyncProgress,
   SdpTicketDetailPayload,
   SdpTicketItem,
   SdpAssetsOverviewPayload,
@@ -15768,6 +15769,7 @@ export async function fetchManageEngineSdpOverview(params?: {
   connectorId?: string;
   maxTickets?: number;
   force?: boolean;
+  fullResync?: boolean;
   dateField?: 'created' | 'lastResponse';
   dateRangePreset?: ManageEngineSdpDateRangePreset;
   dateFrom?: string;
@@ -15785,6 +15787,7 @@ export async function fetchManageEngineSdpOverview(params?: {
     qs.set('maxTickets', String(params.maxTickets));
   }
   if (params?.force) qs.set('force', '1');
+  if (params?.fullResync) qs.set('fullResync', '1');
   if (params?.dateField) qs.set('dateField', params.dateField);
   if (params?.dateRangePreset && params.dateRangePreset !== 'all') {
     qs.set('dateRangePreset', params.dateRangePreset);
@@ -15812,6 +15815,76 @@ export async function fetchManageEngineSdpOverview(params?: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to fetch ServiceDesk Plus tickets');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpTicketSyncStatus(
+  connectorId?: string
+): Promise<{
+  success: boolean;
+  syncProgress: SdpTicketSyncProgress;
+}> {
+  const qs = connectorId ? `?connectorId=${encodeURIComponent(connectorId)}` : '';
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/sync/status${qs}`,
+    { method: 'GET', cache: 'no-store' },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus ticket sync status');
+  }
+  return res.json();
+}
+
+export async function startManageEngineSdpTicketSync(params: {
+  connectorId?: string;
+  maxTickets?: number;
+  fullResync?: boolean;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+}): Promise<{
+  success: boolean;
+  syncProgress: SdpTicketSyncProgress;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/sync/start`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params || {}),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to start ServiceDesk Plus ticket background sync');
+  }
+  return res.json();
+}
+
+export async function stopManageEngineSdpTicketSync(
+  connectorId?: string
+): Promise<{
+  success: boolean;
+  syncProgress: SdpTicketSyncProgress;
+}> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/tickets/sync/stop`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(connectorId ? { connectorId } : {}),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to pause ServiceDesk Plus ticket sync');
   }
   return res.json();
 }

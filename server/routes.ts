@@ -831,6 +831,9 @@ import {
   getManageEngineAssetSyncStatus,
   updateManageEngineAssetSyncSettings,
   triggerManageEngineAssetsSync,
+  getManageEngineSdpTicketSyncProgress,
+  startManageEngineSdpTicketSync,
+  stopManageEngineSdpTicketSync,
   SdpApiServiceError,
 } from './manageEngineSdpService';
 import {
@@ -33515,6 +33518,7 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       }
     }
     const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+    const forceFullResync = req.query.fullResync === '1' || req.query.fullResync === 'true';
     const tzRaw = req.query.tz !== undefined ? Number(req.query.tz) : undefined;
     const tzOffsetMinutes =
       tzRaw !== undefined && Number.isFinite(tzRaw) ? Math.round(tzRaw) : undefined;
@@ -33561,6 +33565,7 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
       connectorId,
       maxTickets,
       forceRefresh,
+      forceFullResync,
       tzOffsetMinutes,
       dateField,
       dateRangePreset,
@@ -33587,6 +33592,174 @@ apiRouter.get('/manageengine-sdp/tickets', async (req: Request, res: Response) =
         err instanceof SdpApiServiceError
           ? err.errorFa
           : errMsg || 'خطا در دریافت تیکت‌ها از ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.get('/manageengine-sdp/tickets/sync/status', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    let connectorId = String(req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const syncProgress = await getManageEngineSdpTicketSyncProgress(connectorId);
+    return res.json({
+      success: true,
+      syncProgress,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() || 'Failed to read ManageEngine ticket sync status';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa: 'خطا در دریافت وضعیت همگام‌سازی تیکت‌های ManageEngine.',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/tickets/sync/start', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    let connectorId = String(body.connectorId || req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const rawMaxParam = String(body.maxTickets ?? '').trim().toLowerCase();
+    let maxTickets = 10_000;
+    if (rawMaxParam === 'all' || rawMaxParam === '-1' || rawMaxParam === '0') {
+      maxTickets = -1;
+    } else if (rawMaxParam) {
+      const maxTicketsRaw = Number(rawMaxParam);
+      if (Number.isFinite(maxTicketsRaw)) {
+        maxTickets =
+          maxTicketsRaw <= 0
+            ? -1
+            : Math.min(100_000, Math.max(50, Math.round(maxTicketsRaw)));
+      }
+    }
+    const fullResync = body.fullResync === true || body.fullResync === '1' || body.fullResync === 'true';
+    const dateField = body.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+    const allowedOverviewPresets = new Set([
+      'all', 'today', 'yesterday', '7d', '14d', '30d', '60d', '90d', '180d', '270d', '1y', '2y', 'custom',
+    ]);
+    const rawDatePreset = String(body.dateRangePreset || 'all').trim();
+    const dateRangePreset = allowedOverviewPresets.has(rawDatePreset) ? (rawDatePreset as any) : 'all';
+    const dateFrom = typeof body.dateFrom === 'string' ? body.dateFrom.trim().slice(0, 32) : undefined;
+    const dateTo = typeof body.dateTo === 'string' ? body.dateTo.trim().slice(0, 32) : undefined;
+    const clientRangeStartRaw = body.clientRangeStartMs !== undefined ? Number(body.clientRangeStartMs) : NaN;
+    const clientRangeEndRaw = body.clientRangeEndMs !== undefined ? Number(body.clientRangeEndMs) : NaN;
+
+    const syncPromise = startManageEngineSdpTicketSync({
+      connectorId,
+      maxTickets,
+      fullResync,
+      dateField,
+      dateRangePreset,
+      dateFrom,
+      dateTo,
+      clientRangeStartMs: Number.isFinite(clientRangeStartRaw) ? clientRangeStartRaw : null,
+      clientRangeEndMs: Number.isFinite(clientRangeEndRaw) ? clientRangeEndRaw : null,
+    });
+    syncPromise.catch(() => {});
+
+    const settled = await Promise.race([
+      syncPromise.then((syncProgress) => ({ done: true as const, syncProgress })),
+      new Promise<{ done: false }>((resolve) => setTimeout(() => resolve({ done: false }), 450)),
+    ]);
+
+    const syncProgress = settled.done
+      ? settled.syncProgress
+      : await getManageEngineSdpTicketSyncProgress(connectorId);
+
+    return res.json({
+      success: true,
+      syncProgress,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() || 'Failed to start ManageEngine ticket sync';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa: 'خطا در آغاز همگام‌سازی پس‌زمینه تیکت‌های ManageEngine.',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/tickets/sync/stop', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    let connectorId = String(body.connectorId || req.query.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus یافت نشد.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const syncProgress = await stopManageEngineSdpTicketSync(connectorId);
+    return res.json({
+      success: true,
+      syncProgress,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() || 'Failed to pause ManageEngine ticket sync';
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa: 'خطا در توقف موقت همگام‌سازی تیکت‌های ManageEngine.',
     });
   }
 });
