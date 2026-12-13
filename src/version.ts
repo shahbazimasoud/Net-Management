@@ -10,9 +10,39 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.615.1';
+export const APP_VERSION = '1.615.3';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.615.3',
+    releaseDate: '2026-12-13',
+    type: 'patch',
+    title: 'رفع قطعی همگام‌سازی مجدد ساعت تماس‌های Imagicle با منطقه زمانی GMT+3:30 (تهران) و پاک‌سازی رکوردهای قدیمی دیتابیس',
+    title_en: 'Enforced Imagicle Full DB Timestamp Resync & Deterministic GMT+03:30 (Tehran) Offset Resolution',
+    changes: [
+      'اصلاح محاسبه اختلاف ساعت سرور در تابع `getPanelServerTimeZoneInfo` به‌صورت مستقیم از روی منطقه زمانی IANA (مانند `Asia/Tehran` / `GMT+3:30`) تا مستقل از رفتار کش سیستم‌عامل همیشه مقدار دقیق `UTC+03:30` ثبت و نمایش داده شود.',
+      'ارتقای نسخه بازخوانی پارسر ایمجیکل به نسخه ۳ (`IMAGICLE_PARSER_REVISION = 3`) و اجبار پاک‌سازی رکوردهای قدیمی `cdr_*` در همگام‌سازی کامل (`Full Sync`) و ارتقای خودکار، به‌همراه پوشش کامل بازه زمانی دیتابیس تا لحظه فعلی برای جایگزینی داده‌های جابه‌جا شده قبلی.',
+      'اصلاح خطای دسترسی به لیست کاربران (`bundle.lookup.users`) در گزارش دریل‌داون بازه‌های مکالمه و سازگاری تایپ ورودی `formatDateTime` با مقادیر عددی و متنی زمان در صفحه ایمجیکل و مودال‌های گزارش.',
+    ],
+    changes_en: [
+      'Updated `getPanelServerTimeZoneInfo` to compute `utcOffsetMinutes` directly from the resolved IANA timezone (`Asia/Tehran`, `UTC+03:30`) via `Intl.DateTimeFormat`, eliminating OS/glibc `getTimezoneOffset()` lag.',
+      'Bumped `IMAGICLE_PARSER_REVISION` to `3`, expanded upgrade and Full Sync bounds up to the live watermark/current timestamp, and cleared stale synthetic `cdr_*` rows during both automatic upgrades and manual Full Syncs so legacy shifted records in PostgreSQL are replaced cleanly.',
+      'Fixed `bundle.lookup.users` reference in duration bucket drill-down reporting and widened `formatDateTime` input typing across `VoipImagicleView`, `ImagicleDurationBucketModal`, and `ImagicleHourBucketModal`.',
+    ],
+  },
+  {
+    version: '1.615.2',
+    releaseDate: '2026-12-13',
+    type: 'patch',
+    title: 'رفع خطای ReferenceError: formatRelativeAge در صفحه تیکتینگ ManageEngine',
+    title_en: 'Fixed ReferenceError: formatRelativeAge is not defined in ManageEngine Ticketing View',
+    changes: [
+      'بازیابی و اکسپورت تابع `formatRelativeAge` در ماژول مشترک `manageEngineSdpShared` و ایمپورت آن در کامپوننت `ManageEngineSdpView` جهت جلوگیری از کرش صفحه تیکتینگ هنگام رندر سن نسبی ایجاد و آخرین پاسخ تیکت‌ها.',
+    ],
+    changes_en: [
+      'Restored and exported `formatRelativeAge` from `manageEngineSdpShared` and imported it in `ManageEngineSdpView` to fix the runtime crash when rendering ticket creation and last-response relative ages.',
+    ],
+  },
   {
     version: '1.615.1',
     releaseDate: '2026-12-13',

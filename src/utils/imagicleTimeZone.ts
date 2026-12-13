@@ -36,8 +36,6 @@ export function formatUtcOffsetString(utcOffsetMinutes: number): string {
 export function getPanelServerTimeZoneInfo(atMs: number = Date.now()): ImagicleServerTimeZoneInfo {
   const safeMs = Number.isFinite(atMs) ? atMs : Date.now();
   const d = new Date(safeMs);
-  const rawOffset = -d.getTimezoneOffset();
-  const utcOffsetMinutes = rawOffset === 0 ? 0 : rawOffset;
 
   let timeZone = '';
   try {
@@ -59,6 +57,20 @@ export function getPanelServerTimeZoneInfo(atMs: number = Date.now()): ImagicleS
       timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
     } catch {
       timeZone = '';
+    }
+  }
+
+  const fallbackOffset = -d.getTimezoneOffset();
+  let utcOffsetMinutes = fallbackOffset === 0 ? 0 : fallbackOffset;
+  if (timeZone) {
+    const zp = getZonedDateParts(safeMs, timeZone);
+    if (zp) {
+      const wallAsUtcMs = Date.UTC(zp.year, zp.month - 1, zp.day, zp.hour, zp.minute, zp.second, 0);
+      const epochSecMs = Math.floor(safeMs / 1000) * 1000;
+      const computed = Math.round((wallAsUtcMs - epochSecMs) / 60_000);
+      if (Number.isFinite(computed) && Math.abs(computed) <= 840) {
+        utcOffsetMinutes = computed === 0 ? 0 : computed;
+      }
     }
   }
 

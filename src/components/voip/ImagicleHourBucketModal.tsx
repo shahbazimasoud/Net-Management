@@ -75,7 +75,7 @@ function formatDuration(sec: number | null | undefined, isEn: boolean): string {
 }
 
 function formatDateTime(
-  iso: string | null | undefined,
+  iso: string | number | null | undefined,
   isEn: boolean,
   timeZone?: string | null,
   fallbackOffsetMinutes?: number | null

@@ -416,7 +416,7 @@ interface CachedImagicleBundle {
 }
 
 const IMAGICLE_CACHE_TTL_MS = 120_000;
-const IMAGICLE_PARSER_REVISION = 2;
+const IMAGICLE_PARSER_REVISION = 3;
 const IMAGICLE_BUNDLE_CACHE = new Map<string, CachedImagicleBundle>();
 const IMAGICLE_RATE_WINDOW = new Map<string, number[]>();
 
@@ -1328,8 +1328,12 @@ export function extractCallStartTimestampMs(raw: any): number {
     'utc_dt',
     'utcDt',
     'utcStartTime',
+    'startTimeUtc',
     'utcDateTimeOrigination',
+    'originationTimeUtc',
     'utcDateTime',
+    'dateTimeUtc',
+    'utcCallStart',
   ]);
   if (utcHit) {
     const utcWall = extractWallClockDateAndTz(utcHit.value);
@@ -2042,8 +2046,22 @@ function chooseEnumValueForWindow(enumValues: string[], fromDate: Date, toDate: 
     if (customHit) return customHit;
   }
   const days = Math.max(1, Math.round((toDate.getTime() - fromDate.getTime()) / 86400000));
-  const now = new Date();
-  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  const nowMs = Date.now();
+  const serverTz = getPanelServerTimeZoneInfo(nowMs);
+  const nowParts = getZonedDateParts(nowMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+  const todayStartMs = nowParts
+    ? zonedWallClockToUtcMs(
+        nowParts.year,
+        nowParts.month,
+        nowParts.day,
+        0,
+        0,
+        0,
+        0,
+        serverTz.timeZone,
+        serverTz.utcOffsetMinutes
+      )
+    : new Date(new Date(nowMs).getFullYear(), new Date(nowMs).getMonth(), new Date(nowMs).getDate(), 0, 0, 0, 0).getTime();
   const isPastSingleDay = days <= 1 && toDate.getTime() < todayStartMs;
   const candidates: RegExp[] =
     isPastSingleDay
@@ -3845,28 +3863,8 @@ function getIsoWeekInfo(ms: number): {
   startDate: string;
   endDate: string;
 } {
-  const d = new Date(ms);
-  const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const dayNum = utc.getUTCDay() || 7;
-  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  const weekYear = utc.getUTCFullYear();
-  const weekKey = `${weekYear}-W${String(weekNo).padStart(2, '0')}`;
-
-  // Calculate Monday..Sunday bounds of that ISO week
-  const monday = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const curDay = monday.getUTCDay() || 7;
-  monday.setUTCDate(monday.getUTCDate() - (curDay - 1));
-  const sunday = new Date(monday.getTime() + 6 * 86400000);
-
-  const fmtShort = (dt: Date) => dt.toISOString().slice(0, 10);
-  return {
-    weekKey,
-    weekLabel: `${weekKey} (${fmtShort(monday).slice(5)}..${fmtShort(sunday).slice(5)})`,
-    startDate: fmtShort(monday),
-    endDate: fmtShort(sunday),
-  };
+  const serverTz = getPanelServerTimeZoneInfo(ms);
+  return getIsoWeekInfoInTimeZone(ms, serverTz.timeZone, serverTz.utcOffsetMinutes);
 }
 
 function ensureUserBucket(
@@ -5121,10 +5119,18 @@ async function executeImagicleBackendSyncInternal(params: {
     // Incremental sync: fetch ONLY new calls since last stored watermark (with 10-minute safety overlap)
     fetchFromDate = new Date(Math.max(0, bounds.watermarkCallMs - IMAGICLE_INCREMENTAL_OVERLAP_MS));
   } else {
-    // First-time or explicit Full Historical Backfill
+    // First-time or explicit Full Historical Backfill: ensure we cover existing stored history bounds too
     effectiveMode = 'full';
     const days = Math.max(7, Math.min(365, settings.initialBackfillDays || 90));
-    fetchFromDate = new Date(fetchToDate.getTime() - days * 86_400_000);
+    const defaultFromMs = fetchToDate.getTime() - days * 86_400_000;
+    const boundedEarliestMs =
+      bounds.earliestCallMs && bounds.earliestCallMs > 946_684_800_000
+        ? Math.max(fetchToDate.getTime() - 365 * 86_400_000, bounds.earliestCallMs - 86_400_000)
+        : defaultFromMs;
+    fetchFromDate = new Date(Math.min(defaultFromMs, boundedEarliestMs));
+    if (bounds.watermarkCallMs && bounds.watermarkCallMs > fetchToDate.getTime()) {
+      fetchToDate = new Date(bounds.watermarkCallMs);
+    }
   }
 
   await upsertImagicleSyncSettingsInDb(connector.id, {
@@ -5291,7 +5297,7 @@ async function executeImagicleBackendSyncInternal(params: {
 
     const upgradingParser = (settings.parserRevision || 0) < IMAGICLE_PARSER_REVISION;
     if (normalizedCalls.length > 0) {
-      if (upgradingParser) {
+      if (upgradingParser || effectiveMode === 'full') {
         await cleanupImagicleSyntheticRecordsInRangeFromDb(
           connector.id,
           fetchFromDate.getTime() - 86_400_000,
@@ -5367,11 +5373,16 @@ async function executeImagicleBackendSyncInternal(params: {
     const coveredEarliestMs =
       earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : earliestCallMs;
 
+    const upgradeCoveredToNow =
+      !upgradingParser ||
+      fetchToDate.getTime() >= Math.max(nowDate.getTime() - 3_600_000, bounds.watermarkCallMs || 0);
     const shouldAdvanceParserRevision =
       !noEndpointMatched &&
-      (effectiveMode === 'full' ||
-        bounds.totalCount === 0 ||
-        (settings.parserRevision || 0) >= IMAGICLE_PARSER_REVISION);
+      !isSummaryOnly &&
+      (effectiveMode === 'full'
+        ? (usedExplicitDateRange || !requestedWideSpan) && upgradeCoveredToNow
+        : bounds.totalCount === 0 ||
+          (settings.parserRevision || 0) >= IMAGICLE_PARSER_REVISION);
 
     const updatedSettings = await upsertImagicleSyncSettingsInDb(connector.id, {
       lastSyncCompletedAt: new Date(completedAtMs).toISOString(),
@@ -5629,7 +5640,10 @@ async function collectImagicleBundleInternal(params: {
                       Date.now() - Math.max(7, settingsBefore.initialBackfillDays || 90) * 86_400_000
                     )
                   ),
-            explicitToDate: win.toDate,
+            explicitToDate:
+              needsParserRevisionUpgrade || params.syncMode === 'full'
+                ? new Date(Math.max(win.toDate.getTime(), boundsBefore.watermarkCallMs || 0, Date.now()))
+                : win.toDate,
           }
         : {}),
     };
@@ -6200,7 +6214,7 @@ function summarizeImagicleCallSlice(
     const baseUser =
       bundle.lookup.byExt.get(cleanKey) ||
       (fallbackExt ? bundle.lookup.byExt.get(fallbackExt.toLowerCase()) : undefined) ||
-      bundle.lookup.allUsers.find((u) => u.key.toLowerCase() === cleanKey);
+      bundle.lookup.users.find((u) => u.key.toLowerCase() === cleanKey);
     const created: ImagicleDurationBucketUserRow = {
       key: baseUser?.key || cleanKey,
       displayName: baseUser?.displayName || fallbackName || fallbackExt || cleanKey,
