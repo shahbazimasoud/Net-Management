@@ -405,6 +405,11 @@ export function buildSdpTicketsReportHtml(
               ? ` · ${isEn ? 'Technicians:' : 'کارشناسان:'} <strong>${escapeHtml(report.selectedTechnicians.join(', '))}</strong>`
               : ` · ${isEn ? 'Scope: All Technicians' : 'محدوده: همه کارشناسان'}`
           }
+          ${
+            report.selectedRequesters && report.selectedRequesters.length > 0
+              ? ` · ${isEn ? 'Requesters:' : 'درخواست‌کنندگان:'} <strong>${escapeHtml(report.selectedRequesters.join(', '))}</strong>`
+              : ''
+          }
           ${report.isComparisonMode ? ` · <strong>${isEn ? 'Comparison Mode' : 'حالت مقایسه‌ای'}</strong>` : ''}
         </div>
       </div>

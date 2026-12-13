@@ -15965,6 +15965,7 @@ export async function fetchManageEngineSdpTicketsReport(payload: {
   clientRangeEndMs?: number | null;
   tzOffsetMinutes?: number;
   technicians?: string[];
+  requesters?: string[];
   statuses?: string[];
   priorities?: string[];
   groups?: string[];

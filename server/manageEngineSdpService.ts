@@ -9568,6 +9568,7 @@ export async function fetchSdpTicketsReport(params: {
   clientRangeEndMs?: number | null;
   tzOffsetMinutes?: number;
   technicians?: string[];
+  requesters?: string[];
   statuses?: string[];
   priorities?: string[];
   groups?: string[];
@@ -9959,6 +9960,12 @@ export async function fetchSdpTicketsReport(params: {
   const statusesFilter = new Set((params.statuses || []).map(String).filter(Boolean));
   const prioritiesFilter = new Set((params.priorities || []).map(String).filter(Boolean));
   const groupsFilter = new Set((params.groups || []).map(String).filter(Boolean));
+  const selectedRequesters = Array.from(
+    new Set((params.requesters || []).map((r) => String(r || '').trim()).filter(Boolean))
+  );
+  const selectedRequesterNormSet = new Set(
+    selectedRequesters.map((r) => r.toLowerCase())
+  );
   const selectedTechnicians = Array.from(
     new Set((params.technicians || []).map(String).filter(Boolean))
   );
@@ -9983,6 +9990,18 @@ export async function fetchSdpTicketsReport(params: {
     if (statusesFilter.size > 0 && !statusesFilter.has(tk.status.name)) return false;
     if (prioritiesFilter.size > 0 && !prioritiesFilter.has(tk.priority.name)) return false;
     if (groupsFilter.size > 0 && !groupsFilter.has(tk.group.name)) return false;
+    if (selectedRequesterNormSet.size > 0) {
+      const reqName = (tk.requester.name || '').trim().toLowerCase();
+      const reqEmail = (tk.requester.email || '').trim().toLowerCase();
+      const reqId = (tk.requester.id || '').trim().toLowerCase();
+      if (
+        !selectedRequesterNormSet.has(reqName) &&
+        !(reqEmail && selectedRequesterNormSet.has(reqEmail)) &&
+        !(reqId && selectedRequesterNormSet.has(reqId))
+      ) {
+        return false;
+      }
+    }
 
     if (minDateMs !== null || maxDateMs !== null) {
       const targetMs = dateField === 'lastResponse' ? tk.lastResponseAtMs : tk.createdAtMs;
@@ -11719,6 +11738,7 @@ export async function fetchSdpTicketsReport(params: {
     rangeDays,
     rangeMonths: Math.round(rangeMonths * 10) / 10,
     selectedTechnicians,
+    selectedRequesters,
     isComparisonMode: selectedTechnicians.length >= 2,
     totalAvailableInSdp,
     scannedCount: normalizedAll.length,

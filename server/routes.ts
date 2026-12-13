@@ -33624,6 +33624,7 @@ apiRouter.post('/manageengine-sdp/reports/tickets', async (req: Request, res: Re
       tzOffsetMinutes:
         typeof body.tzOffsetMinutes === 'number' ? body.tzOffsetMinutes : undefined,
       technicians: Array.isArray(body.technicians) ? body.technicians.map(String) : undefined,
+      requesters: Array.isArray(body.requesters) ? body.requesters.map(String) : undefined,
       statuses: Array.isArray(body.statuses) ? body.statuses.map(String) : undefined,
       priorities: Array.isArray(body.priorities) ? body.priorities.map(String) : undefined,
       groups: Array.isArray(body.groups) ? body.groups.map(String) : undefined,

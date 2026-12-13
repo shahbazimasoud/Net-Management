@@ -51,6 +51,7 @@ import {
   fetchManageEngineSdpDepartmentInvolvement,
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
+  fetchManageEngineSdpRequesterDirectory,
   fetchManageEngineSdpTicketDetail,
   fetchManageEngineSdpTicketsReport,
   replyManageEngineSdpTicket,
@@ -67,12 +68,14 @@ import {
   SdpConnectorSummary,
   SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
+  SdpReportDraftConfig,
   SdpRowAlertTimeUnit,
   SdpStatusBucket,
   SdpTechnicianStat,
   SdpTicketDetailPayload,
   SdpTicketItem,
   SdpTicketsReportPayload,
+  SdpUserDirectoryEntry,
   SdpUserTicketRow,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
@@ -81,6 +84,10 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
 import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
 import { ManageEngineSdpUserHistoryTab } from './ManageEngineSdpUserHistoryTab';
+import {
+  ManageEngineSdpMultiFilterDropdown,
+  SdpMultiFilterOption,
+} from './ManageEngineSdpMultiFilterDropdown';
 import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
 import { FieldInfoTooltip } from './vpn/FieldInfoTooltip';
 import {
@@ -565,195 +572,30 @@ function countActiveFilters(f: ManageEngineSdpFilterState): number {
   return n;
 }
 
-interface MultiFilterDropdownProps {
-  label: string;
-  selectedValues: string[];
-  options: Array<{ value: string; label: string; count?: number; muted?: boolean }>;
-  onChange: (next: string[]) => void;
-  isLightMode: boolean;
-  isEn: boolean;
-  searchable?: boolean;
-}
-
-const MultiFilterDropdown: React.FC<MultiFilterDropdownProps> = ({
-  label,
-  selectedValues,
-  options,
-  onChange,
-  isLightMode,
-  isEn,
-  searchable = false,
-}) => {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
-
-  const filteredOpts = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options;
-    return options.filter((o) => o.label.toLowerCase().includes(q));
-  }, [options, query]);
-
-  const toggleVal = (val: string) => {
-    if (selectedValues.includes(val)) {
-      onChange(selectedValues.filter((v) => v !== val));
-    } else {
-      onChange([...selectedValues, val]);
-    }
+function createDefaultReportDraftConfig(
+  filters?: ManageEngineSdpFilterState,
+  maxTickets?: number,
+  ictHeadcountOverride?: number | null
+): SdpReportDraftConfig {
+  return {
+    dateField: filters?.dateField ?? 'created',
+    dateRangePreset: filters?.dateRangePreset ?? 'all',
+    dateFrom: filters?.dateFrom ?? '',
+    dateTo: filters?.dateTo ?? '',
+    technicians: filters?.technicians ? [...filters.technicians] : [],
+    requesters: [],
+    statuses: filters?.statuses ? [...filters.statuses] : [],
+    priorities: filters?.priorities ? [...filters.priorities] : [],
+    groups: filters?.groups ? [...filters.groups] : [],
+    search: filters?.search ?? '',
+    hideClosed: Boolean(filters?.hideClosed),
+    overdueOnly: Boolean(filters?.overdueOnly),
+    unassignedOnly: Boolean(filters?.unassignedOnly),
+    unansweredOnly: Boolean(filters?.unansweredOnly),
+    maxScanTickets: maxTickets === -1 ? -1 : Math.max(maxTickets ?? 1000, 1000),
+    ictHeadcountOverride: ictHeadcountOverride ?? null,
   };
-
-  const hasSelected = selectedValues.length > 0;
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
-          hasSelected
-            ? isLightMode
-              ? 'bg-teal-50 border-teal-400 text-teal-800'
-              : 'bg-teal-500/15 border-teal-500/50 text-teal-300'
-            : isLightMode
-            ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-            : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
-        }`}
-      >
-        <span>{label}</span>
-        {hasSelected && (
-          <span
-            className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold ${
-              isLightMode ? 'bg-teal-600 text-white' : 'bg-teal-500 text-slate-950'
-            }`}
-          >
-            {selectedValues.length}
-          </span>
-        )}
-        <ChevronDown className="w-3.5 h-3.5 opacity-70" />
-      </button>
-
-      {open && (
-        <div
-          className={`absolute z-40 mt-1.5 w-64 rounded-xl border shadow-xl overflow-hidden ${
-            isEn ? 'left-0' : 'right-0'
-          } ${
-            isLightMode
-              ? 'bg-white border-slate-200 text-slate-900'
-              : 'bg-slate-900 border-slate-700 text-slate-100'
-          }`}
-        >
-          {searchable && (
-            <div className={`p-2 border-b ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute top-2.5 left-2.5" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={isEn ? 'Search...' : 'جستجو...'}
-                  className={`w-full pl-8 pr-2.5 py-1.5 rounded-lg border text-xs outline-none ${
-                    isLightMode
-                      ? 'bg-slate-50 border-slate-200 text-slate-900 focus:border-teal-500'
-                      : 'bg-slate-950 border-slate-700 text-slate-100 focus:border-teal-500'
-                  }`}
-                />
-              </div>
-            </div>
-          )}
-
-          <div
-            className={`flex items-center justify-between px-3 py-1.5 border-b text-[11px] ${
-              isLightMode ? 'border-slate-200 bg-slate-50' : 'border-slate-800 bg-slate-950/60'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => onChange(options.map((o) => o.value))}
-              className="text-teal-500 hover:text-teal-400 font-medium cursor-pointer"
-            >
-              {isEn ? 'Select All' : 'انتخاب همه'}
-            </button>
-            <button
-              type="button"
-              onClick={() => onChange([])}
-              className="text-slate-400 hover:text-rose-400 font-medium cursor-pointer"
-            >
-              {isEn ? 'Clear' : 'پاک کردن'}
-            </button>
-          </div>
-
-          <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5 custom-scrollbar">
-            {filteredOpts.length === 0 ? (
-              <div className="py-4 text-center text-xs text-slate-400">
-                {isEn ? 'No matching options' : 'موردی یافت نشد'}
-              </div>
-            ) : (
-              filteredOpts.map((opt) => {
-                const checked = selectedValues.includes(opt.value);
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => toggleVal(opt.value)}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-start transition cursor-pointer ${
-                      checked
-                        ? isLightMode
-                          ? 'bg-teal-50 text-teal-900 font-semibold'
-                          : 'bg-teal-500/15 text-teal-200 font-semibold'
-                        : isLightMode
-                        ? 'hover:bg-slate-100 text-slate-700'
-                        : 'hover:bg-slate-800 text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                          checked
-                            ? 'bg-teal-500 border-teal-500 text-white'
-                            : isLightMode
-                            ? 'border-slate-300 bg-white'
-                            : 'border-slate-600 bg-slate-950'
-                        }`}
-                      >
-                        {checked && <Check className="w-3 h-3" />}
-                      </span>
-                      <span className={`truncate ${opt.muted ? 'text-amber-500' : ''}`}>
-                        {opt.label}
-                      </span>
-                    </span>
-                    {opt.count !== undefined && (
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                        {opt.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+}
 
 export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   isLightMode,
@@ -836,11 +678,20 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   );
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
-  const [ictHeadcountOverride, setIctHeadcountOverride] = useState<number | null>(
-    () => sessionBucket.ictHeadcountOverride
+  const [reportDraftConfig, setReportDraftConfig] = useState<SdpReportDraftConfig>(() =>
+    sessionBucket.reportDraftConfig ??
+    createDefaultReportDraftConfig(
+      prefs.activeFilters,
+      prefs.maxTickets,
+      sessionBucket.ictHeadcountOverride
+    )
   );
+  const [loadedReportKey, setLoadedReportKey] = useState<string | null>(
+    () => sessionBucket.loadedReportKey
+  );
+  const [requesterDirectory, setRequesterDirectory] = useState<SdpUserDirectoryEntry[]>([]);
+  const [requesterDirLoading, setRequesterDirLoading] = useState(false);
   const reportRequestSeqRef = useRef(0);
-  const loadedReportKeyRef = useRef<string | null>(sessionBucket.loadedReportKey);
 
   // Department Involvement & Top Requesters Analytics Tab State
   const [deptInvData, setDeptInvData] = useState<SdpDepartmentInvolvementReportPayload | null>(
@@ -858,8 +709,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const deptInvRequestSeqRef = useRef(0);
   const loadedDeptInvKeyRef = useRef<string | null>(sessionBucket.loadedDeptInvKey);
 
-  const maxTicketsRef = useRef(prefs.maxTickets);
-  maxTicketsRef.current = prefs.maxTickets;
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>(
     () => sessionBucket.techViewMode
   );
@@ -880,8 +729,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     sessionBucket.overview = overview;
     sessionBucket.loadedOverviewKey = loadedOverviewKeyRef.current;
     sessionBucket.reportData = reportData;
-    sessionBucket.loadedReportKey = loadedReportKeyRef.current;
-    sessionBucket.ictHeadcountOverride = ictHeadcountOverride;
+    sessionBucket.reportDraftConfig = reportDraftConfig;
+    sessionBucket.loadedReportKey = loadedReportKey;
+    sessionBucket.ictHeadcountOverride = reportDraftConfig.ictHeadcountOverride;
     sessionBucket.deptInvData = deptInvData;
     sessionBucket.loadedDeptInvKey = loadedDeptInvKeyRef.current;
     sessionBucket.deptInvDateRangePreset = deptInvDateRangePreset;
@@ -900,7 +750,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     workspaceTab,
     overview,
     reportData,
-    ictHeadcountOverride,
+    reportDraftConfig,
+    loadedReportKey,
     deptInvData,
     deptInvDateRangePreset,
     deptInvDateField,
@@ -1191,8 +1042,37 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => window.clearInterval(timer);
   }, [activeConnectorId, prefs.refreshIntervalSec, loadOverview]);
 
+  // Lazy-fetch Requester directory once per connector when opening Report tab (does NOT execute heavy report)
+  useEffect(() => {
+    if (workspaceTab !== 'report' || connectorsLoading || !activeConnectorId) return;
+    const cached = sessionBucket.requesterDirectoryByConnector[activeConnectorId];
+    if (cached && cached.length > 0) {
+      setRequesterDirectory(cached);
+      return;
+    }
+    setRequesterDirectory([]);
+    let cancelled = false;
+    setRequesterDirLoading(true);
+    fetchManageEngineSdpRequesterDirectory({ connectorId: activeConnectorId })
+      .then((res) => {
+        if (cancelled) return;
+        const users = Array.isArray(res.users) ? res.users : [];
+        sessionBucket.requesterDirectoryByConnector[activeConnectorId] = users;
+        setRequesterDirectory(users);
+      })
+      .catch(() => {
+        // Non-fatal: overview.tickets requesters still remain available
+      })
+      .finally(() => {
+        if (!cancelled) setRequesterDirLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceTab, connectorsLoading, activeConnectorId, sessionBucket]);
+
   const reportQueryKey = useMemo(() => {
-    const f = prefs.activeFilters;
+    const f = reportDraftConfig;
     return JSON.stringify([
       activeConnectorId,
       f.dateField,
@@ -1200,6 +1080,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       f.dateFrom,
       f.dateTo,
       f.technicians,
+      f.requesters,
       f.statuses,
       f.priorities,
       f.groups,
@@ -1208,57 +1089,94 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       f.overdueOnly,
       f.unassignedOnly,
       f.unansweredOnly,
-      f.dateRangePreset !== 'all' ? 'bounded' : prefs.maxTickets,
-      ictHeadcountOverride,
+      f.dateRangePreset !== 'all' ? 'bounded' : f.maxScanTickets,
+      f.ictHeadcountOverride,
       prefs.surveyQueryReportId || '',
     ]);
-  }, [activeConnectorId, prefs.activeFilters, prefs.maxTickets, ictHeadcountOverride, prefs.surveyQueryReportId]);
+  }, [activeConnectorId, reportDraftConfig, prefs.surveyQueryReportId]);
 
-  // Fetch Comprehensive Report Analytics when Report tab is active
+  const hasUnappliedReportChanges = Boolean(
+    reportData && loadedReportKey !== null && loadedReportKey !== reportQueryKey
+  );
+
+  // Execute Comprehensive Report Analytics ONLY when explicitly invoked by the user
   const loadReport = useCallback(
-    async (force?: boolean) => {
+    async (
+      force?: boolean,
+      overrides?: { config?: SdpReportDraftConfig; surveyQueryReportId?: string }
+    ) => {
       if (!activeConnectorId) return;
-      const keySnapshot = reportQueryKey;
+      const cfg = overrides?.config ?? reportDraftConfig;
+      if (cfg.dateRangePreset === 'custom' && !cfg.dateFrom.trim() && !cfg.dateTo.trim()) {
+        setReportError(
+          isEnRef.current
+            ? 'Please specify at least a From Date or To Date for Custom Range.'
+            : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از تاریخ‌های شروع یا پایان را مشخص کنید.'
+        );
+        return;
+      }
+      const effectiveSurveyId =
+        overrides?.surveyQueryReportId !== undefined
+          ? overrides.surveyQueryReportId
+          : prefs.surveyQueryReportId || '';
+      const keySnapshot = JSON.stringify([
+        activeConnectorId,
+        cfg.dateField,
+        cfg.dateRangePreset,
+        cfg.dateFrom,
+        cfg.dateTo,
+        cfg.technicians,
+        cfg.requesters,
+        cfg.statuses,
+        cfg.priorities,
+        cfg.groups,
+        cfg.search,
+        cfg.hideClosed,
+        cfg.overdueOnly,
+        cfg.unassignedOnly,
+        cfg.unansweredOnly,
+        cfg.dateRangePreset !== 'all' ? 'bounded' : cfg.maxScanTickets,
+        cfg.ictHeadcountOverride,
+        effectiveSurveyId,
+      ]);
       const reqSeq = ++reportRequestSeqRef.current;
       setReportLoading(true);
       setReportError(null);
       try {
-        const f = prefs.activeFilters;
-        const { minDateMs, maxDateMs } = computeClientDateBounds(f);
-        const isDateBoundedReport = f.dateRangePreset !== 'all';
+        const { minDateMs, maxDateMs } = computeClientDateBounds(cfg);
+        const isDateBoundedReport = cfg.dateRangePreset !== 'all';
         const res = await fetchManageEngineSdpTicketsReport({
           connectorId: activeConnectorId,
-          dateField: f.dateField,
-          dateRangePreset: f.dateRangePreset,
-          dateFrom: f.dateFrom || undefined,
-          dateTo: f.dateTo || undefined,
+          dateField: cfg.dateField,
+          dateRangePreset: cfg.dateRangePreset,
+          dateFrom: cfg.dateFrom || undefined,
+          dateTo: cfg.dateTo || undefined,
           clientRangeStartMs: minDateMs,
           clientRangeEndMs: maxDateMs,
           tzOffsetMinutes: new Date().getTimezoneOffset(),
-          technicians: f.technicians,
-          statuses: f.statuses,
-          priorities: f.priorities,
-          groups: f.groups,
-          search: f.search,
-          hideClosed: f.hideClosed,
-          overdueOnly: f.overdueOnly,
-          unassignedOnly: f.unassignedOnly,
-          unansweredOnly: f.unansweredOnly,
+          technicians: cfg.technicians,
+          requesters: cfg.requesters,
+          statuses: cfg.statuses,
+          priorities: cfg.priorities,
+          groups: cfg.groups,
+          search: cfg.search,
+          hideClosed: cfg.hideClosed,
+          overdueOnly: cfg.overdueOnly,
+          unassignedOnly: cfg.unassignedOnly,
+          unansweredOnly: cfg.unansweredOnly,
           ...(isDateBoundedReport
             ? {}
             : {
                 maxScanTickets:
-                  maxTicketsRef.current === -1
-                    ? -1
-                    : Math.max(maxTicketsRef.current, 1000),
+                  cfg.maxScanTickets === -1 ? -1 : Math.max(cfg.maxScanTickets, 500),
               }),
-          ictHeadcountOverride,
-          surveyQueryReportId: prefs.surveyQueryReportId || undefined,
+          ictHeadcountOverride: cfg.ictHeadcountOverride,
+          surveyQueryReportId: effectiveSurveyId || undefined,
           forceRefresh: Boolean(force),
         });
         if (reqSeq !== reportRequestSeqRef.current) return;
         setReportData(res.report);
-        loadedReportKeyRef.current = keySnapshot;
+        setLoadedReportKey(keySnapshot);
         sessionBucket.loadedReportKey = keySnapshot;
       } catch (err: any) {
         if (reqSeq !== reportRequestSeqRef.current) return;
@@ -1275,24 +1193,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         }
       }
     },
-    [
-      activeConnectorId,
-      prefs.activeFilters,
-      ictHeadcountOverride,
-      prefs.surveyQueryReportId,
-      reportQueryKey,
-      sessionBucket,
-    ]
+    [activeConnectorId, reportDraftConfig, prefs.surveyQueryReportId, sessionBucket]
   );
-
-  useEffect(() => {
-    if (workspaceTab === 'report' && !connectorsLoading && activeConnectorId) {
-      if (reportData && loadedReportKeyRef.current === reportQueryKey) {
-        return;
-      }
-      void loadReport(false);
-    }
-  }, [workspaceTab, connectorsLoading, activeConnectorId, reportData, reportQueryKey, loadReport]);
 
   const deptInvQueryKey = useMemo(
     () =>
@@ -1465,6 +1367,46 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     }
     return Array.from(opts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [overview]);
+
+  const requesterFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tk of overview?.tickets || []) {
+      const rName = String(tk.requester?.name || '').trim();
+      if (rName && rName !== '-') {
+        counts.set(rName.toLowerCase(), (counts.get(rName.toLowerCase()) || 0) + 1);
+      }
+    }
+    const optsMap = new Map<string, SdpMultiFilterOption>();
+    for (const u of requesterDirectory) {
+      const name = String(u.name || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      optsMap.set(key, {
+        value: name,
+        label: name,
+        subLabel: u.department || u.email || undefined,
+        count: counts.get(key),
+      });
+    }
+    for (const tk of overview?.tickets || []) {
+      const name = String(tk.requester?.name || '').trim();
+      if (!name || name === '-') continue;
+      const key = name.toLowerCase();
+      if (!optsMap.has(key)) {
+        optsMap.set(key, {
+          value: name,
+          label: name,
+          subLabel: tk.requester?.department || tk.requester?.email || undefined,
+          count: counts.get(key) || 1,
+        });
+      }
+    }
+    return Array.from(optsMap.values()).sort((a, b) => {
+      const cDiff = (b.count ?? 0) - (a.count ?? 0);
+      if (cDiff !== 0) return cDiff;
+      return a.label.localeCompare(b.label);
+    });
+  }, [overview, requesterDirectory]);
 
   const visibleDashboardTechStats = useMemo(() => {
     const allStats = overview?.technicianStats || [];
@@ -1975,7 +1917,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </select>
 
             {/* Fetch Window Size (bypassed automatically for date-bounded reports, involvement & user history) */}
-            {(workspaceTab === 'report' && prefs.activeFilters.dateRangePreset !== 'all') ||
+            {(workspaceTab === 'report' && reportDraftConfig.dateRangePreset !== 'all') ||
             workspaceTab === 'involvement' ||
             workspaceTab === 'user_history' ? (
               <div
@@ -2036,8 +1978,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               </select>
             )}
 
-            {/* Header Date Range Selector (right next to Recent Tickets volume control) */}
-            {workspaceTab !== 'involvement' && workspaceTab !== 'user_history' && (
+            {/* Header Date Range Selector (shown in Queue view; Report/Involvement/UserHistory have their own selectors) */}
+            {workspaceTab !== 'report' &&
+              workspaceTab !== 'involvement' &&
+              workspaceTab !== 'user_history' && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <div
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
@@ -2158,7 +2102,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               type="button"
               onClick={() => {
                 void loadOverview({ force: true, silent: Boolean(overview) });
-                if (workspaceTab === 'report') {
+                if (workspaceTab === 'report' && reportData) {
                   void loadReport(true);
                 } else if (workspaceTab === 'involvement') {
                   void loadDeptInvolvement(true);
@@ -3097,7 +3041,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 />
               </div>
 
-              <MultiFilterDropdown
+              <ManageEngineSdpMultiFilterDropdown
                 label={isEn ? 'Status' : 'وضعیت'}
                 selectedValues={prefs.activeFilters.statuses}
                 options={statusFilterOptions}
@@ -3106,7 +3050,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 isEn={isEn}
               />
 
-              <MultiFilterDropdown
+              <ManageEngineSdpMultiFilterDropdown
                 label={isEn ? 'Technician' : 'کارشناس'}
                 selectedValues={prefs.activeFilters.technicians}
                 options={techFilterOptions}
@@ -3116,7 +3060,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                 searchable
               />
 
-              <MultiFilterDropdown
+              <ManageEngineSdpMultiFilterDropdown
                 label={isEn ? 'Priority' : 'اولویت'}
                 selectedValues={prefs.activeFilters.priorities}
                 options={priorityFilterOptions}
@@ -3126,7 +3070,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               />
 
               {groupFilterOptions.length > 0 && (
-                <MultiFilterDropdown
+                <ManageEngineSdpMultiFilterDropdown
                   label={isEn ? 'Group' : 'گروه پشتیبانی'}
                   selectedValues={prefs.activeFilters.groups}
                   options={groupFilterOptions}
@@ -3528,24 +3472,35 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               error={reportError}
               isLightMode={isLightMode}
               isEn={isEn}
-              dateRangePreset={prefs.activeFilters.dateRangePreset}
-              selectedTechnicians={prefs.activeFilters.technicians}
+              draftConfig={reportDraftConfig}
+              onChangeDraftConfig={(patch) =>
+                setReportDraftConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onRunReport={(force, overrides) => void loadReport(force, overrides)}
+              onResetReportFilters={() =>
+                setReportDraftConfig(createDefaultReportDraftConfig(DEFAULT_FILTERS, prefs.maxTickets, null))
+              }
+              onSyncFromQueueFilters={() =>
+                setReportDraftConfig((prev) => ({
+                  ...createDefaultReportDraftConfig(
+                    prefs.activeFilters,
+                    prefs.maxTickets,
+                    prev.ictHeadcountOverride
+                  ),
+                  requesters: prev.requesters,
+                }))
+              }
+              hasUnappliedChanges={hasUnappliedReportChanges}
               technicianOptions={overview.facets.technicians}
-              ictHeadcountOverride={ictHeadcountOverride}
-              onChangeIctHeadcountOverride={setIctHeadcountOverride}
+              statusOptions={statusFilterOptions}
+              priorityOptions={priorityFilterOptions}
+              groupOptions={groupFilterOptions}
+              requesterOptions={requesterFilterOptions}
+              requestersLoading={requesterDirLoading}
               surveyQueryReportId={prefs.surveyQueryReportId || ''}
               onChangeSurveyQueryReportId={(id) =>
                 updatePrefs((prev) => ({ ...prev, surveyQueryReportId: id }))
               }
-              onToggleTechnician={(techName) => {
-                const curr = prefs.activeFilters.technicians;
-                const next = curr.includes(techName)
-                  ? curr.filter((x) => x !== techName)
-                  : [...curr, techName];
-                updateFilters({ technicians: next });
-              }}
-              onClearTechnicians={() => updateFilters({ technicians: [] })}
-              onRefreshReport={(force) => void loadReport(force)}
               onOpenTicketById={(idOrDisplayId) => {
                 const existing = (overview?.tickets || []).find(
                   (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId

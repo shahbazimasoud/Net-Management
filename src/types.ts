@@ -11192,6 +11192,25 @@ export interface SdpReportTagMetric {
   topTechnicians: Array<{ technicianName: string; count: number }>;
 }
 
+export interface SdpReportDraftConfig {
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateFrom: string;
+  dateTo: string;
+  technicians: string[];
+  requesters: string[];
+  statuses: string[];
+  priorities: string[];
+  groups: string[];
+  search: string;
+  hideClosed: boolean;
+  overdueOnly: boolean;
+  unassignedOnly: boolean;
+  unansweredOnly: boolean;
+  maxScanTickets: number;
+  ictHeadcountOverride: number | null;
+}
+
 export interface SdpTicketsReportPayload {
   connector: {
     id: string;
@@ -11208,6 +11227,7 @@ export interface SdpTicketsReportPayload {
   rangeDays: number;
   rangeMonths: number;
   selectedTechnicians: string[];
+  selectedRequesters?: string[];
   isComparisonMode: boolean;
   totalAvailableInSdp: number;
   scannedCount: number;

@@ -3,18 +3,23 @@ import {
   AlertTriangle,
   Award,
   BarChart3,
+  Calendar,
   Check,
   Clock,
   Copy,
   Download,
   FileCode2,
+  Filter,
   GitCompare,
   Info,
   LineChart as LineChartIcon,
+  Loader2,
+  Play,
   Printer,
-  RefreshCw,
   RotateCcw,
+  Search,
   Settings2,
+  SlidersHorizontal,
   Tag,
   Timer,
   TrendingUp,
@@ -24,6 +29,7 @@ import {
 import {
   ManageEngineSdpDateRangePreset,
   SdpNamedOption,
+  SdpReportDraftConfig,
   SdpReportTechnicianMetric,
   SdpTicketsReportPayload,
 } from '../types';
@@ -34,6 +40,11 @@ import {
   getDatePresetLabel,
   printSdpTicketsReportPdf,
 } from '../utils/manageEngineSdpReportExport';
+import {
+  ManageEngineSdpMultiFilterDropdown,
+  SdpMultiFilterOption,
+} from './ManageEngineSdpMultiFilterDropdown';
+import { FieldInfoTooltip } from './vpn/FieldInfoTooltip';
 
 interface ManageEngineSdpReportTabProps {
   report: SdpTicketsReportPayload | null;
@@ -41,16 +52,20 @@ interface ManageEngineSdpReportTabProps {
   error: string | null;
   isLightMode: boolean;
   isEn: boolean;
-  dateRangePreset: ManageEngineSdpDateRangePreset;
-  selectedTechnicians: string[];
+  draftConfig: SdpReportDraftConfig;
+  onChangeDraftConfig: (patch: Partial<SdpReportDraftConfig>) => void;
+  onRunReport: (force?: boolean, overrides?: { surveyQueryReportId?: string }) => void;
+  onResetReportFilters: () => void;
+  onSyncFromQueueFilters: () => void;
+  hasUnappliedChanges: boolean;
   technicianOptions: SdpNamedOption[];
-  ictHeadcountOverride: number | null;
-  onChangeIctHeadcountOverride: (val: number | null) => void;
+  statusOptions: SdpMultiFilterOption[];
+  priorityOptions: SdpMultiFilterOption[];
+  groupOptions: SdpMultiFilterOption[];
+  requesterOptions: SdpMultiFilterOption[];
+  requestersLoading?: boolean;
   surveyQueryReportId?: string;
   onChangeSurveyQueryReportId?: (id: string) => void;
-  onToggleTechnician: (techName: string) => void;
-  onClearTechnicians: () => void;
-  onRefreshReport: (force?: boolean) => void;
   onOpenTicketById: (ticketId: string) => void;
 }
 
@@ -427,16 +442,20 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   error,
   isLightMode,
   isEn,
-  dateRangePreset,
-  selectedTechnicians,
+  draftConfig,
+  onChangeDraftConfig,
+  onRunReport,
+  onResetReportFilters,
+  onSyncFromQueueFilters,
+  hasUnappliedChanges,
   technicianOptions,
-  ictHeadcountOverride,
-  onChangeIctHeadcountOverride,
+  statusOptions,
+  priorityOptions,
+  groupOptions,
+  requesterOptions,
+  requestersLoading = false,
   surveyQueryReportId = '',
   onChangeSurveyQueryReportId,
-  onToggleTechnician,
-  onClearTechnicians,
-  onRefreshReport,
   onOpenTicketById,
 }) => {
   const [chartMode, setChartMode] = useState<'bar' | 'line'>('bar');
@@ -446,6 +465,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const [showSurveyConfig, setShowSurveyConfig] = useState(false);
   const [surveyReportIdDraft, setSurveyReportIdDraft] = useState(surveyQueryReportId);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [techQuickSearch, setTechQuickSearch] = useState('');
 
   useEffect(() => {
     setSurveyReportIdDraft(surveyQueryReportId);
@@ -473,6 +493,57 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
     () => technicianOptions.filter((t) => t.name && t.id !== '__unassigned__'),
     [technicianOptions]
   );
+
+  const reportTechDropdownOptions: SdpMultiFilterOption[] = useMemo(() => {
+    const opts: SdpMultiFilterOption[] = [
+      {
+        value: '__unassigned__',
+        label: isEn ? 'Unassigned' : 'بدون کارشناس (Unassigned)',
+        muted: true,
+      },
+      ...nonUnassignedTechs.map((t) => ({
+        value: t.name,
+        label: t.name,
+      })),
+    ];
+    return opts;
+  }, [nonUnassignedTechs, isEn]);
+
+  const filteredQuickTechs = useMemo(() => {
+    const q = techQuickSearch.trim().toLowerCase();
+    if (!q) return nonUnassignedTechs;
+    return nonUnassignedTechs.filter((t) => t.name.toLowerCase().includes(q));
+  }, [nonUnassignedTechs, techQuickSearch]);
+
+  const activeDraftFilterCount = useMemo(() => {
+    let n = 0;
+    if (draftConfig.dateRangePreset !== 'all') n++;
+    if (draftConfig.technicians.length > 0) n++;
+    if (draftConfig.requesters.length > 0) n++;
+    if (draftConfig.statuses.length > 0) n++;
+    if (draftConfig.priorities.length > 0) n++;
+    if (draftConfig.groups.length > 0) n++;
+    if (draftConfig.search.trim()) n++;
+    if (draftConfig.hideClosed) n++;
+    if (draftConfig.overdueOnly) n++;
+    if (draftConfig.unassignedOnly) n++;
+    if (draftConfig.unansweredOnly) n++;
+    if (draftConfig.ictHeadcountOverride !== null) n++;
+    return n;
+  }, [draftConfig]);
+
+  const isCustomDatesMissing =
+    draftConfig.dateRangePreset === 'custom' &&
+    !draftConfig.dateFrom.trim() &&
+    !draftConfig.dateTo.trim();
+
+  const toggleDraftTechnician = (techName: string) => {
+    const curr = draftConfig.technicians;
+    const next = curr.includes(techName)
+      ? curr.filter((x) => x !== techName)
+      : [...curr, techName];
+    onChangeDraftConfig({ technicians: next });
+  };
 
   const dailyPoints: ChartSeriesPoint[] = useMemo(() => {
     if (!report) return [];
@@ -592,9 +663,10 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
 
   return (
     <div className="space-y-5">
-      {/* Report Scope, ICT Headcount & Export Action Bar */}
+      {/* Report Scope, Filters Builder & Execution Action Bar */}
       <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceBg}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        {/* Top Title + Execute + Exports */}
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <BarChart3 className="w-5 h-5 text-teal-500 shrink-0" />
@@ -608,32 +680,48 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                   <GitCompare className="w-3.5 h-3.5" />
                   <span>
                     {isEn
-                      ? `Comparison Mode (${selectedTechnicians.length} Technicians)`
-                      : `حالت مقایسه‌ای فعال (${fmt(selectedTechnicians.length)} کارشناس)`}
+                      ? `Comparison Mode (${report.selectedTechnicians.length} Technicians)`
+                      : `حالت مقایسه‌ای فعال (${fmt(report.selectedTechnicians.length)} کارشناس)`}
+                  </span>
+                </span>
+              )}
+              {report && report.selectedRequesters && report.selectedRequesters.length > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                    isLightMode
+                      ? 'bg-sky-50 border-sky-200 text-sky-800'
+                      : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                  }`}
+                >
+                  <Users className="w-3 h-3 shrink-0" />
+                  <span>
+                    {isEn
+                      ? `${fmt(report.selectedRequesters.length)} Requesters Scoped`
+                      : `${fmt(report.selectedRequesters.length)} درخواست‌کننده فیلتر شده`}
                   </span>
                 </span>
               )}
             </div>
             <p className={`text-xs ${textMuted}`}>
-              {isEn
-                ? `Active date filter: ${getDatePresetLabel(dateRangePreset, true)}.${
-                    report
-                      ? dateRangePreset !== 'all'
+              {report
+                ? isEn
+                  ? `Displayed report scope: ${getDatePresetLabel(report.dateRangePreset, true)}.${
+                      report.dateRangePreset !== 'all'
                         ? report.truncated
                           ? ` Scanned ${fmt(report.scannedCount)} tickets in window (reached safety cap).`
-                          : ` Full date window scanned (${fmt(report.inRangeAllCount)} matching tickets, no recent-ticket cap).`
+                          : ` Full date window scanned (${fmt(report.inRangeAllCount)} matching tickets).`
                         : ` Scanned ${fmt(report.scannedCount)} recent tickets.`
-                      : ''
-                  } Select 2+ technicians below or in filters to compare side-by-side.`
-                : `بازه زمانی فعال: ${getDatePresetLabel(dateRangePreset, false)}.${
-                    report
-                      ? dateRangePreset !== 'all'
+                    }`
+                  : `گزارش نمایش‌داده‌شده: ${getDatePresetLabel(report.dateRangePreset, false)}.${
+                      report.dateRangePreset !== 'all'
                         ? report.truncated
                           ? ` تعداد ${fmt(report.scannedCount)} تیکت در بازه بررسی شد (سقف ایمنی اسکن).`
-                          : ` کل بازه تاریخ بدون محدودیت تعداد تیکت اخیر محاسبه شد (${fmt(report.inRangeAllCount)} تیکت مطابق).`
+                          : ` کل بازه تاریخ محاسبه شد (${fmt(report.inRangeAllCount)} تیکت مطابق).`
                         : ` تعداد ${fmt(report.scannedCount)} تیکت اخیر بررسی شد.`
-                      : ''
-                  } با انتخاب ۲ کارشناس یا بیشتر، حالت مقایسه‌ای خودکار فعال می‌شود.`}
+                    }`
+                : isEn
+                ? 'Choose your time range, technicians, requesters, and ticket filters below, then click "Generate & Show Report" to load analytics.'
+                : 'ابتدا بازه زمانی، کارشناسان، کاربران (درخواست‌کنندگان) و فیلترهای دلخواه را در کادر زیر انتخاب کرده و سپس دکمه «شروع و نمایش گزارش» را بزنید.'}
             </p>
           </div>
 
@@ -674,18 +762,39 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               </button>
             </div>
 
+            {/* Primary Execute Report Button */}
             <button
               type="button"
-              onClick={() => onRefreshReport(true)}
-              disabled={loading}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
-                isLightMode
-                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+              onClick={() => onRunReport(true)}
+              disabled={loading || isCustomDatesMissing}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                report && hasUnappliedChanges
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white ring-2 ring-amber-400/40'
+                  : 'bg-teal-600 hover:bg-teal-500 text-white'
               }`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-teal-500' : ''}`} />
-              <span>{isEn ? 'Recalculate' : 'بروزرسانی گزارش'}</span>
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current" />
+              )}
+              <span>
+                {loading
+                  ? isEn
+                    ? 'Calculating Report...'
+                    : 'در حال پردازش گزارش...'
+                  : !report
+                  ? isEn
+                    ? 'Generate & Show Report'
+                    : 'شروع و نمایش گزارش'
+                  : hasUnappliedChanges
+                  ? isEn
+                    ? 'Apply Filters & Show Report'
+                    : 'اعمال فیلترها و نمایش گزارش'
+                  : isEn
+                  ? 'Run Report Again'
+                  : 'اجرای مجدد گزارش'}
+              </span>
             </button>
 
             {report && (
@@ -693,7 +802,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                 <button
                   type="button"
                   onClick={() => downloadSdpTicketsReportHtml(report, isEn)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
                 >
                   <FileCode2 className="w-3.5 h-3.5" />
                   <span>{isEn ? 'HTML Report' : 'دریافت گزارش HTML'}</span>
@@ -727,88 +836,553 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
           </div>
         </div>
 
-        {/* Interactive ICT Staff / Multi-Technician Selection & Headcount */}
-        <div
-          className={`rounded-lg border p-3 flex flex-col md:flex-row md:items-center justify-between gap-3 ${subSurfaceBg}`}
-        >
-          <div className="space-y-1.5 flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-              <span className={`font-semibold ${textPrimary}`}>
+        {/* Dedicated Report Parameter Builder (Time Range + Users + Filters) */}
+        <div className={`rounded-xl border p-3.5 sm:p-4 space-y-3.5 ${subSurfaceBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+            <div className="flex items-center gap-2 text-xs">
+              <SlidersHorizontal className="w-4 h-4 text-teal-500 shrink-0" />
+              <span className={`font-bold ${textPrimary}`}>
                 {isEn
-                  ? 'Select / Compare Technicians (Syncs with Active Filter):'
-                  : 'انتخاب و مقایسه کارشناسان ICT (همگام با فیلتر بالا):'}
+                  ? 'Report Parameters, Time Range & Filters Builder'
+                  : 'تنظیم بازه زمانی، انتخاب کاربران و فیلترهای گزارش'}
               </span>
-              {selectedTechnicians.length > 0 && (
+              <FieldInfoTooltip
+                title={isEn ? 'Deferred Report Builder' : 'ساختار انتخاب و اجرای دستی گزارش'}
+                whatIsIt={
+                  isEn
+                    ? 'Configure your exact date range, multiple ICT technicians, requesters, statuses, priorities, and support groups before querying the server.'
+                    : 'در این بخش می‌توانید بدون ارسال درخواست اضافه، ابتدا بازه تاریخ، یک یا چند کارشناس/کاربر و تمامی فیلترهای تیکت را تنظیم کنید.'
+                }
+                whyNeeded={
+                  isEn
+                    ? 'Prevents unnecessary heavy scans while changing multiple filters; data loads cleanly only when you click Generate & Show Report.'
+                    : 'از پردازش‌های سنگین و ناخواسته هنگام انتخاب چند فیلتر جلوگیری می‌کند تا گزارش دقیقاً پس از زدن دکمه اجرا محاسبه و نمایش داده شود.'
+                }
+                example={
+                  isEn
+                    ? 'Select "Last 3 Months", pick 2 technicians + High Priority, then click Generate & Show Report.'
+                    : 'مثلاً «۳ ماه گذشته» را انتخاب کرده، ۲ کارشناس و وضعیت خاص را بزنید و دکمه «شروع و نمایش گزارش» را کلیک کنید.'
+                }
+                isEn={isEn}
+                isLightMode={isLightMode}
+              />
+              {activeDraftFilterCount > 0 && (
+                <span
+                  className={`px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${
+                    isLightMode
+                      ? 'bg-teal-50 border-teal-200 text-teal-800'
+                      : 'bg-teal-500/15 border-teal-500/35 text-teal-300'
+                  }`}
+                >
+                  {isEn
+                    ? `${activeDraftFilterCount} active`
+                    : `${fmt(activeDraftFilterCount)} مورد فعال`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={onSyncFromQueueFilters}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Filter className="w-3 h-3 text-teal-500" />
+                <span>{isEn ? 'Copy Queue Filters' : 'کپی فیلترهای جدول تیکت‌ها'}</span>
+              </button>
+              {activeDraftFilterCount > 0 && (
                 <button
                   type="button"
-                  onClick={onClearTechnicians}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                  onClick={onResetReportFilters}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                    isLightMode
+                      ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
+                  }`}
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>{isEn ? 'Clear selection' : 'نمایش همه'}</span>
+                  <span>{isEn ? 'Reset All' : 'پاک کردن همه'}</span>
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
-              {nonUnassignedTechs.map((t) => {
-                const active = selectedTechnicians.includes(t.name);
-                return (
+          </div>
+
+          {/* Row 1: Time Range Controls, Scan Limit & ICT Headcount */}
+          <div className="flex flex-wrap items-end gap-3">
+            {/* Date Field Selector */}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 text-[11px] font-medium">
+                <span className={textMuted}>{isEn ? 'Date Basis' : 'مبنای تاریخ'}</span>
+                <FieldInfoTooltip
+                  title={isEn ? 'Date Basis' : 'مبنای محاسبه تاریخ'}
+                  whatIsIt={
+                    isEn
+                      ? 'Determines whether the time range filters tickets by Creation Time or Last Response Time.'
+                      : 'مشخص می‌کند بازه زمانی روی «تاریخ ایجاد تیکت» اعمال شود یا «تاریخ آخرین پاسخ».'
+                  }
+                  whyNeeded={
+                    isEn
+                      ? 'Important for measuring incoming demand (Created) vs recent activity (Last Response).'
+                      : 'برای تفکیک آمار تیکت‌های ورودی جدید از تیکت‌های فعال در یک بازه کاربرد دارد.'
+                  }
+                  example={isEn ? 'Created Time for monthly volume reports.' : 'تاریخ ایجاد برای گزارش حجم ماهانه.'}
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+              </div>
+              <select
+                value={draftConfig.dateField}
+                onChange={(e) =>
+                  onChangeDraftConfig({
+                    dateField: e.target.value === 'lastResponse' ? 'lastResponse' : 'created',
+                  })
+                }
+                className={`px-2.5 py-2 rounded-lg text-xs font-medium ${inputCls}`}
+              >
+                <option value="created">{isEn ? 'Created Date' : 'تاریخ ایجاد تیکت'}</option>
+                <option value="lastResponse">{isEn ? 'Last Response Date' : 'تاریخ آخرین پاسخ'}</option>
+              </select>
+            </div>
+
+            {/* Date Range Preset Selector */}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 text-[11px] font-medium">
+                <span className={textMuted}>{isEn ? 'Time Range' : 'بازه زمانی گزارش'}</span>
+              </div>
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                  draftConfig.dateRangePreset !== 'all'
+                    ? isLightMode
+                      ? 'bg-teal-50/70 border-teal-400'
+                      : 'bg-teal-950/30 border-teal-500/45'
+                    : isLightMode
+                    ? 'bg-white border-slate-300'
+                    : 'bg-slate-950 border-slate-700'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                <select
+                  value={draftConfig.dateRangePreset}
+                  onChange={(e) =>
+                    onChangeDraftConfig({
+                      dateRangePreset: e.target.value as ManageEngineSdpDateRangePreset,
+                    })
+                  }
+                  className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
+                    isLightMode ? 'text-slate-900' : 'text-slate-100'
+                  }`}
+                >
+                  <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'All Dates (Recent Window)' : 'همه تاریخ‌ها (پنجره اخیر)'}
+                  </option>
+                  <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Today' : 'امروز'}
+                  </option>
+                  <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Yesterday' : 'دیروز'}
+                  </option>
+                  <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
+                  </option>
+                  <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
+                  </option>
+                  <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
+                  </option>
+                  <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
+                  </option>
+                  <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
+                  </option>
+                  <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
+                  </option>
+                  <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
+                  </option>
+                  <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
+                  </option>
+                  <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
+                  </option>
+                  <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Custom Date Range' : 'بازه تاریخ دلخواه'}
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            {draftConfig.dateRangePreset === 'custom' && (
+              <>
+                <div className="space-y-1">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'From Date' : 'از تاریخ'}
+                  </div>
+                  <input
+                    type="date"
+                    value={draftConfig.dateFrom}
+                    onChange={(e) => onChangeDraftConfig({ dateFrom: e.target.value })}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'To Date' : 'تا تاریخ'}
+                  </div>
+                  <input
+                    type="date"
+                    value={draftConfig.dateTo}
+                    onChange={(e) => onChangeDraftConfig({ dateTo: e.target.value })}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Scan Limit (shown when all dates) */}
+            {draftConfig.dateRangePreset === 'all' ? (
+              <div className="space-y-1">
+                <div className={`text-[11px] font-medium ${textMuted}`}>
+                  {isEn ? 'Scan Scope (All Dates)' : 'تعداد بررسی (بدون بازه تاریخ)'}
+                </div>
+                <select
+                  value={draftConfig.maxScanTickets}
+                  onChange={(e) =>
+                    onChangeDraftConfig({ maxScanTickets: Number(e.target.value) })
+                  }
+                  className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                >
+                  <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
+                  <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
+                  <option value={-1}>{isEn ? 'All Tickets (Full DB)' : 'همه تیکت‌ها (کامل)'}</option>
+                </select>
+              </div>
+            ) : (
+              <div
+                className={`px-3 py-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
+                  isLightMode
+                    ? 'bg-teal-50 border-teal-200 text-teal-800'
+                    : 'bg-teal-950/35 border-teal-500/35 text-teal-300'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isEn
+                    ? 'Full Date Window (All matching tickets)'
+                    : 'کل بازه انتخابی (بدون محدودیت تعداد اخیر)'}
+                </span>
+              </div>
+            )}
+
+            {/* ICT Staff Headcount Per-Capita */}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 text-[11px] font-medium">
+                <label className={textMuted} htmlFor="sdp-ict-headcount">
+                  {isEn ? 'ICT Staff Count' : 'نفرات ICT (سرانه)'}
+                </label>
+                <FieldInfoTooltip
+                  title={isEn ? 'ICT Staff Count Override' : 'تعداد نفرات ICT برای سرانه'}
+                  whatIsIt={
+                    isEn
+                      ? 'Overrides the denominator used to calculate Per-Capita tickets per technician.'
+                      : 'تعداد نفرات تیم فناوری اطلاعات جهت محاسبه سرانه تیکت به ازای هر کارشناس.'
+                  }
+                  whyNeeded={
+                    isEn
+                      ? 'If some accounts in SDP are inactive or bot accounts, enter active team headcount.'
+                      : 'در صورت وجود اکانت‌های سیستمی یا غیرفعال، می‌توانید تعداد واقعی کارشناسان را وارد کنید.'
+                  }
+                  example={isEn ? 'Leave empty for automatic headcount.' : 'خالی بگذارید تا خودکار محاسبه شود.'}
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="sdp-ict-headcount"
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={draftConfig.ictHeadcountOverride ?? ''}
+                  placeholder={String(report?.ictStaffHeadcount ?? 1)}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (!raw) {
+                      onChangeDraftConfig({ ictHeadcountOverride: null });
+                      return;
+                    }
+                    const n = Number(raw);
+                    if (Number.isFinite(n) && n >= 1) {
+                      onChangeDraftConfig({ ictHeadcountOverride: Math.round(n) });
+                    }
+                  }}
+                  className={`w-20 px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                />
+                {draftConfig.ictHeadcountOverride !== null && (
                   <button
-                    key={t.id || t.name}
                     type="button"
-                    onClick={() => onToggleTechnician(t.name)}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
-                      active
-                        ? 'bg-teal-600 text-white border-teal-600'
-                        : isLightMode
-                        ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
-                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-teal-500/50'
-                    }`}
+                    onClick={() => onChangeDraftConfig({ ictHeadcountOverride: null })}
+                    className={`text-[11px] hover:underline cursor-pointer ${textMuted}`}
                   >
-                    {t.name}
+                    {isEn ? 'Auto' : 'خودکار'}
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 text-xs">
-            <label className={textMuted} htmlFor="sdp-ict-headcount">
-              {isEn ? 'ICT Staff Count (Per-Capita):' : 'تعداد نفرات ICT برای سرانه:'}
-            </label>
-            <input
-              id="sdp-ict-headcount"
-              type="number"
-              min={1}
-              max={500}
-              value={ictHeadcountOverride ?? ''}
-              placeholder={String(report?.ictStaffHeadcount ?? 1)}
-              onChange={(e) => {
-                const raw = e.target.value.trim();
-                if (!raw) {
-                  onChangeIctHeadcountOverride(null);
-                  return;
+          {isCustomDatesMissing && (
+            <div className="flex items-center gap-2 text-[11px] text-amber-500 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isEn
+                  ? 'Please select at least From Date or To Date for a custom date range.'
+                  : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از فیلدهای «از تاریخ» یا «تا تاریخ» را مشخص کنید.'}
+              </span>
+            </div>
+          )}
+
+          {/* Row 2: Search + Multi-Users (Technicians & Requesters) + Ticket Attribute Dropdowns */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search
+                className={`w-3.5 h-3.5 text-slate-400 absolute top-2.5 ${
+                  isEn ? 'left-3' : 'right-3'
+                }`}
+              />
+              <input
+                type="text"
+                value={draftConfig.search}
+                onChange={(e) => onChangeDraftConfig({ search: e.target.value })}
+                placeholder={
+                  isEn
+                    ? 'Search ticket #, subject, requester, technician...'
+                    : 'جستجوی شماره تیکت، موضوع، درخواست‌کننده یا کارشناس...'
                 }
-                const n = Number(raw);
-                if (Number.isFinite(n) && n >= 1) {
-                  onChangeIctHeadcountOverride(Math.round(n));
-                }
-              }}
-              className={`w-20 px-2.5 py-1.5 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                className={`w-full py-2 rounded-lg text-xs ${
+                  isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'
+                } ${inputCls}`}
+              />
+            </div>
+
+            <ManageEngineSdpMultiFilterDropdown
+              label={isEn ? 'Technicians (ICT)' : 'کارشناسان ICT'}
+              selectedValues={draftConfig.technicians}
+              options={reportTechDropdownOptions}
+              onChange={(next) => onChangeDraftConfig({ technicians: next })}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              searchable
             />
-            {ictHeadcountOverride !== null && (
-              <button
-                type="button"
-                onClick={() => onChangeIctHeadcountOverride(null)}
-                className={`text-[11px] hover:underline cursor-pointer ${textMuted}`}
-              >
-                {isEn ? 'Auto' : 'خودکار'}
-              </button>
+
+            <ManageEngineSdpMultiFilterDropdown
+              label={isEn ? 'Requesters (Users)' : 'درخواست‌کنندگان (کاربران)'}
+              selectedValues={draftConfig.requesters}
+              options={requesterOptions}
+              onChange={(next) => onChangeDraftConfig({ requesters: next })}
+              isLightMode={isLightMode}
+              isEn={isEn}
+              searchable
+              loading={requestersLoading}
+            />
+
+            <ManageEngineSdpMultiFilterDropdown
+              label={isEn ? 'Status' : 'وضعیت'}
+              selectedValues={draftConfig.statuses}
+              options={statusOptions}
+              onChange={(next) => onChangeDraftConfig({ statuses: next })}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+
+            <ManageEngineSdpMultiFilterDropdown
+              label={isEn ? 'Priority' : 'اولویت'}
+              selectedValues={draftConfig.priorities}
+              options={priorityOptions}
+              onChange={(next) => onChangeDraftConfig({ priorities: next })}
+              isLightMode={isLightMode}
+              isEn={isEn}
+            />
+
+            {groupOptions.length > 0 && (
+              <ManageEngineSdpMultiFilterDropdown
+                label={isEn ? 'Support Group' : 'گروه پشتیبانی'}
+                selectedValues={draftConfig.groups}
+                options={groupOptions}
+                onChange={(next) => onChangeDraftConfig({ groups: next })}
+                isLightMode={isLightMode}
+                isEn={isEn}
+                searchable
+              />
             )}
           </div>
+
+          {/* Row 3: Quick Boolean Filters */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onChangeDraftConfig({ hideClosed: !draftConfig.hideClosed })}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                draftConfig.hideClosed
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : isLightMode
+                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {isEn ? 'Hide Closed / Resolved' : 'مخفی کردن بسته‌شده‌ها'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeDraftConfig({ overdueOnly: !draftConfig.overdueOnly })}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                draftConfig.overdueOnly
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : isLightMode
+                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {isEn ? 'SLA Overdue Only' : 'فقط دارای تاخیر SLA'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeDraftConfig({ unassignedOnly: !draftConfig.unassignedOnly })}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                draftConfig.unassignedOnly
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : isLightMode
+                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {isEn ? 'Unassigned Only' : 'فقط بدون کارشناس'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeDraftConfig({ unansweredOnly: !draftConfig.unansweredOnly })}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                draftConfig.unansweredOnly
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : isLightMode
+                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {isEn ? 'Awaiting First Reply' : 'در انتظار اولین پاسخ'}
+            </button>
+          </div>
+
+          {/* Row 4: Quick Multi-Technician Picker Strip */}
+          {nonUnassignedTechs.length > 0 && (
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                  <span className={`font-semibold ${textPrimary}`}>
+                    {isEn
+                      ? 'Quick Technician Picker (Select 1 or more to focus/compare):'
+                      : 'انتخاب سریع یک یا چند کارشناس ICT (با انتخاب ۲+ نفر حالت مقایسه‌ای فعال می‌شود):'}
+                  </span>
+                  {draftConfig.technicians.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeDraftConfig({ technicians: [] })}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{isEn ? 'All Technicians' : 'نمایش همه'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <Search
+                    className={`w-3 h-3 text-slate-400 absolute top-2 ${
+                      isEn ? 'left-2.5' : 'right-2.5'
+                    }`}
+                  />
+                  <input
+                    type="text"
+                    value={techQuickSearch}
+                    onChange={(e) => setTechQuickSearch(e.target.value)}
+                    placeholder={isEn ? 'Filter technicians...' : 'فیلتر لیست کارشناسان...'}
+                    className={`py-1 rounded-md text-[11px] ${
+                      isEn ? 'pl-7 pr-2' : 'pr-7 pl-2'
+                    } ${inputCls}`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
+                {filteredQuickTechs.map((t) => {
+                  const active = draftConfig.technicians.includes(t.name);
+                  return (
+                    <button
+                      key={t.id || t.name}
+                      type="button"
+                      onClick={() => toggleDraftTechnician(t.name)}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                        active
+                          ? 'bg-teal-600 text-white border-teal-600'
+                          : isLightMode
+                          ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-teal-500/50'
+                      }`}
+                    >
+                      {t.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Notice when filters changed after last executed report */}
+      {report && hasUnappliedChanges && !loading && (
+        <div
+          className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            isLightMode
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>
+              {isEn
+                ? 'You updated report filters or time range. Click "Apply Filters & Show Report" to recalculate the charts and tables below.'
+                : 'تنظیمات بازه زمانی یا فیلترها تغییر کرده است؛ برای به‌روزرسانی داده‌ها و نمودارهای زیر دکمه «اعمال فیلترها و نمایش گزارش» را بزنید.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRunReport(true)}
+            disabled={loading || isCustomDatesMissing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Play className="w-3 h-3 fill-current" />
+            <span>{isEn ? 'Apply & Reload' : 'اعمال و نمایش مجدد'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Error State */}
       {error && (
@@ -825,11 +1399,69 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
           </div>
           <button
             type="button"
-            onClick={() => onRefreshReport(true)}
+            onClick={() => onRunReport(true)}
             className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
           >
             {isEn ? 'Retry' : 'تلاش مجدد'}
           </button>
+        </div>
+      )}
+
+      {/* Pre-Run Empty Ready State (Deferred Execution until User Clicks Action Button) */}
+      {!report && !loading && !error && (
+        <div className={`rounded-xl border p-8 sm:p-10 text-center space-y-4 ${surfaceBg}`}>
+          <div
+            className={`w-12 h-12 rounded-xl mx-auto flex items-center justify-center border ${
+              isLightMode
+                ? 'bg-teal-50 border-teal-200 text-teal-600'
+                : 'bg-teal-500/10 border-teal-500/30 text-teal-400'
+            }`}
+          >
+            <BarChart3 className="w-6 h-6" />
+          </div>
+          <div className="max-w-xl mx-auto space-y-1.5">
+            <h3 className={`text-base font-bold ${textPrimary}`}>
+              {isEn ? 'Report Ready to Generate' : 'گزارش آماده محاسبه و نمایش است'}
+            </h3>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
+              {isEn
+                ? 'Select the time window, technicians, requesters, and ticket filters above. Data will be scanned and analyzed when you click the button below.'
+                : 'بازه زمانی، کارشناسان، کاربران و فیلترهای دلخواه خود را در کادر بالا انتخاب کنید؛ با کلیک روی دکمه زیر، پردازش و نمایش آمار، نمودارها و جداول آغاز می‌شود.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+            <span className={`px-2.5 py-1 rounded-md border ${subSurfaceBg} ${textPrimary}`}>
+              {isEn ? 'Range: ' : 'بازه: '}
+              {getDatePresetLabel(draftConfig.dateRangePreset, isEn)}
+            </span>
+            <span className={`px-2.5 py-1 rounded-md border ${subSurfaceBg} ${textPrimary}`}>
+              {isEn ? 'Technicians: ' : 'کارشناسان: '}
+              {draftConfig.technicians.length > 0
+                ? fmt(draftConfig.technicians.length)
+                : isEn
+                ? 'All'
+                : 'همه'}
+            </span>
+            <span className={`px-2.5 py-1 rounded-md border ${subSurfaceBg} ${textPrimary}`}>
+              {isEn ? 'Requesters: ' : 'درخواست‌کنندگان: '}
+              {draftConfig.requesters.length > 0
+                ? fmt(draftConfig.requesters.length)
+                : isEn
+                ? 'All'
+                : 'همه'}
+            </span>
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={() => onRunReport(true)}
+              disabled={loading || isCustomDatesMissing}
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>{isEn ? 'Generate & Show Report' : 'شروع و نمایش گزارش'}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -920,10 +1552,10 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             {/* 3. Selected Technicians Ticket Volume & Resolved */}
             <div className={`rounded-xl border p-4 ${surfaceBg}`}>
               <div className={`text-xs font-medium ${textMuted}`}>
-                {selectedTechnicians.length > 0
+                {report.selectedTechnicians.length > 0
                   ? isEn
-                    ? `Selected Technicians (${selectedTechnicians.length})`
-                    : `تیکت‌های نفرات انتخاب‌شده (${fmt(selectedTechnicians.length)})`
+                    ? `Selected Technicians (${report.selectedTechnicians.length})`
+                    : `تیکت‌های نفرات انتخاب‌شده (${fmt(report.selectedTechnicians.length)})`
                   : isEn
                   ? 'Resolved / Closed Tickets'
                   : 'تیکت‌های مرتفع و بسته‌شده'}
@@ -948,7 +1580,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               </div>
               <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-500">
                 {fmt(
-                  selectedTechnicians.length > 0
+                  report.selectedTechnicians.length > 0
                     ? report.summary.avgMonthlyClosedSelected
                     : report.summary.avgMonthlyClosedAll,
                   1
@@ -968,7 +1600,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               </div>
               <div className={`mt-1.5 text-xl font-bold font-mono tabular-nums ${textPrimary}`}>
                 {formatReportDuration(
-                  selectedTechnicians.length > 0
+                  report.selectedTechnicians.length > 0
                     ? report.summary.avgResolutionMsSelected
                     : report.summary.avgResolutionMsAll,
                   isEn
@@ -990,14 +1622,14 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               </div>
               <div className="mt-1.5 text-base font-bold font-mono tabular-nums text-indigo-400">
                 {formatReportDuration(
-                  selectedTechnicians.length > 0
+                  report.selectedTechnicians.length > 0
                     ? report.summary.avgFirstResponseLatencyMsSelected
                     : report.summary.avgFirstResponseLatencyMsAll,
                   isEn
                 )}
                 <span className={`mx-1.5 font-normal ${textMuted}`}>/</span>
                 {formatReportDuration(
-                  selectedTechnicians.length > 0
+                  report.selectedTechnicians.length > 0
                     ? report.summary.avgFirstStatusChangeLatencyMsSelected
                     : report.summary.avgFirstStatusChangeLatencyMsAll,
                   isEn
@@ -1041,7 +1673,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                 <span className={`text-sm font-normal mx-1.5 ${textMuted}`}>·</span>
                 <span className="text-rose-500">
                   {fmt(
-                    selectedTechnicians.length > 0
+                    report.selectedTechnicians.length > 0
                       ? report.summary.reopenedCountSelected
                       : report.summary.reopenedCountAll
                   )}{' '}
@@ -1226,8 +1858,8 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               subtitle={
                 peakHour
                   ? isEn
-                    ? `Peak hour: ${peakHour.label} (${fmt(selectedTechnicians.length > 0 ? peakHour.selectedIncomingCount : peakHour.incomingCount)} tickets)`
-                    : `شلوغ‌ترین ساعت: ${peakHour.label} (${fmt(selectedTechnicians.length > 0 ? peakHour.selectedIncomingCount : peakHour.incomingCount)} تیکت)`
+                    ? `Peak hour: ${peakHour.label} (${fmt(report.selectedTechnicians.length > 0 ? peakHour.selectedIncomingCount : peakHour.incomingCount)} tickets)`
+                    : `شلوغ‌ترین ساعت: ${peakHour.label} (${fmt(report.selectedTechnicians.length > 0 ? peakHour.selectedIncomingCount : peakHour.incomingCount)} تیکت)`
                   : undefined
               }
               points={hourlyPoints}
@@ -1637,6 +2269,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                             onClick={() => {
                               setSurveyReportIdDraft(qr.id);
                               onChangeSurveyQueryReportId(qr.id);
+                              onRunReport(true, { surveyQueryReportId: qr.id });
                             }}
                             className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
                               surveyQueryReportId === qr.id
@@ -1661,7 +2294,11 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     />
                     <button
                       type="button"
-                      onClick={() => onChangeSurveyQueryReportId(surveyReportIdDraft.trim())}
+                      onClick={() => {
+                        const cleanId = surveyReportIdDraft.trim();
+                        onChangeSurveyQueryReportId(cleanId);
+                        onRunReport(true, { surveyQueryReportId: cleanId });
+                      }}
                       className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
                     >
                       {isEn ? 'Save & Fetch' : 'ذخیره و دریافت'}
@@ -1672,6 +2309,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         onClick={() => {
                           setSurveyReportIdDraft('');
                           onChangeSurveyQueryReportId('');
+                          onRunReport(true, { surveyQueryReportId: '' });
                         }}
                         className="text-[11px] text-rose-500 hover:underline cursor-pointer"
                       >

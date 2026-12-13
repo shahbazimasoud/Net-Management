@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.612.0';
+export const APP_VERSION = '1.613.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.613.0',
+    releaseDate: '2026-12-13',
+    type: 'minor',
+    title: 'افزودن پنل انتخاب بازه زمانی، چند کاربر/کارشناس و فیلترها با دکمه اجرای دستی در گزارش جامع تیکتینگ ManageEngine',
+    title_en: 'Added Interactive Scope Builder (Time Range, Multi-Technician/Requester & Ticket Filters) with Manual Run Button in ManageEngine Analytics Report',
+    changes: [
+      'افزودن پنل کامل انتخاب پارامترها در تب «گزارش جامع تحلیلی و عملکرد تیکتینگ» شامل مبنای تاریخ (ایجاد/آخرین پاسخ)، بازه‌های زمانی آماده و دلخواه، سقف بررسی در حالت همه تاریخ‌ها، تعداد نفرات ICT، جستجو، انتخاب هم‌زمان یک یا چند کارشناس ICT، انتخاب چند درخواست‌کننده (کاربران) از دایرکتوری SDP، وضعیت، اولویت، گروه پشتیبانی و کلیدهای فیلتر سریع.',
+      'توقف اجرای خودکار و سنگین گزارش هنگام ورود به تب یا تغییر فیلترها و افزودن دکمه صریح «شروع و نمایش گزارش / اعمال فیلترها و نمایش گزارش» به‌طوری که داده‌ها، نمودارها و جداول تنها پس از زدن این دکمه محاسبه و نمایش داده شوند.',
+      'ارتقای فیلترهای گزارش در سرور و کلاینت (`requesters` در `POST /api/manageengine-sdp/reports/tickets`) همراه با انتقال منوی چندانتخابی جستجوپذیر (`ManageEngineSdpMultiFilterDropdown`)، نگهداری پیش‌نویس در کش نشست، راهنمای سه‌بخشی Info و پشتیبانی کامل از خروجی HTML / CSV / چاپ و حالت دوزبانه و تم تیره/روشن.',
+    ],
+    changes_en: [
+      'Added a complete Report Parameters & Filters Builder inside "Ticketing Analytics & Performance Report" supporting Date Basis (Created/Last Response), preset & custom date ranges, scan limit in All-Dates mode, ICT headcount, search, multi-technician & multi-requester (SDP directory) selection, status, priority, support group, and quick boolean toggles.',
+      'Stopped automatic heavy report execution on tab entry or filter changes, adding a dedicated "Generate & Show Report / Apply Filters & Show Report" action button and pre-run summary state so charts and KPIs load strictly when triggered.',
+      'Extended backend and export support for multi-requester filtering (`selectedRequesters`), extracted reusable searchable `ManageEngineSdpMultiFilterDropdown`, synced KPIs/charts strictly with the executed report snapshot, and maintained bilingual & light/dark parity.',
+    ],
+  },
   {
     version: '1.612.0',
     releaseDate: '2026-12-12',

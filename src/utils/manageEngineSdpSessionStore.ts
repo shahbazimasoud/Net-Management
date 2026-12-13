@@ -4,6 +4,7 @@ import {
   SdpConnectorSummary,
   SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
+  SdpReportDraftConfig,
   SdpTicketsReportPayload,
   SdpUserDirectoryEntry,
   SdpUserTicketHistoryPayload,
@@ -68,6 +69,7 @@ export interface ManageEngineSdpSessionBucket {
   loadedOverviewKey: string | null;
   reportData: SdpTicketsReportPayload | null;
   loadedReportKey: string | null;
+  reportDraftConfig: SdpReportDraftConfig | null;
   ictHeadcountOverride: number | null;
   deptInvData: SdpDepartmentInvolvementReportPayload | null;
   loadedDeptInvKey: string | null;
@@ -80,6 +82,7 @@ export interface ManageEngineSdpSessionBucket {
   currentPage: number;
   pageSize: number;
   userHistoryByConnector: Record<string, SdpUserHistoryConnectorSessionState>;
+  requesterDirectoryByConnector: Record<string, SdpUserDirectoryEntry[]>;
   deptInvolvementUi: SdpDeptInvolvementUiSessionState;
 }
 
@@ -108,6 +111,7 @@ export function getManageEngineSdpSessionBucket(userKey: string): ManageEngineSd
     loadedOverviewKey: null,
     reportData: null,
     loadedReportKey: null,
+    reportDraftConfig: null,
     ictHeadcountOverride: null,
     deptInvData: null,
     loadedDeptInvKey: null,
@@ -120,6 +124,7 @@ export function getManageEngineSdpSessionBucket(userKey: string): ManageEngineSd
     currentPage: 1,
     pageSize: 25,
     userHistoryByConnector: {},
+    requesterDirectoryByConnector: {},
     deptInvolvementUi: {
       selectedTechNames: [],
       selectedDepartments: [],
