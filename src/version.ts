@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.613.0';
+export const APP_VERSION = '1.614.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.614.0',
+    releaseDate: '2026-12-13',
+    type: 'minor',
+    title: 'همگام‌سازی کامل تایم‌زون صفحه تحلیل تماس‌های Imagicle با تایم‌زون سرور میزبان پنل',
+    title_en: 'Enforced Panel Server Timezone Across All Imagicle VoIP Analytics, Buckets & Exports',
+    changes: [
+      'ایجاد ماژول مشترک `imagicleTimeZone` برای استخراج تایم‌زون و آفست سرور میزبان پنل (`serverTimeZone`, `serverUtcOffsetMinutes`, `serverTimeZoneLabel`) و انتقال آن در تمام پاسخ‌های تحلیل سازمان، جزئیات کاربر و مودال‌های بازه ساعتی و مدت مکالمه.',
+      'اصلاح کامل محاسبه و فرمت تاریخ و ساعت تماس‌ها، بازه‌های دلخواه تقویمی، الگوی ساعتی ۲۴ ساعته، روند روزانه و هفته‌های ISO، تولتیپ‌ها و فیلترینگ کلاینت تا حتی در صورت تفاوت تایم‌زون مرورگر کاربر با سرور، تمام زمان‌ها دقیقاً مطابق ساعت و تاریخ سرور پنل محاسبه و نمایش داده شوند.',
+      'همگام‌سازی نمایش تایم‌زون سرور در هدر صفحه Imagicle، بازه‌های همگام‌سازی، مودال‌های Drill-down و تمامی گزارش‌های خروجی CSV / HTML / PDF.',
+    ],
+    changes_en: [
+      'Added shared `imagicleTimeZone` utilities to resolve the panel host server timezone and UTC offset (`serverTimeZone`, `serverUtcOffsetMinutes`, `serverTimeZoneLabel`) and propagate them across organization snapshots, user dossiers, and duration/hour drill-down payloads.',
+      'Fixed call timestamp formatting, custom YYYY-MM-DD calendar bounds, 24h hourly buckets, daily trend date keys, ISO week grouping, client-side filtering, and sync bounds so all dates and hours strictly match the panel server timezone regardless of browser OS timezone.',
+      'Displayed the resolved panel server timezone label inside the Imagicle workspace header, drill-down modal headers, and CSV / HTML / Print-PDF reports.',
+    ],
+  },
   {
     version: '1.613.0',
     releaseDate: '2026-12-13',

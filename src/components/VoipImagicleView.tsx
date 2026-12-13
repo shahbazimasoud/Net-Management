@@ -100,6 +100,12 @@ import {
   computeHourBucketDetailClient,
   matchesImagicleUserSearch,
 } from '../utils/imagicleFilterSnapshot';
+import {
+  formatImagicleDateKeyInTimeZone,
+  formatImagicleDateTimeInTimeZone,
+  formatImagicleYmdHmsInTimeZone,
+  getZonedDateParts,
+} from '../utils/imagicleTimeZone';
 
 interface VoipImagicleViewProps {
   isLightMode: boolean;
@@ -131,21 +137,13 @@ function formatDuration(sec: number | null | undefined, isEn: boolean): string {
   return isEn ? `${s}s` : `${s} ثانیه`;
 }
 
-function formatDateTime(iso: string | null | undefined, isEn: boolean): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return String(iso);
-  try {
-    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return d.toISOString().slice(0, 16).replace('T', ' ');
-  }
+function formatDateTime(
+  iso: string | null | undefined,
+  isEn: boolean,
+  timeZone?: string | null,
+  fallbackOffsetMinutes?: number | null
+): string {
+  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes);
 }
 
 function csvCell(val: unknown): string {
@@ -1028,6 +1026,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const isUserLoading = activeUserBucketKey
     ? cacheState.inFlightUserKeys.includes(activeUserBucketKey)
     : false;
+  const panelTz = (snapshot || baseSnapshot)?.serverTimeZone || userDetail?.serverTimeZone;
+  const panelTzOffset =
+    (snapshot || baseSnapshot)?.serverUtcOffsetMinutes ?? userDetail?.serverUtcOffsetMinutes;
+  const panelTzLabel =
+    (snapshot || baseSnapshot)?.serverTimeZoneLabel || userDetail?.serverTimeZoneLabel;
 
   const openUserInspector = useCallback(
     (userKey: string) => {
@@ -1620,8 +1623,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     }));
   }, [snapshot]);
 
-  // Compute accurate local-timezone 24h distribution & Peak Call Hour so browser TZ matches call timestamps
-  // and respects all active filters (falling back to server aggregate when totalCalls > recentCalls cap).
+  // Compute 24h distribution & Peak Call Hour strictly in the panel server's timezone
+  // respecting all active filters (falling back to server aggregate when totalCalls > recentCalls cap).
   const effectiveHourlyView = useMemo(() => {
     if (!snapshot) {
       return {
@@ -1655,8 +1658,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         externalCalls: 0,
       }));
       for (const c of sourceCalls) {
-        const dt = new Date(c.startedAtMs || Date.parse(c.startedAt));
-        const hr = dt.getHours();
+        const ms = c.startedAtMs || Date.parse(c.startedAt);
+        const zp = getZonedDateParts(ms, snapshot.serverTimeZone, snapshot.serverUtcOffsetMinutes);
+        const hr = zp?.hour ?? new Date(ms).getHours();
         if (!Number.isFinite(hr) || hr < 0 || hr > 23) continue;
         const b = buckets[hr];
         b.totalCalls += 1;
@@ -1820,7 +1824,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         isEn ? 'Status' : 'وضعیت',
       ],
       ...userDetail.calls.map((c) => [
-        c.startedAt,
+        formatImagicleYmdHmsInTimeZone(
+          c.startedAtMs || c.startedAt,
+          userDetail.serverTimeZone ?? panelTz,
+          userDetail.serverUtcOffsetMinutes ?? panelTzOffset
+        ),
         c.direction,
         c.scope,
         `${c.callerName ? `${c.callerName} ` : ''}(${c.callerNumber})`,
@@ -1945,12 +1953,28 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     ? 'Multi-Version UCX WebAPI / CallAnalytics / Billy Blue Connector'
                     : 'سازگار با تمام نسخه‌های Imagicle (UCX 2025.6.2، CallAnalytics REST و SOAP)'}
                 </span>
+                {panelTzLabel ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {isEn ? 'Server TZ:' : 'تایم‌زون سرور:'}{' '}
+                      <span className="font-mono" dir="ltr">
+                        {panelTzLabel}
+                      </span>
+                    </span>
+                  </>
+                ) : null}
                 {activeBucket?.lastFetchedAtMs ? (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
                       {isEn ? 'Cached:' : 'به‌روزرسانی:'}{' '}
-                      {formatDateTime(new Date(activeBucket.lastFetchedAtMs).toISOString(), isEn)}
+                      {formatDateTime(
+                        new Date(activeBucket.lastFetchedAtMs).toISOString(),
+                        isEn,
+                        panelTz,
+                        panelTzOffset
+                      )}
                     </span>
                   </>
                 ) : null}
@@ -2180,14 +2204,20 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
               {syncStatus?.earliestCallAt && syncStatus?.watermarkCallAt && (
                 <span className={`font-mono text-[11px] ${mutedCls}`} dir="ltr">
-                  {syncStatus.earliestCallAt.slice(0, 10)} → {syncStatus.watermarkCallAt.slice(0, 10)}
+                  {formatImagicleDateKeyInTimeZone(syncStatus.earliestCallAt, panelTz, panelTzOffset) ||
+                    syncStatus.earliestCallAt.slice(0, 10)}{' '}
+                  →{' '}
+                  {formatImagicleDateKeyInTimeZone(syncStatus.watermarkCallAt, panelTz, panelTzOffset) ||
+                    syncStatus.watermarkCallAt.slice(0, 10)}
                 </span>
               )}
 
               {syncStatus?.lastSyncCompletedAt && (
                 <span className={`text-[11px] ${mutedCls}`}>
                   {isEn ? 'Last sync:' : 'آخرین همگام‌سازی:'}{' '}
-                  <span className="font-mono">{formatDateTime(syncStatus.lastSyncCompletedAt, isEn)}</span>
+                  <span className="font-mono">
+                    {formatDateTime(syncStatus.lastSyncCompletedAt, isEn, panelTz, panelTzOffset)}
+                  </span>
                   {syncStatus.lastSyncMode ? (
                     <>
                       {' '}
@@ -4028,7 +4058,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     filteredCalls.slice(0, 200).map((c: ImagicleCallRecord) => (
                       <tr key={c.id} className={isLightMode ? 'hover:bg-slate-50' : 'hover:bg-white/5'}>
                         <td className="py-2 font-mono tabular-nums whitespace-nowrap">
-                          {formatDateTime(c.startedAt, isEn)}
+                          {formatDateTime(c.startedAt, isEn, panelTz, panelTzOffset)}
                         </td>
                         <td className="py-2 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5 font-medium">
@@ -4605,7 +4635,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                               return (
                                 <tr key={c.id}>
                                   <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
-                                    {formatDateTime(c.startedAt, isEn)}
+                                    {formatDateTime(
+                                      c.startedAt,
+                                      isEn,
+                                      userDetail.serverTimeZone ?? panelTz,
+                                      userDetail.serverUtcOffsetMinutes ?? panelTzOffset
+                                    )}
                                   </td>
                                   <td className="py-1.5 whitespace-nowrap">
                                     <span className="inline-flex items-center gap-1.5 font-medium">

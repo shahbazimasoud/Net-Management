@@ -54,12 +54,19 @@ export interface ImagicleSessionState {
   inFlightUserKeys: string[];
 }
 
+function toLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function getDefaultDateBounds(): { from: string; to: string } {
   const now = new Date();
-  const fromDate = new Date(now.getTime() - 30 * 86400 * 1000);
+  const fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30);
   return {
-    from: fromDate.toISOString().slice(0, 10),
-    to: now.toISOString().slice(0, 10),
+    from: toLocalYmd(fromDate),
+    to: toLocalYmd(now),
   };
 }
 

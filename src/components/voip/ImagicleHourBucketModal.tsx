@@ -25,6 +25,7 @@ import type {
   ImagicleHourBucketDetailPayload,
   ImagicleHourlyPoint,
 } from '../../services/api';
+import { formatImagicleDateTimeInTimeZone } from '../../utils/imagicleTimeZone';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
 
 export interface ImagicleHourBucketModalProps {
@@ -73,21 +74,13 @@ function formatDuration(sec: number | null | undefined, isEn: boolean): string {
   return isEn ? `${s}s` : `${s} ثانیه`;
 }
 
-function formatDateTime(iso: string | null | undefined, isEn: boolean): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return String(iso);
-  try {
-    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return d.toISOString().slice(0, 16).replace('T', ' ');
-  }
+function formatDateTime(
+  iso: string | null | undefined,
+  isEn: boolean,
+  timeZone?: string | null,
+  fallbackOffsetMinutes?: number | null
+): string {
+  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes);
 }
 
 function escapeHtml(raw: unknown): string {
@@ -173,10 +166,13 @@ export function buildHourBucketHtmlReport(params: {
   activeFiltersSummary?: string;
 }): string {
   const { detail, isEn, connectorName, rangeLabel, activeFiltersSummary } = params;
+  const tz = detail.serverTimeZone;
+  const tzOffset = detail.serverUtcOffsetMinutes;
+  const tzLabel = detail.serverTimeZoneLabel;
   const hourTitle = detail.hourLabel || formatHourWindowLabel(detail.hour);
   const dir = isEn ? 'ltr' : 'rtl';
   const lang = isEn ? 'en' : 'fa';
-  const generatedAt = formatDateTime(new Date().toISOString(), isEn);
+  const generatedAt = formatDateTime(new Date().toISOString(), isEn, tz, tzOffset);
   const topUsers = detail.users.slice(0, 12);
   const maxUserCalls = Math.max(1, ...topUsers.map((u) => u.totalCalls));
 
@@ -205,7 +201,7 @@ export function buildHourBucketHtmlReport(params: {
       (c, idx) => `
       <tr>
         <td class="num">${idx + 1}</td>
-        <td>${escapeHtml(formatDateTime(c.startedAt, isEn))}</td>
+        <td>${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
         <td><strong>${escapeHtml(c.callerName || c.callerNumber)}</strong> <span class="mono">(${escapeHtml(c.callerNumber)})</span></td>
         <td><strong>${escapeHtml(c.calleeName || c.calleeNumber)}</strong> <span class="mono">(${escapeHtml(c.calleeNumber)})</span></td>
         <td>${escapeHtml(c.ownerDepartment || c.callerDepartment || c.calleeDepartment || '—')}</td>
@@ -282,6 +278,7 @@ export function buildHourBucketHtmlReport(params: {
       <div class="meta">
         ${connectorName ? `${escapeHtml(isEn ? 'Server' : 'سرور')}: <strong>${escapeHtml(connectorName)}</strong> · ` : ''}
         ${rangeLabel ? `${escapeHtml(isEn ? 'Window' : 'بازه')}: <strong>${escapeHtml(rangeLabel)}</strong> · ` : ''}
+        ${tzLabel ? `${escapeHtml(isEn ? 'Server TZ' : 'تایم‌زون سرور')}: <strong dir="ltr">${escapeHtml(tzLabel)}</strong> · ` : ''}
         ${escapeHtml(isEn ? 'Generated' : 'زمان تهیه گزارش')}: <strong>${escapeHtml(generatedAt)}</strong>
         ${activeFiltersSummary ? `<br/>${escapeHtml(isEn ? 'Active Filters' : 'فیلترهای فعال')}: ${escapeHtml(activeFiltersSummary)}` : ''}
       </div>
@@ -486,7 +483,7 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
       ],
       ...filteredCalls.map((c, idx) => [
         idx + 1,
-        formatDateTime(c.startedAt, isEn),
+        formatDateTime(c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
         c.callerName || c.callerNumber,
         c.callerNumber,
         c.calleeName || c.calleeNumber,
@@ -587,6 +584,12 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
               <div className={`text-xs truncate ${mutedCls}`}>
                 {connectorName ? `${connectorName} · ` : ''}
                 {rangeLabel || ''}
+                {detail?.serverTimeZoneLabel ? (
+                  <>
+                    {' · '}
+                    <span dir="ltr">{detail.serverTimeZoneLabel}</span>
+                  </>
+                ) : null}
                 {activeFiltersSummary ? ` · ${activeFiltersSummary}` : ''}
               </div>
             </div>
@@ -938,7 +941,12 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
                                 {idx + 1}
                               </td>
                               <td className={`py-2 px-3 whitespace-nowrap ${mutedCls}`}>
-                                {formatDateTime(c.startedAt, isEn)}
+                                {formatDateTime(
+                                  c.startedAt,
+                                  isEn,
+                                  detail?.serverTimeZone,
+                                  detail?.serverUtcOffsetMinutes
+                                )}
                               </td>
                               <td className="py-2 px-3">
                                 <div className="font-semibold">

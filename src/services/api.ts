@@ -16458,6 +16458,9 @@ export interface ImagicleOverviewSnapshot {
   isSummaryOnly?: boolean;
   servedFromDb?: boolean;
   syncStatus?: ImagicleSyncStatusPayload;
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export interface ImagicleUserContactStat {
@@ -16485,6 +16488,9 @@ export interface ImagicleUserDetailPayload {
   hourlyDistribution: ImagicleHourlyPoint[];
   topContacts: ImagicleUserContactStat[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export async function fetchImagicleConnectors(): Promise<{
@@ -16686,6 +16692,9 @@ export interface ImagicleDurationBucketDetailPayload {
   uniqueUsersCount: number;
   users: ImagicleDurationBucketUserRow[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export async function fetchImagicleDurationBucketUsers(params: {
@@ -16742,6 +16751,9 @@ export interface ImagicleHourBucketDetailPayload {
   uniqueUsersCount: number;
   users: ImagicleDurationBucketUserRow[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export async function fetchImagicleHourBucketCalls(params: {

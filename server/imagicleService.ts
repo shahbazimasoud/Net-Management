@@ -19,6 +19,12 @@ import {
   invokeExternalApiConnector,
   invokeImagicleSoapEndpoint,
 } from './externalApiService';
+import {
+  formatImagicleDateKeyInTimeZone,
+  getIsoWeekInfoInTimeZone,
+  getPanelServerTimeZoneInfo,
+  getZonedDateParts,
+} from '../src/utils/imagicleTimeZone';
 
 // ============================================================================
 // Types
@@ -286,6 +292,9 @@ export interface ImagicleOverviewSnapshot {
   isSummaryOnly?: boolean;
   servedFromDb?: boolean;
   syncStatus?: ImagicleSyncStatusPayload;
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export interface ImagicleUserContactStat {
@@ -313,6 +322,9 @@ export interface ImagicleUserDetailPayload {
   hourlyDistribution: ImagicleHourlyPoint[];
   topContacts: ImagicleUserContactStat[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export type ImagicleDurationBucketKey = 'lt1m' | '1to5m' | '5to15m' | 'gt15m';
@@ -356,6 +368,9 @@ export interface ImagicleDurationBucketDetailPayload {
   uniqueUsersCount: number;
   users: ImagicleDurationBucketUserRow[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 export interface ImagicleHourBucketDetailPayload {
@@ -375,6 +390,9 @@ export interface ImagicleHourBucketDetailPayload {
   uniqueUsersCount: number;
   users: ImagicleDurationBucketUserRow[];
   calls: ImagicleCallRecord[];
+  serverTimeZone?: string;
+  serverUtcOffsetMinutes?: number;
+  serverTimeZoneLabel?: string;
 }
 
 // ============================================================================
@@ -509,19 +527,32 @@ export function resolveImagicleDateWindow(params: {
     fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
     toDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
   } else if (range === 'custom' && params.from) {
-    const parsedFrom = Date.parse(params.from);
-    const parsedTo = params.to ? Date.parse(params.to) : now.getTime();
-    fromDate = Number.isFinite(parsedFrom)
-      ? new Date(parsedFrom)
-      : new Date(now.getTime() - 30 * 86400 * 1000);
-    toDate = Number.isFinite(parsedTo) ? new Date(parsedTo) : now;
+    const parseCustomBoundary = (raw: string | undefined, endOfDay: boolean): Date | null => {
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+      if (ymdMatch) {
+        const y = Number(ymdMatch[1]);
+        const m = Number(ymdMatch[2]);
+        const d = Number(ymdMatch[3]);
+        return endOfDay
+          ? new Date(y, m - 1, d, 23, 59, 59, 999)
+          : new Date(y, m - 1, d, 0, 0, 0, 0);
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) ? new Date(parsed) : null;
+    };
+
+    fromDate =
+      parseCustomBoundary(params.from, false) || new Date(now.getTime() - 30 * 86400 * 1000);
+    toDate = parseCustomBoundary(params.to, true) || new Date(now.getTime());
     if (toDate.getTime() < fromDate.getTime()) {
       const tmp = fromDate;
       fromDate = toDate;
       toDate = tmp;
-    }
-    if (params.to && /^\d{4}-\d{2}-\d{2}$/.test(params.to.trim())) {
-      toDate.setHours(23, 59, 59, 999);
+      if (params.to && /^\d{4}-\d{2}-\d{2}$/.test(params.to.trim())) {
+        toDate.setHours(23, 59, 59, 999);
+      }
     }
   } else {
     const days = range === '7d' ? 7 : range === '90d' ? 90 : range === '180d' ? 180 : 30;
@@ -1787,7 +1818,7 @@ function chooseEnumValueForField(
 }
 
 function formatDateIsoCompact(d: Date): string {
-  return d.toISOString().slice(0, 19);
+  return `${formatDateYmd(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
 const XSD_NUMERIC_TYPES = new Set([
@@ -1857,7 +1888,7 @@ function resolveWsdlPrimitiveValue(params: {
       chosenDate = params.dateParamOrdinal.count === 0 ? params.fromDate : params.toDate;
     }
     params.dateParamOrdinal.count += 1;
-    return t === 'date' ? chosenDate.toISOString().slice(0, 10) : formatDateIsoCompact(chosenDate);
+    return t === 'date' ? formatDateYmd(chosenDate) : formatDateIsoCompact(chosenDate);
   }
 
   // 4. STRICT TYPE-FIRST: XSD Numeric ALWAYS returns a valid number (NEVER username or empty string!)
@@ -3601,6 +3632,7 @@ function buildAnalyticsSnapshot(params: {
   noEndpointMatched: boolean;
 }): ImagicleOverviewSnapshot {
   const { calls, lookup } = params;
+  const serverTz = getPanelServerTimeZoneInfo();
   const knownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
 
   let answeredCalls = 0;
@@ -3751,9 +3783,10 @@ function buildAnalyticsSnapshot(params: {
     else durationCounts.gt15m += 1;
 
     const dt = new Date(call.startedAtMs);
-    const hour = dt.getHours();
-    const dow = dt.getDay();
-    const dateKey = dt.toISOString().slice(0, 10);
+    const zp = getZonedDateParts(call.startedAtMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+    const hour = zp?.hour ?? dt.getHours();
+    const dow = zp?.dow ?? dt.getDay();
+    const dateKey = zp?.dateKey ?? formatDateYmd(dt);
 
     // Hourly
     const hb = hourBuckets[hour];
@@ -3796,7 +3829,7 @@ function buildAnalyticsSnapshot(params: {
     dayPt.totalDurationSec += call.durationSec;
 
     // Weekly
-    const wInfo = getIsoWeekInfo(call.startedAtMs);
+    const wInfo = getIsoWeekInfoInTimeZone(call.startedAtMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
     let wk = weekMap.get(wInfo.weekKey);
     if (!wk) {
       wk = {
@@ -4132,6 +4165,9 @@ function buildAnalyticsSnapshot(params: {
     recentCalls,
     diagnostics: params.diagnostics,
     noEndpointMatched: params.noEndpointMatched,
+    serverTimeZone: serverTz.timeZone,
+    serverUtcOffsetMinutes: serverTz.utcOffsetMinutes,
+    serverTimeZoneLabel: serverTz.label,
   };
 }
 
@@ -4503,6 +4539,7 @@ function buildAnalyticsSnapshotFromSummaryRows(params: {
     (bucketKey) => ({ bucketKey, count: 0, pct: 0 })
   );
 
+  const serverTz = getPanelServerTimeZoneInfo();
   return {
     connectorId: params.connector.id,
     connectorSlug: params.connector.slug,
@@ -4551,6 +4588,9 @@ function buildAnalyticsSnapshotFromSummaryRows(params: {
     recentCalls: [],
     diagnostics: params.diagnostics,
     noEndpointMatched: false,
+    serverTimeZone: serverTz.timeZone,
+    serverUtcOffsetMinutes: serverTz.utcOffsetMinutes,
+    serverTimeZoneLabel: serverTz.label,
   };
 }
 
@@ -4624,7 +4664,7 @@ function buildSummaryWindowKey(
 ): string {
   const ep = String(endpointOverride || '').trim().toLowerCase();
   if (range === 'custom') {
-    return `custom::${fromDate.toISOString().slice(0, 10)}_${toDate.toISOString().slice(0, 10)}::${ep}`;
+    return `custom::${formatDateYmd(fromDate)}_${formatDateYmd(toDate)}::${ep}`;
   }
   return `${range}::${ep}`;
 }
@@ -5369,6 +5409,11 @@ async function collectImagicleBundleInternal(params: {
   });
   const diagnostics = [...(syncRunResult?.diagnostics || [])];
   if (normalizedCalls.length === 0 && syncStatus.totalStoredCalls > 0) {
+    const serverTz = getPanelServerTimeZoneInfo();
+    const earliestYmd = formatImagicleDateKeyInTimeZone(syncStatus.earliestCallAt, serverTz.timeZone, serverTz.utcOffsetMinutes) || '?';
+    const wmYmd = formatImagicleDateKeyInTimeZone(syncStatus.watermarkCallAt, serverTz.timeZone, serverTz.utcOffsetMinutes) || '?';
+    const fromYmd = formatImagicleDateKeyInTimeZone(win.fromIso, serverTz.timeZone, serverTz.utcOffsetMinutes) || '?';
+    const toYmd = formatImagicleDateKeyInTimeZone(win.toIso, serverTz.timeZone, serverTz.utcOffsetMinutes) || '?';
     diagnostics.push({
       category: 'cdr_soap',
       endpoint: 'PostgreSQL Window Filter',
@@ -5376,7 +5421,7 @@ async function collectImagicleBundleInternal(params: {
       httpCode: 200,
       latencyMs: 0,
       recordCount: 0,
-      error: `${syncStatus.totalStoredCalls} stored calls exist (${syncStatus.earliestCallAt?.slice(0, 10) || '?'} .. ${syncStatus.watermarkCallAt?.slice(0, 10) || '?'}) outside requested window (${win.fromIso.slice(0, 10)} .. ${win.toIso.slice(0, 10)}).`,
+      error: `${syncStatus.totalStoredCalls} stored calls exist (${earliestYmd} .. ${wmYmd}) outside requested window (${fromYmd} .. ${toYmd}).`,
     });
   }
   const noEndpointMatched = Boolean(syncRunResult?.noEndpointMatched && normalizedCalls.length === 0 && !storedSummaryAfter);
@@ -5992,6 +6037,12 @@ export async function collectImagicleDurationBucketUsers(params: {
 }): Promise<ImagicleDurationBucketDetailPayload> {
   const bundle = await collectImagicleBundleInternal(params);
   const dept = String(params.department || '').trim();
+  const serverTz = getPanelServerTimeZoneInfo();
+  const tzFields = {
+    serverTimeZone: bundle.snapshot.serverTimeZone || serverTz.timeZone,
+    serverUtcOffsetMinutes: bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes,
+    serverTimeZoneLabel: bundle.snapshot.serverTimeZoneLabel || serverTz.label,
+  };
 
   if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
     return {
@@ -6010,6 +6061,7 @@ export async function collectImagicleDurationBucketUsers(params: {
       uniqueUsersCount: 0,
       users: [],
       calls: [],
+      ...tzFields,
     };
   }
 
@@ -6026,6 +6078,7 @@ export async function collectImagicleDurationBucketUsers(params: {
   return {
     bucketKey: params.bucketKey,
     ...summarizeImagicleCallSlice(bundle, bucketCalls, scopedCalls.length, dept),
+    ...tzFields,
   };
 }
 
@@ -6045,6 +6098,12 @@ export async function collectImagicleHourBucketCalls(params: {
   const dept = String(params.department || '').trim();
   const hr = Math.max(0, Math.min(23, Math.floor(Number(params.hour || 0))));
   const hourLabel = `${String(hr).padStart(2, '0')}:00 – ${String((hr + 1) % 24).padStart(2, '0')}:00`;
+  const serverTz = getPanelServerTimeZoneInfo();
+  const tzFields = {
+    serverTimeZone: bundle.snapshot.serverTimeZone || serverTz.timeZone,
+    serverUtcOffsetMinutes: bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes,
+    serverTimeZoneLabel: bundle.snapshot.serverTimeZoneLabel || serverTz.label,
+  };
 
   if (bundle.snapshot.isSummaryOnly && bundle.allCalls.length === 0) {
     return {
@@ -6064,6 +6123,7 @@ export async function collectImagicleHourBucketCalls(params: {
       uniqueUsersCount: 0,
       users: [],
       calls: [],
+      ...tzFields,
     };
   }
 
@@ -6074,14 +6134,15 @@ export async function collectImagicleHourBucketCalls(params: {
     q: params.q,
   });
   const hourCalls = scopedCalls.filter((c) => {
-    const dt = new Date(c.startedAtMs);
-    return dt.getHours() === hr;
+    const zp = getZonedDateParts(c.startedAtMs, tzFields.serverTimeZone, tzFields.serverUtcOffsetMinutes);
+    return (zp?.hour ?? new Date(c.startedAtMs).getHours()) === hr;
   });
 
   return {
     hour: hr,
     hourLabel,
     ...summarizeImagicleCallSlice(bundle, hourCalls, scopedCalls.length, dept),
+    ...tzFields,
   };
 }
 
@@ -6200,9 +6261,15 @@ export async function collectImagicleUserDetail(params: {
     if (call.durationSec > maxDurationSec) maxDurationSec = call.durationSec;
     if (!lastCallAt || call.startedAt > lastCallAt) lastCallAt = call.startedAt;
 
+    const serverTz = getPanelServerTimeZoneInfo();
     const dt = new Date(call.startedAtMs);
-    const hour = dt.getHours();
-    const dateKey = dt.toISOString().slice(0, 10);
+    const zp = getZonedDateParts(
+      call.startedAtMs,
+      bundle.snapshot.serverTimeZone || serverTz.timeZone,
+      bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes
+    );
+    const hour = zp?.hour ?? dt.getHours();
+    const dateKey = zp?.dateKey ?? formatDateYmd(dt);
 
     const hb = hourBuckets[hour];
     if (hb) {
@@ -6233,7 +6300,11 @@ export async function collectImagicleUserDetail(params: {
     else dPt.externalCalls += 1;
     dPt.totalDurationSec += call.durationSec;
 
-    const wInfo = getIsoWeekInfo(call.startedAtMs);
+    const wInfo = getIsoWeekInfoInTimeZone(
+      call.startedAtMs,
+      bundle.snapshot.serverTimeZone || serverTz.timeZone,
+      bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes
+    );
     let wk = weekMap.get(wInfo.weekKey);
     if (!wk) {
       wk = {
@@ -6349,6 +6420,7 @@ export async function collectImagicleUserDetail(params: {
         lastMissedAt,
       };
 
+  const fallbackTz = getPanelServerTimeZoneInfo();
   return {
     connectorId: bundle.snapshot.connectorId,
     connectorName: bundle.snapshot.connectorName,
@@ -6364,5 +6436,8 @@ export async function collectImagicleUserDetail(params: {
       .sort((a, b) => b.totalCalls - a.totalCalls || b.totalDurationSec - a.totalDurationSec)
       .slice(0, 25),
     calls: userCalls.slice(0, 1500),
+    serverTimeZone: bundle.snapshot.serverTimeZone || fallbackTz.timeZone,
+    serverUtcOffsetMinutes: bundle.snapshot.serverUtcOffsetMinutes ?? fallbackTz.utcOffsetMinutes,
+    serverTimeZoneLabel: bundle.snapshot.serverTimeZoneLabel || fallbackTz.label,
   };
 }

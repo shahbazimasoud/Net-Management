@@ -7,6 +7,12 @@ import type {
   ImagicleUserDetailPayload,
   ImagicleUserSummary,
 } from './imagicleService';
+import {
+  formatImagicleDateKeyInTimeZone,
+  formatImagicleDateTimeInTimeZone,
+  getPanelServerTimeZoneInfo,
+  getZonedDateParts,
+} from '../src/utils/imagicleTimeZone';
 
 export interface ImagicleCustomReportSections {
   executiveKpis: boolean;
@@ -71,21 +77,13 @@ function formatDuration(sec: number | null | undefined, isEn: boolean): string {
   return isEn ? `${s}s` : `${s} ثانیه`;
 }
 
-function formatDateTime(iso: string | null | undefined, isEn: boolean): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return String(iso);
-  try {
-    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return d.toISOString().slice(0, 16).replace('T', ' ');
-  }
+function formatDateTime(
+  iso: string | null | undefined,
+  isEn: boolean,
+  timeZone?: string | null,
+  fallbackOffsetMinutes?: number | null
+): string {
+  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes);
 }
 
 function buildWeeklyBarSvg(
@@ -345,7 +343,11 @@ function filterCallRecords(
   });
 }
 
-function buildHourlyFromCalls(calls: ImagicleCallRecord[]): ImagicleHourlyPoint[] {
+function buildHourlyFromCalls(
+  calls: ImagicleCallRecord[],
+  timeZone?: string | null,
+  fallbackOffsetMinutes?: number | null
+): ImagicleHourlyPoint[] {
   const buckets: ImagicleHourlyPoint[] = Array.from({ length: 24 }, (_, hour) => ({
     hour,
     label: `${String(hour).padStart(2, '0')}:00`,
@@ -356,9 +358,10 @@ function buildHourlyFromCalls(calls: ImagicleCallRecord[]): ImagicleHourlyPoint[
     externalCalls: 0,
   }));
   for (const c of calls) {
-    const d = new Date(c.startedAt);
-    if (!Number.isFinite(d.getTime())) continue;
-    const h = d.getHours();
+    const ms = Number.isFinite(c.startedAtMs) ? c.startedAtMs : Date.parse(c.startedAt);
+    if (!Number.isFinite(ms)) continue;
+    const zp = getZonedDateParts(ms, timeZone, fallbackOffsetMinutes);
+    const h = zp?.hour ?? new Date(ms).getHours();
     const b = buckets[h];
     if (!b) continue;
     b.totalCalls += 1;
@@ -386,6 +389,10 @@ function buildCustomImagicleReportDocument(
   const align = isEn ? 'left' : 'right';
   const isDark = cfg.theme === 'dark_noc';
   const { snapshot, selectedUserDetails = [] } = input;
+  const fallbackTz = getPanelServerTimeZoneInfo();
+  const tz = snapshot.serverTimeZone ?? fallbackTz.timeZone;
+  const tzOffset = snapshot.serverUtcOffsetMinutes ?? fallbackTz.utcOffsetMinutes;
+  const tzLabel = snapshot.serverTimeZoneLabel || fallbackTz.label;
   const sections = cfg.sections;
   const topN = Math.max(5, Math.min(50, Number(cfg.leaderboardTopN || 15)));
   const minInbound = Math.max(1, Math.min(100, Number(cfg.leaderboardMinInbound || 1)));
@@ -531,8 +538,8 @@ function buildCustomImagicleReportDocument(
     cfg.scopeType === 'organization' && !hasCallFilter
       ? snapshot.hourlyDistribution || []
       : cfg.scopeType === 'users' && selectedUserDetails.length === 1 && !hasCallFilter
-      ? selectedUserDetails[0].hourlyDistribution || buildHourlyFromCalls(allScopedCalls)
-      : buildHourlyFromCalls(allScopedCalls);
+      ? selectedUserDetails[0].hourlyDistribution || buildHourlyFromCalls(allScopedCalls, tz, tzOffset)
+      : buildHourlyFromCalls(allScopedCalls, tz, tzOffset);
   const peakHourPoint = [...hourlyBuckets].sort((a, b) => b.totalCalls - a.totalCalls)[0];
   const peakHourText =
     peakHourPoint && peakHourPoint.totalCalls > 0
@@ -876,7 +883,7 @@ function buildCustomImagicleReportDocument(
                   .map(
                     (c, i) => `<tr>
                       <td class="num">${i + 1}</td>
-                      <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn))}</td>
+                      <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
                       <td><strong>${escapeHtml(c.callerName || '—')}</strong> <span class="mono muted">(${escapeHtml(c.callerNumber || '—')})</span>${c.callerDepartment ? `<div class="tiny muted">${escapeHtml(c.callerDepartment)}</div>` : ''}</td>
                       <td><strong>${escapeHtml(c.calleeName || '—')}</strong> <span class="mono muted">(${escapeHtml(c.calleeNumber || '—')})</span>${c.calleeDepartment ? `<div class="tiny muted">${escapeHtml(c.calleeDepartment)}</div>` : ''}</td>
                       <td><span class="tag tag-${c.scope === 'internal' ? 'int' : c.direction === 'inbound' ? 'in' : 'out'}">${escapeHtml(directionLabel(c, isEn))}</span></td>
@@ -1038,7 +1045,8 @@ function buildCustomImagicleReportDocument(
       <h1>${escapeHtml(reportTitle)}</h1>
       <div class="meta">
         ${isEn ? 'Connector' : 'کانکتور'}: <strong>${escapeHtml(snapshot.connectorName)}</strong> •
-        ${isEn ? 'Window' : 'بازه زمانی'}: ${escapeHtml(formatDateTime(snapshot.fromIso, isEn))} → ${escapeHtml(formatDateTime(snapshot.toIso, isEn))} •
+        ${isEn ? 'Window' : 'بازه زمانی'}: ${escapeHtml(formatDateTime(snapshot.fromIso, isEn, tz, tzOffset))} → ${escapeHtml(formatDateTime(snapshot.toIso, isEn, tz, tzOffset))} •
+        ${isEn ? 'Timezone' : 'تایم‌زون سرور'}: <strong dir="ltr">${escapeHtml(tzLabel)}</strong> •
         ${isEn ? 'Source' : 'منبع'}: ${escapeHtml(snapshot.apiSourceLabel)}
       </div>
       <div class="badges">
@@ -1048,7 +1056,7 @@ function buildCustomImagicleReportDocument(
     </div>
     <div class="meta">
       ${isEn ? 'Generated by' : 'تهیه‌کننده'}: <strong>${escapeHtml(input.generatedBy)}</strong> (${escapeHtml(input.generatedByRole)})<br/>
-      ${escapeHtml(formatDateTime(new Date().toISOString(), isEn))}
+      ${escapeHtml(formatDateTime(new Date().toISOString(), isEn, tz, tzOffset))}
     </div>
   </div>
   ${sectionHtmlBlocks.join('\n')}
@@ -1061,7 +1069,7 @@ function buildCustomImagicleReportDocument(
 
   return {
     html,
-    filenameBase: `${safeSlug}-${new Date().toISOString().slice(0, 10)}`,
+    filenameBase: `${safeSlug}-${formatImagicleDateKeyInTimeZone(Date.now(), tz, tzOffset) || new Date().toISOString().slice(0, 10)}`,
   };
 }
 
@@ -1077,6 +1085,10 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
   const dir = isEn ? 'ltr' : 'rtl';
   const align = isEn ? 'left' : 'right';
   const { snapshot, userDetail } = input;
+  const fallbackTz = getPanelServerTimeZoneInfo();
+  const tz = snapshot.serverTimeZone ?? userDetail?.serverTimeZone ?? fallbackTz.timeZone;
+  const tzOffset = snapshot.serverUtcOffsetMinutes ?? userDetail?.serverUtcOffsetMinutes ?? fallbackTz.utcOffsetMinutes;
+  const tzLabel = snapshot.serverTimeZoneLabel || userDetail?.serverTimeZoneLabel || fallbackTz.label;
   const s = snapshot.summary;
   const safeSlug = String(
     userDetail ? `imagicle-user-${userDetail.user.primaryExtension || userDetail.user.displayName}` : `imagicle-org-${snapshot.connectorSlug || 'voip'}`
@@ -1168,7 +1180,7 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
               .slice(0, 150)
               .map(
                 (c) => `<tr>
-                  <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn))}</td>
+                  <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
                   <td>${escapeHtml(c.callerName)} <span class="mono muted">(${escapeHtml(c.callerNumber)})</span></td>
                   <td>${escapeHtml(c.calleeName)} <span class="mono muted">(${escapeHtml(c.calleeNumber)})</span></td>
                   <td>${escapeHtml(c.direction)}</td>
@@ -1291,13 +1303,14 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
       <h1>${escapeHtml(title)}</h1>
       <div class="meta">
         ${isEn ? 'Connector' : 'کانکتور'}: <strong>${escapeHtml(snapshot.connectorName)}</strong> •
-        ${isEn ? 'Window' : 'بازه زمانی'}: ${escapeHtml(formatDateTime(snapshot.fromIso, isEn))} → ${escapeHtml(formatDateTime(snapshot.toIso, isEn))} •
+        ${isEn ? 'Window' : 'بازه زمانی'}: ${escapeHtml(formatDateTime(snapshot.fromIso, isEn, tz, tzOffset))} → ${escapeHtml(formatDateTime(snapshot.toIso, isEn, tz, tzOffset))} •
+        ${isEn ? 'Timezone' : 'تایم‌زون سرور'}: <strong dir="ltr">${escapeHtml(tzLabel)}</strong> •
         ${isEn ? 'Source' : 'منبع'}: ${escapeHtml(snapshot.apiSourceLabel)}
       </div>
     </div>
     <div class="meta">
       ${isEn ? 'Generated by' : 'تهیه‌کننده'}: ${escapeHtml(input.generatedBy)} (${escapeHtml(input.generatedByRole)})<br/>
-      ${escapeHtml(formatDateTime(new Date().toISOString(), isEn))}
+      ${escapeHtml(formatDateTime(new Date().toISOString(), isEn, tz, tzOffset))}
     </div>
   </div>
   <div class="kpis">
@@ -1313,6 +1326,6 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
 
   return {
     html,
-    filenameBase: `${safeSlug}-${new Date().toISOString().slice(0, 10)}`,
+    filenameBase: `${safeSlug}-${formatImagicleDateKeyInTimeZone(Date.now(), tz, tzOffset) || new Date().toISOString().slice(0, 10)}`,
   };
 }

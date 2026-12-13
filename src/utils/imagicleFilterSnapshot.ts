@@ -18,41 +18,16 @@ import type {
   ImagicleDirectionFilter,
   ImagicleStatusFilter,
 } from '../services/imagicleSessionCache';
+import {
+  getIsoWeekInfoInTimeZone,
+  getZonedDateParts,
+} from './imagicleTimeZone';
 
 export interface ImagicleClientFilters {
   department: string;
   direction: ImagicleDirectionFilter;
   status: ImagicleStatusFilter;
   q: string;
-}
-
-function getIsoWeekInfo(ms: number): {
-  weekKey: string;
-  weekLabel: string;
-  startDate: string;
-  endDate: string;
-} {
-  const d = new Date(ms);
-  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-  const dayNum = utc.getUTCDay() || 7;
-  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  const weekYear = utc.getUTCFullYear();
-  const weekKey = `${weekYear}-W${String(weekNo).padStart(2, '0')}`;
-
-  const monday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-  const curDay = monday.getUTCDay() || 7;
-  monday.setUTCDate(monday.getUTCDate() - (curDay - 1));
-  const sunday = new Date(monday.getTime() + 6 * 86400000);
-
-  const fmtShort = (dt: Date) => dt.toISOString().slice(0, 10);
-  return {
-    weekKey,
-    weekLabel: `${weekKey} (${fmtShort(monday).slice(5)}..${fmtShort(sunday).slice(5)})`,
-    startDate: fmtShort(monday),
-    endDate: fmtShort(sunday),
-  };
 }
 
 export function matchesImagicleUserSearch(u: ImagicleUserSummary, term: string): boolean {
@@ -453,11 +428,15 @@ export function computeFilteredImagicleSnapshotClient(
     else if (call.durationSec < 900) durationCounts['5to15m'] += 1;
     else durationCounts.gt15m += 1;
 
-    const dt = new Date(call.startedAtMs || Date.parse(call.startedAt));
-    if (Number.isFinite(dt.getTime())) {
-      const hour = dt.getHours();
-      const dow = dt.getDay();
-      const dateKey = dt.toISOString().slice(0, 10);
+    const ms = call.startedAtMs || Date.parse(call.startedAt);
+    if (Number.isFinite(ms)) {
+      const dt = new Date(ms);
+      const zp = getZonedDateParts(ms, base.serverTimeZone, base.serverUtcOffsetMinutes);
+      const hour = zp?.hour ?? dt.getHours();
+      const dow = zp?.dow ?? dt.getDay();
+      const dateKey =
+        zp?.dateKey ??
+        `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 
       const hb = hourBuckets[hour];
       if (hb) {
@@ -496,7 +475,7 @@ export function computeFilteredImagicleSnapshotClient(
       else dayPt.externalCalls += 1;
       dayPt.totalDurationSec += call.durationSec;
 
-      const wInfo = getIsoWeekInfo(dt.getTime());
+      const wInfo = getIsoWeekInfoInTimeZone(ms, base.serverTimeZone, base.serverUtcOffsetMinutes);
       let wk = weekMap.get(wInfo.weekKey);
       if (!wk) {
         wk = {
@@ -1019,6 +998,12 @@ export function computeDurationBucketDetailClient(
   bucketKey: ImagicleDurationBucketKey,
   filters?: Partial<ImagicleClientFilters>
 ): ImagicleDurationBucketDetailPayload {
+  const tzFields = {
+    serverTimeZone: filteredSnapshot.serverTimeZone,
+    serverUtcOffsetMinutes: filteredSnapshot.serverUtcOffsetMinutes,
+    serverTimeZoneLabel: filteredSnapshot.serverTimeZoneLabel,
+  };
+
   if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
     return {
       bucketKey,
@@ -1036,6 +1021,7 @@ export function computeDurationBucketDetailClient(
       uniqueUsersCount: 0,
       users: [],
       calls: [],
+      ...tzFields,
     };
   }
 
@@ -1046,6 +1032,7 @@ export function computeDurationBucketDetailClient(
   return {
     bucketKey,
     ...summarizeImagicleCallSliceClient(filteredSnapshot, bucketCalls, filters),
+    ...tzFields,
   };
 }
 
@@ -1056,6 +1043,11 @@ export function computeHourBucketDetailClient(
 ): ImagicleHourBucketDetailPayload {
   const hr = Math.max(0, Math.min(23, Math.floor(Number(hour || 0))));
   const hourLabel = `${String(hr).padStart(2, '0')}:00 – ${String((hr + 1) % 24).padStart(2, '0')}:00`;
+  const tzFields = {
+    serverTimeZone: filteredSnapshot.serverTimeZone,
+    serverUtcOffsetMinutes: filteredSnapshot.serverUtcOffsetMinutes,
+    serverTimeZoneLabel: filteredSnapshot.serverTimeZoneLabel,
+  };
 
   if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
     return {
@@ -1075,17 +1067,24 @@ export function computeHourBucketDetailClient(
       uniqueUsersCount: 0,
       users: [],
       calls: [],
+      ...tzFields,
     };
   }
 
   const hourCalls = filteredSnapshot.recentCalls.filter((c) => {
-    const dt = new Date(c.startedAtMs || Date.parse(c.startedAt));
-    return dt.getHours() === hr;
+    const ms = c.startedAtMs || Date.parse(c.startedAt);
+    const zp = getZonedDateParts(
+      ms,
+      filteredSnapshot.serverTimeZone,
+      filteredSnapshot.serverUtcOffsetMinutes
+    );
+    return (zp?.hour ?? new Date(ms).getHours()) === hr;
   });
 
   return {
     hour: hr,
     hourLabel,
     ...summarizeImagicleCallSliceClient(filteredSnapshot, hourCalls, filters),
+    ...tzFields,
   };
 }
