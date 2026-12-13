@@ -34982,6 +34982,8 @@ apiRouter.put('/voip/imagicle/sync-settings', async (req: Request, res: Response
         body.initialBackfillDays !== undefined ? Number(body.initialBackfillDays) : undefined,
       maxRetryAttempts:
         body.maxRetryAttempts !== undefined ? Number(body.maxRetryAttempts) : undefined,
+      cdrTimezoneMode:
+        body.cdrTimezoneMode !== undefined ? String(body.cdrTimezoneMode) : undefined,
       updatedBy: auth.actorName,
     });
 
@@ -34990,8 +34992,8 @@ apiRouter.put('/voip/imagicle/sync-settings', async (req: Request, res: Response
       action: 'voip_imagicle_sync_settings_updated',
       title: 'بروزرسانی تنظیمات همگام‌سازی خودکار ایمجیکل',
       title_en: 'Updated Imagicle Auto-Sync Settings',
-      description: `بازه همگام‌سازی: ${syncStatus.autoSyncEnabled ? `${syncStatus.syncIntervalMinutes} دقیقه` : 'غیرفعال'}، تاریخچه اولیه: ${syncStatus.initialBackfillDays} روز.`,
-      description_en: `Auto-sync: ${syncStatus.autoSyncEnabled ? `every ${syncStatus.syncIntervalMinutes} min` : 'disabled'}, initial backfill: ${syncStatus.initialBackfillDays} days.`,
+      description: `بازه همگام‌سازی: ${syncStatus.autoSyncEnabled ? `${syncStatus.syncIntervalMinutes} دقیقه` : 'غیرفعال'}، تاریخچه اولیه: ${syncStatus.initialBackfillDays} روز، منطقه زمانی CDR: ${syncStatus.cdrTimezoneMode}.`,
+      description_en: `Auto-sync: ${syncStatus.autoSyncEnabled ? `every ${syncStatus.syncIntervalMinutes} min` : 'disabled'}, initial backfill: ${syncStatus.initialBackfillDays} days, CDR TZ mode: ${syncStatus.cdrTimezoneMode}.`,
       userName: auth.actorName,
       userRole: auth.actorRole,
       status: 'success',
@@ -35002,6 +35004,7 @@ apiRouter.put('/voip/imagicle/sync-settings', async (req: Request, res: Response
         autoSyncEnabled: syncStatus.autoSyncEnabled,
         syncIntervalMinutes: syncStatus.syncIntervalMinutes,
         initialBackfillDays: syncStatus.initialBackfillDays,
+        cdrTimezoneMode: syncStatus.cdrTimezoneMode,
       },
     }).catch(() => {});
 

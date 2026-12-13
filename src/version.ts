@@ -10,9 +10,27 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.615.3';
+export const APP_VERSION = '1.615.4';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.615.4',
+    releaseDate: '2026-12-13',
+    type: 'patch',
+    title: 'اصلاح قطعی الگوی ساعتی ۲۴ ساعته ایمجیکل، هم‌ترازی LTR نمودار و تشخیص منطقه زمانی مبدا CDR (GMT+3:30)',
+    title_en: 'Fixed Imagicle 24h Hourly Distribution, LTR Chart Orientation & Source CDR Timezone Conversion (GMT+03:30)',
+    changes: [
+      'رفع خطای تغییر ساعت ناخواسته روی ستون‌های UTC بدون ستون محلی در APIهای REST/ISO (`extractCallStartTimestampMs`) و افزودن تشخیص دسته‌ای (`inferImagicleBatchTimeZoneStrategy`) تا بین فرمت `.NET UnspecifiedLocal` در SOAP و `DateTimeOffset` واقعی در REST تمیز دقیق انجام شود.',
+      'افزودن تنظیم منطقه زمانی مبدا CDR (`تشخیص خودکار` / `مبدا UTC است` / `مبدا مستقیماً تهران است`) در بخش زمان‌بندی DB ایمجیکل به‌همراه پاک‌سازی کامل رکوردهای `cdr_*` قبلی و همگام‌سازی خودکار مجدد با ارتقای پارسر به نسخه ۴ (`IMAGICLE_PARSER_REVISION = 4`).',
+      'اصلاح بازه دریافت واکشی بالادستی SOAP/REST با حاشیه ۱۴± ساعته برای جا نیفتادن تماس‌های بامداد تهران (`۰۰:۰۰` تا `۰۳:۳۰`)، ادغام صحیح ستون `TIME` حتی روی مقدار نیمه‌شب دارای آفست، و افزودن `dir="ltr"` به نمودار میله‌ای ۲۴ ساعته تا محور ساعت در نمای فارسی همیشه از `۰۰:۰۰` (چپ) تا `۲۳:۰۰` (راست) هم‌راستا باشد.',
+      'افزودن نمایش دقیق ثانیه (`HH:MM:SS`) و نشانگر منطقه زمانی (`Asia/Tehran (UTC+03:30)`) در کارت الگوی ساعتی، جدول گزارش تماس‌های بازه ساعتی و ریز مکالمات کاربر.',
+    ],
+    changes_en: [
+      'Fixed `extractCallStartTimestampMs` so genuine REST/ISO offset timestamps are never stripped unconditionally, added `inferImagicleBatchTimeZoneStrategy` to distinguish ASP.NET `DataSetDateTime.UnspecifiedLocal` SOAP XML from real `DateTimeOffset` ISO timestamps, and fixed split `DATE` + `TIME` merging on midnight timestamps that include timezone offsets.',
+      'Added configurable CDR Source Timezone Mode (`auto` / `utc` / `panel`) persisted in PostgreSQL (`imagicle_sync_settings.cdr_timezone_mode`) with full stale `cdr_*` record purging (`cleanupAllImagicleSyntheticRecordsFromDb`), `IMAGICLE_PARSER_REVISION = 4` upgrade, and ±14h upstream SOAP/REST query margin for `00:00–03:30` Tehran boundary calls.',
+      'Fixed Persian RTL axis reversal on the 24h Hourly Load chart (`dir="ltr"` on bar track and hour labels) and displayed the active server timezone badge + `HH:MM:SS` precision across `ImagicleHourBucketModal` and User Call History.',
+    ],
+  },
   {
     version: '1.615.3',
     releaseDate: '2026-12-13',

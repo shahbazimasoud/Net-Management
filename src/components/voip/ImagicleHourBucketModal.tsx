@@ -80,7 +80,7 @@ function formatDateTime(
   timeZone?: string | null,
   fallbackOffsetMinutes?: number | null
 ): string {
-  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes);
+  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes, true);
 }
 
 function escapeHtml(raw: unknown): string {

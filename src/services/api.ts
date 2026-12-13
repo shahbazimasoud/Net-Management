@@ -16380,6 +16380,8 @@ export interface ImagicleOverviewSummary {
   } | null;
 }
 
+export type ImagicleCdrTimezoneMode = 'auto' | 'panel' | 'utc';
+
 export interface ImagicleSyncStatusPayload {
   connectorId: string;
   storageBackend: 'postgresql' | 'local';
@@ -16390,6 +16392,7 @@ export interface ImagicleSyncStatusPayload {
   syncIntervalMinutes: number;
   initialBackfillDays: number;
   maxRetryAttempts: number;
+  cdrTimezoneMode?: ImagicleCdrTimezoneMode;
   isSyncing: boolean;
   lastSyncStartedAt: string | null;
   lastSyncCompletedAt: string | null;
@@ -16601,6 +16604,7 @@ export async function updateImagicleSyncSettings(params: {
   syncIntervalMinutes?: number;
   initialBackfillDays?: number;
   maxRetryAttempts?: number;
+  cdrTimezoneMode?: ImagicleCdrTimezoneMode;
 }): Promise<{
   success: boolean;
   syncStatus: ImagicleSyncStatusPayload;

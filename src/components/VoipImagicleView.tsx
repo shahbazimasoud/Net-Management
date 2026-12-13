@@ -48,6 +48,7 @@ import {
   fetchImagicleHourBucketCalls,
   fetchImagicleSyncStatus,
   ImagicleCallRecord,
+  ImagicleCdrTimezoneMode,
   ImagicleDepartmentSummary,
   ImagicleDurationBucket,
   ImagicleDurationBucketDetailPayload,
@@ -141,9 +142,10 @@ function formatDateTime(
   iso: string | number | null | undefined,
   isEn: boolean,
   timeZone?: string | null,
-  fallbackOffsetMinutes?: number | null
+  fallbackOffsetMinutes?: number | null,
+  includeSeconds = false
 ): string {
-  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes);
+  return formatImagicleDateTimeInTimeZone(iso, isEn, timeZone, fallbackOffsetMinutes, includeSeconds);
 }
 
 function csvCell(val: unknown): string {
@@ -802,10 +804,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     autoSyncEnabled: boolean;
     syncIntervalMinutes: number;
     initialBackfillDays: number;
+    cdrTimezoneMode: ImagicleCdrTimezoneMode;
   }>({
     autoSyncEnabled: true,
     syncIntervalMinutes: 15,
     initialBackfillDays: 90,
+    cdrTimezoneMode: 'auto',
   });
 
   // User 360 Inspector Modal controls (following AGENTS.md Universal Modal Standard)
@@ -1284,6 +1288,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         autoSyncEnabled: snapshot.syncStatus.autoSyncEnabled,
         syncIntervalMinutes: snapshot.syncStatus.syncIntervalMinutes || 15,
         initialBackfillDays: snapshot.syncStatus.initialBackfillDays || 90,
+        cdrTimezoneMode: snapshot.syncStatus.cdrTimezoneMode || 'auto',
       });
     }
   }, [snapshot?.syncStatus]);
@@ -1302,6 +1307,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           autoSyncEnabled: res.syncStatus.autoSyncEnabled,
           syncIntervalMinutes: res.syncStatus.syncIntervalMinutes || 15,
           initialBackfillDays: res.syncStatus.initialBackfillDays || 90,
+          cdrTimezoneMode: res.syncStatus.cdrTimezoneMode || 'auto',
         });
       })
       .catch(() => {});
@@ -1368,23 +1374,36 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     if (!cacheState.selectedConnectorId || savingSyncSettings) return;
     setSavingSyncSettings(true);
     setSyncFeedback(null);
+    const prevTzMode = syncStatus?.cdrTimezoneMode || 'auto';
+    const tzModeChanged = syncSettingsDraft.cdrTimezoneMode !== prevTzMode;
     try {
       const res = await updateImagicleSyncSettings({
         connectorId: cacheState.selectedConnectorId,
         autoSyncEnabled: syncSettingsDraft.autoSyncEnabled,
         syncIntervalMinutes: syncSettingsDraft.syncIntervalMinutes,
         initialBackfillDays: syncSettingsDraft.initialBackfillDays,
+        cdrTimezoneMode: syncSettingsDraft.cdrTimezoneMode,
       });
       if (res.syncStatus) {
         setSyncStatus(res.syncStatus);
       }
-      setSyncFeedback({
-        ok: true,
-        text: isEn
-          ? 'Imagicle PostgreSQL background sync schedule saved.'
-          : 'تنظیمات همگام‌سازی خودکار دیتابیس ایمجیکل با موفقیت ذخیره شد.',
-      });
       setShowSyncSettingsBar(false);
+      if (tzModeChanged) {
+        setSyncFeedback({
+          ok: true,
+          text: isEn
+            ? 'Source CDR timezone mode updated. Re-synchronizing historical records with the new timezone setting...'
+            : 'حالت منطقه زمانی مبدا تغییر یافت. در حال همگام‌سازی کامل مجدد تماس‌ها برای اعمال ساعت دقیق...',
+        });
+        await handleTriggerBackendSync('full');
+      } else {
+        setSyncFeedback({
+          ok: true,
+          text: isEn
+            ? 'Imagicle PostgreSQL background sync schedule saved.'
+            : 'تنظیمات همگام‌سازی خودکار دیتابیس ایمجیکل با موفقیت ذخیره شد.',
+        });
+      }
     } catch (err: any) {
       setSyncFeedback({
         ok: false,
@@ -2377,6 +2396,41 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               </select>
             </div>
 
+            <div className="flex items-center gap-2">
+              <span className={mutedCls}>{isEn ? 'CDR Source TZ:' : 'تایم‌زون مبدا CDR:'}</span>
+              <select
+                value={syncSettingsDraft.cdrTimezoneMode}
+                onChange={(e) =>
+                  setSyncSettingsDraft((prev) => ({
+                    ...prev,
+                    cdrTimezoneMode: e.target.value as ImagicleCdrTimezoneMode,
+                  }))
+                }
+                className={inputCls}
+              >
+                <option value="auto">
+                  {isEn ? 'Auto-Detect (UTC_DT / Server TZ)' : 'تشخیص خودکار (UTC_DT / محلی)'}
+                </option>
+                <option value="utc">
+                  {isEn ? 'Imagicle Sends UTC -> Convert to Panel TZ' : 'مبدا UTC است ← تبدیل به تهران (۳:۳۰+)'}
+                </option>
+                <option value="panel">
+                  {isEn ? 'Imagicle Wall-Clock Is Panel TZ (Ignore Offset)' : 'مبدا مستقیماً تهران است (نادیده‌گرفتن آفست IIS)'}
+                </option>
+              </select>
+              <FieldInfoTooltip
+                isEn={isEn}
+                isLightMode={isLightMode}
+                title={isEn ? 'Imagicle CDR Source Timezone Mode' : 'نحوه تفسیر منطقه زمانی مبدا در رکوردهای Imagicle'}
+                infoWhatEn="Controls how call start timestamps returned by your Imagicle server are converted into the panel server's local timezone (e.g. Asia/Tehran UTC+03:30)."
+                infoWhatFa="مشخص می‌کند زمان تماس‌های دریافتی از سرور ایمجیکل چگونه به منطقه زمانی پنل (مثلاً Asia/Tehran / GMT+3:30) تبدیل شوند."
+                infoWhyEn="Some Imagicle SQL/CUCM deployments omit UTC_DT and return StartTime/DATE+TIME in UTC without a 'Z' suffix (shifting calls -3:30h), or run IIS in UTC/Rome (+00:00/+01:00) while storing Tehran wall-clock digits (shifting calls +2:30h/+3:30h)."
+                infoWhyFa="در برخی سرورهای Imagicle ستون UTC_DT برگردانده نمی‌شود و فیلد StartTime یا DATE+TIME بدون پسوند Z بر اساس UTC ثبت شده (جابه‌جایی ۳:۳۰- ساعت)، یا ویندوز IIS ایمجیکل روی UTC/اروپا تنظیم شده در حالی که ساعت مکالمه به وقت تهران است (جابه‌جایی ۳:۳۰+ یا ۲:۳۰+ ساعت)."
+                infoExampleEn="Use 'Auto-Detect' first; pick 'Imagicle Sends UTC' if calls are 3.5h early, or 'Imagicle Wall-Clock Is Panel TZ' if calls are shifted +2.5h/+3.5h forward."
+                infoExampleFa="ابتدا روی «تشخیص خودکار» بگذارید؛ اگر ساعت تماس‌ها ۳:۳۰ عقب‌تر بود گزینه «مبدا UTC است» و اگر ۳:۳۰ یا ۲:۳۰ جلوتر بود گزینه «مبدا مستقیماً تهران است» را انتخاب و ذخیره کنید تا بازخوانی کامل انجام شود."
+              />
+            </div>
+
             <div className="flex items-center gap-2 ms-auto">
               <button
                 type="button"
@@ -3011,9 +3065,23 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               className={`xl:col-span-5 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}
             >
               <div>
-                <h2 className="text-sm sm:text-base font-bold">
-                  {isEn ? '24h Hourly Load & Call Length Distribution' : 'الگوی ساعتی ۲۴ ساعته و بازه‌های زمان مکالمه'}
-                </h2>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h2 className="text-sm sm:text-base font-bold">
+                    {isEn ? '24h Hourly Load & Call Length Distribution' : 'الگوی ساعتی ۲۴ ساعته و بازه‌های زمان مکالمه'}
+                  </h2>
+                  {panelTzLabel && (
+                    <span
+                      dir="ltr"
+                      className={`text-[10px] font-mono px-2 py-0.5 rounded-md border ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-600'
+                          : 'bg-slate-950/70 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {panelTzLabel}
+                    </span>
+                  )}
+                </div>
                 <p className={`text-xs ${mutedCls}`}>
                   {isEn
                     ? 'Hover bars for summary · Click any 24h bar for call log report or any duration card for personnel & export'
@@ -3021,9 +3089,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 </p>
               </div>
 
-              {/* 24h compact bars */}
+              {/* 24h compact bars (always LTR chronological 00:00 -> 23:00 regardless of RTL UI) */}
               <div className="space-y-1.5">
-                <div className="h-28 flex items-end gap-1 pt-2">
+                <div dir="ltr" className="h-28 flex items-end gap-1 pt-2">
                   {(() => {
                     const maxH = Math.max(1, ...effectiveHourlyView.buckets.map((h) => h.totalCalls));
                     return effectiveHourlyView.buckets.map((h) => {
@@ -3086,7 +3154,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     });
                   })()}
                 </div>
-                <div className={`flex justify-between text-[10px] font-mono tabular-nums ${mutedCls}`}>
+                <div dir="ltr" className={`flex justify-between text-[10px] font-mono tabular-nums ${mutedCls}`}>
                   <span>00:00</span>
                   <span>06:00</span>
                   <span>12:00</span>
@@ -4637,7 +4705,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                                       c.startedAtMs || c.startedAt,
                                       isEn,
                                       userDetail.serverTimeZone ?? panelTz,
-                                      userDetail.serverUtcOffsetMinutes ?? panelTzOffset
+                                      userDetail.serverUtcOffsetMinutes ?? panelTzOffset,
+                                      true
                                     )}
                                   </td>
                                   <td className="py-1.5 whitespace-nowrap">

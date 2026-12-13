@@ -1,5 +1,5 @@
 import {
-  cleanupImagicleSyntheticRecordsInRangeFromDb,
+  cleanupAllImagicleSyntheticRecordsFromDb,
   ExternalApiIntegrationRecord,
   getExternalApiIntegrationByIdOrSlugFromDb,
   getImagicleCallRecordsBoundsFromDb,
@@ -233,6 +233,8 @@ export interface ImagicleOverviewSummary {
   } | null;
 }
 
+export type ImagicleCdrTimezoneMode = 'auto' | 'panel' | 'utc';
+
 export interface ImagicleSyncStatusPayload {
   connectorId: string;
   storageBackend: 'postgresql' | 'local_store';
@@ -243,6 +245,7 @@ export interface ImagicleSyncStatusPayload {
   syncIntervalMinutes: number;
   initialBackfillDays: number;
   maxRetryAttempts: number;
+  cdrTimezoneMode: ImagicleCdrTimezoneMode;
   isSyncing: boolean;
   lastSyncStartedAt: string | null;
   lastSyncCompletedAt: string | null;
@@ -416,7 +419,7 @@ interface CachedImagicleBundle {
 }
 
 const IMAGICLE_CACHE_TTL_MS = 120_000;
-const IMAGICLE_PARSER_REVISION = 3;
+const IMAGICLE_PARSER_REVISION = 4;
 const IMAGICLE_BUNDLE_CACHE = new Map<string, CachedImagicleBundle>();
 const IMAGICLE_RATE_WINDOW = new Map<string, number[]>();
 
@@ -1182,12 +1185,34 @@ function extractWallClockDateAndTz(raw: unknown): {
   return null;
 }
 
+export interface ImagicleTimestampExtractOptions {
+  cdrTimezoneMode?: ImagicleCdrTimezoneMode;
+  sourceKind?: 'soap' | 'rest';
+  utcColumnHasUnspecifiedLocalOffset?: boolean;
+}
+
+export function resolveEffectiveCdrTimezoneMode(
+  settingsMode?: string | null,
+  connectorTags?: string[] | null
+): ImagicleCdrTimezoneMode {
+  const clean = String(settingsMode || '').trim().toLowerCase();
+  if (clean === 'utc' || clean === 'panel') return clean;
+  for (const tag of connectorTags || []) {
+    const m = String(tag || '').trim().match(/^tz\s*:\s*(utc|panel|local)$/i);
+    if (m?.[1]) {
+      return m[1].toLowerCase() === 'utc' ? 'utc' : 'panel';
+    }
+  }
+  return 'auto';
+}
+
 function combineWallClockDateAndTimeMs(
   datePart: { year: number; month: number; day: number; tz: string },
   tod: { h: number; m: number; s: number; tz?: string },
-  assumeUtcIfNaive?: boolean
+  assumeUtcIfNaive?: boolean,
+  ignoreExplicitTz?: boolean
 ): number {
-  const effectiveTz = datePart.tz || tod.tz || '';
+  const effectiveTz = ignoreExplicitTz ? '' : datePart.tz || tod.tz || '';
   return resolveWallClockDigitsToMs(
     datePart.year,
     datePart.month,
@@ -1200,31 +1225,44 @@ function combineWallClockDateAndTimeMs(
   );
 }
 
-/**
- * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows:
- * - Treats naive timestamps in UTC columns (`UTC_DT`, `utcStartTime`, etc.) strictly as UTC rather than local TZ.
- * - Detects and corrects ASP.NET `DataSetDateTime.UnspecifiedLocal` serialization where a host server's
- *   non-zero offset (`+03:30`, `-05:00`, `+01:00`, etc.) was stamped onto raw UTC clock digits in `UTC_DT`.
- * - Never overwrites a genuine `00:00:00Z` UTC timestamp with a local `TIME` column.
- * - Resolves naive local timestamps (`PABX_DT`, `StartTime`, `DATE + TIME`) in the panel server's timezone.
- */
-export function extractCallStartTimestampMs(raw: any): number {
-  if (!raw || typeof raw !== 'object') return NaN;
+function resolveLocalWallClockMs(
+  rawValue: unknown,
+  opts: { mode: ImagicleCdrTimezoneMode; sourceKind?: 'soap' | 'rest' }
+): number {
+  const wall = extractWallClockDateAndTz(rawValue);
+  if (wall) {
+    if (opts.mode === 'panel') {
+      return resolveWallClockDigitsToMs(wall.year, wall.month, wall.day, wall.h, wall.m, wall.s, '', false);
+    }
+    if (opts.mode === 'utc') {
+      const tzOffMin = wall.tz ? parseExplicitTzOffsetMinutes(wall.tz) : null;
+      if (!wall.tz || tzOffMin === 0 || (opts.sourceKind === 'soap' && tzOffMin !== null && tzOffMin !== 0)) {
+        return Date.UTC(wall.year, wall.month - 1, wall.day, wall.h, wall.m, wall.s, 0);
+      }
+    }
+  }
+  return parseImagicleTimestampMs(rawValue, { assumeUtcIfNaive: opts.mode === 'utc' });
+}
 
+function extractLocalReferenceMs(
+  raw: any,
+  opts: { mode: ImagicleCdrTimezoneMode; sourceKind?: 'soap' | 'rest' }
+): { ms: number; hasExplicitNonMidnightTime: boolean } {
   const separateTimeRaw = getFieldCI(raw, [
     'time',
     'time_2',
     'callTime',
+    'startTimeOnly',
     'ora',
     'oraChiamata',
     'oraInizio',
     'time_band',
     'timeBand',
     'hour',
+    'call_time',
   ]);
   const separateTod = extractTimeOfDayParts(separateTimeRaw);
 
-  // Resolve local wall-clock / local offset fields (PABX_DT, localStartTime, DATE + TIME, etc.)
   const dateRaw = getFieldCI(raw, [
     'date',
     'date_2',
@@ -1234,6 +1272,7 @@ export function extractCallStartTimestampMs(raw: any): number {
     'dataChiamata',
     'dataInizio',
     'callDay',
+    'call_date',
   ]);
   const localCombinedHit = getFieldWithNameCI(raw, [
     'pabx_dt',
@@ -1241,6 +1280,9 @@ export function extractCallStartTimestampMs(raw: any): number {
     'localStartTime',
     'startTime',
     'callStart',
+    'startDt',
+    'callDt',
+    'dataOraInizio',
     'startDateTime',
     'callDateTime',
     'dateTimeOrigination',
@@ -1256,14 +1298,20 @@ export function extractCallStartTimestampMs(raw: any): number {
   let localCombinedMs = NaN;
   let localCombinedHasNonMidnightTime = false;
   if (localCombinedHit) {
-    const parsedLocal = parseImagicleTimestampMs(localCombinedHit.value);
+    const parsedLocal = resolveLocalWallClockMs(localCombinedHit.value, opts);
     if (Number.isFinite(parsedLocal) && parsedLocal > 946_684_800_000) {
       const wallLocal = extractWallClockDateAndTz(localCombinedHit.value);
+      // Merge separate TIME column whenever local datetime is date-only or midnight (even if IIS stamped an offset!)
       const canMergeTod =
         Boolean(separateTod && (separateTod.h > 0 || separateTod.m > 0 || separateTod.s > 0)) &&
-        (wallLocal ? !wallLocal.hasExplicitTime || (!wallLocal.tz && wallLocal.isWallClockMidnight) : false);
+        (wallLocal ? !wallLocal.hasExplicitTime || wallLocal.isWallClockMidnight : false);
       if (canMergeTod && wallLocal && separateTod) {
-        localCombinedMs = combineWallClockDateAndTimeMs(wallLocal, separateTod);
+        localCombinedMs = combineWallClockDateAndTimeMs(
+          wallLocal,
+          separateTod,
+          opts.mode === 'utc',
+          opts.mode === 'panel' || (opts.mode === 'utc' && opts.sourceKind === 'soap')
+        );
       } else {
         localCombinedMs = parsedLocal;
       }
@@ -1279,34 +1327,53 @@ export function extractCallStartTimestampMs(raw: any): number {
   const splitTod = separateTod || extractTimeOfDayParts(getFieldCI(raw, ['startTime']));
   if (wallDate) {
     if (splitTod && (!wallDate.hasExplicitTime || wallDate.isWallClockMidnight)) {
-      localSplitMs = combineWallClockDateAndTimeMs(wallDate, splitTod);
+      localSplitMs = combineWallClockDateAndTimeMs(
+        wallDate,
+        splitTod,
+        opts.mode === 'utc',
+        opts.mode === 'panel' || (opts.mode === 'utc' && opts.sourceKind === 'soap')
+      );
       localSplitHasTime = true;
     } else {
-      const ms = parseImagicleTimestampMs(dateRaw);
+      const ms = resolveLocalWallClockMs(dateRaw, opts);
       if (Number.isFinite(ms) && ms > 946_684_800_000) {
         localSplitMs = ms;
         localSplitHasTime = wallDate.hasExplicitTime;
       }
     }
   } else if (dateRaw !== undefined) {
-    const dateMs = parseImagicleTimestampMs(dateRaw);
+    const dateMs = resolveLocalWallClockMs(dateRaw, opts);
     if (Number.isFinite(dateMs) && dateMs > 946_684_800_000) {
       if (splitTod) {
-        const serverTz = getPanelServerTimeZoneInfo();
-        const zp = getZonedDateParts(dateMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
-        if (zp) {
-          localSplitMs = zonedWallClockToUtcMs(
-            zp.year,
-            zp.month,
-            zp.day,
+        if (opts.mode === 'utc') {
+          const d = new Date(dateMs);
+          localSplitMs = Date.UTC(
+            d.getUTCFullYear(),
+            d.getUTCMonth(),
+            d.getUTCDate(),
             splitTod.h,
             splitTod.m,
             splitTod.s,
-            0,
-            serverTz.timeZone,
-            serverTz.utcOffsetMinutes
+            0
           );
           localSplitHasTime = true;
+        } else {
+          const serverTz = getPanelServerTimeZoneInfo();
+          const zp = getZonedDateParts(dateMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+          if (zp) {
+            localSplitMs = zonedWallClockToUtcMs(
+              zp.year,
+              zp.month,
+              zp.day,
+              splitTod.h,
+              splitTod.m,
+              splitTod.s,
+              0,
+              serverTz.timeZone,
+              serverTz.utcOffsetMinutes
+            );
+            localSplitHasTime = true;
+          }
         }
       } else {
         localSplitMs = dateMs;
@@ -1314,63 +1381,206 @@ export function extractCallStartTimestampMs(raw: any): number {
     }
   }
 
-  const referenceLocalMs =
-    Number.isFinite(localCombinedMs) && localCombinedHasNonMidnightTime
-      ? localCombinedMs
-      : Number.isFinite(localSplitMs) && localSplitHasTime
-      ? localSplitMs
-      : Number.isFinite(localCombinedMs)
-      ? localCombinedMs
-      : localSplitMs;
+  if (Number.isFinite(localCombinedMs) && localCombinedHasNonMidnightTime) {
+    return { ms: localCombinedMs, hasExplicitNonMidnightTime: true };
+  }
+  if (Number.isFinite(localSplitMs) && localSplitHasTime) {
+    return { ms: localSplitMs, hasExplicitNonMidnightTime: true };
+  }
+  if (Number.isFinite(localCombinedMs)) {
+    return { ms: localCombinedMs, hasExplicitNonMidnightTime: false };
+  }
+  return { ms: localSplitMs, hasExplicitNonMidnightTime: false };
+}
 
-  // 1. Evaluate canonical UTC fields (`UTC_DT`, `utcStartTime`, `utcDateTimeOrigination`, `utcDateTime`)
+function resolveUtcFieldCandidate(raw: any): {
+  parsedUtcMs: number;
+  wall: ReturnType<typeof extractWallClockDateAndTz>;
+} | null {
   const utcHit = getFieldWithNameCI(raw, [
     'utc_dt',
     'utcDt',
+    'utcDateTime',
+    'dateTimeUtc',
     'utcStartTime',
     'startTimeUtc',
     'utcDateTimeOrigination',
     'originationTimeUtc',
-    'utcDateTime',
-    'dateTimeUtc',
     'utcCallStart',
+    'utc_start_dt',
+    'start_utc',
+    'callStartUtc',
+    'dt_utc',
   ]);
   if (utcHit) {
     const utcWall = extractWallClockDateAndTz(utcHit.value);
     const parsedUtcMs = parseImagicleTimestampMs(utcHit.value, { assumeUtcIfNaive: true });
     if (Number.isFinite(parsedUtcMs) && parsedUtcMs > 946_684_800_000) {
-      if (utcWall && !utcWall.hasExplicitTime && Number.isFinite(referenceLocalMs)) {
-        // Date-only placeholder in UTC_DT while full time-of-day exists in DATE+TIME / PABX_DT
-        return referenceLocalMs;
-      }
-      if (utcWall && utcWall.tz) {
-        const tzOffMin = parseExplicitTzOffsetMinutes(utcWall.tz);
-        if (tzOffMin !== null && tzOffMin !== 0) {
-          // Check for ASP.NET DataSetDateTime.UnspecifiedLocal (UTC wall-clock digits + IIS local offset)
-          const wallUtcMs = Date.UTC(
-            utcWall.year,
-            utcWall.month - 1,
-            utcWall.day,
-            utcWall.h,
-            utcWall.m,
-            utcWall.s,
-            0
-          );
-          if (Number.isFinite(referenceLocalMs)) {
-            if (Math.abs(wallUtcMs - referenceLocalMs) <= 120_000 && Math.abs(parsedUtcMs - referenceLocalMs) > 120_000) {
-              return wallUtcMs;
-            }
-            if (Math.abs(parsedUtcMs - referenceLocalMs) <= 120_000) {
-              return parsedUtcMs;
-            }
+      return { parsedUtcMs, wall: utcWall };
+    }
+  }
+  const utcDateRaw = getFieldCI(raw, ['utcDate', 'dateUtc', 'utc_date']);
+  if (utcDateRaw !== undefined) {
+    const utcWall = extractWallClockDateAndTz(utcDateRaw);
+    const utcTimeRaw = getFieldCI(raw, ['utcTime', 'timeUtc', 'utc_time']);
+    const utcTod = extractTimeOfDayParts(utcTimeRaw);
+    if (utcWall && utcTod && (!utcWall.hasExplicitTime || utcWall.isWallClockMidnight)) {
+      const parsedUtcMs = Date.UTC(
+        utcWall.year,
+        utcWall.month - 1,
+        utcWall.day,
+        utcTod.h,
+        utcTod.m,
+        utcTod.s,
+        0
+      );
+      return {
+        parsedUtcMs,
+        wall: {
+          ...utcWall,
+          h: utcTod.h,
+          m: utcTod.m,
+          s: utcTod.s,
+          hasExplicitTime: true,
+          tz: 'Z',
+          isWallClockMidnight: utcTod.h === 0 && utcTod.m === 0 && utcTod.s === 0,
+        },
+      };
+    }
+    const parsedUtcMs = parseImagicleTimestampMs(utcDateRaw, { assumeUtcIfNaive: true });
+    if (Number.isFinite(parsedUtcMs) && parsedUtcMs > 946_684_800_000) {
+      return { parsedUtcMs, wall: utcWall };
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspects a batch of raw Imagicle CDR rows so ambiguous single-column rows (e.g. REST ISO+03:30
+ * vs ASP.NET DataSetDateTime.UnspecifiedLocal SOAP XML) follow the exact batch serialization rule.
+ */
+export function inferImagicleBatchTimeZoneStrategy(
+  rows: any[],
+  opts?: { cdrTimezoneMode?: ImagicleCdrTimezoneMode; sourceKind?: 'soap' | 'rest' }
+): ImagicleTimestampExtractOptions {
+  const mode = opts?.cdrTimezoneMode || 'auto';
+  const sourceKind = opts?.sourceKind;
+  let unspecifiedLocalVotes = 0;
+  let trueIsoVotes = 0;
+
+  const limit = Math.min(rows.length, 500);
+  for (let i = 0; i < limit; i++) {
+    const raw = rows[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const utcCandidate = resolveUtcFieldCandidate(raw);
+    if (!utcCandidate?.wall || !utcCandidate.wall.tz) continue;
+    const tzOffMin = parseExplicitTzOffsetMinutes(utcCandidate.wall.tz);
+    if (tzOffMin === null || tzOffMin === 0) continue;
+
+    const localRef = extractLocalReferenceMs(raw, { mode: 'auto', sourceKind });
+    if (!Number.isFinite(localRef.ms) || localRef.ms <= 946_684_800_000) continue;
+
+    const wallUtcMs = Date.UTC(
+      utcCandidate.wall.year,
+      utcCandidate.wall.month - 1,
+      utcCandidate.wall.day,
+      utcCandidate.wall.h,
+      utcCandidate.wall.m,
+      utcCandidate.wall.s,
+      0
+    );
+    if (
+      Math.abs(wallUtcMs - localRef.ms) <= 120_000 &&
+      Math.abs(utcCandidate.parsedUtcMs - localRef.ms) > 120_000
+    ) {
+      unspecifiedLocalVotes += 1;
+    } else if (Math.abs(utcCandidate.parsedUtcMs - localRef.ms) <= 120_000) {
+      trueIsoVotes += 1;
+    }
+  }
+
+  let utcColumnHasUnspecifiedLocalOffset: boolean | undefined;
+  if (unspecifiedLocalVotes > trueIsoVotes) {
+    utcColumnHasUnspecifiedLocalOffset = true;
+  } else if (trueIsoVotes > unspecifiedLocalVotes) {
+    utcColumnHasUnspecifiedLocalOffset = false;
+  } else if (sourceKind === 'soap') {
+    utcColumnHasUnspecifiedLocalOffset = true;
+  } else if (sourceKind === 'rest') {
+    utcColumnHasUnspecifiedLocalOffset = false;
+  }
+
+  return {
+    cdrTimezoneMode: mode,
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(utcColumnHasUnspecifiedLocalOffset !== undefined ? { utcColumnHasUnspecifiedLocalOffset } : {}),
+  };
+}
+
+/**
+ * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows:
+ * - Honors explicit `cdrTimezoneMode` ('auto' | 'panel' | 'utc').
+ * - Treats naive timestamps in UTC columns (`UTC_DT`, `utcStartTime`, etc.) strictly as UTC.
+ * - Detects and corrects ASP.NET `DataSetDateTime.UnspecifiedLocal` serialization in SOAP XML without corrupting genuine REST ISO offsets.
+ * - Merges split `DATE` + `TIME` (even when `PABX_DT` / `DATE` carries midnight with a timezone offset).
+ * - Resolves naive local timestamps (`PABX_DT`, `StartTime`, `DATE + TIME`) in the panel server's timezone (or UTC when `cdrTimezoneMode === 'utc'`).
+ */
+export function extractCallStartTimestampMs(
+  raw: any,
+  options?: ImagicleTimestampExtractOptions
+): number {
+  if (!raw || typeof raw !== 'object') return NaN;
+
+  const mode = options?.cdrTimezoneMode || 'auto';
+  const sourceKind = options?.sourceKind;
+  const localRef = extractLocalReferenceMs(raw, { mode, sourceKind });
+  const referenceLocalMs = localRef.ms;
+
+  // In explicit 'panel' mode, wall-clock local columns (StartTime / PABX_DT / DATE+TIME) win directly in Panel TZ
+  if (mode === 'panel' && Number.isFinite(referenceLocalMs) && referenceLocalMs > 946_684_800_000) {
+    return referenceLocalMs;
+  }
+
+  // 1. Evaluate canonical UTC fields (`UTC_DT`, `utcStartTime`, `utcDateTimeOrigination`, `utcDateTime`, split `utcDate`+`utcTime`)
+  const utcCandidate = resolveUtcFieldCandidate(raw);
+  if (utcCandidate) {
+    const { parsedUtcMs, wall: utcWall } = utcCandidate;
+    if (utcWall && !utcWall.hasExplicitTime && Number.isFinite(referenceLocalMs) && referenceLocalMs > 946_684_800_000) {
+      // Date-only placeholder in UTC_DT while full time-of-day exists in DATE+TIME / PABX_DT
+      return referenceLocalMs;
+    }
+    if (utcWall && utcWall.tz) {
+      const tzOffMin = parseExplicitTzOffsetMinutes(utcWall.tz);
+      if (tzOffMin !== null && tzOffMin !== 0) {
+        // Check for ASP.NET DataSetDateTime.UnspecifiedLocal (UTC wall-clock digits + IIS local offset)
+        const wallUtcMs = Date.UTC(
+          utcWall.year,
+          utcWall.month - 1,
+          utcWall.day,
+          utcWall.h,
+          utcWall.m,
+          utcWall.s,
+          0
+        );
+        if (Number.isFinite(referenceLocalMs) && referenceLocalMs > 946_684_800_000) {
+          if (Math.abs(wallUtcMs - referenceLocalMs) <= 120_000 && Math.abs(parsedUtcMs - referenceLocalMs) > 120_000) {
+            return wallUtcMs;
           }
-          // For explicit UTC columns with non-zero .NET offset and no contradicting local column,
-          // UnspecifiedLocal serialized UTC clock digits directly from SQL.
+          if (Math.abs(parsedUtcMs - referenceLocalMs) <= 120_000) {
+            return parsedUtcMs;
+          }
+        }
+        // Only unwrap IIS offset on UTC column when corroborated by batch strategy or .NET SOAP sourceKind — NEVER blindly on REST ISO DateTimeOffset!
+        if (options?.utcColumnHasUnspecifiedLocalOffset === true) {
           return wallUtcMs;
         }
+        if (options?.utcColumnHasUnspecifiedLocalOffset === false) {
+          return parsedUtcMs;
+        }
+        return sourceKind === 'soap' ? wallUtcMs : parsedUtcMs;
       }
-      return parsedUtcMs;
     }
+    return parsedUtcMs;
   }
 
   // 2. Fallback to combined local or split DATE + TIME columns
@@ -1378,9 +1588,11 @@ export function extractCallStartTimestampMs(raw: any): number {
     return referenceLocalMs;
   }
 
-  // 3. Heuristic fallback: scan all keys for any date/time field (excluding answer/disconnect/duration)
-  let fallbackDateMs = NaN;
-  let fallbackIsUtc = false;
+  // 3. Heuristic fallback: scan all keys for any date/time field (excluding answer/disconnect/duration),
+  // prioritizing timestamps that include non-midnight time-of-day before date-only fields.
+  let bestFullDateMs = NaN;
+  let bestDateOnlyMs = NaN;
+  let bestDateOnlyIsUtc = false;
   let fallbackTod: { h: number; m: number; s: number; tz?: string } | null = null;
   for (const key of Object.keys(raw)) {
     const kl = key.toLowerCase();
@@ -1388,21 +1600,36 @@ export function extractCallStartTimestampMs(raw: any): number {
     if (/(?:date|time|dt$|_dt|data|ora|start|orig|inizio)/i.test(kl)) {
       const val = raw[key];
       const isUtcKey = /^utc|\butc\b/i.test(kl);
-      const ms = parseImagicleTimestampMs(val, { assumeUtcIfNaive: isUtcKey });
+      const ms = isUtcKey
+        ? parseImagicleTimestampMs(val, { assumeUtcIfNaive: true })
+        : resolveLocalWallClockMs(val, { mode, sourceKind });
       if (Number.isFinite(ms) && ms > 946_684_800_000) {
-        if (!Number.isFinite(fallbackDateMs)) {
-          fallbackDateMs = ms;
-          fallbackIsUtc = isUtcKey;
+        const wall = extractWallClockDateAndTz(val);
+        const hasNonMidnight = wall ? wall.hasExplicitTime && !wall.isWallClockMidnight : true;
+        if (hasNonMidnight) {
+          if (!Number.isFinite(bestFullDateMs)) {
+            bestFullDateMs = ms;
+          }
+        } else if (!Number.isFinite(bestDateOnlyMs)) {
+          bestDateOnlyMs = ms;
+          bestDateOnlyIsUtc = isUtcKey || mode === 'utc';
         }
       } else if (!fallbackTod) {
         fallbackTod = extractTimeOfDayParts(val);
       }
     }
   }
-  if (Number.isFinite(fallbackDateMs)) {
-    if (fallbackTod && !fallbackIsUtc) {
+  if (Number.isFinite(bestFullDateMs)) {
+    return bestFullDateMs;
+  }
+  if (Number.isFinite(bestDateOnlyMs)) {
+    if (fallbackTod) {
+      if (bestDateOnlyIsUtc) {
+        const d = new Date(bestDateOnlyMs);
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), fallbackTod.h, fallbackTod.m, fallbackTod.s, 0);
+      }
       const serverTz = getPanelServerTimeZoneInfo();
-      const zp = getZonedDateParts(fallbackDateMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+      const zp = getZonedDateParts(bestDateOnlyMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
       if (zp && zp.hour === 0 && zp.minute === 0 && zp.second === 0) {
         return zonedWallClockToUtcMs(
           zp.year,
@@ -1417,7 +1644,7 @@ export function extractCallStartTimestampMs(raw: any): number {
         );
       }
     }
-    return fallbackDateMs;
+    return bestDateOnlyMs;
   }
 
   return NaN;
@@ -3087,7 +3314,7 @@ async function fetchCdrViaSoap(
         const directLabel = `Direct Backend SOAP (${asmxPath} -> ${outcome.operation})`;
         // Detect whether the explicit SOAP operation returned per-call rows (with StartTime / UTC_DT / DATE) or aggregated summary rows
         const hasCallTimestamps = outcome.rows.some((r) => {
-          const ts = extractCallStartTimestampMs(r);
+          const ts = extractCallStartTimestampMs(r, { sourceKind: 'soap' });
           return Number.isFinite(ts) && ts > 946_684_800_000;
         });
 
@@ -3114,7 +3341,7 @@ async function fetchCdrViaSoap(
       let minTs = Infinity;
       let maxTs = -Infinity;
       for (const r of rows) {
-        const ts = extractCallStartTimestampMs(r);
+        const ts = extractCallStartTimestampMs(r, { sourceKind: 'soap' });
         if (Number.isFinite(ts) && ts > 946_684_800_000) {
           if (ts < minTs) minTs = ts;
           if (ts > maxTs) maxTs = ts;
@@ -3283,11 +3510,12 @@ function normalizeCdrRow(
   raw: any,
   idx: number,
   lookup: DirectoryLookup,
-  knownExtSet: Set<string>
+  knownExtSet: Set<string>,
+  tsOptions?: ImagicleTimestampExtractOptions
 ): ImagicleCallRecord | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  const startedAtMs = extractCallStartTimestampMs(raw);
+  const startedAtMs = extractCallStartTimestampMs(raw, tsOptions);
   if (!Number.isFinite(startedAtMs) || startedAtMs <= 946_684_800_000) {
     return null;
   }
@@ -4994,6 +5222,7 @@ async function buildSyncStatusPayload(
     syncIntervalMinutes: st.syncIntervalMinutes,
     initialBackfillDays: st.initialBackfillDays,
     maxRetryAttempts: st.maxRetryAttempts,
+    cdrTimezoneMode: st.cdrTimezoneMode || 'auto',
     isSyncing: imagicleSyncInFlight.has(connector.id) || st.lastSyncStatus === 'running',
     lastSyncStartedAt: st.lastSyncStartedAt,
     lastSyncCompletedAt: st.lastSyncCompletedAt,
@@ -5029,6 +5258,7 @@ export async function updateImagicleSyncSettings(params: {
   syncIntervalMinutes?: number;
   initialBackfillDays?: number;
   maxRetryAttempts?: number;
+  cdrTimezoneMode?: string;
   updatedBy?: string;
 }): Promise<ImagicleSyncStatusPayload> {
   const connector = await getExternalApiIntegrationByIdOrSlugFromDb(params.connectorId);
@@ -5062,6 +5292,18 @@ export async function updateImagicleSyncSettings(params: {
       ? Math.min(5, Math.round(rawRetries))
       : current.maxRetryAttempts;
 
+  const requestedTzRaw =
+    params.cdrTimezoneMode !== undefined ? String(params.cdrTimezoneMode).trim().toLowerCase() : '';
+  const cdrTimezoneMode: ImagicleCdrTimezoneMode =
+    requestedTzRaw === 'utc'
+      ? 'utc'
+      : requestedTzRaw === 'panel'
+      ? 'panel'
+      : requestedTzRaw === 'auto'
+      ? 'auto'
+      : current.cdrTimezoneMode || 'auto';
+  const tzModeChanged = cdrTimezoneMode !== (current.cdrTimezoneMode || 'auto');
+
   const baseRefMs = current.lastSyncCompletedAt
     ? Date.parse(current.lastSyncCompletedAt)
     : Date.now();
@@ -5080,9 +5322,15 @@ export async function updateImagicleSyncSettings(params: {
     syncIntervalMinutes,
     initialBackfillDays,
     maxRetryAttempts,
+    cdrTimezoneMode,
+    ...(tzModeChanged ? { parserRevision: 0 } : {}),
     nextSyncAt,
     updatedBy: params.updatedBy || current.updatedBy || null,
   });
+
+  if (tzModeChanged) {
+    invalidateImagicleCache(connector.id);
+  }
 
   return buildSyncStatusPayload(connector, saved);
 }
@@ -5184,16 +5432,22 @@ async function executeImagicleBackendSyncInternal(params: {
     let lookup = buildLookupFromDirectoryUsers(dirUsers);
 
     // 2. Fetch directly from Imagicle backend (SOAP-first whenever ASMX/SOAP URL is configured — NO Python/FastAPI proxy!)
+    // Widen upstream query by ±14h so calls near Tehran midnight (00:00-03:30) stored in UTC/other TZ in Imagicle SQL are never missed;
+    // PostgreSQL reads still filter strictly to [win.fromDate, win.toDate] in Asia/Tehran!
+    const upstreamFetchFromDate = new Date(Math.max(0, fetchFromDate.getTime() - 14 * 3600_000));
+    const upstreamFetchToDate = new Date(fetchToDate.getTime() + 14 * 3600_000);
+
     let rawRows: any[] = [];
     let summaryRowsRaw: any[] = [];
     let sourceLabel = '';
     let noEndpointMatched = false;
+    let detectedSourceKind: 'soap' | 'rest' | undefined;
 
     if (prefersSoapFirst) {
       const soapResult = await fetchCdrViaSoap(
         connector,
-        fetchFromDate,
-        fetchToDate,
+        upstreamFetchFromDate,
+        upstreamFetchToDate,
         diagnostics,
         endpointOverride
       );
@@ -5201,6 +5455,7 @@ async function executeImagicleBackendSyncInternal(params: {
         rawRows = soapResult.rawRows;
         summaryRowsRaw = soapResult.summaryRows;
         sourceLabel = soapResult.sourceLabel;
+        detectedSourceKind = 'soap';
       } else if (soapResult.authRejected) {
         const code = soapResult.authCode || 401;
         const ntlmNote = soapResult.ntlmChallenge
@@ -5219,14 +5474,15 @@ async function executeImagicleBackendSyncInternal(params: {
         // Fallback to REST only when no valid ASMX WSDL responded
         const restResult = await fetchCdrViaRest(
           connector,
-          fetchFromDate,
-          fetchToDate,
+          upstreamFetchFromDate,
+          upstreamFetchToDate,
           diagnostics,
           endpointOverride
         );
         if (restResult.ok) {
           rawRows = restResult.rawRows;
           sourceLabel = restResult.sourceLabel;
+          detectedSourceKind = 'rest';
           if (lookup.users.length === 0) {
             const freshRestLookup = await fetchImagicleUsersDirectory(connector, diagnostics);
             if (freshRestLookup.users.length > 0) {
@@ -5242,19 +5498,20 @@ async function executeImagicleBackendSyncInternal(params: {
     } else {
       const restResult = await fetchCdrViaRest(
         connector,
-        fetchFromDate,
-        fetchToDate,
+        upstreamFetchFromDate,
+        upstreamFetchToDate,
         diagnostics,
         endpointOverride
       );
       if (restResult.ok) {
         rawRows = restResult.rawRows;
         sourceLabel = restResult.sourceLabel;
+        detectedSourceKind = 'rest';
       } else {
         const soapResult = await fetchCdrViaSoap(
           connector,
-          fetchFromDate,
-          fetchToDate,
+          upstreamFetchFromDate,
+          upstreamFetchToDate,
           diagnostics,
           endpointOverride
         );
@@ -5262,6 +5519,7 @@ async function executeImagicleBackendSyncInternal(params: {
           rawRows = soapResult.rawRows;
           summaryRowsRaw = soapResult.summaryRows;
           sourceLabel = soapResult.sourceLabel;
+          detectedSourceKind = 'soap';
         } else if (restResult.authRejected || soapResult.authRejected) {
           const code = restResult.authCode || soapResult.authCode || 401;
           const ntlmNote = soapResult.ntlmChallenge
@@ -5279,11 +5537,16 @@ async function executeImagicleBackendSyncInternal(params: {
       }
     }
 
-    // 3. Normalize per-call records, merge dual-leg/duplicate-PKID rows, and persist into PostgreSQL historical store
+    // 3. Normalize per-call records using batch-inferred timezone strategy, merge duplicates, and persist into PostgreSQL
+    const effectiveCdrTimezoneMode = resolveEffectiveCdrTimezoneMode(settings.cdrTimezoneMode, connector.tags);
+    const tsStrategy = inferImagicleBatchTimeZoneStrategy(rawRows, {
+      cdrTimezoneMode: effectiveCdrTimezoneMode,
+      sourceKind: detectedSourceKind,
+    });
     const knownExtSet = new Set<string>(Array.from(lookup.byExt.keys()));
     const rawNormalized: ImagicleCallRecord[] = [];
     rawRows.forEach((row, idx) => {
-      const norm = normalizeCdrRow(row, idx, lookup, knownExtSet);
+      const norm = normalizeCdrRow(row, idx, lookup, knownExtSet, tsStrategy);
       if (norm) rawNormalized.push(norm);
     });
     const normalizedCalls = deduplicateImagicleCallRecords(rawNormalized);
@@ -5298,11 +5561,7 @@ async function executeImagicleBackendSyncInternal(params: {
     const upgradingParser = (settings.parserRevision || 0) < IMAGICLE_PARSER_REVISION;
     if (normalizedCalls.length > 0) {
       if (upgradingParser || effectiveMode === 'full') {
-        await cleanupImagicleSyntheticRecordsInRangeFromDb(
-          connector.id,
-          fetchFromDate.getTime() - 86_400_000,
-          fetchToDate.getTime() + 86_400_000
-        );
+        await cleanupAllImagicleSyntheticRecordsFromDb(connector.id);
       }
       const upsertRes = await upsertImagicleCallRecordsInDb(connector.id, normalizedCalls);
       insertedNewCount = upsertRes.insertedCount;
@@ -5553,25 +5812,26 @@ async function collectImagicleBundleInternal(params: {
     to: params.to,
   });
 
-  const serverTz = getPanelServerTimeZoneInfo();
-  const cacheKey = `${connector.id}::${win.range}::${win.range === 'custom' ? `${win.fromIso}_${win.toIso}` : ''}::${params.endpointOverride || ''}::${serverTz.timeZone}::${serverTz.utcOffsetMinutes}`;
-  const cached = !params.forceRefresh ? IMAGICLE_BUNDLE_CACHE.get(cacheKey) : undefined;
-  if (cached && Date.now() - cached.cachedAtMs < IMAGICLE_CACHE_TTL_MS) {
-    return cached;
-  }
-
   const fromMs = win.fromDate.getTime();
   const toMs = win.toDate.getTime();
   const summaryWinKey = buildSummaryWindowKey(win.range, win.fromDate, win.toDate, params.endpointOverride);
-
-  let syncRunResult: ImagicleSyncRunResult | null = null;
-  let servedFromDb = false;
 
   const [boundsBefore, settingsBefore, existingSummarySnap] = await Promise.all([
     getImagicleCallRecordsBoundsFromDb(connector.id),
     getImagicleSyncSettingsFromDb(connector.id),
     getImagicleSummarySnapshotFromDb(connector.id, summaryWinKey),
   ]);
+
+  const effectiveTzMode = resolveEffectiveCdrTimezoneMode(settingsBefore.cdrTimezoneMode, connector.tags);
+  const serverTz = getPanelServerTimeZoneInfo();
+  const cacheKey = `${connector.id}::${win.range}::${win.range === 'custom' ? `${win.fromIso}_${win.toIso}` : ''}::${params.endpointOverride || ''}::${serverTz.timeZone}::${serverTz.utcOffsetMinutes}::rev${IMAGICLE_PARSER_REVISION}::tzm:${effectiveTzMode}`;
+  const cached = !params.forceRefresh ? IMAGICLE_BUNDLE_CACHE.get(cacheKey) : undefined;
+  if (cached && Date.now() - cached.cachedAtMs < IMAGICLE_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  let syncRunResult: ImagicleSyncRunResult | null = null;
+  let servedFromDb = false;
 
   const hasStoredCalls = boundsBefore.totalCount > 0;
   const hasStoredSummaryForWindow =
