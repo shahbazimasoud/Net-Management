@@ -246,6 +246,20 @@ export function formatSdpDateTime(
   return fallbackDisplay || '—';
 }
 
+export function formatRelativeAge(ms: number | null, isEn: boolean): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return isEn ? 'just now' : 'لحظاتی پیش';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return isEn ? `${mins}m ago` : `${mins} دقیقه پیش`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return isEn ? `${hrs}h ago` : `${hrs} ساعت پیش`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return isEn ? `${days}d ago` : `${days} روز پیش`;
+  const months = Math.floor(days / 30);
+  return isEn ? `${months}mo ago` : `${months} ماه پیش`;
+}
+
 export function getStatusBadgeClasses(bucket: SdpStatusBucket, isLightMode: boolean): string {
   switch (bucket) {
     case 'open':

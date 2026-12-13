@@ -58,6 +58,7 @@ import {
   computeClientDateBounds,
   DEFAULT_SDP_FILTERS,
   DEFAULT_SDP_PREFS,
+  formatRelativeAge,
   formatSdpDateTime,
   getSdpPrefsLocalStorageKey,
   getStatusBadgeClasses,
