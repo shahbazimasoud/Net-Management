@@ -1,4 +1,5 @@
 import {
+  cleanupImagicleSyntheticRecordsInRangeFromDb,
   ExternalApiIntegrationRecord,
   getExternalApiIntegrationByIdOrSlugFromDb,
   getImagicleCallRecordsBoundsFromDb,
@@ -24,6 +25,7 @@ import {
   getIsoWeekInfoInTimeZone,
   getPanelServerTimeZoneInfo,
   getZonedDateParts,
+  zonedWallClockToUtcMs,
 } from '../src/utils/imagicleTimeZone';
 
 // ============================================================================
@@ -414,6 +416,7 @@ interface CachedImagicleBundle {
 }
 
 const IMAGICLE_CACHE_TTL_MS = 120_000;
+const IMAGICLE_PARSER_REVISION = 2;
 const IMAGICLE_BUNDLE_CACHE = new Map<string, CachedImagicleBundle>();
 const IMAGICLE_RATE_WINDOW = new Map<string, number[]>();
 
@@ -517,15 +520,33 @@ export function resolveImagicleDateWindow(params: {
       : '30d';
 
   const now = new Date();
+  const serverTz = getPanelServerTimeZoneInfo(now.getTime());
+  const nowZoned = getZonedDateParts(now.getTime(), serverTz.timeZone, serverTz.utcOffsetMinutes);
+  const baseY = nowZoned?.year ?? now.getFullYear();
+  const baseM = nowZoned?.month ?? now.getMonth() + 1;
+  const baseD = nowZoned?.day ?? now.getDate();
+
   let toDate = new Date(now.getTime());
   let fromDate: Date;
 
   if (range === 'today') {
-    fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    toDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    fromDate = new Date(
+      zonedWallClockToUtcMs(baseY, baseM, baseD, 0, 0, 0, 0, serverTz.timeZone, serverTz.utcOffsetMinutes)
+    );
+    toDate = new Date(
+      zonedWallClockToUtcMs(baseY, baseM, baseD, 23, 59, 59, 999, serverTz.timeZone, serverTz.utcOffsetMinutes)
+    );
   } else if (range === 'yesterday') {
-    fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
-    toDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+    const prevUtc = new Date(Date.UTC(baseY, baseM - 1, baseD - 1));
+    const py = prevUtc.getUTCFullYear();
+    const pm = prevUtc.getUTCMonth() + 1;
+    const pd = prevUtc.getUTCDate();
+    fromDate = new Date(
+      zonedWallClockToUtcMs(py, pm, pd, 0, 0, 0, 0, serverTz.timeZone, serverTz.utcOffsetMinutes)
+    );
+    toDate = new Date(
+      zonedWallClockToUtcMs(py, pm, pd, 23, 59, 59, 999, serverTz.timeZone, serverTz.utcOffsetMinutes)
+    );
   } else if (range === 'custom' && params.from) {
     const parseCustomBoundary = (raw: string | undefined, endOfDay: boolean): Date | null => {
       if (!raw) return null;
@@ -535,9 +556,19 @@ export function resolveImagicleDateWindow(params: {
         const y = Number(ymdMatch[1]);
         const m = Number(ymdMatch[2]);
         const d = Number(ymdMatch[3]);
-        return endOfDay
-          ? new Date(y, m - 1, d, 23, 59, 59, 999)
-          : new Date(y, m - 1, d, 0, 0, 0, 0);
+        return new Date(
+          zonedWallClockToUtcMs(
+            y,
+            m,
+            d,
+            endOfDay ? 23 : 0,
+            endOfDay ? 59 : 0,
+            endOfDay ? 59 : 0,
+            endOfDay ? 999 : 0,
+            serverTz.timeZone,
+            serverTz.utcOffsetMinutes
+          )
+        );
       }
       const parsed = Date.parse(trimmed);
       return Number.isFinite(parsed) ? new Date(parsed) : null;
@@ -551,7 +582,24 @@ export function resolveImagicleDateWindow(params: {
       fromDate = toDate;
       toDate = tmp;
       if (params.to && /^\d{4}-\d{2}-\d{2}$/.test(params.to.trim())) {
-        toDate.setHours(23, 59, 59, 999);
+        const tp = getZonedDateParts(toDate.getTime(), serverTz.timeZone, serverTz.utcOffsetMinutes);
+        if (tp) {
+          toDate = new Date(
+            zonedWallClockToUtcMs(
+              tp.year,
+              tp.month,
+              tp.day,
+              23,
+              59,
+              59,
+              999,
+              serverTz.timeZone,
+              serverTz.utcOffsetMinutes
+            )
+          );
+        } else {
+          toDate.setHours(23, 59, 59, 999);
+        }
       }
     }
   } else {
@@ -740,6 +788,30 @@ function getFieldCI(obj: any, candidates: string[]): unknown {
   return undefined;
 }
 
+function getFieldWithNameCI(
+  obj: any,
+  candidates: string[]
+): { key: string; value: unknown } | null {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of candidates) {
+    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
+      return { key, value: obj[key] };
+    }
+  }
+  const lowerMap = new Map<string, { key: string; value: unknown }>();
+  for (const k of Object.keys(obj)) {
+    lowerMap.set(k.toLowerCase().replace(/[^a-z0-9]/g, ''), { key: k, value: obj[k] });
+  }
+  for (const key of candidates) {
+    const norm = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const entry = lowerMap.get(norm);
+    if (entry && entry.value !== undefined && entry.value !== null && entry.value !== '') {
+      return entry;
+    }
+  }
+  return null;
+}
+
 function asStr(val: unknown): string {
   if (val === null || val === undefined) return '';
   if (typeof val === 'object') {
@@ -756,7 +828,54 @@ function asStr(val: unknown): string {
   return String(val).trim();
 }
 
-function parseImagicleTimestampMs(raw: unknown): number {
+function parseExplicitTzOffsetMinutes(tzRaw: string): number | null {
+  const tz = String(tzRaw || '').trim().toUpperCase();
+  if (!tz) return null;
+  if (tz === 'Z' || tz === 'UTC' || tz === 'GMT') return 0;
+  const m = tz.match(/^([+-])(\d{2}):?(\d{2})$/);
+  if (!m) return null;
+  const sign = m[1] === '-' ? -1 : 1;
+  const hh = Number(m[2]);
+  const mm = Number(m[3]);
+  if (hh > 23 || mm > 59) return null;
+  return sign * (hh * 60 + mm);
+}
+
+function resolveWallClockDigitsToMs(
+  year: number,
+  month1to12: number,
+  day: number,
+  hour: number,
+  min: number,
+  sec: number,
+  tzRaw?: string,
+  assumeUtcIfNaive?: boolean
+): number {
+  const offsetMin = tzRaw ? parseExplicitTzOffsetMinutes(tzRaw) : null;
+  if (offsetMin !== null) {
+    return Date.UTC(year, month1to12 - 1, day, hour, min, sec, 0) - offsetMin * 60_000;
+  }
+  if (assumeUtcIfNaive) {
+    return Date.UTC(year, month1to12 - 1, day, hour, min, sec, 0);
+  }
+  const serverTz = getPanelServerTimeZoneInfo();
+  return zonedWallClockToUtcMs(
+    year,
+    month1to12,
+    day,
+    hour,
+    min,
+    sec,
+    0,
+    serverTz.timeZone,
+    serverTz.utcOffsetMinutes
+  );
+}
+
+export function parseImagicleTimestampMs(
+  raw: unknown,
+  opts?: { assumeUtcIfNaive?: boolean }
+): number {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return raw > 1e12 ? raw : raw > 1e9 ? raw * 1000 : NaN;
   }
@@ -778,20 +897,30 @@ function parseImagicleTimestampMs(raw: unknown): number {
   if (/^\d+$/.test(s)) {
     if (s.length === 8) {
       const y = Number(s.slice(0, 4));
-      const m = Number(s.slice(4, 6)) - 1;
+      const m = Number(s.slice(4, 6));
       const d = Number(s.slice(6, 8));
-      if (y >= 2000 && y <= 2100 && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
-        return new Date(y, m, d, 0, 0, 0).getTime();
+      if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return resolveWallClockDigitsToMs(y, m, d, 0, 0, 0, undefined, opts?.assumeUtcIfNaive);
       }
     } else if (s.length === 14) {
       const y = Number(s.slice(0, 4));
-      const m = Number(s.slice(4, 6)) - 1;
+      const m = Number(s.slice(4, 6));
       const d = Number(s.slice(6, 8));
       const hh = Number(s.slice(8, 10));
       const mm = Number(s.slice(10, 12));
       const ss = Number(s.slice(12, 14));
-      if (y >= 2000 && y <= 2100 && m >= 0 && m <= 11 && d >= 1 && d <= 31) {
-        return new Date(y, m, d, hh, mm, ss).getTime();
+      if (
+        y >= 2000 &&
+        y <= 2100 &&
+        m >= 1 &&
+        m <= 12 &&
+        d >= 1 &&
+        d <= 31 &&
+        hh <= 23 &&
+        mm <= 59 &&
+        ss <= 59
+      ) {
+        return resolveWallClockDigitsToMs(y, m, d, hh, mm, ss, undefined, opts?.assumeUtcIfNaive);
       }
     } else if (s.length >= 10 && s.length <= 13) {
       const num = Number(s);
@@ -800,19 +929,14 @@ function parseImagicleTimestampMs(raw: unknown): number {
     return NaN;
   }
 
-  // YYYY/MM/DD or YYYY-MM-DD with optional HH:mm(:ss) (space or T)
+  // YYYY/MM/DD or YYYY-MM-DD with optional HH:mm(:ss) and optional Z / UTC / GMT / +-HH:MM
   const ymdMatch = s.match(
-    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?$/i
+    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?)?$/i
   );
   if (ymdMatch) {
     const year = Number(ymdMatch[1]);
     if (year < 2000) return NaN;
-    // If ISO timezone suffix is present, defer to Date.parse for accurate offset conversion
-    if (ymdMatch[8]) {
-      const p = Date.parse(s);
-      return Number.isFinite(p) ? p : NaN;
-    }
-    const month = Number(ymdMatch[2]) - 1;
+    const month = Number(ymdMatch[2]);
     const day = Number(ymdMatch[3]);
     let hour = Number(ymdMatch[4] || 0);
     const min = Number(ymdMatch[5] || 0);
@@ -820,12 +944,15 @@ function parseImagicleTimestampMs(raw: unknown): number {
     const ampm = (ymdMatch[7] || '').toUpperCase();
     if (ampm === 'PM' && hour < 12) hour += 12;
     if (ampm === 'AM' && hour === 12) hour = 0;
-    return new Date(year, month, day, hour, min, sec).getTime();
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) {
+      return NaN;
+    }
+    return resolveWallClockDigitsToMs(year, month, day, hour, min, sec, ymdMatch[8], opts?.assumeUtcIfNaive);
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY with optional HH:mm(:ss)
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY with optional HH:mm(:ss) and optional Z / UTC / GMT / +-HH:MM
   const dmyMatch = s.match(
-    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
+    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?)?$/i
   );
   if (dmyMatch) {
     const p1 = Number(dmyMatch[1]);
@@ -834,14 +961,17 @@ function parseImagicleTimestampMs(raw: unknown): number {
     if (year < 2000) return NaN;
     // Standard Imagicle / European format is DD/MM/YYYY; flip only if second number > 12 (MM/DD/YYYY)
     const day = p2 > 12 && p1 <= 12 ? p2 : p1;
-    const month = (p2 > 12 && p1 <= 12 ? p1 : p2) - 1;
+    const month = p2 > 12 && p1 <= 12 ? p1 : p2;
     let hour = Number(dmyMatch[4] || 0);
     const min = Number(dmyMatch[5] || 0);
     const sec = Number(dmyMatch[6] || 0);
     const ampm = (dmyMatch[7] || '').toUpperCase();
     if (ampm === 'PM' && hour < 12) hour += 12;
     if (ampm === 'AM' && hour === 12) hour = 0;
-    return new Date(year, month, day, hour, min, sec).getTime();
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) {
+      return NaN;
+    }
+    return resolveWallClockDigitsToMs(year, month, day, hour, min, sec, dmyMatch[8], opts?.assumeUtcIfNaive);
   }
 
   const parsed = Date.parse(s);
@@ -849,24 +979,29 @@ function parseImagicleTimestampMs(raw: unknown): number {
 }
 
 /**
- * Extracts HH:MM:SS time-of-day components from BB4 TIME / TIME_BAND columns such as:
+ * Extracts HH:MM:SS time-of-day components (and optional timezone suffix) from BB4 TIME / TIME_BAND columns such as:
  * - "14:25:10" / "14:25" / "14.25.10" / "142510" / "1425"
  * - "1899-12-30T14:25:10+03:30" (OLE / .NET DataSet zero-date time serialization)
  * - "PT14H25M10S" / "P0DT14H25M10S" (.NET TimeSpan / XSD xs:duration serialization)
  * - numeric seconds since midnight (e.g. 51910) or Excel fractional day (e.g. 0.5972)
  * - time band strings (e.g. "09:00-10:00")
  */
-export function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: number } | null {
+export function extractTimeOfDayParts(
+  raw: unknown
+): { h: number; m: number; s: number; tz?: string } | null {
   const str = asStr(raw);
   if (!str) return null;
 
-  // 1. .NET OLE zero-date time: 1899-12-30T14:25:10+03:30 or 1900-01-01T14:25:10 or any ISO datetime
-  const oleMatch = str.match(/^(?:1899-12-30|1900-01-01|0001-01-01)[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  // 1. .NET OLE zero-date time: 1899-12-30T14:25:10+03:30 or 1900-01-01T14:25:10
+  const oleMatch = str.match(
+    /^(?:1899-12-30|1900-01-01|0001-01-01)[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?/i
+  );
   if (oleMatch) {
     return {
       h: Math.min(23, Number(oleMatch[1])),
       m: Math.min(59, Number(oleMatch[2])),
       s: Math.min(59, Number(oleMatch[3] || 0)),
+      ...(oleMatch[4] ? { tz: oleMatch[4].trim() } : {}),
     };
   }
 
@@ -881,8 +1016,10 @@ export function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: 
     }
   }
 
-  // 3. Plain HH:MM(:SS) or HH.MM(.SS) with optional AM/PM
-  const hms = str.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?$/i);
+  // 3. Plain HH:MM(:SS) or HH.MM(.SS) with optional AM/PM and optional timezone suffix
+  const hms = str.match(
+    /^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?$/i
+  );
   if (hms) {
     let h = Number(hms[1]);
     const m = Number(hms[2]);
@@ -891,7 +1028,7 @@ export function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: 
     if (ampm === 'PM' && h < 12) h += 12;
     if (ampm === 'AM' && h === 12) h = 0;
     if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59) {
-      return { h, m, s };
+      return { h, m, s, ...(hms[5] ? { tz: hms[5].trim() } : {}) };
     }
   }
 
@@ -934,7 +1071,6 @@ export function extractTimeOfDayParts(raw: unknown): { h: number; m: number; s: 
     }
     if (Number.isInteger(num) && num >= 0 && num < 86400) {
       if (num <= 23) {
-        // Bare hour integer (e.g. from HOUR column) — handled carefully; avoid confusing 0 with midnight unless explicit
         return { h: num, m: 0, s: 0 };
       }
       const h = Math.min(23, Math.floor(num / 3600));
@@ -951,28 +1087,79 @@ function extractWallClockDateAndTz(raw: unknown): {
   year: number;
   month: number;
   day: number;
+  h: number;
+  m: number;
+  s: number;
+  hasExplicitTime: boolean;
   tz: string;
   isWallClockMidnight: boolean;
 } | null {
   const s = asStr(raw);
   if (!s) return null;
+  if (/^(?:1899-12-30|1900-01-01|0001-01-01)(?:[T\s]|$)/.test(s)) return null;
+
+  if (/^\d{14}$/.test(s)) {
+    const year = Number(s.slice(0, 4));
+    const month = Number(s.slice(4, 6));
+    const day = Number(s.slice(6, 8));
+    const h = Number(s.slice(8, 10));
+    const m = Number(s.slice(10, 12));
+    const sec = Number(s.slice(12, 14));
+    if (year >= 2000 && month >= 1 && month <= 12 && day >= 1 && day <= 31 && h <= 23 && m <= 59 && sec <= 59) {
+      return {
+        year,
+        month,
+        day,
+        h,
+        m,
+        s: sec,
+        hasExplicitTime: true,
+        tz: '',
+        isWallClockMidnight: h === 0 && m === 0 && sec === 0,
+      };
+    }
+  }
+  if (/^\d{8}$/.test(s)) {
+    const year = Number(s.slice(0, 4));
+    const month = Number(s.slice(4, 6));
+    const day = Number(s.slice(6, 8));
+    if (year >= 2000 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return {
+        year,
+        month,
+        day,
+        h: 0,
+        m: 0,
+        s: 0,
+        hasExplicitTime: false,
+        tz: '',
+        isWallClockMidnight: true,
+      };
+    }
+  }
+
   const ymd = s.match(
-    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?$/i
+    /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?)?$/i
   );
   if (ymd) {
     const year = Number(ymd[1]);
     if (year < 2000) return null;
     const month = Number(ymd[2]);
     const day = Number(ymd[3]);
-    const hh = Number(ymd[4] || 0);
-    const mm = Number(ymd[5] || 0);
-    const ss = Number(ymd[6] || 0);
-    const tz = ymd[8] || '';
-    const isWallClockMidnight = !ymd[4] || (hh === 0 && mm === 0 && ss === 0);
-    return { year, month, day, tz, isWallClockMidnight };
+    let h = Number(ymd[4] || 0);
+    const m = Number(ymd[5] || 0);
+    const sec = Number(ymd[6] || 0);
+    const ampm = (ymd[7] || '').toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    const tz = (ymd[8] || '').trim();
+    const hasExplicitTime = Boolean(ymd[4]);
+    const isWallClockMidnight = !hasExplicitTime || (h === 0 && m === 0 && sec === 0);
+    return { year, month, day, h, m, s: sec, hasExplicitTime, tz, isWallClockMidnight };
   }
+
   const dmy = s.match(
-    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/i
+    /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?(?:\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2}))?)?$/i
   );
   if (dmy) {
     const year = Number(dmy[3]);
@@ -981,33 +1168,45 @@ function extractWallClockDateAndTz(raw: unknown): {
     const p2 = Number(dmy[2]);
     const day = p2 > 12 && p1 <= 12 ? p2 : p1;
     const month = p2 > 12 && p1 <= 12 ? p1 : p2;
-    const hh = Number(dmy[4] || 0);
-    const mm = Number(dmy[5] || 0);
-    const ss = Number(dmy[6] || 0);
-    const isWallClockMidnight = !dmy[4] || (hh === 0 && mm === 0 && ss === 0);
-    return { year, month, day, tz: '', isWallClockMidnight };
+    let h = Number(dmy[4] || 0);
+    const m = Number(dmy[5] || 0);
+    const sec = Number(dmy[6] || 0);
+    const ampm = (dmy[7] || '').toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    const tz = (dmy[8] || '').trim();
+    const hasExplicitTime = Boolean(dmy[4]);
+    const isWallClockMidnight = !hasExplicitTime || (h === 0 && m === 0 && sec === 0);
+    return { year, month, day, h, m, s: sec, hasExplicitTime, tz, isWallClockMidnight };
   }
   return null;
 }
 
 function combineWallClockDateAndTimeMs(
   datePart: { year: number; month: number; day: number; tz: string },
-  tod: { h: number; m: number; s: number }
+  tod: { h: number; m: number; s: number; tz?: string },
+  assumeUtcIfNaive?: boolean
 ): number {
-  const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
-  if (datePart.tz) {
-    const iso = `${datePart.year}-${pad2(datePart.month)}-${pad2(datePart.day)}T${pad2(tod.h)}:${pad2(tod.m)}:${pad2(tod.s)}${datePart.tz}`;
-    const parsed = Date.parse(iso);
-    if (Number.isFinite(parsed) && parsed > 946_684_800_000) return parsed;
-  }
-  return new Date(datePart.year, datePart.month - 1, datePart.day, tod.h, tod.m, tod.s, 0).getTime();
+  const effectiveTz = datePart.tz || tod.tz || '';
+  return resolveWallClockDigitsToMs(
+    datePart.year,
+    datePart.month,
+    datePart.day,
+    tod.h,
+    tod.m,
+    tod.s,
+    effectiveTz,
+    assumeUtcIfNaive
+  );
 }
 
 /**
- * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows,
- * handling both combined timestamps (UTC_DT / StartTime / DateTimeOrigination) and
- * split BB4 DATE + TIME columns (including .NET 1899-12-30THH:MM:SS and PT..H..M..S TIME serialization)
- * without losing time-of-day or shifting calendar dates across timezone boundaries.
+ * Extracts a reliable call start timestamp from REST or Imagicle BB4 SOAP CDR rows:
+ * - Treats naive timestamps in UTC columns (`UTC_DT`, `utcStartTime`, etc.) strictly as UTC rather than local TZ.
+ * - Detects and corrects ASP.NET `DataSetDateTime.UnspecifiedLocal` serialization where a host server's
+ *   non-zero offset (`+03:30`, `-05:00`, `+01:00`, etc.) was stamped onto raw UTC clock digits in `UTC_DT`.
+ * - Never overwrites a genuine `00:00:00Z` UTC timestamp with a local `TIME` column.
+ * - Resolves naive local timestamps (`PABX_DT`, `StartTime`, `DATE + TIME`) in the panel server's timezone.
  */
 export function extractCallStartTimestampMs(raw: any): number {
   if (!raw || typeof raw !== 'object') return NaN;
@@ -1025,47 +1224,7 @@ export function extractCallStartTimestampMs(raw: any): number {
   ]);
   const separateTod = extractTimeOfDayParts(separateTimeRaw);
 
-  // 1. Check dedicated combined date+time fields first (UTC_DT is Imagicle BB4's canonical combined timestamp)
-  const combinedRaw = getFieldCI(raw, [
-    'utc_dt',
-    'utcDt',
-    'utcStartTime',
-    'startTime',
-    'callStart',
-    'startDateTime',
-    'callDateTime',
-    'dateTimeOrigination',
-    'utcDateTimeOrigination',
-    'dateTimeConnect',
-    'dateTime',
-    'startedAt',
-    'originationTime',
-    'localStartTime',
-    'pabx_dt',
-    'pabxDt',
-    'dataOra',
-    'timestamp',
-    'eventTime',
-  ]);
-  const combinedMs = parseImagicleTimestampMs(combinedRaw);
-  if (Number.isFinite(combinedMs) && combinedMs > 946_684_800_000) {
-    // Check wall-clock midnight directly from the raw string (not shifted by server UTC offset!)
-    const wall = extractWallClockDateAndTz(combinedRaw);
-    const d = new Date(combinedMs);
-    const isMidnight = wall
-      ? wall.isWallClockMidnight
-      : d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
-    if (isMidnight && separateTod && (separateTod.h > 0 || separateTod.m > 0 || separateTod.s > 0)) {
-      if (wall) {
-        return combineWallClockDateAndTimeMs(wall, separateTod);
-      }
-      d.setHours(separateTod.h, separateTod.m, separateTod.s, 0);
-      return d.getTime();
-    }
-    return combinedMs;
-  }
-
-  // 2. Check separate DATE + TIME columns (standard Imagicle Billy Blue's 4 WsGetCallList DataTable format)
+  // Resolve local wall-clock / local offset fields (PABX_DT, localStartTime, DATE + TIME, etc.)
   const dateRaw = getFieldCI(raw, [
     'date',
     'date_2',
@@ -1076,48 +1235,182 @@ export function extractCallStartTimestampMs(raw: any): number {
     'dataInizio',
     'callDay',
   ]);
-  const timeRaw = separateTimeRaw || getFieldCI(raw, ['startTime']);
-  const tod = separateTod || extractTimeOfDayParts(timeRaw);
-  const wallDate = extractWallClockDateAndTz(dateRaw);
-  if (wallDate) {
-    if (tod) {
-      return combineWallClockDateAndTimeMs(wallDate, tod);
+  const localCombinedHit = getFieldWithNameCI(raw, [
+    'pabx_dt',
+    'pabxDt',
+    'localStartTime',
+    'startTime',
+    'callStart',
+    'startDateTime',
+    'callDateTime',
+    'dateTimeOrigination',
+    'dateTimeConnect',
+    'dateTime',
+    'startedAt',
+    'originationTime',
+    'dataOra',
+    'timestamp',
+    'eventTime',
+  ]);
+
+  let localCombinedMs = NaN;
+  let localCombinedHasNonMidnightTime = false;
+  if (localCombinedHit) {
+    const parsedLocal = parseImagicleTimestampMs(localCombinedHit.value);
+    if (Number.isFinite(parsedLocal) && parsedLocal > 946_684_800_000) {
+      const wallLocal = extractWallClockDateAndTz(localCombinedHit.value);
+      const canMergeTod =
+        Boolean(separateTod && (separateTod.h > 0 || separateTod.m > 0 || separateTod.s > 0)) &&
+        (wallLocal ? !wallLocal.hasExplicitTime || (!wallLocal.tz && wallLocal.isWallClockMidnight) : false);
+      if (canMergeTod && wallLocal && separateTod) {
+        localCombinedMs = combineWallClockDateAndTimeMs(wallLocal, separateTod);
+      } else {
+        localCombinedMs = parsedLocal;
+      }
+      localCombinedHasNonMidnightTime = Boolean(
+        !wallLocal || (wallLocal.hasExplicitTime && !wallLocal.isWallClockMidnight) || canMergeTod
+      );
     }
-    const ms = parseImagicleTimestampMs(dateRaw);
-    if (Number.isFinite(ms) && ms > 946_684_800_000) return ms;
   }
-  const dateMs = parseImagicleTimestampMs(dateRaw);
-  if (Number.isFinite(dateMs) && dateMs > 946_684_800_000) {
-    if (tod) {
-      const d = new Date(dateMs);
-      d.setHours(tod.h, tod.m, tod.s, 0);
-      return d.getTime();
+
+  let localSplitMs = NaN;
+  let localSplitHasTime = false;
+  const wallDate = extractWallClockDateAndTz(dateRaw);
+  const splitTod = separateTod || extractTimeOfDayParts(getFieldCI(raw, ['startTime']));
+  if (wallDate) {
+    if (splitTod && (!wallDate.hasExplicitTime || wallDate.isWallClockMidnight)) {
+      localSplitMs = combineWallClockDateAndTimeMs(wallDate, splitTod);
+      localSplitHasTime = true;
+    } else {
+      const ms = parseImagicleTimestampMs(dateRaw);
+      if (Number.isFinite(ms) && ms > 946_684_800_000) {
+        localSplitMs = ms;
+        localSplitHasTime = wallDate.hasExplicitTime;
+      }
     }
-    return dateMs;
+  } else if (dateRaw !== undefined) {
+    const dateMs = parseImagicleTimestampMs(dateRaw);
+    if (Number.isFinite(dateMs) && dateMs > 946_684_800_000) {
+      if (splitTod) {
+        const serverTz = getPanelServerTimeZoneInfo();
+        const zp = getZonedDateParts(dateMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+        if (zp) {
+          localSplitMs = zonedWallClockToUtcMs(
+            zp.year,
+            zp.month,
+            zp.day,
+            splitTod.h,
+            splitTod.m,
+            splitTod.s,
+            0,
+            serverTz.timeZone,
+            serverTz.utcOffsetMinutes
+          );
+          localSplitHasTime = true;
+        }
+      } else {
+        localSplitMs = dateMs;
+      }
+    }
+  }
+
+  const referenceLocalMs =
+    Number.isFinite(localCombinedMs) && localCombinedHasNonMidnightTime
+      ? localCombinedMs
+      : Number.isFinite(localSplitMs) && localSplitHasTime
+      ? localSplitMs
+      : Number.isFinite(localCombinedMs)
+      ? localCombinedMs
+      : localSplitMs;
+
+  // 1. Evaluate canonical UTC fields (`UTC_DT`, `utcStartTime`, `utcDateTimeOrigination`, `utcDateTime`)
+  const utcHit = getFieldWithNameCI(raw, [
+    'utc_dt',
+    'utcDt',
+    'utcStartTime',
+    'utcDateTimeOrigination',
+    'utcDateTime',
+  ]);
+  if (utcHit) {
+    const utcWall = extractWallClockDateAndTz(utcHit.value);
+    const parsedUtcMs = parseImagicleTimestampMs(utcHit.value, { assumeUtcIfNaive: true });
+    if (Number.isFinite(parsedUtcMs) && parsedUtcMs > 946_684_800_000) {
+      if (utcWall && !utcWall.hasExplicitTime && Number.isFinite(referenceLocalMs)) {
+        // Date-only placeholder in UTC_DT while full time-of-day exists in DATE+TIME / PABX_DT
+        return referenceLocalMs;
+      }
+      if (utcWall && utcWall.tz) {
+        const tzOffMin = parseExplicitTzOffsetMinutes(utcWall.tz);
+        if (tzOffMin !== null && tzOffMin !== 0) {
+          // Check for ASP.NET DataSetDateTime.UnspecifiedLocal (UTC wall-clock digits + IIS local offset)
+          const wallUtcMs = Date.UTC(
+            utcWall.year,
+            utcWall.month - 1,
+            utcWall.day,
+            utcWall.h,
+            utcWall.m,
+            utcWall.s,
+            0
+          );
+          if (Number.isFinite(referenceLocalMs)) {
+            if (Math.abs(wallUtcMs - referenceLocalMs) <= 120_000 && Math.abs(parsedUtcMs - referenceLocalMs) > 120_000) {
+              return wallUtcMs;
+            }
+            if (Math.abs(parsedUtcMs - referenceLocalMs) <= 120_000) {
+              return parsedUtcMs;
+            }
+          }
+          // For explicit UTC columns with non-zero .NET offset and no contradicting local column,
+          // UnspecifiedLocal serialized UTC clock digits directly from SQL.
+          return wallUtcMs;
+        }
+      }
+      return parsedUtcMs;
+    }
+  }
+
+  // 2. Fallback to combined local or split DATE + TIME columns
+  if (Number.isFinite(referenceLocalMs) && referenceLocalMs > 946_684_800_000) {
+    return referenceLocalMs;
   }
 
   // 3. Heuristic fallback: scan all keys for any date/time field (excluding answer/disconnect/duration)
   let fallbackDateMs = NaN;
-  let fallbackTod: { h: number; m: number; s: number } | null = null;
+  let fallbackIsUtc = false;
+  let fallbackTod: { h: number; m: number; s: number; tz?: string } | null = null;
   for (const key of Object.keys(raw)) {
     const kl = key.toLowerCase();
     if (/answer|disconn|end|durat|ring|wait|birth|modif|creat|update|expire/i.test(kl)) continue;
     if (/(?:date|time|dt$|_dt|data|ora|start|orig|inizio)/i.test(kl)) {
       const val = raw[key];
-      const ms = parseImagicleTimestampMs(val);
+      const isUtcKey = /^utc|\butc\b/i.test(kl);
+      const ms = parseImagicleTimestampMs(val, { assumeUtcIfNaive: isUtcKey });
       if (Number.isFinite(ms) && ms > 946_684_800_000) {
-        if (!Number.isFinite(fallbackDateMs)) fallbackDateMs = ms;
+        if (!Number.isFinite(fallbackDateMs)) {
+          fallbackDateMs = ms;
+          fallbackIsUtc = isUtcKey;
+        }
       } else if (!fallbackTod) {
         fallbackTod = extractTimeOfDayParts(val);
       }
     }
   }
   if (Number.isFinite(fallbackDateMs)) {
-    if (fallbackTod) {
-      const d = new Date(fallbackDateMs);
-      if (d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0) {
-        d.setHours(fallbackTod.h, fallbackTod.m, fallbackTod.s, 0);
-        return d.getTime();
+    if (fallbackTod && !fallbackIsUtc) {
+      const serverTz = getPanelServerTimeZoneInfo();
+      const zp = getZonedDateParts(fallbackDateMs, serverTz.timeZone, serverTz.utcOffsetMinutes);
+      if (zp && zp.hour === 0 && zp.minute === 0 && zp.second === 0) {
+        return zonedWallClockToUtcMs(
+          zp.year,
+          zp.month,
+          zp.day,
+          fallbackTod.h,
+          fallbackTod.m,
+          fallbackTod.s,
+          0,
+          serverTz.timeZone,
+          serverTz.utcOffsetMinutes
+        );
       }
     }
     return fallbackDateMs;
@@ -1367,14 +1660,21 @@ async function fetchImagicleUsersDirectory(
 // ============================================================================
 
 function formatDateYmd(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const serverTz = getPanelServerTimeZoneInfo(d.getTime());
+  const zp = getZonedDateParts(d.getTime(), serverTz.timeZone, serverTz.utcOffsetMinutes);
+  const y = zp?.year ?? d.getFullYear();
+  const m = String(zp?.month ?? d.getMonth() + 1).padStart(2, '0');
+  const day = String(zp?.day ?? d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
 function formatDateYmdHms(d: Date): string {
-  return `${formatDateYmd(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  const serverTz = getPanelServerTimeZoneInfo(d.getTime());
+  const zp = getZonedDateParts(d.getTime(), serverTz.timeZone, serverTz.utcOffsetMinutes);
+  const hh = String(zp?.hour ?? d.getHours()).padStart(2, '0');
+  const mm = String(zp?.minute ?? d.getMinutes()).padStart(2, '0');
+  const ss = String(zp?.second ?? d.getSeconds()).padStart(2, '0');
+  return `${formatDateYmd(d)} ${hh}:${mm}:${ss}`;
 }
 
 function buildRestCdrCandidates(connector: ExternalApiIntegrationRecord, endpointOverride?: string): string[] {
@@ -1818,7 +2118,12 @@ function chooseEnumValueForField(
 }
 
 function formatDateIsoCompact(d: Date): string {
-  return `${formatDateYmd(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  const serverTz = getPanelServerTimeZoneInfo(d.getTime());
+  const zp = getZonedDateParts(d.getTime(), serverTz.timeZone, serverTz.utcOffsetMinutes);
+  const hh = String(zp?.hour ?? d.getHours()).padStart(2, '0');
+  const mm = String(zp?.minute ?? d.getMinutes()).padStart(2, '0');
+  const ss = String(zp?.second ?? d.getSeconds()).padStart(2, '0');
+  return `${formatDateYmd(d)}T${hh}:${mm}:${ss}`;
 }
 
 const XSD_NUMERIC_TYPES = new Set([
@@ -4984,7 +5289,15 @@ async function executeImagicleBackendSyncInternal(params: {
     let totalSnapshots = settings.totalStoredSummarySnapshots;
     let isSummaryOnly = false;
 
+    const upgradingParser = (settings.parserRevision || 0) < IMAGICLE_PARSER_REVISION;
     if (normalizedCalls.length > 0) {
+      if (upgradingParser) {
+        await cleanupImagicleSyntheticRecordsInRangeFromDb(
+          connector.id,
+          fetchFromDate.getTime() - 86_400_000,
+          fetchToDate.getTime() + 86_400_000
+        );
+      }
       const upsertRes = await upsertImagicleCallRecordsInDb(connector.id, normalizedCalls);
       insertedNewCount = upsertRes.insertedCount;
       totalStoredCalls = upsertRes.totalStoredCount;
@@ -5054,6 +5367,12 @@ async function executeImagicleBackendSyncInternal(params: {
     const coveredEarliestMs =
       earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : earliestCallMs;
 
+    const shouldAdvanceParserRevision =
+      !noEndpointMatched &&
+      (effectiveMode === 'full' ||
+        bounds.totalCount === 0 ||
+        (settings.parserRevision || 0) >= IMAGICLE_PARSER_REVISION);
+
     const updatedSettings = await upsertImagicleSyncSettingsInDb(connector.id, {
       lastSyncCompletedAt: new Date(completedAtMs).toISOString(),
       lastSyncStatus: 'success',
@@ -5070,6 +5389,9 @@ async function executeImagicleBackendSyncInternal(params: {
       lastIsSummaryOnly: isSummaryOnly,
       consecutiveFailures: 0,
       nextSyncAt,
+      parserRevision: shouldAdvanceParserRevision
+        ? IMAGICLE_PARSER_REVISION
+        : settings.parserRevision || 0,
     });
 
     invalidateImagicleCache(connector.id);
@@ -5220,7 +5542,8 @@ async function collectImagicleBundleInternal(params: {
     to: params.to,
   });
 
-  const cacheKey = `${connector.id}::${win.range}::${win.range === 'custom' ? `${win.fromIso}_${win.toIso}` : ''}::${params.endpointOverride || ''}`;
+  const serverTz = getPanelServerTimeZoneInfo();
+  const cacheKey = `${connector.id}::${win.range}::${win.range === 'custom' ? `${win.fromIso}_${win.toIso}` : ''}::${params.endpointOverride || ''}::${serverTz.timeZone}::${serverTz.utcOffsetMinutes}`;
   const cached = !params.forceRefresh ? IMAGICLE_BUNDLE_CACHE.get(cacheKey) : undefined;
   if (cached && Date.now() - cached.cachedAtMs < IMAGICLE_CACHE_TTL_MS) {
     return cached;
@@ -5267,16 +5590,21 @@ async function collectImagicleBundleInternal(params: {
     hasStoredCalls &&
     coveredEarliestMs !== null &&
     fromMs < coveredEarliestMs - 24 * 3600 * 1000;
+  const needsParserRevisionUpgrade =
+    hasStoredCalls &&
+    (settingsBefore.parserRevision || 0) < IMAGICLE_PARSER_REVISION &&
+    !settingsBefore.lastIsSummaryOnly;
 
   const shouldSyncNow =
     Boolean(params.forceRefresh) ||
     (!hasStoredCalls && !hasStoredSummaryForWindow) ||
-    (requestsOlderThanStored && !settingsBefore.lastIsSummaryOnly);
+    (requestsOlderThanStored && !settingsBefore.lastIsSummaryOnly) ||
+    needsParserRevisionUpgrade;
 
   if (shouldSyncNow) {
     // Decide incremental vs targeted backfill vs full resync
     const explicitMode: 'incremental' | 'full' =
-      params.syncMode === 'full'
+      params.syncMode === 'full' || needsParserRevisionUpgrade
         ? 'full'
         : hasStoredCalls && !requestsOlderThanStored
         ? 'incremental'
@@ -5288,8 +5616,8 @@ async function collectImagicleBundleInternal(params: {
       trigger: params.forceRefresh ? 'manual' : 'auto',
       rangeForSummary: win.range,
       endpointOverride: params.endpointOverride,
-      // When asking for older history than stored, or summary-only custom window, fetch that exact window
-      ...(requestsOlderThanStored || params.syncMode === 'full' || !hasStoredCalls
+      // When asking for older history than stored, upgrading CDR timestamp parsing, or summary-only custom window, fetch full span
+      ...(requestsOlderThanStored || params.syncMode === 'full' || !hasStoredCalls || needsParserRevisionUpgrade
         ? {
             explicitFromDate:
               requestsOlderThanStored
@@ -5297,6 +5625,7 @@ async function collectImagicleBundleInternal(params: {
                 : new Date(
                     Math.min(
                       win.fromDate.getTime(),
+                      boundsBefore.earliestCallMs || win.fromDate.getTime(),
                       Date.now() - Math.max(7, settingsBefore.initialBackfillDays || 90) * 86_400_000
                     )
                   ),
@@ -6226,6 +6555,10 @@ export async function collectImagicleUserDetail(params: {
   }));
   const contactMap = new Map<string, ImagicleUserContactStat>();
 
+  const serverTz = getPanelServerTimeZoneInfo();
+  const detailTz = bundle.snapshot.serverTimeZone || serverTz.timeZone;
+  const detailTzOffset = bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes;
+
   for (const call of userCalls) {
     const isCallerSide =
       userExtSet.has(call.callerNumber.toLowerCase()) ||
@@ -6261,13 +6594,8 @@ export async function collectImagicleUserDetail(params: {
     if (call.durationSec > maxDurationSec) maxDurationSec = call.durationSec;
     if (!lastCallAt || call.startedAt > lastCallAt) lastCallAt = call.startedAt;
 
-    const serverTz = getPanelServerTimeZoneInfo();
     const dt = new Date(call.startedAtMs);
-    const zp = getZonedDateParts(
-      call.startedAtMs,
-      bundle.snapshot.serverTimeZone || serverTz.timeZone,
-      bundle.snapshot.serverUtcOffsetMinutes ?? serverTz.utcOffsetMinutes
-    );
+    const zp = getZonedDateParts(call.startedAtMs, detailTz, detailTzOffset);
     const hour = zp?.hour ?? dt.getHours();
     const dateKey = zp?.dateKey ?? formatDateYmd(dt);
 

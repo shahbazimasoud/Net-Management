@@ -1887,6 +1887,7 @@ export function isTabAllowed(tabId: string, policy?: AccessPolicy | any | null, 
         isUserDomainAdmin(user)
       );
     case 'manageengine-sdp':
+    case 'manageengine-sdp-reports':
       return (
         (policy?.canViewManageEngineSdp !== undefined
           ? Boolean(policy.canViewManageEngineSdp)

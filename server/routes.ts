@@ -259,6 +259,7 @@ import {
   collectImagicleUserDetail,
   getImagicleSyncStatus,
   ImagicleDurationBucketKey,
+  invalidateImagicleCache,
   listAvailableImagicleConnectors,
   triggerImagicleConnectorSync,
   updateImagicleSyncSettings,
@@ -2988,6 +2989,7 @@ apiRouter.post(['/settings/general', '/system/general-settings'], async (req: Re
     const settingsToSave = req.body?.settings || req.body;
     if (settingsToSave.serverTimezone && isValidTimezone(settingsToSave.serverTimezone)) {
       applySystemTimezone(settingsToSave.serverTimezone);
+      invalidateImagicleCache();
     }
     const saved = await saveGeneralSettings(settingsToSave, updatedBy);
     await onGlobalSessionSettingsUpdated(saved).catch((err) => {
@@ -3016,6 +3018,7 @@ apiRouter.post('/system/time/timezone', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Invalid IANA timezone identifier' });
     }
     applySystemTimezone(tz);
+    invalidateImagicleCache();
     const updated = await saveGeneralSettings({ serverTimezone: tz });
     const timeInfo = await getServerTimeInfo();
     res.json({

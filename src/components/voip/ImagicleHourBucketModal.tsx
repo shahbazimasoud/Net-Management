@@ -201,7 +201,7 @@ export function buildHourBucketHtmlReport(params: {
       (c, idx) => `
       <tr>
         <td class="num">${idx + 1}</td>
-        <td>${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
+        <td>${escapeHtml(formatDateTime(c.startedAtMs || c.startedAt, isEn, tz, tzOffset))}</td>
         <td><strong>${escapeHtml(c.callerName || c.callerNumber)}</strong> <span class="mono">(${escapeHtml(c.callerNumber)})</span></td>
         <td><strong>${escapeHtml(c.calleeName || c.calleeNumber)}</strong> <span class="mono">(${escapeHtml(c.calleeNumber)})</span></td>
         <td>${escapeHtml(c.ownerDepartment || c.callerDepartment || c.calleeDepartment || '—')}</td>
@@ -483,7 +483,7 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
       ],
       ...filteredCalls.map((c, idx) => [
         idx + 1,
-        formatDateTime(c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
+        formatDateTime(c.startedAtMs || c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
         c.callerName || c.callerNumber,
         c.callerNumber,
         c.calleeName || c.calleeNumber,
@@ -942,7 +942,7 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
                               </td>
                               <td className={`py-2 px-3 whitespace-nowrap ${mutedCls}`}>
                                 {formatDateTime(
-                                  c.startedAt,
+                                  c.startedAtMs || c.startedAt,
                                   isEn,
                                   detail?.serverTimeZone,
                                   detail?.serverUtcOffsetMinutes

@@ -2,28 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
   BarChart3,
   Bookmark,
   Calendar,
-  Check,
-  CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Download,
-  ExternalLink,
   Filter,
   FolderKanban,
   Headphones,
-  History,
   Layers,
   Loader2,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Pin,
   Plus,
   Printer,
@@ -31,69 +21,55 @@ import {
   RotateCcw,
   Save,
   Search,
-  Send,
   Settings2,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
-  StickyNote,
-  Tag,
-  Timer,
   UserCheck,
   Users,
-  UserSearch,
   UserX,
   X,
 } from 'lucide-react';
 import {
   createManageEngineSdpTicket,
   fetchManageEngineSdpConnectors,
-  fetchManageEngineSdpDepartmentInvolvement,
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
-  fetchManageEngineSdpRequesterDirectory,
-  fetchManageEngineSdpTicketDetail,
-  fetchManageEngineSdpTicketsReport,
-  replyManageEngineSdpTicket,
   saveManageEngineSdpPreferences,
-  updateManageEngineSdpTicket,
 } from '../services/api';
 import {
   AccessPolicy,
-  ManageEngineSdpDateRangePreset,
   ManageEngineSdpFilterState,
   ManageEngineSdpSavedPreset,
   ManageEngineSdpUserPreferences,
-  SdpApprovalState,
   SdpConnectorSummary,
-  SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
-  SdpReportDraftConfig,
   SdpRowAlertTimeUnit,
-  SdpStatusBucket,
   SdpTechnicianStat,
-  SdpTicketDetailPayload,
   SdpTicketItem,
-  SdpTicketsReportPayload,
-  SdpUserDirectoryEntry,
-  SdpUserTicketRow,
 } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
-import { ManageEngineSdpReportTab } from './ManageEngineSdpReportTab';
-import { ManageEngineSdpDepartmentInvolvementTab } from './ManageEngineSdpDepartmentInvolvementTab';
-import { ManageEngineSdpUserHistoryTab } from './ManageEngineSdpUserHistoryTab';
-import {
-  ManageEngineSdpMultiFilterDropdown,
-  SdpMultiFilterOption,
-} from './ManageEngineSdpMultiFilterDropdown';
-import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
+import { ManageEngineSdpMultiFilterDropdown } from './ManageEngineSdpMultiFilterDropdown';
+import { ManageEngineSdpTicketDrawer } from './ManageEngineSdpTicketDrawer';
 import { FieldInfoTooltip } from './vpn/FieldInfoTooltip';
+import {
+  ALLOWED_SDP_REFRESH_INTERVALS,
+  computeClientDateBounds,
+  DEFAULT_SDP_FILTERS,
+  DEFAULT_SDP_PREFS,
+  formatSdpDateTime,
+  getSdpPrefsLocalStorageKey,
+  getStatusBadgeClasses,
+  sanitizeAlertThresholdUnit,
+  sanitizeAlertThresholdValue,
+  sanitizeSdpFilterState,
+  sanitizeSdpMaxTickets,
+  sanitizeSdpPrefs,
+} from '../utils/manageEngineSdpShared';
 import {
   getManageEngineSdpSessionBucket,
   resolveSdpSessionUserKey,
-  SdpWorkspaceTab,
 } from '../utils/manageEngineSdpSessionStore';
 
 interface ManageEngineSdpViewProps {
@@ -102,134 +78,9 @@ interface ManageEngineSdpViewProps {
   effectivePolicy?: AccessPolicy | null;
   currentUser?: AuthUser | null;
   onNavigateToApiSettings?: () => void;
+  onNavigateToReports?: () => void;
   onNavigateToHelpdeskUsers?: () => void;
   onInvestigateAdUser?: (username: string) => void;
-}
-
-const DEFAULT_FILTERS: ManageEngineSdpFilterState = {
-  search: '',
-  statuses: [],
-  technicians: [],
-  priorities: [],
-  groups: [],
-  overdueOnly: false,
-  unassignedOnly: false,
-  unansweredOnly: false,
-  hideClosed: false,
-  dateField: 'created',
-  dateRangePreset: 'all',
-  dateFrom: '',
-  dateTo: '',
-  sortBy: 'created_desc',
-  alertCreatedOlderThanValue: null,
-  alertCreatedOlderThanUnit: 'hours',
-  alertLastResponseOlderThanValue: null,
-  alertLastResponseOlderThanUnit: 'hours',
-};
-
-const ALLOWED_REFRESH_INTERVALS = new Set<number>([0, 30, 60, 120, 300, 600, 900]);
-
-function sanitizeSdpMaxTickets(raw: unknown): number {
-  if (
-    raw === -1 ||
-    raw === '-1' ||
-    raw === 0 ||
-    raw === '0' ||
-    String(raw ?? '').trim().toLowerCase() === 'all'
-  ) {
-    return -1;
-  }
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) return 100;
-  if (parsed < 0) return -1;
-  return Math.min(100_000, Math.max(50, Math.round(parsed)));
-}
-
-const DEFAULT_PREFS: ManageEngineSdpUserPreferences = {
-  selectedConnectorId: '',
-  maxTickets: 100,
-  refreshIntervalSec: 300,
-  refreshDefaultApplied: true,
-  rememberFilters: true,
-  activeFilters: DEFAULT_FILTERS,
-  savedPresets: [],
-  activePresetId: null,
-  visibleDashboardTechnicians: [],
-  surveyQueryReportId: '',
-};
-
-const VALID_DATE_RANGE_PRESETS = new Set<ManageEngineSdpDateRangePreset>([
-  'all',
-  'today',
-  'yesterday',
-  '7d',
-  '14d',
-  '30d',
-  '60d',
-  '90d',
-  '180d',
-  '270d',
-  '1y',
-  '2y',
-  'custom',
-]);
-
-function computeClientDateBounds(
-  f: Pick<ManageEngineSdpFilterState, 'dateRangePreset' | 'dateFrom' | 'dateTo'>
-): { minDateMs: number | null; maxDateMs: number | null } {
-  const nowMs = Date.now();
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  const todayStartMs = startOfToday.getTime();
-
-  let minDateMs: number | null = null;
-  let maxDateMs: number | null = null;
-  if (f.dateRangePreset === 'today') {
-    minDateMs = todayStartMs;
-  } else if (f.dateRangePreset === 'yesterday') {
-    minDateMs = todayStartMs - 86_400_000;
-    maxDateMs = todayStartMs - 1;
-  } else if (f.dateRangePreset === '7d') {
-    minDateMs = nowMs - 7 * 86_400_000;
-  } else if (f.dateRangePreset === '14d') {
-    minDateMs = nowMs - 14 * 86_400_000;
-  } else if (f.dateRangePreset === '30d') {
-    minDateMs = nowMs - 30 * 86_400_000;
-  } else if (f.dateRangePreset === '60d') {
-    minDateMs = nowMs - 60 * 86_400_000;
-  } else if (f.dateRangePreset === '90d') {
-    minDateMs = nowMs - 90 * 86_400_000;
-  } else if (f.dateRangePreset === '180d') {
-    minDateMs = nowMs - 180 * 86_400_000;
-  } else if (f.dateRangePreset === '270d') {
-    minDateMs = nowMs - 270 * 86_400_000;
-  } else if (f.dateRangePreset === '1y') {
-    minDateMs = nowMs - 365 * 86_400_000;
-  } else if (f.dateRangePreset === '2y') {
-    minDateMs = nowMs - 730 * 86_400_000;
-  } else if (f.dateRangePreset === 'custom') {
-    if (f.dateFrom) {
-      const d = Date.parse(`${f.dateFrom}T00:00:00`);
-      if (Number.isFinite(d)) minDateMs = d;
-    }
-    if (f.dateTo) {
-      const d = Date.parse(`${f.dateTo}T23:59:59.999`);
-      if (Number.isFinite(d)) maxDateMs = d;
-    }
-  }
-  return { minDateMs, maxDateMs };
-}
-
-function sanitizeAlertThresholdValue(raw: unknown): number | null {
-  if (raw === '' || raw === null || raw === undefined) return null;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.min(100_000, Math.round(n * 100) / 100);
-}
-
-function sanitizeAlertThresholdUnit(raw: unknown): SdpRowAlertTimeUnit {
-  if (raw === 'minutes' || raw === 'days') return raw;
-  return 'hours';
 }
 
 function thresholdToMs(
@@ -305,248 +156,6 @@ function evaluateTicketRowAlert(
   };
 }
 
-function sanitizeFilterState(raw: any): ManageEngineSdpFilterState {
-  const f = raw && typeof raw === 'object' ? raw : {};
-  const presetRaw = String(f.dateRangePreset || '') as ManageEngineSdpDateRangePreset;
-  return {
-    search: typeof f.search === 'string' ? f.search : '',
-    statuses: Array.isArray(f.statuses) ? f.statuses.map(String).filter(Boolean) : [],
-    technicians: Array.isArray(f.technicians) ? f.technicians.map(String).filter(Boolean) : [],
-    priorities: Array.isArray(f.priorities) ? f.priorities.map(String).filter(Boolean) : [],
-    groups: Array.isArray(f.groups) ? f.groups.map(String).filter(Boolean) : [],
-    overdueOnly: Boolean(f.overdueOnly),
-    unassignedOnly: Boolean(f.unassignedOnly),
-    unansweredOnly: Boolean(f.unansweredOnly),
-    hideClosed: Boolean(f.hideClosed),
-    dateField: f.dateField === 'lastResponse' ? 'lastResponse' : 'created',
-    dateRangePreset: VALID_DATE_RANGE_PRESETS.has(presetRaw) ? presetRaw : 'all',
-    dateFrom: typeof f.dateFrom === 'string' ? f.dateFrom : '',
-    dateTo: typeof f.dateTo === 'string' ? f.dateTo : '',
-    sortBy:
-      f.sortBy === 'created_asc' ||
-      f.sortBy === 'last_response_desc' ||
-      f.sortBy === 'last_response_asc' ||
-      f.sortBy === 'id_desc'
-        ? f.sortBy
-        : 'created_desc',
-    alertCreatedOlderThanValue: sanitizeAlertThresholdValue(f.alertCreatedOlderThanValue),
-    alertCreatedOlderThanUnit: sanitizeAlertThresholdUnit(f.alertCreatedOlderThanUnit),
-    alertLastResponseOlderThanValue: sanitizeAlertThresholdValue(
-      f.alertLastResponseOlderThanValue
-    ),
-    alertLastResponseOlderThanUnit: sanitizeAlertThresholdUnit(f.alertLastResponseOlderThanUnit),
-  };
-}
-
-function sanitizePrefs(raw: any): ManageEngineSdpUserPreferences {
-  const p = raw && typeof raw === 'object' ? raw : {};
-  const savedPresets: ManageEngineSdpSavedPreset[] = Array.isArray(p.savedPresets)
-    ? p.savedPresets
-        .filter((x: any) => x && typeof x === 'object' && x.id && x.name)
-        .map((x: any) => ({
-          id: String(x.id),
-          name: String(x.name).slice(0, 80),
-          filters: sanitizeFilterState(x.filters),
-          isDefault: Boolean(x.isDefault),
-          updatedAt: String(x.updatedAt || new Date().toISOString()),
-        }))
-    : [];
-
-  const rawInterval = Number(p.refreshIntervalSec);
-  const parsedInterval = ALLOWED_REFRESH_INTERVALS.has(rawInterval)
-    ? (rawInterval as ManageEngineSdpUserPreferences['refreshIntervalSec'])
-    : 300;
-  const effectiveInterval =
-    !p.refreshDefaultApplied && parsedInterval === 0 ? 300 : parsedInterval;
-
-  return {
-    selectedConnectorId: typeof p.selectedConnectorId === 'string' ? p.selectedConnectorId : '',
-    maxTickets: sanitizeSdpMaxTickets(p.maxTickets),
-    refreshIntervalSec: effectiveInterval,
-    refreshDefaultApplied: true,
-    rememberFilters: p.rememberFilters !== false,
-    activeFilters: sanitizeFilterState(p.activeFilters),
-    savedPresets,
-    activePresetId: p.activePresetId ? String(p.activePresetId) : null,
-    visibleDashboardTechnicians: Array.isArray(p.visibleDashboardTechnicians)
-      ? Array.from(new Set<string>(p.visibleDashboardTechnicians.map((v: any) => String(v || '').trim()).filter(Boolean))).slice(0, 200)
-      : [],
-    surveyQueryReportId:
-      typeof p.surveyQueryReportId === 'string' ? p.surveyQueryReportId.trim().slice(0, 80) : '',
-    updatedAt: p.updatedAt || null,
-  };
-}
-
-function getLocalStorageKey(user?: AuthUser | null): string {
-  const id = String(user?.id || user?.username || 'anon')
-    .trim()
-    .toLowerCase();
-  return `nettopo_manageengine_sdp_prefs_${id}`;
-}
-
-function formatDateTime(iso: string | null, fallbackDisplay: string, isEn: boolean): string {
-  if (iso) {
-    const d = new Date(iso);
-    if (Number.isFinite(d.getTime())) {
-      try {
-        return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-      } catch {
-        return d.toISOString().slice(0, 16).replace('T', ' ');
-      }
-    }
-  }
-  return fallbackDisplay || '—';
-}
-
-function formatRelativeAge(ms: number | null, isEn: boolean): string {
-  if (!ms || !Number.isFinite(ms)) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return isEn ? 'just now' : 'لحظاتی پیش';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return isEn ? `${mins}m ago` : `${mins} دقیقه پیش`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return isEn ? `${hrs}h ago` : `${hrs} ساعت پیش`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return isEn ? `${days}d ago` : `${days} روز پیش`;
-  const months = Math.floor(days / 30);
-  return isEn ? `${months}mo ago` : `${months} ماه پیش`;
-}
-
-function getStatusBadgeClasses(bucket: SdpStatusBucket, isLightMode: boolean): string {
-  switch (bucket) {
-    case 'open':
-      return isLightMode
-        ? 'bg-sky-50 text-sky-700 border-sky-200'
-        : 'bg-sky-500/15 text-sky-300 border-sky-500/30';
-    case 'in_progress':
-      return isLightMode
-        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-        : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
-    case 'on_hold':
-      return isLightMode
-        ? 'bg-amber-50 text-amber-800 border-amber-200'
-        : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
-    case 'resolved':
-      return isLightMode
-        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
-    case 'closed':
-      return isLightMode
-        ? 'bg-slate-100 text-slate-600 border-slate-200'
-        : 'bg-slate-800 text-slate-300 border-slate-700';
-    default:
-      return isLightMode
-        ? 'bg-teal-50 text-teal-700 border-teal-200'
-        : 'bg-teal-500/15 text-teal-300 border-teal-500/30';
-  }
-}
-
-function getApprovalVisualMeta(
-  state: SdpApprovalState | undefined,
-  rawLabel: string | undefined,
-  isLightMode: boolean,
-  isEn: boolean
-): {
-  label: string;
-  dotColor: string;
-  pingColor: string;
-  pillCls: string;
-  shouldBlink: boolean;
-} {
-  switch (state) {
-    case 'approved':
-      return {
-        label: rawLabel || (isEn ? 'Approved' : 'تایید شده'),
-        dotColor: 'bg-emerald-500',
-        pingColor: 'bg-emerald-400',
-        pillCls: isLightMode
-          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
-        shouldBlink: true,
-      };
-    case 'pending':
-      return {
-        label: rawLabel || (isEn ? 'Pending Approval' : 'در انتظار تایید'),
-        dotColor: 'bg-amber-500',
-        pingColor: 'bg-amber-400',
-        pillCls: isLightMode
-          ? 'bg-amber-50 border-amber-300 text-amber-800'
-          : 'bg-amber-500/15 border-amber-500/40 text-amber-300',
-        shouldBlink: true,
-      };
-    case 'rejected':
-      return {
-        label: rawLabel || (isEn ? 'Rejected' : 'رد شده / عدم تایید'),
-        dotColor: 'bg-rose-500',
-        pingColor: 'bg-rose-400',
-        pillCls: isLightMode
-          ? 'bg-rose-50 border-rose-300 text-rose-800'
-          : 'bg-rose-500/15 border-rose-500/40 text-rose-300',
-        shouldBlink: true,
-      };
-    case 'not_sent':
-      return {
-        label: rawLabel || (isEn ? 'Not Sent for Approval' : 'ارسال نشده برای تایید'),
-        dotColor: 'bg-sky-500',
-        pingColor: 'bg-sky-400',
-        pillCls: isLightMode
-          ? 'bg-sky-50 border-sky-200 text-sky-800'
-          : 'bg-sky-500/15 border-sky-500/35 text-sky-300',
-        shouldBlink: true,
-      };
-    case 'none':
-      return {
-        label: rawLabel || (isEn ? 'No Approval Required' : 'بدون نیاز به تایید'),
-        dotColor: 'bg-slate-400',
-        pingColor: 'bg-slate-400',
-        pillCls: isLightMode
-          ? 'bg-slate-100 border-slate-200 text-slate-700'
-          : 'bg-slate-800 border-slate-700 text-slate-300',
-        shouldBlink: false,
-      };
-    default:
-      return {
-        label: rawLabel || (isEn ? 'Checking approval...' : 'در حال بررسی وضعیت تایید...'),
-        dotColor: 'bg-slate-400',
-        pingColor: 'bg-slate-400',
-        pillCls: isLightMode
-          ? 'bg-slate-100 border-slate-200 text-slate-600'
-          : 'bg-slate-800 border-slate-700 text-slate-400',
-        shouldBlink: false,
-      };
-  }
-}
-
-function formatSdpHistoryOperation(operation: string, isEn: boolean): string {
-  const op = operation.trim().toUpperCase();
-  if (!op) return isEn ? 'Update' : 'بروزرسانی';
-  if (op === 'STARTTIMER') return isEn ? 'Timer Started' : 'شروع تایمر SLA';
-  if (op === 'STOPTIMER') return isEn ? 'Timer Stopped' : 'توقف تایمر SLA';
-  if (op === 'WORKFLOW_APPLIED_BUSINESS_RULE') {
-    return isEn ? 'Business Rule Applied' : 'اعمال قانون خودکار (Business Rule)';
-  }
-  if (op.startsWith('WORKFLOW_')) {
-    return isEn ? op.replace(/_/g, ' ') : `گردش کار (${op.replace('WORKFLOW_', '').replace(/_/g, ' ')})`;
-  }
-  if (op === 'CREATE' || op === 'ADD') return isEn ? 'Ticket Created' : 'ایجاد تیکت';
-  if (op === 'UPDATE') return isEn ? 'Ticket Updated' : 'بروزرسانی تیکت';
-  if (op === 'ASSIGN') return isEn ? 'Assigned' : 'ارجاع کارشناس';
-  if (op === 'PICKUP' || op === 'PICK_UP') return isEn ? 'Picked Up' : 'برعهده‌گرفتن تیکت';
-  if (op === 'REPLY' || op === 'CONVERSATION') return isEn ? 'Reply' : 'ارسال پاسخ';
-  if (op === 'ADDNOTE' || op === 'NOTE_ADD' || op === 'NOTE') return isEn ? 'Note Added' : 'ثبت یادداشت';
-  if (op === 'RESOLVE' || op === 'RESOLVED') return isEn ? 'Resolved' : 'حل‌شده';
-  if (op === 'CLOSE' || op === 'CLOSED') return isEn ? 'Closed' : 'بسته‌شده';
-  if (op === 'REOPEN') return isEn ? 'Reopened' : 'بازگشایی مجدد';
-  if (op.includes('APPROVAL')) return isEn ? 'Approval Action' : 'تاییدیه';
-  return operation;
-}
-
 function escapeCsvCell(val: unknown): string {
   const str = String(val ?? '').replace(/\r?\n/g, ' ');
   if (/[",]/.test(str)) {
@@ -572,37 +181,13 @@ function countActiveFilters(f: ManageEngineSdpFilterState): number {
   return n;
 }
 
-function createDefaultReportDraftConfig(
-  filters?: ManageEngineSdpFilterState,
-  maxTickets?: number,
-  ictHeadcountOverride?: number | null
-): SdpReportDraftConfig {
-  return {
-    dateField: filters?.dateField ?? 'created',
-    dateRangePreset: filters?.dateRangePreset ?? 'all',
-    dateFrom: filters?.dateFrom ?? '',
-    dateTo: filters?.dateTo ?? '',
-    technicians: filters?.technicians ? [...filters.technicians] : [],
-    requesters: [],
-    statuses: filters?.statuses ? [...filters.statuses] : [],
-    priorities: filters?.priorities ? [...filters.priorities] : [],
-    groups: filters?.groups ? [...filters.groups] : [],
-    search: filters?.search ?? '',
-    hideClosed: Boolean(filters?.hideClosed),
-    overdueOnly: Boolean(filters?.overdueOnly),
-    unassignedOnly: Boolean(filters?.unassignedOnly),
-    unansweredOnly: Boolean(filters?.unansweredOnly),
-    maxScanTickets: maxTickets === -1 ? -1 : Math.max(maxTickets ?? 1000, 1000),
-    ictHeadcountOverride: ictHeadcountOverride ?? null,
-  };
-}
-
 export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   isLightMode,
   isEn,
   effectivePolicy,
   currentUser,
   onNavigateToApiSettings,
+  onNavigateToReports,
   onNavigateToHelpdeskUsers,
   onInvestigateAdUser,
 }) => {
@@ -619,7 +204,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       ? effectivePolicy.canManageManageEngineSdpTickets === true
       : Boolean(effectivePolicy?.canExecuteHelpdeskActions));
 
-  const storageKey = useMemo(() => getLocalStorageKey(currentUser), [currentUser]);
+  const storageKey = useMemo(() => getSdpPrefsLocalStorageKey(currentUser), [currentUser]);
   const sessionUserKey = useMemo(() => resolveSdpSessionUserKey(currentUser), [currentUser]);
   const sessionBucket = getManageEngineSdpSessionBucket(sessionUserKey);
 
@@ -646,9 +231,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     if (sessionBucket.prefs) return sessionBucket.prefs;
     try {
       const cached = localStorage.getItem(storageKey);
-      if (cached) return sanitizePrefs(JSON.parse(cached));
+      if (cached) return sanitizeSdpPrefs(JSON.parse(cached));
     } catch {}
-    return DEFAULT_PREFS;
+    return DEFAULT_SDP_PREFS;
   });
   const [prefsHydratedFromDb, setPrefsHydratedFromDb] = useState(() => sessionBucket.hydratedOnce);
   const [prefsSyncState, setPrefsSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -666,49 +251,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   const loadedOverviewKeyRef = useRef<string | null>(sessionBucket.loadedOverviewKey);
 
   // UI View States
-  const [workspaceTab, setWorkspaceTab] = useState<SdpWorkspaceTab>(
-    () => sessionBucket.workspaceTab
-  );
-  const [userHistoryJumpReq, setUserHistoryJumpReq] = useState<{
-    query: string;
-    nonce: number;
-  } | null>(null);
-  const [reportData, setReportData] = useState<SdpTicketsReportPayload | null>(
-    () => sessionBucket.reportData
-  );
-  const [reportLoading, setReportLoading] = useState(false);
-  const [reportError, setReportError] = useState<string | null>(null);
-  const [reportDraftConfig, setReportDraftConfig] = useState<SdpReportDraftConfig>(() =>
-    sessionBucket.reportDraftConfig ??
-    createDefaultReportDraftConfig(
-      prefs.activeFilters,
-      prefs.maxTickets,
-      sessionBucket.ictHeadcountOverride
-    )
-  );
-  const [loadedReportKey, setLoadedReportKey] = useState<string | null>(
-    () => sessionBucket.loadedReportKey
-  );
-  const [requesterDirectory, setRequesterDirectory] = useState<SdpUserDirectoryEntry[]>([]);
-  const [requesterDirLoading, setRequesterDirLoading] = useState(false);
-  const reportRequestSeqRef = useRef(0);
-
-  // Department Involvement & Top Requesters Analytics Tab State
-  const [deptInvData, setDeptInvData] = useState<SdpDepartmentInvolvementReportPayload | null>(
-    () => sessionBucket.deptInvData
-  );
-  const [deptInvLoading, setDeptInvLoading] = useState(false);
-  const [deptInvError, setDeptInvError] = useState<string | null>(null);
-  const [deptInvDateRangePreset, setDeptInvDateRangePreset] =
-    useState<ManageEngineSdpDateRangePreset>(() => sessionBucket.deptInvDateRangePreset);
-  const [deptInvDateField, setDeptInvDateField] = useState<'created' | 'lastResponse'>(
-    () => sessionBucket.deptInvDateField
-  );
-  const [deptInvDateFrom, setDeptInvDateFrom] = useState(() => sessionBucket.deptInvDateFrom);
-  const [deptInvDateTo, setDeptInvDateTo] = useState(() => sessionBucket.deptInvDateTo);
-  const deptInvRequestSeqRef = useRef(0);
-  const loadedDeptInvKeyRef = useRef<string | null>(sessionBucket.loadedDeptInvKey);
-
   const [techViewMode, setTechViewMode] = useState<'cards' | 'matrix'>(
     () => sessionBucket.techViewMode
   );
@@ -725,19 +267,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     sessionBucket.connectors = connectors;
     sessionBucket.serverCanManage = serverCanManage;
     sessionBucket.prefs = prefs;
-    sessionBucket.workspaceTab = workspaceTab;
     sessionBucket.overview = overview;
     sessionBucket.loadedOverviewKey = loadedOverviewKeyRef.current;
-    sessionBucket.reportData = reportData;
-    sessionBucket.reportDraftConfig = reportDraftConfig;
-    sessionBucket.loadedReportKey = loadedReportKey;
-    sessionBucket.ictHeadcountOverride = reportDraftConfig.ictHeadcountOverride;
-    sessionBucket.deptInvData = deptInvData;
-    sessionBucket.loadedDeptInvKey = loadedDeptInvKeyRef.current;
-    sessionBucket.deptInvDateRangePreset = deptInvDateRangePreset;
-    sessionBucket.deptInvDateField = deptInvDateField;
-    sessionBucket.deptInvDateFrom = deptInvDateFrom;
-    sessionBucket.deptInvDateTo = deptInvDateTo;
     sessionBucket.techViewMode = techViewMode;
     sessionBucket.techSectionCollapsed = techSectionCollapsed;
     sessionBucket.currentPage = currentPage;
@@ -747,16 +278,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     connectors,
     serverCanManage,
     prefs,
-    workspaceTab,
     overview,
-    reportData,
-    reportDraftConfig,
-    loadedReportKey,
-    deptInvData,
-    deptInvDateRangePreset,
-    deptInvDateField,
-    deptInvDateFrom,
-    deptInvDateTo,
     techViewMode,
     techSectionCollapsed,
     currentPage,
@@ -770,24 +292,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
 
   // Ticket Detail Drawer State
   const [selectedTicketSummary, setSelectedTicketSummary] = useState<SdpTicketItem | null>(null);
-  const [ticketDetail, setTicketDetail] = useState<SdpTicketDetailPayload | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'details' | 'approvals' | 'history'>('details');
-  const [isDrawerMaximized, setIsDrawerMaximized] = useState(false);
-
-  // Ticket Triage Mutation State inside Drawer
-  const [editStatusName, setEditStatusName] = useState('');
-  const [editTechId, setEditTechId] = useState('');
-  const [editPriorityName, setEditPriorityName] = useState('');
-  const [updatingTicket, setUpdatingTicket] = useState(false);
-
-  // Reply / Note Composer inside Drawer
-  const [replyMode, setReplyMode] = useState<'reply' | 'note'>('reply');
-  const [replyContent, setReplyContent] = useState('');
-  const [showNoteToRequester, setShowNoteToRequester] = useState(false);
-  const [sendingReply, setSendingReply] = useState(false);
-  const [drawerFeedback, setDrawerFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Create New Ticket Modal State
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -820,7 +324,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         try {
           const payloadToSave: ManageEngineSdpUserPreferences = {
             ...nextPrefs,
-            activeFilters: nextPrefs.rememberFilters ? nextPrefs.activeFilters : DEFAULT_FILTERS,
+            activeFilters: nextPrefs.rememberFilters ? nextPrefs.activeFilters : DEFAULT_SDP_FILTERS,
           };
           await saveManageEngineSdpPreferences(payloadToSave);
           setPrefsSyncState('saved');
@@ -885,16 +389,16 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         setServerCanManage(Boolean(connRes.canManageTickets));
 
         if (prefRes.success && prefRes.preferences) {
-          const dbPrefs = sanitizePrefs(prefRes.preferences);
+          const dbPrefs = sanitizeSdpPrefs(prefRes.preferences);
           // If rememberFilters is off and there is a default preset, apply default preset
           let resolvedFilters = dbPrefs.rememberFilters
             ? dbPrefs.activeFilters
-            : DEFAULT_FILTERS;
+            : DEFAULT_SDP_FILTERS;
           let resolvedPresetId = dbPrefs.activePresetId;
           if (!dbPrefs.rememberFilters) {
             const defPreset = dbPrefs.savedPresets.find((p) => p.isDefault);
             if (defPreset) {
-              resolvedFilters = sanitizeFilterState(defPreset.filters);
+              resolvedFilters = sanitizeSdpFilterState(defPreset.filters);
               resolvedPresetId = defPreset.id;
             }
           }
@@ -1042,245 +546,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return () => window.clearInterval(timer);
   }, [activeConnectorId, prefs.refreshIntervalSec, loadOverview]);
 
-  // Lazy-fetch Requester directory once per connector when opening Report tab (does NOT execute heavy report)
-  useEffect(() => {
-    if (workspaceTab !== 'report' || connectorsLoading || !activeConnectorId) return;
-    const cached = sessionBucket.requesterDirectoryByConnector[activeConnectorId];
-    if (cached && cached.length > 0) {
-      setRequesterDirectory(cached);
-      return;
-    }
-    setRequesterDirectory([]);
-    let cancelled = false;
-    setRequesterDirLoading(true);
-    fetchManageEngineSdpRequesterDirectory({ connectorId: activeConnectorId })
-      .then((res) => {
-        if (cancelled) return;
-        const users = Array.isArray(res.users) ? res.users : [];
-        sessionBucket.requesterDirectoryByConnector[activeConnectorId] = users;
-        setRequesterDirectory(users);
-      })
-      .catch(() => {
-        // Non-fatal: overview.tickets requesters still remain available
-      })
-      .finally(() => {
-        if (!cancelled) setRequesterDirLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceTab, connectorsLoading, activeConnectorId, sessionBucket]);
-
-  const reportQueryKey = useMemo(() => {
-    const f = reportDraftConfig;
-    return JSON.stringify([
-      activeConnectorId,
-      f.dateField,
-      f.dateRangePreset,
-      f.dateFrom,
-      f.dateTo,
-      f.technicians,
-      f.requesters,
-      f.statuses,
-      f.priorities,
-      f.groups,
-      f.search,
-      f.hideClosed,
-      f.overdueOnly,
-      f.unassignedOnly,
-      f.unansweredOnly,
-      f.dateRangePreset !== 'all' ? 'bounded' : f.maxScanTickets,
-      f.ictHeadcountOverride,
-      prefs.surveyQueryReportId || '',
-    ]);
-  }, [activeConnectorId, reportDraftConfig, prefs.surveyQueryReportId]);
-
-  const hasUnappliedReportChanges = Boolean(
-    reportData && loadedReportKey !== null && loadedReportKey !== reportQueryKey
-  );
-
-  // Execute Comprehensive Report Analytics ONLY when explicitly invoked by the user
-  const loadReport = useCallback(
-    async (
-      force?: boolean,
-      overrides?: { config?: SdpReportDraftConfig; surveyQueryReportId?: string }
-    ) => {
-      if (!activeConnectorId) return;
-      const cfg = overrides?.config ?? reportDraftConfig;
-      if (cfg.dateRangePreset === 'custom' && !cfg.dateFrom.trim() && !cfg.dateTo.trim()) {
-        setReportError(
-          isEnRef.current
-            ? 'Please specify at least a From Date or To Date for Custom Range.'
-            : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از تاریخ‌های شروع یا پایان را مشخص کنید.'
-        );
-        return;
-      }
-      const effectiveSurveyId =
-        overrides?.surveyQueryReportId !== undefined
-          ? overrides.surveyQueryReportId
-          : prefs.surveyQueryReportId || '';
-      const keySnapshot = JSON.stringify([
-        activeConnectorId,
-        cfg.dateField,
-        cfg.dateRangePreset,
-        cfg.dateFrom,
-        cfg.dateTo,
-        cfg.technicians,
-        cfg.requesters,
-        cfg.statuses,
-        cfg.priorities,
-        cfg.groups,
-        cfg.search,
-        cfg.hideClosed,
-        cfg.overdueOnly,
-        cfg.unassignedOnly,
-        cfg.unansweredOnly,
-        cfg.dateRangePreset !== 'all' ? 'bounded' : cfg.maxScanTickets,
-        cfg.ictHeadcountOverride,
-        effectiveSurveyId,
-      ]);
-      const reqSeq = ++reportRequestSeqRef.current;
-      setReportLoading(true);
-      setReportError(null);
-      try {
-        const { minDateMs, maxDateMs } = computeClientDateBounds(cfg);
-        const isDateBoundedReport = cfg.dateRangePreset !== 'all';
-        const res = await fetchManageEngineSdpTicketsReport({
-          connectorId: activeConnectorId,
-          dateField: cfg.dateField,
-          dateRangePreset: cfg.dateRangePreset,
-          dateFrom: cfg.dateFrom || undefined,
-          dateTo: cfg.dateTo || undefined,
-          clientRangeStartMs: minDateMs,
-          clientRangeEndMs: maxDateMs,
-          tzOffsetMinutes: new Date().getTimezoneOffset(),
-          technicians: cfg.technicians,
-          requesters: cfg.requesters,
-          statuses: cfg.statuses,
-          priorities: cfg.priorities,
-          groups: cfg.groups,
-          search: cfg.search,
-          hideClosed: cfg.hideClosed,
-          overdueOnly: cfg.overdueOnly,
-          unassignedOnly: cfg.unassignedOnly,
-          unansweredOnly: cfg.unansweredOnly,
-          ...(isDateBoundedReport
-            ? {}
-            : {
-                maxScanTickets:
-                  cfg.maxScanTickets === -1 ? -1 : Math.max(cfg.maxScanTickets, 500),
-              }),
-          ictHeadcountOverride: cfg.ictHeadcountOverride,
-          surveyQueryReportId: effectiveSurveyId || undefined,
-          forceRefresh: Boolean(force),
-        });
-        if (reqSeq !== reportRequestSeqRef.current) return;
-        setReportData(res.report);
-        setLoadedReportKey(keySnapshot);
-        sessionBucket.loadedReportKey = keySnapshot;
-      } catch (err: any) {
-        if (reqSeq !== reportRequestSeqRef.current) return;
-        setReportError(
-          isEnRef.current
-            ? err?.message || 'Failed to compute ticketing analytics report.'
-            : err?.errorFa ||
-                err?.message ||
-                'خطا در تهیه گزارش تحلیلی تیکت‌های ManageEngine ServiceDesk Plus.'
-        );
-      } finally {
-        if (reqSeq === reportRequestSeqRef.current) {
-          setReportLoading(false);
-        }
-      }
-    },
-    [activeConnectorId, reportDraftConfig, prefs.surveyQueryReportId, sessionBucket]
-  );
-
-  const deptInvQueryKey = useMemo(
-    () =>
-      JSON.stringify([
-        activeConnectorId,
-        deptInvDateField,
-        deptInvDateRangePreset,
-        deptInvDateFrom,
-        deptInvDateTo,
-      ]),
-    [activeConnectorId, deptInvDateField, deptInvDateRangePreset, deptInvDateFrom, deptInvDateTo]
-  );
-
-  // Fetch Department Involvement, Department Ticket Volumes & Top Requesters Report
-  const loadDeptInvolvement = useCallback(
-    async (force?: boolean) => {
-      if (!activeConnectorId) return;
-      if (deptInvDateRangePreset === 'custom' && !deptInvDateFrom && !deptInvDateTo) {
-        return;
-      }
-      const keySnapshot = deptInvQueryKey;
-      const reqSeq = ++deptInvRequestSeqRef.current;
-      setDeptInvLoading(true);
-      setDeptInvError(null);
-      try {
-        const { minDateMs, maxDateMs } = computeClientDateBounds({
-          dateRangePreset: deptInvDateRangePreset,
-          dateFrom: deptInvDateFrom,
-          dateTo: deptInvDateTo,
-        });
-        const res = await fetchManageEngineSdpDepartmentInvolvement({
-          connectorId: activeConnectorId,
-          dateField: deptInvDateField,
-          dateRangePreset: deptInvDateRangePreset,
-          dateFrom: deptInvDateFrom || undefined,
-          dateTo: deptInvDateTo || undefined,
-          clientRangeStartMs: minDateMs,
-          clientRangeEndMs: maxDateMs,
-          tzOffsetMinutes: new Date().getTimezoneOffset(),
-          forceRefresh: Boolean(force),
-        });
-        if (reqSeq !== deptInvRequestSeqRef.current) return;
-        setDeptInvData(res.report);
-        loadedDeptInvKeyRef.current = keySnapshot;
-        sessionBucket.loadedDeptInvKey = keySnapshot;
-      } catch (err: any) {
-        if (reqSeq !== deptInvRequestSeqRef.current) return;
-        setDeptInvError(
-          isEnRef.current
-            ? err?.message || 'Failed to compute department involvement analytics.'
-            : err?.errorFa ||
-                err?.message ||
-                'خطا در محاسبه آمار درصد درگیری دپارتمان‌ها و کاربران پرتیکت.'
-        );
-      } finally {
-        if (reqSeq === deptInvRequestSeqRef.current) {
-          setDeptInvLoading(false);
-        }
-      }
-    },
-    [
-      activeConnectorId,
-      deptInvDateField,
-      deptInvDateRangePreset,
-      deptInvDateFrom,
-      deptInvDateTo,
-      deptInvQueryKey,
-      sessionBucket,
-    ]
-  );
-
-  useEffect(() => {
-    if (workspaceTab === 'involvement' && !connectorsLoading && activeConnectorId) {
-      if (deptInvData && loadedDeptInvKeyRef.current === deptInvQueryKey) {
-        return;
-      }
-      void loadDeptInvolvement(false);
-    }
-  }, [
-    workspaceTab,
-    connectorsLoading,
-    activeConnectorId,
-    deptInvData,
-    deptInvQueryKey,
-    loadDeptInvolvement,
-  ]);
 
   // Build facet option lists with live ticket counts
   const statusFilterOptions = useMemo(() => {
@@ -1368,45 +633,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     return Array.from(opts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [overview]);
 
-  const requesterFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const tk of overview?.tickets || []) {
-      const rName = String(tk.requester?.name || '').trim();
-      if (rName && rName !== '-') {
-        counts.set(rName.toLowerCase(), (counts.get(rName.toLowerCase()) || 0) + 1);
-      }
-    }
-    const optsMap = new Map<string, SdpMultiFilterOption>();
-    for (const u of requesterDirectory) {
-      const name = String(u.name || '').trim();
-      if (!name) continue;
-      const key = name.toLowerCase();
-      optsMap.set(key, {
-        value: name,
-        label: name,
-        subLabel: u.department || u.email || undefined,
-        count: counts.get(key),
-      });
-    }
-    for (const tk of overview?.tickets || []) {
-      const name = String(tk.requester?.name || '').trim();
-      if (!name || name === '-') continue;
-      const key = name.toLowerCase();
-      if (!optsMap.has(key)) {
-        optsMap.set(key, {
-          value: name,
-          label: name,
-          subLabel: tk.requester?.department || tk.requester?.email || undefined,
-          count: counts.get(key) || 1,
-        });
-      }
-    }
-    return Array.from(optsMap.values()).sort((a, b) => {
-      const cDiff = (b.count ?? 0) - (a.count ?? 0);
-      if (cDiff !== 0) return cDiff;
-      return a.label.localeCompare(b.label);
-    });
-  }, [overview, requesterDirectory]);
 
   const visibleDashboardTechStats = useMemo(() => {
     const allStats = overview?.technicianStats || [];
@@ -1585,7 +811,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     updatePrefs((prev) => ({
       ...prev,
       activePresetId: preset.id,
-      activeFilters: sanitizeFilterState(preset.filters),
+      activeFilters: sanitizeSdpFilterState(preset.filters),
     }));
   };
 
@@ -1612,7 +838,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     updatePrefs((prev) => ({
       ...prev,
       activePresetId: null,
-      activeFilters: DEFAULT_FILTERS,
+      activeFilters: DEFAULT_SDP_FILTERS,
     }));
   };
 
@@ -1627,140 +853,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
   };
 
   // Open Ticket Detail Drawer
-  const openTicketDrawer = useCallback(
-    async (ticket: SdpTicketItem) => {
-      setSelectedTicketSummary(ticket);
-      setTicketDetail(null);
-      setDetailError(null);
-      setDrawerFeedback(null);
-      setDrawerTab('details');
-      setReplyContent('');
-      setEditStatusName(ticket.status.name);
-      setEditTechId(ticket.technician.isUnassigned ? '__unassigned__' : ticket.technician.id);
-      setEditPriorityName(ticket.priority.name === '-' ? '' : ticket.priority.name);
-      setDetailLoading(true);
-      try {
-        const res = await fetchManageEngineSdpTicketDetail(ticket.id, activeConnectorId);
-        setTicketDetail(res.detail);
-        setSelectedTicketSummary(res.detail.ticket);
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                tickets: prev.tickets.map((row) =>
-                  row.id === res.detail.ticket.id ? res.detail.ticket : row
-                ),
-              }
-            : prev
-        );
-        setEditStatusName(res.detail.ticket.status.name);
-        setEditTechId(
-          res.detail.ticket.technician.isUnassigned ? '__unassigned__' : res.detail.ticket.technician.id
-        );
-        setEditPriorityName(
-          res.detail.ticket.priority.name === '-' ? '' : res.detail.ticket.priority.name
-        );
-      } catch (err: any) {
-        setDetailError(
-          isEn
-            ? err?.message || 'Failed to load full ticket conversations & notes.'
-            : err?.errorFa || err?.message || 'خطا در دریافت جزئیات و مکاتبات تیکت.'
-        );
-      } finally {
-        setDetailLoading(false);
-      }
-    },
-    [activeConnectorId, isEn]
-  );
-
-  // Update Status / Technician / Priority from Drawer
-  const handleSaveTicketChanges = async () => {
-    if (!selectedTicketSummary || !activeConnectorId || !effectiveCanManage) return;
-    setUpdatingTicket(true);
-    setDrawerFeedback(null);
-    try {
-      const selectedTechOpt = overview?.facets.technicians.find(
-        (t) => t.id === editTechId || t.name === editTechId
-      );
-      const isUnassign = !editTechId || editTechId === '__unassigned__';
-      const res = await updateManageEngineSdpTicket(selectedTicketSummary.id, {
-        connectorId: activeConnectorId,
-        statusName: editStatusName || undefined,
-        unassign: isUnassign,
-        technicianId: !isUnassign && selectedTechOpt?.id ? selectedTechOpt.id : undefined,
-        technicianName: !isUnassign
-          ? selectedTechOpt?.name || editTechId
-          : undefined,
-        priorityName: editPriorityName || undefined,
-      });
-
-      setSelectedTicketSummary(res.ticket);
-      setTicketDetail((prev) => (prev ? { ...prev, ticket: res.ticket } : prev));
-      setDrawerFeedback({
-        ok: true,
-        text: isEn ? 'Ticket updated in ServiceDesk Plus.' : 'تغییرات تیکت در ServiceDesk Plus ذخیره شد.',
-      });
-      await loadOverview({ force: true, silent: true });
-    } catch (err: any) {
-      setDrawerFeedback({
-        ok: false,
-        text: isEn
-          ? err?.message || 'Failed to update ticket.'
-          : err?.errorFa || err?.message || 'خطا در بروزرسانی تیکت.',
-      });
-    } finally {
-      setUpdatingTicket(false);
-    }
-  };
-
-  // Send Reply or Internal Note
-  const handlePostReplyOrNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedTicketSummary || !activeConnectorId || !effectiveCanManage) return;
-    const text = replyContent.trim();
-    if (!text) return;
-    setSendingReply(true);
-    setDrawerFeedback(null);
-    try {
-      const targetEmail = ticketDetail?.ticket.requester.email || selectedTicketSummary.requester.email;
-      await replyManageEngineSdpTicket(selectedTicketSummary.id, {
-        connectorId: activeConnectorId,
-        mode: replyMode,
-        content: text,
-        toEmails: replyMode === 'reply' && targetEmail ? [targetEmail] : undefined,
-        showToRequester: replyMode === 'note' ? showNoteToRequester : undefined,
-      });
-      setReplyContent('');
-      setDrawerFeedback({
-        ok: true,
-        text:
-          replyMode === 'note'
-            ? isEn
-              ? 'Note added to ticket.'
-              : 'یادداشت با موفقیت روی تیکت ثبت شد.'
-            : isEn
-            ? 'Reply sent to requester.'
-            : 'پاسخ با موفقیت برای درخواست‌کننده ارسال شد.',
-      });
-      // Refresh both detail timeline & overview lastResponseAt
-      const refreshedDetail = await fetchManageEngineSdpTicketDetail(
-        selectedTicketSummary.id,
-        activeConnectorId
-      );
-      setTicketDetail(refreshedDetail.detail);
-      setSelectedTicketSummary(refreshedDetail.detail.ticket);
-      void loadOverview({ force: true, silent: true });
-    } catch (err: any) {
-      setDrawerFeedback({
-        ok: false,
-        text: isEn
-          ? err?.message || 'Failed to send response.'
-          : err?.errorFa || err?.message || 'خطا در ارسال پاسخ یا یادداشت.',
-      });
-    } finally {
-      setSendingReply(false);
-    }
-  };
+  const openTicketDrawer = useCallback((ticket: SdpTicketItem) => {
+    setSelectedTicketSummary(ticket);
+  }, []);
 
   // Create New Ticket Submit
   const handleCreateTicket = async (e: React.FormEvent) => {
@@ -1873,23 +968,40 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       {/* Top Page Header & Action Controls */}
       <div className={`rounded-xl border p-4 sm:p-5 ${surfaceBg}`}>
         <div className="flex flex-col gap-3.5">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <Layers className="w-6 h-6 text-teal-500 shrink-0" />
-              <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
-                {isEn ? 'ManageEngine — Ticketing' : 'ManageEngine — تیکتینگ'}
-              </h1>
-              {overview?.connector && (
-                <span className={`text-xs font-mono truncate ${textMuted}`}>
-                  {overview.connector.name} · {overview.connector.baseUrl}
-                </span>
-              )}
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <Layers className="w-6 h-6 text-teal-500 shrink-0" />
+                <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
+                  {isEn ? 'ManageEngine — Ticketing' : 'ManageEngine — تیکتینگ'}
+                </h1>
+                {overview?.connector && (
+                  <span className={`text-xs font-mono truncate ${textMuted}`}>
+                    {overview.connector.name} · {overview.connector.baseUrl}
+                  </span>
+                )}
+              </div>
+              <p className={`text-xs leading-relaxed ${textMuted}`}>
+                {isEn
+                  ? 'Technician ticket workloads, live ticket statuses, creation & last response timestamps, and auto-remembered multi-filters.'
+                  : 'نمای جامع تعداد تیکت‌های هر کارشناس، وضعیت و سوابق پاسخ تیکت‌ها با فیلترهای ترکیبی دائمی و مدیریت مستقیم تیکتینگ.'}
+              </p>
             </div>
-            <p className={`text-xs leading-relaxed ${textMuted}`}>
-              {isEn
-                ? 'Technician ticket workloads, live ticket statuses, creation & last response timestamps, and auto-remembered multi-filters.'
-                : 'نمای جامع تعداد تیکت‌های هر کارشناس، وضعیت و سوابق پاسخ تیکت‌ها با فیلترهای ترکیبی دائمی و مدیریت مستقیم تیکتینگ.'}
-            </p>
+
+            {onNavigateToReports && (
+              <button
+                type="button"
+                onClick={onNavigateToReports}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  isLightMode
+                    ? 'bg-slate-50 border-slate-300 text-slate-700 hover:border-teal-500 hover:text-teal-700'
+                    : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-teal-500 hover:text-teal-300'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-teal-500" />
+                <span>{isEn ? 'Open Reports Page' : 'صفحه گزارشات'}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
@@ -1916,167 +1028,127 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               )}
             </select>
 
-            {/* Fetch Window Size (bypassed automatically for date-bounded reports, involvement & user history) */}
-            {(workspaceTab === 'report' && reportDraftConfig.dateRangePreset !== 'all') ||
-            workspaceTab === 'involvement' ||
-            workspaceTab === 'user_history' ? (
+            {/* Fetch Window Size */}
+            <select
+              value={prefs.maxTickets}
+              onChange={(e) =>
+                updatePrefs((prev) => ({
+                  ...prev,
+                  maxTickets: sanitizeSdpMaxTickets(e.target.value),
+                }))
+              }
+              className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+              aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
+            >
+              <option value={50}>{isEn ? 'Latest 50' : '۵۰ تیکت اخیر'}</option>
+              <option value={100}>{isEn ? 'Latest 100' : '۱۰۰ تیکت اخیر'}</option>
+              <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
+              <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
+              <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
+              <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
+              <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
+              <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
+              <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
+              <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
+              <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
+              <option value={-1}>{isEn ? 'All Tickets' : 'همه'}</option>
+            </select>
+
+            {/* Header Date Range Selector */}
+            <div className="flex flex-wrap items-center gap-1.5">
               <div
-                title={
-                  workspaceTab === 'user_history'
-                    ? isEn
-                      ? 'User Ticket History searches all tickets ever submitted by the selected requester up to today without the recent-tickets cap.'
-                      : 'در نمای جستجوی تیکت‌های کاربر، تمام تیکت‌های ثبت‌شده توسط آن کاربر تا امروز بدون محدودیت تعداد تیکت اخیر بررسی می‌شوند.'
-                    : isEn
-                    ? 'When a date range is selected in Report or Department Involvement mode, the recent-tickets limit is ignored and all tickets within the selected date window are fetched.'
-                    : 'در حالت گزارش یا تحلیل درصد درگیری با بازه تاریخ مشخص، محدودیت «تعداد تیکت اخیر» اعمال نمی‌شود و تمام تیکت‌های موجود در آن بازه تاریخ محاسبه می‌گردند.'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium whitespace-nowrap ${
-                  isLightMode
-                    ? 'bg-teal-50 border-teal-200 text-teal-800'
-                    : 'bg-teal-950/40 border-teal-500/30 text-teal-300'
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                  prefs.activeFilters.dateRangePreset !== 'all'
+                    ? isLightMode
+                      ? 'bg-teal-50/70 border-teal-300'
+                      : 'bg-teal-950/30 border-teal-500/40'
+                    : isLightMode
+                    ? 'bg-white border-slate-300'
+                    : 'bg-slate-950 border-slate-700'
                 }`}
               >
-                {workspaceTab === 'user_history' ? (
-                  <UserSearch className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Calendar className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>
-                  {workspaceTab === 'user_history'
-                    ? isEn
-                      ? 'All-Time User Lookup (No Cap)'
-                      : 'کل تاریخچه کاربر (بدون محدودیت)'
-                    : isEn
-                    ? 'Full Date Window (No Recent Cap)'
-                    : 'کل بازه تاریخ (بدون محدودیت اخیر)'}
-                </span>
-              </div>
-            ) : (
-              <select
-                value={prefs.maxTickets}
-                onChange={(e) =>
-                  updatePrefs((prev) => ({
-                    ...prev,
-                    maxTickets: sanitizeSdpMaxTickets(e.target.value),
-                  }))
-                }
-                className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
-                aria-label={isEn ? 'Tickets to load' : 'حجم دریافت تیکت'}
-              >
-                <option value={50}>{isEn ? 'Latest 50' : '۵۰ تیکت اخیر'}</option>
-                <option value={100}>{isEn ? 'Latest 100' : '۱۰۰ تیکت اخیر'}</option>
-                <option value={200}>{isEn ? 'Latest 200' : '۲۰۰ تیکت اخیر'}</option>
-                <option value={300}>{isEn ? 'Latest 300' : '۳۰۰ تیکت اخیر'}</option>
-                <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
-                <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
-                <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
-                <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
-                <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
-                <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
-                <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
-                <option value={-1}>{isEn ? 'All Tickets' : 'همه'}</option>
-              </select>
-            )}
-
-            {/* Header Date Range Selector (shown in Queue view; Report/Involvement/UserHistory have their own selectors) */}
-            {workspaceTab !== 'report' &&
-              workspaceTab !== 'involvement' &&
-              workspaceTab !== 'user_history' && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
-                    prefs.activeFilters.dateRangePreset !== 'all'
-                      ? isLightMode
-                        ? 'bg-teal-50/70 border-teal-300'
-                        : 'bg-teal-950/30 border-teal-500/40'
-                      : isLightMode
-                      ? 'bg-white border-slate-300'
-                      : 'bg-slate-950 border-slate-700'
+                <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                <select
+                  value={prefs.activeFilters.dateRangePreset}
+                  onChange={(e) =>
+                    updateFilters({
+                      dateRangePreset: e.target.value as ManageEngineSdpFilterState['dateRangePreset'],
+                    })
+                  }
+                  className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
+                    isLightMode ? 'text-slate-900' : 'text-slate-100'
                   }`}
+                  aria-label={isEn ? 'Ticket date range' : 'بازه تاریخ تیکت‌ها'}
                 >
-                  <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                  <select
-                    value={prefs.activeFilters.dateRangePreset}
-                    onChange={(e) =>
-                      updateFilters({
-                        dateRangePreset: e.target.value as ManageEngineSdpFilterState['dateRangePreset'],
-                      })
-                    }
-                    className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
-                      isLightMode ? 'text-slate-900' : 'text-slate-100'
-                    }`}
-                    aria-label={isEn ? 'Ticket date range' : 'بازه تاریخ تیکت‌ها'}
-                  >
-                    <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'All Dates' : 'همه تاریخ‌ها'}
-                    </option>
-                    <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Today' : 'امروز'}
-                    </option>
-                    <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Yesterday' : 'دیروز'}
-                    </option>
-                    <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
-                    </option>
-                    <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
-                    </option>
-                    <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
-                    </option>
-                    <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
-                    </option>
-                    <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
-                    </option>
-                    <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
-                    </option>
-                    <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
-                    </option>
-                    <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
-                    </option>
-                    <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
-                    </option>
-                    <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                      {isEn ? 'Custom Range' : 'بازه دلخواه'}
-                    </option>
-                  </select>
-                </div>
-
-                {prefs.activeFilters.dateRangePreset === 'custom' && (
-                  <>
-                    <input
-                      type="date"
-                      value={prefs.activeFilters.dateFrom}
-                      onChange={(e) => updateFilters({ dateFrom: e.target.value })}
-                      className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
-                      aria-label={isEn ? 'Custom start date' : 'تاریخ شروع بازه دلخواه'}
-                    />
-                    <span className={`text-xs ${textMuted}`}>—</span>
-                    <input
-                      type="date"
-                      value={prefs.activeFilters.dateTo}
-                      onChange={(e) => updateFilters({ dateTo: e.target.value })}
-                      className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
-                      aria-label={isEn ? 'Custom end date' : 'تاریخ پایان بازه دلخواه'}
-                    />
-                  </>
-                )}
+                  <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'All Dates' : 'همه تاریخ‌ها'}
+                  </option>
+                  <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Today' : 'امروز'}
+                  </option>
+                  <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Yesterday' : 'دیروز'}
+                  </option>
+                  <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
+                  </option>
+                  <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
+                  </option>
+                  <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
+                  </option>
+                  <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
+                  </option>
+                  <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
+                  </option>
+                  <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
+                  </option>
+                  <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
+                  </option>
+                  <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
+                  </option>
+                  <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
+                  </option>
+                  <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                    {isEn ? 'Custom Range' : 'بازه دلخواه'}
+                  </option>
+                </select>
               </div>
-            )}
+
+              {prefs.activeFilters.dateRangePreset === 'custom' && (
+                <>
+                  <input
+                    type="date"
+                    value={prefs.activeFilters.dateFrom}
+                    onChange={(e) => updateFilters({ dateFrom: e.target.value })}
+                    className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
+                    aria-label={isEn ? 'Custom start date' : 'تاریخ شروع بازه دلخواه'}
+                  />
+                  <span className={`text-xs ${textMuted}`}>—</span>
+                  <input
+                    type="date"
+                    value={prefs.activeFilters.dateTo}
+                    onChange={(e) => updateFilters({ dateTo: e.target.value })}
+                    className={`px-2 py-1.5 rounded-lg text-xs font-mono ${inputCls}`}
+                    aria-label={isEn ? 'Custom end date' : 'تاریخ پایان بازه دلخواه'}
+                  />
+                </>
+              )}
+            </div>
 
             {/* Auto-Refresh Interval */}
             <select
               value={prefs.refreshIntervalSec}
               onChange={(e) => {
                 const rawVal = Number(e.target.value);
-                const nextSec = ALLOWED_REFRESH_INTERVALS.has(rawVal)
+                const nextSec = ALLOWED_SDP_REFRESH_INTERVALS.has(rawVal)
                   ? (rawVal as ManageEngineSdpUserPreferences['refreshIntervalSec'])
                   : 300;
                 updatePrefs((prev) => ({
@@ -2100,21 +1172,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             {/* Force Refresh */}
             <button
               type="button"
-              onClick={() => {
-                void loadOverview({ force: true, silent: Boolean(overview) });
-                if (workspaceTab === 'report' && reportData) {
-                  void loadReport(true);
-                } else if (workspaceTab === 'involvement') {
-                  void loadDeptInvolvement(true);
-                }
-              }}
-              disabled={
-                !activeConnectorId ||
-                loading ||
-                refreshing ||
-                (workspaceTab === 'report' && reportLoading) ||
-                (workspaceTab === 'involvement' && deptInvLoading)
-              }
+              onClick={() => void loadOverview({ force: true, silent: Boolean(overview) })}
+              disabled={!activeConnectorId || loading || refreshing}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                 isLightMode
                   ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
@@ -2123,12 +1182,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  loading ||
-                  refreshing ||
-                  (workspaceTab === 'report' && reportLoading) ||
-                  (workspaceTab === 'involvement' && deptInvLoading)
-                    ? 'animate-spin text-teal-500'
-                    : ''
+                  loading || refreshing ? 'animate-spin text-teal-500' : ''
                 }`}
               />
               <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
@@ -3395,342 +2449,6 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             </div>
           </div>
 
-          {/* Workspace View Switcher: Tickets Queue | Report | Department Involvement | User Ticket History */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              className={`inline-flex flex-wrap rounded-xl border p-1 ${
-                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-800'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('queue')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'queue'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-teal-600 text-white'
-                    : textMuted
-                }`}
-              >
-                <FolderKanban className="w-4 h-4" />
-                <span>
-                  {isEn
-                    ? `Tickets Queue (${filteredTickets.length})`
-                    : `صف تیکت‌ها (${filteredTickets.length.toLocaleString('fa-IR')})`}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('report')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'report'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-teal-600 text-white'
-                    : textMuted
-                }`}
-              >
-                <BarChart3 className="w-4 h-4" />
-                <span>{isEn ? 'Report' : 'ریپورت'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('involvement')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'involvement'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-teal-600 text-white'
-                    : textMuted
-                }`}
-              >
-                <Layers className="w-4 h-4" />
-                <span>{isEn ? 'Dept Involvement & Top Requesters' : 'درصد درگیری و دپارتمان‌ها'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('user_history')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'user_history'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-teal-600 text-white'
-                    : textMuted
-                }`}
-              >
-                <UserSearch className="w-4 h-4" />
-                <span>{isEn ? 'User Ticket History' : 'جستجوی تیکت‌های کاربر'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className={workspaceTab === 'report' ? '' : 'hidden'}>
-            <ManageEngineSdpReportTab
-              report={reportData}
-              loading={reportLoading}
-              error={reportError}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              draftConfig={reportDraftConfig}
-              onChangeDraftConfig={(patch) =>
-                setReportDraftConfig((prev) => ({ ...prev, ...patch }))
-              }
-              onRunReport={(force, overrides) => void loadReport(force, overrides)}
-              onResetReportFilters={() =>
-                setReportDraftConfig(createDefaultReportDraftConfig(DEFAULT_FILTERS, prefs.maxTickets, null))
-              }
-              onSyncFromQueueFilters={() =>
-                setReportDraftConfig((prev) => ({
-                  ...createDefaultReportDraftConfig(
-                    prefs.activeFilters,
-                    prefs.maxTickets,
-                    prev.ictHeadcountOverride
-                  ),
-                  requesters: prev.requesters,
-                }))
-              }
-              hasUnappliedChanges={hasUnappliedReportChanges}
-              technicianOptions={overview.facets.technicians}
-              statusOptions={statusFilterOptions}
-              priorityOptions={priorityFilterOptions}
-              groupOptions={groupFilterOptions}
-              requesterOptions={requesterFilterOptions}
-              requestersLoading={requesterDirLoading}
-              surveyQueryReportId={prefs.surveyQueryReportId || ''}
-              onChangeSurveyQueryReportId={(id) =>
-                updatePrefs((prev) => ({ ...prev, surveyQueryReportId: id }))
-              }
-              onOpenTicketById={(idOrDisplayId) => {
-                const existing = (overview?.tickets || []).find(
-                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
-                );
-                if (existing) {
-                  void openTicketDrawer(existing);
-                  return;
-                }
-                const repRow = (reportData?.ticketMetrics || []).find(
-                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
-                );
-                const fallbackItem: SdpTicketItem = {
-                  id: repRow?.id || idOrDisplayId,
-                  displayId: repRow?.displayId || idOrDisplayId,
-                  subject: repRow?.subject || `#${idOrDisplayId}`,
-                  shortDescription: '',
-                  status: {
-                    id: repRow?.statusName || 'open',
-                    name: repRow?.statusName || 'Open',
-                    isClosed: Boolean(repRow?.isClosed),
-                    bucket: repRow?.statusBucket || 'open',
-                  },
-                  technician: {
-                    id: repRow?.technicianId || '__unassigned__',
-                    name: repRow?.technicianName || 'Unassigned',
-                    isUnassigned: Boolean(repRow?.isUnassigned),
-                  },
-                  requester: {
-                    id: '',
-                    name: repRow?.requesterName || '-',
-                  },
-                  group: {
-                    id: repRow?.groupName || '-',
-                    name: repRow?.groupName || '-',
-                  },
-                  priority: {
-                    id: repRow?.priorityName || '-',
-                    name: repRow?.priorityName || '-',
-                  },
-                  category: repRow?.category || '',
-                  subcategory: '',
-                  requestType: '',
-                  site: '',
-                  createdAt: repRow?.createdAt || null,
-                  createdAtMs: repRow?.createdAtMs || null,
-                  createdDisplay: repRow?.createdDisplay || '',
-                  lastResponseAt: null,
-                  lastResponseAtMs: null,
-                  lastResponseDisplay: '',
-                  lastResponseSource: 'none',
-                  lastUpdatedAt: null,
-                  lastUpdatedAtMs: null,
-                  dueByAt: null,
-                  dueByAtMs: null,
-                  isOverdue: false,
-                  isFirstResponseOverdue: false,
-                  hasNotes: false,
-                  hasConversation: false,
-                  hasUnrepliedResponse: false,
-                };
-                void openTicketDrawer(fallbackItem);
-              }}
-            />
-          </div>
-          <div className={workspaceTab === 'involvement' ? '' : 'hidden'}>
-            <ManageEngineSdpDepartmentInvolvementTab
-              report={deptInvData}
-              sessionUserKey={sessionUserKey}
-              loading={deptInvLoading}
-              error={deptInvError}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              dateRangePreset={deptInvDateRangePreset}
-              dateField={deptInvDateField}
-              dateFrom={deptInvDateFrom}
-              dateTo={deptInvDateTo}
-              onChangeDateRange={(patch) => {
-                if (patch.dateRangePreset !== undefined) {
-                  setDeptInvDateRangePreset(patch.dateRangePreset);
-                }
-                if (patch.dateField !== undefined) {
-                  setDeptInvDateField(patch.dateField);
-                }
-                if (patch.dateFrom !== undefined) {
-                  setDeptInvDateFrom(patch.dateFrom);
-                }
-                if (patch.dateTo !== undefined) {
-                  setDeptInvDateTo(patch.dateTo);
-                }
-              }}
-              onRefresh={(force) => void loadDeptInvolvement(force)}
-              onOpenTicketById={(idOrDisplayId) => {
-                const existing = (overview?.tickets || []).find(
-                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
-                );
-                if (existing) {
-                  void openTicketDrawer(existing);
-                  return;
-                }
-                const compactRow = (deptInvData?.tickets || []).find(
-                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
-                );
-                const fallbackItem: SdpTicketItem = {
-                  id: compactRow?.id || idOrDisplayId,
-                  displayId: compactRow?.displayId || idOrDisplayId,
-                  subject: compactRow?.subject || `#${idOrDisplayId}`,
-                  shortDescription: '',
-                  status: {
-                    id: compactRow?.isClosed ? 'closed' : 'open',
-                    name: compactRow?.isClosed ? 'Closed' : 'Open',
-                    isClosed: Boolean(compactRow?.isClosed),
-                    bucket: compactRow?.isClosed ? 'closed' : 'open',
-                  },
-                  technician: {
-                    id: compactRow?.technicianId || '__unassigned__',
-                    name: compactRow?.technicianName || 'Unassigned',
-                    isUnassigned: Boolean(compactRow?.isUnassigned),
-                  },
-                  requester: {
-                    id: compactRow?.requesterKey || '',
-                    name: compactRow?.requesterName || '-',
-                    email: compactRow?.requesterEmail || undefined,
-                    department: compactRow?.isUnspecifiedDept ? undefined : compactRow?.department,
-                  },
-                  group: {
-                    id: '-',
-                    name: '-',
-                  },
-                  priority: {
-                    id: '-',
-                    name: '-',
-                  },
-                  category: compactRow?.category || '',
-                  subcategory: '',
-                  requestType: '',
-                  site: '',
-                  createdAt: null,
-                  createdAtMs: null,
-                  createdDisplay: '',
-                  lastResponseAt: null,
-                  lastResponseAtMs: null,
-                  lastResponseDisplay: '',
-                  lastResponseSource: 'none',
-                  lastUpdatedAt: null,
-                  lastUpdatedAtMs: null,
-                  dueByAt: null,
-                  dueByAtMs: null,
-                  isOverdue: false,
-                  isFirstResponseOverdue: false,
-                  hasNotes: false,
-                  hasConversation: false,
-                  hasUnrepliedResponse: false,
-                };
-                void openTicketDrawer(fallbackItem);
-              }}
-              onInspectRequesterHistory={(requesterQuery) => {
-                setUserHistoryJumpReq({ query: requesterQuery, nonce: Date.now() });
-                setWorkspaceTab('user_history');
-              }}
-            />
-          </div>
-          <div className={workspaceTab === 'user_history' ? '' : 'hidden'}>
-            <ManageEngineSdpUserHistoryTab
-              connectorId={activeConnectorId}
-              sessionUserKey={sessionUserKey}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              initialSearchRequest={userHistoryJumpReq}
-              onOpenTicketById={(idOrDisplayId, userRow?: SdpUserTicketRow) => {
-                const existing = (overview?.tickets || []).find(
-                  (t) => t.id === idOrDisplayId || t.displayId === idOrDisplayId
-                );
-                if (existing) {
-                  void openTicketDrawer(existing);
-                  return;
-                }
-                const fallbackItem: SdpTicketItem = {
-                  id: userRow?.id || idOrDisplayId,
-                  displayId: userRow?.displayId || idOrDisplayId,
-                  subject: userRow?.subject || `#${idOrDisplayId}`,
-                  shortDescription: userRow?.shortDescription || '',
-                  status: {
-                    id: userRow?.statusName || (userRow?.isClosed ? 'closed' : 'open'),
-                    name: userRow?.statusName || (userRow?.isClosed ? 'Closed' : 'Open'),
-                    isClosed: Boolean(userRow?.isClosed),
-                    bucket: userRow?.statusBucket || (userRow?.isClosed ? 'closed' : 'open'),
-                  },
-                  technician: {
-                    id: userRow?.technicianId || '__unassigned__',
-                    name: userRow?.technicianName || 'Unassigned',
-                    isUnassigned: Boolean(userRow?.isUnassigned),
-                  },
-                  requester: {
-                    id: '',
-                    name: '-',
-                  },
-                  group: {
-                    id: userRow?.groupName || '-',
-                    name: userRow?.groupName || '-',
-                  },
-                  priority: {
-                    id: userRow?.priorityName || '-',
-                    name: userRow?.priorityName || '-',
-                  },
-                  category: userRow?.category || '',
-                  subcategory: userRow?.subcategory || '',
-                  requestType: userRow?.requestType || '',
-                  site: userRow?.site || '',
-                  createdAt: userRow?.createdAt || null,
-                  createdAtMs: userRow?.createdAtMs || null,
-                  createdDisplay: userRow?.createdDisplay || '',
-                  lastResponseAt: userRow?.lastResponseAt || null,
-                  lastResponseAtMs: userRow?.lastResponseAtMs || null,
-                  lastResponseDisplay: userRow?.lastResponseDisplay || '',
-                  lastResponseSource: 'none',
-                  lastUpdatedAt: null,
-                  lastUpdatedAtMs: null,
-                  dueByAt: userRow?.dueByAt || null,
-                  dueByAtMs: userRow?.dueByAtMs || null,
-                  isOverdue: Boolean(userRow?.isOverdue),
-                  isFirstResponseOverdue: Boolean(userRow?.isFirstResponseOverdue),
-                  hasNotes: Boolean(userRow?.hasNotes),
-                  hasConversation: Boolean(userRow?.hasConversation),
-                  hasUnrepliedResponse: Boolean(userRow?.hasUnrepliedResponse),
-                };
-                void openTicketDrawer(fallbackItem);
-              }}
-            />
-          </div>
-          <div className={workspaceTab === 'queue' ? '' : 'hidden'}>
           {/* Tickets Data Grid Table */}
           <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
             <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -3945,7 +2663,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                     : textPrimary
                                 }
                               >
-                                {formatDateTime(tk.createdAt, tk.createdDisplay, isEn)}
+                                {formatSdpDateTime(tk.createdAt, tk.createdDisplay, isEn)}
                               </div>
                               {tk.createdAtMs && (
                                 <div
@@ -3977,7 +2695,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                                         : textPrimary
                                     }
                                   >
-                                    {formatDateTime(tk.lastResponseAt, tk.lastResponseDisplay, isEn)}
+                                    {formatSdpDateTime(tk.lastResponseAt, tk.lastResponseDisplay, isEn)}
                                   </div>
                                   {tk.lastResponseAtMs && (
                                     <div
@@ -4085,1144 +2803,36 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               </div>
             )}
           </div>
-          </div>
         </>
       )}
 
-      {/* Ticket Detail & Response Slide-Over Drawer (Portaled above Navbar & respecting bottom-8 footer clearance) */}
-      {selectedTicketSummary &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          (() => {
-            const activeApprovalState =
-              ticketDetail?.approvalSummary?.state ?? selectedTicketSummary.approvalStatus?.state;
-            const activeApprovalLabel =
-              ticketDetail?.approvalSummary?.statusName ?? selectedTicketSummary.approvalStatus?.label;
-            const approvalMeta = getApprovalVisualMeta(
-              activeApprovalState,
-              activeApprovalLabel,
-              isLightMode,
-              isEn
-            );
-            const activeTicket = ticketDetail?.ticket ?? selectedTicketSummary;
+      {/* Shared Ticket Detail & Response Slide-Over Drawer */}
+      <ManageEngineSdpTicketDrawer
+        ticket={selectedTicketSummary}
+        activeConnectorId={activeConnectorId}
+        overview={overview}
+        effectiveCanManage={effectiveCanManage}
+        isLightMode={isLightMode}
+        isEn={isEn}
+        onClose={() => setSelectedTicketSummary(null)}
+        onTicketUpdated={(updatedTicket) => {
+          setOverview((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  tickets: prev.tickets.map((row) =>
+                    row.id === updatedTicket.id ? updatedTicket : row
+                  ),
+                }
+              : prev
+          );
+        }}
+        onRefreshOverview={() => loadOverview({ force: true, silent: true })}
+        onNavigateToHelpdeskUsers={onNavigateToHelpdeskUsers}
+        onInvestigateAdUser={onInvestigateAdUser}
+      />
 
-            return (
-              <div
-                dir={isEn ? 'ltr' : 'rtl'}
-                className="fixed top-0 left-0 right-0 bottom-8 z-[9999] flex justify-end bg-slate-950/65 backdrop-blur-[2px]"
-                onClick={() => setSelectedTicketSummary(null)}
-              >
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className={`w-full ${
-                    isDrawerMaximized ? 'max-w-full' : 'max-w-2xl'
-                  } h-full border-s shadow-2xl flex flex-col overflow-hidden transition-all duration-150 ${
-                    isLightMode
-                      ? 'bg-white border-slate-200 text-slate-900'
-                      : 'bg-slate-900 border-slate-800 text-slate-100'
-                  }`}
-                >
-                  {/* Solid Sticky Drawer Header */}
-                  <div
-                    className={`px-5 py-3.5 border-b flex items-start justify-between gap-3 shrink-0 ${
-                      isLightMode
-                        ? 'bg-white border-slate-200'
-                        : 'bg-slate-900 border-slate-800'
-                    }`}
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-bold text-teal-500">
-                          #{activeTicket.displayId}
-                        </span>
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
-                            activeTicket.status.bucket,
-                            isLightMode
-                          )}`}
-                        >
-                          {activeTicket.status.name}
-                        </span>
-                        {activeTicket.isOverdue && !activeTicket.status.isClosed && (
-                          <span className="text-[11px] font-semibold text-rose-500">
-                            {isEn ? 'SLA Overdue' : 'تاخیر SLA'}
-                          </span>
-                        )}
-                        {/* Live Blinking Approval Status Indicator right in header strip */}
-                        <button
-                          type="button"
-                          onClick={() => setDrawerTab('approvals')}
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-semibold cursor-pointer transition hover:opacity-90 ${approvalMeta.pillCls}`}
-                          title={isEn ? 'View Approvals tab' : 'مشاهده تب تاییدیه‌ها'}
-                        >
-                          <span className="relative flex h-2 w-2 shrink-0">
-                            {approvalMeta.shouldBlink && (
-                              <span
-                                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
-                              />
-                            )}
-                            <span
-                              className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
-                            />
-                          </span>
-                          <span>{approvalMeta.label}</span>
-                        </button>
-                      </div>
-                      <h3 className={`text-base font-bold leading-snug ${textPrimary}`}>
-                        {activeTicket.subject}
-                      </h3>
-                      <div className={`text-xs flex flex-wrap items-center gap-x-2 ${textMuted}`}>
-                        <span>
-                          {isEn ? 'Requester:' : 'درخواست‌کننده:'}{' '}
-                          <strong className={textPrimary}>{activeTicket.requester.name}</strong>
-                          {activeTicket.requester.email
-                            ? ` (${activeTicket.requester.email})`
-                            : ''}
-                        </span>
-                        {activeTicket.group.name !== '-' && (
-                          <span>· {activeTicket.group.name}</span>
-                        )}
-                      </div>
-                      {activeTicket.tags && activeTicket.tags.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <Tag className="w-3 h-3 text-sky-500 shrink-0" />
-                          {activeTicket.tags.map((tg) => (
-                            <span
-                              key={tg.id || tg.name}
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
-                                isLightMode
-                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
-                                  : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
-                              }`}
-                            >
-                              {tg.name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsDrawerMaximized((prev) => !prev)}
-                        title={
-                          isDrawerMaximized
-                            ? isEn
-                              ? 'Restore Drawer Size'
-                              : 'حالت عادی'
-                            : isEn
-                            ? 'Expand Full Width'
-                            : 'بزرگ‌نمایی تمام‌عرض'
-                        }
-                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                          isLightMode
-                            ? 'border-slate-200 text-slate-500 hover:bg-slate-100'
-                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
-                        }`}
-                      >
-                        {isDrawerMaximized ? (
-                          <Minimize2 className="w-4 h-4" />
-                        ) : (
-                          <Maximize2 className="w-4 h-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTicketSummary(null)}
-                        title={isEn ? 'Close' : 'بستن'}
-                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                          isLightMode
-                            ? 'border-slate-200 text-slate-500 hover:bg-slate-100'
-                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
-                        }`}
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Drawer Sub-Navigation Tabs */}
-                  <div
-                    className={`px-5 border-b flex items-center gap-1.5 overflow-x-auto shrink-0 ${
-                      isLightMode
-                        ? 'bg-slate-50/90 border-slate-200'
-                        : 'bg-slate-950/70 border-slate-800'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setDrawerTab('details')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
-                        drawerTab === 'details'
-                          ? 'border-teal-500 text-teal-500'
-                          : isLightMode
-                          ? 'border-transparent text-slate-500 hover:text-slate-800'
-                          : 'border-transparent text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'Details & Conversations' : 'جزئیات و مکاتبات'}</span>
-                      {ticketDetail && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
-                            isLightMode
-                              ? 'bg-slate-200/80 text-slate-700'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {ticketDetail.conversations.length + ticketDetail.notes.length}
-                        </span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setDrawerTab('approvals')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
-                        drawerTab === 'approvals'
-                          ? 'border-teal-500 text-teal-500'
-                          : isLightMode
-                          ? 'border-transparent text-slate-500 hover:text-slate-800'
-                          : 'border-transparent text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'Approvals' : 'تاییدیه‌ها'}</span>
-                      <span className="relative flex h-2 w-2 shrink-0">
-                        {approvalMeta.shouldBlink && (
-                          <span
-                            className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
-                          />
-                        )}
-                        <span
-                          className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
-                        />
-                      </span>
-                      {ticketDetail && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
-                            isLightMode
-                              ? 'bg-slate-200/80 text-slate-700'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {ticketDetail.approvals.length}
-                        </span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setDrawerTab('history')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap ${
-                        drawerTab === 'history'
-                          ? 'border-teal-500 text-teal-500'
-                          : isLightMode
-                          ? 'border-transparent text-slate-500 hover:text-slate-800'
-                          : 'border-transparent text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <History className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'History' : 'تاریخچه تغییرات'}</span>
-                      {ticketDetail && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
-                            isLightMode
-                              ? 'bg-slate-200/80 text-slate-700'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {ticketDetail.history.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Scrollable Tab Body */}
-                  <div className="p-5 space-y-5 flex-1 overflow-y-auto custom-scrollbar">
-                    {drawerTab === 'details' && (
-                      <>
-                        {/* Key Timestamps, Approval Status Card & Cross-Navigation */}
-                        <div className={`grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl border p-3.5 ${subSurfaceBg}`}>
-                          <div>
-                            <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Created' : 'تاریخ ایجاد'}</div>
-                            <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
-                              {formatDateTime(
-                                activeTicket.createdAt,
-                                activeTicket.createdDisplay,
-                                isEn
-                              )}
-                            </div>
-                          </div>
-                          <div>
-                            <div className={`text-[11px] ${textMuted}`}>
-                              {isEn ? 'Last Response' : 'آخرین پاسخ'}
-                            </div>
-                            <div className={`text-xs font-mono tabular-nums font-semibold mt-0.5 ${textPrimary}`}>
-                              {activeTicket.lastResponseAt || activeTicket.lastResponseDisplay ? (
-                                formatDateTime(
-                                  activeTicket.lastResponseAt,
-                                  activeTicket.lastResponseDisplay,
-                                  isEn
-                                )
-                              ) : activeTicket.hasConversation || activeTicket.hasNotes ? (
-                                <span className="text-teal-500 font-sans">
-                                  {isEn ? 'Has conversation' : 'دارای مکاتبه'}
-                                </span>
-                              ) : (
-                                <span className="text-amber-500 font-sans">
-                                  {isEn ? 'No response yet' : 'بدون پاسخ'}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <div>
-                            <div className={`text-[11px] ${textMuted}`}>
-                              {isEn ? 'Approval Status' : 'وضعیت تایید'}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setDrawerTab('approvals')}
-                              className={`mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-semibold cursor-pointer transition hover:opacity-90 ${approvalMeta.pillCls}`}
-                            >
-                              <span className="relative flex h-2 w-2 shrink-0">
-                                {approvalMeta.shouldBlink && (
-                                  <span
-                                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
-                                  />
-                                )}
-                                <span
-                                  className={`relative inline-flex rounded-full h-2 w-2 ${approvalMeta.dotColor}`}
-                                />
-                              </span>
-                              <span className="truncate max-w-[140px]">{approvalMeta.label}</span>
-                            </button>
-                          </div>
-                          <div className="flex items-center justify-end gap-2">
-                            {onInvestigateAdUser && activeTicket.requester.name !== '-' && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const candidate =
-                                    activeTicket.requester.email?.split('@')[0] ||
-                                    activeTicket.requester.name;
-                                  setSelectedTicketSummary(null);
-                                  onInvestigateAdUser(candidate);
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                                  isLightMode
-                                    ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
-                                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
-                                }`}
-                              >
-                                <ExternalLink className="w-3 h-3 text-teal-500" />
-                                <span>{isEn ? 'Check Requester AD' : 'بررسی کاربر در AD'}</span>
-                              </button>
-                            )}
-                            {onNavigateToHelpdeskUsers && !onInvestigateAdUser && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedTicketSummary(null);
-                                  onNavigateToHelpdeskUsers();
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-                                  isLightMode
-                                    ? 'bg-white border-slate-300 text-slate-700 hover:border-teal-500'
-                                    : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500'
-                                }`}
-                              >
-                                <ExternalLink className="w-3 h-3 text-teal-500" />
-                                <span>{isEn ? 'AD Support' : 'پشتیبانی کاربران AD'}</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Feedback Banner */}
-                        {drawerFeedback && (
-                          <div
-                            className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
-                              drawerFeedback.ok
-                                ? isLightMode
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                                : isLightMode
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                            }`}
-                          >
-                            {drawerFeedback.ok ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                            ) : (
-                              <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
-                            )}
-                            <span>{drawerFeedback.text}</span>
-                          </div>
-                        )}
-
-                        {/* Quick Triage Assignment / Status / Priority Bar */}
-                        {effectiveCanManage && overview && (
-                          <div className={`rounded-xl border p-3.5 space-y-3 ${subSurfaceBg}`}>
-                            <div className={`text-xs font-semibold ${textPrimary}`}>
-                              {isEn ? 'Quick Ticket Update' : 'بروزرسانی سریع وضعیت و کارشناس'}
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                              <div>
-                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                                  {isEn ? 'Status' : 'وضعیت'}
-                                </label>
-                                <select
-                                  value={editStatusName}
-                                  onChange={(e) => setEditStatusName(e.target.value)}
-                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
-                                >
-                                  {overview.facets.statuses.map((s) => (
-                                    <option key={s.name} value={s.name}>
-                                      {s.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                                  {isEn ? 'Technician' : 'کارشناس'}
-                                </label>
-                                <select
-                                  value={editTechId}
-                                  onChange={(e) => setEditTechId(e.target.value)}
-                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
-                                >
-                                  <option value="__unassigned__">
-                                    {isEn ? 'Unassigned' : 'بدون کارشناس'}
-                                  </option>
-                                  {overview.facets.technicians.map((t) => (
-                                    <option key={t.id || t.name} value={t.id || t.name}>
-                                      {t.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className={`block text-[11px] mb-1 ${textMuted}`}>
-                                  {isEn ? 'Priority' : 'اولویت'}
-                                </label>
-                                <select
-                                  value={editPriorityName}
-                                  onChange={(e) => setEditPriorityName(e.target.value)}
-                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs ${inputCls}`}
-                                >
-                                  <option value="">{isEn ? 'Keep current' : 'بدون تغییر'}</option>
-                                  {overview.facets.priorities.map((p) => (
-                                    <option key={p.name} value={p.name}>
-                                      {p.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-                            <div className="flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => void handleSaveTicketChanges()}
-                                disabled={updatingTicket}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {updatingTicket ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Check className="w-3.5 h-3.5" />
-                                )}
-                                <span>{isEn ? 'Apply Changes' : 'اعمال تغییرات در SDP'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Full Ticket Description & Conversations */}
-                        {detailLoading ? (
-                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
-                            <span>
-                              {isEn
-                                ? 'Loading description, conversations, approvals & history...'
-                                : 'در حال دریافت متن، مکاتبات، تاییدیه‌ها و تاریخچه تیکت...'}
-                            </span>
-                          </div>
-                        ) : detailError ? (
-                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
-                            {detailError}
-                          </div>
-                        ) : (
-                          ticketDetail && (
-                            <>
-                              {/* Initial Description */}
-                              <div className="space-y-1.5">
-                                <div className={`text-xs font-semibold ${textPrimary}`}>
-                                  {isEn ? 'Description' : 'شرح درخواست'}
-                                </div>
-                                <div
-                                  className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${subSurfaceBg}`}
-                                >
-                                  {ticketDetail.description ||
-                                    (isEn ? 'No description provided.' : 'توضیحاتی ثبت نشده است.')}
-                                </div>
-                              </div>
-
-                              {/* Resolution (if present) */}
-                              {ticketDetail.resolution && ticketDetail.resolution.content && (
-                                <div className="space-y-1.5">
-                                  <div className="text-xs font-semibold text-emerald-500 flex items-center gap-1.5">
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    <span>{isEn ? 'Resolution' : 'راه‌حل ثبت‌شده'}</span>
-                                    {ticketDetail.resolution.submittedBy && (
-                                      <span className={`font-normal ${textMuted}`}>
-                                        · {ticketDetail.resolution.submittedBy}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div
-                                    className={`rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                                      isLightMode
-                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
-                                    }`}
-                                  >
-                                    {ticketDetail.resolution.content}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Technician Worklogs / Self-Logged Work Time */}
-                              <div className="space-y-2.5">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
-                                    <Timer className="w-3.5 h-3.5 text-teal-500" />
-                                    <span>
-                                      {isEn
-                                        ? `Worklogs by Technician (${ticketDetail.worklogs.length})`
-                                        : `ورک‌تایم ثبت‌شده توسط کارشناسان (${ticketDetail.worklogs.length})`}
-                                    </span>
-                                  </div>
-                                  {ticketDetail.totalWorklogTimeMs > 0 && (
-                                    <span className="text-xs font-mono font-bold text-teal-500">
-                                      {isEn ? 'Total:' : 'مجموع:'}{' '}
-                                      {formatReportDuration(ticketDetail.totalWorklogTimeMs, isEn)}
-                                    </span>
-                                  )}
-                                </div>
-
-                                {ticketDetail.worklogError && (
-                                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
-                                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                                    <span>{ticketDetail.worklogError}</span>
-                                  </div>
-                                )}
-
-                                {ticketDetail.worklogs.length === 0 ? (
-                                  <div className={`rounded-xl border p-3.5 text-xs ${subSurfaceBg} ${textMuted}`}>
-                                    {isEn
-                                      ? 'No worklog entries recorded for this ticket yet.'
-                                      : 'هنوز هیچ کارکرد (Worklog) برای این تیکت ثبت نشده است.'}
-                                  </div>
-                                ) : (
-                                  <div className="space-y-2">
-                                    {ticketDetail.worklogSummaryByTech.length > 0 && (
-                                      <div className="flex flex-wrap gap-2">
-                                        {ticketDetail.worklogSummaryByTech.map((wsum) => (
-                                          <div
-                                            key={`wsum-${wsum.technicianId}-${wsum.technicianName}`}
-                                            className={`rounded-lg border px-3 py-1.5 text-xs flex items-center gap-2 ${
-                                              isLightMode
-                                                ? 'bg-teal-50/70 border-teal-200 text-teal-950'
-                                                : 'bg-teal-500/10 border-teal-500/30 text-teal-100'
-                                            }`}
-                                          >
-                                            <UserCheck className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                                            <span className="font-semibold">{wsum.technicianName}</span>
-                                            <span className="font-mono font-bold text-teal-500">
-                                              {formatReportDuration(wsum.totalDurationMs, isEn)}
-                                            </span>
-                                            <span className={`text-[11px] ${textMuted}`}>
-                                              ({wsum.entriesCount} {isEn ? 'logs' : 'ثبت'})
-                                            </span>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    )}
-
-                                    <div className="space-y-1.5">
-                                      {ticketDetail.worklogs.map((wl) => (
-                                        <div
-                                          key={`wl-${wl.id}`}
-                                          className={`rounded-xl border p-3 text-xs space-y-1 ${subSurfaceBg}`}
-                                        >
-                                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                            <div className="flex items-center gap-2">
-                                              <span className={`font-semibold ${textPrimary}`}>
-                                                {wl.technicianName}
-                                              </span>
-                                              <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-500 font-mono font-bold">
-                                                {formatReportDuration(wl.durationMs, isEn)}
-                                              </span>
-                                            </div>
-                                            <span className={`font-mono tabular-nums ${textMuted}`}>
-                                              {formatDateTime(wl.startAt || wl.recordedAt, wl.startDisplay || wl.recordedDisplay, isEn)}
-                                            </span>
-                                          </div>
-                                          {wl.description && (
-                                            <div className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${textPrimary}`}>
-                                              {wl.description}
-                                            </div>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Conversations & Internal Notes Timeline */}
-                              <div className="space-y-3">
-                                <div className={`text-xs font-semibold flex items-center gap-1.5 ${textPrimary}`}>
-                                  <MessageSquare className="w-3.5 h-3.5 text-teal-500" />
-                                  <span>
-                                    {isEn
-                                      ? `Conversations (${ticketDetail.conversations.length}) & Notes (${ticketDetail.notes.length})`
-                                      : `مکاتبات (${ticketDetail.conversations.length}) و یادداشت‌ها (${ticketDetail.notes.length})`}
-                                  </span>
-                                </div>
-
-                                {ticketDetail.conversations.length === 0 &&
-                                ticketDetail.notes.length === 0 ? (
-                                  <div className={`rounded-xl border p-4 text-center text-xs ${subSurfaceBg} ${textMuted}`}>
-                                    {isEn
-                                      ? 'No replies or internal notes recorded yet.'
-                                      : 'هنوز هیچ پاسخ یا یادداشتی برای این تیکت ثبت نشده است.'}
-                                  </div>
-                                ) : (
-                                  <div className="space-y-2.5">
-                                    {ticketDetail.conversations.map((c) => (
-                                      <div
-                                        key={`conv-${c.id}`}
-                                        className={`rounded-xl border p-3.5 space-y-2 ${subSurfaceBg}`}
-                                      >
-                                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                          <div className="flex flex-wrap items-center gap-1.5">
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                                                c.isTechnician
-                                                  ? isLightMode
-                                                    ? 'bg-teal-100 text-teal-800'
-                                                    : 'bg-teal-500/20 text-teal-300'
-                                                  : isLightMode
-                                                  ? 'bg-slate-200 text-slate-700'
-                                                  : 'bg-slate-800 text-slate-300'
-                                              }`}
-                                            >
-                                              {c.type === 'notification'
-                                                ? isEn
-                                                  ? 'Notification'
-                                                  : 'اعلان'
-                                                : c.isTechnician
-                                                ? isEn
-                                                  ? 'Technician'
-                                                  : 'کارشناس'
-                                                : isEn
-                                                ? 'Reply'
-                                                : 'پاسخ'}
-                                            </span>
-                                            <span className={`font-semibold ${textPrimary}`}>
-                                              {c.senderName}
-                                              {c.senderEmail ? ` (${c.senderEmail})` : ''}
-                                            </span>
-                                          </div>
-                                          <span className={`font-mono tabular-nums ${textMuted}`}>
-                                            {formatDateTime(c.createdAt, c.createdDisplay, isEn)}
-                                          </span>
-                                        </div>
-
-                                        {c.toEmails.length > 0 && (
-                                          <div className={`text-[11px] truncate ${textMuted}`}>
-                                            {isEn ? 'To:' : 'به:'} {c.toEmails.join(', ')}
-                                          </div>
-                                        )}
-
-                                        {c.subject && (
-                                          <div className={`text-xs font-semibold ${textPrimary}`}>
-                                            {c.subject}
-                                          </div>
-                                        )}
-
-                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                          {c.content ? (
-                                            c.content
-                                          ) : (
-                                            <span className={`italic ${textMuted}`}>
-                                              {isEn
-                                                ? '(No plain-text message body returned by ServiceDesk Plus)'
-                                                : '(متن پیام در خروجی ServiceDesk Plus ثبت نشده است)'}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    ))}
-
-                                    {ticketDetail.notes.map((n) => (
-                                      <div
-                                        key={`note-${n.id}`}
-                                        className={`rounded-xl border p-3.5 space-y-1.5 ${
-                                          isLightMode
-                                            ? 'bg-amber-50/70 border-amber-200 text-amber-950'
-                                            : 'bg-amber-500/10 border-amber-500/25 text-amber-100'
-                                        }`}
-                                      >
-                                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                                          <span className="font-semibold flex items-center gap-1.5">
-                                            <StickyNote className="w-3.5 h-3.5 text-amber-500" />
-                                            <span>{n.addedBy}</span>
-                                            <span className="opacity-70">
-                                              ·{' '}
-                                              {n.showToRequester
-                                                ? isEn
-                                                  ? 'Public Note'
-                                                  : 'یادداشت عمومی'
-                                                : isEn
-                                                ? 'Internal Note'
-                                                : 'یادداشت داخلی'}
-                                            </span>
-                                          </span>
-                                          <span className="font-mono tabular-nums opacity-75">
-                                            {formatDateTime(n.createdAt, n.createdDisplay, isEn)}
-                                          </span>
-                                        </div>
-                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                          {n.content ? (
-                                            n.content
-                                          ) : (
-                                            <span className={`italic ${textMuted}`}>
-                                              {isEn
-                                                ? '(No note body returned by ServiceDesk Plus)'
-                                                : '(متن یادداشت در خروجی ServiceDesk Plus خالی است)'}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </>
-                          )
-                        )}
-
-                        {/* Reply / Internal Note Composer */}
-                        {effectiveCanManage && (
-                          <form
-                            onSubmit={handlePostReplyOrNote}
-                            className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setReplyMode('reply')}
-                                  className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                                    replyMode === 'reply'
-                                      ? 'bg-teal-600 text-white'
-                                      : textMuted
-                                  }`}
-                                >
-                                  {isEn ? 'Reply to Requester' : 'ارسال پاسخ به کاربر'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setReplyMode('note')}
-                                  className={`px-3 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                                    replyMode === 'note'
-                                      ? 'bg-amber-600 text-white'
-                                      : textMuted
-                                  }`}
-                                >
-                                  {isEn ? 'Add Note' : 'ثبت یادداشت'}
-                                </button>
-                              </div>
-
-                              {replyMode === 'note' && (
-                                <label
-                                  className={`inline-flex items-center gap-1.5 text-[11px] cursor-pointer ${textMuted}`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={showNoteToRequester}
-                                    onChange={(e) => setShowNoteToRequester(e.target.checked)}
-                                    className="accent-amber-500"
-                                  />
-                                  <span>
-                                    {isEn ? 'Visible to requester' : 'قابل مشاهده برای درخواست‌کننده'}
-                                  </span>
-                                </label>
-                              )}
-                            </div>
-
-                            <textarea
-                              rows={3}
-                              value={replyContent}
-                              onChange={(e) => setReplyContent(e.target.value)}
-                              placeholder={
-                                replyMode === 'note'
-                                  ? isEn
-                                    ? 'Write an internal technician note...'
-                                    : 'متن یادداشت فنی را بنویسید...'
-                                  : isEn
-                                  ? 'Write your reply to the requester...'
-                                  : 'پاسخ خود به درخواست‌کننده تیکت را بنویسید...'
-                              }
-                              className={`w-full px-3 py-2 rounded-lg text-xs resize-y ${inputCls}`}
-                            />
-
-                            <div className="flex justify-end">
-                              <button
-                                type="submit"
-                                disabled={sendingReply || !replyContent.trim()}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {sendingReply ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Send className="w-3.5 h-3.5" />
-                                )}
-                                <span>
-                                  {replyMode === 'note'
-                                    ? isEn
-                                      ? 'Save Note'
-                                      : 'ثبت یادداشت'
-                                    : isEn
-                                    ? 'Send Reply'
-                                    : 'ارسال پاسخ'}
-                                </span>
-                              </button>
-                            </div>
-                          </form>
-                        )}
-                      </>
-                    )}
-
-                    {/* TAB 2: APPROVALS */}
-                    {drawerTab === 'approvals' && (
-                      <div className="space-y-4">
-                        {detailLoading ? (
-                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
-                            <span>
-                              {isEn ? 'Loading approval workflow from SDP...' : 'در حال دریافت وضعیت تاییدیه‌ها از SDP...'}
-                            </span>
-                          </div>
-                        ) : detailError ? (
-                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
-                            {detailError}
-                          </div>
-                        ) : (
-                          ticketDetail && (
-                            <>
-                              {/* Summary Banner with Blinking Status Dot */}
-                              <div className={`rounded-xl border p-4 space-y-3 ${subSurfaceBg}`}>
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2.5">
-                                    <span className="relative flex h-3 w-3 shrink-0">
-                                      {approvalMeta.shouldBlink && (
-                                        <span
-                                          className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${approvalMeta.pingColor}`}
-                                        />
-                                      )}
-                                      <span
-                                        className={`relative inline-flex rounded-full h-3 w-3 ${approvalMeta.dotColor}`}
-                                      />
-                                    </span>
-                                    <div>
-                                      <div className={`text-[11px] ${textMuted}`}>
-                                        {isEn ? 'Overall Approval Status' : 'وضعیت کلی تاییدیه'}
-                                      </div>
-                                      <div className={`text-sm font-bold ${textPrimary}`}>
-                                        {approvalMeta.label}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
-                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold">
-                                      {isEn ? 'Approved:' : 'تایید:'} {ticketDetail.approvalSummary.approvedCount}
-                                    </span>
-                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 font-semibold">
-                                      {isEn ? 'Pending:' : 'در انتظار:'} {ticketDetail.approvalSummary.pendingCount}
-                                    </span>
-                                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-500 font-semibold">
-                                      {isEn ? 'Rejected:' : 'رد شده:'} {ticketDetail.approvalSummary.rejectedCount}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {ticketDetail.approvalsError && (
-                                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
-                                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                                  <span>{ticketDetail.approvalsError}</span>
-                                </div>
-                              )}
-
-                              {ticketDetail.approvals.length === 0 ? (
-                                <div className={`rounded-xl border p-8 text-center space-y-2 ${subSurfaceBg}`}>
-                                  <ShieldCheck className="w-8 h-8 mx-auto text-slate-400 opacity-70" />
-                                  <div className={`text-xs font-semibold ${textPrimary}`}>
-                                    {isEn
-                                      ? 'No approval stages attached to this ticket'
-                                      : 'هیچ مرحله تاییدیه‌ای برای این تیکت ثبت نشده است'}
-                                  </div>
-                                  <div className={`text-[11px] ${textMuted}`}>
-                                    {isEn
-                                      ? `Reported status by ServiceDesk Plus: ${approvalMeta.label}`
-                                      : `وضعیت اعلام‌شده توسط ServiceDesk Plus: ${approvalMeta.label}`}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="space-y-2.5">
-                                  {ticketDetail.approvals.map((ap) => {
-                                    const rowMeta = getApprovalVisualMeta(
-                                      ap.state,
-                                      ap.statusName,
-                                      isLightMode,
-                                      isEn
-                                    );
-                                    return (
-                                      <div
-                                        key={`ap-${ap.id}`}
-                                        className={`rounded-xl border p-4 space-y-2.5 ${subSurfaceBg}`}
-                                      >
-                                        <div className="flex flex-wrap items-start justify-between gap-2">
-                                          <div className="space-y-0.5">
-                                            <div className="flex items-center gap-2">
-                                              <span className={`text-xs font-bold ${textPrimary}`}>
-                                                {ap.approverName}
-                                              </span>
-                                              {ap.stageName && (
-                                                <span
-                                                  className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                                                    isLightMode
-                                                      ? 'bg-slate-200/80 text-slate-700'
-                                                      : 'bg-slate-800 text-slate-300'
-                                                  }`}
-                                                >
-                                                  {ap.stageName}
-                                                </span>
-                                              )}
-                                            </div>
-                                            {ap.approverEmail && (
-                                              <div className={`text-[11px] font-mono ${textMuted}`}>
-                                                {ap.approverEmail}
-                                              </div>
-                                            )}
-                                          </div>
-
-                                          <span
-                                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${rowMeta.pillCls}`}
-                                          >
-                                            <span className="relative flex h-2 w-2 shrink-0">
-                                              {rowMeta.shouldBlink && (
-                                                <span
-                                                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${rowMeta.pingColor}`}
-                                                />
-                                              )}
-                                              <span
-                                                className={`relative inline-flex rounded-full h-2 w-2 ${rowMeta.dotColor}`}
-                                              />
-                                            </span>
-                                            <span>{rowMeta.label}</span>
-                                          </span>
-                                        </div>
-
-                                        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] ${textMuted}`}>
-                                          <div>
-                                            <span>{isEn ? 'Sent On:' : 'زمان ارسال:'} </span>
-                                            <span className={`font-mono ${textPrimary}`}>
-                                              {formatDateTime(ap.sentOn, ap.sentOnDisplay, isEn)}
-                                            </span>
-                                            {ap.sentBy && <span> ({ap.sentBy})</span>}
-                                          </div>
-                                          <div>
-                                            <span>{isEn ? 'Actioned On:' : 'زمان اقدام:'} </span>
-                                            <span className={`font-mono ${textPrimary}`}>
-                                              {ap.actedOn || ap.actedOnDisplay
-                                                ? formatDateTime(ap.actedOn, ap.actedOnDisplay, isEn)
-                                                : '—'}
-                                            </span>
-                                          </div>
-                                        </div>
-
-                                        {ap.comments && (
-                                          <div
-                                            className={`rounded-lg border px-3 py-2 text-xs whitespace-pre-wrap break-words ${
-                                              isLightMode
-                                                ? 'bg-white border-slate-200 text-slate-800'
-                                                : 'bg-slate-900 border-slate-800 text-slate-200'
-                                            }`}
-                                          >
-                                            {ap.comments}
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </>
-                          )
-                        )}
-                      </div>
-                    )}
-
-                    {/* TAB 3: HISTORY */}
-                    {drawerTab === 'history' && (
-                      <div className="space-y-4">
-                        {detailLoading ? (
-                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                            <Loader2 className="w-4 h-4 animate-spin text-teal-500" />
-                            <span>
-                              {isEn ? 'Loading ticket history from SDP...' : 'در حال دریافت تاریخچه تیکت از SDP...'}
-                            </span>
-                          </div>
-                        ) : detailError ? (
-                          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-400">
-                            {detailError}
-                          </div>
-                        ) : (
-                          ticketDetail && (
-                            <>
-                              {ticketDetail.historyError && (
-                                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-500 flex items-center gap-2">
-                                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                                  <span>{ticketDetail.historyError}</span>
-                                </div>
-                              )}
-
-                              {ticketDetail.history.length === 0 ? (
-                                <div className={`rounded-xl border p-8 text-center space-y-2 ${subSurfaceBg}`}>
-                                  <History className="w-8 h-8 mx-auto text-slate-400 opacity-70" />
-                                  <div className={`text-xs font-semibold ${textPrimary}`}>
-                                    {isEn
-                                      ? 'No history log entries returned by ServiceDesk Plus'
-                                      : 'هیچ رکورد تاریخچه‌ای توسط ServiceDesk Plus بازگردانده نشد'}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="space-y-2.5">
-                                  {ticketDetail.history.map((h) => (
-                                    <div
-                                      key={`hist-${h.id}`}
-                                      className={`rounded-xl border p-3.5 space-y-2 ${subSurfaceBg}`}
-                                    >
-                                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <span
-                                            className={`px-2 py-0.5 rounded font-semibold tracking-wide text-[10px] ${
-                                              isLightMode
-                                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                                : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
-                                            }`}
-                                            title={h.operation}
-                                          >
-                                            {formatSdpHistoryOperation(h.operation, isEn)}
-                                          </span>
-                                          <span className={`font-semibold ${textPrimary}`}>
-                                            {h.performedBy}
-                                            {h.performedByEmail ? ` (${h.performedByEmail})` : ''}
-                                          </span>
-                                        </div>
-                                        <div className={`font-mono tabular-nums flex items-center gap-1.5 ${textMuted}`}>
-                                          <Clock className="w-3 h-3 opacity-70" />
-                                          <span>{formatDateTime(h.createdAt, h.createdDisplay, isEn)}</span>
-                                        </div>
-                                      </div>
-
-                                      {h.description && (
-                                        <div className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                                          {h.description}
-                                        </div>
-                                      )}
-
-                                      {h.changes.length > 0 && (
-                                        <div className="space-y-1 pt-1">
-                                          {h.changes.map((chg, cIdx) => (
-                                            <div
-                                              key={`chg-${h.id}-${cIdx}`}
-                                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-1.5 ${
-                                                isLightMode
-                                                  ? 'bg-white border-slate-200'
-                                                  : 'bg-slate-900 border-slate-800'
-                                              }`}
-                                            >
-                                              <span className={`font-semibold ${textPrimary}`}>
-                                                {chg.field}:
-                                              </span>
-                                              {chg.oldValue ? (
-                                                <>
-                                                  <span className="line-through text-rose-500/80 break-all">
-                                                    {chg.oldValue}
-                                                  </span>
-                                                  {isEn ? (
-                                                    <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
-                                                  ) : (
-                                                    <ArrowLeft className="w-3 h-3 text-slate-400 shrink-0" />
-                                                  )}
-                                                  <span className="font-semibold text-emerald-500 break-all">
-                                                    {chg.newValue || (isEn ? '(Cleared)' : '(پاک شد)')}
-                                                  </span>
-                                                </>
-                                              ) : (
-                                                <span className="font-semibold text-teal-500 break-all">
-                                                  {chg.newValue}
-                                                </span>
-                                              )}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-
-                                      {!h.description && h.changes.length === 0 && (
-                                        <div className={`text-[11px] italic ${textMuted}`}>
-                                          {h.operation.toUpperCase() === 'STARTTIMER'
-                                            ? isEn
-                                              ? 'SLA response/resolution timer started.'
-                                              : 'تایمر زمان‌سنج SLA برای این تیکت آغاز شد.'
-                                            : h.operation.toUpperCase() === 'STOPTIMER'
-                                            ? isEn
-                                              ? 'SLA timer paused/stopped.'
-                                              : 'تایمر زمان‌سنج SLA متوقف شد.'
-                                            : h.operation.toUpperCase() === 'WORKFLOW_APPLIED_BUSINESS_RULE'
-                                            ? isEn
-                                              ? 'Automated ServiceDesk Plus business rule triggered on this ticket.'
-                                              : 'قانون خودکار (Business Rule) توسط ServiceDesk Plus روی این تیکت اعمال شد.'
-                                            : isEn
-                                            ? 'Event recorded in ServiceDesk Plus audit log.'
-                                            : 'رویداد در گزارش تاریخچه ServiceDesk Plus ثبت شد.'}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </>
-                          )
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })(),
-          document.body
-        )}
 
       {/* Create New Ticket Modal (Portaled above Navbar & respecting bottom-8 footer clearance) */}
       {isCreateOpen &&

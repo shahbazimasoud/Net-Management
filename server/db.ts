@@ -21334,6 +21334,7 @@ export interface ImagicleSyncSettingsRecord {
   lastIsSummaryOnly: boolean;
   consecutiveFailures: number;
   nextSyncAt: string | null;
+  parserRevision: number;
   updatedBy: string | null;
   updatedAt: string;
 }
@@ -21391,6 +21392,7 @@ function buildDefaultImagicleSyncSettings(connectorId: string): ImagicleSyncSett
     lastIsSummaryOnly: false,
     consecutiveFailures: 0,
     nextSyncAt: null,
+    parserRevision: 0,
     updatedBy: null,
     updatedAt: new Date().toISOString(),
   };
@@ -21464,6 +21466,7 @@ function normalizeImagicleSyncSettingsRow(connectorId: string, row: any): Imagic
       row.next_sync_at || row.nextSyncAt
         ? new Date(row.next_sync_at || row.nextSyncAt).toISOString()
         : null,
+    parserRevision: Math.max(0, Number(row.parser_revision ?? row.parserRevision ?? 0) || 0),
     updatedBy: row.updated_by ?? row.updatedBy ?? null,
     updatedAt:
       row.updated_at || row.updatedAt
@@ -21497,10 +21500,14 @@ async function ensureImagicleTables(): Promise<void> {
       last_is_summary_only BOOLEAN NOT NULL DEFAULT FALSE,
       consecutive_failures INTEGER NOT NULL DEFAULT 0,
       next_sync_at TIMESTAMP WITH TIME ZONE,
+      parser_revision INTEGER NOT NULL DEFAULT 0,
       updated_by VARCHAR(128),
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  await pool.query(
+    `ALTER TABLE imagicle_sync_settings ADD COLUMN IF NOT EXISTS parser_revision INTEGER NOT NULL DEFAULT 0`
+  );
   await pool.query(`
     CREATE TABLE IF NOT EXISTS imagicle_call_records (
       id VARCHAR(256) PRIMARY KEY,
@@ -21626,8 +21633,8 @@ export async function upsertImagicleSyncSettingsInDb(
              last_sync_started_at, last_sync_completed_at, last_sync_status, last_sync_mode, last_sync_trigger,
              last_sync_error, last_sync_duration_ms, last_synced_new_count, total_stored_calls,
              total_stored_summary_snapshots, watermark_call_ms, earliest_call_ms, last_source_label,
-             last_is_summary_only, consecutive_failures, next_sync_at, updated_by, updated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,CURRENT_TIMESTAMP)
+              last_is_summary_only, consecutive_failures, next_sync_at, parser_revision, updated_by, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,CURRENT_TIMESTAMP)
            ON CONFLICT (connector_id) DO UPDATE SET
              auto_sync_enabled = EXCLUDED.auto_sync_enabled,
              sync_interval_minutes = EXCLUDED.sync_interval_minutes,
@@ -21649,6 +21656,7 @@ export async function upsertImagicleSyncSettingsInDb(
              last_is_summary_only = EXCLUDED.last_is_summary_only,
              consecutive_failures = EXCLUDED.consecutive_failures,
              next_sync_at = EXCLUDED.next_sync_at,
+             parser_revision = EXCLUDED.parser_revision,
              updated_by = EXCLUDED.updated_by,
              updated_at = CURRENT_TIMESTAMP`,
           [
@@ -21673,6 +21681,7 @@ export async function upsertImagicleSyncSettingsInDb(
             merged.lastIsSummaryOnly,
             merged.consecutiveFailures,
             merged.nextSyncAt,
+            merged.parserRevision,
             merged.updatedBy,
           ]
         );
@@ -21749,6 +21758,60 @@ export async function getImagicleCallRecordsBoundsFromDb(connectorId: string): P
     watermarkCallMs: maxMs,
     storageBackend: 'local_store',
   };
+}
+
+export async function cleanupImagicleSyntheticRecordsInRangeFromDb(
+  connectorId: string,
+  fromMs: number,
+  toMs: number
+): Promise<number> {
+  const cleanId = String(connectorId || '').trim().slice(0, 128);
+  if (!cleanId || !Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+
+  let deletedCount = 0;
+  await enqueueImagicleWrite(`calls:${cleanId}`, async () => {
+    let handledPg = false;
+    await ensurePostgresConnection();
+    if (isPostgresReady && pool) {
+      try {
+        await ensureImagicleTables();
+        const res = await pool.query(
+          `DELETE FROM imagicle_call_records
+           WHERE connector_id = $1
+             AND record_key LIKE 'cdr_%'
+             AND started_at_ms >= $2
+             AND started_at_ms <= $3`,
+          [cleanId, Math.floor(fromMs), Math.ceil(toMs)]
+        );
+        deletedCount = Number(res.rowCount || 0);
+        handledPg = true;
+      } catch (e: any) {
+        console.warn('[DB] cleanupImagicleSyntheticRecordsInRangeFromDb pg warning:', e?.message || e);
+      }
+    }
+
+    if (!handledPg) {
+      const store = loadFallbackStore();
+      const list = Array.isArray(store.imagicle_call_records?.[cleanId])
+        ? store.imagicle_call_records[cleanId]
+        : [];
+      const kept = list.filter((r: any) => {
+        const key = String(r?.id || '');
+        const ms = Number(r?.startedAtMs || 0);
+        const isSyntheticInRange = key.startsWith('cdr_') && ms >= fromMs && ms <= toMs;
+        if (isSyntheticInRange) deletedCount++;
+        return !isSyntheticInRange;
+      });
+      if (deletedCount > 0) {
+        if (!store.imagicle_call_records || typeof store.imagicle_call_records !== 'object') {
+          store.imagicle_call_records = {};
+        }
+        store.imagicle_call_records[cleanId] = kept;
+        saveFallbackStore(store);
+      }
+    }
+  });
+  return deletedCount;
 }
 
 export async function upsertImagicleCallRecordsInDb(

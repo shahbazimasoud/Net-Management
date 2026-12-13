@@ -192,6 +192,36 @@ export function getZonedDateParts(
   };
 }
 
+/**
+ * Converts a wall-clock date & time in the specified IANA `timeZone` (or fixed UTC offset fallback)
+ * into a UTC epoch millisecond timestamp, handling half-hour offsets and DST transitions cleanly.
+ */
+export function zonedWallClockToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  ms = 0,
+  timeZone?: string | null,
+  fallbackOffsetMinutes?: number | null
+): number {
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  let candidate = targetAsUtc;
+  for (let pass = 0; pass < 2; pass++) {
+    const zp = getZonedDateParts(candidate, timeZone, fallbackOffsetMinutes);
+    if (!zp) {
+      return new Date(year, month - 1, day, hour, minute, second, ms).getTime();
+    }
+    const renderedAsUtc = Date.UTC(zp.year, zp.month - 1, zp.day, zp.hour, zp.minute, zp.second, ms);
+    const diff = targetAsUtc - renderedAsUtc;
+    if (diff === 0) break;
+    candidate += diff;
+  }
+  return candidate;
+}
+
 export function getIsoWeekInfoInTimeZone(
   ms: number,
   timeZone?: string | null,
@@ -256,6 +286,7 @@ export function formatImagicleDateTimeInTimeZone(
     try {
       return new Intl.DateTimeFormat(isEn ? 'en-US' : 'fa-IR', {
         timeZone: cleanTz,
+        hourCycle: 'h23',
         year: 'numeric',
         month: 'short',
         day: '2-digit',
@@ -277,6 +308,7 @@ export function formatImagicleDateTimeInTimeZone(
       const shifted = new Date(ms + fallbackOffsetMinutes * 60_000);
       return new Intl.DateTimeFormat(isEn ? 'en-US' : 'fa-IR', {
         timeZone: 'UTC',
+        hourCycle: 'h23',
         year: 'numeric',
         month: 'short',
         day: '2-digit',
@@ -296,6 +328,7 @@ export function formatImagicleDateTimeInTimeZone(
 
   try {
     return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+      hourCycle: 'h23',
       year: 'numeric',
       month: 'short',
       day: '2-digit',

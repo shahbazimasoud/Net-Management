@@ -40,6 +40,7 @@ import {
   Waypoints,
   PhoneCall,
   FileSpreadsheet,
+  BarChart3,
   X
 } from 'lucide-react';
 import { useLanguage } from '../i18n';
@@ -99,6 +100,7 @@ export type ActiveTab =
   | 'helpdesk-fortigate'
   | 'helpdesk-fortigate-monitor'
   | 'manageengine-sdp'
+  | 'manageengine-sdp-reports'
   | 'manageengine-assets'
   | 'voip-imagicle'
   | 'settings'
@@ -467,6 +469,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_manageengine_sdp',
           icon: Layers,
           badge: 'SDP',
+        },
+        {
+          id: 'manageengine-sdp-reports',
+          labelKey: 'tab_manageengine_sdp_reports',
+          icon: BarChart3,
+          badge: null,
         },
         {
           id: 'manageengine-assets',

@@ -11,6 +11,7 @@ import {
 } from '../types';
 
 export type SdpWorkspaceTab = 'queue' | 'report' | 'involvement' | 'user_history';
+export type SdpReportsTab = 'report' | 'involvement' | 'user_history';
 
 export type SdpUserHistoryStatusFilter =
   | 'all'
@@ -65,6 +66,7 @@ export interface ManageEngineSdpSessionBucket {
   serverCanManage: boolean;
   prefs: ManageEngineSdpUserPreferences | null;
   workspaceTab: SdpWorkspaceTab;
+  reportsTab: SdpReportsTab;
   overview: SdpOverviewPayload | null;
   loadedOverviewKey: string | null;
   reportData: SdpTicketsReportPayload | null;
@@ -107,6 +109,7 @@ export function getManageEngineSdpSessionBucket(userKey: string): ManageEngineSd
     serverCanManage: false,
     prefs: null,
     workspaceTab: 'queue',
+    reportsTab: 'report',
     overview: null,
     loadedOverviewKey: null,
     reportData: null,

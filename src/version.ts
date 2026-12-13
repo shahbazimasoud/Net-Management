@@ -10,9 +10,45 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.614.0';
+export const APP_VERSION = '1.615.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.615.1',
+    releaseDate: '2026-12-13',
+    type: 'patch',
+    title: 'رفع قطعی مشکل جابجایی ساعت (عقب/جلو شدن) در پارس تایم‌استمپ‌های Imagicle و همگام‌سازی خودکار با GMT سرور پنل',
+    title_en: 'Fixed Imagicle CDR Timestamp Shifting & Enforced Accurate Panel Server GMT Conversion',
+    changes: [
+      'رفع باگ پارس فیلدهای UTC بدون پسوند تایم‌زون (`UTC_DT` / `utcStartTime`) تا به‌جای لوکال سرور، دقیقاً بر مبنای UTC پارس شده و سپس به تایم‌زون (GMT) سرور پنل تبدیل شوند.',
+      'شناسایی و اصلاح خودکار خروجی `.NET DataSetDateTime.UnspecifiedLocal` در وب‌سرویس SOAP ایمجیکل که آفست لوکال سرور IIS (مانند `+03:30` یا `-05:00`) را روی ساعت خام `UTC_DT` درج می‌کرد و باعث جابجایی ۳.۵ تا ۵ ساعته (عقب/جلو شدن) ساعت اوج، الگوی ۲۴ ساعته و تاریخچه تماس‌ها می‌شد.',
+      'جلوگیری از بازنویسی ساعت واقعی تماس‌های نیمه‌شب UTC (`00:00:00Z`) با ستون `TIME` محلی، پشتیبانی از پسوندهای `Z / UTC / GMT / +-HH:MM` در فرمت تاریخ `DD/MM/YYYY` و فیلدهای `1899-12-30`، و محاسبه بازه‌های روز/سفارشی دقیقاً در تایم‌زون سرور پنل.',
+      'افزودن مکانیزم ارتقای خودکار `parser_revision` در دیتابیس و همگام‌سازی مجدد رکوردهای قدیمی با تاریخ و ساعت صحیح، ابطال کش هنگام تغییر تایم‌زون سرور، یکسان‌سازی فرمت ۲۴ ساعته (`h23`) و اصلاح باگ نمایش ساعت اوج `00:00` در پنل کلاینت.',
+    ],
+    changes_en: [
+      'Fixed parsing of naive UTC timestamp columns (`UTC_DT` / `utcStartTime`) so timestamps without timezone suffixes are interpreted strictly in UTC instead of shifting by local server time.',
+      'Detected and corrected ASP.NET `DataSetDateTime.UnspecifiedLocal` serialization in Imagicle SOAP responses where IIS local timezone offsets (`+03:30`, `-05:00`, etc.) were stamped onto raw UTC clock digits, eliminating backward and forward hour shifts across Peak Call Hour, 24h Hourly Pattern, Duration Distribution, and User Call History.',
+      'Prevented local `TIME` columns from overwriting genuine UTC midnight (`00:00:00Z`) timestamps, added explicit timezone offset support for `DD/MM/YYYY` and OLE `1899-12-30` time fields, and aligned day/custom query boundaries cleanly to the panel server timezone.',
+      'Added database `parser_revision` tracking to automatically re-sync and heal previously stored CDR timestamps, invalidated Imagicle server caches on timezone updates, enforced 24-hour (`h23`) formatting, and fixed the client peak-hour `00:00` fallback bug.',
+    ],
+  },
+  {
+    version: '1.615.0',
+    releaseDate: '2026-12-13',
+    type: 'minor',
+    title: 'افزودن صفحه مجزای «گزارشات» در منوی ManageEngine و انتقال تب‌های گزارش و تحلیل از تیکتینگ',
+    title_en: 'Added Dedicated ManageEngine Reports Page and Moved Analytics Tabs Out of Ticketing',
+    changes: [
+      'افزودن گزینه و صفحه مستقل «گزارشات» (`manageengine-sdp-reports`) در منوی کناری ManageEngine به‌صورت کاملاً مجزا از صفحه «تیکتینگ» جهت نظم‌بخشی و دسترسی سریع‌تر به گزارش‌ها.',
+      'انتقال کامل سه تب «گزارش جامع تحلیلی و عملکرد تیکتینگ»، «درصد درگیری و دپارتمان‌ها» و «جستجوی سوابق تیکت کاربر» از صفحه تیکتینگ به صفحه جدید «گزارشات» با حفظ کش نشست مشترک و پیمایش متقابل بین دو صفحه.',
+      'استخراج کشوی مشترک جزئیات و پاسخ تیکت (`ManageEngineSdpTicketDrawer`) و ماژول توابع مشترک (`manageEngineSdpShared`) به‌طوری که کلیک روی شماره هر تیکت در گزارشات همچنان جزئیات، مکاتبات، تاییدیه‌ها و تاریخچه تیکت را نمایش دهد و دسترسی‌های RBAC در `AccessPolicyModal` و `settingsStorage` نیز همگام‌سازی شدند.',
+    ],
+    changes_en: [
+      'Added a dedicated "Reports" entry and standalone workspace (`manageengine-sdp-reports`) under the ManageEngine sidebar menu, separated from the live Ticketing Queue view.',
+      'Moved the three analytical tabs ("Ticketing Analytics & Performance Report", "Dept Involvement & Top Requesters", and "User Ticket History") out of ManageEngine Ticketing into the new Reports page while preserving shared session state and quick navigation links between both pages.',
+      'Extracted shared `ManageEngineSdpTicketDrawer` and `manageEngineSdpShared` helpers so clicking any ticket ID inside Reports opens the full ticket detail, reply, approvals, and history drawer, with RBAC checks and policy labels updated consistently.',
+    ],
+  },
   {
     version: '1.614.0',
     releaseDate: '2026-12-13',

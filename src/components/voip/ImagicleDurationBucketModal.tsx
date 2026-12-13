@@ -252,7 +252,7 @@ export function buildDurationBucketHtmlReport(params: {
     .map(
       (c) => `
       <tr>
-        <td>${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
+        <td>${escapeHtml(formatDateTime(c.startedAtMs || c.startedAt, isEn, tz, tzOffset))}</td>
         <td><strong>${escapeHtml(c.callerName || c.callerNumber)}</strong> <span class="mono">(${escapeHtml(c.callerNumber)})</span></td>
         <td><strong>${escapeHtml(c.calleeName || c.calleeNumber)}</strong> <span class="mono">(${escapeHtml(c.calleeNumber)})</span></td>
         <td>${escapeHtml(c.direction)}</td>
@@ -558,7 +558,7 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
         isEn ? 'Status' : 'وضعیت',
       ],
       ...filteredCalls.slice(0, 1500).map((c) => [
-        formatDateTime(c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
+        formatDateTime(c.startedAtMs || c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
         `${c.callerName ? `${c.callerName} ` : ''}(${c.callerNumber})`,
         `${c.calleeName ? `${c.calleeName} ` : ''}(${c.calleeNumber})`,
         c.direction,
@@ -1149,7 +1149,7 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
                             >
                               <td className={`py-2 px-3 whitespace-nowrap ${mutedCls}`}>
                                 {formatDateTime(
-                                  c.startedAt,
+                                  c.startedAtMs || c.startedAt,
                                   isEn,
                                   detail?.serverTimeZone,
                                   detail?.serverUtcOffsetMinutes

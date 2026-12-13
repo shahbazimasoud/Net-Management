@@ -1643,9 +1643,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     const useLocalBuckets =
       !snapshot.isSummaryOnly &&
       sourceCalls.length > 0 &&
-      (sourceCalls.length >= snapshot.summary.totalCalls ||
-        (snapshot.summary.totalCalls > 0 &&
-          (!snapshot.summary.peakHour || snapshot.summary.peakHour.hour === 0)));
+      (sourceCalls.length >= snapshot.summary.totalCalls || !snapshot.summary.peakHour);
 
     if (useLocalBuckets) {
       const buckets = Array.from({ length: 24 }, (_, hour) => ({
@@ -4058,7 +4056,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     filteredCalls.slice(0, 200).map((c: ImagicleCallRecord) => (
                       <tr key={c.id} className={isLightMode ? 'hover:bg-slate-50' : 'hover:bg-white/5'}>
                         <td className="py-2 font-mono tabular-nums whitespace-nowrap">
-                          {formatDateTime(c.startedAt, isEn, panelTz, panelTzOffset)}
+                          {formatDateTime(c.startedAtMs || c.startedAt, isEn, panelTz, panelTzOffset)}
                         </td>
                         <td className="py-2 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5 font-medium">
@@ -4636,7 +4634,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                                 <tr key={c.id}>
                                   <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
                                     {formatDateTime(
-                                      c.startedAt,
+                                      c.startedAtMs || c.startedAt,
                                       isEn,
                                       userDetail.serverTimeZone ?? panelTz,
                                       userDetail.serverUtcOffsetMinutes ?? panelTzOffset

@@ -78,6 +78,7 @@ const HelpDeskSwitchLocatorView = lazyWithRetry(() => import('./components/HelpD
 const HelpDeskFortigateView = lazyWithRetry(() => import('./components/HelpDeskFortigateView'), 'HelpDeskFortigateView');
 const HelpDeskFortigateMonitorView = lazyWithRetry(() => import('./components/HelpDeskFortigateMonitorView'), 'HelpDeskFortigateMonitorView');
 const ManageEngineSdpView = lazyWithRetry(() => import('./components/ManageEngineSdpView'), 'ManageEngineSdpView');
+const ManageEngineSdpReportsView = lazyWithRetry(() => import('./components/ManageEngineSdpReportsView'), 'ManageEngineSdpReportsView');
 const ManageEngineAssetsView = lazyWithRetry(() => import('./components/ManageEngineAssetsView'), 'ManageEngineAssetsView');
 const VoipImagicleView = lazyWithRetry(() => import('./components/VoipImagicleView'), 'VoipImagicleView');
 const IpSubnetModal = lazyWithRetry(() => import('./components/tools/IpSubnetModal'), 'IpSubnetModal');
@@ -200,6 +201,7 @@ const TAB_PRELOADERS: Partial<Record<ActiveTab, () => Promise<any>>> = {
   'helpdesk-fortigate': () => HelpDeskFortigateView.preload(),
   'helpdesk-fortigate-monitor': () => HelpDeskFortigateMonitorView.preload(),
   'manageengine-sdp': () => ManageEngineSdpView.preload(),
+  'manageengine-sdp-reports': () => ManageEngineSdpReportsView.preload(),
   'manageengine-assets': () => ManageEngineAssetsView.preload(),
   'voip-imagicle': () => VoipImagicleView.preload(),
   settings: () => GeneralSettingsView.preload(),
@@ -653,6 +655,7 @@ export default function App() {
         'helpdesk-fortigate',
         'helpdesk-fortigate-monitor',
         'manageengine-sdp',
+        'manageengine-sdp-reports',
         'manageengine-assets',
         'ports',
         'scanner',
@@ -2870,6 +2873,43 @@ export default function App() {
                 currentUser={user}
                 onNavigateToApiSettings={
                   isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToReports={
+                  isTabAllowed('manageengine-sdp-reports', effectivePolicy, user)
+                    ? () => setActiveTab('manageengine-sdp-reports')
+                    : undefined
+                }
+                onNavigateToHelpdeskUsers={
+                  isTabAllowed('helpdesk-users', effectivePolicy, user)
+                    ? () => setActiveTab('helpdesk-users')
+                    : undefined
+                }
+                onInvestigateAdUser={
+                  isTabAllowed('helpdesk-ad-investigator', effectivePolicy, user)
+                    ? (username) => {
+                        setActiveTab('helpdesk-ad-investigator');
+                        handoffAndInvestigateFromAdAudit(username);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+
+          {shouldKeepTabMounted('manageengine-sdp-reports') && (
+            <div className={activeTab === 'manageengine-sdp-reports' ? 'contents' : 'hidden'}>
+              <ManageEngineSdpReportsView
+                isLightMode={isLightMode}
+                isEn={isEn}
+                effectivePolicy={effectivePolicy}
+                currentUser={user}
+                onNavigateToApiSettings={
+                  isSuperAdmin ? () => setActiveTab('general-settings') : undefined
+                }
+                onNavigateToTicketing={
+                  isTabAllowed('manageengine-sdp', effectivePolicy, user)
+                    ? () => setActiveTab('manageengine-sdp')
+                    : undefined
                 }
                 onNavigateToHelpdeskUsers={
                   isTabAllowed('helpdesk-users', effectivePolicy, user)
