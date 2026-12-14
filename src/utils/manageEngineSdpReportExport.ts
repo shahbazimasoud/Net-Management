@@ -233,6 +233,46 @@ export function buildSdpTicketsReportHtml(
     </tr>
   `;
 
+  const timeHoldRows =
+    report.selectedTechnicians.length > 0
+      ? report.selectedTechnicianMetrics
+      : report.technicianMetrics.filter((t) => !t.isUnassigned);
+  const thSum = timeHoldRows.reduce(
+    (acc, t) => {
+      const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+      const sMs = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
+      const hMs = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
+      const totMs = t.totalCombinedMs ?? sMs + hMs;
+      acc.refs += refCnt;
+      acc.spentMs += sMs;
+      acc.holdMs += hMs;
+      acc.totalMs += totMs;
+      return acc;
+    },
+    { refs: 0, spentMs: 0, holdMs: 0, totalMs: 0 }
+  );
+  const renderTimeHoldRow = (t: SdpReportTechnicianMetric) => {
+    const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+    const spentMin = t.totalSpentMinutes ?? 0;
+    const holdMin = t.totalHoldMinutes ?? 0;
+    const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+    return `
+      <tr>
+        <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
+        <td>${escapeHtml(t.department && t.department !== '-' ? t.department : '—')}</td>
+        <td class="num"><strong>${fmtNum(refCnt, isEn)}</strong></td>
+        <td class="num">${fmtNum(spentMin, isEn, 2)}</td>
+        <td class="num">${fmtNum(holdMin, isEn, 2)}</td>
+        <td class="num"><strong>${fmtNum(totMin, isEn, 2)}</strong></td>
+        <td class="num">${fmtNum(t.avgSpentMinutes ?? 0, isEn, 2)}</td>
+        <td class="num">${fmtNum(t.avgHoldMinutes ?? 0, isEn, 2)}</td>
+        <td class="num"><strong>${fmtNum(t.avgTotalMinutes ?? 0, isEn, 2)}</strong></td>
+        <td class="num">${fmtNum(t.avgTotalHours ?? 0, isEn, 2)}</td>
+        <td class="num">${fmtNum(t.avgTotalDays ?? 0, isEn, 3)}</td>
+      </tr>
+    `;
+  };
+
   const renderTopTimeRow = (tk: SdpReportTicketMetric) => `
     <tr>
       <td class="mono">#${escapeHtml(tk.displayId)}</td>
@@ -516,6 +556,49 @@ export function buildSdpTicketsReportHtml(
     </div>
 
     <div class="section">
+      <h2>${isEn ? 'Technician Referrals, Spent Time & On-Hold Breakdown' : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>${isEn ? 'Technician Name' : 'اسم کارشناس'}</th>
+            <th>${isEn ? 'Unit / Dept' : 'واحد کارشناس'}</th>
+            <th class="num">${isEn ? 'Referrals' : 'تعداد ارجاع'}</th>
+            <th class="num">${isEn ? 'Total Spent (min)' : 'مجموع دقایق صرف شده'}</th>
+            <th class="num">${isEn ? 'Total Hold (min)' : 'مجموع دقایق hold شده'}</th>
+            <th class="num">${isEn ? 'Total All (min)' : 'مجموع دقایق کل'}</th>
+            <th class="num">${isEn ? 'Avg Spent (min)' : 'میانگین دقایق صرف شده'}</th>
+            <th class="num">${isEn ? 'Avg Hold (min)' : 'میانگین دقایق hold شده'}</th>
+            <th class="num">${isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}</th>
+            <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
+            <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${timeHoldRows.map(renderTimeHoldRow).join('')}
+        </tbody>
+        ${
+          timeHoldRows.length > 0
+            ? `<tfoot>
+                <tr style="background:#f1f5f9;font-weight:700;">
+                  <td>${isEn ? 'Total / Weighted Avg' : 'جمع کل / میانگین وزنی'}</td>
+                  <td>${fmtNum(timeHoldRows.length, isEn)} ${isEn ? 'staff' : 'نفر'}</td>
+                  <td class="num">${fmtNum(thSum.refs, isEn)}</td>
+                  <td class="num">${fmtNum(thSum.spentMs / 60000, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.holdMs / 60000, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.totalMs / 60000, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.spentMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.holdMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
+                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
+                </tr>
+              </tfoot>`
+            : ''
+        }
+      </table>
+    </div>
+
+    <div class="section">
       <h2>${isEn ? `Ticket Tags & Access Tracking Share (${report.tagMetrics.length} Tags)` : `تگ‌های تیکت و درصد فراوانی (${fmtNum(report.tagMetrics.length, isEn)} تگ · ${fmtNum(report.summary.taggedTicketsPct, isEn, 1)}٪ تیکت‌ها)`}</h2>
       ${
         report.tagMetrics.length === 0
@@ -738,6 +821,46 @@ export function downloadSdpTicketsReportCsv(
       `${t.dissatisfiedPct}%`,
       t.dissatisfiedTicketIds.map((id) => `#${id}`).join('; '),
     ]);
+  }
+
+  const csvTimeHoldRows =
+    report.selectedTechnicians.length > 0
+      ? report.selectedTechnicianMetrics
+      : report.technicianMetrics.filter((t) => !t.isUnassigned);
+  if (csvTimeHoldRows.length > 0) {
+    rows.push([]);
+    rows.push([
+      isEn ? 'Technician Name' : 'اسم کارشناس',
+      isEn ? 'Unit / Department' : 'واحد کارشناس',
+      isEn ? 'Referrals' : 'تعداد ارجاع',
+      isEn ? 'Total Spent (min)' : 'مجموع دقایق صرف شده',
+      isEn ? 'Total Hold (min)' : 'مجموع دقایق hold شده',
+      isEn ? 'Total All (min)' : 'مجموع دقایق کل',
+      isEn ? 'Avg Spent (min)' : 'میانگین دقایق صرف شده',
+      isEn ? 'Avg Hold (min)' : 'میانگین دقایق hold شده',
+      isEn ? 'Avg Total (min)' : 'میانگین دقایق کل',
+      isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل',
+      isEn ? 'Avg Total (day)' : 'میانگین روز های کل',
+    ]);
+    for (const t of csvTimeHoldRows) {
+      const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+      const spentMin = t.totalSpentMinutes ?? 0;
+      const holdMin = t.totalHoldMinutes ?? 0;
+      const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+      rows.push([
+        t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName,
+        t.department && t.department !== '-' ? t.department : '—',
+        String(refCnt),
+        String(spentMin),
+        String(holdMin),
+        String(totMin),
+        String(t.avgSpentMinutes ?? 0),
+        String(t.avgHoldMinutes ?? 0),
+        String(t.avgTotalMinutes ?? 0),
+        String(t.avgTotalHours ?? 0),
+        String(t.avgTotalDays ?? 0),
+      ]);
+    }
   }
 
   if (report.tagMetrics.length > 0) {

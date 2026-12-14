@@ -10771,8 +10771,21 @@ export interface SdpNamedOption {
   name: string;
   color?: string;
   email?: string;
+  department?: string;
+  supportGroups?: string[];
   isClosed?: boolean;
   bucket?: SdpStatusBucket;
+}
+
+export interface SdpTechnicianDirectoryEntry {
+  id: string;
+  name: string;
+  email?: string;
+  department?: string;
+  supportGroups?: string[];
+  jobTitle?: string;
+  site?: string;
+  loginName?: string;
 }
 
 export type SdpApprovalState =
@@ -11128,7 +11141,10 @@ export interface SdpReportTicketMetric {
   worklogEntriesCount: number;
   worklogTimeMs: number;
   timeElapsedMs: number | null;
+  onHoldTimeMs: number | null;
   effectiveTimeSpentMs: number;
+  spentTimeMs: number;
+  totalCombinedTimeMs: number;
   isReopened: boolean;
   reopenedCount: number;
   tags: string[];
@@ -11170,8 +11186,10 @@ export interface SdpReportTechnicianMetric {
   technicianId: string;
   technicianName: string;
   email: string;
+  department: string;
   isUnassigned: boolean;
   totalTickets: number;
+  referralCount: number;
   sharePct: number;
   resolvedCount: number;
   resolutionRatePct: number;
@@ -11186,6 +11204,17 @@ export interface SdpReportTechnicianMetric {
   totalWorklogEntries: number;
   totalWorklogTimeMs: number;
   totalEffectiveTimeMs: number;
+  totalSpentMs: number;
+  totalHoldMs: number;
+  totalCombinedMs: number;
+  totalSpentMinutes: number;
+  totalHoldMinutes: number;
+  totalMinutes: number;
+  avgSpentMinutes: number;
+  avgHoldMinutes: number;
+  avgTotalMinutes: number;
+  avgTotalHours: number;
+  avgTotalDays: number;
   ticketsWithWorklogCount: number;
   selfLoggedDistinctTicketsCount?: number;
   worklogCoveragePct: number;

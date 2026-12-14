@@ -30,6 +30,7 @@ import {
   SdpTicketsReportPayload,
   SdpDepartmentInvolvementReportPayload,
   SdpUserDirectoryEntry,
+  SdpTechnicianDirectoryEntry,
   SdpUserTicketHistoryPayload,
   SslCertificateItem,
   SslCertificatesSummary,
@@ -16115,6 +16116,27 @@ export async function fetchManageEngineSdpRequesterDirectory(params: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus requester directory');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpTechnicianDirectory(params: {
+  connectorId: string;
+  forceRefresh?: boolean;
+}): Promise<{ success: boolean; technicians: SdpTechnicianDirectoryEntry[] }> {
+  const qs = new URLSearchParams();
+  qs.set('connectorId', params.connectorId);
+  if (params.forceRefresh) qs.set('forceRefresh', '1');
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/technicians?${qs.toString()}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus technician directory');
   }
   return res.json();
 }

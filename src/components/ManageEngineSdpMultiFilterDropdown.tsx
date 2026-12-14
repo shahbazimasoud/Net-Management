@@ -147,10 +147,24 @@ export const ManageEngineSdpMultiFilterDropdown: React.FC<
           >
             <button
               type="button"
-              onClick={() => onChange(options.map((o) => o.value))}
+              onClick={() => {
+                if (query.trim()) {
+                  const nextSet = new Set(selectedValues);
+                  for (const o of filteredOpts) nextSet.add(o.value);
+                  onChange(Array.from(nextSet));
+                } else {
+                  onChange(options.map((o) => o.value));
+                }
+              }}
               className="text-teal-500 hover:text-teal-400 font-medium cursor-pointer"
             >
-              {isEn ? 'Select All' : 'انتخاب همه'}
+              {query.trim()
+                ? isEn
+                  ? `Select Filtered (${filteredOpts.length})`
+                  : `انتخاب فیلترشده‌ها (${filteredOpts.length.toLocaleString('fa-IR')})`
+                : isEn
+                ? `Select All (${options.length})`
+                : `انتخاب همه (${options.length.toLocaleString('fa-IR')})`}
             </button>
             <button
               type="button"

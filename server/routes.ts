@@ -821,6 +821,7 @@ import {
   fetchSdpTicketsReport,
   fetchSdpDepartmentInvolvementReport,
   fetchSdpRequesterDirectory,
+  fetchSdpTechnicianDirectory,
   fetchSdpUserTicketHistory,
   updateSdpTicket,
   replyOrNoteSdpTicket,
@@ -33974,6 +33975,53 @@ apiRouter.get(
           err instanceof SdpApiServiceError
             ? err.errorFa
             : errMsg || 'خطا در دریافت لیست کاربران درخواست‌کننده از ManageEngine SDP',
+      });
+    }
+  }
+);
+
+apiRouter.get(
+  '/manageengine-sdp/technicians',
+  async (req: Request, res: Response) => {
+    try {
+      const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+      if (!auth.ok) {
+        return sendHelpdeskAuthFailure(res, auth);
+      }
+      let connectorId = String(req.query.connectorId || '').trim();
+      if (!connectorId) {
+        const list = await listAvailableSdpConnectors();
+        if (list.length === 0) {
+          const msg =
+            'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+          return res.status(404).json({
+            success: false,
+            code: 'NO_SDP_CONNECTOR',
+            error: msg,
+            error_en: msg,
+            errorFa:
+              'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+          });
+        }
+        connectorId = list[0].id;
+      }
+      const forceRefresh =
+        String(req.query.forceRefresh || '').trim().toLowerCase() === 'true' ||
+        String(req.query.forceRefresh || '').trim() === '1';
+      const technicians = await fetchSdpTechnicianDirectory({ connectorId, forceRefresh });
+      return res.json({ success: true, technicians });
+    } catch (err: any) {
+      const status = err instanceof SdpApiServiceError ? err.status : 500;
+      const errMsg =
+        String(err?.message || '').trim() || 'Failed to load SDP technician directory';
+      return res.status(status).json({
+        success: false,
+        error: errMsg,
+        error_en: errMsg,
+        errorFa:
+          err instanceof SdpApiServiceError
+            ? err.errorFa
+            : errMsg || 'خطا در دریافت لیست کامل کارشناسان از ManageEngine SDP',
       });
     }
   }

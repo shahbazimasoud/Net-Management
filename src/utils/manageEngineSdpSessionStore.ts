@@ -5,6 +5,7 @@ import {
   SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
   SdpReportDraftConfig,
+  SdpTechnicianDirectoryEntry,
   SdpTicketsReportPayload,
   SdpUserDirectoryEntry,
   SdpUserTicketHistoryPayload,
@@ -85,6 +86,7 @@ export interface ManageEngineSdpSessionBucket {
   pageSize: number;
   userHistoryByConnector: Record<string, SdpUserHistoryConnectorSessionState>;
   requesterDirectoryByConnector: Record<string, SdpUserDirectoryEntry[]>;
+  technicianDirectoryByConnector: Record<string, SdpTechnicianDirectoryEntry[]>;
   deptInvolvementUi: SdpDeptInvolvementUiSessionState;
 }
 
@@ -128,6 +130,7 @@ export function getManageEngineSdpSessionBucket(userKey: string): ManageEngineSd
     pageSize: 25,
     userHistoryByConnector: {},
     requesterDirectoryByConnector: {},
+    technicianDirectoryByConnector: {},
     deptInvolvementUi: {
       selectedTechNames: [],
       selectedDepartments: [],

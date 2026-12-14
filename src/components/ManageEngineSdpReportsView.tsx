@@ -17,6 +17,7 @@ import {
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
   fetchManageEngineSdpRequesterDirectory,
+  fetchManageEngineSdpTechnicianDirectory,
   fetchManageEngineSdpTicketsReport,
   saveManageEngineSdpPreferences,
 } from '../services/api';
@@ -26,8 +27,10 @@ import {
   ManageEngineSdpUserPreferences,
   SdpConnectorSummary,
   SdpDepartmentInvolvementReportPayload,
+  SdpNamedOption,
   SdpOverviewPayload,
   SdpReportDraftConfig,
+  SdpTechnicianDirectoryEntry,
   SdpTicketItem,
   SdpTicketsReportPayload,
   SdpUserDirectoryEntry,
@@ -155,6 +158,8 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
   );
   const [requesterDirectory, setRequesterDirectory] = useState<SdpUserDirectoryEntry[]>([]);
   const [requesterDirLoading, setRequesterDirLoading] = useState(false);
+  const [technicianDirectory, setTechnicianDirectory] = useState<SdpTechnicianDirectoryEntry[]>([]);
+  const [technicianDirLoading, setTechnicianDirLoading] = useState(false);
   const reportRequestSeqRef = useRef(0);
 
   // Department Involvement & Top Requesters Tab State
@@ -421,6 +426,40 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       cancelled = true;
     };
   }, [reportsTab, connectorsLoading, activeConnectorId, sessionBucket]);
+
+  // Fetch FULL Technician Directory (all SDP technicians across pages & cached records) when viewing Report tab
+  const loadTechnicianDirectory = useCallback(
+    async (forceRefresh = false) => {
+      if (!activeConnectorId) return;
+      if (!forceRefresh) {
+        const cached = sessionBucket.technicianDirectoryByConnector[activeConnectorId];
+        if (cached && cached.length > 0) {
+          setTechnicianDirectory(cached);
+          return;
+        }
+      }
+      setTechnicianDirLoading(true);
+      try {
+        const res = await fetchManageEngineSdpTechnicianDirectory({
+          connectorId: activeConnectorId,
+          forceRefresh,
+        });
+        const list = Array.isArray(res.technicians) ? res.technicians : [];
+        sessionBucket.technicianDirectoryByConnector[activeConnectorId] = list;
+        setTechnicianDirectory(list);
+      } catch {
+        // Non-fatal: overview.facets.technicians & reportData.technicianMetrics remain available
+      } finally {
+        setTechnicianDirLoading(false);
+      }
+    },
+    [activeConnectorId, sessionBucket]
+  );
+
+  useEffect(() => {
+    if (reportsTab !== 'report' || connectorsLoading || !activeConnectorId) return;
+    void loadTechnicianDirectory(false);
+  }, [reportsTab, connectorsLoading, activeConnectorId, loadTechnicianDirectory]);
 
   const reportQueryKey = useMemo(() => {
     const f = reportDraftConfig;
@@ -722,6 +761,82 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
     });
   }, [overview, requesterDirectory]);
 
+  // Merge FULL SDP technician directory + overview facets + report metrics + draft selections
+  const reportTechnicianOptions: SdpNamedOption[] = useMemo(() => {
+    const byKey = new Map<string, SdpNamedOption>();
+    const canon = (raw: string) =>
+      String(raw || '')
+        .normalize('NFKC')
+        .replace(/[\u200c\u200f\u200e\u00a0]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    const upsert = (entry: SdpNamedOption) => {
+      const name = String(entry.name || '').trim();
+      if (!name || name === '-' || entry.id === '__unassigned__' || name === '__unassigned__') {
+        return;
+      }
+      const key = canon(name);
+      if (!key) return;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, {
+          id: String(entry.id || name),
+          name,
+          email: entry.email,
+          department: entry.department,
+          supportGroups: entry.supportGroups,
+        });
+      } else {
+        const groups = Array.from(
+          new Set([...(existing.supportGroups || []), ...(entry.supportGroups || [])].filter(Boolean))
+        );
+        byKey.set(key, {
+          id: existing.id === existing.name && entry.id && entry.id !== entry.name ? String(entry.id) : existing.id,
+          name: existing.name.length >= name.length ? existing.name : name,
+          email: existing.email || entry.email,
+          department: existing.department || entry.department,
+          supportGroups: groups.length > 0 ? groups : undefined,
+        });
+      }
+    };
+
+    for (const t of technicianDirectory) {
+      upsert({
+        id: t.id || t.name,
+        name: t.name,
+        email: t.email,
+        department: t.department,
+        supportGroups: t.supportGroups,
+      });
+    }
+    for (const t of overview?.facets.technicians || []) {
+      upsert(t);
+    }
+    for (const tm of reportData?.technicianMetrics || []) {
+      if (tm.isUnassigned) continue;
+      upsert({
+        id: tm.technicianId,
+        name: tm.technicianName,
+        email: tm.email,
+        department: tm.department && tm.department !== '—' ? tm.department : undefined,
+      });
+    }
+    for (const sel of reportDraftConfig.technicians || []) {
+      if (sel && sel !== '__unassigned__') {
+        upsert({ id: sel, name: sel });
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [
+    technicianDirectory,
+    overview?.facets.technicians,
+    reportData?.technicianMetrics,
+    reportDraftConfig.technicians,
+  ]);
+
   if (!canAccessView) {
     return (
       <div
@@ -851,6 +966,7 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
               type="button"
               onClick={() => {
                 void loadOverviewFacets(true);
+                void loadTechnicianDirectory(true);
                 if (reportsTab === 'report' && reportData) {
                   void loadReport(true);
                 } else if (reportsTab === 'involvement') {
@@ -1056,7 +1172,8 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
                 }))
               }
               hasUnappliedChanges={hasUnappliedReportChanges}
-              technicianOptions={overview?.facets.technicians || []}
+              technicianOptions={reportTechnicianOptions}
+              techniciansLoading={technicianDirLoading}
               statusOptions={statusFilterOptions}
               priorityOptions={priorityFilterOptions}
               groupOptions={groupFilterOptions}

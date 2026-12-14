@@ -59,6 +59,7 @@ interface ManageEngineSdpReportTabProps {
   onSyncFromQueueFilters: () => void;
   hasUnappliedChanges: boolean;
   technicianOptions: SdpNamedOption[];
+  techniciansLoading?: boolean;
   statusOptions: SdpMultiFilterOption[];
   priorityOptions: SdpMultiFilterOption[];
   groupOptions: SdpMultiFilterOption[];
@@ -449,6 +450,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   onSyncFromQueueFilters,
   hasUnappliedChanges,
   technicianOptions,
+  techniciansLoading = false,
   statusOptions,
   priorityOptions,
   groupOptions,
@@ -504,6 +506,11 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
       ...nonUnassignedTechs.map((t) => ({
         value: t.name,
         label: t.name,
+        subLabel:
+          t.department ||
+          t.supportGroups?.[0] ||
+          t.email ||
+          undefined,
       })),
     ];
     return opts;
@@ -512,7 +519,13 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const filteredQuickTechs = useMemo(() => {
     const q = techQuickSearch.trim().toLowerCase();
     if (!q) return nonUnassignedTechs;
-    return nonUnassignedTechs.filter((t) => t.name.toLowerCase().includes(q));
+    return nonUnassignedTechs.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        (t.department && t.department.toLowerCase().includes(q)) ||
+        (t.email && t.email.toLowerCase().includes(q)) ||
+        (t.supportGroups && t.supportGroups.some((g) => g.toLowerCase().includes(q)))
+    );
   }, [nonUnassignedTechs, techQuickSearch]);
 
   const activeDraftFilterCount = useMemo(() => {
@@ -1185,6 +1198,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               isLightMode={isLightMode}
               isEn={isEn}
               searchable
+              loading={techniciansLoading && nonUnassignedTechs.length === 0}
             />
 
             <ManageEngineSdpMultiFilterDropdown
@@ -1288,17 +1302,51 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             </button>
           </div>
 
-          {/* Row 4: Quick Multi-Technician Picker Strip */}
-          {nonUnassignedTechs.length > 0 && (
-            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
+          {/* Row 4: Quick Multi-Technician Checkbox Picker Strip */}
+          {(nonUnassignedTechs.length > 0 || techniciansLoading) && (
+            <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
                   <span className={`font-semibold ${textPrimary}`}>
                     {isEn
-                      ? 'Quick Technician Picker (Select 1 or more to focus/compare):'
-                      : 'انتخاب سریع یک یا چند کارشناس ICT (با انتخاب ۲+ نفر حالت مقایسه‌ای فعال می‌شود):'}
+                      ? 'Technicians Checklist (Check 1 or more to focus/compare):'
+                      : 'انتخاب کارشناسان ICT با تیک (یک یا چند کارشناس را تیک بزنید):'}
                   </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums ${
+                      isLightMode
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {fmt(draftConfig.technicians.filter((x) => x !== '__unassigned__').length)} / {fmt(nonUnassignedTechs.length)}
+                  </span>
+                  {techniciansLoading && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-teal-500">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>{isEn ? 'Syncing all SDP technicians...' : 'در حال دریافت لیست کامل کارشناسان...'}</span>
+                    </span>
+                  )}
+                  {nonUnassignedTechs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const visibleNames = filteredQuickTechs.map((t) => t.name);
+                        const merged = Array.from(new Set([...draftConfig.technicians, ...visibleNames]));
+                        onChangeDraftConfig({ technicians: merged });
+                      }}
+                      className="text-[11px] font-semibold text-teal-500 hover:underline cursor-pointer"
+                    >
+                      {techQuickSearch.trim()
+                        ? isEn
+                          ? `Check Filtered (${filteredQuickTechs.length})`
+                          : `تیک همه فیلترشده‌ها (${fmt(filteredQuickTechs.length)})`
+                        : isEn
+                        ? 'Check All'
+                        : 'تیک همه'}
+                    </button>
+                  )}
                   {draftConfig.technicians.length > 0 && (
                     <button
                       type="button"
@@ -1306,7 +1354,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      <span>{isEn ? 'All Technicians' : 'نمایش همه'}</span>
+                      <span>{isEn ? 'Clear Selection' : 'حذف تیک‌ها'}</span>
                     </button>
                   )}
                 </div>
@@ -1321,7 +1369,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     type="text"
                     value={techQuickSearch}
                     onChange={(e) => setTechQuickSearch(e.target.value)}
-                    placeholder={isEn ? 'Filter technicians...' : 'فیلتر لیست کارشناسان...'}
+                    placeholder={isEn ? 'Filter technicians or unit...' : 'جستجوی نام یا واحد کارشناس...'}
                     className={`py-1 rounded-md text-[11px] ${
                       isEn ? 'pl-7 pr-2' : 'pr-7 pl-2'
                     } ${inputCls}`}
@@ -1329,27 +1377,54 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
-                {filteredQuickTechs.map((t) => {
-                  const active = draftConfig.technicians.includes(t.name);
-                  return (
-                    <button
-                      key={t.id || t.name}
-                      type="button"
-                      onClick={() => toggleDraftTechnician(t.name)}
-                      className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
-                        active
-                          ? 'bg-teal-600 text-white border-teal-600'
-                          : isLightMode
-                          ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-teal-500/50'
-                      }`}
-                    >
-                      {t.name}
-                    </button>
-                  );
-                })}
-              </div>
+              {filteredQuickTechs.length === 0 && !techniciansLoading ? (
+                <div className={`text-[11px] py-2 ${textMuted}`}>
+                  {isEn ? 'No technician matches your search.' : 'کارشناسی با این عبارت یافت نشد.'}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5 max-h-48 overflow-y-auto p-1 custom-scrollbar">
+                  {filteredQuickTechs.map((t) => {
+                    const active = draftConfig.technicians.includes(t.name);
+                    const subUnit = t.department || t.supportGroups?.[0] || '';
+                    return (
+                      <button
+                        key={t.id || t.name}
+                        type="button"
+                        onClick={() => toggleDraftTechnician(t.name)}
+                        aria-pressed={active}
+                        title={[t.name, subUnit, t.email].filter(Boolean).join(' · ')}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                          active
+                            ? isLightMode
+                              ? 'bg-teal-50 text-teal-800 border-teal-500 font-semibold shadow-2xs'
+                              : 'bg-teal-500/20 text-teal-200 border-teal-500 font-semibold'
+                            : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-teal-500/50'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition ${
+                            active
+                              ? 'bg-teal-600 border-teal-600 text-white'
+                              : isLightMode
+                              ? 'border-slate-300 bg-white'
+                              : 'border-slate-600 bg-slate-950'
+                          }`}
+                        >
+                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                        <span>{t.name}</span>
+                        {subUnit && (
+                          <span className={`text-[10px] ${active ? 'opacity-80' : textMuted}`}>
+                            ({subUnit})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1825,6 +1900,241 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               </div>
             </div>
           )}
+
+          {/* Selected Technicians Time Spent, On-Hold & Average Breakdown Table */}
+          {(() => {
+            const breakdownRows =
+              report.selectedTechnicians.length > 0
+                ? report.selectedTechnicianMetrics
+                : report.technicianMetrics.filter((t) => !t.isUnassigned);
+            let sumReferrals = 0;
+            let sumSpentMs = 0;
+            let sumHoldMs = 0;
+            let sumTotalMs = 0;
+            for (const row of breakdownRows) {
+              const refCnt = row.referralCount ?? row.totalTickets ?? 0;
+              const sMs = row.totalSpentMs ?? Math.round((row.totalSpentMinutes ?? 0) * 60_000);
+              const hMs = row.totalHoldMs ?? Math.round((row.totalHoldMinutes ?? 0) * 60_000);
+              const tMs = row.totalCombinedMs ?? sMs + hMs;
+              sumReferrals += refCnt;
+              sumSpentMs += sMs;
+              sumHoldMs += hMs;
+              sumTotalMs += tMs;
+            }
+            const r2 = (v: number) => Math.round(v * 100) / 100;
+            const r3 = (v: number) => Math.round(v * 1000) / 1000;
+            const totSpentMin = r2(sumSpentMs / 60_000);
+            const totHoldMin = r2(sumHoldMs / 60_000);
+            const totAllMin = r2(sumTotalMs / 60_000);
+            const avgSpentMin = sumReferrals > 0 ? r2(sumSpentMs / sumReferrals / 60_000) : 0;
+            const avgHoldMin = sumReferrals > 0 ? r2(sumHoldMs / sumReferrals / 60_000) : 0;
+            const avgTotalMin = sumReferrals > 0 ? r2(sumTotalMs / sumReferrals / 60_000) : 0;
+            const avgTotalHr = sumReferrals > 0 ? r2(sumTotalMs / sumReferrals / 3_600_000) : 0;
+            const avgTotalDay = sumReferrals > 0 ? r3(sumTotalMs / sumReferrals / 86_400_000) : 0;
+
+            return (
+              <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Timer className="w-4 h-4 text-teal-500 shrink-0" />
+                    <span className={`font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Technician Referrals, Spent Time & On-Hold Duration Breakdown'
+                        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}
+                    </span>
+                    <FieldInfoTooltip
+                      title={
+                        isEn
+                          ? 'Technician Time & Hold Breakdown'
+                          : 'محاسبه زمان صرف‌شده، Hold و میانگین‌ها'
+                      }
+                      whatIsIt={
+                        isEn
+                          ? 'Displays per-technician ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, and per-ticket averages in minutes, hours, and days strictly from ManageEngine ServiceDesk Plus ticket data.'
+                          : 'تعداد ارجاع (تیکت‌های منتسب به هر کارشناس)، مجموع دقایق صرف‌شده (تایم‌لاگ یا زمان فعال کار)، مجموع دقایق Hold (بر اساس فیلد/تاریخچه توقف تیکت)، جمع کل و میانگین‌های دقیقه‌ای، ساعتی و روزی را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
+                      }
+                      whyNeeded={
+                        isEn
+                          ? 'Helps distinguish actual active engineering time from waiting/on-hold time per technician and unit without mixing them up.'
+                          : 'به تفکیک زمان واقعی کار کارشناس از زمان انتظار (Hold) به ازای هر واحد و کارشناس کمک کرده و بهره‌وری و گلوگاه‌ها را شفاف می‌سازد.'
+                      }
+                      example={
+                        isEn
+                          ? 'Example: 10 referrals with 400 min spent + 200 min hold => Total 600 min, Avg Spent 40 min, Avg Hold 20 min, Avg Total 60 min (1.00 hr / 0.042 day).'
+                          : 'مثال: ۱۰ ارجاع با ۴۰۰ دقیقه صرف‌شده و ۲۰۰ دقیقه Hold ← کل ۶۰۰ دقیقه، میانگین صرف‌شده ۴۰ دقیقه، میانگین Hold ۲۰ دقیقه، میانگین کل ۶۰ دقیقه (۱ ساعت / ۰٫۰۴۲ روز).'
+                      }
+                      isEn={isEn}
+                      isLightMode={isLightMode}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span
+                      className={`px-2 py-0.5 rounded border font-medium ${
+                        report.selectedTechnicians.length > 0
+                          ? isLightMode
+                            ? 'bg-teal-50 border-teal-200 text-teal-700'
+                            : 'bg-teal-500/15 border-teal-500/35 text-teal-300'
+                          : isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-600'
+                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {report.selectedTechnicians.length > 0
+                        ? isEn
+                          ? `${fmt(breakdownRows.length)} selected`
+                          : `${fmt(breakdownRows.length)} کارشناس انتخاب‌شده`
+                        : isEn
+                        ? `All ${fmt(breakdownRows.length)} technicians (check above to filter)`
+                        : `همه کارشناسان (${fmt(breakdownRows.length)} نفر · برای فیلتر از بالا تیک بزنید)`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 z-10">
+                      <tr
+                        className={`border-b text-[11px] font-semibold ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-600'
+                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <th className="py-2.5 px-3 text-start whitespace-nowrap">
+                          {isEn ? 'Technician Name' : 'اسم کارشناس'}
+                        </th>
+                        <th className="py-2.5 px-3 text-start whitespace-nowrap">
+                          {isEn ? 'Unit / Department' : 'واحد کارشناس'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Referrals' : 'تعداد ارجاع'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Total Spent (min)' : 'مجموع دقایق صرف شده'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Total Hold (min)' : 'مجموع دقایق hold شده'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Total All (min)' : 'مجموع دقایق کل'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Avg Spent (min)' : 'میانگین دقایق صرف شده'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Avg Hold (min)' : 'میانگین دقایق hold شده'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}
+                        </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
+                      {breakdownRows.map((t) => {
+                        const refCount = t.referralCount ?? t.totalTickets ?? 0;
+                        const spentMin = t.totalSpentMinutes ?? 0;
+                        const holdMin = t.totalHoldMinutes ?? 0;
+                        const totMin = t.totalMinutes ?? r2(spentMin + holdMin);
+                        const aSpentMin = t.avgSpentMinutes ?? 0;
+                        const aHoldMin = t.avgHoldMinutes ?? 0;
+                        const aTotMin = t.avgTotalMinutes ?? 0;
+                        const aTotHr = t.avgTotalHours ?? 0;
+                        const aTotDay = t.avgTotalDays ?? 0;
+                        const unitLabel = t.department && t.department !== '-' ? t.department : '—';
+                        return (
+                          <tr
+                            key={`th-${t.technicianId}-${t.technicianName}`}
+                            className={isLightMode ? 'hover:bg-slate-50/90' : 'hover:bg-slate-800/35'}
+                          >
+                            <td className={`py-2.5 px-3 font-sans font-semibold whitespace-nowrap ${textPrimary}`}>
+                              <div>{t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName}</div>
+                              {t.email && (
+                                <div className={`text-[10px] font-mono font-normal ${textMuted}`}>
+                                  {t.email}
+                                </div>
+                              )}
+                            </td>
+                            <td className={`py-2.5 px-3 font-sans whitespace-nowrap ${unitLabel === '—' ? textMuted : textPrimary}`}>
+                              {unitLabel}
+                            </td>
+                            <td className={`py-2.5 px-3 text-end font-bold ${textPrimary}`}>
+                              {fmt(refCount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-end font-semibold text-teal-500">
+                              {fmt(spentMin, 2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-end font-semibold text-amber-500">
+                              {fmt(holdMin, 2)}
+                            </td>
+                            <td className={`py-2.5 px-3 text-end font-bold ${textPrimary}`}>
+                              {fmt(totMin, 2)}
+                            </td>
+                            <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
+                              {fmt(aSpentMin, 2)}
+                            </td>
+                            <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
+                              {fmt(aHoldMin, 2)}
+                            </td>
+                            <td className={`py-2.5 px-3 text-end font-semibold ${textPrimary}`}>
+                              {fmt(aTotMin, 2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-end font-semibold text-sky-500">
+                              {fmt(aTotHr, 2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-end font-semibold text-indigo-500">
+                              {fmt(aTotDay, 3)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {breakdownRows.length === 0 && (
+                        <tr>
+                          <td colSpan={11} className={`py-8 text-center font-sans ${textMuted}`}>
+                            {isEn
+                              ? 'No technicians matched the active filter criteria.'
+                              : 'کارشناسی برای نمایش در این فیلتر یافت نشد.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    {breakdownRows.length > 0 && (
+                      <tfoot className="sticky bottom-0 z-10">
+                        <tr
+                          className={`border-t-2 font-mono tabular-nums font-bold ${
+                            isLightMode
+                              ? 'bg-slate-100 border-slate-300 text-slate-900'
+                              : 'bg-slate-950 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 font-sans whitespace-nowrap">
+                            {isEn ? 'Total / Weighted Avg' : 'جمع کل / میانگین وزنی'}
+                          </td>
+                          <td className={`py-2.5 px-3 font-sans text-[11px] whitespace-nowrap ${textMuted}`}>
+                            {fmt(breakdownRows.length)} {isEn ? 'staff' : 'نفر'}
+                          </td>
+                          <td className="py-2.5 px-3 text-end">{fmt(sumReferrals)}</td>
+                          <td className="py-2.5 px-3 text-end text-teal-500">{fmt(totSpentMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end text-amber-500">{fmt(totHoldMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end">{fmt(totAllMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end">{fmt(avgSpentMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end">{fmt(avgHoldMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end">{fmt(avgTotalMin, 2)}</td>
+                          <td className="py-2.5 px-3 text-end text-sky-500">{fmt(avgTotalHr, 2)}</td>
+                          <td className="py-2.5 px-3 text-end text-indigo-500">{fmt(avgTotalDay, 3)}</td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Charts Grid: Daily + Hourly */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

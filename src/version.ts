@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.617.1';
+export const APP_VERSION = '1.618.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.618.0',
+    releaseDate: '2026-12-14',
+    type: 'minor',
+    title: 'تکمیل فهرست تمامی کارشناسان ManageEngine SDP و افزودن جدول جامع دقایق صرف‌شده، Hold و میانگین عملکرد کارشناسان',
+    title_en: 'Full ManageEngine SDP Technician Checklist & Per-Technician Spent/On-Hold Time Breakdown Table',
+    changes: [
+      'رفع ناقص بودن فهرست کارشناسان ICT در صفحه ریپورت ManageEngine SDP با پیاده‌سازی صفحه‌بندی کامل API (`/api/v3/technicians` و کاربران کارشناس) و ادغام با تیکت‌ها، کش PostgreSQL و دارایی‌ها در اندپوینت جدید `/api/manageengine-sdp/technicians` جهت نمایش و انتخاب تیکی همه کارشناسان.',
+      'ارتقای بخش انتخاب کارشناسان (دراپ‌داون و نوار چک‌باکس سریع) به چک‌باکس‌های مجزا همراه با شمارنده انتخاب/کل، نمایش واحد کارشناس، دکمه انتخاب همه/فیلترشده‌ها و جستجو روی نام، واحد و ایمیل.',
+      'افزودن جدول ۱۱ ستونه «ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان» شامل: اسم کارشناس، واحد کارشناس، تعداد ارجاع، مجموع دقایق صرف شده، مجموع دقایق hold شده، مجموع دقایق کل، میانگین دقایق صرف شده، میانگین دقایق hold شده، میانگین دقایق کل، میانگین ساعات کل و میانگین روز های کل به همراه ردیف جمع کل / میانگین وزنی و پشتیبانی کامل در خروجی‌های HTML/PDF و CSV.',
+    ],
+    changes_en: [
+      'Fixed incomplete ICT technician picker in ManageEngine SDP Reports by adding full multi-page fetching across `/api/v3/technicians`, technician user records, cached tickets, and asset custodians via `/api/manageengine-sdp/technicians` so every technician appears for checkbox selection.',
+      'Upgraded the technician checklist and multi-filter dropdown with explicit checkboxes, selected/total counters, department/unit sublabels, and filtered Select All / Clear actions.',
+      'Added the 11-column Technician Referrals, Spent Time & On-Hold Duration Breakdown table (Technician Name, Unit/Dept, Referrals, Total Spent Minutes, Total On-Hold Minutes, Total Minutes, Avg Spent Minutes, Avg On-Hold Minutes, Avg Total Minutes, Avg Total Hours, Avg Total Days) with weighted summary footer and full HTML/PDF/CSV export support.',
+    ],
+  },
   {
     version: '1.617.1',
     releaseDate: '2026-12-13',

@@ -41,6 +41,7 @@ import type {
   SdpReportTicketMetric,
   SdpReportTimeBucket,
   SdpSurveySentiment,
+  SdpTechnicianDirectoryEntry,
   SdpTicketsReportPayload,
   SdpTicketSyncProgress,
   SdpCompetitiveWidgetBaseData,
@@ -88,6 +89,8 @@ export interface SdpNamedOption {
   name: string;
   color?: string;
   email?: string;
+  department?: string;
+  supportGroups?: string[];
   isClosed?: boolean;
   bucket?: SdpStatusBucket;
 }
@@ -364,6 +367,14 @@ const catalogCache = new Map<
   }
 >();
 
+const technicianDirectoryCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    technicians: SdpTechnicianDirectoryEntry[];
+  }
+>();
+
 const assetsOverviewCache = new Map<
   string,
   {
@@ -392,6 +403,7 @@ const reportTicketEnrichCache = new Map<
     firstResponseAtMs: number | null;
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
+    onHoldTimeMs?: number | null;
     worklogEntriesCount: number;
     worklogTimeMs: number;
     worklogsByTech: Array<{ techName: string; techId: string; entries: number; durationMs: number }>;
@@ -572,6 +584,7 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
     ticketEnrichCache.clear();
     assetsOverviewCache.clear();
     catalogCache.clear();
+    technicianDirectoryCache.clear();
     reportRawRequestsCache.clear();
     reportTicketEnrichCache.clear();
     userTicketLifecycleCache.clear();
@@ -613,6 +626,7 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
     }
   }
   catalogCache.delete(connectorId);
+  technicianDirectoryCache.delete(connectorId);
 }
 
 export async function listAvailableSdpConnectors(): Promise<SdpConnectorSummary[]> {
@@ -1224,39 +1238,123 @@ function buildSdpInputQuery(listInfo: Record<string, any>): Record<string, strin
   };
 }
 
+function extractTechnicianDepartmentAndGroups(raw: any): {
+  department: string;
+  supportGroups: string[];
+} {
+  if (!raw || typeof raw !== 'object') return { department: '', supportGroups: [] };
+  let department =
+    extractSdpNamedValue(raw.department) ||
+    extractSdpNamedValue(raw.dept) ||
+    extractSdpNamedValue(raw.department_name) ||
+    extractSdpNamedValue(raw.org_unit) ||
+    '';
+
+  if (!department && Array.isArray(raw.associated_departments)) {
+    for (const ad of raw.associated_departments) {
+      const val = extractSdpNamedValue(ad?.department ?? ad);
+      if (val) {
+        department = val;
+        break;
+      }
+    }
+  }
+
+  const supportGroupsSet = new Set<string>();
+  const sgSources = [raw.support_groups, raw.groups, raw.associated_sites, raw.technician_groups];
+  for (const src of sgSources) {
+    if (!Array.isArray(src)) continue;
+    for (const g of src) {
+      const gName = extractSdpNamedValue(g?.group ?? g);
+      if (gName && gName !== '-') supportGroupsSet.add(gName);
+    }
+  }
+  return {
+    department,
+    supportGroups: Array.from(supportGroupsSet),
+  };
+}
+
 async function fetchSdpLookupList(
   connectorId: string,
   relativePath: string,
   collectionKey: string,
   rowCount = 200,
-  timeoutMs = 5500
+  timeoutMs = 5500,
+  maxPages = 15
 ): Promise<any[]> {
   try {
-    let resp = await invokeExternalApiConnector<any>(connectorId, {
-      method: 'GET',
-      relativePath,
-      query: buildSdpInputQuery({
-        row_count: rowCount,
-        start_index: 1,
-      }),
-      headers: {
-        Accept: SDP_ACCEPT_HEADER,
-      },
-      timeoutMs,
-    });
-    if ((!resp.ok || !Array.isArray(resp.data?.[collectionKey])) && (resp.httpCode === 400 || resp.httpCode === 404 || resp.httpCode === 406)) {
-      resp = await invokeExternalApiConnector<any>(connectorId, {
+    const collected: any[] = [];
+    const seenKeys = new Set<string>();
+    const deadlineAt = Date.now() + Math.max(timeoutMs * 2.5, timeoutMs + 3500);
+    let startIndex = 1;
+    let useInputData = true;
+
+    for (let page = 1; page <= maxPages; page++) {
+      const remainingMs = deadlineAt - Date.now();
+      if (page > 1 && remainingMs < 800) break;
+      const callTimeout = page === 1 ? timeoutMs : Math.min(timeoutMs, Math.max(1000, remainingMs - 100));
+
+      let resp = await invokeExternalApiConnector<any>(connectorId, {
         method: 'GET',
         relativePath,
+        ...(useInputData
+          ? {
+              query: buildSdpInputQuery({
+                row_count: rowCount,
+                start_index: startIndex,
+              }),
+            }
+          : {}),
         headers: {
           Accept: SDP_ACCEPT_HEADER,
         },
-        timeoutMs,
+        timeoutMs: callTimeout,
       });
+
+      if (
+        page === 1 &&
+        useInputData &&
+        (!resp.ok || !Array.isArray(resp.data?.[collectionKey])) &&
+        (resp.httpCode === 400 || resp.httpCode === 404 || resp.httpCode === 406)
+      ) {
+        useInputData = false;
+        resp = await invokeExternalApiConnector<any>(connectorId, {
+          method: 'GET',
+          relativePath,
+          headers: {
+            Accept: SDP_ACCEPT_HEADER,
+          },
+          timeoutMs: callTimeout,
+        });
+      }
+
+      if (!resp.ok || !resp.data) break;
+      const list = resp.data[collectionKey];
+      const pageRows = Array.isArray(list) ? list : [];
+      if (pageRows.length === 0) break;
+
+      let addedOnPage = 0;
+      for (const item of pageRows) {
+        const idStr = String(item?.id ?? item?.user_id ?? '').trim();
+        const nameStr = String(item?.name ?? item?.display_name ?? '').trim().toLowerCase();
+        const dedupeKey = idStr ? `id:${idStr}` : nameStr ? `name:${nameStr}` : `idx:${collected.length}`;
+        if (!seenKeys.has(dedupeKey)) {
+          seenKeys.add(dedupeKey);
+          collected.push(item);
+          addedOnPage++;
+        }
+      }
+
+      if (!useInputData || addedOnPage === 0) break;
+      const hasMoreFlag = resp.data?.list_info?.has_more_rows;
+      if (hasMoreFlag === false) break;
+      if (hasMoreFlag !== true && pageRows.length < Math.min(rowCount, 100)) break;
+
+      startIndex += pageRows.length;
     }
-    if (!resp.ok || !resp.data) return [];
-    const list = resp.data[collectionKey];
-    return Array.isArray(list) ? list : [];
+
+    return collected;
   } catch {
     return [];
   }
@@ -1280,24 +1378,23 @@ async function fetchSdpCatalogsCached(
       groups: cached.groups,
     };
   }
-  if (deadlineAt - Date.now() < 3000) {
-    return { techs: [], statuses: [], priorities: [], groups: [] };
-  }
+  // Never starve catalogs when prior ticket scans ran long: guarantee at least 4.5s window
+  const effectiveDeadline = Math.max(deadlineAt, Date.now() + 4500);
 
   // Query in gentle pairs of 2 instead of firing 5 concurrent sockets against SDP
-  const perCallTimeout = Math.min(5500, Math.max(2500, deadlineAt - Date.now() - 500));
+  const perCallTimeout = Math.min(6000, Math.max(2500, effectiveDeadline - Date.now() - 400));
   const [techs, statuses] = await Promise.all([
-    fetchSdpLookupList(connectorId, '/api/v3/technicians', 'technicians', 300, perCallTimeout),
-    fetchSdpLookupList(connectorId, '/api/v3/statuses', 'statuses', 100, perCallTimeout),
+    fetchSdpLookupList(connectorId, '/api/v3/technicians', 'technicians', 200, perCallTimeout, 15),
+    fetchSdpLookupList(connectorId, '/api/v3/statuses', 'statuses', 100, perCallTimeout, 5),
   ]);
 
   let priorities: any[] = [];
   let groups: any[] = [];
-  if (deadlineAt - Date.now() >= 2500) {
-    const secondTimeout = Math.min(5500, Math.max(2500, deadlineAt - Date.now() - 400));
+  if (effectiveDeadline - Date.now() >= 1800) {
+    const secondTimeout = Math.min(5500, Math.max(1800, effectiveDeadline - Date.now() - 300));
     [priorities, groups] = await Promise.all([
-      fetchSdpLookupList(connectorId, '/api/v3/priorities', 'priorities', 100, secondTimeout),
-      fetchSdpLookupList(connectorId, '/api/v3/groups', 'groups', 150, secondTimeout),
+      fetchSdpLookupList(connectorId, '/api/v3/priorities', 'priorities', 100, secondTimeout, 5),
+      fetchSdpLookupList(connectorId, '/api/v3/groups', 'groups', 150, secondTimeout, 8),
     ]);
   }
 
@@ -1311,6 +1408,263 @@ async function fetchSdpCatalogsCached(
     });
   }
   return { techs, statuses, priorities, groups };
+}
+
+export async function fetchSdpTechnicianDirectory(params: {
+  connectorId: string;
+  forceRefresh?: boolean;
+}): Promise<SdpTechnicianDirectoryEntry[]> {
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const now = Date.now();
+  const cached = technicianDirectoryCache.get(connector.id);
+  if (!params.forceRefresh && cached && cached.expiresAt > now) {
+    return cached.technicians;
+  }
+
+  const deadlineAt = now + 15_000;
+  const entriesByKey = new Map<string, SdpTechnicianDirectoryEntry>();
+  const idToKey = new Map<string, string>();
+  const emailToKey = new Map<string, string>();
+  const normToKey = new Map<string, string>();
+
+  const registerEntry = (cand: {
+    id?: string;
+    name?: string;
+    email?: string;
+    department?: string;
+    supportGroups?: string[];
+    jobTitle?: string;
+    site?: string;
+    loginName?: string;
+  }) => {
+    const cleanName = String(cand.name || '').trim();
+    const cleanId = String(cand.id || '').trim();
+    const cleanEmail = String(cand.email || '').trim();
+    if (!cleanName || /^(unassigned|none|-|null)$/i.test(cleanName)) return;
+    const norm = normalizeTechIdentityKey(cleanName);
+    if (!norm) return;
+
+    let key =
+      (cleanId && /^\d+$/.test(cleanId) ? idToKey.get(cleanId) : undefined) ||
+      (cleanEmail && cleanEmail.includes('@') ? emailToKey.get(cleanEmail.toLowerCase()) : undefined) ||
+      normToKey.get(norm);
+
+    if (!key) {
+      key = cleanId && /^\d+$/.test(cleanId) ? `id:${cleanId}` : `norm:${norm}`;
+    }
+
+    const existing = entriesByKey.get(key);
+    const mergedGroups = Array.from(
+      new Set([...(existing?.supportGroups || []), ...(cand.supportGroups || [])].filter(Boolean))
+    );
+    const preferCleanId =
+      existing?.id && /^\d+$/.test(existing.id)
+        ? existing.id
+        : cleanId || existing?.id || cleanName;
+
+    const merged: SdpTechnicianDirectoryEntry = {
+      id: preferCleanId,
+      name:
+        existing?.name && existing.name.length >= cleanName.length && !/^\d+$/.test(existing.name)
+          ? existing.name
+          : cleanName,
+      ...(existing?.email || cleanEmail ? { email: existing?.email || cleanEmail } : {}),
+      ...(existing?.department || cand.department
+        ? { department: existing?.department || cand.department }
+        : {}),
+      ...(mergedGroups.length > 0 ? { supportGroups: mergedGroups } : {}),
+      ...(existing?.jobTitle || cand.jobTitle ? { jobTitle: existing?.jobTitle || cand.jobTitle } : {}),
+      ...(existing?.site || cand.site ? { site: existing?.site || cand.site } : {}),
+      ...(existing?.loginName || cand.loginName
+        ? { loginName: existing?.loginName || cand.loginName }
+        : {}),
+    };
+    entriesByKey.set(key, merged);
+    if (cleanId && /^\d+$/.test(cleanId)) idToKey.set(cleanId, key);
+    if (merged.id && /^\d+$/.test(merged.id)) idToKey.set(merged.id, key);
+    if (merged.email && merged.email.includes('@')) emailToKey.set(merged.email.toLowerCase(), key);
+    normToKey.set(norm, key);
+  };
+
+  // 1) Primary catalog (/api/v3/technicians — full paginated sweep)
+  const catalogs = !params.forceRefresh
+    ? await fetchSdpCatalogsCached(connector.id, deadlineAt)
+    : {
+        techs: await fetchSdpLookupList(connector.id, '/api/v3/technicians', 'technicians', 200, 6000, 20),
+        statuses: [],
+        priorities: [],
+        groups: [],
+      };
+
+  for (const rt of catalogs.techs || []) {
+    const tName = String(
+      rt?.name ?? rt?.display_name ?? [rt?.first_name, rt?.last_name].filter(Boolean).join(' ') ?? ''
+    ).trim();
+    if (!tName) continue;
+    const { department, supportGroups } = extractTechnicianDepartmentAndGroups(rt);
+    registerEntry({
+      id: String(rt?.id ?? rt?.user_id ?? '').trim(),
+      name: tName,
+      email: String(rt?.email_id ?? rt?.email ?? '').trim(),
+      department,
+      supportGroups,
+      jobTitle: String(rt?.job_title ?? rt?.jobtitle ?? '').trim(),
+      site: extractSdpNamedValue(rt?.site),
+      loginName: String(rt?.login_name ?? rt?.user_name ?? '').trim(),
+    });
+  }
+
+  // 2) Secondary /api/v3/users?is_technician=true sweep (SDP frequently hides inactive/non-primary-site techs or omits department in /technicians)
+  if (deadlineAt - Date.now() > 2500) {
+    try {
+      const pageSize = 200;
+      let startIndex = 1;
+      for (let pg = 0; pg < 8; pg++) {
+        if (deadlineAt - Date.now() < 1500) break;
+        const uResp = await invokeExternalApiConnector<any>(connector.id, {
+          method: 'GET',
+          relativePath: '/api/v3/users',
+          query: buildSdpInputQuery({
+            row_count: pageSize,
+            start_index: startIndex,
+            search_criteria: {
+              field: 'is_technician',
+              condition: 'is',
+              value: 'true',
+            },
+          }),
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: Math.min(4500, Math.max(1400, deadlineAt - Date.now() - 300)),
+        }).catch(() => null);
+
+        if (!uResp?.ok || !Array.isArray(uResp.data?.users) || uResp.data.users.length === 0) break;
+        const rows: any[] = uResp.data.users;
+        // Guard against SDP builds that ignore search_criteria and return end-users too
+        const hasMixedNonTechs = rows.some((r) => r?.is_technician === false);
+        for (const r of rows) {
+          const isTechFlag =
+            r?.is_technician === true ||
+            String(r?.is_technician || '').toLowerCase() === 'true' ||
+            (!hasMixedNonTechs && rows.length <= 250);
+          if (!isTechFlag) continue;
+          const tName = String(
+            r?.name ?? r?.display_name ?? [r?.first_name, r?.last_name].filter(Boolean).join(' ') ?? ''
+          ).trim();
+          if (!tName) continue;
+          const { department, supportGroups } = extractTechnicianDepartmentAndGroups(r);
+          registerEntry({
+            id: String(r?.id ?? r?.user_id ?? '').trim(),
+            name: tName,
+            email: String(r?.email_id ?? r?.email ?? '').trim(),
+            department,
+            supportGroups,
+            jobTitle: String(r?.job_title ?? r?.jobtitle ?? '').trim(),
+            site: extractSdpNamedValue(r?.site),
+            loginName: String(r?.login_name ?? r?.user_name ?? '').trim(),
+          });
+        }
+        if (hasMixedNonTechs && pg === 0 && !uResp.data?.list_info?.has_more_rows) break;
+        const hasMore = Boolean(uResp.data?.list_info?.has_more_rows) || rows.length >= Math.min(pageSize, 100);
+        if (!hasMore) break;
+        startIndex += rows.length;
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  // 3) Supplement from PostgreSQL ticket cache (catches historical / reassigned technicians omitted from /technicians)
+  try {
+    const dbRes = await getManageEngineSdpTicketsCacheFromDb(connector.id, { limit: 10000 });
+    const dbTickets = Array.isArray(dbRes?.tickets) ? dbRes.tickets : [];
+    for (const rawTk of dbTickets) {
+      const normTk = normalizeSdpTicket(rawTk);
+      if (normTk.technician.isUnassigned || !normTk.technician.name) continue;
+      registerEntry({
+        id: normTk.technician.id,
+        name: normTk.technician.name,
+        email: normTk.technician.email || '',
+        supportGroups:
+          normTk.group.name && normTk.group.name !== '-' ? [normTk.group.name] : [],
+      });
+    }
+  } catch {
+    // Non-fatal DB supplement
+  }
+
+  // 4) Enrich missing departments / emails from cached requester/user directory + assets DB
+  const reqDirCached = requesterFullDirectoryCache.get(connector.id)?.users || [];
+  if (reqDirCached.length > 0) {
+    const reqById = new Map<string, SdpUserDirectoryEntry>();
+    const reqByEmail = new Map<string, SdpUserDirectoryEntry>();
+    const reqByNorm = new Map<string, SdpUserDirectoryEntry>();
+    for (const u of reqDirCached) {
+      if (u.id) reqById.set(u.id, u);
+      if (u.email) reqByEmail.set(u.email.toLowerCase(), u);
+      const nk = normalizeTechIdentityKey(u.name);
+      if (nk) reqByNorm.set(nk, u);
+    }
+    for (const entry of entriesByKey.values()) {
+      const match =
+        (entry.id && reqById.get(entry.id)) ||
+        (entry.email && reqByEmail.get(entry.email.toLowerCase())) ||
+        reqByNorm.get(normalizeTechIdentityKey(entry.name));
+      if (match) {
+        if (!entry.department && match.department) entry.department = match.department;
+        if (!entry.email && match.email) entry.email = match.email;
+        if (!entry.jobTitle && match.jobTitle) entry.jobTitle = match.jobTitle;
+        if (!entry.site && match.site) entry.site = match.site;
+      }
+    }
+  }
+
+  try {
+    const assetsDb = await getManageEngineAssetsOverviewFromDb({ connectorId: connector.id });
+    if (assetsDb?.assets) {
+      const astDeptById = new Map<string, string>();
+      const astDeptByEmail = new Map<string, string>();
+      const astDeptByNorm = new Map<string, string>();
+      for (const ast of assetsDb.assets) {
+        const dept = String(ast.assignedUser?.department || ast.department || '').trim();
+        if (!dept || dept === '-') continue;
+        const uid = String(ast.assignedUser?.id || '').trim();
+        const uEmail = String(ast.assignedUser?.email || '').trim().toLowerCase();
+        const uNorm = normalizeTechIdentityKey(String(ast.assignedUser?.name || '').trim());
+        if (uid) astDeptById.set(uid, dept);
+        if (uEmail) astDeptByEmail.set(uEmail, dept);
+        if (uNorm) astDeptByNorm.set(uNorm, dept);
+      }
+      for (const entry of entriesByKey.values()) {
+        if (!entry.department) {
+          entry.department =
+            (entry.id && astDeptById.get(entry.id)) ||
+            (entry.email && astDeptByEmail.get(entry.email.toLowerCase())) ||
+            astDeptByNorm.get(normalizeTechIdentityKey(entry.name)) ||
+            undefined;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal assets DB lookup
+  }
+
+  const technicians = Array.from(entriesByKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+  if (technicians.length > 0) {
+    technicianDirectoryCache.set(connector.id, {
+      expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+      technicians,
+    });
+  }
+  return technicians;
 }
 
 async function sendSdpMutation(
@@ -2579,21 +2933,29 @@ function buildSdpOverviewPayloadFromTickets(params: {
   for (const rt of rawTechs) {
     const name = String(rt?.name || '').trim();
     if (!name) continue;
-    techFacetMap.set(name.toLowerCase(), {
+    const { department, supportGroups } = extractTechnicianDepartmentAndGroups(rt);
+    const normKey = normalizeTechIdentityKey(name) || name.toLowerCase();
+    techFacetMap.set(normKey, {
       id: String(rt?.id ?? name).trim(),
       name,
       email: rt?.email_id ? String(rt.email_id).trim() : undefined,
+      ...(department ? { department } : {}),
+      ...(supportGroups.length > 0 ? { supportGroups } : {}),
     });
   }
   for (const tk of tickets) {
     if (tk.technician.isUnassigned) continue;
-    const key = tk.technician.name.toLowerCase();
-    if (!techFacetMap.has(key)) {
-      techFacetMap.set(key, {
+    const normKey = normalizeTechIdentityKey(tk.technician.name) || tk.technician.name.toLowerCase();
+    const existing = techFacetMap.get(normKey);
+    if (!existing) {
+      techFacetMap.set(normKey, {
         id: tk.technician.id,
         name: tk.technician.name,
         email: tk.technician.email,
+        ...(tk.group.name && tk.group.name !== '-' ? { supportGroups: [tk.group.name] } : {}),
       });
+    } else if (!existing.email && tk.technician.email) {
+      existing.email = tk.technician.email;
     }
   }
 
@@ -10472,7 +10834,7 @@ export async function fetchSdpAssetDetail(params: {
 // ManageEngine ServiceDesk Plus — Ticketing Executive & Comparative Reports
 // ============================================================================
 
-function parseSdpDurationMs(raw: any): number | null {
+export function parseSdpDurationMs(raw: any, allowZero = false): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
 
   const parseLooseNum = (v: unknown): number => {
@@ -10487,7 +10849,8 @@ function parseSdpDurationMs(raw: any): number | null {
   };
 
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw) || raw <= 0) return null;
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    if (raw === 0) return allowZero ? 0 : null;
     // SDP value >= 1000 is typically milliseconds; small positive numbers are minutes
     return raw >= 1000 ? raw : raw * 60_000;
   }
@@ -10497,7 +10860,8 @@ function parseSdpDurationMs(raw: any): number | null {
     if (!s) return null;
     if (/^\d+(\.\d+)?$/.test(s)) {
       const n = Number(s);
-      if (!Number.isFinite(n) || n <= 0) return null;
+      if (!Number.isFinite(n) || n < 0) return null;
+      if (n === 0) return allowZero ? 0 : null;
       return n >= 1000 ? n : n * 60_000;
     }
     const hms = s.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
@@ -10506,6 +10870,7 @@ function parseSdpDurationMs(raw: any): number | null {
       const m = Number(hms[2] || 0);
       const sec = Number(hms[3] || 0);
       const total = (h * 3600 + m * 60 + sec) * 1000;
+      if (total === 0) return allowZero ? 0 : null;
       return total > 0 ? total : null;
     }
     let totalSec = 0;
@@ -10513,14 +10878,25 @@ function parseSdpDurationMs(raw: any): number | null {
     const hMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hr\(s\)|hour|hours|hour\(s\)|ساعت)/i);
     const mMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|min\(s\)|minute|minutes|minute\(s\)|دقیقه)/i);
     const sMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:s|sec|secs|sec\(s\)|second|seconds|ثانیه)/i);
+    const matchedUnit = Boolean(dMatch || hMatch || mMatch || sMatch);
     if (dMatch) totalSec += Number(dMatch[1]) * 86400;
     if (hMatch) totalSec += Number(hMatch[1]) * 3600;
     if (mMatch) totalSec += Number(mMatch[1]) * 60;
     if (sMatch) totalSec += Number(sMatch[1]);
+    if (matchedUnit && totalSec === 0) return allowZero ? 0 : null;
     return totalSec > 0 ? Math.round(totalSec * 1000) : null;
   }
 
   if (typeof raw === 'object') {
+    const hasUnitKey =
+      'days' in raw ||
+      'day' in raw ||
+      'hours' in raw ||
+      'hour' in raw ||
+      'minutes' in raw ||
+      'minute' in raw ||
+      'seconds' in raw ||
+      'second' in raw;
     const days = parseLooseNum(raw.days ?? raw.day ?? 0);
     const hrs = parseLooseNum(raw.hours ?? raw.hour ?? 0);
     const mins = parseLooseNum(raw.minutes ?? raw.minute ?? 0);
@@ -10531,11 +10907,12 @@ function parseSdpDurationMs(raw: any): number | null {
     }
 
     const displayVal = String(raw.display_value ?? raw.displayValue ?? '').trim();
-    const numVal = Number(raw.value ?? raw.duration ?? raw.ms ?? NaN);
+    const rawNumSource = raw.value ?? raw.duration ?? raw.ms;
+    const numVal = rawNumSource !== undefined && rawNumSource !== null && rawNumSource !== '' ? Number(rawNumSource) : NaN;
     if (Number.isFinite(numVal) && numVal > 0) {
       if (numVal >= 1000) return Math.round(numVal);
       if (displayVal) {
-        const parsedDisplay = parseSdpDurationMs(displayVal);
+        const parsedDisplay = parseSdpDurationMs(displayVal, allowZero);
         if (parsedDisplay && parsedDisplay > 0) return parsedDisplay;
       }
       if (/min|دقیقه/i.test(displayVal)) return Math.round(numVal * 60_000);
@@ -10544,11 +10921,133 @@ function parseSdpDurationMs(raw: any): number | null {
     }
 
     if (displayVal) {
-      return parseSdpDurationMs(displayVal);
+      const parsedDisp = parseSdpDurationMs(displayVal, allowZero);
+      if (parsedDisp !== null) return parsedDisp;
+    }
+
+    if (allowZero && ((Number.isFinite(numVal) && numVal === 0) || hasUnitKey)) {
+      return 0;
     }
   }
 
   return null;
+}
+
+export function extractExplicitOnHoldMs(obj: any): number | null {
+  if (!obj || typeof obj !== 'object') return null;
+  const candidates = [
+    obj.onhold_time,
+    obj.on_hold_time,
+    obj.time_on_hold,
+    obj.total_time_on_hold,
+    obj.hold_time,
+    obj.sla?.onhold_time,
+    obj.sla?.on_hold_time,
+    obj.sla_details?.onhold_time,
+    obj.sla_details?.on_hold_time,
+  ];
+  let sawZero = false;
+  for (const cand of candidates) {
+    const parsed = parseSdpDurationMs(cand, true);
+    if (parsed !== null) {
+      if (parsed > 0) return parsed;
+      sawZero = true;
+    }
+  }
+  return sawZero ? 0 : null;
+}
+
+export function isOnHoldStatusLabel(label: string): boolean {
+  const clean = String(label || '').trim();
+  if (!clean) return false;
+  if (classifyStatusBucket(clean, false) === 'on_hold') return true;
+  return /(\bon[\s_-]*hold\b|onhold|awaiting\s+(customer|user|vendor|third[\s-]?party|reply|feedback)|pending\s+(customer|user|vendor|approval)|تعلیق|توقف|معلق|در\s*انتظار\s*کاربر)/i.test(
+    clean
+  );
+}
+
+export function computeOnHoldDurationFromHistory(
+  parsedHist: Array<{
+    ms: number | null;
+    operation: string;
+    changes: Array<{ field: string; oldValue: string; newValue: string }>;
+  }>,
+  ticketCreatedAtMs: number | null,
+  fallbackCloseEndMs: number | null,
+  isCurrentlyOnHold: boolean,
+  nowMs = Date.now()
+): { holdMs: number; sawHoldTransition: boolean } {
+  let holdStartedAtMs: number | null = null;
+  let holdMs = 0;
+  let sawHoldTransition = false;
+  let prevStatusSeen = '';
+
+  for (const entry of parsedHist) {
+    const opUp = String(entry.operation || '').trim().toUpperCase();
+    const statusChanges = (entry.changes || []).filter((ch) =>
+      /status|state|وضعیت/i.test(ch.field)
+    );
+
+    if (statusChanges.length > 0) {
+      for (const ch of statusChanges) {
+        const effectiveOld = ch.oldValue || prevStatusSeen;
+        const effectiveNew = ch.newValue;
+        const oldIsHold = isOnHoldStatusLabel(effectiveOld);
+        const newIsHold = isOnHoldStatusLabel(effectiveNew);
+
+        if (newIsHold && !oldIsHold) {
+          sawHoldTransition = true;
+          if (holdStartedAtMs === null && entry.ms) {
+            holdStartedAtMs = entry.ms;
+          }
+        } else if (!newIsHold && effectiveNew && (oldIsHold || holdStartedAtMs !== null)) {
+          sawHoldTransition = true;
+          if (holdStartedAtMs === null && oldIsHold && ticketCreatedAtMs && entry.ms && entry.ms >= ticketCreatedAtMs) {
+            holdStartedAtMs = ticketCreatedAtMs;
+          }
+          if (holdStartedAtMs !== null && entry.ms && entry.ms >= holdStartedAtMs) {
+            holdMs += entry.ms - holdStartedAtMs;
+            holdStartedAtMs = null;
+          }
+        } else if (newIsHold) {
+          sawHoldTransition = true;
+          if (holdStartedAtMs === null && entry.ms) {
+            holdStartedAtMs = entry.ms;
+          }
+        }
+
+        if (effectiveNew) {
+          prevStatusSeen = effectiveNew;
+        }
+      }
+    } else if (entry.ms) {
+      if (/^(HOLD|ON_HOLD|ONHOLD|PUT_ON_HOLD)$/i.test(opUp)) {
+        sawHoldTransition = true;
+        if (holdStartedAtMs === null) {
+          holdStartedAtMs = entry.ms;
+        }
+      } else if (/^(RESUME|UNHOLD|RELEASE|RESOLVE|CLOSE|COMPLETE)$/i.test(opUp) && holdStartedAtMs !== null) {
+        sawHoldTransition = true;
+        if (entry.ms >= holdStartedAtMs) {
+          holdMs += entry.ms - holdStartedAtMs;
+          holdStartedAtMs = null;
+        }
+      }
+    }
+  }
+
+  if (holdStartedAtMs !== null) {
+    const endMs = isCurrentlyOnHold
+      ? nowMs
+      : fallbackCloseEndMs && fallbackCloseEndMs >= holdStartedAtMs
+      ? fallbackCloseEndMs
+      : nowMs;
+    if (endMs > holdStartedAtMs) {
+      holdMs += endMs - holdStartedAtMs;
+    }
+  }
+
+  return { holdMs, sawHoldTransition };
 }
 
 function classifySurveySentimentValue(
@@ -11280,20 +11779,62 @@ export async function fetchSdpTicketsReport(params: {
     });
   }
 
-  const catalogs = await fetchSdpCatalogsCached(connector.id, Math.min(deadlineAt, Date.now() + 4500));
+  const [catalogs, techDirectoryEntries] = await Promise.all([
+    fetchSdpCatalogsCached(connector.id, Math.min(deadlineAt, Date.now() + 4500)),
+    Date.now() < deadlineAt - 2000
+      ? fetchSdpTechnicianDirectory({ connectorId: connector.id, forceRefresh: false }).catch(
+          () => [] as SdpTechnicianDirectoryEntry[]
+        )
+      : Promise.resolve([] as SdpTechnicianDirectoryEntry[]),
+  ]);
   const rawTechs = catalogs.techs || [];
   const techEmailLookup = new Map<string, string>();
-  const catalogTechNames: Array<{ id: string; name: string; email: string }> = [];
+  const techDeptLookup = new Map<string, string>();
+  const techSupportGroupLookup = new Map<string, string>();
+  const catalogTechNames: Array<{ id: string; name: string; email: string; department: string }> = [];
+  const seenCatalogNorm = new Set<string>();
+
+  const registerTechMetadata = (
+    tId: string,
+    tName: string,
+    tEmail: string,
+    tDept: string,
+    supportGroups?: string[]
+  ) => {
+    if (!tName || /^(unassigned|none|-|null)$/i.test(tName)) return;
+    const norm = normalizeTechIdentityKey(tName);
+    if (!norm) return;
+    if (!seenCatalogNorm.has(norm)) {
+      seenCatalogNorm.add(norm);
+      catalogTechNames.push({ id: tId || norm, name: tName, email: tEmail, department: tDept });
+    }
+    if (tEmail) {
+      if (!techEmailLookup.has(norm)) techEmailLookup.set(norm, tEmail);
+      if (!techEmailLookup.has(tName.toLowerCase())) techEmailLookup.set(tName.toLowerCase(), tEmail);
+      if (tId && !techEmailLookup.has(tId)) techEmailLookup.set(tId, tEmail);
+    }
+    if (tDept) {
+      if (!techDeptLookup.has(norm)) techDeptLookup.set(norm, tDept);
+      if (!techDeptLookup.has(tName.toLowerCase())) techDeptLookup.set(tName.toLowerCase(), tDept);
+      if (tId && !techDeptLookup.has(tId)) techDeptLookup.set(tId, tDept);
+      if (tEmail && !techDeptLookup.has(tEmail.toLowerCase())) techDeptLookup.set(tEmail.toLowerCase(), tDept);
+    }
+    const firstSg = (supportGroups || []).find((g) => g && g !== '-');
+    if (firstSg) {
+      if (!techSupportGroupLookup.has(norm)) techSupportGroupLookup.set(norm, firstSg);
+      if (tId && !techSupportGroupLookup.has(tId)) techSupportGroupLookup.set(tId, firstSg);
+    }
+  };
+
+  for (const td of techDirectoryEntries) {
+    registerTechMetadata(td.id, td.name, td.email || '', td.department || '', td.supportGroups);
+  }
   for (const rt of rawTechs) {
     const tName = String(rt?.name || '').trim();
     const tId = String(rt?.id || tName).trim();
     const tEmail = String(rt?.email_id || '').trim();
-    if (!tName || /^(unassigned|none|-|null)$/i.test(tName)) continue;
-    catalogTechNames.push({ id: tId, name: tName, email: tEmail });
-    if (tEmail) {
-      techEmailLookup.set(tName.toLowerCase(), tEmail);
-      techEmailLookup.set(tId, tEmail);
-    }
+    const { department, supportGroups } = extractTechnicianDepartmentAndGroups(rt);
+    registerTechMetadata(tId, tName, tEmail, department, supportGroups);
   }
 
   const rawById = new Map<string, any>();
@@ -11406,6 +11947,7 @@ export async function fetchSdpTicketsReport(params: {
     firstResponseAtMs: number | null;
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
+    onHoldTimeMs: number | null;
     worklogEntriesCount: number;
     worklogTimeMs: number;
     worklogsByTech: Array<{ techName: string; techId: string; techEmail?: string; entries: number; durationMs: number }>;
@@ -11494,6 +12036,7 @@ export async function fetchSdpTicketsReport(params: {
     }
 
     const timeElapsedMs = parseSdpDurationMs(rawReq?.time_elapsed ?? rawReq?.total_time_spent);
+    const onHoldTimeMs = extractExplicitOnHoldMs(rawReq);
     const inlineWorklogs = Array.isArray(rawReq?.worklogs) ? rawReq.worklogs : [];
     const parsedWl = parseWorklogRowsToSummary(inlineWorklogs);
 
@@ -11527,6 +12070,7 @@ export async function fetchSdpTicketsReport(params: {
       firstResponseAtMs: firstRespMs,
       firstStatusChangeAtMs: null,
       timeElapsedMs,
+      onHoldTimeMs,
       worklogEntriesCount: parsedWl.entriesCount,
       worklogTimeMs: parsedWl.totalMs,
       worklogsByTech: parsedWl.byTech,
@@ -11556,12 +12100,13 @@ export async function fetchSdpTicketsReport(params: {
     const cached = !params.forceRefresh
       ? reportTicketEnrichCache.get(`${connector.id}::${tk.id}`)
       : null;
-    if (cached && cached.expiresAt > cacheCheckNow) {
+    if (cached && cached.expiresAt > cacheCheckNow && cached.onHoldTimeMs !== undefined) {
       enrichByTicketId.set(tk.id, {
         resolvedAtMs: cached.resolvedAtMs,
         firstResponseAtMs: cached.firstResponseAtMs,
         firstStatusChangeAtMs: cached.firstStatusChangeAtMs,
         timeElapsedMs: cached.timeElapsedMs,
+        onHoldTimeMs: cached.onHoldTimeMs ?? null,
         worklogEntriesCount: cached.worklogEntriesCount,
         worklogTimeMs: cached.worklogTimeMs,
         worklogsByTech: cached.worklogsByTech,
@@ -11835,8 +12380,8 @@ export async function fetchSdpTicketsReport(params: {
     ]);
   }
 
-  // Enrich up to 300 uncached in-range tickets with parallel per-ticket sub-requests
-  const ENRICH_CAP = 300;
+  // Enrich prioritized uncached in-range tickets with parallel per-ticket sub-requests
+  const ENRICH_CAP = selectedTechSet.size > 0 || isDateBounded ? 420 : 300;
   const enrichQueue = toLiveEnrich.slice(0, ENRICH_CAP);
   const ENRICH_DEADLINE = deadlineAt - 2500;
 
@@ -11868,7 +12413,7 @@ export async function fetchSdpTicketsReport(params: {
           const perCallTimeout = Math.min(4000, Math.max(1400, ENRICH_DEADLINE - Date.now()));
           if (perCallTimeout < 1300) break;
 
-          // 1) Detail fetch if resolved_time/time_elapsed/responded_time/is_reopened or tags omitted by list view
+          // 1) Detail fetch if resolved_time/time_elapsed/onhold_time/responded_time/is_reopened or tags omitted by list view
           let rawDetail: any = null;
           const missingTagsKey = !rawReq || (!('tags' in rawReq) && !('request_tags' in rawReq));
           const missingReopenKey = !rawReq || (!('is_reopened' in rawReq) && !('reopen_count' in rawReq));
@@ -11876,6 +12421,7 @@ export async function fetchSdpTicketsReport(params: {
             (tk.status.isClosed && !current.resolvedAtMs) ||
             !current.firstResponseAtMs ||
             current.timeElapsedMs === null ||
+            (tk.status.bucket === 'on_hold' && current.onHoldTimeMs === null) ||
             (missingTagsKey && current.tags.length === 0) ||
             (missingReopenKey && !current.isReopened)
           ) {
@@ -11903,6 +12449,11 @@ export async function fetchSdpTicketsReport(params: {
               }
               if (detInline.timeElapsedMs !== null && current.timeElapsedMs === null) {
                 current.timeElapsedMs = detInline.timeElapsedMs;
+              }
+              if (detInline.onHoldTimeMs !== null) {
+                if (detInline.onHoldTimeMs > 0 || current.onHoldTimeMs === null) {
+                  current.onHoldTimeMs = detInline.onHoldTimeMs;
+                }
               }
               if (detInline.worklogEntriesCount > current.worklogEntriesCount) {
                 current.worklogEntriesCount = detInline.worklogEntriesCount;
@@ -12189,6 +12740,21 @@ export async function fetchSdpTicketsReport(params: {
                   current.isReopened = true;
                   current.reopenedCount = Math.max(current.reopenedCount, reopenHits);
                 }
+
+                // Exact On-Hold duration calculation from chronological status/hold intervals
+                const histHold = computeOnHoldDurationFromHistory(
+                  parsedHist,
+                  tk.createdAtMs,
+                  current.resolvedAtMs ?? tk.lastUpdatedAtMs ?? tk.lastResponseAtMs,
+                  tk.status.bucket === 'on_hold' && !tk.status.isClosed
+                );
+                if (histHold.holdMs > 0) {
+                  if (current.onHoldTimeMs === null || current.onHoldTimeMs === 0) {
+                    current.onHoldTimeMs = histHold.holdMs;
+                  }
+                } else if (histHold.sawHoldTransition && current.onHoldTimeMs === null) {
+                  current.onHoldTimeMs = 0;
+                }
               }
             })(),
 
@@ -12288,6 +12854,7 @@ export async function fetchSdpTicketsReport(params: {
             firstResponseAtMs: current.firstResponseAtMs,
             firstStatusChangeAtMs: current.firstStatusChangeAtMs,
             timeElapsedMs: current.timeElapsedMs,
+            onHoldTimeMs: current.onHoldTimeMs,
             worklogEntriesCount: current.worklogEntriesCount,
             worklogTimeMs: current.worklogTimeMs,
             worklogsByTech: current.worklogsByTech,
@@ -12474,6 +13041,7 @@ export async function fetchSdpTicketsReport(params: {
   }
 
   // Build final SdpReportTicketMetric rows
+  const nowReportMs = Date.now();
   const ticketMetricsAll: SdpReportTicketMetric[] = inRangeAllTickets.map((tk) => {
     const enr = enrichByTicketId.get(tk.id)!;
     const resolvedAtMs =
@@ -12497,6 +13065,18 @@ export async function fetchSdpTicketsReport(params: {
         : enr.timeElapsedMs && enr.timeElapsedMs > 0
         ? enr.timeElapsedMs
         : 0;
+    const holdMs = Math.max(0, enr.onHoldTimeMs ?? 0);
+    const spentTimeMs =
+      enr.timeElapsedMs !== null && enr.timeElapsedMs > 0
+        ? enr.timeElapsedMs
+        : enr.worklogTimeMs > 0 && resolutionDurationMs === null
+        ? enr.worklogTimeMs
+        : resolutionDurationMs !== null
+        ? Math.max(0, resolutionDurationMs - holdMs)
+        : tk.createdAtMs && tk.createdAtMs <= nowReportMs
+        ? Math.max(0, nowReportMs - tk.createdAtMs - holdMs)
+        : 0;
+    const totalCombinedTimeMs = spentTimeMs + holdMs;
 
     return {
       id: tk.id,
@@ -12524,7 +13104,10 @@ export async function fetchSdpTicketsReport(params: {
       worklogEntriesCount: enr.worklogEntriesCount,
       worklogTimeMs: enr.worklogTimeMs,
       timeElapsedMs: enr.timeElapsedMs,
+      onHoldTimeMs: enr.onHoldTimeMs,
       effectiveTimeSpentMs,
+      spentTimeMs,
+      totalCombinedTimeMs,
       isReopened: enr.isReopened,
       reopenedCount: enr.reopenedCount,
       tags: enr.tags,
@@ -12674,6 +13257,7 @@ export async function fetchSdpTicketsReport(params: {
     technicianId: string;
     technicianName: string;
     email: string;
+    department: string;
     isUnassigned: boolean;
     totalTickets: number;
     resolvedCount: number;
@@ -12687,6 +13271,10 @@ export async function fetchSdpTicketsReport(params: {
     loggedWorklogEntries: number;
     loggedWorklogDurationMs: number;
     totalEffectiveTimeMs: number;
+    totalSpentMs: number;
+    totalHoldMs: number;
+    totalCombinedMs: number;
+    ticketGroupCounts: Map<string, number>;
     selfLoggedAssignedTicketIds: Set<string>;
     selfLoggedAnyTicketIds: Set<string>;
     surveyCount: number;
@@ -12713,7 +13301,7 @@ export async function fetchSdpTicketsReport(params: {
     }
   };
 
-  // Pre-register catalog technician aliases so ID/email/Arabic-Persian variants map to one canonical TechAgg key
+  // Pre-register catalog & directory technician aliases so ID/email/Arabic-Persian variants map to one canonical TechAgg key
   for (const ct of catalogTechNames) {
     const normKey = normalizeTechIdentityKey(ct.name);
     if (!normKey) continue;
@@ -12745,16 +13333,25 @@ export async function fetchSdpTicketsReport(params: {
     name: string,
     id: string,
     isUnassigned: boolean,
-    emailHint = ''
+    emailHint = '',
+    deptHint = ''
   ): TechAgg => {
     let agg = techAggMap.get(key);
     if (!agg) {
       const resolvedEmail =
         emailHint || techEmailLookup.get(key) || techEmailLookup.get(name.toLowerCase()) || techEmailLookup.get(id) || '';
+      const resolvedDept =
+        deptHint ||
+        techDeptLookup.get(key) ||
+        techDeptLookup.get(name.toLowerCase()) ||
+        techDeptLookup.get(id) ||
+        (resolvedEmail ? techDeptLookup.get(resolvedEmail.toLowerCase()) : '') ||
+        '';
       agg = {
         technicianId: id,
         technicianName: name,
         email: resolvedEmail,
+        department: resolvedDept,
         isUnassigned,
         totalTickets: 0,
         resolvedCount: 0,
@@ -12768,6 +13365,10 @@ export async function fetchSdpTicketsReport(params: {
         loggedWorklogEntries: 0,
         loggedWorklogDurationMs: 0,
         totalEffectiveTimeMs: 0,
+        totalSpentMs: 0,
+        totalHoldMs: 0,
+        totalCombinedMs: 0,
+        ticketGroupCounts: new Map<string, number>(),
         selfLoggedAssignedTicketIds: new Set<string>(),
         selfLoggedAnyTicketIds: new Set<string>(),
         surveyCount: 0,
@@ -12782,6 +13383,8 @@ export async function fetchSdpTicketsReport(params: {
       if (!isUnassigned) {
         registerTechAliases(key, id, resolvedEmail);
       }
+    } else if (!agg.department && deptHint) {
+      agg.department = deptHint;
     }
     return agg;
   };
@@ -12820,6 +13423,12 @@ export async function fetchSdpTicketsReport(params: {
     }
 
     agg.totalEffectiveTimeMs += tm.effectiveTimeSpentMs;
+    agg.totalSpentMs += tm.spentTimeMs;
+    agg.totalHoldMs += Math.max(0, tm.onHoldTimeMs ?? 0);
+    agg.totalCombinedMs += tm.totalCombinedTimeMs;
+    if (tm.groupName && tm.groupName !== '-') {
+      agg.ticketGroupCounts.set(tm.groupName, (agg.ticketGroupCounts.get(tm.groupName) || 0) + 1);
+    }
 
     // STRICT SELF-LOGGED WORKLOG ATTRIBUTION:
     // Credit ONLY the technician who actually logged the worklog (using canonical Persian/ID/email normalization).
@@ -12854,62 +13463,195 @@ export async function fetchSdpTicketsReport(params: {
   }
 
   for (const selName of selectedTechnicians) {
-    const key =
-      selName === '__unassigned__' ? '__unassigned__' : normalizeTechIdentityKey(selName);
+    const isUnass = selName === '__unassigned__';
+    const selNorm = normalizeTechIdentityKey(selName);
+    const dirMatch = !isUnass
+      ? techDirectoryEntries.find((d) => normalizeTechIdentityKey(d.name) === selNorm)
+      : undefined;
+    const catMatch = !isUnass
+      ? catalogTechNames.find((c) => normalizeTechIdentityKey(c.name) === selNorm)
+      : undefined;
+    const key = resolveCanonicalTechKey(
+      selName,
+      dirMatch?.id || catMatch?.id,
+      dirMatch?.email || catMatch?.email,
+      isUnass
+    );
     if (!techAggMap.has(key)) {
-      const catMatch = catalogTechNames.find(
-        (c) => normalizeTechIdentityKey(c.name) === normalizeTechIdentityKey(selName)
-      );
       ensureTechAgg(
         key,
-        selName === '__unassigned__' ? 'Unassigned' : catMatch?.name || selName,
-        catMatch?.id || key,
-        selName === '__unassigned__',
-        catMatch?.email || ''
+        isUnass ? 'Unassigned' : dirMatch?.name || catMatch?.name || selName,
+        isUnass ? '__unassigned__' : dirMatch?.id || catMatch?.id || key,
+        isUnass,
+        dirMatch?.email || catMatch?.email || '',
+        dirMatch?.department || catMatch?.department || ''
       );
     }
+  }
+
+  // Enrich missing technician departments via bounded detail lookup for active/selected technicians
+  const missingDeptAggs = Array.from(techAggMap.values())
+    .filter(
+      (a) =>
+        !a.isUnassigned &&
+        !a.department &&
+        a.technicianId &&
+        /^\d+$/.test(a.technicianId) &&
+        (selectedTechSet.size === 0 ||
+          matchesSelectedTech(false, a.technicianName) ||
+          a.totalTickets > 0)
+    )
+    .slice(0, 25);
+
+  if (missingDeptAggs.length > 0 && Date.now() < deadlineAt - 1100) {
+    const CONC_TECH = 6;
+    let tIdx = 0;
+    const techWorker = async () => {
+      while (tIdx < missingDeptAggs.length && Date.now() < deadlineAt - 700) {
+        const agg = missingDeptAggs[tIdx++];
+        if (!agg) break;
+        try {
+          const encTid = encodeURIComponent(agg.technicianId);
+          const tTimeout = Math.min(2500, Math.max(900, deadlineAt - Date.now() - 300));
+          let deptFound = '';
+          const tResp = await invokeExternalApiConnector<any>(connector.id, {
+            method: 'GET',
+            relativePath: `/api/v3/technicians/${encTid}`,
+            headers: { Accept: SDP_ACCEPT_HEADER },
+            timeoutMs: tTimeout,
+          }).catch(() => null);
+          const tObj = tResp?.data?.technician ?? tResp?.data?.user ?? tResp?.data;
+          if (tResp?.ok && tObj && typeof tObj === 'object') {
+            const ext = extractTechnicianDepartmentAndGroups(tObj);
+            deptFound = ext.department;
+            if (!agg.email && tObj.email_id) agg.email = String(tObj.email_id).trim();
+            if (!deptFound && ext.supportGroups.length > 0) {
+              const nk = normalizeTechIdentityKey(agg.technicianName);
+              if (nk && !techSupportGroupLookup.has(nk)) techSupportGroupLookup.set(nk, ext.supportGroups[0]);
+            }
+          }
+          if (!deptFound && Date.now() < deadlineAt - 900) {
+            const uResp = await invokeExternalApiConnector<any>(connector.id, {
+              method: 'GET',
+              relativePath: `/api/v3/users/${encTid}`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: Math.min(2200, Math.max(800, deadlineAt - Date.now() - 300)),
+            }).catch(() => null);
+            const uObj = uResp?.data?.user ?? uResp?.data;
+            if (uResp?.ok && uObj && typeof uObj === 'object') {
+              const extU = extractTechnicianDepartmentAndGroups(uObj);
+              deptFound = extU.department;
+              if (!agg.email && uObj.email_id) agg.email = String(uObj.email_id).trim();
+            }
+          }
+          if (deptFound) {
+            agg.department = deptFound;
+            const nk = normalizeTechIdentityKey(agg.technicianName);
+            if (nk) techDeptLookup.set(nk, deptFound);
+            // Update warm technicianDirectoryCache entry if present
+            const cachedDir = technicianDirectoryCache.get(connector.id);
+            if (cachedDir) {
+              const match = cachedDir.technicians.find(
+                (d) => d.id === agg.technicianId || normalizeTechIdentityKey(d.name) === nk
+              );
+              if (match && !match.department) match.department = deptFound;
+            }
+          }
+        } catch {
+          // Non-fatal department detail lookup
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(CONC_TECH, missingDeptAggs.length) }, () => techWorker())
+    );
   }
 
   const avgNums = (arr: number[]): number | null => {
     if (arr.length === 0) return null;
     return Math.round(arr.reduce((s, v) => s + v, 0) / arr.length);
   };
+  const round2 = (n: number): number => Math.round(n * 100) / 100;
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+  const resolveFinalDepartment = (agg: TechAgg): string => {
+    if (agg.isUnassigned) return '—';
+    if (agg.department) return agg.department;
+    const nk = normalizeTechIdentityKey(agg.technicianName);
+    if (nk && techDeptLookup.has(nk)) return techDeptLookup.get(nk)!;
+    if (nk && techSupportGroupLookup.has(nk)) return techSupportGroupLookup.get(nk)!;
+    if (agg.ticketGroupCounts.size > 0) {
+      let bestGroup = '';
+      let bestCount = -1;
+      for (const [grp, cnt] of agg.ticketGroupCounts.entries()) {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          bestGroup = grp;
+        }
+      }
+      if (bestGroup) return bestGroup;
+    }
+    return '—';
+  };
 
   const technicianMetrics: SdpReportTechnicianMetric[] = Array.from(techAggMap.values())
-    .map((agg) => ({
-      technicianId: agg.technicianId,
-      technicianName: agg.technicianName,
-      email: agg.email,
-      isUnassigned: agg.isUnassigned,
-      totalTickets: agg.totalTickets,
-      sharePct: pct(agg.totalTickets, ticketMetricsAll.length),
-      resolvedCount: agg.resolvedCount,
-      resolutionRatePct: pct(agg.resolvedCount, agg.totalTickets),
-      activeCount: agg.activeCount,
-      overdueCount: agg.overdueCount,
-      reopenedCount: agg.reopenedCount,
-      reopenedRatePct: pct(agg.reopenedCount, agg.totalTickets),
-      reopenedTicketIds: agg.reopenedTicketIds,
-      avgResolutionMs: avgNums(agg.resDurations),
-      avgFirstResponseLatencyMs: avgNums(agg.respLatencies),
-      avgFirstStatusChangeLatencyMs: avgNums(agg.statusLatencies),
-      totalWorklogEntries: agg.loggedWorklogEntries,
-      totalWorklogTimeMs: agg.loggedWorklogDurationMs,
-      totalEffectiveTimeMs: agg.totalEffectiveTimeMs,
-      ticketsWithWorklogCount: agg.selfLoggedAssignedTicketIds.size,
-      selfLoggedDistinctTicketsCount: agg.selfLoggedAnyTicketIds.size,
-      worklogCoveragePct: pct(agg.selfLoggedAssignedTicketIds.size, agg.totalTickets),
-      surveyCount: agg.surveyCount,
-      satisfiedCount: agg.satisfiedCount,
-      satisfiedPct: pct(agg.satisfiedCount, agg.surveyCount),
-      satisfiedTicketIds: agg.satisfiedTicketIds,
-      dissatisfiedCount: agg.dissatisfiedCount,
-      dissatisfiedPct: pct(agg.dissatisfiedCount, agg.surveyCount),
-      dissatisfiedTicketIds: agg.dissatisfiedTicketIds,
-      neutralCount: agg.neutralCount,
-      neutralPct: pct(agg.neutralCount, agg.surveyCount),
-      neutralTicketIds: agg.neutralTicketIds,
-    }))
+    .map((agg) => {
+      const refCount = agg.totalTickets;
+      const totalSpentMs = agg.totalSpentMs;
+      const totalHoldMs = agg.totalHoldMs;
+      const totalCombinedMs = totalSpentMs + totalHoldMs;
+      const totalSpentMinutes = round2(totalSpentMs / 60_000);
+      const totalHoldMinutes = round2(totalHoldMs / 60_000);
+      const totalMinutes = round2(totalCombinedMs / 60_000);
+
+      return {
+        technicianId: agg.technicianId,
+        technicianName: agg.technicianName,
+        email: agg.email,
+        department: resolveFinalDepartment(agg),
+        isUnassigned: agg.isUnassigned,
+        totalTickets: agg.totalTickets,
+        referralCount: refCount,
+        sharePct: pct(agg.totalTickets, ticketMetricsAll.length),
+        resolvedCount: agg.resolvedCount,
+        resolutionRatePct: pct(agg.resolvedCount, agg.totalTickets),
+        activeCount: agg.activeCount,
+        overdueCount: agg.overdueCount,
+        reopenedCount: agg.reopenedCount,
+        reopenedRatePct: pct(agg.reopenedCount, agg.totalTickets),
+        reopenedTicketIds: agg.reopenedTicketIds,
+        avgResolutionMs: avgNums(agg.resDurations),
+        avgFirstResponseLatencyMs: avgNums(agg.respLatencies),
+        avgFirstStatusChangeLatencyMs: avgNums(agg.statusLatencies),
+        totalWorklogEntries: agg.loggedWorklogEntries,
+        totalWorklogTimeMs: agg.loggedWorklogDurationMs,
+        totalEffectiveTimeMs: agg.totalEffectiveTimeMs,
+        totalSpentMs,
+        totalHoldMs,
+        totalCombinedMs,
+        totalSpentMinutes,
+        totalHoldMinutes,
+        totalMinutes,
+        avgSpentMinutes: refCount > 0 ? round2(totalSpentMs / 60_000 / refCount) : 0,
+        avgHoldMinutes: refCount > 0 ? round2(totalHoldMs / 60_000 / refCount) : 0,
+        avgTotalMinutes: refCount > 0 ? round2(totalCombinedMs / 60_000 / refCount) : 0,
+        avgTotalHours: refCount > 0 ? round2(totalCombinedMs / 3_600_000 / refCount) : 0,
+        avgTotalDays: refCount > 0 ? round3(totalCombinedMs / 86_400_000 / refCount) : 0,
+        ticketsWithWorklogCount: agg.selfLoggedAssignedTicketIds.size,
+        selfLoggedDistinctTicketsCount: agg.selfLoggedAnyTicketIds.size,
+        worklogCoveragePct: pct(agg.selfLoggedAssignedTicketIds.size, agg.totalTickets),
+        surveyCount: agg.surveyCount,
+        satisfiedCount: agg.satisfiedCount,
+        satisfiedPct: pct(agg.satisfiedCount, agg.surveyCount),
+        satisfiedTicketIds: agg.satisfiedTicketIds,
+        dissatisfiedCount: agg.dissatisfiedCount,
+        dissatisfiedPct: pct(agg.dissatisfiedCount, agg.surveyCount),
+        dissatisfiedTicketIds: agg.dissatisfiedTicketIds,
+        neutralCount: agg.neutralCount,
+        neutralPct: pct(agg.neutralCount, agg.surveyCount),
+        neutralTicketIds: agg.neutralTicketIds,
+      };
+    })
     .sort((a, b) => {
       if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
       if (b.totalTickets !== a.totalTickets) return b.totalTickets - a.totalTickets;
