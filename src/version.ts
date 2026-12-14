@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.618.3';
+export const APP_VERSION = '1.619.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.619.0',
+    releaseDate: '2026-12-14',
+    type: 'minor',
+    title: 'جمع‌شوندگی پنل تنظیمات گزارش، بازطراحی شبکه‌ای انتخاب کارشناسان و منوی یکپارچه خروجی انتخابی جداول در ManageEngine SDP',
+    title_en: 'Collapsible Report Filter Builder, Grid Technician Selector & Unified Selective Table Export Menu in ManageEngine SDP',
+    changes: [
+      'افزودن قابلیت جمع‌شوندگی (Collapse/Expand) برای بخش تنظیم بازه زمانی، انتخاب کاربران و فیلترهای «گزارش جامع تحلیلی و عملکرد تیکتینگ» با نمایش خلاصه وضعیت در حالت جمع‌شده جهت خلوت‌تر شدن صفحه و تمرکز سریع‌تر روی جداول و نمودارها.',
+      'بازطراحی کامل لیست انتخاب کارشناسان ICT با تیک از حالت برچسب‌های نامرتب به شبکه منظم چندستونه با کارت‌های هم‌قد، چک‌باکس خوانا، نمایش مجزای نام و واحد کارشناس و جستجوی لحظه‌ای تمیز در هر دو تم روشن و تیره.',
+      'تجمیع دکمه‌های مجزای HTML، چاپ/PDF و CSV درون یک دکمه و منوی کشویی واحد «خروجی» همراه با امکان انتخاب خروجی کل گزارش یا یک/چند جدول مشخص شامل: مقایسه هم‌زمان کارشناسان، جدول ارجاعات و زمان/Hold، تحلیل تگ‌ها، جدول تفصیلی کارشناسان، تیکت‌های دوباره بازشده و پرزمان‌ترین تیکت‌ها.',
+    ],
+    changes_en: [
+      'Added a smooth Collapse/Expand toggle on the Ticketing Analytics Report parameter/filter builder card, reducing vertical clutter while displaying an active scope summary when collapsed.',
+      'Redesigned the ICT Technicians multi-select checklist into a clean, equal-height multi-column directory grid with structured checkboxes, separated technician unit subtitles, and live search in both Light and Dark themes.',
+      'Unified HTML Report, Print/PDF, and CSV exports into a single "Export" dropdown menu allowing users to export either the Full Report or any specific table(s): Concurrent Technician Comparison, Referrals/Spent/Hold Breakdown, Tag Analysis, Full Technician Resolution & Latency Table, Reopened Tickets, and Top Time-Consuming Tickets.',
+    ],
+  },
   {
     version: '1.618.3',
     releaseDate: '2026-12-14',

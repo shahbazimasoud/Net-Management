@@ -6,6 +6,18 @@ import {
 } from '../types';
 import { printHtmlViaHiddenFrame } from './manageEngineAssetsReportExport';
 
+export type SdpReportExportSection =
+  | 'comparison'
+  | 'time_hold'
+  | 'tags'
+  | 'detailed_metrics'
+  | 'reopened'
+  | 'top_time';
+
+export interface SdpReportExportOptions {
+  sections?: SdpReportExportSection[] | 'all';
+}
+
 export function formatReportDuration(ms: number | null | undefined, isEn: boolean): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) {
     return '—';
@@ -170,7 +182,8 @@ function buildSvgDualBarChart(params: {
 
 export function buildSdpTicketsReportHtml(
   report: SdpTicketsReportPayload,
-  isEn: boolean
+  isEn: boolean,
+  options?: SdpReportExportOptions
 ): string {
   const dir = isEn ? 'ltr' : 'rtl';
   const lang = isEn ? 'en' : 'fa';
@@ -178,45 +191,63 @@ export function buildSdpTicketsReportHtml(
     ? `ManageEngine ServiceDesk Plus — Ticketing Analytics Report`
     : `گزارش جامع تحلیلی تیکتینگ — ManageEngine ServiceDesk Plus`;
 
+  const rawSections = options?.sections;
+  const isFullReport =
+    !rawSections || rawSections === 'all' || (Array.isArray(rawSections) && rawSections.length === 0);
+  const sectionSet = new Set<SdpReportExportSection>(
+    Array.isArray(rawSections) ? rawSections : []
+  );
+  const includeSection = (id: SdpReportExportSection) => isFullReport || sectionSet.has(id);
+
   const techRows =
     report.isComparisonMode || report.selectedTechnicians.length > 0
       ? report.selectedTechnicianMetrics
       : report.technicianMetrics;
+  const comparisonCols =
+    report.selectedTechnicianMetrics.length >= 2 ? report.selectedTechnicianMetrics : techRows;
 
-  const dailySvg = buildSvgDualBarChart({
-    items: report.dailySeries.map((d) => ({
-      label: d.label,
-      primary: report.selectedTechnicians.length > 0 ? d.selectedIncomingCount : d.incomingCount,
-      secondary: report.selectedTechnicians.length > 0 ? d.selectedResolvedCount : d.resolvedCount,
-    })),
-    primaryColor: '#0d9488',
-    secondaryColor: '#0284c7',
-    primaryLabel: isEn ? 'Incoming' : 'ورودی',
-    secondaryLabel: isEn ? 'Resolved' : 'حل‌شده',
-  });
+  const dailySvg = isFullReport
+    ? buildSvgDualBarChart({
+        items: report.dailySeries.map((d) => ({
+          label: d.label,
+          primary: report.selectedTechnicians.length > 0 ? d.selectedIncomingCount : d.incomingCount,
+          secondary: report.selectedTechnicians.length > 0 ? d.selectedResolvedCount : d.resolvedCount,
+        })),
+        primaryColor: '#0d9488',
+        secondaryColor: '#0284c7',
+        primaryLabel: isEn ? 'Incoming' : 'ورودی',
+        secondaryLabel: isEn ? 'Resolved' : 'حل‌شده',
+      })
+    : '';
 
-  const hourlySvg = buildSvgDualBarChart({
-    items: report.hourlySeries.map((h) => ({
-      label: h.label,
-      primary: report.selectedTechnicians.length > 0 ? h.selectedIncomingCount : h.incomingCount,
-    })),
-    primaryColor: '#6366f1',
-    primaryLabel: isEn ? 'Tickets/Hour' : 'تیکت در ساعت',
-  });
+  const hourlySvg = isFullReport
+    ? buildSvgDualBarChart({
+        items: report.hourlySeries.map((h) => ({
+          label: h.label,
+          primary: report.selectedTechnicians.length > 0 ? h.selectedIncomingCount : h.incomingCount,
+        })),
+        primaryColor: '#6366f1',
+        primaryLabel: isEn ? 'Tickets/Hour' : 'تیکت در ساعت',
+      })
+    : '';
 
-  const monthlySvg = buildSvgDualBarChart({
-    items: report.monthlySeries.map((m) => ({
-      label: m.monthKey,
-      primary: m.incomingCount,
-      secondary:
-        report.selectedTechnicians.length > 0 ? m.selectedResolvedClosedCount : m.resolvedClosedCount,
-    })),
-    primaryColor: '#0f766e',
-    secondaryColor: '#16a34a',
-    primaryLabel: isEn ? 'Incoming' : 'ورودی ماهانه',
-    secondaryLabel: isEn ? 'Closed/Resolved' : 'بسته/حل‌شده',
-    height: 190,
-  });
+  const monthlySvg = isFullReport
+    ? buildSvgDualBarChart({
+        items: report.monthlySeries.map((m) => ({
+          label: m.monthKey,
+          primary: m.incomingCount,
+          secondary:
+            report.selectedTechnicians.length > 0
+              ? m.selectedResolvedClosedCount
+              : m.resolvedClosedCount,
+        })),
+        primaryColor: '#0f766e',
+        secondaryColor: '#16a34a',
+        primaryLabel: isEn ? 'Incoming' : 'ورودی ماهانه',
+        secondaryLabel: isEn ? 'Closed/Resolved' : 'بسته/حل‌شده',
+        height: 190,
+      })
+    : '';
 
   const renderTechRow = (t: SdpReportTechnicianMetric) => `
     <tr>
@@ -527,12 +558,14 @@ export function buildSdpTicketsReportHtml(
     </div>
 
     ${
-      !report.capabilities.surveyApiSupported
+      isFullReport && !report.capabilities.surveyApiSupported
         ? `<div class="note">${escapeHtml(isEn ? report.capabilities.surveySourceNote : report.capabilities.surveySourceNoteFa)}</div>`
         : ''
     }
 
-    <div class="kpi-grid">
+    ${
+      isFullReport
+        ? `<div class="kpi-grid">
       <div class="kpi">
         <div class="kpi-label">${isEn ? 'Total Incoming (All Staff)' : 'کل تیکت‌های ورودی (همه)'}</div>
         <div class="kpi-value">${fmtNum(report.summary.totalAllIncoming, isEn)}</div>
@@ -589,17 +622,142 @@ export function buildSdpTicketsReportHtml(
     <div class="section">
       <h2>${isEn ? 'Monthly Closed & Incoming Trend' : 'روند ماهانه تیکت‌های ورودی و بسته‌شده'}</h2>
       ${monthlySvg}
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
+    ${
+      !isFullReport && includeSection('comparison')
+        ? `<div class="section">
       <h2>${
-        report.isComparisonMode
+        isEn
+          ? `Multi-Technician Comparison Matrix (${fmtNum(comparisonCols.length, isEn)} Selected)`
+          : `مقایسه هم‌زمان کارشناسان انتخاب‌شده (${fmtNum(comparisonCols.length, isEn)} نفر)`
+      }</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${isEn ? 'Metric' : 'شاخص'}</th>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<th class="num">${escapeHtml(
+                      t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName
+                    )}</th>`
+                )
+                .join('')}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>${isEn ? 'Total Tickets (% Share)' : 'کل تیکت‌ها (سهم %)'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num"><strong>${fmtNum(t.totalTickets, isEn)}</strong> (${fmtNum(t.sharePct, isEn, 1)}%)</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Resolved / Closed (%)' : 'مرتفع / بسته‌شده (%)'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${fmtNum(t.resolvedCount, isEn)} (${fmtNum(t.resolutionRatePct, isEn, 1)}%)</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Avg Resolution Duration' : 'میانگین زمان حل تیکت'}</strong></td>
+              ${comparisonCols
+                .map((t) => `<td class="num">${escapeHtml(formatReportDuration(t.avgResolutionMs, isEn))}</td>`)
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Arrival -> 1st Response' : 'زمان رسیدن تا اولین پاسخ'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${escapeHtml(formatReportDuration(t.avgFirstResponseLatencyMs, isEn))}</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Arrival -> 1st Status Change' : 'زمان رسیدن تا تغییر وضعیت'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${escapeHtml(formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn))}</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Worklog Entries / Time' : 'تعداد و زمان تایم‌لاگ'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${fmtNum(t.totalWorklogEntries, isEn)} · ${escapeHtml(
+                      formatReportDuration(t.totalWorklogTimeMs, isEn)
+                    )}</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Worklog Coverage (%)' : 'پوشش تایم‌لاگ (% تیکت‌ها)'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${fmtNum(t.worklogCoveragePct, isEn, 1)}% (${fmtNum(
+                      t.ticketsWithWorklogCount,
+                      isEn
+                    )}/${fmtNum(t.totalTickets, isEn)})</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Reopened Tickets' : 'تیکت‌های بازگشایی‌شده'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${fmtNum(t.reopenedCount, isEn)} (${fmtNum(t.reopenedRatePct, isEn, 1)}%)</td>`
+                )
+                .join('')}
+            </tr>
+            <tr>
+              <td><strong>${isEn ? 'Survey Satisfied / Dissatisfied' : 'نظرسنجی راضی / ناراضی'}</strong></td>
+              ${comparisonCols
+                .map(
+                  (t) =>
+                    `<td class="num">${
+                      t.surveyCount > 0
+                        ? `${fmtNum(t.satisfiedPct, isEn, 1)}% / ${fmtNum(t.dissatisfiedPct, isEn, 1)}% (${fmtNum(
+                            t.surveyCount,
+                            isEn
+                          )})`
+                        : '0 (—)'
+                    }</td>`
+                )
+                .join('')}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`
+        : ''
+    }
+
+    ${
+      isFullReport || includeSection('detailed_metrics')
+        ? `<div class="section">
+      <h2>${
+        isFullReport && report.isComparisonMode
           ? isEn
             ? `Multi-Technician Comparison Matrix (${techRows.length} Selected)`
             : `جدول مقایسه‌ای عملکرد کارشناسان انتخاب‌شده (${fmtNum(techRows.length, isEn)} نفر)`
           : isEn
-          ? 'Technician Performance, Worklog Coverage & Lifecycle Latencies'
-          : 'عملکرد کارشناسان، پوشش تایم‌لاگ و تاخیر پاسخ/تغییر وضعیت'
+          ? 'Full Technician Resolution, Response Latency & Status Breakdown'
+          : 'جدول تفصیلی حل تیکت، تاخیر پاسخ و تغییر وضعیت هر کارشناس'
       }</h2>
       <div class="table-wrap">
         <table>
@@ -622,9 +780,13 @@ export function buildSdpTicketsReportHtml(
           </tbody>
         </table>
       </div>
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
+    ${
+      includeSection('time_hold')
+        ? `<div class="section">
       <h2>${isEn ? 'Technician Referrals, Spent Time & On-Hold Breakdown' : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}</h2>
       <div class="table-wrap">
         <table class="compact-table">
@@ -669,10 +831,14 @@ export function buildSdpTicketsReportHtml(
           }
         </table>
       </div>
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
-      <h2>${isEn ? `Ticket Tags & Access Tracking Share (${report.tagMetrics.length} Tags)` : `تگ‌های تیکت و درصد فراوانی (${fmtNum(report.tagMetrics.length, isEn)} تگ · ${fmtNum(report.summary.taggedTicketsPct, isEn, 1)}٪ تیکت‌ها)`}</h2>
+    ${
+      includeSection('tags')
+        ? `<div class="section">
+      <h2>${isEn ? `Ticket Tags & Access Follow-Up Frequency (${report.tagMetrics.length} Tags)` : `تحلیل تگ‌های تیکت و درصد فراوانی (${fmtNum(report.tagMetrics.length, isEn)} تگ · ${fmtNum(report.summary.taggedTicketsPct, isEn, 1)}٪ تیکت‌ها)`}</h2>
       ${
         report.tagMetrics.length === 0
           ? `<p class="muted">${isEn ? 'No ticket tags found in this date window.' : 'تگی برای تیکت‌های این بازه زمانی ثبت نشده است.'}</p>`
@@ -708,9 +874,13 @@ export function buildSdpTicketsReportHtml(
                </table>
              </div>`
       }
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
+    ${
+      isFullReport
+        ? `<div class="section">
       <h2>${isEn ? 'Customer Survey Breakdown on Resolved Tickets (with Ticket IDs)' : 'جزئیات نظرسنجی تیکت‌های مرتفع‌شده کارشناسان (درصد رضایت، نارضایتی و شماره تیکت‌ها)'}</h2>
       <div class="table-wrap">
         <table>
@@ -730,10 +900,14 @@ export function buildSdpTicketsReportHtml(
           </tbody>
         </table>
       </div>
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
-      <h2>${isEn ? 'Top Time-Consuming Tickets' : 'تیکت‌هایی که بیشترین زمان روی آن‌ها صرف شده است'}</h2>
+    ${
+      includeSection('top_time')
+        ? `<div class="section">
+      <h2>${isEn ? 'Top Time-Consuming Tickets' : 'تیکت‌هایی که بیشترین زمان روی آن‌ها گذاشته شده'}</h2>
       ${
         report.topTimeConsumingTickets.length === 0
           ? `<p class="muted">${isEn ? 'No ticket worklog or resolution durations recorded in this range.' : 'در این بازه زمانی تیکت دارای زمان ثبت‌شده یافت نشد.'}</p>`
@@ -758,10 +932,14 @@ export function buildSdpTicketsReportHtml(
               </table>
             </div>`
       }
-    </div>
+    </div>`
+        : ''
+    }
 
-    <div class="section">
-      <h2>${isEn ? `Reopened Tickets (${report.reopenedTickets.length})` : `تیکت‌های دوباره بازشده (${fmtNum(report.reopenedTickets.length, isEn)})`}</h2>
+    ${
+      includeSection('reopened')
+        ? `<div class="section">
+      <h2>${isEn ? `Reopened Tickets (${report.reopenedTickets.length})` : `تیکت‌هایی که دوباره باز شده‌اند (${fmtNum(report.reopenedTickets.length, isEn)})`}</h2>
       ${
         report.reopenedTickets.length === 0
           ? `<p class="muted">${isEn ? 'No reopened tickets detected in this date window.' : 'در این بازه زمانی تیکت بازگشایی‌شده‌ای مشاهده نشد.'}</p>`
@@ -792,22 +970,37 @@ export function buildSdpTicketsReportHtml(
               </table>
             </div>`
       }
-    </div>
+    </div>`
+        : ''
+    }
   </div>
 </body>
 </html>`;
 }
 
+function getExportFilenameSuffix(options?: SdpReportExportOptions): string {
+  const s = options?.sections;
+  if (!s || s === 'all' || (Array.isArray(s) && s.length === 0)) {
+    return '';
+  }
+  if (s.length === 1) {
+    return `-${s[0]}`;
+  }
+  return `-${s.length}sections`;
+}
+
 export function downloadSdpTicketsReportHtml(
   report: SdpTicketsReportPayload,
-  isEn: boolean
+  isEn: boolean,
+  options?: SdpReportExportOptions
 ): void {
-  const html = buildSdpTicketsReportHtml(report, isEn);
+  const html = buildSdpTicketsReportHtml(report, isEn, options);
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `sdp-ticketing-report-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.html`;
+  const suffix = getExportFilenameSuffix(options);
+  a.download = `sdp-ticketing-report${suffix}-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.html`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -816,99 +1009,181 @@ export function downloadSdpTicketsReportHtml(
 
 export function printSdpTicketsReportPdf(
   report: SdpTicketsReportPayload,
-  isEn: boolean
+  isEn: boolean,
+  options?: SdpReportExportOptions
 ): void {
-  const html = buildSdpTicketsReportHtml(report, isEn);
+  const html = buildSdpTicketsReportHtml(report, isEn, options);
   printHtmlViaHiddenFrame(html);
 }
 
 export function downloadSdpTicketsReportCsv(
   report: SdpTicketsReportPayload,
-  isEn: boolean
+  isEn: boolean,
+  options?: SdpReportExportOptions
 ): void {
+  const rawSections = options?.sections;
+  const isFullReport =
+    !rawSections || rawSections === 'all' || (Array.isArray(rawSections) && rawSections.length === 0);
+  const sectionSet = new Set<SdpReportExportSection>(
+    Array.isArray(rawSections) ? rawSections : []
+  );
+  const includeSection = (id: SdpReportExportSection) => isFullReport || sectionSet.has(id);
+
+  const techRows =
+    report.isComparisonMode || report.selectedTechnicians.length > 0
+      ? report.selectedTechnicianMetrics
+      : report.technicianMetrics;
+  const comparisonCols =
+    report.selectedTechnicianMetrics.length >= 2 ? report.selectedTechnicianMetrics : techRows;
+
   const rows: string[][] = [];
   rows.push([
     isEn ? 'Report Summary' : 'خلاصه گزارش',
     report.connector.name,
     getDatePresetLabel(report.dateRangePreset, isEn),
   ]);
-  rows.push([
-    isEn ? 'Total Incoming (All)' : 'کل تیکت‌های ورودی',
-    String(report.summary.totalAllIncoming),
-  ]);
-  rows.push([
-    isEn ? 'ICT Staff Headcount' : 'تعداد نفرات ICT',
-    String(report.ictStaffHeadcount),
-  ]);
-  rows.push([
-    isEn ? 'Per-Capita Tickets (All / ICT Staff)' : 'سرانه تیکت به ازای نفر ICT',
-    String(report.summary.perCapitaAllTickets),
-  ]);
-  rows.push([
-    isEn ? 'Selected Technician(s) Tickets' : 'تیکت‌های نفرات انتخاب‌شده',
-    String(report.summary.selectedTechTotal),
-  ]);
-  rows.push([
-    isEn ? 'Avg Tickets Per Day' : 'میانگین تیکت در روز',
-    String(report.summary.avgTicketsPerDay),
-  ]);
-  rows.push([
-    isEn ? 'Avg Monthly Closed Tickets' : 'میانگین بستن تیکت در ماه',
-    String(report.summary.avgMonthlyClosedAll),
-  ]);
-  rows.push([
-    isEn ? 'Survey Participation %' : 'درصد مشارکت نظرسنجی',
-    `${report.summary.surveyParticipationAllPct}%`,
-  ]);
-  rows.push([]);
 
-  rows.push([
-    isEn ? 'Technician' : 'کارشناس',
-    isEn ? 'Total Tickets' : 'تعداد تیکت',
-    isEn ? 'Share %' : 'سهم %',
-    isEn ? 'Resolved' : 'مرتفع‌شده',
-    isEn ? 'Avg Resolution Time' : 'میانگین زمان حل',
-    isEn ? 'Avg First Response Latency' : 'میانگین اولین پاسخ',
-    isEn ? 'Avg First Status Change Latency' : 'میانگین تغییر وضعیت',
-    isEn ? 'Worklog Entries' : 'تعداد تایم‌لاگ',
-    isEn ? 'Worklog Duration' : 'مدت تایم‌لاگ',
-    isEn ? 'Worklog Coverage %' : 'درصد پوشش تایم‌لاگ',
-    isEn ? 'Reopened Count' : 'تعداد بازگشایی',
-    isEn ? 'Reopened Ticket IDs' : 'شماره تیکت‌های بازگشایی‌شده',
-    isEn ? 'Survey Count' : 'تعداد نظرسنجی',
-    isEn ? 'Satisfied %' : 'درصد راضی',
-    isEn ? 'Satisfied Ticket IDs' : 'شماره تیکت‌های راضی',
-    isEn ? 'Dissatisfied %' : 'درصد ناراضی',
-    isEn ? 'Dissatisfied Ticket IDs' : 'شماره تیکت‌های ناراضی',
-  ]);
-
-  for (const t of report.technicianMetrics) {
+  if (isFullReport) {
     rows.push([
-      t.technicianName,
-      String(t.totalTickets),
-      `${t.sharePct}%`,
-      String(t.resolvedCount),
-      formatReportDuration(t.avgResolutionMs, isEn),
-      formatReportDuration(t.avgFirstResponseLatencyMs, isEn),
-      formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn),
-      String(t.totalWorklogEntries),
-      formatReportDuration(t.totalWorklogTimeMs, isEn),
-      `${t.worklogCoveragePct}%`,
-      String(t.reopenedCount),
-      t.reopenedTicketIds.map((id) => `#${id}`).join('; '),
-      String(t.surveyCount),
-      `${t.satisfiedPct}%`,
-      t.satisfiedTicketIds.map((id) => `#${id}`).join('; '),
-      `${t.dissatisfiedPct}%`,
-      t.dissatisfiedTicketIds.map((id) => `#${id}`).join('; '),
+      isEn ? 'Total Incoming (All)' : 'کل تیکت‌های ورودی',
+      String(report.summary.totalAllIncoming),
     ]);
+    rows.push([
+      isEn ? 'ICT Staff Headcount' : 'تعداد نفرات ICT',
+      String(report.ictStaffHeadcount),
+    ]);
+    rows.push([
+      isEn ? 'Per-Capita Tickets (All / ICT Staff)' : 'سرانه تیکت به ازای نفر ICT',
+      String(report.summary.perCapitaAllTickets),
+    ]);
+    rows.push([
+      isEn ? 'Selected Technician(s) Tickets' : 'تیکت‌های نفرات انتخاب‌شده',
+      String(report.summary.selectedTechTotal),
+    ]);
+    rows.push([
+      isEn ? 'Avg Tickets Per Day' : 'میانگین تیکت در روز',
+      String(report.summary.avgTicketsPerDay),
+    ]);
+    rows.push([
+      isEn ? 'Avg Monthly Closed Tickets' : 'میانگین بستن تیکت در ماه',
+      String(report.summary.avgMonthlyClosedAll),
+    ]);
+    rows.push([
+      isEn ? 'Survey Participation %' : 'درصد مشارکت نظرسنجی',
+      `${report.summary.surveyParticipationAllPct}%`,
+    ]);
+  }
+
+  if (!isFullReport && includeSection('comparison') && comparisonCols.length > 0) {
+    rows.push([]);
+    rows.push([
+      isEn
+        ? `Multi-Technician Comparison Matrix (${comparisonCols.length})`
+        : `مقایسه هم‌زمان کارشناسان انتخاب‌شده (${comparisonCols.length})`,
+    ]);
+    rows.push([
+      isEn ? 'Metric' : 'شاخص',
+      ...comparisonCols.map((t) => (t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)),
+    ]);
+    rows.push([
+      isEn ? 'Total Tickets (% Share)' : 'کل تیکت‌ها (سهم %)',
+      ...comparisonCols.map((t) => `${t.totalTickets} (${t.sharePct}%)`),
+    ]);
+    rows.push([
+      isEn ? 'Resolved / Closed (%)' : 'مرتفع / بسته‌شده (%)',
+      ...comparisonCols.map((t) => `${t.resolvedCount} (${t.resolutionRatePct}%)`),
+    ]);
+    rows.push([
+      isEn ? 'Avg Resolution Duration' : 'میانگین زمان حل تیکت',
+      ...comparisonCols.map((t) => formatReportDuration(t.avgResolutionMs, isEn)),
+    ]);
+    rows.push([
+      isEn ? 'Arrival -> 1st Response' : 'زمان رسیدن تا اولین پاسخ',
+      ...comparisonCols.map((t) => formatReportDuration(t.avgFirstResponseLatencyMs, isEn)),
+    ]);
+    rows.push([
+      isEn ? 'Arrival -> 1st Status Change' : 'زمان رسیدن تا تغییر وضعیت',
+      ...comparisonCols.map((t) => formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn)),
+    ]);
+    rows.push([
+      isEn ? 'Worklog Entries / Time' : 'تعداد و زمان تایم‌لاگ',
+      ...comparisonCols.map(
+        (t) => `${t.totalWorklogEntries} (${formatReportDuration(t.totalWorklogTimeMs, isEn)})`
+      ),
+    ]);
+    rows.push([
+      isEn ? 'Worklog Coverage (%)' : 'پوشش تایم‌لاگ (% تیکت‌ها)',
+      ...comparisonCols.map(
+        (t) => `${t.worklogCoveragePct}% (${t.ticketsWithWorklogCount}/${t.totalTickets})`
+      ),
+    ]);
+    rows.push([
+      isEn ? 'Reopened Tickets' : 'تیکت‌های بازگشایی‌شده',
+      ...comparisonCols.map((t) => `${t.reopenedCount} (${t.reopenedRatePct}%)`),
+    ]);
+    rows.push([
+      isEn ? 'Survey Satisfied / Dissatisfied' : 'نظرسنجی راضی / ناراضی',
+      ...comparisonCols.map((t) =>
+        t.surveyCount > 0 ? `${t.satisfiedPct}% / ${t.dissatisfiedPct}% (${t.surveyCount})` : '0'
+      ),
+    ]);
+  }
+
+  if (isFullReport || includeSection('detailed_metrics')) {
+    rows.push([]);
+    rows.push([
+      isEn
+        ? 'Full Technician Resolution & Latency Breakdown'
+        : 'جدول تفصیلی حل تیکت، تاخیر پاسخ و تغییر وضعیت هر کارشناس',
+    ]);
+    rows.push([
+      isEn ? 'Technician' : 'کارشناس',
+      isEn ? 'Total Tickets' : 'تعداد تیکت',
+      isEn ? 'Share %' : 'سهم %',
+      isEn ? 'Resolved' : 'مرتفع‌شده',
+      isEn ? 'Avg Resolution Time' : 'میانگین زمان حل',
+      isEn ? 'Avg First Response Latency' : 'میانگین اولین پاسخ',
+      isEn ? 'Avg First Status Change Latency' : 'میانگین تغییر وضعیت',
+      isEn ? 'Worklog Entries' : 'تعداد تایم‌لاگ',
+      isEn ? 'Worklog Duration' : 'مدت تایم‌لاگ',
+      isEn ? 'Worklog Coverage %' : 'درصد پوشش تایم‌لاگ',
+      isEn ? 'Reopened Count' : 'تعداد بازگشایی',
+      isEn ? 'Reopened Ticket IDs' : 'شماره تیکت‌های بازگشایی‌شده',
+      isEn ? 'Survey Count' : 'تعداد نظرسنجی',
+      isEn ? 'Satisfied %' : 'درصد راضی',
+      isEn ? 'Satisfied Ticket IDs' : 'شماره تیکت‌های راضی',
+      isEn ? 'Dissatisfied %' : 'درصد ناراضی',
+      isEn ? 'Dissatisfied Ticket IDs' : 'شماره تیکت‌های ناراضی',
+    ]);
+
+    for (const t of isFullReport ? report.technicianMetrics : techRows) {
+      rows.push([
+        t.technicianName,
+        String(t.totalTickets),
+        `${t.sharePct}%`,
+        String(t.resolvedCount),
+        formatReportDuration(t.avgResolutionMs, isEn),
+        formatReportDuration(t.avgFirstResponseLatencyMs, isEn),
+        formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn),
+        String(t.totalWorklogEntries),
+        formatReportDuration(t.totalWorklogTimeMs, isEn),
+        `${t.worklogCoveragePct}%`,
+        String(t.reopenedCount),
+        t.reopenedTicketIds.map((id) => `#${id}`).join('; '),
+        String(t.surveyCount),
+        `${t.satisfiedPct}%`,
+        t.satisfiedTicketIds.map((id) => `#${id}`).join('; '),
+        `${t.dissatisfiedPct}%`,
+        t.dissatisfiedTicketIds.map((id) => `#${id}`).join('; '),
+      ]);
+    }
   }
 
   const csvTimeHoldRows =
     report.selectedTechnicians.length > 0
       ? report.selectedTechnicianMetrics
       : report.technicianMetrics.filter((t) => !t.isUnassigned);
-  if (csvTimeHoldRows.length > 0) {
+  if (includeSection('time_hold') && csvTimeHoldRows.length > 0) {
     const csvClosedCnt = (t: SdpReportTechnicianMetric) =>
       typeof t.closedWithResolutionCount === 'number'
         ? t.closedWithResolutionCount
@@ -927,6 +1202,11 @@ export function downloadSdpTicketsReportCsv(
     const totalResMsSum = csvTimeHoldRows.reduce((s, t) => s + csvTotalResMs(t), 0);
 
     rows.push([]);
+    rows.push([
+      isEn
+        ? 'Technician Referrals, Spent Time & On-Hold Duration Breakdown'
+        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان',
+    ]);
     rows.push([
       isEn ? 'Technician Name' : 'اسم کارشناس',
       isEn ? 'Unit / Department' : 'واحد کارشناس',
@@ -993,8 +1273,13 @@ export function downloadSdpTicketsReportCsv(
     ]);
   }
 
-  if (report.tagMetrics.length > 0) {
+  if (includeSection('tags') && report.tagMetrics.length > 0) {
     rows.push([]);
+    rows.push([
+      isEn
+        ? 'Ticket Tags & Access Follow-Up Frequency (%)'
+        : 'تحلیل تگ‌های تیکت و درصد فراوانی (پیگیری دسترسی و سایر موضوعات)',
+    ]);
     rows.push([
       isEn ? 'Tag Name' : 'نام تگ',
       isEn ? 'Ticket Count' : 'تعداد تیکت',
@@ -1017,12 +1302,67 @@ export function downloadSdpTicketsReportCsv(
     }
   }
 
+  if (includeSection('top_time') && report.topTimeConsumingTickets.length > 0) {
+    rows.push([]);
+    rows.push([
+      isEn
+        ? 'Top Time-Consuming Tickets'
+        : 'تیکت‌هایی که بیشترین زمان روی آن‌ها گذاشته شده',
+    ]);
+    rows.push([
+      '#ID',
+      isEn ? 'Subject' : 'موضوع',
+      isEn ? 'Technician' : 'کارشناس',
+      isEn ? 'Status' : 'وضعیت',
+      isEn ? 'Worklogs' : 'تایم‌لاگ',
+      isEn ? 'Time Spent' : 'زمان صرف‌شده',
+      isEn ? 'Resolution Time' : 'زمان حل',
+      isEn ? '1st Response' : 'اولین پاسخ',
+      isEn ? '1st Status Change' : 'تغییر وضعیت',
+    ]);
+    for (const tk of report.topTimeConsumingTickets) {
+      rows.push([
+        `#${tk.displayId}`,
+        tk.subject,
+        tk.technicianName,
+        tk.statusName,
+        String(tk.worklogEntriesCount),
+        formatReportDuration(tk.effectiveTimeSpentMs, isEn),
+        formatReportDuration(tk.resolutionDurationMs, isEn),
+        formatReportDuration(tk.firstResponseLatencyMs, isEn),
+        formatReportDuration(tk.firstStatusChangeLatencyMs, isEn),
+      ]);
+    }
+  }
+
+  if (includeSection('reopened') && report.reopenedTickets.length > 0) {
+    rows.push([]);
+    rows.push([isEn ? 'Reopened Tickets' : 'تیکت‌هایی که دوباره باز شده‌اند']);
+    rows.push([
+      '#ID',
+      isEn ? 'Subject' : 'موضوع',
+      isEn ? 'Technician' : 'کارشناس',
+      isEn ? 'Status' : 'وضعیت',
+      isEn ? 'Reopens' : 'دفعات بازگشایی',
+    ]);
+    for (const tk of report.reopenedTickets) {
+      rows.push([
+        `#${tk.displayId}`,
+        tk.subject,
+        tk.technicianName,
+        tk.statusName,
+        String(tk.reopenedCount),
+      ]);
+    }
+  }
+
   const csv = '\uFEFF' + rows.map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `sdp-ticketing-report-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.csv`;
+  const suffix = getExportFilenameSuffix(options);
+  a.download = `sdp-ticketing-report${suffix}-${report.dateRangePreset}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

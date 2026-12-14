@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
   BarChart3,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -25,6 +27,7 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ManageEngineSdpDateRangePreset,
@@ -39,6 +42,8 @@ import {
   formatReportDuration,
   getDatePresetLabel,
   printSdpTicketsReportPdf,
+  SdpReportExportOptions,
+  SdpReportExportSection,
 } from '../utils/manageEngineSdpReportExport';
 import {
   ManageEngineSdpMultiFilterDropdown,
@@ -468,10 +473,36 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const [surveyReportIdDraft, setSurveyReportIdDraft] = useState(surveyQueryReportId);
   const [copiedSql, setCopiedSql] = useState(false);
   const [techQuickSearch, setTechQuickSearch] = useState('');
+  const [isFiltersCollapsed, setIsFiltersCollapsed] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [selectedExportSections, setSelectedExportSections] = useState<SdpReportExportSection[]>(
+    []
+  );
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSurveyReportIdDraft(surveyQueryReportId);
   }, [surveyQueryReportId]);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handleOutsideClick = (ev: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(ev.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setIsExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isExportMenuOpen]);
 
   const surfaceBg = isLightMode
     ? 'bg-white border-slate-200 shadow-sm'
@@ -826,57 +857,366 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                   <span>{isEn ? 'Line Charts' : 'نمودار خطی'}</span>
                 </button>
               </div>
+              {/* Collapse / Expand Parameters Builder */}
+              <button
+                type="button"
+                onClick={() => setIsFiltersCollapsed((prev) => !prev)}
+                aria-expanded={!isFiltersCollapsed}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-teal-500" />
+                <span>
+                  {isFiltersCollapsed
+                    ? isEn
+                      ? 'Show Filters'
+                      : 'نمایش تنظیمات و فیلترها'
+                    : isEn
+                    ? 'Collapse Filters'
+                    : 'جمع کردن فیلترها'}
+                </span>
+                {isFiltersCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 opacity-80" />
+                )}
+              </button>
             </div>
 
             {report && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="relative" ref={exportMenuRef}>
                 <button
                   type="button"
-                  onClick={() => downloadSdpTicketsReportHtml(report, isEn)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                  onClick={() => setIsExportMenuOpen((prev) => !prev)}
+                  aria-expanded={isExportMenuOpen}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'HTML Report' : 'دریافت گزارش HTML'}</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Export' : 'خروجی'}</span>
+                  {selectedExportSections.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-700/80 text-[10px] font-mono tabular-nums">
+                      {fmt(selectedExportSections.length)}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      isExportMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => printSdpTicketsReportPdf(report, isEn)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
-                    isLightMode
-                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  <Printer className="w-3.5 h-3.5 text-teal-500" />
-                  <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadSdpTicketsReportCsv(report, isEn)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
-                    isLightMode
-                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{isEn ? 'CSV' : 'خروجی CSV'}</span>
-                </button>
+
+                {isExportMenuOpen && (() => {
+                  const comparisonCount =
+                    report.selectedTechnicianMetrics.length >= 2
+                      ? report.selectedTechnicianMetrics.length
+                      : displayedTechnicians.length;
+                  const timeHoldCount =
+                    report.selectedTechnicians.length > 0
+                      ? report.selectedTechnicianMetrics.length
+                      : report.technicianMetrics.filter((t) => !t.isUnassigned).length;
+                  const isAllExport = selectedExportSections.length === 0;
+                  const exportOptions: SdpReportExportOptions = isAllExport
+                    ? { sections: 'all' }
+                    : { sections: selectedExportSections };
+
+                  const sectionChoices: Array<{
+                    id: SdpReportExportSection;
+                    labelFa: string;
+                    labelEn: string;
+                    count: number;
+                  }> = [
+                    {
+                      id: 'comparison',
+                      labelFa: 'مقایسه هم‌زمان کارشناسان انتخاب‌شده',
+                      labelEn: 'Multi-Technician Comparison Matrix',
+                      count: comparisonCount,
+                    },
+                    {
+                      id: 'time_hold',
+                      labelFa: 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان',
+                      labelEn: 'Technician Referrals, Spent Time & On-Hold Breakdown',
+                      count: timeHoldCount,
+                    },
+                    {
+                      id: 'tags',
+                      labelFa: 'تحلیل تگ‌های تیکت و درصد فراوانی (پیگیری دسترسی و سایر موضوعات)',
+                      labelEn: 'Ticket Tags & Access Follow-Up Frequency (%)',
+                      count: report.tagMetrics.length,
+                    },
+                    {
+                      id: 'detailed_metrics',
+                      labelFa: 'جدول تفصیلی حل تیکت، تاخیر پاسخ و تغییر وضعیت هر کارشناس',
+                      labelEn: 'Full Technician Resolution, Response & Status Latency Table',
+                      count: displayedTechnicians.length,
+                    },
+                    {
+                      id: 'reopened',
+                      labelFa: 'تیکت‌هایی که دوباره باز شده‌اند',
+                      labelEn: 'Reopened Tickets',
+                      count: report.reopenedTickets.length,
+                    },
+                    {
+                      id: 'top_time',
+                      labelFa: 'تیکت‌هایی که بیشترین زمان روی آن‌ها گذاشته شده',
+                      labelEn: 'Top Time-Consuming Tickets',
+                      count: report.topTimeConsumingTickets.length,
+                    },
+                  ];
+
+                  const toggleExportSection = (sectionId: SdpReportExportSection) => {
+                    setSelectedExportSections((prev) => {
+                      if (prev.length === 0) return [sectionId];
+                      return prev.includes(sectionId)
+                        ? prev.filter((x) => x !== sectionId)
+                        : [...prev, sectionId];
+                    });
+                  };
+
+                  return (
+                    <div
+                      className={`absolute end-0 mt-2 w-[330px] sm:w-[400px] max-w-[calc(100vw-2rem)] rounded-xl border shadow-2xl z-50 p-3 space-y-2.5 ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      {/* Scope Selection Header */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-[11px] font-bold ${textPrimary}`}>
+                            {isEn ? 'Select Export Scope' : 'انتخاب محدوده خروجی'}
+                          </span>
+                          <span className={`text-[10.5px] ${textMuted}`}>
+                            {isAllExport
+                              ? isEn
+                                ? 'All sections included'
+                                : 'کل گزارش انتخاب شده'
+                              : isEn
+                              ? `${fmt(selectedExportSections.length)} selected`
+                              : `${fmt(selectedExportSections.length)} جدول انتخاب شده`}
+                          </span>
+                        </div>
+
+                        {/* Full Report Option */}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedExportSections([])}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                            isAllExport
+                              ? isLightMode
+                                ? 'bg-teal-50 border-teal-500 text-teal-900'
+                                : 'bg-teal-500/15 border-teal-500/70 text-teal-200'
+                              : isLightMode
+                              ? 'bg-slate-50 border-slate-200 text-slate-700 hover:border-teal-400'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-teal-500/50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-4 h-4 rounded-sm border flex items-center justify-center shrink-0 ${
+                                isAllExport
+                                  ? 'bg-teal-600 border-teal-600 text-white'
+                                  : isLightMode
+                                  ? 'border-slate-300 bg-white'
+                                  : 'border-slate-600 bg-slate-900'
+                              }`}
+                            >
+                              {isAllExport && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
+                            <span className="truncate">
+                              {isEn
+                                ? 'Full Report (All KPIs, Charts & Tables)'
+                                : 'کل گزارش (همه شاخص‌ها، نمودارها و جداول)'}
+                            </span>
+                          </span>
+                        </button>
+
+                        {/* Individual Tables List */}
+                        <div
+                          className={`rounded-lg border divide-y max-h-56 overflow-y-auto custom-scrollbar ${
+                            isLightMode
+                              ? 'bg-slate-50/70 border-slate-200 divide-slate-200/70'
+                              : 'bg-slate-950/60 border-slate-800 divide-slate-800/80'
+                          }`}
+                        >
+                          {sectionChoices.map((sec) => {
+                            const checked = selectedExportSections.includes(sec.id);
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() => toggleExportSection(sec.id)}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-start text-[11.5px] transition cursor-pointer ${
+                                  checked
+                                    ? isLightMode
+                                      ? 'bg-teal-50/90 text-teal-900 font-semibold'
+                                      : 'bg-teal-500/15 text-teal-200 font-semibold'
+                                    : isLightMode
+                                    ? 'text-slate-700 hover:bg-white'
+                                    : 'text-slate-300 hover:bg-slate-900/80'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded-sm border flex items-center justify-center shrink-0 ${
+                                      checked
+                                        ? 'bg-teal-600 border-teal-600 text-white'
+                                        : isLightMode
+                                        ? 'border-slate-300 bg-white'
+                                        : 'border-slate-600 bg-slate-900'
+                                    }`}
+                                  >
+                                    {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                  </span>
+                                  <span className="leading-snug">
+                                    {isEn ? sec.labelEn : sec.labelFa}
+                                  </span>
+                                </span>
+                                <span
+                                  className={`font-mono tabular-nums text-[10.5px] shrink-0 ${textMuted}`}
+                                >
+                                  ({fmt(sec.count)})
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Format Buttons */}
+                      <div
+                        className={`pt-2 border-t space-y-1.5 ${
+                          isLightMode ? 'border-slate-200' : 'border-slate-800'
+                        }`}
+                      >
+                        <div className={`text-[11px] font-bold px-0.5 ${textMuted}`}>
+                          {isEn ? 'Choose File / Output Format' : 'انتخاب نوع فایل / خروجی'}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadSdpTicketsReportHtml(report, isEn, exportOptions);
+                            setIsExportMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                            isLightMode ? 'hover:bg-emerald-50' : 'hover:bg-emerald-500/15'
+                          }`}
+                        >
+                          <FileCode2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">
+                              {isEn ? 'HTML Report' : 'خروجی HTML'}
+                            </div>
+                            <div className={`text-[11px] truncate ${textMuted}`}>
+                              {isEn
+                                ? 'Formatted standalone web report (.html)'
+                                : 'فایل گزارش مستقل قابل مشاهده در مرورگر (.html)'}
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadSdpTicketsReportCsv(report, isEn, exportOptions);
+                            setIsExportMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                            isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                          }`}
+                        >
+                          <Download className="w-4 h-4 text-sky-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">
+                              {isEn ? 'CSV Spreadsheet' : 'خروجی CSV (اکسل)'}
+                            </div>
+                            <div className={`text-[11px] truncate ${textMuted}`}>
+                              {isEn
+                                ? 'UTF-8 Excel-ready data table (.csv)'
+                                : 'جدول اکسل با پشتیبانی کامل فارسی (.csv)'}
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            printSdpTicketsReportPdf(report, isEn, exportOptions);
+                            setIsExportMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
+                            isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                          }`}
+                        >
+                          <Printer className="w-4 h-4 text-teal-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold">
+                              {isEn ? 'Print / PDF' : 'چاپ / ذخیره PDF'}
+                            </div>
+                            <div className={`text-[11px] truncate ${textMuted}`}>
+                              {isEn
+                                ? 'Landscape print layout / Save as PDF'
+                                : 'چیدمان افقی چاپ یا ذخیره به‌صورت PDF'}
+                            </div>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
         </div>
 
-        {/* Dedicated Report Parameter Builder (Time Range + Users + Filters) */}
+        {/* Dedicated Collapsible Report Parameter Builder (Time Range + Users + Filters) */}
         <div className={`rounded-xl border p-3.5 sm:p-4 space-y-3.5 ${subSurfaceBg}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
-            <div className="flex items-center gap-2 text-xs">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 ${
+              isFiltersCollapsed ? '' : 'pb-2 border-b border-slate-200/70 dark:border-slate-800'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setIsFiltersCollapsed((prev) => !prev)}
+              aria-expanded={!isFiltersCollapsed}
+              className="flex flex-wrap items-center gap-2 text-xs text-start cursor-pointer group"
+            >
+              {isFiltersCollapsed ? (
+                <ChevronDown className="w-4 h-4 text-teal-500 shrink-0" />
+              ) : (
+                <ChevronUp className="w-4 h-4 text-teal-500 shrink-0" />
+              )}
               <SlidersHorizontal className="w-4 h-4 text-teal-500 shrink-0" />
-              <span className={`font-bold ${textPrimary}`}>
+              <span className={`font-bold group-hover:text-teal-500 transition ${textPrimary}`}>
                 {isEn
                   ? 'Report Parameters, Time Range & Filters Builder'
                   : 'تنظیم بازه زمانی، انتخاب کاربران و فیلترهای گزارش'}
               </span>
+              <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                · {getDatePresetLabel(draftConfig.dateRangePreset, isEn)}
+                {draftConfig.technicians.length > 0
+                  ? ` · ${
+                      isEn
+                        ? `${fmt(draftConfig.technicians.length)} tech`
+                        : `${fmt(draftConfig.technicians.length)} کارشناس`
+                    }`
+                  : ''}
+                {activeDraftFilterCount > 0
+                  ? ` · ${
+                      isEn
+                        ? `${activeDraftFilterCount} active`
+                        : `${fmt(activeDraftFilterCount)} مورد فعال`
+                    }`
+                  : ''}
+              </span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <FieldInfoTooltip
                 title={isEn ? 'Deferred Report Builder' : 'ساختار انتخاب و اجرای دستی گزارش'}
                 whatIsIt={
@@ -897,22 +1237,6 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                 isEn={isEn}
                 isLightMode={isLightMode}
               />
-              {activeDraftFilterCount > 0 && (
-                <span
-                  className={`px-2 py-0.5 rounded-md border text-[11px] font-mono tabular-nums font-semibold ${
-                    isLightMode
-                      ? 'bg-teal-50 border-teal-200 text-teal-800'
-                      : 'bg-teal-500/15 border-teal-500/35 text-teal-300'
-                  }`}
-                >
-                  {isEn
-                    ? `${activeDraftFilterCount} active`
-                    : `${fmt(activeDraftFilterCount)} مورد فعال`}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
               <button
                 type="button"
                 onClick={onSyncFromQueueFilters}
@@ -941,6 +1265,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               )}
             </div>
           </div>
+
+          {!isFiltersCollapsed && (
+            <>
 
           {/* Row 1: Time Range Controls, Scan Limit & ICT Headcount */}
           <div className="flex flex-wrap items-end gap-3">
@@ -1320,66 +1647,78 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             </button>
           </div>
 
-          {/* Row 4: Quick Multi-Technician Checkbox Picker Strip */}
+          {/* Row 4: Clean Symmetrical Multi-Technician Checklist Grid */}
           {(nonUnassignedTechs.length > 0 || techniciansLoading) && (
-            <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                  <span className={`font-semibold ${textPrimary}`}>
-                    {isEn
-                      ? 'Technicians Checklist (Check 1 or more to focus/compare):'
-                      : 'انتخاب کارشناسان ICT با تیک (یک یا چند کارشناس را تیک بزنید):'}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums ${
-                      isLightMode
-                        ? 'bg-slate-100 border-slate-200 text-slate-600'
-                        : 'bg-slate-800 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {fmt(draftConfig.technicians.filter((x) => x !== '__unassigned__').length)} / {fmt(nonUnassignedTechs.length)}
+            <div
+              className={`rounded-xl border p-3 sm:p-3.5 space-y-3 ${
+                isLightMode
+                  ? 'bg-white border-slate-200/90'
+                  : 'bg-slate-900/70 border-slate-800'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-teal-500 shrink-0" />
+                    <span className={`font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'ICT Technicians Directory (Select 1 or more)'
+                        : 'انتخاب کارشناسان ICT با تیک (یک یا چند کارشناس را تیک بزنید)'}
+                    </span>
+                  </div>
+                  <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                    {isEn ? 'Selected:' : 'منتخب:'}{' '}
+                    <strong className={textPrimary}>
+                      {fmt(draftConfig.technicians.filter((x) => x !== '__unassigned__').length)}
+                    </strong>{' '}
+                    / {fmt(nonUnassignedTechs.length)}
                   </span>
                   {techniciansLoading && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-teal-500">
                       <Loader2 className="w-3 h-3 animate-spin" />
-                      <span>{isEn ? 'Syncing all SDP technicians...' : 'در حال دریافت لیست کامل کارشناسان...'}</span>
+                      <span>
+                        {isEn ? 'Syncing all SDP technicians...' : 'در حال دریافت لیست کامل کارشناسان...'}
+                      </span>
                     </span>
                   )}
-                  {nonUnassignedTechs.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const visibleNames = filteredQuickTechs.map((t) => t.name);
-                        const merged = Array.from(new Set([...draftConfig.technicians, ...visibleNames]));
-                        onChangeDraftConfig({ technicians: merged });
-                      }}
-                      className="text-[11px] font-semibold text-teal-500 hover:underline cursor-pointer"
-                    >
-                      {techQuickSearch.trim()
-                        ? isEn
-                          ? `Check Filtered (${filteredQuickTechs.length})`
-                          : `تیک همه فیلترشده‌ها (${fmt(filteredQuickTechs.length)})`
-                        : isEn
-                        ? 'Check All'
-                        : 'تیک همه'}
-                    </button>
-                  )}
-                  {draftConfig.technicians.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onChangeDraftConfig({ technicians: [] })}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{isEn ? 'Clear Selection' : 'حذف تیک‌ها'}</span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2.5">
+                    {nonUnassignedTechs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const visibleNames = filteredQuickTechs.map((t) => t.name);
+                          const merged = Array.from(
+                            new Set([...draftConfig.technicians, ...visibleNames])
+                          );
+                          onChangeDraftConfig({ technicians: merged });
+                        }}
+                        className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        {techQuickSearch.trim()
+                          ? isEn
+                            ? `Select Filtered (${filteredQuickTechs.length})`
+                            : `انتخاب همه فیلترشده‌ها (${fmt(filteredQuickTechs.length)})`
+                          : isEn
+                          ? 'Select All'
+                          : 'انتخاب همه'}
+                      </button>
+                    )}
+                    {draftConfig.technicians.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeDraftConfig({ technicians: [] })}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{isEn ? 'Clear Selection' : 'حذف تیک‌ها'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="relative">
+                <div className="relative w-full sm:w-64 shrink-0">
                   <Search
-                    className={`w-3 h-3 text-slate-400 absolute top-2 ${
+                    className={`w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 ${
                       isEn ? 'left-2.5' : 'right-2.5'
                     }`}
                   />
@@ -1387,20 +1726,34 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     type="text"
                     value={techQuickSearch}
                     onChange={(e) => setTechQuickSearch(e.target.value)}
-                    placeholder={isEn ? 'Filter technicians or unit...' : 'جستجوی نام یا واحد کارشناس...'}
-                    className={`py-1 rounded-md text-[11px] ${
-                      isEn ? 'pl-7 pr-2' : 'pr-7 pl-2'
+                    placeholder={
+                      isEn ? 'Search technician or unit...' : 'جستجوی نام یا واحد کارشناس...'
+                    }
+                    className={`w-full py-1.5 rounded-lg text-xs ${
+                      isEn ? 'pl-8 pr-7' : 'pr-8 pl-7'
                     } ${inputCls}`}
                   />
+                  {techQuickSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setTechQuickSearch('')}
+                      aria-label={isEn ? 'Clear search' : 'پاک کردن'}
+                      className={`absolute top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/15 cursor-pointer ${
+                        isEn ? 'right-2' : 'left-2'
+                      } ${textMuted}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               </div>
 
               {filteredQuickTechs.length === 0 && !techniciansLoading ? (
-                <div className={`text-[11px] py-2 ${textMuted}`}>
+                <div className={`text-xs py-4 text-center ${textMuted}`}>
                   {isEn ? 'No technician matches your search.' : 'کارشناسی با این عبارت یافت نشد.'}
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center gap-1.5 max-h-48 overflow-y-auto p-1 custom-scrollbar">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 max-h-60 overflow-y-auto pe-1 custom-scrollbar">
                   {filteredQuickTechs.map((t) => {
                     const active = draftConfig.technicians.includes(t.name);
                     const subUnit = t.department || t.supportGroups?.[0] || '';
@@ -1411,39 +1764,51 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         onClick={() => toggleDraftTechnician(t.name)}
                         aria-pressed={active}
                         title={[t.name, subUnit, t.email].filter(Boolean).join(' · ')}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-start transition cursor-pointer min-w-0 ${
                           active
                             ? isLightMode
-                              ? 'bg-teal-50 text-teal-800 border-teal-500 font-semibold shadow-2xs'
-                              : 'bg-teal-500/20 text-teal-200 border-teal-500 font-semibold'
+                              ? 'bg-teal-50/90 text-teal-900 border-teal-500 shadow-2xs'
+                              : 'bg-teal-500/15 text-teal-100 border-teal-500/80'
                             : isLightMode
-                            ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
-                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-teal-500/50'
+                            ? 'bg-slate-50/60 border-slate-200 text-slate-700 hover:bg-white hover:border-teal-400'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-teal-500/50'
                         }`}
                       >
                         <span
-                          className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition ${
+                          className={`w-4 h-4 rounded-sm border flex items-center justify-center shrink-0 transition ${
                             active
                               ? 'bg-teal-600 border-teal-600 text-white'
                               : isLightMode
                               ? 'border-slate-300 bg-white'
-                              : 'border-slate-600 bg-slate-950'
+                              : 'border-slate-600 bg-slate-900'
                           }`}
                         >
-                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          {active && <Check className="w-3 h-3 stroke-[3]" />}
                         </span>
-                        <span>{t.name}</span>
-                        {subUnit && (
-                          <span className={`text-[10px] ${active ? 'opacity-80' : textMuted}`}>
-                            ({subUnit})
-                          </span>
-                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{t.name}</div>
+                          {subUnit && (
+                            <div
+                              className={`text-[10.5px] truncate mt-0.5 ${
+                                active
+                                  ? isLightMode
+                                    ? 'text-teal-700'
+                                    : 'text-teal-300/85'
+                                  : textMuted
+                              }`}
+                            >
+                              {subUnit}
+                            </div>
+                          )}
+                        </div>
                       </button>
                     );
                   })}
                 </div>
               )}
             </div>
+          )}
+            </>
           )}
         </div>
       </div>
