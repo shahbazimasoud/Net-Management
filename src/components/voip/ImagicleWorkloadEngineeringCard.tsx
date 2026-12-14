@@ -52,6 +52,7 @@ export const ImagicleWorkloadEngineeringCard: React.FC<
   const [breakdownTab, setBreakdownTab] = useState<'departments' | 'users'>(
     selectedDepartment ? 'users' : 'departments'
   );
+  const [isCollapsed, setIsCollapsed] = useState(true);
   const [isBreakdownExpanded, setIsBreakdownExpanded] = useState(true);
 
   const analysis = useMemo(
@@ -107,69 +108,123 @@ export const ImagicleWorkloadEngineeringCard: React.FC<
       : 'bg-emerald-500';
 
   return (
-    <div className={`rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
-      {/* Header Section (Obeying Section 23: Title + Subtitle full-width above controls) */}
-      <div className="flex flex-col gap-3.5">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-500 shrink-0">
-            <Calculator className="w-5 h-5" />
-          </div>
-          <div className="space-y-1 min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm sm:text-base font-bold">
-                {isEn
-                  ? 'Call Workload Engineering — Person-Hours, Person-Days & FTE Equivalent'
-                  : 'مهندسی بار تماس — محاسبه معادل نفر-ساعت، نفر-روز و نیروی تمام‌وقت (FTE)'}
-              </h2>
-              <FieldInfoTooltip
-                isEn={isEn}
-                isLightMode={isLightMode}
-                title={isEn ? 'VoIP Person-Hours & FTE Engineering' : 'محاسبه مهندسی نفر-ساعت و FTE'}
-                infoWhatEn="Converts raw VoIP call talk duration and answered call handling overhead (ACW) into exact Person-Hours, Person-Days, and Full-Time Equivalent (FTE) staffing for the organization or any chosen department."
-                infoWhatFa="مجموع زمان واقعی مکالمات و زمان احتمالی ثبت پس از تماس (ACW) را بر اساس ساعت کار روزانه، روزهای کاری بازه و ضریب اشغال به معادل دقیق «نفر-ساعت»، «نفر-روز» و «تعداد نیروی تمام‌وقت مورد نیاز (FTE)» تبدیل می‌کند."
-                infoWhyEn="Call counts alone do not show real human labor capacity. Engineering FTE metrics help IT and unit managers size support/call teams accurately and measure how much of each employee's shift is occupied by voice calls."
-                infoWhyFa="تعداد تماس به تنهایی نشان‌دهنده حجم کار نیروی انسانی نیست؛ این محاسبه به مدیران نشان می‌دهد تماس‌های سازمان یا یک واحد مشخص معادل کار چند نفر-ساعت و چه درصدی از شیفت پرسنل است."
-                infoExampleEn="Example: 160h pure talk over 20 active workdays (8h/day) = 160 Person-Hours = 20 Person-Days = 1.00 Raw FTE (or 1.25 FTE at 80% sustainable call occupancy)."
-                infoExampleFa="مثال: ۱۶۰ ساعت مکالمه در ۲۰ روز کاری با شیفت ۸ ساعته معادل ۱۶۰ نفر-ساعت = ۲۰ نفر-روز = ۱.۰۰ نیروی تمام‌وقت خالص (یا ۱.۲۵ نیرو با ضریب اشغال ۸۰٪) است."
-              />
+    <div className={`rounded-2xl border p-4 sm:p-5 ${isCollapsed ? '' : 'space-y-4'} ${surfaceCard}`}>
+      {/* Header Section (Obeying Section 23: Title + Summary full-width above controls; Collapsible & collapsed by default) */}
+      <div className="flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setIsCollapsed((prev) => !prev)}
+              aria-expanded={!isCollapsed}
+              title={isCollapsed ? (isEn ? 'Expand Workload Engineering' : 'باز کردن بخش مهندسی بار تماس') : (isEn ? 'Collapse Workload Engineering' : 'جمع‌کردن بخش مهندسی بار تماس')}
+              className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-500 shrink-0 cursor-pointer hover:bg-indigo-500/25 transition"
+            >
+              <Calculator className="w-5 h-5" />
+            </button>
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setIsCollapsed((prev) => !prev)}
+                  aria-expanded={!isCollapsed}
+                  className="text-sm sm:text-base font-bold text-start cursor-pointer hover:text-indigo-500 transition"
+                >
+                  {isEn
+                    ? 'Call Workload Engineering — Person-Hours, Person-Days & FTE Equivalent'
+                    : 'مهندسی بار تماس — محاسبه معادل نفر-ساعت، نفر-روز و نیروی تمام‌وقت (FTE)'}
+                </button>
+                <FieldInfoTooltip
+                  isEn={isEn}
+                  isLightMode={isLightMode}
+                  title={isEn ? 'VoIP Person-Hours & FTE Engineering' : 'محاسبه مهندسی نفر-ساعت و FTE'}
+                  infoWhatEn="Converts raw VoIP call talk duration and answered call handling overhead (ACW) into exact Person-Hours, Person-Days, and Full-Time Equivalent (FTE) staffing for the organization or any chosen department."
+                  infoWhatFa="مجموع زمان واقعی مکالمات و زمان احتمالی ثبت پس از تماس (ACW) را بر اساس ساعت کار روزانه، روزهای کاری بازه و ضریب اشغال به معادل دقیق «نفر-ساعت»، «نفر-روز» و «تعداد نیروی تمام‌وقت مورد نیاز (FTE)» تبدیل می‌کند."
+                  infoWhyEn="Call counts alone do not show real human labor capacity. Engineering FTE metrics help IT and unit managers size support/call teams accurately and measure how much of each employee's shift is occupied by voice calls."
+                  infoWhyFa="تعداد تماس به تنهایی نشان‌دهنده حجم کار نیروی انسانی نیست؛ این محاسبه به مدیران نشان می‌دهد تماس‌های سازمان یا یک واحد مشخص معادل کار چند نفر-ساعت و چه درصدی از شیفت پرسنل است."
+                  infoExampleEn="Example: 160h pure talk over 20 active workdays (8h/day) = 160 Person-Hours = 20 Person-Days = 1.00 Raw FTE (or 1.25 FTE at 80% sustainable call occupancy)."
+                  infoExampleFa="مثال: ۱۶۰ ساعت مکالمه در ۲۰ روز کاری با شیفت ۸ ساعته معادل ۱۶۰ نفر-ساعت = ۲۰ نفر-روز = ۱.۰۰ نیروی تمام‌وقت خالص (یا ۱.۲۵ نیرو با ضریب اشغال ۸۰٪) است."
+                />
+              </div>
+              <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedCls}`}>
+                <span>
+                  {selectedDepartment
+                    ? isEn
+                      ? `Scope: "${selectedDepartment}"`
+                      : `محدوده: دپارتمان «${selectedDepartment}»`
+                    : isEn
+                    ? 'Scope: Entire Organization'
+                    : 'محدوده: کل سازمان'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums font-semibold text-sky-500">
+                  {fmtHours(analysis.effectivePersonHours)} {isEn ? 'person-hrs' : 'نفر-ساعت'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums font-semibold text-emerald-500">
+                  {fmtNum(analysis.personDays, 2)} {isEn ? 'person-days' : 'نفر-روز'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums font-semibold text-indigo-500">
+                  {fmtFte(analysis.engineeredFte)} FTE ({fmtNum(config.occupancyPct, 0)}%)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {isEn
+                    ? `${analysis.effectiveWorkDays}d × ${config.hoursPerWorkDay}h`
+                    : `${fmtNum(analysis.effectiveWorkDays, 0)} روز × ${fmtNum(config.hoursPerWorkDay, 2)} ساعت`}
+                </span>
+                {analysis.acwTotalSec > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-indigo-500 font-medium">
+                      {isEn
+                        ? `+${config.acwSecondsPerCall}s ACW`
+                        : `+${fmtNum(config.acwSecondsPerCall, 0)} ثانیه ACW`}
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
-            <div className={`flex flex-wrap items-center gap-2 text-xs ${mutedCls}`}>
-              <span>
-                {selectedDepartment
-                  ? isEn
-                    ? `Active Scope: Department "${selectedDepartment}"`
-                    : `محدوده محاسبه فعلی: دپارتمان «${selectedDepartment}»`
-                  : isEn
-                  ? 'Active Scope: Entire Organization (All Departments)'
-                  : 'محدوده محاسبه فعلی: کل سازمان (همه دپارتمان‌ها)'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {isEn
-                  ? `Basis: ${analysis.effectiveWorkDays} working day(s) × ${config.hoursPerWorkDay}h/day`
-                  : `مبنا: ${fmtNum(analysis.effectiveWorkDays, 0)} روز کاری × ${fmtNum(config.hoursPerWorkDay, 2)} ساعت`}
-              </span>
-              {analysis.acwTotalSec > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-indigo-500 font-medium">
-                    {isEn
-                      ? `+${config.acwSecondsPerCall}s ACW / answered call`
-                      : `+${fmtNum(config.acwSecondsPerCall, 0)} ثانیه عملیات پس از تماس`}
-                  </span>
-                </>
-              )}
-            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsCollapsed((prev) => !prev)}
+            aria-expanded={!isCollapsed}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition shrink-0 whitespace-nowrap ${
+              isCollapsed
+                ? isLightMode
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                  : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300 hover:bg-indigo-500/25'
+                : subSurface
+            }`}
+          >
+            <span>
+              {isCollapsed
+                ? isEn
+                  ? 'Expand Calculator'
+                  : 'باز کردن محاسبه‌گر'
+                : isEn
+                ? 'Collapse'
+                : 'جمع‌کردن'}
+            </span>
+            {isCollapsed ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
 
         {/* Engineering Controls Toolbar (Clean Separated Row Below Header) */}
-        <div
-          className={`pt-3 border-t flex flex-wrap items-end justify-between gap-3 ${
-            isLightMode ? 'border-slate-200/80' : 'border-white/10'
-          }`}
-        >
-          <div className="flex flex-wrap items-end gap-3">
+        {!isCollapsed && (
+          <div
+            className={`pt-3 border-t flex flex-wrap items-end justify-between gap-3 ${
+              isLightMode ? 'border-slate-200/80' : 'border-white/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-end gap-3">
             {/* Department Scope Selector (Synced with Top Filter) */}
             <div className="space-y-1">
               <label className={`flex items-center gap-1 text-[11px] font-semibold ${mutedCls}`}>
@@ -416,11 +471,14 @@ export const ImagicleWorkloadEngineeringCard: React.FC<
                 <ChevronDown className="w-3.5 h-3.5" />
               )}
             </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* 4 Core Person-Hours & FTE Output KPI Cards */}
+      {!isCollapsed && (
+        <>
+          {/* 4 Core Person-Hours & FTE Output KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {/* KPI 1: Total Person-Hours */}
         <div className={`rounded-xl border p-4 space-y-1.5 ${subSurface}`}>
@@ -906,6 +964,8 @@ export const ImagicleWorkloadEngineeringCard: React.FC<
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

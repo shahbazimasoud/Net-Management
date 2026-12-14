@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.620.0';
+export const APP_VERSION = '1.620.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.620.1',
+    releaseDate: '2026-12-14',
+    type: 'patch',
+    title: 'جمع‌شوندگی بخش مهندسی بار تماس (نفر-ساعت / FTE) با وضعیت پیش‌فرض جمع‌شده در صفحه VOIP Imagicle',
+    title_en: 'Collapsible VoIP Call Workload Engineering Card (Collapsed by Default) in Imagicle Analytics',
+    changes: [
+      'افزودن قابلیت باز و بسته شدن (Collapse/Expand) به کارت «مهندسی بار تماس — محاسبه معادل نفر-ساعت، نفر-روز و نیروی تمام‌وقت (FTE)» با وضعیت پیش‌فرض جمع‌شده در بارگذاری اولیه صفحه برای خلوت‌تر و خواناتر ماندن نمای اصلی.',
+      'نمایش خلاصه عددی زنده شامل محدوده فعال، مجموع نفر-ساعت، نفر-روز و تعداد نیروی تمام‌وقت (FTE) مستقیماً در نوار عنوان کارت حتی در حالت جمع‌شده و امکان باز کردن فوری ماشین‌حساب و جداول تفکیکی تنها با یک کلیک.',
+    ],
+    changes_en: [
+      'Made the Call Workload Engineering (Person-Hours, Person-Days & FTE) section collapsible and collapsed by default on initial page load to keep the primary VOIP Imagicle dashboard clean and uncluttered.',
+      'Displayed a live inline summary of active scope, Person-Hours, Person-Days, and engineered FTE directly inside the collapsed header bar with one-click expansion.',
+    ],
+  },
   {
     version: '1.620.0',
     releaseDate: '2026-12-14',
