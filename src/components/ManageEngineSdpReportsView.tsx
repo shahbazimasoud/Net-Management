@@ -868,44 +868,32 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       {/* Top Page Header & Action Controls */}
       <div className={`rounded-xl border p-4 sm:p-5 ${surfaceBg}`}>
         <div className="flex flex-col gap-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <BarChart3 className="w-6 h-6 text-teal-500 shrink-0" />
-                <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
-                  {isEn ? 'ManageEngine — Reports' : 'ManageEngine — گزارشات'}
-                </h1>
-                {overview?.connector && (
-                  <span className={`text-xs font-mono truncate ${textMuted}`}>
-                    {overview.connector.name} · {overview.connector.baseUrl}
-                  </span>
-                )}
-              </div>
-              <p className={`text-xs leading-relaxed ${textMuted}`}>
-                {isEn
-                  ? 'Dedicated ManageEngine ServiceDesk Plus analytics workspace: comprehensive ticket KPIs, department involvement breakdown, and full user ticket history lookup.'
-                  : 'محیط اختصاصی گزارش‌گیری ManageEngine ServiceDesk Plus: گزارش عملکرد تیکت‌ها، درصد درگیری دپارتمان‌ها و جستجوی سوابق تیکت‌های کاربر.'}
-              </p>
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <BarChart3 className="w-6 h-6 text-teal-500 shrink-0" />
+              <h1 className={`text-xl font-bold tracking-tight ${textPrimary}`}>
+                {isEn ? 'ManageEngine — Reports' : 'ManageEngine — گزارشات'}
+              </h1>
+              {overview?.connector && (
+                <span className={`text-xs font-mono truncate ${textMuted}`}>
+                  {overview.connector.name} · {overview.connector.baseUrl}
+                </span>
+              )}
             </div>
-
-            {onNavigateToTicketing && (
-              <button
-                type="button"
-                onClick={onNavigateToTicketing}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                  isLightMode
-                    ? 'bg-slate-50 border-slate-300 text-slate-700 hover:border-teal-500 hover:text-teal-700'
-                    : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-teal-500 hover:text-teal-300'
-                }`}
-              >
-                <FolderKanban className="w-3.5 h-3.5 text-teal-500" />
-                <span>{isEn ? 'Open Ticketing Queue' : 'رفتن به صفحه تیکتینگ'}</span>
-              </button>
-            )}
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
+              {isEn
+                ? 'Dedicated ManageEngine ServiceDesk Plus analytics workspace: comprehensive ticket KPIs, department involvement breakdown, and full user ticket history lookup.'
+                : 'محیط اختصاصی گزارش‌گیری ManageEngine ServiceDesk Plus: گزارش عملکرد تیکت‌ها، درصد درگیری دپارتمان‌ها و جستجوی سوابق تیکت‌های کاربر.'}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
-            {/* Connector Selector */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 pt-3 border-t ${
+              isLightMode ? 'border-slate-200/80' : 'border-slate-800/80'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Connector Selector */}
             <select
               value={activeConnectorId}
               onChange={(e) =>
@@ -994,6 +982,22 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
               />
               <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
             </button>
+            </div>
+
+            {onNavigateToTicketing && (
+              <button
+                type="button"
+                onClick={onNavigateToTicketing}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  isLightMode
+                    ? 'bg-slate-50 border-slate-300 text-slate-700 hover:border-teal-500 hover:text-teal-700'
+                    : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-teal-500 hover:text-teal-300'
+                }`}
+              >
+                <FolderKanban className="w-3.5 h-3.5 text-teal-500" />
+                <span>{isEn ? 'Open Ticketing Queue' : 'رفتن به صفحه تیکتینگ'}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

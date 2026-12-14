@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.618.2';
+export const APP_VERSION = '1.618.3';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.618.3',
+    releaseDate: '2026-12-14',
+    type: 'patch',
+    title: 'چیدمان عمودی تمیز هدر و توضیحات بالای کنترل‌ها در ManageEngine — گزارشات و تصویب قانون دائمی ساختار صفحات',
+    title_en: 'Stack Report Headers Cleanly Above Action Toolbars in ManageEngine Reports & Codify Layout Rule',
+    changes: [
+      'اصلاح ساختار چیدمان بخش «گزارش جامع تحلیلی و عملکرد تیکتینگ»، نشانگر «حالت مقایسه‌ای فعال»، برچسب فیلتر کاربران و توضیح «گزارش نمایش‌داده‌شده» به‌صورت تمام‌عرض در بالا و انتقال دکمه‌های کنترل نمودار، اجرای گزارش و خروجی‌ها (HTML / PDF / CSV) به سطر منظم و تفکیک‌شده در پایین هدر.',
+      'همسان‌سازی ساختار تمام‌عرض هدر بالای کنترل‌ها در سربرگ صفحه «ManageEngine — گزارشات»، بخش «تحلیل درصد درگیری نیروها و دپارتمان‌ها» و بخش «جستجوی سوابق تیکت‌های کاربر» برای رفع درهم‌ریختگی بصری در هر دو تم روشن و تیره.',
+      'تدوین و ثبت قانون دائمی و الزامی شماره ۲۳ (چیدمان عمودی هدر بالای نوار ابزارها و المنت‌ها) در فایل‌های دستورالعمل پروژه (`AGENTS.md`, `GEMINI.md`, `AI_INSTRUCTIONS.md`) برای رعایت همیشگی در تمام صفحات.',
+    ],
+    changes_en: [
+      'Stacked the ManageEngine Ticketing Analytics Report heading, comparison-mode and scoped-requester badges, and displayed report scope summary full-width on top, relocating the chart toggle, Run/Apply CTA, and HTML/PDF/CSV export controls to a clean separated toolbar row underneath.',
+      'Aligned the header-above-controls vertical hierarchy across the ManageEngine Reports top workspace card, Department Involvement Analytics tab, and User All-Time Ticket History tab for clean readability in both Light and Dark modes.',
+      'Codified Section 23 (Mandatory Vertical Header-Above-Controls Stacking Rule) across `AGENTS.md`, `GEMINI.md`, and `AI_INSTRUCTIONS.md` so all current and future screens keep titles and status descriptions cleanly above multi-control bars.',
+    ],
+  },
   {
     version: '1.618.2',
     releaseDate: '2026-12-14',

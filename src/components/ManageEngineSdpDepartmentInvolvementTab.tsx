@@ -1107,8 +1107,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     <div className="space-y-5">
       {/* Control Header & Dedicated Time Range Bar */}
       <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceBg}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="space-y-1">
+        <div className="flex flex-col gap-3.5">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <PieChart className="w-5 h-5 text-teal-500 shrink-0" />
               <h2 className={`text-base font-bold ${textPrimary}`}>
@@ -1128,14 +1128,18 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                 infoExampleFa="مثال: اگر کارشناس الف در ۳ ماه گذشته ۸۰ تیکت حل کرده و ۳۲ مورد آن برای دپارتمان فروش و مالی باشد، درصد درگیری او ۴۰.۰٪ خواهد بود."
               />
             </div>
-            <p className={`text-xs ${textMuted}`}>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
               {isEn
                 ? 'Choose a time window (1M, 3M, 6M, 1Y or custom dates), pick one or more technicians and target departments to calculate exact resolution involvement.'
                 : 'بازه زمانی (۱ ماه، ۳ ماه، ۶ ماه، ۱ سال یا تاریخ دلخواه)، نیروهای مورد نظر و دپارتمان‌های هدف (یا همه‌شون) را انتخاب کنید تا درصد درگیری دقیق، آمار دپارتمان‌ها و ۱۰ کاربر پرتیکت نمایش داده شود.'}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            className={`flex flex-wrap items-center gap-2 pt-3 border-t ${
+              isLightMode ? 'border-slate-200/80' : 'border-slate-800'
+            }`}
+          >
             <button
               type="button"
               onClick={() => onRefresh(true)}

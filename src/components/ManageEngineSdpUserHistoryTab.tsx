@@ -843,9 +843,9 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
     <div className="space-y-4">
       {/* Search & Requester Lookup Bar */}
       <div className={`rounded-xl border p-4 sm:p-5 space-y-3 ${surfaceBg}`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
+        <div className="flex flex-col gap-3">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <UserSearch className="w-5 h-5 text-teal-500 shrink-0" />
               <h2 className={`text-base font-bold ${textPrimary}`}>
                 {isEn
@@ -868,7 +868,7 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
                 infoExampleFa="نام کاربر (مثلاً «علی رضایی») یا ایمیل وی را تایپ کرده و دکمه جستجو را بزنید."
               />
             </div>
-            <p className={`text-xs ${textMuted}`}>
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
               {isEn
                 ? 'Type a user name, email, or login ID to inspect every ticket submitted up to today, assigned IT assets, recurring problems, handling technicians, and monthly trend.'
                 : 'نام، ایمیل یا شناسه یک کاربر را وارد یا از فهرست انتخاب کنید تا تمام تیکت‌های ثبت‌شده تا امروز، اموال تحویلی، بیشترین مشکلات (پیگیری دسترسی)، کارشناسان پاسخ‌گو و روند ماهانه نمایش داده شود.'}
@@ -876,7 +876,11 @@ export const ManageEngineSdpUserHistoryTab: React.FC<ManageEngineSdpUserHistoryT
           </div>
 
           {report && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div
+              className={`flex flex-wrap items-center gap-2 pt-3 border-t ${
+                isLightMode ? 'border-slate-200/80' : 'border-slate-800'
+              }`}
+            >
               <button
                 type="button"
                 onClick={handleExportCsv}

@@ -465,3 +465,27 @@
 > 2. **Dedicated Access Policy Tab UI**: Expose the toggle with 3-part bilingual `FieldInfoTooltip` and `Select All / Deselect All` wiring inside the dedicated **`HelpDesk Tabs & Access`** (`helpdesk_tabs`) tab of `AccessPolicyModal.tsx` (or the corresponding Navigation/Global/Server/Device tab for non-HelpDesk modules).
 > 3. **Authoritative Backend & Frontend Enforcement**: Enforce the permission in `resolveHelpdeskAuth` and Express route guards (`server/routes.ts`, returning `403 Forbidden` with EN/FA messages) and expose it via `/api/helpdesk/status` so the frontend gates visibility and actions accurately.
 
+---
+
+## 23. قانون قطعی چیدمان عمودی هدر و توضیحات بالای نوار ابزارها و المنت‌ها (Mandatory Vertical Header-Above-Controls Stacking Rule)
+
+> [!CRITICAL]
+> **الزام چیدمان عمودی هدر کارت‌ها و صفحات روی نوار کنترل‌ها (MANDATORY HEADER-ON-TOP LAYOUT FOR SECTION & PAGE HEADERS)**
+> در تمام صفحات، ویوها، کارت‌های گزارش‌گیری و پنل‌های عملیاتی سامانه که دارای **عنوان (`h1`/`h2`)، نشانگرهای وضعیت/بج‌ها (مانند `حالت مقایسه‌ای فعال` یا تعداد موارد فیلترشده)، و متن توضیحی/محدوده گزارش (`گزارش نمایش‌داده‌شده: ...`)** در کنار مجموعه‌ای از کنترل‌ها، فیلترها یا دکمه‌های عملیاتی (نظیر تغییر نوع نمودار، اجرای گزارش، خروجی HTML، چاپ/PDF، خروجی CSV و ...) هستند، رعایت اصول زیر **اجباری و غیرقابل تخطی** است:
+>
+> 1. **قرارگیری هدر و توضیحات در بالا با عرض کامل (Full-Width Stacked Header on Top)**:
+>    - بلوک عنوان، بج‌های وضعیت و پاراگراف توضیح/اسکوپ گزارش باید **همواره به‌صورت تمام‌عرض در بالاترین بخش کارت یا صفحه** قرار گیرند (`flex-col`).
+>    - قراردادن عنوان، بج‌های حالت مقایسه‌ای و پاراگراف توضیحی در کنار نوار ابزارهای چنددکمه‌ای در یک ردیف افقی (`xl:flex-row` یا `lg:flex-row` همراه با `justify-between`) که باعث فشردگی، شکستن نامنظم خطوط و شلوغی بصری می‌شود **اکیداً ممنوع** است.
+> 2. **قرارگیری کنترل‌ها و اکشن‌ها در سطر جداگانه زیر هدر (Dedicated Controls Row Underneath)**:
+>    - تمام دکمه‌ها، سوییچ‌ها، فیلترها و کنترل‌های عملیاتی مرتبط باید با یک خط جداکننده ظریف (`pt-3 border-t`) **در زیر بلوک هدر و توضیحات** قرار گیرند و با `flex-wrap` به‌صورت منظم چیده شوند تا هم متن هدر خوانا بماند و هم المنت‌های عملیاتی جای کافی در تمام رزولوشن‌ها (موبایل، تبلت، دسکتاپ و حالت RTL/LTR) داشته باشند.
+> 3. **تفکیک منظم بج‌های متادیتا از عنوان اصلی**:
+>    - بج‌های وضعیت فعال (مانند حالت مقایسه‌ای یا شمارش فیلترهای فعال) باید در ردیف زیر عنوان یا با حاشیه و کنتراست خوانا در هر دو تم تیره و روشن چیده شوند تا در کنار عنوان اصلی درهم‌ریختگی ایجاد نکنند.
+>
+> ---
+>
+> **English Directive:**
+> Across ALL pages, views, report headers, and operational section cards that combine a heading (`h1`/`h2`), status/comparison badges, and descriptive/scope copy with an action or filter bar (chart toggles, Run/Refresh buttons, HTML/PDF/CSV exports, selectors, etc.):
+> 1. **Full-Width Header Always Stacks On Top**: The title block, status/scope badges, and descriptive subtitle MUST occupy full width on top (`flex-col`), never squeezed horizontally side-by-side (`lg:flex-row`/`xl:flex-row`) alongside a multi-control toolbar.
+> 2. **Dedicated Action/Controls Row Underneath**: All action buttons, mode switchers, and toolbar controls MUST sit cleanly BELOW the header + description block in their own `flex-wrap` strip separated by a subtle divider (`pt-3 border-t`), preserving clean visual hierarchy in both Dark/Light themes and RTL/LTR layouts.
+
+

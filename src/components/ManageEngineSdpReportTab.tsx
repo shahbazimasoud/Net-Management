@@ -678,9 +678,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
     <div className="space-y-5">
       {/* Report Scope, Filters Builder & Execution Action Bar */}
       <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${surfaceBg}`}>
-        {/* Top Title + Execute + Exports */}
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-          <div className="space-y-1">
+        {/* Stacked Header (Title + Badges + Scope Summary ON TOP, Controls BELOW) */}
+        <div className="flex flex-col gap-3.5">
+          <div className="space-y-2 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <BarChart3 className="w-5 h-5 text-teal-500 shrink-0" />
               <h2 className={`text-base font-bold ${textPrimary}`}>
@@ -688,34 +688,46 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                   ? 'Ticketing Analytics & Performance Report'
                   : 'گزارش جامع تحلیلی و عملکرد تیکتینگ'}
               </h2>
-              {report?.isComparisonMode && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-500">
-                  <GitCompare className="w-3.5 h-3.5" />
-                  <span>
-                    {isEn
-                      ? `Comparison Mode (${report.selectedTechnicians.length} Technicians)`
-                      : `حالت مقایسه‌ای فعال (${fmt(report.selectedTechnicians.length)} کارشناس)`}
-                  </span>
-                </span>
-              )}
-              {report && report.selectedRequesters && report.selectedRequesters.length > 0 && (
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
-                    isLightMode
-                      ? 'bg-sky-50 border-sky-200 text-sky-800'
-                      : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
-                  }`}
-                >
-                  <Users className="w-3 h-3 shrink-0" />
-                  <span>
-                    {isEn
-                      ? `${fmt(report.selectedRequesters.length)} Requesters Scoped`
-                      : `${fmt(report.selectedRequesters.length)} درخواست‌کننده فیلتر شده`}
-                  </span>
-                </span>
-              )}
             </div>
-            <p className={`text-xs ${textMuted}`}>
+
+            {report && (report.isComparisonMode || (report.selectedRequesters && report.selectedRequesters.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {report.isComparisonMode && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-semibold ${
+                      isLightMode
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                        : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+                    }`}
+                  >
+                    <GitCompare className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? `Comparison Mode (${report.selectedTechnicians.length} Technicians)`
+                        : `حالت مقایسه‌ای فعال (${fmt(report.selectedTechnicians.length)} کارشناس)`}
+                    </span>
+                  </span>
+                )}
+                {report.selectedRequesters && report.selectedRequesters.length > 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium ${
+                      isLightMode
+                        ? 'bg-sky-50 border-sky-200 text-sky-800'
+                        : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? `${fmt(report.selectedRequesters.length)} Requesters Scoped`
+                        : `${fmt(report.selectedRequesters.length)} درخواست‌کننده فیلتر شده`}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            <p className={`text-xs leading-relaxed ${textMuted}`}>
               {report
                 ? isEn
                   ? `Displayed report scope: ${getDatePresetLabel(report.dateRangePreset, true)}.${
@@ -738,80 +750,86 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Chart Mode Toggle (Bar / Line) */}
-            <div
-              className={`inline-flex rounded-lg border p-0.5 ${
-                isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
-              }`}
-            >
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t ${
+              isLightMode ? 'border-slate-200/80' : 'border-slate-800'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Primary Execute Report Button */}
               <button
                 type="button"
-                onClick={() => setChartMode('bar')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                  chartMode === 'bar'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-slate-800 text-slate-100'
-                    : textMuted
+                onClick={() => onRunReport(true)}
+                disabled={loading || isCustomDatesMissing}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  report && hasUnappliedChanges
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white ring-2 ring-amber-400/40'
+                    : 'bg-teal-600 hover:bg-teal-500 text-white'
                 }`}
               >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Bar Charts' : 'نمودار میله‌ای'}</span>
+                {loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
+                <span>
+                  {loading
+                    ? isEn
+                      ? 'Calculating Report...'
+                      : 'در حال پردازش گزارش...'
+                    : !report
+                    ? isEn
+                      ? 'Generate & Show Report'
+                      : 'شروع و نمایش گزارش'
+                    : hasUnappliedChanges
+                    ? isEn
+                      ? 'Apply Filters & Show Report'
+                      : 'اعمال فیلترها و نمایش گزارش'
+                    : isEn
+                    ? 'Run Report Again'
+                    : 'اجرای مجدد گزارش'}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setChartMode('line')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                  chartMode === 'line'
-                    ? isLightMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'bg-slate-800 text-slate-100'
-                    : textMuted
+
+              {/* Chart Mode Toggle (Bar / Line) */}
+              <div
+                className={`inline-flex rounded-lg border p-0.5 ${
+                  isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
                 }`}
               >
-                <LineChartIcon className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Line Charts' : 'نمودار خطی'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('bar')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                    chartMode === 'bar'
+                      ? isLightMode
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'bg-slate-800 text-slate-100'
+                      : textMuted
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Bar Charts' : 'نمودار میله‌ای'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('line')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                    chartMode === 'line'
+                      ? isLightMode
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'bg-slate-800 text-slate-100'
+                      : textMuted
+                  }`}
+                >
+                  <LineChartIcon className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Line Charts' : 'نمودار خطی'}</span>
+                </button>
+              </div>
             </div>
 
-            {/* Primary Execute Report Button */}
-            <button
-              type="button"
-              onClick={() => onRunReport(true)}
-              disabled={loading || isCustomDatesMissing}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                report && hasUnappliedChanges
-                  ? 'bg-amber-600 hover:bg-amber-500 text-white ring-2 ring-amber-400/40'
-                  : 'bg-teal-600 hover:bg-teal-500 text-white'
-              }`}
-            >
-              {loading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current" />
-              )}
-              <span>
-                {loading
-                  ? isEn
-                    ? 'Calculating Report...'
-                    : 'در حال پردازش گزارش...'
-                  : !report
-                  ? isEn
-                    ? 'Generate & Show Report'
-                    : 'شروع و نمایش گزارش'
-                  : hasUnappliedChanges
-                  ? isEn
-                    ? 'Apply Filters & Show Report'
-                    : 'اعمال فیلترها و نمایش گزارش'
-                  : isEn
-                  ? 'Run Report Again'
-                  : 'اجرای مجدد گزارش'}
-              </span>
-            </button>
-
             {report && (
-              <>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => downloadSdpTicketsReportHtml(report, isEn)}
@@ -844,7 +862,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                   <Download className="w-3.5 h-3.5 text-slate-400" />
                   <span>{isEn ? 'CSV' : 'خروجی CSV'}</span>
                 </button>
-              </>
+              </div>
             )}
           </div>
         </div>
