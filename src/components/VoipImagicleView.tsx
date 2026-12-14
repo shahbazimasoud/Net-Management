@@ -11,6 +11,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Database,
   Download,
@@ -776,6 +777,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [showCustomReportModal, setShowCustomReportModal] = useState(false);
+  const [isOrgExportMenuOpen, setIsOrgExportMenuOpen] = useState(false);
+  const [isUserExportMenuOpen, setIsUserExportMenuOpen] = useState(false);
+  const orgExportMenuRef = useRef<HTMLDivElement | null>(null);
+  const userExportMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Top filters stored in sticky session cache so they survive sidebar navigation
   const selectedDepartment = cacheState.selectedDepartment;
@@ -843,6 +848,31 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     window.addEventListener('scroll', clearTip, true);
     return () => window.removeEventListener('scroll', clearTip, true);
   }, [hoveredChartTip]);
+
+  useEffect(() => {
+    if (!isOrgExportMenuOpen && !isUserExportMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (isOrgExportMenuOpen && orgExportMenuRef.current && !orgExportMenuRef.current.contains(target)) {
+        setIsOrgExportMenuOpen(false);
+      }
+      if (isUserExportMenuOpen && userExportMenuRef.current && !userExportMenuRef.current.contains(target)) {
+        setIsUserExportMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOrgExportMenuOpen(false);
+        setIsUserExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOrgExportMenuOpen, isUserExportMenuOpen]);
 
   // Load connectors once
   useEffect(() => {
@@ -1938,12 +1968,13 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     >
       {/* Top Workspace Bar */}
       <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${surfaceCard}`}>
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="flex flex-col gap-3.5">
+          {/* Header Block (Full Width Above Controls) */}
           <div className="flex items-start gap-3">
             <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
               <PhoneCall className="w-5 h-5" />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-lg sm:text-xl font-bold tracking-tight">
                   {isEn
@@ -1999,157 +2030,250 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             </div>
           </div>
 
-          {/* Primary Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            {cacheState.connectors.length > 0 && (
+          {/* Primary Controls Bar (Clean Row Below Header) */}
+          <div
+            className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2.5 ${
+              isLightMode ? 'border-slate-200/80' : 'border-white/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {cacheState.connectors.length > 0 && (
+                <select
+                  aria-label={isEn ? 'Imagicle Server Connector' : 'انتخاب سرور ایمجیکل'}
+                  value={cacheState.selectedConnectorId}
+                  onChange={(e) => setImagicleSelection({ selectedConnectorId: e.target.value })}
+                  className={inputCls}
+                >
+                  {cacheState.connectors.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.baseUrl})
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
-                aria-label={isEn ? 'Imagicle Server Connector' : 'انتخاب سرور ایمجیکل'}
-                value={cacheState.selectedConnectorId}
-                onChange={(e) => setImagicleSelection({ selectedConnectorId: e.target.value })}
+                aria-label={isEn ? 'Time Window' : 'بازه زمانی گزارش'}
+                value={cacheState.timeRange}
+                onChange={(e) => setImagicleSelection({ timeRange: e.target.value as ImagicleTimeRange })}
                 className={inputCls}
               >
-                {cacheState.connectors.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.baseUrl})
-                  </option>
-                ))}
+                <option value="today">{isEn ? 'Today' : 'امروز'}</option>
+                <option value="yesterday">{isEn ? 'Yesterday' : 'دیروز'}</option>
+                <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
+                <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
+                <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
+                <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
+                <option value="custom">{isEn ? 'Custom Range' : 'بازه دلخواه'}</option>
               </select>
-            )}
 
-            <select
-              aria-label={isEn ? 'Time Window' : 'بازه زمانی گزارش'}
-              value={cacheState.timeRange}
-              onChange={(e) => setImagicleSelection({ timeRange: e.target.value as ImagicleTimeRange })}
-              className={inputCls}
-            >
-              <option value="today">{isEn ? 'Today' : 'امروز'}</option>
-              <option value="yesterday">{isEn ? 'Yesterday' : 'دیروز'}</option>
-              <option value="7d">{isEn ? 'Last 7 Days' : '۷ روز گذشته'}</option>
-              <option value="30d">{isEn ? 'Last 30 Days' : '۳۰ روز گذشته'}</option>
-              <option value="90d">{isEn ? 'Last 90 Days' : '۹۰ روز گذشته'}</option>
-              <option value="180d">{isEn ? 'Last 180 Days' : '۱۸۰ روز گذشته'}</option>
-              <option value="custom">{isEn ? 'Custom Range' : 'بازه دلخواه'}</option>
-            </select>
+              {cacheState.timeRange === 'custom' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={cacheState.customFrom}
+                    onChange={(e) => setImagicleSelection({ customFrom: e.target.value })}
+                    dir="ltr"
+                    className={`${inputCls} font-mono`}
+                  />
+                  <span className={mutedCls}>–</span>
+                  <input
+                    type="date"
+                    value={cacheState.customTo}
+                    onChange={(e) => setImagicleSelection({ customTo: e.target.value })}
+                    dir="ltr"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+              )}
 
-            {cacheState.timeRange === 'custom' && (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="date"
-                  value={cacheState.customFrom}
-                  onChange={(e) => setImagicleSelection({ customFrom: e.target.value })}
-                  dir="ltr"
-                  className={`${inputCls} font-mono`}
-                />
-                <span className={mutedCls}>–</span>
-                <input
-                  type="date"
-                  value={cacheState.customTo}
-                  onChange={(e) => setImagicleSelection({ customTo: e.target.value })}
-                  dir="ltr"
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-            )}
+              <select
+                aria-label={isEn ? 'Auto Refresh' : 'به‌روزرسانی خودکار'}
+                value={cacheState.pollIntervalMs}
+                onChange={(e) =>
+                  setImagicleSelection({
+                    pollIntervalMs: Number(e.target.value) as ImagiclePollInterval,
+                  })
+                }
+                className={inputCls}
+              >
+                <option value={0}>{isEn ? 'Auto-Sync: Manual (Sticky)' : 'همگام‌سازی: دستی (حفظ کش)'}</option>
+                <option value={60000}>{isEn ? 'Every 1 min' : 'هر ۱ دقیقه'}</option>
+                <option value={300000}>{isEn ? 'Every 5 min' : 'هر ۵ دقیقه'}</option>
+                <option value={900000}>{isEn ? 'Every 15 min' : 'هر ۱۵ دقیقه'}</option>
+              </select>
+            </div>
 
-            <select
-              aria-label={isEn ? 'Auto Refresh' : 'به‌روزرسانی خودکار'}
-              value={cacheState.pollIntervalMs}
-              onChange={(e) =>
-                setImagicleSelection({
-                  pollIntervalMs: Number(e.target.value) as ImagiclePollInterval,
-                })
-              }
-              className={inputCls}
-            >
-              <option value={0}>{isEn ? 'Auto-Sync: Manual (Sticky)' : 'همگام‌سازی: دستی (حفظ کش)'}</option>
-              <option value={60000}>{isEn ? 'Every 1 min' : 'هر ۱ دقیقه'}</option>
-              <option value={300000}>{isEn ? 'Every 5 min' : 'هر ۵ دقیقه'}</option>
-              <option value={900000}>{isEn ? 'Every 15 min' : 'هر ۱۵ دقیقه'}</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={isFetching}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+                <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={isFetching}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-              <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowEndpointOverrideBar((p) => !p)}
+                title={isEn ? 'Custom CDR Endpoint Path' : 'تنظیم مسیر سفارشی CDR'}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>{isEn ? 'API Path' : 'مسیر API'}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowEndpointOverrideBar((p) => !p)}
-              title={isEn ? 'Custom CDR Endpoint Path' : 'تنظیم مسیر سفارشی CDR'}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>{isEn ? 'API Path' : 'مسیر API'}</span>
-            </button>
+              {canExport && snapshot && (
+                <div className="relative" ref={orgExportMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setIsOrgExportMenuOpen((prev) => !prev)}
+                    aria-expanded={isOrgExportMenuOpen}
+                    disabled={Boolean(exportingType && exportingType.endsWith('-org'))}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    {exportingType && exportingType.endsWith('-org') ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isEn ? 'Export' : 'خروجی'}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                        isOrgExportMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
 
-            {canExport && snapshot && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleOrgCsvExport}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>{isEn ? 'CSV' : 'خروجی CSV'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleServerExport('html')}
-                  disabled={Boolean(exportingType)}
-                  title={isEn ? 'Quick standard HTML report of current view' : 'خروجی HTML استاندارد و سریع از نمای فعلی'}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
-                >
-                  {exportingType === 'html-org' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5 text-sky-500" />
+                  {isOrgExportMenuOpen && (
+                    <div
+                      className={`absolute end-0 mt-2 w-[300px] sm:w-[340px] max-w-[calc(100vw-2rem)] rounded-xl border shadow-2xl z-50 p-2 space-y-1 ${
+                        isLightMode
+                          ? 'bg-white border-slate-200 text-slate-900'
+                          : 'bg-slate-900 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      <div
+                        className={`px-2.5 py-1.5 border-b text-[11px] font-bold flex items-center justify-between gap-2 ${
+                          isLightMode ? 'border-slate-200 text-slate-600' : 'border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <span>{isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}</span>
+                        {activeFiltersSummaryText && (
+                          <span className="text-[10px] font-normal text-sky-500 truncate max-w-[140px]">
+                            {isEn ? 'Filtered' : 'فیلتر فعال'}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOrgExportMenuOpen(false);
+                          setShowCustomReportModal(true);
+                        }}
+                        disabled={Boolean(exportingType)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer disabled:opacity-50 ${
+                          isLightMode ? 'hover:bg-sky-50' : 'hover:bg-sky-500/15'
+                        }`}
+                      >
+                        <FileCode2 className="w-4 h-4 text-sky-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">
+                            {isEn ? 'Custom Engineering HTML Builder' : 'گزارش‌ساز مهندسی HTML'}
+                          </div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {isEn
+                              ? 'Choose scope, departments, users, dates & sections'
+                              : 'انتخاب واحد، کاربر، بازه تاریخ، فیلتر و بخش‌های دلخواه'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOrgExportMenuOpen(false);
+                          void handleServerExport('html');
+                        }}
+                        disabled={Boolean(exportingType)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer disabled:opacity-50 ${
+                          isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                        }`}
+                      >
+                        <Download className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">
+                            {isEn ? 'Standard HTML Report' : 'خروجی HTML استاندارد'}
+                          </div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {isEn
+                              ? 'Standalone formatted HTML report of current view'
+                              : 'گزارش سریع و مستقل HTML از نمای فعلی'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOrgExportMenuOpen(false);
+                          handleOrgCsvExport();
+                        }}
+                        disabled={Boolean(exportingType)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer disabled:opacity-50 ${
+                          isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                        }`}
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">
+                            {isEn ? 'CSV Spreadsheet' : 'خروجی CSV (اکسل)'}
+                          </div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {isEn
+                              ? 'KPIs, weekly trends & users table (.csv)'
+                              : 'شاخص‌ها، روند هفتگی و جدول کاربران (.csv)'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOrgExportMenuOpen(false);
+                          void handleServerExport('pdf');
+                        }}
+                        disabled={Boolean(exportingType)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer disabled:opacity-50 ${
+                          isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                        }`}
+                      >
+                        <Printer className="w-4 h-4 text-indigo-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">
+                            {isEn ? 'Print / PDF' : 'چاپ / ذخیره PDF'}
+                          </div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {isEn
+                              ? 'Printable layout / Save directly as PDF'
+                              : 'چیدمان آماده چاپ یا ذخیره مستقیم به‌صورت PDF'}
+                          </div>
+                        </div>
+                      </button>
+                    </div>
                   )}
-                  <span>{isEn ? 'HTML' : 'خروجی HTML'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCustomReportModal(true)}
-                  disabled={Boolean(exportingType)}
-                  title={
-                    isEn
-                      ? 'Configure custom engineering HTML report (scope, departments, users, dates, filters & sections)'
-                      : 'گزارش‌ساز مهندسی و سفارشی HTML (انتخاب واحد، شخص، بازه تاریخ، فیلتر تماس و بخش‌های گزارش)'
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    isLightMode
-                      ? 'bg-sky-50 border-sky-300 text-sky-700 hover:bg-sky-100'
-                      : 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
-                  }`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-sky-500" />
-                  <span>{isEn ? 'Custom HTML' : 'گزارش مهندسی HTML'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleServerExport('pdf')}
-                  disabled={Boolean(exportingType)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${subSurface}`}
-                >
-                  {exportingType === 'pdf-org' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Printer className="w-3.5 h-3.5 text-indigo-500" />
-                  )}
-                  <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
-                </button>
-              </>
-            )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Direct Backend SOAP & PostgreSQL Historical Storage Bar */}
         {cacheState.selectedConnectorId && (
-          <div className={`p-3 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs ${subSurface}`}>
+          <div className={`p-3 rounded-xl border flex flex-col gap-2.5 text-xs ${subSurface}`}>
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
@@ -2258,7 +2382,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              className={`pt-2 border-t flex flex-wrap items-center gap-2 shrink-0 ${
+                isLightMode ? 'border-slate-200/80' : 'border-white/10'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => void handleTriggerBackendSync('incremental')}
@@ -3237,7 +3365,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
           {/* Executive Leaderboards (Most Called, Top Internal Callers, Top External Callers, Highest Missed Ratio) */}
           <div className={`rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold">
                   {isEn
@@ -3251,7 +3379,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className={`pt-2.5 border-t flex flex-wrap items-center gap-2 ${
+                  isLightMode ? 'border-slate-200/80' : 'border-white/10'
+                }`}
+              >
                 <div className={`flex flex-wrap items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
                   {(
                     [
@@ -3403,7 +3535,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
           {/* Department Performance Leaderboards */}
           <div className={`rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <Building2 className="w-4 h-4 text-sky-500 shrink-0" />
@@ -3431,7 +3563,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className={`pt-2.5 border-t flex flex-wrap items-center gap-2 ${
+                  isLightMode ? 'border-slate-200/80' : 'border-white/10'
+                }`}
+              >
                 <div className={`flex flex-wrap items-center gap-1 p-1 rounded-xl border ${subSurface}`}>
                   {(
                     [
@@ -3693,7 +3829,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           {/* Department / Organizational Unit Breakdown + Top External Numbers */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className={`xl:col-span-8 rounded-2xl border p-5 space-y-4 ${surfaceCard}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-3">
                 <div className="flex items-center gap-2">
                   <Building2 className="w-4 h-4 text-sky-500" />
                   <div>
@@ -3707,7 +3843,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className={`pt-2.5 border-t flex flex-wrap items-center gap-2 ${
+                    isLightMode ? 'border-slate-200/80' : 'border-white/10'
+                  }`}
+                >
                   <div className="relative w-full sm:w-64">
                     <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
                     <input
@@ -3889,7 +4029,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
           {/* Searchable All Users Directory */}
           <div className={`rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold">
                   {isEn
@@ -3902,7 +4042,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     : 'با کلیک روی سرستون‌ها مرتب‌سازی کنید و برای مشاهده وضعیت کامل و خروجی یک کاربر روی ردیف او کلیک نمایید.'}
                 </p>
               </div>
-              <div className="relative w-full sm:w-72">
+              <div
+                className={`pt-2.5 border-t flex flex-wrap items-center gap-2 ${
+                  isLightMode ? 'border-slate-200/80' : 'border-white/10'
+                }`}
+              >
+                <div className="relative w-full sm:w-80">
                 <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
                 <input
                   type="text"
@@ -3925,6 +4070,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
+                </div>
               </div>
             </div>
 
@@ -4014,7 +4160,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
           {/* Searchable Recent Call Detail Records (CDR) */}
           <div className={`rounded-2xl border p-5 space-y-3 ${surfaceCard}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold">
                   {isEn
@@ -4025,8 +4171,12 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   {isEn ? 'Live CDR log fetched from Imagicle Call Analytics' : 'لاگ مکالمات استخراج‌شده از Imagicle'}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative w-full sm:w-72">
+              <div
+                className={`pt-2.5 border-t flex flex-wrap items-center gap-2 ${
+                  isLightMode ? 'border-slate-200/80' : 'border-white/10'
+                }`}
+              >
+                <div className="relative w-full sm:w-80">
                   <Search className={`w-3.5 h-3.5 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`} />
                   <input
                     type="text"
@@ -4360,92 +4510,52 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
             >
               {/* Modal Header */}
               <div
-                className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+                className={`px-5 py-3.5 border-b flex flex-col gap-3 shrink-0 ${
                   isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
-                    <UserCheck className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm sm:text-base font-bold truncate">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-500 shrink-0">
+                      <UserCheck className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm sm:text-base font-bold truncate">
+                          {userDetail
+                            ? userDetail.user.displayName
+                            : cacheState.selectedUserKey}
+                        </h3>
+                        <FieldInfoTooltip
+                          isEn={isEn}
+                          isLightMode={isLightMode}
+                          title={isEn ? 'Single-User Call Inspector' : 'بازرس جامع تماس‌های کاربر'}
+                          infoWhatEn="Shows full VoIP analytics for a single employee/extension: inbound answered vs. missed ratio, internal vs. external calls, weekly volume, top contacts, and exportable CDR history."
+                          infoWhatFa="آمار کامل مکالمات یک کاربر شامل تماس‌های ورودی پاسخ‌داده‌شده و بی‌پاسخ، تماس‌های داخلی و خروجی، نمودار هفتگی، مخاطبین پرتکرار و ریز مکالمات را نمایش می‌دهد."
+                          infoWhyEn="Helps HR, VoIP admins, and department managers evaluate individual communication workload and download standalone employee call reports."
+                          infoWhyFa="به مدیران واحدها و تیم VoIP امکان می‌دهد وضعیت پاسخگویی و حجم تماس هر کارمند را جداگانه بررسی و خروجی CSV/HTML/PDF تهیه کنند."
+                          infoExampleEn="Click the Export menu inside this inspector for CSV, HTML, or Print / PDF user dossier options."
+                          infoExampleFa="از منوی خروجی برای تهیه گزارش اختصاصی CSV، HTML یا چاپ/PDF همین کاربر استفاده کنید."
+                        />
+                      </div>
+                      <div className={`text-xs font-mono truncate ${mutedCls}`}>
                         {userDetail
-                          ? userDetail.user.displayName
-                          : cacheState.selectedUserKey}
-                      </h3>
-                      <FieldInfoTooltip
-                        isEn={isEn}
-                        isLightMode={isLightMode}
-                        title={isEn ? 'Single-User Call Inspector' : 'بازرس جامع تماس‌های کاربر'}
-                        infoWhatEn="Shows full VoIP analytics for a single employee/extension: inbound answered vs. missed ratio, internal vs. external calls, weekly volume, top contacts, and exportable CDR history."
-                        infoWhatFa="آمار کامل مکالمات یک کاربر شامل تماس‌های ورودی پاسخ‌داده‌شده و بی‌پاسخ، تماس‌های داخلی و خروجی، نمودار هفتگی، مخاطبین پرتکرار و ریز مکالمات را نمایش می‌دهد."
-                        infoWhyEn="Helps HR, VoIP admins, and department managers evaluate individual communication workload and download standalone employee call reports."
-                        infoWhyFa="به مدیران واحدها و تیم VoIP امکان می‌دهد وضعیت پاسخگویی و حجم تماس هر کارمند را جداگانه بررسی و خروجی CSV/HTML/PDF تهیه کنند."
-                        infoExampleEn="Click Export CSV, HTML, or Print / PDF inside this inspector for a user-only dossier."
-                        infoExampleFa="از دکمه‌های CSV، HTML یا چاپ برای تهیه گزارش اختصاصی همین کاربر استفاده کنید."
-                      />
-                    </div>
-                    <div className={`text-xs font-mono truncate ${mutedCls}`}>
-                      {userDetail
-                        ? `${isEn ? 'Ext:' : 'داخلی:'} ${userDetail.user.primaryExtension || '—'} · ${userDetail.user.department}`
-                        : isEn
-                        ? 'Loading user dossier...'
-                        : 'در حال بارگذاری اطلاعات کاربر...'}
+                          ? `${isEn ? 'Ext:' : 'داخلی:'} ${userDetail.user.primaryExtension || '—'} · ${userDetail.user.department}`
+                          : isEn
+                          ? 'Loading user dossier...'
+                          : 'در حال بارگذاری اطلاعات کاربر...'}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* User Switcher + Exports + Min/Max/Close Controls */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  {snapshot && snapshot.users.length > 0 && (
-                    <SearchableUserDropdown
-                      ariaLabel={isEn ? 'Switch User' : 'تغییر کاربر'}
-                      users={snapshot.users}
-                      selectedKey={cacheState.selectedUserKey}
-                      onSelect={(userKey) => openUserInspector(userKey)}
-                      isLightMode={isLightMode}
-                      isEn={isEn}
-                      className="min-w-[210px] max-w-[280px]"
-                    />
-                  )}
-
-                  {canExport && userDetail && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleUserCsvExport}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>CSV</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleServerExport('html', userDetail.user.key)}
-                        disabled={Boolean(exportingType)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                      >
-                        <Download className="w-3.5 h-3.5 text-sky-500" />
-                        <span>HTML</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleServerExport('pdf', userDetail.user.key)}
-                        disabled={Boolean(exportingType)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                      >
-                        <Printer className="w-3.5 h-3.5 text-indigo-500" />
-                        <span>PDF</span>
-                      </button>
-                    </>
-                  )}
-
-                  <div className="flex items-center gap-1 ps-1">
+                  {/* Universal Modal Min/Max/Close Controls */}
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={handleMinimizeUserModal}
+                      onClick={() => {
+                        setIsUserExportMenuOpen(false);
+                        handleMinimizeUserModal();
+                      }}
                       title={isEn ? 'Minimize to Dock' : 'مینیمایز در نوار پایین'}
                       className={`p-1.5 rounded-lg border cursor-pointer transition ${
                         isLightMode
@@ -4469,7 +4579,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleCloseUserModal}
+                      onClick={() => {
+                        setIsUserExportMenuOpen(false);
+                        handleCloseUserModal();
+                      }}
                       title={isEn ? 'Close' : 'بستن'}
                       className={`p-1.5 rounded-lg border cursor-pointer transition ${
                         isLightMode
@@ -4480,6 +4593,106 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                       <X className="w-4 h-4" />
                     </button>
                   </div>
+                </div>
+
+                {/* User Switcher + Unified Export Menu Bar Below Title */}
+                <div
+                  className={`pt-2.5 border-t flex items-center justify-between gap-2 flex-wrap ${
+                    isLightMode ? 'border-slate-200/80' : 'border-slate-800'
+                  }`}
+                >
+                  {snapshot && snapshot.users.length > 0 ? (
+                    <SearchableUserDropdown
+                      ariaLabel={isEn ? 'Switch User' : 'تغییر کاربر'}
+                      users={snapshot.users}
+                      selectedKey={cacheState.selectedUserKey}
+                      onSelect={(userKey) => openUserInspector(userKey)}
+                      isLightMode={isLightMode}
+                      isEn={isEn}
+                      className="min-w-[210px] max-w-[300px]"
+                    />
+                  ) : (
+                    <span />
+                  )}
+
+                  {canExport && userDetail && (
+                    <div className="relative" ref={userExportMenuRef}>
+                      <button
+                        type="button"
+                        onClick={() => setIsUserExportMenuOpen((prev) => !prev)}
+                        aria-expanded={isUserExportMenuOpen}
+                        disabled={Boolean(exportingType && exportingType.endsWith('-user'))}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {exportingType && exportingType.endsWith('-user') ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isEn ? 'Export' : 'خروجی'}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                            isUserExportMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {isUserExportMenuOpen && (
+                        <div
+                          className={`absolute end-0 mt-2 w-60 rounded-xl border shadow-2xl z-50 p-1.5 space-y-1 ${
+                            isLightMode
+                              ? 'bg-white border-slate-200 text-slate-900'
+                              : 'bg-slate-900 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsUserExportMenuOpen(false);
+                              handleUserCsvExport();
+                            }}
+                            disabled={Boolean(exportingType)}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-start text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                              isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                            }`}
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span>{isEn ? 'CSV Spreadsheet' : 'خروجی CSV'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsUserExportMenuOpen(false);
+                              void handleServerExport('html', userDetail.user.key);
+                            }}
+                            disabled={Boolean(exportingType)}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-start text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                              isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                            }`}
+                          >
+                            <Download className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                            <span>{isEn ? 'HTML Report' : 'خروجی HTML'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsUserExportMenuOpen(false);
+                              void handleServerExport('pdf', userDetail.user.key);
+                            }}
+                            disabled={Boolean(exportingType)}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-start text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                              isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                            }`}
+                          >
+                            <Printer className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

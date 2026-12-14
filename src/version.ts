@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.619.0';
+export const APP_VERSION = '1.619.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.619.1',
+    releaseDate: '2026-12-14',
+    type: 'patch',
+    title: 'چیدمان عمودی هدر بالای کنترل‌ها و منوی کشویی یکپارچه خروجی در صفحه VOIP Imagicle',
+    title_en: 'Vertical Header-Above-Controls Stacking & Unified Export Dropdown Menu in VOIP Imagicle Analytics',
+    changes: [
+      'اصلاح چیدمان نوار بالای صفحه «VOIP — تحلیل جامع تماس‌های Imagicle و عملکرد کاربران» و کارت‌های اصلی (شامل رتبه‌بندی عملکرد کاربران، رتبه‌بندی واحدهای سازمانی، تحلیل واحدها، فهرست کاربران، ریز مکالمات، نوار وضعیت SOAP/DB و هدر مودال بازرس کاربر) به‌صورت تمام‌عرض در بالا و قرارگیری منظم تمامی دکمه‌ها و فیلترها در سطر جداگانه زیر عنوان.',
+      'تجمیع دکمه‌های مجزای خروجی (CSV، HTML استاندارد، گزارش مهندسی HTML و چاپ/PDF) درون یک دکمه و منوی کشویی واحد «خروجی» در صفحه اصلی Imagicle و مودال بررسی تک‌کاربر با پشتیبانی کامل از تم روشن و تیره، جهت‌چینی راست‌به‌چپ و بستن خودکار با کلیک بیرون یا دکمه Escape.',
+    ],
+    changes_en: [
+      'Stacked section headings and subtitles cleanly full-width above action controls, filters, and search toolbars across the VOIP Imagicle main workspace header, DB/SOAP status bar, executive leaderboards, department analytics, user/CDR tables, and Single-User Inspector modal.',
+      'Consolidated separate CSV, Standard HTML, Custom Engineering HTML, and Print/PDF buttons into a single unified "Export" dropdown menu in both the main Imagicle analytics workspace and the Single-User Call Inspector modal with Light/Dark and RTL/LTR support.',
+    ],
+  },
   {
     version: '1.619.0',
     releaseDate: '2026-12-14',
