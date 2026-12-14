@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.616.0';
+export const APP_VERSION = '1.617.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.617.0',
+    releaseDate: '2026-12-13',
+    type: 'minor',
+    title: 'افزودن ستون و سطرهای جمع کل در ماتریس درصد درگیری نیروها و جدول تعداد تیکت‌های دپارتمان در گزارشات ManageEngine',
+    title_en: 'Added Row/Column Totals to ManageEngine Staff × Department Matrix & Department Volumes Table',
+    changes: [
+      'افزودن ستون «جمع درصد ستون‌ها» در انتهای جدول «ماتریس درصد درگیری نیروها به تفکیک هر دپارتمان» برای نمایش جمع کل درصدهای هر کارشناس در ستون‌های دپارتمان فعال به‌همراه تعداد کل تیکت‌های حل‌شده متناظر.',
+      'افزودن سطر چسبان و همیشه‌نمایان پایین جدول (`tfoot`) در ماتریس درصد درگیری برای نمایش جمع درصد هر دپارتمان، تعداد تیکت‌های حل‌شده و سهم کل تیم در آن دپارتمان به‌صورت زنده (و ثابت ماندن هنگام اسکرول).',
+      'افزودن سطر چسبان «جمع کل» در انتهای جدول «تعداد تیکت‌های ثبت‌شده به تفکیک هر دپارتمان» شامل مجموع ستون‌های تعداد تیکت، سهم ٪، حل‌شده / باز و تعداد کاربران (با پشتیبانی از فیلتر جستجوی جدول و خروجی‌های CSV/HTML).',
+    ],
+    changes_en: [
+      'Added a trailing "Row Sum (%)" column to the Staff × Department Resolution Share Matrix showing the total percentage sum and resolved ticket count across active department columns for each technician.',
+      'Added a persistent sticky summary footer row (`tfoot`) to the Staff × Department Matrix displaying per-department percentage column sums, resolved ticket counts, and weighted team share alongside the grand corner total.',
+      'Added a persistent sticky totals row (`tfoot`) to the Submitted Tickets by Department table summing Submitted Tickets, Share %, Resolved / Active counts, and Requesters (dynamically reflecting active search/filters and included in CSV and HTML exports).',
+    ],
+  },
   {
     version: '1.616.0',
     releaseDate: '2026-12-13',

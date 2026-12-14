@@ -411,6 +411,103 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     );
   }, [report, deptTableSearch, isEn]);
 
+  // Matrix row sums (across visible dept columns) + per-department column sums + grand totals
+  const matrixTotals = useMemo(() => {
+    const byRow = new Map<
+      string,
+      { rowPctSum: number; rowResolvedCount: number }
+    >();
+    const colAccum = new Map<
+      string,
+      { colPctSum: number; colResolvedCount: number }
+    >();
+    for (const md of matrixDepartments) {
+      colAccum.set(md.name, { colPctSum: 0, colResolvedCount: 0 });
+    }
+
+    let grandTotalResolved = 0;
+    let grandMatrixResolved = 0;
+    let grandPctSumRaw = 0;
+
+    for (const row of involvementRows) {
+      grandTotalResolved += row.totalResolvedCount;
+      const byDept = new Map<string, SdpDeptBreakdownCount>(
+        row.departmentBreakdown.map((d) => [d.department, d])
+      );
+      let rowPctSumRaw = 0;
+      let rowResolvedCount = 0;
+      for (const md of matrixDepartments) {
+        const hit = byDept.get(md.name);
+        const pctVal = hit?.resolvedPct || 0;
+        const cntVal = hit?.resolvedCount || 0;
+        rowPctSumRaw += pctVal;
+        rowResolvedCount += cntVal;
+        const acc = colAccum.get(md.name);
+        if (acc) {
+          acc.colPctSum += pctVal;
+          acc.colResolvedCount += cntVal;
+        }
+      }
+      const rowKey = row.technicianId || row.technicianName;
+      byRow.set(rowKey, {
+        rowPctSum: Math.round(rowPctSumRaw * 10) / 10,
+        rowResolvedCount,
+      });
+      grandMatrixResolved += rowResolvedCount;
+      grandPctSumRaw += rowPctSumRaw;
+    }
+
+    const byDept = new Map<
+      string,
+      { colPctSum: number; colResolvedCount: number; teamSharePct: number }
+    >();
+    for (const [deptName, acc] of colAccum.entries()) {
+      byDept.set(deptName, {
+        colPctSum: Math.round(acc.colPctSum * 10) / 10,
+        colResolvedCount: acc.colResolvedCount,
+        teamSharePct:
+          grandTotalResolved > 0
+            ? Math.round((acc.colResolvedCount / grandTotalResolved) * 1000) / 10
+            : 0,
+      });
+    }
+
+    return {
+      byRow,
+      byDept,
+      grandTotalResolved,
+      grandMatrixResolved,
+      grandColPctSum: Math.round(grandPctSumRaw * 10) / 10,
+      grandTeamSharePct:
+        grandTotalResolved > 0
+          ? Math.round((grandMatrixResolved / grandTotalResolved) * 1000) / 10
+          : 0,
+    };
+  }, [involvementRows, matrixDepartments]);
+
+  // Totals row for Submitted Tickets by Department table
+  const deptVolumeTotals = useMemo(() => {
+    let submitted = 0;
+    let shareRaw = 0;
+    let resolved = 0;
+    let active = 0;
+    let requesters = 0;
+    for (const d of displayedDeptVolumes) {
+      submitted += d.totalSubmittedCount;
+      shareRaw += d.sharePct;
+      resolved += d.resolvedCount;
+      active += d.activeCount;
+      requesters += d.uniqueRequestersCount;
+    }
+    return {
+      submitted,
+      sharePct: Math.round(shareRaw * 10) / 10,
+      resolved,
+      active,
+      requesters,
+    };
+  }, [displayedDeptVolumes]);
+
   // Scoped Tickets for Top 10 Requesters ("all" vs "selected_depts")
   const scopedTicketsForRequesters: SdpDeptInvolvementTicketCompact[] = useMemo(() => {
     if (!report) return [];
@@ -729,13 +826,14 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // Dedicated Full Matrix CSV Download (all departments as columns)
+  // Dedicated Full Matrix CSV Download (all departments as columns + row sum & column totals)
   const handleDownloadMatrixCsv = () => {
     if (!report || matrixDepartments.length === 0) return;
     const header = [
       isEn ? 'Technician' : 'نام نیرو',
       isEn ? 'Total Resolved' : 'کل تیکت حل‌شده',
       ...matrixDepartments.map((md) => formatDeptLabel(md.name, md.isUnspecified)),
+      isEn ? 'Row Sum (%)' : 'جمع درصد ستون‌ها',
     ]
       .map(escapeCsvCellSafe)
       .join(',');
@@ -743,6 +841,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       const byDept = new Map<string, SdpDeptBreakdownCount>(
         row.departmentBreakdown.map((d) => [d.department, d])
       );
+      const rowKey = row.technicianId || row.technicianName;
+      const rowMeta = matrixTotals.byRow.get(rowKey) || { rowPctSum: 0, rowResolvedCount: 0 };
       const cells = [
         formatTechLabel(row.technicianName, row.isUnassigned),
         String(row.totalResolvedCount),
@@ -750,10 +850,25 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
           const hit = byDept.get(md.name);
           return hit && hit.resolvedCount > 0 ? `${hit.resolvedPct}% (${hit.resolvedCount})` : '0%';
         }),
+        `${rowMeta.rowPctSum}% (${rowMeta.rowResolvedCount})`,
       ];
       return cells.map(escapeCsvCellSafe).join(',');
     });
-    const blob = new Blob([`\uFEFF${[header, ...rows].join('\r\n')}`], {
+    const footerCells = [
+      isEn ? 'Column Totals' : 'جمع کل ستون‌ها',
+      String(matrixTotals.grandTotalResolved),
+      ...matrixDepartments.map((md) => {
+        const colMeta = matrixTotals.byDept.get(md.name) || {
+          colPctSum: 0,
+          colResolvedCount: 0,
+          teamSharePct: 0,
+        };
+        return `${colMeta.colPctSum}% (${colMeta.colResolvedCount})`;
+      }),
+      `${matrixTotals.grandColPctSum}% (${matrixTotals.grandMatrixResolved})`,
+    ];
+    const footerRow = footerCells.map(escapeCsvCellSafe).join(',');
+    const blob = new Blob([`\uFEFF${[header, ...rows, footerRow].join('\r\n')}`], {
       type: 'text/csv;charset=utf-8;',
     });
     const url = URL.createObjectURL(blob);
@@ -802,6 +917,25 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       )
       .join('');
 
+    const deptFooterTotalSubmitted = report.departmentVolumes.reduce(
+      (s, d) => s + d.totalSubmittedCount,
+      0
+    );
+    const deptFooterTotalShare =
+      Math.round(report.departmentVolumes.reduce((s, d) => s + d.sharePct, 0) * 10) / 10;
+    const deptFooterTotalResolved = report.departmentVolumes.reduce(
+      (s, d) => s + d.resolvedCount,
+      0
+    );
+    const deptFooterTotalActive = report.departmentVolumes.reduce(
+      (s, d) => s + d.activeCount,
+      0
+    );
+    const deptFooterTotalRequesters = report.departmentVolumes.reduce(
+      (s, d) => s + d.uniqueRequestersCount,
+      0
+    );
+
     const deptRowsHtml = report.departmentVolumes
       .map(
         (d) => `
@@ -811,6 +945,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
         <td class="num">${d.sharePct}%</td>
         <td class="num">${d.resolvedCount}</td>
         <td class="num">${d.activeCount}</td>
+        <td class="num">${d.uniqueRequestersCount}</td>
         <td>${
           d.topTags[0]
             ? `${escapeHtmlSafe(d.topTags[0].tagName)} (${d.topTags[0].count})`
@@ -819,6 +954,17 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
       </tr>`
       )
       .join('');
+
+    const deptFooterHtml = `
+      <tr class="tot">
+        <td><strong>${isEn ? `Total (${report.departmentVolumes.length})` : `جمع کل (${report.departmentVolumes.length} دپارتمان)`}</strong></td>
+        <td class="num"><strong>${deptFooterTotalSubmitted}</strong></td>
+        <td class="num"><strong>${deptFooterTotalShare}%</strong></td>
+        <td class="num"><strong>${deptFooterTotalResolved}</strong></td>
+        <td class="num"><strong>${deptFooterTotalActive}</strong></td>
+        <td class="num"><strong>${deptFooterTotalRequesters}</strong></td>
+        <td>—</td>
+      </tr>`;
 
     const reqRowsHtml = top10Requesters
       .map(
@@ -850,6 +996,8 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
         const byDept = new Map<string, SdpDeptBreakdownCount>(
           row.departmentBreakdown.map((d) => [d.department, d])
         );
+        const rowKey = row.technicianId || row.technicianName;
+        const rowMeta = matrixTotals.byRow.get(rowKey) || { rowPctSum: 0, rowResolvedCount: 0 };
         const deptCells = matrixDepartments
           .map((md) => {
             const hit = byDept.get(md.name);
@@ -860,9 +1008,26 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
           .join('');
         return `<tr><td><strong>${escapeHtmlSafe(
           formatTechLabel(row.technicianName, row.isUnassigned)
-        )}</strong></td><td class="num">${row.totalResolvedCount}</td>${deptCells}</tr>`;
+        )}</strong></td><td class="num">${row.totalResolvedCount}</td>${deptCells}<td class="num"><strong>${rowMeta.rowPctSum}%</strong> (${rowMeta.rowResolvedCount})</td></tr>`;
       })
       .join('');
+
+    const matrixFooterHtml = `
+      <tr class="tot">
+        <td><strong>${isEn ? 'Column Totals' : 'جمع کل ستون‌ها'}</strong></td>
+        <td class="num"><strong>${matrixTotals.grandTotalResolved}</strong></td>
+        ${matrixDepartments
+          .map((md) => {
+            const colMeta = matrixTotals.byDept.get(md.name) || {
+              colPctSum: 0,
+              colResolvedCount: 0,
+              teamSharePct: 0,
+            };
+            return `<td class="num"><strong>${colMeta.colPctSum}%</strong> (${colMeta.colResolvedCount})</td>`;
+          })
+          .join('')}
+        <td class="num"><strong>${matrixTotals.grandColPctSum}%</strong> (${matrixTotals.grandMatrixResolved})</td>
+      </tr>`;
 
     const html = `<!DOCTYPE html>
 <html lang="${isEn ? 'en' : 'fa'}" dir="${dir}">
@@ -879,6 +1044,7 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:12px; }
   th, td { border-bottom:1px solid #e2e8f0; padding:8px 10px; text-align:${isEn ? 'left' : 'right'}; white-space:nowrap; }
   th { background:#f1f5f9; font-weight:700; }
+  tr.tot td { background:#f1f5f9; border-top:2px solid #94a3b8; font-weight:700; }
   .num { font-family: monospace; text-align:end; }
 </style>
 </head>
@@ -897,15 +1063,19 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
   <h2>${isEn ? 'Staff × All Departments Resolution Matrix (%)' : 'ماتریس کامل درصد درگیری نیروها به تفکیک همه دپارتمان‌ها'}</h2>
   <div class="tbl-wrap"><table><thead><tr><th>${isEn ? 'Technician' : 'نیرو'}</th><th class="num">${
       isEn ? 'Resolved' : 'کل حل‌شده'
-    }</th>${matrixHeadersHtml}</tr></thead><tbody>${matrixRowsHtml}</tbody></table></div>
+    }</th>${matrixHeadersHtml}<th class="num">${
+      isEn ? 'Row Sum (%)' : 'جمع درصد ستون‌ها'
+    }</th></tr></thead><tbody>${matrixRowsHtml}</tbody><tfoot>${matrixFooterHtml}</tfoot></table></div>
   <h2>${isEn ? 'Submitted Tickets by Department' : 'تعداد تیکت ثبت‌شده هر دپارتمان'}</h2>
   <div class="tbl-wrap"><table><thead><tr><th>${isEn ? 'Department' : 'دپارتمان'}</th><th class="num">${
       isEn ? 'Submitted' : 'ثبت‌شده'
     }</th><th class="num">${isEn ? 'Share %' : 'سهم ٪'}</th><th class="num">${
       isEn ? 'Resolved' : 'حل‌شده'
-    }</th><th class="num">${isEn ? 'Active' : 'باز'}</th><th>${
+    }</th><th class="num">${isEn ? 'Active' : 'باز'}</th><th class="num">${
+      isEn ? 'Requesters' : 'کاربران'
+    }</th><th>${
       isEn ? 'Top Access Tag' : 'بیشترین مشکل (پیگیری دسترسی)'
-    }</th></tr></thead><tbody>${deptRowsHtml}</tbody></table></div>
+    }</th></tr></thead><tbody>${deptRowsHtml}</tbody><tfoot>${deptFooterHtml}</tfoot></table></div>
   <h2>${
     isEn
       ? `Top ${topRequesterLimit > 0 ? topRequesterLimit : 'All'} Requesters & Primary Problem (Access Follow-Up)`
@@ -1767,6 +1937,20 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                           {formatDeptLabel(md.name, md.isUnspecified)}
                         </th>
                       ))}
+                      <th
+                        className={`py-2.5 px-3 text-end whitespace-nowrap min-w-[125px] border-s ${
+                          isLightMode
+                            ? 'bg-indigo-50/80 border-slate-200 text-indigo-800'
+                            : 'bg-indigo-950/40 border-slate-800 text-indigo-300'
+                        }`}
+                        title={
+                          isEn
+                            ? 'Sum of preceding department percentages in this row'
+                            : 'جمع درصد ستون‌های دپارتمان در همین ردیف'
+                        }
+                      >
+                        {isEn ? 'Row Sum (%)' : 'جمع درصد ستون‌ها'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
@@ -1774,6 +1958,11 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                       const byDept = new Map<string, SdpDeptBreakdownCount>(
                         row.departmentBreakdown.map((d) => [d.department, d])
                       );
+                      const rowKey = row.technicianId || row.technicianName;
+                      const rowMeta = matrixTotals.byRow.get(rowKey) || {
+                        rowPctSum: 0,
+                        rowResolvedCount: 0,
+                      };
                       return (
                         <tr key={`mat-${row.technicianName}`}>
                           <td
@@ -1830,17 +2019,107 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                               </td>
                             );
                           })}
+                          <td
+                            className={`py-2.5 px-3 text-end whitespace-nowrap border-s font-bold ${
+                              isLightMode
+                                ? 'bg-indigo-50/40 border-slate-200 text-indigo-700'
+                                : 'bg-indigo-950/20 border-slate-800 text-indigo-300'
+                            }`}
+                          >
+                            {fmt(rowMeta.rowPctSum, 1)}%{' '}
+                            <span className={`text-[10px] font-normal ${textMuted}`}>
+                              ({fmt(rowMeta.rowResolvedCount)})
+                            </span>
+                          </td>
                         </tr>
                       );
                     })}
                     {matrixDepartments.length === 0 && (
                       <tr>
-                        <td colSpan={2} className={`py-6 px-4 text-center font-sans ${textMuted}`}>
+                        <td colSpan={3} className={`py-6 px-4 text-center font-sans ${textMuted}`}>
                           {isEn ? 'No departments match filter.' : 'دپارتمانی با این فیلتر یافت نشد.'}
                         </td>
                       </tr>
                     )}
                   </tbody>
+                  {matrixDepartments.length > 0 && (
+                    <tfoot
+                      className={`sticky bottom-0 z-20 border-t-2 font-mono tabular-nums text-[11px] font-bold ${
+                        isLightMode
+                          ? 'bg-slate-100 border-slate-300 text-slate-900'
+                          : 'bg-slate-950 border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      <tr>
+                        <td
+                          className={`py-2.5 px-3 font-sans whitespace-nowrap sticky start-0 bottom-0 z-30 border-e ${
+                            isLightMode
+                              ? 'bg-slate-100 border-slate-300 text-slate-900'
+                              : 'bg-slate-950 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <div>{isEn ? 'Dept Column Totals' : 'جمع کل درصد دپارتمان‌ها'}</div>
+                          <div className={`text-[10px] font-normal ${textMuted}`}>
+                            {isEn
+                              ? `${involvementRows.length} staff`
+                              : `${fmt(involvementRows.length)} نیرو`}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                          {fmt(matrixTotals.grandTotalResolved)}
+                        </td>
+                        {matrixDepartments.map((md) => {
+                          const colMeta = matrixTotals.byDept.get(md.name) || {
+                            colPctSum: 0,
+                            colResolvedCount: 0,
+                            teamSharePct: 0,
+                          };
+                          return (
+                            <td
+                              key={`mat-tot-${md.name}`}
+                              className="py-2.5 px-3 text-end whitespace-nowrap"
+                              title={
+                                isEn
+                                  ? `Column sum: ${colMeta.colPctSum}% · Team share: ${colMeta.teamSharePct}% (${colMeta.colResolvedCount} resolved)`
+                                  : `جمع درصد ستون: ${fmt(colMeta.colPctSum, 1)}٪ · سهم کل تیم: ${fmt(colMeta.teamSharePct, 1)}٪ (${fmt(colMeta.colResolvedCount)} تیکت)`
+                              }
+                            >
+                              <div className="text-teal-500">
+                                {fmt(colMeta.colPctSum, 1)}%{' '}
+                                <span className={`text-[10px] font-normal ${textMuted}`}>
+                                  ({fmt(colMeta.colResolvedCount)})
+                                </span>
+                              </div>
+                              <div className={`text-[10px] font-normal ${textMuted}`}>
+                                {isEn
+                                  ? `Team: ${fmt(colMeta.teamSharePct, 1)}%`
+                                  : `سهم کل: ${fmt(colMeta.teamSharePct, 1)}٪`}
+                              </div>
+                            </td>
+                          );
+                        })}
+                        <td
+                          className={`py-2.5 px-3 text-end whitespace-nowrap border-s ${
+                            isLightMode
+                              ? 'bg-indigo-100/80 border-slate-300 text-indigo-800'
+                              : 'bg-indigo-950/60 border-slate-700 text-indigo-200'
+                          }`}
+                        >
+                          <div>
+                            {fmt(matrixTotals.grandColPctSum, 1)}%{' '}
+                            <span className={`text-[10px] font-normal ${textMuted}`}>
+                              ({fmt(matrixTotals.grandMatrixResolved)})
+                            </span>
+                          </div>
+                          <div className={`text-[10px] font-normal ${textMuted}`}>
+                            {isEn
+                              ? `Team: ${fmt(matrixTotals.grandTeamSharePct, 1)}%`
+                              : `سهم کل: ${fmt(matrixTotals.grandTeamSharePct, 1)}٪`}
+                          </div>
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </div>
@@ -2008,7 +2287,50 @@ export const ManageEngineSdpDepartmentInvolvementTab: React.FC<
                       </tr>
                     );
                   })}
+                  {displayedDeptVolumes.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className={`py-8 text-center ${textMuted}`}>
+                        {isEn ? 'No departments match search.' : 'دپارتمانی مطابق جستجو یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
+                {displayedDeptVolumes.length > 0 && (
+                  <tfoot
+                    className={`sticky bottom-0 z-10 border-t-2 text-xs font-bold ${
+                      isLightMode
+                        ? 'bg-slate-100 border-slate-300 text-slate-900'
+                        : 'bg-slate-950 border-slate-700 text-slate-100'
+                    }`}
+                  >
+                    <tr>
+                      <td className={`py-2.5 px-3 font-mono ${textMuted}`}>Σ</td>
+                      <td className="py-2.5 px-3">
+                        {isEn
+                          ? `Total (${displayedDeptVolumes.length} depts)`
+                          : `جمع کل (${fmt(displayedDeptVolumes.length)} دپارتمان)`}
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono tabular-nums text-sky-500">
+                        {fmt(deptVolumeTotals.submitted)}
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono tabular-nums text-sky-500">
+                        {fmt(deptVolumeTotals.sharePct, 1)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono tabular-nums">
+                        <span className="text-emerald-500">{fmt(deptVolumeTotals.resolved)}</span>
+                        <span className={`mx-1 ${textMuted}`}>/</span>
+                        <span className={deptVolumeTotals.active > 0 ? 'text-amber-500' : textMuted}>
+                          {fmt(deptVolumeTotals.active)}
+                        </span>
+                      </td>
+                      <td className={`py-2.5 px-3 text-end font-mono tabular-nums ${textPrimary}`}>
+                        {fmt(deptVolumeTotals.requesters)}
+                      </td>
+                      <td className={`py-2.5 px-3 text-[11px] font-normal ${textMuted}`}>—</td>
+                      <td className={`py-2.5 px-3 text-[11px] font-normal ${textMuted}`}>—</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
