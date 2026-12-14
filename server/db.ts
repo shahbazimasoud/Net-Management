@@ -22534,7 +22534,7 @@ export async function purgeImagicleConnectorCacheInDb(connectorId: string): Prom
 export interface ManageEngineSdpTicketSyncStateRecord {
   connectorId: string;
   targetMaxTickets: number;
-  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'error';
+  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'partial' | 'error';
   loadedCount: number;
   totalAvailableInSdp: number;
   currentPage: number;
@@ -22642,7 +22642,7 @@ function normalizeMeSdpTicketSyncStateRow(
   const base = buildDefaultMeSdpTicketSyncState(connectorId);
   if (!row || typeof row !== 'object') return base;
   const statusRaw = String(row.status ?? 'idle').trim();
-  const allowedStatuses = new Set(['idle', 'syncing', 'cooldown', 'completed', 'paused', 'error']);
+  const allowedStatuses = new Set(['idle', 'syncing', 'cooldown', 'completed', 'paused', 'partial', 'error']);
   const rawTarget = Number(row.target_max_tickets ?? row.targetMaxTickets ?? 100);
   const rawRate = Number(row.rate_limit_per_min ?? row.rateLimitPerMin ?? 150);
   const rawPageSize = Number(row.effective_page_size ?? row.effectivePageSize ?? 100);

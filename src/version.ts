@@ -10,9 +10,22 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.617.0';
+export const APP_VERSION = '1.617.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.617.1',
+    releaseDate: '2026-12-13',
+    type: 'patch',
+    title: 'تکمیل پشتیبانی وضعیت partial در ذخیره‌سازی همگام‌سازی عمیق تیکت‌های ManageEngine SDP',
+    title_en: 'Fix ManageEngine SDP Deep Sync "partial" Status Persistence & Type Definitions',
+    changes: [
+      'افزودن وضعیت «partial» به تایپ پیشرفت همگام‌سازی (`SdpTicketSyncProgress`) و نرمال‌ساز جدول وضعیت همگام‌سازی در PostgreSQL (`manageengine_sdp_ticket_sync_state`) جهت نگهداری و ادامه دقیق همگام‌سازی‌های نیمه‌تمام در حجم‌های ۲۰۰۰ تا ۱۰۰٬۰۰۰ و همه تیکت‌ها.',
+    ],
+    changes_en: [
+      'Added missing `partial` status to `SdpTicketSyncProgress`, `ManageEngineSdpTicketSyncStateRecord`, and PostgreSQL `normalizeMeSdpTicketSyncStateRow` whitelist so interrupted deep syncs (2,000–100,000 / All tickets) persist and resume reliably without resetting to `idle`.',
+    ],
+  },
   {
     version: '1.617.0',
     releaseDate: '2026-12-13',

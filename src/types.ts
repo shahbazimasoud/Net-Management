@@ -10914,7 +10914,7 @@ export interface SdpTechnicianStat {
 }
 
 export interface SdpTicketSyncProgress {
-  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'error';
+  status: 'idle' | 'syncing' | 'cooldown' | 'completed' | 'paused' | 'partial' | 'error';
   isSyncing: boolean;
   targetMaxTickets: number;
   loadedCount: number;
