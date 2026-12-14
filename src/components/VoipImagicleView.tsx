@@ -87,6 +87,7 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import { ImagicleCustomReportModal } from './voip/ImagicleCustomReportModal';
+import { ImagicleWorkloadEngineeringCard } from './voip/ImagicleWorkloadEngineeringCard';
 import { SearchableUserDropdown } from './voip/SearchableUserDropdown';
 import {
   getDurationBucketShortLabel,
@@ -103,11 +104,19 @@ import {
   matchesImagicleUserSearch,
 } from '../utils/imagicleFilterSnapshot';
 import {
+  clampWorkloadConfig,
+  computeImagicleWorkloadAnalysis,
+  DEFAULT_IMAGICLE_WORKLOAD_CONFIG,
+  type ImagicleWorkloadConfig,
+} from '../utils/imagicleWorkloadEngineering';
+import {
   formatImagicleDateKeyInTimeZone,
   formatImagicleDateTimeInTimeZone,
   formatImagicleYmdHmsInTimeZone,
   getZonedDateParts,
 } from '../utils/imagicleTimeZone';
+
+const IMAGICLE_WORKLOAD_PREF_KEY = 'netmanagement.imagicle.workload.v1';
 
 interface VoipImagicleViewProps {
   isLightMode: boolean;
@@ -781,6 +790,27 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [isUserExportMenuOpen, setIsUserExportMenuOpen] = useState(false);
   const orgExportMenuRef = useRef<HTMLDivElement | null>(null);
   const userExportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [workloadConfig, setWorkloadConfig] = useState<ImagicleWorkloadConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem(IMAGICLE_WORKLOAD_PREF_KEY);
+      if (saved) {
+        return clampWorkloadConfig(JSON.parse(saved));
+      }
+    } catch {
+      // ignore storage access issues
+    }
+    return { ...DEFAULT_IMAGICLE_WORKLOAD_CONFIG };
+  });
+
+  const handleUpdateWorkloadConfig = useCallback((next: ImagicleWorkloadConfig) => {
+    const clean = clampWorkloadConfig(next);
+    setWorkloadConfig(clean);
+    try {
+      window.localStorage.setItem(IMAGICLE_WORKLOAD_PREF_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore storage access issues
+    }
+  }, []);
 
   // Top filters stored in sticky session cache so they survive sidebar navigation
   const selectedDepartment = cacheState.selectedDepartment;
@@ -1840,6 +1870,51 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         w.internalCalls,
         w.externalCalls,
       ]),
+      ...(() => {
+        const wl = computeImagicleWorkloadAnalysis(snapshot, workloadConfig);
+        return [
+          [],
+          [
+            isEn ? 'Workload Engineering Summary' : 'خلاصه مهندسی بار تماس (نفر-ساعت / FTE)',
+            isEn ? 'Scope' : 'محدوده',
+            isEn ? 'Work Days' : 'روز کاری',
+            isEn ? 'Shift Hours/Day' : 'ساعت کار/روز',
+            isEn ? 'ACW (sec/call)' : 'عملیات پس از تماس (ثانیه)',
+            isEn ? 'Occupancy %' : 'ضریب اشغال ٪',
+            isEn ? 'Total Person-Hours' : 'کل نفر-ساعت',
+            isEn ? 'Equivalent Person-Days' : 'معادل نفر-روز',
+            isEn ? 'Raw FTE (100%)' : 'FTE خالص (۱۰۰٪)',
+            isEn ? `Engineered FTE (${wl.config.occupancyPct}%)` : `FTE مهندسی (${wl.config.occupancyPct}٪)`,
+            isEn ? 'Hours / Active User' : 'ساعت / کاربر فعال',
+          ],
+          [
+            'Workload Summary',
+            selectedDepartment || (isEn ? 'All Organization' : 'کل سازمان'),
+            wl.effectiveWorkDays,
+            wl.config.hoursPerWorkDay,
+            wl.config.acwSecondsPerCall,
+            wl.config.occupancyPct,
+            Number(wl.effectivePersonHours.toFixed(2)),
+            Number(wl.personDays.toFixed(2)),
+            Number(wl.rawFte100.toFixed(2)),
+            Number(wl.engineeredFte.toFixed(2)),
+            Number(wl.avgPersonHoursPerActiveUser.toFixed(2)),
+          ],
+          ...wl.departmentRows.map((d) => [
+            'Department Workload',
+            d.department,
+            wl.effectiveWorkDays,
+            wl.config.hoursPerWorkDay,
+            wl.config.acwSecondsPerCall,
+            wl.config.occupancyPct,
+            Number(d.effectivePersonHours.toFixed(2)),
+            Number(d.personDays.toFixed(2)),
+            Number(d.rawFte100.toFixed(2)),
+            Number(d.engineeredFte.toFixed(2)),
+            Number(d.avgHoursPerStaff.toFixed(2)),
+          ]),
+        ];
+      })(),
     ];
     triggerCsvDownload(`imagicle-voip-analytics-${snapshot.range}.csv`, rows);
   };
@@ -3022,6 +3097,20 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Call Workload Engineering (Person-Hours, Person-Days & FTE Equivalent) */}
+          <ImagicleWorkloadEngineeringCard
+            snapshot={snapshot}
+            baseSnapshot={baseSnapshot}
+            selectedDepartment={selectedDepartment}
+            onSelectDepartment={(dept) => setImagicleSelection({ selectedDepartment: dept })}
+            onInspectUser={openUserInspector}
+            config={workloadConfig}
+            onChangeConfig={handleUpdateWorkloadConfig}
+            isLightMode={isLightMode}
+            isEn={isEn}
+            formatDuration={formatDuration}
+          />
 
           {/* Weekly Volume Chart + Busiest Weeks Ranking */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.619.1';
+export const APP_VERSION = '1.620.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.620.0',
+    releaseDate: '2026-12-14',
+    type: 'minor',
+    title: 'ماژول مهندسی بار تماس و محاسبه معادل نفر-ساعت، نفر-روز و FTE در صفحه VOIP Imagicle',
+    title_en: 'VoIP Call Workload Engineering Module (Person-Hours, Person-Days & FTE Sizing) in Imagicle Analytics',
+    changes: [
+      'افزودن بخش «مهندسی بار تماس — محاسبه معادل نفر-ساعت، نفر-روز و نیروی تمام‌وقت (FTE)» به صفحه تحلیل تماس‌های Imagicle برای تبدیل مستقیم زمان واقعی مکالمات کل سازمان یا هر دپارتمان انتخاب‌شده به ظرفیت نیروی انسانی.',
+      'ارائه پارامترهای مهندسی قابل تنظیم شامل ساعت کار روزانه (پیش‌فرض ۸ ساعت و پریست‌های ۷.۳۳ و ۹ ساعت)، مبنای روزهای کاری بازه (روزهای فعال با تماس، روزهای تقویمی یا روز دلخواه)، زمان عملیات پس از تماس (ACW) به ازای تماس‌های موفق و ضریب اشغال مجاز اپراتور (پیش‌فرض ۸۰٪ همراه با نمایش هم‌زمان FTE خالص ۱۰۰٪).',
+      'نمایش فرمول محاسبه شفاف، تفکیک نفر-ساعت به تفکیک تماس‌های ورودی/خروجی/داخلی، سهم بار کاری هر کاربر فعال از شیفت روزانه، جدول مقایسه نفر-ساعت و FTE تمام دپارتمان‌ها با امکان انتخاب مستقیم واحد، و افزودن خلاصه نفر-ساعت و FTE به خروجی CSV.',
+    ],
+    changes_en: [
+      'Added the Call Workload Engineering section to the VOIP Imagicle Analytics dashboard to translate real organization or department-filtered CDR talk durations into exact Person-Hours, Person-Days, and Full-Time Equivalent (FTE) staffing.',
+      'Provided live configurable engineering controls for Standard Shift Length (hours/day with 7.33h/8h/9h presets), Working Days Basis (active call days, calendar days, or custom workdays), After-Call Work wrap-up time (ACW seconds per answered call), and Sustainable Occupancy % (displaying both raw 100% FTE and occupancy-adjusted FTE).',
+      'Included an auditable live formula strip, call-category workload breakdown (external inbound/outbound & internal), active staff shift load share, interactive Department & Per-User Person-Hours tables synchronized with the Department filter, and CSV export rows.',
+    ],
+  },
   {
     version: '1.619.1',
     releaseDate: '2026-12-14',
