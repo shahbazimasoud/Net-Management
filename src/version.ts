@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.618.1';
+export const APP_VERSION = '1.618.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.618.2',
+    releaseDate: '2026-12-14',
+    type: 'patch',
+    title: 'رفع بیرون‌زدگی ستون‌های جدول ارجاعات، دقایق صرف‌شده و Hold در خروجی HTML و چاپ PDF گزارش تیکتینگ',
+    title_en: 'Fix HTML & Print/PDF Table Column Overflow in ManageEngine SDP Ticketing Report Export',
+    changes: [
+      'افزودن رپر اسکرول‌پذیر `.table-wrap` و `overflow: hidden` روی تمام بخش‌های جداول گزارش HTML تا هیچ جدولی در هیچ عرض نمایشگری از کادر کارت بیرون نزند.',
+      'افزایش عرض کانتینر گزارش به `1440px` و افزودن استایل فشرده `.compact-table` همراه با شکستن خوانای عنوان ستون‌های ۱۲گانه و قرارگیری زیرمتن در خط دوم جهت جاگیری کامل تمام ۱۲ ستون درون کادر.',
+      'تنظیم چاپ و خروجی PDF روی صفحه افقی (`A4 landscape`) با مقیاس فشرده برای جلوگیری از بریده شدن ستون‌های انتهایی هنگام چاپ یا ذخیره PDF.',
+    ],
+    changes_en: [
+      'Wrapped all HTML report tables in `.table-wrap` (`overflow-x: auto`) and bounded `.section` cards (`overflow: hidden`) so wide tables never spill outside card borders.',
+      'Expanded `.container` max-width to `1440px` and added `.compact-table` with multi-line wrapped headers, tighter padding, and stacked sub-labels so all 12 columns of the Technician Time & Hold Breakdown table fit cleanly inside the frame.',
+      'Added `@page { size: A4 landscape; margin: 10mm; }` and print-density rules so printing / saving to PDF retains all 12 columns without clipping.',
+    ],
+  },
   {
     version: '1.618.1',
     releaseDate: '2026-12-14',

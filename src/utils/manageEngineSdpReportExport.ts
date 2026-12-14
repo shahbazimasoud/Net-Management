@@ -284,8 +284,8 @@ export function buildSdpTicketsReportHtml(
     const weightedCloseHr = thSum.closedCnt > 0 ? totalResMs / thSum.closedCnt / 3_600_000 : 0;
     return `
       <tr>
-        <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
-        <td>${escapeHtml(t.department && t.department !== '-' ? t.department : '—')}</td>
+        <td class="name-cell"><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
+        <td class="name-cell">${escapeHtml(t.department && t.department !== '-' ? t.department : '—')}</td>
         <td class="num"><strong>${fmtNum(refCnt, isEn)}</strong></td>
         <td class="num">${fmtNum(spentMin, isEn, 2)}</td>
         <td class="num">${fmtNum(holdMin, isEn, 2)}</td>
@@ -295,7 +295,7 @@ export function buildSdpTicketsReportHtml(
         <td class="num"><strong>${fmtNum(t.avgTotalMinutes ?? 0, isEn, 2)}</strong></td>
         <td class="num">${fmtNum(t.avgTotalHours ?? 0, isEn, 2)}</td>
         <td class="num">${fmtNum(t.avgTotalDays ?? 0, isEn, 3)}</td>
-        <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong> <span class="muted">(${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)})</span>` : '—'}</td>
+        <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong><span class="sub-muted">${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)}</span>` : '—'}</td>
       </tr>
     `;
   };
@@ -364,7 +364,7 @@ export function buildSdpTicketsReportHtml(
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
-    .container { max-width: 1180px; margin: 0 auto; }
+    .container { max-width: 1440px; width: 100%; margin: 0 auto; }
     .header {
       background: linear-gradient(135deg, #0f172a 0%, #134e4a 100%);
       color: #f8fafc;
@@ -403,7 +403,7 @@ export function buildSdpTicketsReportHtml(
       border-radius: 12px;
       padding: 16px 18px;
       margin-bottom: 16px;
-      break-inside: avoid;
+      overflow: hidden;
     }
     .section h2 {
       margin: 0 0 10px 0;
@@ -421,6 +421,12 @@ export function buildSdpTicketsReportHtml(
     }
     @media (max-width: 900px) {
       .charts-row { grid-template-columns: 1fr; }
+    }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border-radius: 8px;
     }
     table {
       width: 100%;
@@ -440,6 +446,33 @@ export function buildSdpTicketsReportHtml(
       font-size: 10.5px;
       text-transform: uppercase;
     }
+    .compact-table { font-size: 10.5px; }
+    .compact-table th {
+      font-size: 9.5px;
+      padding: 6px 5px;
+      white-space: normal;
+      line-height: 1.35;
+      vertical-align: bottom;
+      text-transform: none;
+    }
+    .compact-table td {
+      padding: 6px 5px;
+      vertical-align: middle;
+    }
+    .compact-table td.name-cell {
+      white-space: normal;
+      min-width: 105px;
+      max-width: 180px;
+      word-break: break-word;
+    }
+    .sub-muted {
+      display: block;
+      font-size: 9px;
+      color: #64748b;
+      font-weight: 400;
+      margin-top: 2px;
+      white-space: nowrap;
+    }
     .num { text-align: end; font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; }
     .muted { color: #64748b; font-weight: 400; }
@@ -452,9 +485,16 @@ export function buildSdpTicketsReportHtml(
       font-size: 11px;
       margin-bottom: 16px;
     }
+    @page { size: A4 landscape; margin: 10mm; }
     @media print {
       body { padding: 0; background: #fff; }
-      .section, .kpi { box-shadow: none; }
+      .container { max-width: none; width: 100%; }
+      .section { overflow: visible; padding: 10px 12px; box-shadow: none; }
+      .kpi { box-shadow: none; }
+      .table-wrap { overflow: visible; }
+      .compact-table { font-size: 9px; }
+      .compact-table th { font-size: 8.5px; padding: 4px 3px; }
+      .compact-table td { padding: 4px 3px; }
     }
   </style>
 </head>
@@ -561,70 +601,74 @@ export function buildSdpTicketsReportHtml(
           ? 'Technician Performance, Worklog Coverage & Lifecycle Latencies'
           : 'عملکرد کارشناسان، پوشش تایم‌لاگ و تاخیر پاسخ/تغییر وضعیت'
       }</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>${isEn ? 'Technician' : 'کارشناس'}</th>
-            <th class="num">${isEn ? 'Tickets' : 'تیکت‌ها'}</th>
-            <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
-            <th class="num">${isEn ? 'Avg Resolution' : 'میانگین حل'}</th>
-            <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
-            <th class="num">${isEn ? '1st Status Chg' : 'تغییر وضعیت'}</th>
-            <th class="num">${isEn ? 'Self Worklogs' : 'تایم‌لاگ (خود فرد)'}</th>
-            <th class="num">${isEn ? 'Self WL Coverage' : 'پوشش تایم‌لاگ'}</th>
-            <th class="num">${isEn ? 'Reopened' : 'بازگشایی'}</th>
-            <th class="num">${isEn ? 'Survey + / -' : 'نظرسنجی +/-'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${techRows.map(renderTechRow).join('')}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+              <th class="num">${isEn ? 'Tickets' : 'تیکت‌ها'}</th>
+              <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+              <th class="num">${isEn ? 'Avg Resolution' : 'میانگین حل'}</th>
+              <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
+              <th class="num">${isEn ? '1st Status Chg' : 'تغییر وضعیت'}</th>
+              <th class="num">${isEn ? 'Self Worklogs' : 'تایم‌لاگ (خود فرد)'}</th>
+              <th class="num">${isEn ? 'Self WL Coverage' : 'پوشش تایم‌لاگ'}</th>
+              <th class="num">${isEn ? 'Reopened' : 'بازگشایی'}</th>
+              <th class="num">${isEn ? 'Survey + / -' : 'نظرسنجی +/-'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${techRows.map(renderTechRow).join('')}
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="section">
       <h2>${isEn ? 'Technician Referrals, Spent Time & On-Hold Breakdown' : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>${isEn ? 'Technician Name' : 'اسم کارشناس'}</th>
-            <th>${isEn ? 'Unit / Dept' : 'واحد کارشناس'}</th>
-            <th class="num">${isEn ? 'Referrals' : 'تعداد ارجاع'}</th>
-            <th class="num">${isEn ? 'Total Spent (min)' : 'مجموع دقایق صرف شده'}</th>
-            <th class="num">${isEn ? 'Total Hold (min)' : 'مجموع دقایق hold شده'}</th>
-            <th class="num">${isEn ? 'Total All (min)' : 'مجموع دقایق کل'}</th>
-            <th class="num">${isEn ? 'Avg Spent (min)' : 'میانگین دقایق صرف شده'}</th>
-            <th class="num">${isEn ? 'Avg Hold (min)' : 'میانگین دقایق hold شده'}</th>
-            <th class="num">${isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}</th>
-            <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
-            <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
-            <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${timeHoldRows.map(renderTimeHoldRow).join('')}
-        </tbody>
-        ${
-          timeHoldRows.length > 0
-            ? `<tfoot>
-                <tr style="background:#f1f5f9;font-weight:700;">
-                  <td>${isEn ? 'Total / Weighted Avg' : 'جمع کل / میانگین وزنی'}</td>
-                  <td>${fmtNum(timeHoldRows.length, isEn)} ${isEn ? 'staff' : 'نفر'}</td>
-                  <td class="num">${fmtNum(thSum.refs, isEn)}</td>
-                  <td class="num">${fmtNum(thSum.spentMs / 60000, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.holdMs / 60000, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.totalMs / 60000, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.spentMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.holdMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
-                  <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
-                  <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
-                </tr>
-              </tfoot>`
-            : ''
-        }
-      </table>
+      <div class="table-wrap">
+        <table class="compact-table">
+          <thead>
+            <tr>
+              <th>${isEn ? 'Technician Name' : 'اسم کارشناس'}</th>
+              <th>${isEn ? 'Unit / Dept' : 'واحد کارشناس'}</th>
+              <th class="num">${isEn ? 'Referrals' : 'تعداد ارجاع'}</th>
+              <th class="num">${isEn ? 'Total Spent (min)' : 'مجموع دقایق صرف شده'}</th>
+              <th class="num">${isEn ? 'Total Hold (min)' : 'مجموع دقایق hold شده'}</th>
+              <th class="num">${isEn ? 'Total All (min)' : 'مجموع دقایق کل'}</th>
+              <th class="num">${isEn ? 'Avg Spent (min)' : 'میانگین دقایق صرف شده'}</th>
+              <th class="num">${isEn ? 'Avg Hold (min)' : 'میانگین دقایق hold شده'}</th>
+              <th class="num">${isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}</th>
+              <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
+              <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
+              <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${timeHoldRows.map(renderTimeHoldRow).join('')}
+          </tbody>
+          ${
+            timeHoldRows.length > 0
+              ? `<tfoot>
+                  <tr style="background:#f1f5f9;font-weight:700;">
+                    <td>${isEn ? 'Total / Weighted Avg' : 'جمع کل / میانگین وزنی'}</td>
+                    <td>${fmtNum(timeHoldRows.length, isEn)} ${isEn ? 'staff' : 'نفر'}</td>
+                    <td class="num">${fmtNum(thSum.refs, isEn)}</td>
+                    <td class="num">${fmtNum(thSum.spentMs / 60000, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.holdMs / 60000, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.totalMs / 60000, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.refs > 0 ? thSum.spentMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.refs > 0 ? thSum.holdMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
+                    <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
+                    <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
+                  </tr>
+                </tfoot>`
+              : ''
+          }
+        </table>
+      </div>
     </div>
 
     <div class="section">
@@ -633,55 +677,59 @@ export function buildSdpTicketsReportHtml(
         report.tagMetrics.length === 0
           ? `<p class="muted">${isEn ? 'No ticket tags found in this date window.' : 'تگی برای تیکت‌های این بازه زمانی ثبت نشده است.'}</p>`
           : `${tagChartSvg}
-             <table style="margin-top:12px;">
-               <thead>
-                 <tr>
-                   <th>${isEn ? 'Tag' : 'نام تگ'}</th>
-                   <th class="num">${isEn ? 'Tickets' : 'تعداد تیکت'}</th>
-                   <th class="num">${isEn ? '% of All Tickets' : 'درصد از کل'}</th>
-                   <th class="num">${isEn ? '% of Tagged' : 'سهم بین تگ‌ها'}</th>
-                   <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
-                   <th>${isEn ? 'Top Technicians' : 'کارشناسان مرتبط'}</th>
-                   <th>${isEn ? 'Ticket #IDs' : 'شماره تیکت‌ها'}</th>
-                 </tr>
-               </thead>
-               <tbody>
-                 ${report.tagMetrics
-                   .map(
-                     (tg) => `<tr>
-                       <td><strong>${escapeHtml(tg.tagName)}</strong></td>
-                       <td class="num">${fmtNum(tg.ticketCount, isEn)}</td>
-                       <td class="num" style="color:#0284c7;font-weight:700">${fmtNum(tg.shareOfAllTicketsPct, isEn, 1)}%</td>
-                       <td class="num">${fmtNum(tg.shareOfTaggedTicketsPct, isEn, 1)}%</td>
-                       <td class="num">${fmtNum(tg.resolvedCount, isEn)}</td>
-                       <td>${tg.topTechnicians.map((x) => `${escapeHtml(x.technicianName)} (${fmtNum(x.count, isEn)})`).join(', ') || '—'}</td>
-                       <td class="mono">${tg.ticketIds.map((id) => `#${escapeHtml(id)}`).join(', ') || '—'}</td>
-                     </tr>`
-                   )
-                   .join('')}
-               </tbody>
-             </table>`
+             <div class="table-wrap" style="margin-top:12px;">
+               <table>
+                 <thead>
+                   <tr>
+                     <th>${isEn ? 'Tag' : 'نام تگ'}</th>
+                     <th class="num">${isEn ? 'Tickets' : 'تعداد تیکت'}</th>
+                     <th class="num">${isEn ? '% of All Tickets' : 'درصد از کل'}</th>
+                     <th class="num">${isEn ? '% of Tagged' : 'سهم بین تگ‌ها'}</th>
+                     <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+                     <th>${isEn ? 'Top Technicians' : 'کارشناسان مرتبط'}</th>
+                     <th>${isEn ? 'Ticket #IDs' : 'شماره تیکت‌ها'}</th>
+                   </tr>
+                 </thead>
+                 <tbody>
+                   ${report.tagMetrics
+                     .map(
+                       (tg) => `<tr>
+                         <td><strong>${escapeHtml(tg.tagName)}</strong></td>
+                         <td class="num">${fmtNum(tg.ticketCount, isEn)}</td>
+                         <td class="num" style="color:#0284c7;font-weight:700">${fmtNum(tg.shareOfAllTicketsPct, isEn, 1)}%</td>
+                         <td class="num">${fmtNum(tg.shareOfTaggedTicketsPct, isEn, 1)}%</td>
+                         <td class="num">${fmtNum(tg.resolvedCount, isEn)}</td>
+                         <td>${tg.topTechnicians.map((x) => `${escapeHtml(x.technicianName)} (${fmtNum(x.count, isEn)})`).join(', ') || '—'}</td>
+                         <td class="mono">${tg.ticketIds.map((id) => `#${escapeHtml(id)}`).join(', ') || '—'}</td>
+                       </tr>`
+                     )
+                     .join('')}
+                 </tbody>
+               </table>
+             </div>`
       }
     </div>
 
     <div class="section">
       <h2>${isEn ? 'Customer Survey Breakdown on Resolved Tickets (with Ticket IDs)' : 'جزئیات نظرسنجی تیکت‌های مرتفع‌شده کارشناسان (درصد رضایت، نارضایتی و شماره تیکت‌ها)'}</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>${isEn ? 'Technician' : 'کارشناس'}</th>
-            <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
-            <th class="num">${isEn ? 'Rated' : 'دارای نظر'}</th>
-            <th class="num">${isEn ? 'Satisfied %' : 'درصد راضی'}</th>
-            <th>${isEn ? 'Satisfied Ticket #IDs' : 'شماره تیکت‌های راضی'}</th>
-            <th class="num">${isEn ? 'Dissatisfied %' : 'درصد ناراضی'}</th>
-            <th>${isEn ? 'Dissatisfied Ticket #IDs' : 'شماره تیکت‌های ناراضی'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${techRows.map(renderSurveyRow).join('')}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+              <th class="num">${isEn ? 'Resolved' : 'مرتفع‌شده'}</th>
+              <th class="num">${isEn ? 'Rated' : 'دارای نظر'}</th>
+              <th class="num">${isEn ? 'Satisfied %' : 'درصد راضی'}</th>
+              <th>${isEn ? 'Satisfied Ticket #IDs' : 'شماره تیکت‌های راضی'}</th>
+              <th class="num">${isEn ? 'Dissatisfied %' : 'درصد ناراضی'}</th>
+              <th>${isEn ? 'Dissatisfied Ticket #IDs' : 'شماره تیکت‌های ناراضی'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${techRows.map(renderSurveyRow).join('')}
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="section">
@@ -689,24 +737,26 @@ export function buildSdpTicketsReportHtml(
       ${
         report.topTimeConsumingTickets.length === 0
           ? `<p class="muted">${isEn ? 'No ticket worklog or resolution durations recorded in this range.' : 'در این بازه زمانی تیکت دارای زمان ثبت‌شده یافت نشد.'}</p>`
-          : `<table>
-              <thead>
-                <tr>
-                  <th>#ID</th>
-                  <th>${isEn ? 'Subject' : 'موضوع'}</th>
-                  <th>${isEn ? 'Technician' : 'کارشناس'}</th>
-                  <th>${isEn ? 'Status' : 'وضعیت'}</th>
-                  <th class="num">${isEn ? 'Logs' : 'تایم‌لاگ'}</th>
-                  <th class="num">${isEn ? 'Time Spent' : 'زمان صرف‌شده'}</th>
-                  <th class="num">${isEn ? 'Resolution Time' : 'زمان کل حل'}</th>
-                  <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
-                  <th class="num">${isEn ? '1st Status' : 'تغییر وضعیت'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${report.topTimeConsumingTickets.map(renderTopTimeRow).join('')}
-              </tbody>
-            </table>`
+          : `<div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#ID</th>
+                    <th>${isEn ? 'Subject' : 'موضوع'}</th>
+                    <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+                    <th>${isEn ? 'Status' : 'وضعیت'}</th>
+                    <th class="num">${isEn ? 'Logs' : 'تایم‌لاگ'}</th>
+                    <th class="num">${isEn ? 'Time Spent' : 'زمان صرف‌شده'}</th>
+                    <th class="num">${isEn ? 'Resolution Time' : 'زمان کل حل'}</th>
+                    <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
+                    <th class="num">${isEn ? '1st Status' : 'تغییر وضعیت'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${report.topTimeConsumingTickets.map(renderTopTimeRow).join('')}
+                </tbody>
+              </table>
+            </div>`
       }
     </div>
 
@@ -715,30 +765,32 @@ export function buildSdpTicketsReportHtml(
       ${
         report.reopenedTickets.length === 0
           ? `<p class="muted">${isEn ? 'No reopened tickets detected in this date window.' : 'در این بازه زمانی تیکت بازگشایی‌شده‌ای مشاهده نشد.'}</p>`
-          : `<table>
-              <thead>
-                <tr>
-                  <th>#ID</th>
-                  <th>${isEn ? 'Subject' : 'موضوع'}</th>
-                  <th>${isEn ? 'Technician' : 'کارشناس'}</th>
-                  <th>${isEn ? 'Status' : 'وضعیت فعلی'}</th>
-                  <th class="num">${isEn ? 'Reopens' : 'دفعات بازگشایی'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${report.reopenedTickets
-                  .map(
-                    (tk) => `<tr>
-                      <td class="mono">#${escapeHtml(tk.displayId)}</td>
-                      <td>${escapeHtml(tk.subject)}</td>
-                      <td>${escapeHtml(tk.technicianName)}</td>
-                      <td>${escapeHtml(tk.statusName)}</td>
-                      <td class="num">${fmtNum(tk.reopenedCount, isEn)}</td>
-                    </tr>`
-                  )
-                  .join('')}
-              </tbody>
-            </table>`
+          : `<div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#ID</th>
+                    <th>${isEn ? 'Subject' : 'موضوع'}</th>
+                    <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+                    <th>${isEn ? 'Status' : 'وضعیت فعلی'}</th>
+                    <th class="num">${isEn ? 'Reopens' : 'دفعات بازگشایی'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${report.reopenedTickets
+                    .map(
+                      (tk) => `<tr>
+                        <td class="mono">#${escapeHtml(tk.displayId)}</td>
+                        <td>${escapeHtml(tk.subject)}</td>
+                        <td>${escapeHtml(tk.technicianName)}</td>
+                        <td>${escapeHtml(tk.statusName)}</td>
+                        <td class="num">${fmtNum(tk.reopenedCount, isEn)}</td>
+                      </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
       }
     </div>
   </div>
