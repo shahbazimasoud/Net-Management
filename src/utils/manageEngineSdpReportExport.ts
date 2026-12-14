@@ -237,25 +237,51 @@ export function buildSdpTicketsReportHtml(
     report.selectedTechnicians.length > 0
       ? report.selectedTechnicianMetrics
       : report.technicianMetrics.filter((t) => !t.isUnassigned);
+  const getClosedResStats = (t: SdpReportTechnicianMetric) => {
+    const closedCnt =
+      typeof t.closedWithResolutionCount === 'number'
+        ? t.closedWithResolutionCount
+        : t.avgResolutionMs !== null
+        ? t.resolvedCount ?? 0
+        : 0;
+    const totalResMs =
+      typeof t.totalResolutionMs === 'number'
+        ? t.totalResolutionMs
+        : t.avgResolutionMs !== null && closedCnt > 0
+        ? t.avgResolutionMs * closedCnt
+        : 0;
+    const avgCloseHr =
+      closedCnt > 0
+        ? typeof t.avgCloseHours === 'number'
+          ? t.avgCloseHours
+          : Math.round((totalResMs / 3_600_000 / closedCnt) * 100) / 100
+        : 0;
+    return { closedCnt, totalResMs, avgCloseHr };
+  };
   const thSum = timeHoldRows.reduce(
     (acc, t) => {
       const refCnt = t.referralCount ?? t.totalTickets ?? 0;
       const sMs = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
       const hMs = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
       const totMs = t.totalCombinedMs ?? sMs + hMs;
+      const { closedCnt, totalResMs } = getClosedResStats(t);
       acc.refs += refCnt;
       acc.spentMs += sMs;
       acc.holdMs += hMs;
       acc.totalMs += totMs;
+      acc.closedCnt += closedCnt;
+      acc.totalResMs += totalResMs;
       return acc;
     },
-    { refs: 0, spentMs: 0, holdMs: 0, totalMs: 0 }
+    { refs: 0, spentMs: 0, holdMs: 0, totalMs: 0, closedCnt: 0, totalResMs: 0 }
   );
   const renderTimeHoldRow = (t: SdpReportTechnicianMetric) => {
     const refCnt = t.referralCount ?? t.totalTickets ?? 0;
     const spentMin = t.totalSpentMinutes ?? 0;
     const holdMin = t.totalHoldMinutes ?? 0;
     const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+    const { closedCnt, totalResMs, avgCloseHr } = getClosedResStats(t);
+    const weightedCloseHr = thSum.closedCnt > 0 ? totalResMs / thSum.closedCnt / 3_600_000 : 0;
     return `
       <tr>
         <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
@@ -269,6 +295,7 @@ export function buildSdpTicketsReportHtml(
         <td class="num"><strong>${fmtNum(t.avgTotalMinutes ?? 0, isEn, 2)}</strong></td>
         <td class="num">${fmtNum(t.avgTotalHours ?? 0, isEn, 2)}</td>
         <td class="num">${fmtNum(t.avgTotalDays ?? 0, isEn, 3)}</td>
+        <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong> <span class="muted">(${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)})</span>` : '—'}</td>
       </tr>
     `;
   };
@@ -571,6 +598,7 @@ export function buildSdpTicketsReportHtml(
             <th class="num">${isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}</th>
             <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
             <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
+            <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
           </tr>
         </thead>
         <tbody>
@@ -591,6 +619,7 @@ export function buildSdpTicketsReportHtml(
                   <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
                   <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
                   <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
+                  <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
                 </tr>
               </tfoot>`
             : ''
@@ -828,6 +857,23 @@ export function downloadSdpTicketsReportCsv(
       ? report.selectedTechnicianMetrics
       : report.technicianMetrics.filter((t) => !t.isUnassigned);
   if (csvTimeHoldRows.length > 0) {
+    const csvClosedCnt = (t: SdpReportTechnicianMetric) =>
+      typeof t.closedWithResolutionCount === 'number'
+        ? t.closedWithResolutionCount
+        : t.avgResolutionMs !== null
+        ? t.resolvedCount ?? 0
+        : 0;
+    const csvTotalResMs = (t: SdpReportTechnicianMetric) => {
+      const c = csvClosedCnt(t);
+      return typeof t.totalResolutionMs === 'number'
+        ? t.totalResolutionMs
+        : t.avgResolutionMs !== null && c > 0
+        ? t.avgResolutionMs * c
+        : 0;
+    };
+    const totalClosedSum = csvTimeHoldRows.reduce((s, t) => s + csvClosedCnt(t), 0);
+    const totalResMsSum = csvTimeHoldRows.reduce((s, t) => s + csvTotalResMs(t), 0);
+
     rows.push([]);
     rows.push([
       isEn ? 'Technician Name' : 'اسم کارشناس',
@@ -841,12 +887,17 @@ export function downloadSdpTicketsReportCsv(
       isEn ? 'Avg Total (min)' : 'میانگین دقایق کل',
       isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل',
       isEn ? 'Avg Total (day)' : 'میانگین روز های کل',
+      isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)',
     ]);
     for (const t of csvTimeHoldRows) {
       const refCnt = t.referralCount ?? t.totalTickets ?? 0;
       const spentMin = t.totalSpentMinutes ?? 0;
       const holdMin = t.totalHoldMinutes ?? 0;
       const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+      const weightedCloseHr =
+        totalClosedSum > 0
+          ? Math.round((csvTotalResMs(t) / totalClosedSum / 3_600_000) * 1000) / 1000
+          : 0;
       rows.push([
         t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName,
         t.department && t.department !== '-' ? t.department : '—',
@@ -859,8 +910,35 @@ export function downloadSdpTicketsReportCsv(
         String(t.avgTotalMinutes ?? 0),
         String(t.avgTotalHours ?? 0),
         String(t.avgTotalDays ?? 0),
+        String(weightedCloseHr),
       ]);
     }
+    const sumRefsCsv = csvTimeHoldRows.reduce((s, t) => s + (t.referralCount ?? t.totalTickets ?? 0), 0);
+    const sumSpentMsCsv = csvTimeHoldRows.reduce(
+      (s, t) => s + (t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000)),
+      0
+    );
+    const sumHoldMsCsv = csvTimeHoldRows.reduce(
+      (s, t) => s + (t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000)),
+      0
+    );
+    const sumTotMsCsv = sumSpentMsCsv + sumHoldMsCsv;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    rows.push([
+      isEn ? 'Total / Weighted Avg' : 'جمع کل / میانگین وزنی',
+      `${csvTimeHoldRows.length} ${isEn ? 'staff' : 'نفر'}`,
+      String(sumRefsCsv),
+      String(r2(sumSpentMsCsv / 60_000)),
+      String(r2(sumHoldMsCsv / 60_000)),
+      String(r2(sumTotMsCsv / 60_000)),
+      String(sumRefsCsv > 0 ? r2(sumSpentMsCsv / sumRefsCsv / 60_000) : 0),
+      String(sumRefsCsv > 0 ? r2(sumHoldMsCsv / sumRefsCsv / 60_000) : 0),
+      String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 60_000) : 0),
+      String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 3_600_000) : 0),
+      String(sumRefsCsv > 0 ? r3(sumTotMsCsv / sumRefsCsv / 86_400_000) : 0),
+      String(totalClosedSum > 0 ? r3(totalResMsSum / totalClosedSum / 3_600_000) : 0),
+    ]);
   }
 
   if (report.tagMetrics.length > 0) {

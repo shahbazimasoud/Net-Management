@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.618.0';
+export const APP_VERSION = '1.618.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.618.1',
+    releaseDate: '2026-12-14',
+    type: 'patch',
+    title: 'افزودن ستون «میانگین وزنی بستن درخواست (ساعت)» به جدول ارجاعات، دقایق صرف‌شده و Hold کارشناسان',
+    title_en: 'Add Weighted Avg Request Closure (Hours) Column to Technician Time & Hold Breakdown Table',
+    changes: [
+      'محاسبه تعداد درخواست‌های بسته‌شده دارای زمان حل معتبر (`closedWithResolutionCount`)، مجموع زمان بستن (`totalResolutionMs`) و میانگین ساعت بستن درخواست (`avgCloseHours`) برای هر کارشناس در بک‌اند گزارش ManageEngine SDP.',
+      'افزودن ستون جدید «میانگین وزنی بستن درخواست (ساعت)» به جدول تفصیلی کارشناسان، ردیف جمع کل / میانگین وزنی پایین جدول و خروجی‌های HTML/PDF و CSV جهت نمایش سهم وزنی واقعی هر کارشناس در میانگین زمان بستن درخواست‌های تیم.',
+    ],
+    changes_en: [
+      'Added per-technician closed-request counts (`closedWithResolutionCount`), total resolution duration (`totalResolutionMs`), and average closure hours (`avgCloseHours`) in the ManageEngine SDP report backend.',
+      'Added the 12th column "Weighted Avg Close (hr)" to the Technician Referrals, Spent Time & On-Hold Breakdown table, weighted summary footer, and HTML/PDF/CSV exports.',
+    ],
+  },
   {
     version: '1.618.0',
     releaseDate: '2026-12-14',

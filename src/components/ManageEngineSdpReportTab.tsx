@@ -1911,15 +1911,41 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             let sumSpentMs = 0;
             let sumHoldMs = 0;
             let sumTotalMs = 0;
+            let sumClosedResCnt = 0;
+            let sumTotalResMs = 0;
+            const getClosedResStats = (row: SdpReportTechnicianMetric) => {
+              const closedCnt =
+                typeof row.closedWithResolutionCount === 'number'
+                  ? row.closedWithResolutionCount
+                  : row.avgResolutionMs !== null
+                  ? row.resolvedCount ?? 0
+                  : 0;
+              const totalResMs =
+                typeof row.totalResolutionMs === 'number'
+                  ? row.totalResolutionMs
+                  : row.avgResolutionMs !== null && closedCnt > 0
+                  ? row.avgResolutionMs * closedCnt
+                  : 0;
+              const avgCloseHr =
+                closedCnt > 0
+                  ? typeof row.avgCloseHours === 'number'
+                    ? row.avgCloseHours
+                    : Math.round((totalResMs / 3_600_000 / closedCnt) * 100) / 100
+                  : 0;
+              return { closedCnt, totalResMs, avgCloseHr };
+            };
             for (const row of breakdownRows) {
               const refCnt = row.referralCount ?? row.totalTickets ?? 0;
               const sMs = row.totalSpentMs ?? Math.round((row.totalSpentMinutes ?? 0) * 60_000);
               const hMs = row.totalHoldMs ?? Math.round((row.totalHoldMinutes ?? 0) * 60_000);
               const tMs = row.totalCombinedMs ?? sMs + hMs;
+              const { closedCnt, totalResMs } = getClosedResStats(row);
               sumReferrals += refCnt;
               sumSpentMs += sMs;
               sumHoldMs += hMs;
               sumTotalMs += tMs;
+              sumClosedResCnt += closedCnt;
+              sumTotalResMs += totalResMs;
             }
             const r2 = (v: number) => Math.round(v * 100) / 100;
             const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -1931,6 +1957,8 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             const avgTotalMin = sumReferrals > 0 ? r2(sumTotalMs / sumReferrals / 60_000) : 0;
             const avgTotalHr = sumReferrals > 0 ? r2(sumTotalMs / sumReferrals / 3_600_000) : 0;
             const avgTotalDay = sumReferrals > 0 ? r3(sumTotalMs / sumReferrals / 86_400_000) : 0;
+            const weightedAvgCloseHr =
+              sumClosedResCnt > 0 ? r3(sumTotalResMs / sumClosedResCnt / 3_600_000) : 0;
 
             return (
               <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
@@ -1945,23 +1973,23 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     <FieldInfoTooltip
                       title={
                         isEn
-                          ? 'Technician Time & Hold Breakdown'
-                          : 'محاسبه زمان صرف‌شده، Hold و میانگین‌ها'
+                          ? 'Technician Time, Hold & Weighted Closure'
+                          : 'محاسبه زمان صرف‌شده، Hold و میانگین وزنی بستن درخواست'
                       }
                       whatIsIt={
                         isEn
-                          ? 'Displays per-technician ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, and per-ticket averages in minutes, hours, and days strictly from ManageEngine ServiceDesk Plus ticket data.'
-                          : 'تعداد ارجاع (تیکت‌های منتسب به هر کارشناس)، مجموع دقایق صرف‌شده (تایم‌لاگ یا زمان فعال کار)، مجموع دقایق Hold (بر اساس فیلد/تاریخچه توقف تیکت)، جمع کل و میانگین‌های دقیقه‌ای، ساعتی و روزی را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
+                          ? 'Displays per-technician ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, per-ticket averages (min/hr/day), and each technician’s weighted contribution to closed-request duration in hours strictly from ManageEngine ServiceDesk Plus ticket data.'
+                          : 'تعداد ارجاع، مجموع و میانگین دقایق صرف‌شده، دقایق Hold، میانگین ساعات/روز کل و همچنین «میانگین وزنی بستن درخواست (ساعت)» = (تعداد درخواست بسته‌شده کارشناس ÷ کل درخواست‌های بسته‌شده جدول) × میانگین ساعت بستن کارشناس را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
                       }
                       whyNeeded={
                         isEn
-                          ? 'Helps distinguish actual active engineering time from waiting/on-hold time per technician and unit without mixing them up.'
-                          : 'به تفکیک زمان واقعی کار کارشناس از زمان انتظار (Hold) به ازای هر واحد و کارشناس کمک کرده و بهره‌وری و گلوگاه‌ها را شفاف می‌سازد.'
+                          ? 'Distinguishes active working time from on-hold waiting time and ensures technicians with higher closed volume carry accurate weight in the overall closing-time average.'
+                          : 'زمان واقعی کار را از زمان انتظار (Hold) جدا کرده و سهم واقعی هر کارشناس را در میانگین وزنی زمان بستن درخواست‌های تیم متناسب با تعداد تیکت‌های بسته‌شده مشخص می‌کند.'
                       }
                       example={
                         isEn
-                          ? 'Example: 10 referrals with 400 min spent + 200 min hold => Total 600 min, Avg Spent 40 min, Avg Hold 20 min, Avg Total 60 min (1.00 hr / 0.042 day).'
-                          : 'مثال: ۱۰ ارجاع با ۴۰۰ دقیقه صرف‌شده و ۲۰۰ دقیقه Hold ← کل ۶۰۰ دقیقه، میانگین صرف‌شده ۴۰ دقیقه، میانگین Hold ۲۰ دقیقه، میانگین کل ۶۰ دقیقه (۱ ساعت / ۰٫۰۴۲ روز).'
+                          ? 'Example: Tech A closed 30 of 100 closed requests with 4.00h avg close => Weighted Avg Close = (30/100)×4.00 = 1.200h; column sum equals the overall weighted average.'
+                          : 'مثال: کارشناس A از ۱۰۰ تیکت بسته‌شده جدول ۳۰ تیکت را با میانگین ۴ ساعت بسته است ← میانگین وزنی = (۳۰÷۱۰۰)×۴ = ۱٫۲۰۰ ساعت؛ جمع کل این ستون برابر میانگین وزنی تیم است.'
                       }
                       isEn={isEn}
                       isLightMode={isLightMode}
@@ -2033,6 +2061,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
                           {isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}
                         </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
+                          {isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
@@ -2046,6 +2077,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         const aTotMin = t.avgTotalMinutes ?? 0;
                         const aTotHr = t.avgTotalHours ?? 0;
                         const aTotDay = t.avgTotalDays ?? 0;
+                        const { closedCnt, totalResMs, avgCloseHr } = getClosedResStats(t);
+                        const weightedCloseHr =
+                          sumClosedResCnt > 0 ? r3(totalResMs / sumClosedResCnt / 3_600_000) : 0;
                         const unitLabel = t.department && t.department !== '-' ? t.department : '—';
                         return (
                           <tr
@@ -2090,12 +2124,23 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                             <td className="py-2.5 px-3 text-end font-semibold text-indigo-500">
                               {fmt(aTotDay, 3)}
                             </td>
+                            <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                              <div className="font-bold text-emerald-500">
+                                {closedCnt > 0 ? fmt(weightedCloseHr, 3) : '—'}
+                              </div>
+                              {closedCnt > 0 && (
+                                <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                  {fmt(avgCloseHr, 2)} {isEn ? 'h avg' : 'س'} · {fmt(closedCnt)}{' '}
+                                  {isEn ? 'closed' : 'بسته'}
+                                </div>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
                       {breakdownRows.length === 0 && (
                         <tr>
-                          <td colSpan={11} className={`py-8 text-center font-sans ${textMuted}`}>
+                          <td colSpan={12} className={`py-8 text-center font-sans ${textMuted}`}>
                             {isEn
                               ? 'No technicians matched the active filter criteria.'
                               : 'کارشناسی برای نمایش در این فیلتر یافت نشد.'}
@@ -2127,6 +2172,16 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                           <td className="py-2.5 px-3 text-end">{fmt(avgTotalMin, 2)}</td>
                           <td className="py-2.5 px-3 text-end text-sky-500">{fmt(avgTotalHr, 2)}</td>
                           <td className="py-2.5 px-3 text-end text-indigo-500">{fmt(avgTotalDay, 3)}</td>
+                          <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                            <div className="text-emerald-500">
+                              {sumClosedResCnt > 0 ? fmt(weightedAvgCloseHr, 3) : '—'}
+                            </div>
+                            {sumClosedResCnt > 0 && (
+                              <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                {fmt(sumClosedResCnt)} {isEn ? 'closed' : 'بسته'}
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       </tfoot>
                     )}

@@ -11215,6 +11215,9 @@ export interface SdpReportTechnicianMetric {
   avgTotalMinutes: number;
   avgTotalHours: number;
   avgTotalDays: number;
+  closedWithResolutionCount: number;
+  totalResolutionMs: number;
+  avgCloseHours: number;
   ticketsWithWorklogCount: number;
   selfLoggedDistinctTicketsCount?: number;
   worklogCoveragePct: number;

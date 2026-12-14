@@ -13603,6 +13603,12 @@ export async function fetchSdpTicketsReport(params: {
       const totalSpentMinutes = round2(totalSpentMs / 60_000);
       const totalHoldMinutes = round2(totalHoldMs / 60_000);
       const totalMinutes = round2(totalCombinedMs / 60_000);
+      const closedWithResolutionCount = agg.resDurations.length;
+      const totalResolutionMs = agg.resDurations.reduce((sum, v) => sum + v, 0);
+      const avgCloseHours =
+        closedWithResolutionCount > 0
+          ? round2(totalResolutionMs / 3_600_000 / closedWithResolutionCount)
+          : 0;
 
       return {
         technicianId: agg.technicianId,
@@ -13637,6 +13643,9 @@ export async function fetchSdpTicketsReport(params: {
         avgTotalMinutes: refCount > 0 ? round2(totalCombinedMs / 60_000 / refCount) : 0,
         avgTotalHours: refCount > 0 ? round2(totalCombinedMs / 3_600_000 / refCount) : 0,
         avgTotalDays: refCount > 0 ? round3(totalCombinedMs / 86_400_000 / refCount) : 0,
+        closedWithResolutionCount,
+        totalResolutionMs,
+        avgCloseHours,
         ticketsWithWorklogCount: agg.selfLoggedAssignedTicketIds.size,
         selfLoggedDistinctTicketsCount: agg.selfLoggedAnyTicketIds.size,
         worklogCoveragePct: pct(agg.selfLoggedAssignedTicketIds.size, agg.totalTickets),
