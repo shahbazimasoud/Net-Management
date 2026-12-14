@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowDownLeft,
   ArrowUp,
+  ArrowUpDown,
   ArrowUpRight,
   BarChart3,
   Building2,
@@ -46,6 +47,7 @@ import {
 import {
   exportImagicleReport,
   fetchImagicleDurationBucketUsers,
+  fetchImagicleExternalNumberCalls,
   fetchImagicleHourBucketCalls,
   fetchImagicleSyncStatus,
   ImagicleCallRecord,
@@ -55,6 +57,7 @@ import {
   ImagicleDurationBucketDetailPayload,
   ImagicleDurationBucketKey,
   ImagicleEndpointDiagnostic,
+  ImagicleExternalNumberDetailPayload,
   ImagicleHourBucketDetailPayload,
   ImagicleHourlyPoint,
   ImagicleOverviewSnapshot,
@@ -97,8 +100,10 @@ import {
   formatHourWindowLabel,
   ImagicleHourBucketModal,
 } from './voip/ImagicleHourBucketModal';
+import { ImagicleExternalNumberModal } from './voip/ImagicleExternalNumberModal';
 import {
   computeDurationBucketDetailClient,
+  computeExternalNumberDetailClient,
   computeFilteredImagicleSnapshotClient,
   computeHourBucketDetailClient,
   matchesImagicleUserSearch,
@@ -130,6 +135,9 @@ type LeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
 type DepartmentLeaderboardTab = 'total' | 'inbound' | 'internal' | 'external' | 'missed' | 'duration';
 type ChartVisualMode = 'bar' | 'line';
 type DirectorySortKey =
+  | 'displayName'
+  | 'primaryExtension'
+  | 'department'
   | 'totalCalls'
   | 'inboundCalls'
   | 'missedInboundCalls'
@@ -137,6 +145,44 @@ type DirectorySortKey =
   | 'internalOutboundCalls'
   | 'externalOutboundCalls'
   | 'totalDurationSec';
+type UserLeaderboardSortKey =
+  | 'displayName'
+  | 'department'
+  | 'inboundCalls'
+  | 'answeredInboundCalls'
+  | 'missedInboundCalls'
+  | 'internalOutboundCalls'
+  | 'externalOutboundCalls'
+  | 'totalDurationSec';
+type DeptLeaderboardSortKey =
+  | 'department'
+  | 'userCount'
+  | 'totalCalls'
+  | 'answeredCalls'
+  | 'missedCalls'
+  | 'internalCalls'
+  | 'externalOutboundCalls'
+  | 'totalDurationSec'
+  | 'topUserName';
+type DeptTableSortKey =
+  | 'department'
+  | 'userCount'
+  | 'totalCalls'
+  | 'internalCalls'
+  | 'externalOutboundCalls'
+  | 'externalInboundCalls'
+  | 'missedRatePct'
+  | 'totalDurationSec'
+  | 'topUserName';
+type RecentCallsSortKey =
+  | 'startedAtMs'
+  | 'direction'
+  | 'caller'
+  | 'callee'
+  | 'ownerDepartment'
+  | 'durationSec'
+  | 'status';
+type ExternalNumbersSortKey = 'number' | 'totalCalls' | 'outboundCalls' | 'totalDurationSec';
 
 function formatDuration(sec: number | null | undefined, isEn: boolean): string {
   const s = Math.max(0, Math.round(Number(sec || 0)));
@@ -780,6 +826,26 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [recentCallsSearch, setRecentCallsSearch] = useState('');
   const [directorySortKey, setDirectorySortKey] = useState<DirectorySortKey>('totalCalls');
   const [directorySortAsc, setDirectorySortAsc] = useState(false);
+  const [userLeaderboardSort, setUserLeaderboardSort] = useState<{
+    key: UserLeaderboardSortKey;
+    asc: boolean;
+  } | null>(null);
+  const [deptLeaderboardSort, setDeptLeaderboardSort] = useState<{
+    key: DeptLeaderboardSortKey;
+    asc: boolean;
+  } | null>(null);
+  const [deptTableSort, setDeptTableSort] = useState<{
+    key: DeptTableSortKey;
+    asc: boolean;
+  }>({ key: 'totalCalls', asc: false });
+  const [recentCallsSort, setRecentCallsSort] = useState<{
+    key: RecentCallsSortKey;
+    asc: boolean;
+  }>({ key: 'startedAtMs', asc: false });
+  const [externalNumbersSort, setExternalNumbersSort] = useState<{
+    key: ExternalNumbersSortKey;
+    asc: boolean;
+  }>({ key: 'totalCalls', asc: false });
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showEndpointOverrideBar, setShowEndpointOverrideBar] = useState(false);
   const [endpointDraft, setEndpointDraft] = useState(cacheState.endpointOverride || '');
@@ -871,6 +937,13 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     useState<ImagicleHourBucketDetailPayload | null>(null);
   const [isHourModalLoading, setIsHourModalLoading] = useState(false);
   const [hourModalError, setHourModalError] = useState<string | null>(null);
+  const [selectedExternalNumber, setSelectedExternalNumber] = useState<string | null>(null);
+  const [isExternalModalOpen, setIsExternalModalOpen] = useState(false);
+  const [isExternalModalMaximized, setIsExternalModalMaximized] = useState(false);
+  const [externalModalDetail, setExternalModalDetail] =
+    useState<ImagicleExternalNumberDetailPayload | null>(null);
+  const [isExternalModalLoading, setIsExternalModalLoading] = useState(false);
+  const [externalModalError, setExternalModalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hoveredChartTip) return;
@@ -1340,6 +1413,103 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     undockModal('voip-imagicle-hour-drilldown');
   };
 
+  useEffect(() => {
+    if (isExternalModalOpen) {
+      undockModal('voip-imagicle-external-drilldown');
+    }
+  }, [isExternalModalOpen, undockModal]);
+
+  const loadExternalNumberDetail = useCallback(
+    async (externalNumber: string) => {
+      if (!snapshot) return;
+      setExternalModalError(null);
+      const canComputeOnClient =
+        !snapshot.isSummaryOnly && snapshot.recentCalls.length >= snapshot.summary.totalCalls;
+      if (canComputeOnClient) {
+        const computed = computeExternalNumberDetailClient(snapshot, externalNumber, {
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: searchQuery,
+        });
+        setExternalModalDetail(computed);
+        setIsExternalModalLoading(false);
+        return;
+      }
+
+      if (!cacheState.selectedConnectorId) return;
+      setIsExternalModalLoading(true);
+      try {
+        const res = await fetchImagicleExternalNumberCalls({
+          connectorId: cacheState.selectedConnectorId,
+          externalNumber,
+          range: cacheState.timeRange,
+          from: cacheState.customFrom,
+          to: cacheState.customTo,
+          endpointOverride: cacheState.endpointOverride,
+          department: selectedDepartment,
+          direction: directionFilter,
+          status: statusFilter,
+          q: debouncedSearchQuery,
+        });
+        setExternalModalDetail(res.detail);
+      } catch (err: any) {
+        setExternalModalError(
+          isEn
+            ? String(err?.message || 'Failed to load external number call details.')
+            : String(err?.errorFa || err?.message || 'خطا در دریافت جزئیات تماس‌های این شماره خارجی.')
+        );
+      } finally {
+        setIsExternalModalLoading(false);
+      }
+    },
+    [
+      snapshot,
+      selectedDepartment,
+      directionFilter,
+      statusFilter,
+      searchQuery,
+      debouncedSearchQuery,
+      cacheState.selectedConnectorId,
+      cacheState.timeRange,
+      cacheState.customFrom,
+      cacheState.customTo,
+      cacheState.endpointOverride,
+      isEn,
+    ]
+  );
+
+  const openExternalNumberModal = useCallback(
+    (externalNumber: string) => {
+      const clean = String(externalNumber || '').trim();
+      if (!clean) return;
+      setSelectedExternalNumber(clean);
+      setIsExternalModalOpen(true);
+      undockModal('voip-imagicle-external-drilldown');
+      void loadExternalNumberDetail(clean);
+    },
+    [loadExternalNumberDetail, undockModal]
+  );
+
+  const handleMinimizeExternalModal = () => {
+    const label = selectedExternalNumber || '';
+    setIsExternalModalOpen(false);
+    dockModal({
+      id: 'voip-imagicle-external-drilldown',
+      labelEn: `External Number: ${label}`,
+      labelFa: `تماس‌های شماره خارجی: ${label}`,
+      category: 'tools',
+      ownerTab: 'voip-imagicle',
+      onRestore: () => setIsExternalModalOpen(true),
+      onClose: () => setIsExternalModalOpen(false),
+    });
+  };
+
+  const handleCloseExternalModal = () => {
+    setIsExternalModalOpen(false);
+    undockModal('voip-imagicle-external-drilldown');
+  };
+
   // Sync PostgreSQL storage status from active snapshot or status endpoint
   useEffect(() => {
     if (snapshot?.syncStatus) {
@@ -1528,11 +1698,24 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       d.department.toLowerCase().includes(term) ||
       (d.topUserName || '').toLowerCase().includes(term);
 
-    return snapshot.departmentStats.filter((d) => {
+    const list = snapshot.departmentStats.filter((d) => {
       if (deptSearchLower && !matchesDeptTerm(d, deptSearchLower)) return false;
       return true;
     });
-  }, [snapshot, deptSearchLower]);
+    const { key, asc } = deptTableSort;
+    return [...list].sort((a, b) => {
+      let diff = 0;
+      if (key === 'department') {
+        diff = (a.department || '').localeCompare(b.department || '', undefined, { sensitivity: 'base' });
+      } else if (key === 'topUserName') {
+        diff = (a.topUserName || '').localeCompare(b.topUserName || '', undefined, { sensitivity: 'base' });
+      } else {
+        diff = Number((a as any)[key] || 0) - Number((b as any)[key] || 0);
+      }
+      if (diff !== 0) return asc ? diff : -diff;
+      return b.totalCalls - a.totalCalls || a.department.localeCompare(b.department);
+    });
+  }, [snapshot, deptSearchLower, deptTableSort]);
 
   const filteredUsers = useMemo(() => {
     if (!snapshot) return [];
@@ -1541,15 +1724,25 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       return true;
     });
     return [...list].sort((a, b) => {
-      const av = Number((a as any)[directorySortKey] || 0);
-      const bv = Number((b as any)[directorySortKey] || 0);
-      return directorySortAsc ? av - bv : bv - av;
+      let diff = 0;
+      if (directorySortKey === 'displayName') {
+        diff = (a.displayName || '').localeCompare(b.displayName || '', undefined, { numeric: true, sensitivity: 'base' });
+      } else if (directorySortKey === 'primaryExtension') {
+        diff = (a.primaryExtension || '').localeCompare(b.primaryExtension || '', undefined, { numeric: true, sensitivity: 'base' });
+      } else if (directorySortKey === 'department') {
+        diff = (a.department || '').localeCompare(b.department || '', undefined, { sensitivity: 'base' });
+      } else {
+        const av = Number((a as any)[directorySortKey] || 0);
+        const bv = Number((b as any)[directorySortKey] || 0);
+        diff = av - bv;
+      }
+      if (diff !== 0) return directorySortAsc ? diff : -diff;
+      return b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName);
     });
   }, [snapshot, usersSearchLower, directorySortKey, directorySortAsc]);
 
   const filteredCalls = useMemo(() => {
     if (!snapshot) return [];
-    if (!callsSearchLower) return snapshot.recentCalls;
     const matchesCallTerm = (c: ImagicleCallRecord, term: string) => {
       const dirLabel =
         c.direction === 'internal'
@@ -1575,40 +1768,103 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       );
     };
 
-    return snapshot.recentCalls.filter((c) => matchesCallTerm(c, callsSearchLower));
-  }, [snapshot, callsSearchLower]);
+    const list = callsSearchLower
+      ? snapshot.recentCalls.filter((c) => matchesCallTerm(c, callsSearchLower))
+      : [...snapshot.recentCalls];
+    const { key, asc } = recentCallsSort;
+    return list.sort((a, b) => {
+      let diff = 0;
+      if (key === 'startedAtMs') {
+        diff = (a.startedAtMs || 0) - (b.startedAtMs || 0);
+      } else if (key === 'durationSec') {
+        diff = (a.durationSec || 0) - (b.durationSec || 0);
+      } else if (key === 'direction') {
+        diff = `${a.direction}:${a.scope}`.localeCompare(`${b.direction}:${b.scope}`);
+      } else if (key === 'caller') {
+        diff = (a.callerName || a.callerNumber || '').localeCompare(
+          b.callerName || b.callerNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (key === 'callee') {
+        diff = (a.calleeName || a.calleeNumber || '').localeCompare(
+          b.calleeName || b.calleeNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (key === 'ownerDepartment') {
+        diff = (a.ownerDepartment || '').localeCompare(b.ownerDepartment || '', undefined, { sensitivity: 'base' });
+      } else if (key === 'status') {
+        diff = (a.status || '').localeCompare(b.status || '');
+      }
+      if (diff !== 0) return asc ? diff : -diff;
+      return (b.startedAtMs || 0) - (a.startedAtMs || 0);
+    });
+  }, [snapshot, callsSearchLower, recentCallsSort]);
+
+  const sortedTopExternalNumbers = useMemo(() => {
+    if (!snapshot) return [];
+    const { key, asc } = externalNumbersSort;
+    return [...snapshot.topExternalNumbers].sort((a, b) => {
+      let diff = 0;
+      if (key === 'number') {
+        diff = (a.number || '').localeCompare(b.number || '', undefined, { numeric: true, sensitivity: 'base' });
+      } else {
+        diff = Number((a as any)[key] || 0) - Number((b as any)[key] || 0);
+      }
+      if (diff !== 0) return asc ? diff : -diff;
+      return b.totalCalls - a.totalCalls || b.totalDurationSec - a.totalDurationSec;
+    });
+  }, [snapshot, externalNumbersSort]);
 
   const activeLeaderboardRows = useMemo(() => {
     if (!snapshot) return [];
     const maxRows = selectedDepartment || hasTopFilters ? 100 : 15;
+    let base: ImagicleUserSummary[];
     if (leaderboardTab === 'callees') {
-      return [...snapshot.users]
+      base = [...snapshot.users]
         .filter((u) => u.inboundCalls > 0)
-        .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        .slice(0, maxRows);
-    }
-    if (leaderboardTab === 'internal') {
-      return [...snapshot.users]
+        .sort((a, b) => b.inboundCalls - a.inboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName));
+    } else if (leaderboardTab === 'internal') {
+      base = [...snapshot.users]
         .filter((u) => u.internalOutboundCalls > 0)
-        .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        .slice(0, maxRows);
-    }
-    if (leaderboardTab === 'external') {
-      return [...snapshot.users]
+        .sort((a, b) => b.internalOutboundCalls - a.internalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName));
+    } else if (leaderboardTab === 'external') {
+      base = [...snapshot.users]
         .filter((u) => u.externalOutboundCalls > 0)
-        .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName))
-        .slice(0, maxRows);
+        .sort((a, b) => b.externalOutboundCalls - a.externalOutboundCalls || b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName));
+    } else {
+      base = [...snapshot.users]
+        .filter((u) => u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0)
+        .sort(
+          (a, b) =>
+            b.missedRatePct - a.missedRatePct ||
+            b.missedInboundCalls - a.missedInboundCalls ||
+            b.totalCalls - a.totalCalls
+        );
     }
-    return [...snapshot.users]
-      .filter((u) => u.inboundCalls >= minMissedDenominator && u.missedInboundCalls > 0)
-      .sort(
-        (a, b) =>
-          b.missedRatePct - a.missedRatePct ||
-          b.missedInboundCalls - a.missedInboundCalls ||
-          b.totalCalls - a.totalCalls
-      )
-      .slice(0, maxRows);
-  }, [snapshot, leaderboardTab, selectedDepartment, hasTopFilters, minMissedDenominator]);
+    if (userLeaderboardSort) {
+      const { key, asc } = userLeaderboardSort;
+      base.sort((a, b) => {
+        let diff = 0;
+        if (key === 'displayName') {
+          diff = (a.displayName || '').localeCompare(b.displayName || '', undefined, { numeric: true, sensitivity: 'base' });
+        } else if (key === 'department') {
+          diff = (a.department || '').localeCompare(b.department || '', undefined, { sensitivity: 'base' });
+        } else if (key === 'missedInboundCalls') {
+          diff =
+            leaderboardTab === 'missed'
+              ? a.missedRatePct - b.missedRatePct || a.missedInboundCalls - b.missedInboundCalls
+              : a.missedInboundCalls - b.missedInboundCalls || a.missedRatePct - b.missedRatePct;
+        } else {
+          diff = Number((a as any)[key] || 0) - Number((b as any)[key] || 0);
+        }
+        if (diff !== 0) return asc ? diff : -diff;
+        return b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName);
+      });
+    }
+    return base.slice(0, maxRows);
+  }, [snapshot, leaderboardTab, selectedDepartment, hasTopFilters, minMissedDenominator, userLeaderboardSort]);
 
   const activeDepartmentLeaderboardRows = useMemo(() => {
     if (!snapshot) return [];
@@ -1658,8 +1914,28 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
           a.department.localeCompare(b.department)
       );
     }
+    if (deptLeaderboardSort) {
+      const { key, asc } = deptLeaderboardSort;
+      base.sort((a, b) => {
+        let diff = 0;
+        if (key === 'department') {
+          diff = (a.department || '').localeCompare(b.department || '', undefined, { sensitivity: 'base' });
+        } else if (key === 'topUserName') {
+          diff = (a.topUserName || '').localeCompare(b.topUserName || '', undefined, { sensitivity: 'base' });
+        } else if (key === 'missedCalls') {
+          diff =
+            deptLeaderboardTab === 'missed'
+              ? a.missedRatePct - b.missedRatePct || a.missedCalls - b.missedCalls
+              : a.missedCalls - b.missedCalls || a.missedRatePct - b.missedRatePct;
+        } else {
+          diff = Number((a as any)[key] || 0) - Number((b as any)[key] || 0);
+        }
+        if (diff !== 0) return asc ? diff : -diff;
+        return b.totalCalls - a.totalCalls || a.department.localeCompare(b.department);
+      });
+    }
     return base.slice(0, 20);
-  }, [snapshot, deptLeaderboardTab, minDeptMissedDenominator]);
+  }, [snapshot, deptLeaderboardTab, minDeptMissedDenominator, deptLeaderboardSort]);
 
   const rankedWeeks = useMemo(() => {
     if (!snapshot) return [];
@@ -2011,13 +2287,63 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       setDirectorySortAsc((p) => !p);
     } else {
       setDirectorySortKey(key);
-      setDirectorySortAsc(false);
+      setDirectorySortAsc(key === 'displayName' || key === 'primaryExtension' || key === 'department');
     }
+  };
+
+  const toggleUserLeaderboardSort = (key: UserLeaderboardSortKey) => {
+    setUserLeaderboardSort((prev) =>
+      prev && prev.key === key
+        ? { key, asc: !prev.asc }
+        : { key, asc: key === 'displayName' || key === 'department' }
+    );
+  };
+
+  const toggleDeptLeaderboardSort = (key: DeptLeaderboardSortKey) => {
+    setDeptLeaderboardSort((prev) =>
+      prev && prev.key === key
+        ? { key, asc: !prev.asc }
+        : { key, asc: key === 'department' || key === 'topUserName' }
+    );
+  };
+
+  const toggleDeptTableSort = (key: DeptTableSortKey) => {
+    setDeptTableSort((prev) =>
+      prev.key === key
+        ? { key, asc: !prev.asc }
+        : { key, asc: key === 'department' || key === 'topUserName' }
+    );
+  };
+
+  const toggleRecentCallsSort = (key: RecentCallsSortKey) => {
+    setRecentCallsSort((prev) =>
+      prev.key === key
+        ? { key, asc: !prev.asc }
+        : { key, asc: key !== 'startedAtMs' && key !== 'durationSec' }
+    );
+  };
+
+  const toggleExternalNumbersSort = (key: ExternalNumbersSortKey) => {
+    setExternalNumbersSort((prev) =>
+      prev.key === key ? { key, asc: !prev.asc } : { key, asc: key === 'number' }
+    );
+  };
+
+  const renderSortChevron = (isActive: boolean, isAsc: boolean) => {
+    if (!isActive) {
+      return <ArrowUpDown className="w-3 h-3 inline ms-1 opacity-40 shrink-0" />;
+    }
+    return isAsc ? (
+      <ArrowUp className="w-3 h-3 inline ms-1 text-sky-500 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ms-1 text-sky-500 shrink-0" />
+    );
   };
 
   const isMinimizedUserInspector = isDocked('voip-imagicle-user-inspector');
   const isMinimizedDurationModal = isDocked('voip-imagicle-duration-drilldown');
   const isMinimizedHourModal = isDocked('voip-imagicle-hour-drilldown');
+  const isMinimizedExternalModal = isDocked('voip-imagicle-external-drilldown');
 
   const activeFiltersSummaryText = useMemo(() => {
     const parts: string[] = [];
@@ -3508,7 +3834,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setLeaderboardTab(t.id)}
+                        onClick={() => {
+                          setLeaderboardTab(t.id);
+                          setUserLeaderboardSort(null);
+                        }}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
                           active
                             ? t.id === 'missed'
@@ -3547,14 +3876,54 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 <thead>
                   <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
                     <th className="py-2.5 text-start font-semibold">#</th>
-                    <th className="py-2.5 text-start font-semibold">{isEn ? 'User / Extension' : 'کاربر و داخلی'}</th>
-                    <th className="py-2.5 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Inbound Total' : 'کل ورودی'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Answered' : 'پاسخ‌داده‌شده'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Internal Placed' : 'تماس داخلی گرفته'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'External Placed' : 'تماس بیرون گرفته'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Talk Duration' : 'زمان مکالمه'}</th>
+                    <th className="py-2.5 text-start font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('displayName')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'User / Extension' : 'کاربر و داخلی'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'displayName', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-start font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('department')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Department' : 'واحد'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'department', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('inboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Inbound Total' : 'کل ورودی'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'inboundCalls', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('answeredInboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Answered' : 'پاسخ‌داده‌شده'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'answeredInboundCalls', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('missedInboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'missedInboundCalls', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('internalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Internal Placed' : 'تماس داخلی گرفته'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'internalOutboundCalls', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'External Placed' : 'تماس بیرون گرفته'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'externalOutboundCalls', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleUserLeaderboardSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Talk Duration' : 'زمان مکالمه'}
+                        {renderSortChevron(userLeaderboardSort?.key === 'totalDurationSec', Boolean(userLeaderboardSort?.asc))}
+                      </button>
+                    </th>
                     <th className="py-2.5 text-end font-semibold">{isEn ? 'Inspect' : 'بررسی'}</th>
                   </tr>
                 </thead>
@@ -3704,7 +4073,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setDeptLeaderboardTab(t.id)}
+                        onClick={() => {
+                          setDeptLeaderboardTab(t.id);
+                          setDeptLeaderboardSort(null);
+                        }}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
                           active
                             ? t.id === 'missed'
@@ -3744,15 +4116,60 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 <thead>
                   <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
                     <th className="py-2.5 text-start font-semibold">#</th>
-                    <th className="py-2.5 text-start font-semibold">{isEn ? 'Department' : 'واحد سازمانی'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Members' : 'اعضا'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Total Calls' : 'کل تماس'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Answered (Rate)' : 'پاسخ‌داده‌شده (نرخ)'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Internal' : 'داخلی'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Ext Out / In' : 'خروجی / ورودی بیرون'}</th>
-                    <th className="py-2.5 text-end font-semibold">{isEn ? 'Talk Duration' : 'زمان مکالمه'}</th>
-                    <th className="py-2.5 text-start font-semibold ps-3">{isEn ? 'Top User' : 'فعال‌ترین کاربر'}</th>
+                    <th className="py-2.5 text-start font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('department')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Department' : 'واحد سازمانی'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'department', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('userCount')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Members' : 'اعضا'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'userCount', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('totalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Total Calls' : 'کل تماس'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'totalCalls', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('answeredCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Answered (Rate)' : 'پاسخ‌داده‌شده (نرخ)'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'answeredCalls', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('missedCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Missed (Ratio)' : 'بی‌پاسخ (نرخ)'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'missedCalls', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('internalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Internal' : 'داخلی'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'internalCalls', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Ext Out / In' : 'خروجی / ورودی بیرون'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'externalOutboundCalls', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-end font-semibold">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Talk Duration' : 'زمان مکالمه'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'totalDurationSec', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
+                    <th className="py-2.5 text-start font-semibold ps-3">
+                      <button type="button" onClick={() => toggleDeptLeaderboardSort('topUserName')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Top User' : 'فعال‌ترین کاربر'}
+                        {renderSortChevron(deptLeaderboardSort?.key === 'topUserName', Boolean(deptLeaderboardSort?.asc))}
+                      </button>
+                    </th>
                     <th className="py-2.5 text-end font-semibold">{isEn ? 'Filter' : 'فیلتر'}</th>
                   </tr>
                 </thead>
@@ -3782,7 +4199,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                           : deptLeaderboardTab === 'duration'
                           ? item.totalDurationSec
                           : item.totalCalls;
-                      const maxMetric = Math.max(1, metricVal(activeDepartmentLeaderboardRows[0]));
+                      const maxMetric = Math.max(
+                        1,
+                        ...activeDepartmentLeaderboardRows.map((row) => metricVal(row))
+                      );
                       const barPct = Math.min(100, Math.round((metricVal(d) / maxMetric) * 100));
                       const rankCls =
                         idx === 0
@@ -3977,15 +4397,60 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                      <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد سازمانی'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Users' : 'کاربران'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Total' : 'کل تماس'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Internal' : 'داخلی'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Ext Out' : 'خروجی بیرون'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Ext In' : 'ورودی بیرون'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Missed %' : 'بی‌پاسخ ٪'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'زمان مکالمه'}</th>
-                      <th className="py-2 text-start font-semibold ps-3">{isEn ? 'Top User' : 'فعال‌ترین کاربر'}</th>
+                      <th className="py-2 text-start font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('department')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Department' : 'واحد سازمانی'}
+                          {renderSortChevron(deptTableSort.key === 'department', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('userCount')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Users' : 'کاربران'}
+                          {renderSortChevron(deptTableSort.key === 'userCount', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('totalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Total' : 'کل تماس'}
+                          {renderSortChevron(deptTableSort.key === 'totalCalls', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('internalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Internal' : 'داخلی'}
+                          {renderSortChevron(deptTableSort.key === 'internalCalls', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Ext Out' : 'خروجی بیرون'}
+                          {renderSortChevron(deptTableSort.key === 'externalOutboundCalls', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('externalInboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Ext In' : 'ورودی بیرون'}
+                          {renderSortChevron(deptTableSort.key === 'externalInboundCalls', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('missedRatePct')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Missed %' : 'بی‌پاسخ ٪'}
+                          {renderSortChevron(deptTableSort.key === 'missedRatePct', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleDeptTableSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Duration' : 'زمان مکالمه'}
+                          {renderSortChevron(deptTableSort.key === 'totalDurationSec', deptTableSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-start font-semibold ps-3">
+                        <button type="button" onClick={() => toggleDeptTableSort('topUserName')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Top User' : 'فعال‌ترین کاربر'}
+                          {renderSortChevron(deptTableSort.key === 'topUserName', deptTableSort.asc)}
+                        </button>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/20">
@@ -4004,7 +4469,10 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                     ) : (
                       filteredDepartments.map((d: ImagicleDepartmentSummary) => {
                         const isSelected = selectedDepartment === d.department;
-                        const maxDept = Math.max(1, snapshot.departmentStats[0]?.totalCalls || 1);
+                        const maxDept = Math.max(
+                          1,
+                          ...snapshot.departmentStats.map((item) => item.totalCalls || 0)
+                        );
                         const barPct = Math.round((d.totalCalls / maxDept) * 100);
                         return (
                           <tr
@@ -4069,31 +4537,67 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   {isEn ? 'Most Contacted External Numbers' : 'پرتکرارترین شماره‌های بیرون سازمان'}
                 </h2>
                 <p className={`text-xs ${mutedCls}`}>
-                  {isEn ? 'Top outside phone numbers across outbound & inbound calls' : 'شماره‌های خارجی با بیشترین تماس ورودی و خروجی'}
+                  {isEn
+                    ? 'Click any external number to see who called, talk durations, and full call log'
+                    : 'برای مشاهده نفرات تماس‌گیرنده، زمان مکالمه و جزئیات کامل روی هر شماره کلیک کنید'}
                 </p>
               </div>
               <div className="overflow-x-auto max-h-80 overflow-y-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                      <th className="py-2 text-start font-semibold">{isEn ? 'External Number' : 'شماره خارجی'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Total' : 'کل'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Out/In' : 'خروجی/ورودی'}</th>
-                      <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'مدت'}</th>
+                      <th className="py-2 text-start font-semibold">
+                        <button type="button" onClick={() => toggleExternalNumbersSort('number')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'External Number' : 'شماره خارجی'}
+                          {renderSortChevron(externalNumbersSort.key === 'number', externalNumbersSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleExternalNumbersSort('totalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Total' : 'کل'}
+                          {renderSortChevron(externalNumbersSort.key === 'totalCalls', externalNumbersSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleExternalNumbersSort('outboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Out/In' : 'خروجی/ورودی'}
+                          {renderSortChevron(externalNumbersSort.key === 'outboundCalls', externalNumbersSort.asc)}
+                        </button>
+                      </th>
+                      <th className="py-2 text-end font-semibold">
+                        <button type="button" onClick={() => toggleExternalNumbersSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                          {isEn ? 'Duration' : 'مدت'}
+                          {renderSortChevron(externalNumbersSort.key === 'totalDurationSec', externalNumbersSort.asc)}
+                        </button>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/20">
-                    {snapshot.topExternalNumbers.length === 0 ? (
+                    {sortedTopExternalNumbers.length === 0 ? (
                       <tr>
                         <td colSpan={4} className={`py-8 text-center ${mutedCls}`}>
                           {isEn ? 'No external numbers recorded' : 'تماس برون‌سازمانی ثبت نشده است'}
                         </td>
                       </tr>
                     ) : (
-                      snapshot.topExternalNumbers.slice(0, 15).map((ext) => (
-                        <tr key={ext.number}>
+                      sortedTopExternalNumbers.slice(0, 15).map((ext) => (
+                        <tr
+                          key={ext.number}
+                          onClick={() => openExternalNumberModal(ext.number)}
+                          title={
+                            isEn
+                              ? 'Click to view personnel and complete call details for this external number'
+                              : 'برای مشاهده کاربران و جزئیات کامل تماس‌های این شماره کلیک کنید'
+                          }
+                          className={`cursor-pointer transition ${
+                            isLightMode ? 'hover:bg-sky-50/80' : 'hover:bg-white/5'
+                          }`}
+                        >
                           <td className="py-2">
-                            <div className="font-mono font-semibold" dir="ltr">{ext.number}</div>
+                            <div className="inline-flex items-center gap-1.5 font-mono font-semibold text-sky-500 hover:underline" dir="ltr">
+                              <span>{ext.number}</span>
+                              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
+                            </div>
                             {ext.label && ext.label !== ext.number && (
                               <div className={`text-[10px] truncate max-w-[160px] ${mutedCls}`}>{ext.label}</div>
                             )}
@@ -4167,42 +4671,64 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'User' : 'کاربر'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Ext' : 'داخلی'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleSort('displayName')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'User' : 'کاربر'}
+                        {renderSortChevron(directorySortKey === 'displayName', directorySortAsc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleSort('primaryExtension')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Ext' : 'داخلی'}
+                        {renderSortChevron(directorySortKey === 'primaryExtension', directorySortAsc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleSort('department')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Department' : 'واحد'}
+                        {renderSortChevron(directorySortKey === 'department', directorySortAsc)}
+                      </button>
+                    </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('totalCalls')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('totalCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Total' : 'کل تماس'}
+                        {renderSortChevron(directorySortKey === 'totalCalls', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('inboundCalls')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('inboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Inbound' : 'ورودی'}
+                        {renderSortChevron(directorySortKey === 'inboundCalls', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('missedInboundCalls')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('missedInboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Missed' : 'بی‌پاسخ'}
+                        {renderSortChevron(directorySortKey === 'missedInboundCalls', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('missedRatePct')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('missedRatePct')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Missed %' : 'نرخ بی‌پاسخ'}
+                        {renderSortChevron(directorySortKey === 'missedRatePct', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('internalOutboundCalls')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('internalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Int Out' : 'خروجی داخلی'}
+                        {renderSortChevron(directorySortKey === 'internalOutboundCalls', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('externalOutboundCalls')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Ext Out' : 'خروجی بیرون'}
+                        {renderSortChevron(directorySortKey === 'externalOutboundCalls', directorySortAsc)}
                       </button>
                     </th>
                     <th className="py-2 text-end font-semibold">
-                      <button type="button" onClick={() => toggleSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500">
+                      <button type="button" onClick={() => toggleSort('totalDurationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
                         {isEn ? 'Talk Time' : 'زمان مکالمه'}
+                        {renderSortChevron(directorySortKey === 'totalDurationSec', directorySortAsc)}
                       </button>
                     </th>
                   </tr>
@@ -4343,13 +4869,48 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Date / Time' : 'زمان تماس'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Direction' : 'مسیر'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Callee / Destination' : 'مخاطب / مقصد'}</th>
-                    <th className="py-2 text-start font-semibold">{isEn ? 'Department' : 'واحد'}</th>
-                    <th className="py-2 text-end font-semibold">{isEn ? 'Duration' : 'مدت'}</th>
-                    <th className="py-2 text-end font-semibold">{isEn ? 'Status' : 'وضعیت'}</th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('startedAtMs')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Date / Time' : 'زمان تماس'}
+                        {renderSortChevron(recentCallsSort.key === 'startedAtMs', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('direction')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Direction' : 'مسیر'}
+                        {renderSortChevron(recentCallsSort.key === 'direction', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('caller')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Caller' : 'تماس‌گیرنده'}
+                        {renderSortChevron(recentCallsSort.key === 'caller', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('callee')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Callee / Destination' : 'مخاطب / مقصد'}
+                        {renderSortChevron(recentCallsSort.key === 'callee', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('ownerDepartment')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Department' : 'واحد'}
+                        {renderSortChevron(recentCallsSort.key === 'ownerDepartment', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('durationSec')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Duration' : 'مدت'}
+                        {renderSortChevron(recentCallsSort.key === 'durationSec', recentCallsSort.asc)}
+                      </button>
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      <button type="button" onClick={() => toggleRecentCallsSort('status')} className="cursor-pointer hover:text-sky-500 whitespace-nowrap">
+                        {isEn ? 'Status' : 'وضعیت'}
+                        {renderSortChevron(recentCallsSort.key === 'status', recentCallsSort.asc)}
+                      </button>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/20">
@@ -4513,6 +5074,28 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         </div>
       )}
 
+      {/* Minimized External Number Call Details Reminder */}
+      {isMinimizedExternalModal && !isExternalModalOpen && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 flex items-center justify-between text-xs ${subSurface}`}
+        >
+          <span>
+            {isEn
+              ? 'External Number Call Details modal is minimized in the bottom dock.'
+              : 'پنجره جزئیات تماس‌های شماره خارجی در نوار پایین مینیمایز شده است.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              restoreModal('voip-imagicle-external-drilldown');
+            }}
+            className="text-sky-500 font-semibold hover:underline cursor-pointer"
+          >
+            {isEn ? 'Restore External Report' : 'بازکردن مجدد'}
+          </button>
+        </div>
+      )}
+
       {/* Portal-clamped hover tooltip for 24h hourly load bars & talk duration buckets */}
       <HourlyAndDurationHoverTooltip
         tip={hoveredChartTip}
@@ -4521,6 +5104,33 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         isLightMode={isLightMode}
         isEn={isEn}
       />
+
+      {/* External Number Call Details & Personnel Drill-Down Modal */}
+      {selectedExternalNumber && (
+        <ImagicleExternalNumberModal
+          isOpen={isExternalModalOpen}
+          isMaximized={isExternalModalMaximized}
+          onToggleMaximize={() => setIsExternalModalMaximized((p) => !p)}
+          onMinimize={handleMinimizeExternalModal}
+          onClose={handleCloseExternalModal}
+          externalNumber={selectedExternalNumber}
+          externalNumbersList={snapshot?.topExternalNumbers || []}
+          onSelectExternalNumber={(nextNum) => openExternalNumberModal(nextNum)}
+          detail={externalModalDetail}
+          isLoading={isExternalModalLoading}
+          error={externalModalError}
+          isLightMode={isLightMode}
+          isEn={isEn}
+          canExport={canExport}
+          connectorName={snapshot?.connectorName}
+          rangeLabel={cacheState.timeRange}
+          activeFiltersSummary={activeFiltersSummaryText}
+          onInspectUser={(userKey) => {
+            handleMinimizeExternalModal();
+            openUserInspector(userKey);
+          }}
+        />
+      )}
 
       {/* 24h Hour Window Call Log Report & Export Modal */}
       {selectedHourBucket !== null && (

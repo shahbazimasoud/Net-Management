@@ -165,6 +165,10 @@ A Comprehensive Network Topology, Cisco Switch/Router Management & Visual Config
 - **حذف تعاملی و بصری کابل‌ها روی نقشه توپولوژی:** اضافه شدن دکمه ضربدر قرمز شناور روی کابل‌ها هنگام هاور موس همراه با دیالوگ تاییدیه امن جهت پیشگیری از قطع ناخواسته لینک‌ها.
 - **بهینه‌سازی برچسب‌های اطلاعاتی لینک‌ها:** افزایش فواصل و خوانایی بج‌های پورت، ویلن و آی‌پی برای رفع کامل همپوشانی در کابل‌های متقاطع.
 
+### ۲۰. تحلیل جامع تماس‌های VoIP (Imagicle Call Analytics)، جزئیات شماره‌های بیرون سازمان و مرتب‌سازی کامل جداول
+- **پنجره جزئیات تماس شماره‌های بیرون سازمان:** با کلیک روی هر شماره در بخش «پرتکرارترین شماره‌های بیرون سازمان»، پنجره تخصصی شامل تمام کاربران سازمانی مرتبط، تفکیک تماس‌های ورودی/خروجی/پاسخ/بی‌پاسخ، مجموع و میانگین زمان مکالمه، تاریخچه کامل تماس‌ها با زمان دقیق، سوئیچر سریع بین شماره‌ها و خروجی CSV/HTML/PDF باز می‌شود.
+- **مرتب‌سازی هوشمند روی سرستون تمام جداول:** امکان سورت صعودی و نزولی با کلیک روی عنوان هر ستون در جداول «نفرات و جزئیات تماس‌ها»، «رتبه‌بندی عملکرد کاربران»، «رتبه‌بندی عملکرد واحدهای سازمانی»، «گزارش تماس‌ها بر اساس واحد سازمانی»، «فهرست کامل کاربران و داخلی‌ها»، «پرتکرارترین شماره‌های بیرون سازمان» و «ریز مکالمات اخیر».
+
 ---
 
 ## ساختار معماری و تکنولوژی‌ها
@@ -521,6 +525,10 @@ npm start
 - **Live Hardware Interface Output Engine:** All show commands (`show ip interface brief`, `show mac address-table`, `show port-security`, `show interfaces status`) dynamically reflect live interface states, active/sticky MAC addresses, and assigned IP addresses.
 - **Visual Hover-Based Cable Deletion with Confirmation Modal:** Added an interactive hover-triggered delete (X) badge on canvas cable links with a safety confirmation dialog to prevent accidental link disconnects.
 - **Overlap-Free Link Badge Typography:** Redesigned cable labels (port IDs, VLANs, and IP addresses) with enhanced padding and positioning to eliminate visual overlaps on crowded links.
+
+### 20. Imagicle VoIP Call Analytics, External Number Drill-Down & Full Table Column Sorting
+- **External Number Call Details Modal:** Clicking any row in "Most Contacted External Numbers" opens a dedicated drill-down view listing every internal user who called or received calls from that number, their extensions and department, outbound/inbound/answered/missed counts, total and average talk durations, full timestamped call logs, quick number switching, and CSV/HTML/PDF export.
+- **Universal Column-Header Sorting:** Click any column header to toggle ascending/descending sorting with directional indicators across Duration Bucket Personnel & Call Details, User Performance Leaderboards, Department Performance Leaderboards, Department Analytics, Top External Numbers, Organization Users & Extensions Directory, and Detailed Call Records.
 
 ---
 

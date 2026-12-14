@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Clock,
   Download,
   ExternalLink,
@@ -46,14 +47,27 @@ export interface ImagicleDurationBucketModalProps {
 }
 
 type SortColumn =
+  | 'displayName'
+  | 'department'
   | 'totalCalls'
   | 'outboundCalls'
   | 'inboundCalls'
+  | 'internalCalls'
   | 'answeredCalls'
   | 'missedCalls'
   | 'totalDurationSec'
   | 'avgDurationSec'
-  | 'maxDurationSec';
+  | 'maxDurationSec'
+  | 'lastCallAt';
+
+type CallSortColumn =
+  | 'startedAtMs'
+  | 'caller'
+  | 'callee'
+  | 'direction'
+  | 'scope'
+  | 'durationSec'
+  | 'status';
 
 export function getDurationBucketTitle(
   bucketKey: ImagicleDurationBucketKey,
@@ -426,6 +440,8 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
   const [searchTerm, setSearchTerm] = useState('');
   const [sortColumn, setSortColumn] = useState<SortColumn>('totalCalls');
   const [sortAsc, setSortAsc] = useState(false);
+  const [callSortColumn, setCallSortColumn] = useState<CallSortColumn>('startedAtMs');
+  const [callSortAsc, setCallSortAsc] = useState(false);
 
   const filteredUsers = useMemo(() => {
     const base = detail?.users || [];
@@ -441,10 +457,21 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
         )
       : [...base];
     list.sort((a, b) => {
-      const av = Number(a[sortColumn] || 0);
-      const bv = Number(b[sortColumn] || 0);
-      const diff = sortAsc ? av - bv : bv - av;
-      if (diff !== 0) return diff;
+      let diff = 0;
+      if (sortColumn === 'displayName') {
+        diff = a.displayName.localeCompare(b.displayName, undefined, { numeric: true, sensitivity: 'base' });
+      } else if (sortColumn === 'department') {
+        diff = (a.department || '').localeCompare(b.department || '', undefined, { sensitivity: 'base' });
+      } else if (sortColumn === 'lastCallAt') {
+        const at = a.lastCallAt ? Date.parse(a.lastCallAt) || 0 : 0;
+        const bt = b.lastCallAt ? Date.parse(b.lastCallAt) || 0 : 0;
+        diff = at - bt;
+      } else {
+        const av = Number(a[sortColumn] || 0);
+        const bv = Number(b[sortColumn] || 0);
+        diff = av - bv;
+      }
+      if (diff !== 0) return sortAsc ? diff : -diff;
       return b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName);
     });
     return list;
@@ -453,18 +480,48 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
   const filteredCalls = useMemo(() => {
     const base = detail?.calls || [];
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (c) =>
-        c.callerName.toLowerCase().includes(q) ||
-        c.callerNumber.toLowerCase().includes(q) ||
-        c.calleeName.toLowerCase().includes(q) ||
-        c.calleeNumber.toLowerCase().includes(q) ||
-        c.ownerDepartment.toLowerCase().includes(q) ||
-        c.direction.toLowerCase().includes(q) ||
-        c.status.toLowerCase().includes(q)
-    );
-  }, [detail?.calls, searchTerm]);
+    const list = q
+      ? base.filter(
+          (c) =>
+            c.callerName.toLowerCase().includes(q) ||
+            c.callerNumber.toLowerCase().includes(q) ||
+            c.calleeName.toLowerCase().includes(q) ||
+            c.calleeNumber.toLowerCase().includes(q) ||
+            c.ownerDepartment.toLowerCase().includes(q) ||
+            c.direction.toLowerCase().includes(q) ||
+            c.status.toLowerCase().includes(q)
+        )
+      : [...base];
+    list.sort((a, b) => {
+      let diff = 0;
+      if (callSortColumn === 'startedAtMs') {
+        diff = (a.startedAtMs || 0) - (b.startedAtMs || 0);
+      } else if (callSortColumn === 'durationSec') {
+        diff = (a.durationSec || 0) - (b.durationSec || 0);
+      } else if (callSortColumn === 'caller') {
+        diff = (a.callerName || a.callerNumber || '').localeCompare(
+          b.callerName || b.callerNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (callSortColumn === 'callee') {
+        diff = (a.calleeName || a.calleeNumber || '').localeCompare(
+          b.calleeName || b.calleeNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (callSortColumn === 'direction') {
+        diff = (a.direction || '').localeCompare(b.direction || '');
+      } else if (callSortColumn === 'scope') {
+        diff = (a.scope || '').localeCompare(b.scope || '');
+      } else if (callSortColumn === 'status') {
+        diff = (a.status || '').localeCompare(b.status || '');
+      }
+      if (diff !== 0) return callSortAsc ? diff : -diff;
+      return (b.startedAtMs || 0) - (a.startedAtMs || 0);
+    });
+    return list;
+  }, [detail?.calls, searchTerm, callSortColumn, callSortAsc]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -473,13 +530,35 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
       setSortAsc((p) => !p);
     } else {
       setSortColumn(col);
-      setSortAsc(false);
+      setSortAsc(col === 'displayName' || col === 'department');
     }
   };
 
   const renderSortIcon = (col: SortColumn) => {
-    if (sortColumn !== col) return null;
+    if (sortColumn !== col) {
+      return <ArrowUpDown className="w-3 h-3 inline ms-1 opacity-40" />;
+    }
     return sortAsc ? (
+      <ArrowUp className="w-3 h-3 inline ms-1 text-sky-500" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ms-1 text-sky-500" />
+    );
+  };
+
+  const toggleCallSort = (col: CallSortColumn) => {
+    if (callSortColumn === col) {
+      setCallSortAsc((p) => !p);
+    } else {
+      setCallSortColumn(col);
+      setCallSortAsc(col !== 'startedAtMs' && col !== 'durationSec');
+    }
+  };
+
+  const renderCallSortIcon = (col: CallSortColumn) => {
+    if (callSortColumn !== col) {
+      return <ArrowUpDown className="w-3 h-3 inline ms-1 opacity-40" />;
+    }
+    return callSortAsc ? (
       <ArrowUp className="w-3 h-3 inline ms-1 text-sky-500" />
     ) : (
       <ArrowDown className="w-3 h-3 inline ms-1 text-sky-500" />
@@ -942,10 +1021,24 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
                         <tr>
                           <th className="py-2.5 px-3 text-start font-semibold">#</th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'User & Extensions' : 'نام کاربر و داخلی‌ها'}
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('displayName')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'User & Extensions' : 'نام کاربر و داخلی‌ها'}
+                              {renderSortIcon('displayName')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Department' : 'واحد سازمانی'}
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('department')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Department' : 'واحد سازمانی'}
+                              {renderSortIcon('department')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold">
                             <button
@@ -977,8 +1070,15 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
                               {renderSortIcon('inboundCalls')}
                             </button>
                           </th>
-                          <th className="py-2.5 px-3 text-end font-semibold whitespace-nowrap">
-                            {isEn ? 'Int / Ext' : 'داخلی / بیرون'}
+                          <th className="py-2.5 px-3 text-end font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('internalCalls')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Int / Ext' : 'داخلی / بیرون'}
+                              {renderSortIcon('internalCalls')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold">
                             <button
@@ -1010,8 +1110,15 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
                               {renderSortIcon('avgDurationSec')}
                             </button>
                           </th>
-                          <th className="py-2.5 px-3 text-end font-semibold whitespace-nowrap">
-                            {isEn ? 'Last Call' : 'آخرین تماس'}
+                          <th className="py-2.5 px-3 text-end font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('lastCallAt')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Last Call' : 'آخرین تماس'}
+                              {renderSortIcon('lastCallAt')}
+                            </button>
                           </th>
                         </tr>
                       </thead>
@@ -1110,25 +1217,74 @@ export const ImagicleDurationBucketModal: React.FC<ImagicleDurationBucketModalPr
                       <thead className={`border-b ${tableHeaderCls}`}>
                         <tr>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Date / Time' : 'تاریخ و زمان'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('startedAtMs')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Date / Time' : 'تاریخ و زمان'}
+                              {renderCallSortIcon('startedAtMs')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Caller' : 'تماس‌گیرنده'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('caller')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Caller' : 'تماس‌گیرنده'}
+                              {renderCallSortIcon('caller')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Callee' : 'مخاطب'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('callee')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Callee' : 'مخاطب'}
+                              {renderCallSortIcon('callee')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Direction' : 'جهت'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('direction')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Direction' : 'جهت'}
+                              {renderCallSortIcon('direction')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Scope' : 'نوع'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('scope')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Scope' : 'نوع'}
+                              {renderCallSortIcon('scope')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold">
-                            {isEn ? 'Duration' : 'مدت مکالمه'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('durationSec')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Duration' : 'مدت مکالمه'}
+                              {renderCallSortIcon('durationSec')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold">
-                            {isEn ? 'Status' : 'وضعیت'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('status')}
+                              className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                            >
+                              {isEn ? 'Status' : 'وضعیت'}
+                              {renderCallSortIcon('status')}
+                            </button>
                           </th>
                         </tr>
                       </thead>

@@ -6,6 +6,7 @@ import type {
   ImagicleDurationBucketDetailPayload,
   ImagicleDurationBucketKey,
   ImagicleDurationBucketUserRow,
+  ImagicleExternalNumberDetailPayload,
   ImagicleExternalNumberStat,
   ImagicleHourBucketDetailPayload,
   ImagicleHourlyPoint,
@@ -1088,3 +1089,106 @@ export function computeHourBucketDetailClient(
     ...tzFields,
   };
 }
+
+export function computeExternalNumberDetailClient(
+  filteredSnapshot: ImagicleOverviewSnapshot,
+  externalNumber: string,
+  filters?: Partial<ImagicleClientFilters>
+): ImagicleExternalNumberDetailPayload {
+  const targetNum = String(externalNumber || '').trim();
+  const targetLower = targetNum.toLowerCase();
+  const tzFields = {
+    serverTimeZone: filteredSnapshot.serverTimeZone,
+    serverUtcOffsetMinutes: filteredSnapshot.serverUtcOffsetMinutes,
+    serverTimeZoneLabel: filteredSnapshot.serverTimeZoneLabel,
+  };
+
+  const matchedExternalStat = (filteredSnapshot.topExternalNumbers || []).find(
+    (item) => String(item.number || '').trim().toLowerCase() === targetLower
+  );
+
+  if (filteredSnapshot.isSummaryOnly && filteredSnapshot.recentCalls.length === 0) {
+    return {
+      externalNumber: targetNum,
+      externalLabel: matchedExternalStat?.label || '',
+      isSummaryOnly: true,
+      totalMatchingCalls: 0,
+      totalOrgCallsInScope: filteredSnapshot.summary.totalCalls,
+      pctOfCalls: 0,
+      outboundCalls: 0,
+      inboundCalls: 0,
+      answeredCalls: 0,
+      missedCalls: 0,
+      internalCalls: 0,
+      externalCalls: 0,
+      totalDurationSec: 0,
+      avgDurationSec: 0,
+      maxDurationSec: 0,
+      totalCost: 0,
+      firstCallAt: null,
+      lastCallAt: null,
+      uniqueUsersCount: 0,
+      users: [],
+      calls: [],
+      ...tzFields,
+    };
+  }
+
+  const matchingCalls = filteredSnapshot.recentCalls.filter((call) => {
+    if (call.scope !== 'external') return false;
+    const extPartyNum = (call.direction === 'outbound' ? call.calleeNumber : call.callerNumber || '').trim().toLowerCase();
+    if (extPartyNum === targetLower) return true;
+    return (
+      String(call.callerNumber || '').trim().toLowerCase() === targetLower ||
+      String(call.calleeNumber || '').trim().toLowerCase() === targetLower
+    );
+  });
+
+  let outboundCalls = 0;
+  let inboundCalls = 0;
+  let totalCost = 0;
+  let firstCallMs = Infinity;
+  let firstCallAt: string | null = null;
+  let lastCallMs = -Infinity;
+  let lastCallAt: string | null = null;
+  let resolvedLabel = matchedExternalStat?.label || '';
+
+  for (const call of matchingCalls) {
+    if (call.direction === 'outbound') {
+      outboundCalls += 1;
+      if (!resolvedLabel && call.calleeName && call.calleeName.trim().toLowerCase() !== targetLower) {
+        resolvedLabel = call.calleeName.trim();
+      }
+    } else {
+      inboundCalls += 1;
+      if (!resolvedLabel && call.callerName && call.callerName.trim().toLowerCase() !== targetLower) {
+        resolvedLabel = call.callerName.trim();
+      }
+    }
+    totalCost += Number(call.cost || 0);
+    const ms = call.startedAtMs || Date.parse(call.startedAt);
+    if (Number.isFinite(ms)) {
+      if (ms < firstCallMs) {
+        firstCallMs = ms;
+        firstCallAt = call.startedAt;
+      }
+      if (ms > lastCallMs) {
+        lastCallMs = ms;
+        lastCallAt = call.startedAt;
+      }
+    }
+  }
+
+  return {
+    externalNumber: targetNum,
+    externalLabel: resolvedLabel,
+    outboundCalls,
+    inboundCalls,
+    totalCost: Math.round(totalCost * 100) / 100,
+    firstCallAt,
+    lastCallAt,
+    ...summarizeImagicleCallSliceClient(filteredSnapshot, matchingCalls, filters),
+    ...tzFields,
+  };
+}
+

@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.620.1';
+export const APP_VERSION = '1.621.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.621.0',
+    releaseDate: '2026-12-14',
+    type: 'minor',
+    title: 'پنجره جزئیات تماس‌های شماره‌های بیرون سازمان و مرتب‌سازی روی سرستون تمام جداول VOIP Imagicle',
+    title_en: 'External Number Call Drill-Down Modal & Full Column-Header Sorting Across VOIP Imagicle Tables',
+    changes: [
+      'افزودن پنجره تخصصی تحلیل و جزئیات تماس برای «پرتکرارترین شماره‌های بیرون سازمان» با کلیک روی هر شماره، شامل لیست کامل نفرات و کاربران مرتبط درون سازمان (نام، داخلی‌ها، نام کاربری و واحد سازمانی)، آمار تماس‌های خروجی/ورودی/پاسخ/بی‌پاسخ، مجموع و میانگین/بازه زمان مکالمه، تاریخ اولین و آخرین تماس، سوئیچر سریع بین شماره‌های خارجی، جستجو، پرش مستقیم به گزارش ۳۶۰ درجه کاربر و خروجی CSV/HTML/PDF.',
+      'افزودن سرویس بک‌اند `GET /api/voip/imagicle/external-number-calls` و محاسبه سریع سمت کلاینت برای نمایش فوری تاریخچه کامل مکالمات هر شماره خارجی با پشتیبانی از تمام فیلترهای فعال داشبورد.',
+      'افزودن قابلیت مرتب‌سازی صعودی/نزولی با کلیک روی عنوان سرستون‌ها همراه با آیکون جهت‌نما در تمام جداول اصلی صفحه VOIP Imagicle شامل «نفرات و جزئیات تماس‌ها» (هر دو تب نفرات و ریز مکالمات)، «رتبه‌بندی عملکرد کاربران»، «رتبه‌بندی عملکرد واحدهای سازمانی»، «گزارش تماس‌ها بر اساس واحد سازمانی»، «پرتکرارترین شماره‌های بیرون سازمان»، «فهرست کامل کاربران و داخلی‌ها» و «ریز مکالمات اخیر».',
+    ],
+    changes_en: [
+      'Added an interactive drill-down modal for "Most Contacted External Numbers" on row click, displaying all involved organization personnel (full name, extensions, username, department), outbound/inbound/answered/missed metrics, total/average/min-max talk durations, first/last contact timestamps, quick external number switcher, live search, 360° user profile jump, and CSV/HTML/PDF export.',
+      'Implemented backend endpoint `GET /api/voip/imagicle/external-number-calls` paired with instant client-side aggregation when full CDR data is cached locally, honoring all active dashboard filters.',
+      'Enabled ascending/descending column-header sorting with visual direction indicators across all VOIP Imagicle tables: Duration Bucket Personnel & Call Details modal (both tabs), User Performance Leaderboards, Department Performance Leaderboards, Department Analytics, Top External Numbers, Organization Users & Extensions Directory, and Detailed Call Records.',
+    ],
+  },
   {
     version: '1.620.1',
     releaseDate: '2026-12-14',
