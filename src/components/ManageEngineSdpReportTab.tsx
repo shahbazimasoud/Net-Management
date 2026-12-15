@@ -39,6 +39,7 @@ import {
   SdpNamedOption,
   SdpReportDateFacetsPayload,
   SdpReportDraftConfig,
+  SdpReportStatusColumn,
   SdpReportTechnicianMetric,
   SdpReportTicketMetric,
   SdpTicketsReportPayload,
@@ -514,6 +515,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   const [ticketsSortDir, setTicketsSortDir] = useState<'asc' | 'desc'>('desc');
   const [ticketsPageSize, setTicketsPageSize] = useState<number>(50);
   const [ticketsPage, setTicketsPage] = useState<number>(1);
+  const [showZeroStatusCols, setShowZeroStatusCols] = useState<boolean>(true);
 
   useEffect(() => {
     setSurveyReportIdDraft(surveyQueryReportId);
@@ -2782,6 +2784,91 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
             const weightedAvgCloseHr =
               sumClosedResCnt > 0 ? r3(sumTotalResMs / sumClosedResCnt / 3_600_000) : 0;
 
+            // Build dynamic columns for all existing statuses and aggregate duration per status across displayed technicians
+            const allStatusCols: SdpReportStatusColumn[] = (() => {
+              if (Array.isArray(report.statusColumns) && report.statusColumns.length > 0) {
+                return report.statusColumns;
+              }
+              const seen = new Map<string, SdpReportStatusColumn>();
+              for (const row of breakdownRows) {
+                for (const [stName, durMs] of Object.entries(row.statusDurationsMs || {})) {
+                  const prev = seen.get(stName);
+                  const ms = Math.max(0, Number(durMs) || 0);
+                  if (prev) {
+                    prev.totalDurationMs += ms;
+                    prev.totalDurationMinutes = r2(prev.totalDurationMs / 60_000);
+                  } else {
+                    seen.set(stName, {
+                      name: stName,
+                      bucket: 'other',
+                      totalDurationMs: ms,
+                      totalDurationMinutes: r2(ms / 60_000),
+                      ticketCount: 0,
+                    });
+                  }
+                }
+              }
+              return Array.from(seen.values()).sort(
+                (a, b) => b.totalDurationMs - a.totalDurationMs || a.name.localeCompare(b.name)
+              );
+            })();
+
+            const sumStatusMsByName: Record<string, number> = {};
+            for (const st of allStatusCols) {
+              sumStatusMsByName[st.name] = 0;
+            }
+            for (const row of breakdownRows) {
+              for (const st of allStatusCols) {
+                const ms =
+                  row.statusDurationsMs?.[st.name] ??
+                  Math.round((row.statusDurationsMinutes?.[st.name] ?? 0) * 60_000);
+                if (ms > 0) {
+                  sumStatusMsByName[st.name] = (sumStatusMsByName[st.name] || 0) + ms;
+                }
+              }
+            }
+            const nonZeroStatusColCount = allStatusCols.filter(
+              (st) => (sumStatusMsByName[st.name] || 0) > 0
+            ).length;
+            const zeroStatusColCount = allStatusCols.length - nonZeroStatusColCount;
+            const visibleStatusCols =
+              showZeroStatusCols || nonZeroStatusColCount === 0
+                ? allStatusCols
+                : allStatusCols.filter((st) => (sumStatusMsByName[st.name] || 0) > 0);
+
+            const statusBucketDotCls = (bucket: SdpReportStatusColumn['bucket']) => {
+              switch (bucket) {
+                case 'on_hold':
+                  return 'bg-amber-500';
+                case 'in_progress':
+                  return 'bg-violet-500';
+                case 'open':
+                  return 'bg-sky-500';
+                case 'resolved':
+                  return 'bg-teal-500';
+                case 'closed':
+                  return 'bg-emerald-500';
+                default:
+                  return 'bg-fuchsia-500';
+              }
+            };
+            const statusBucketTextCls = (bucket: SdpReportStatusColumn['bucket']) => {
+              switch (bucket) {
+                case 'on_hold':
+                  return 'text-amber-600 dark:text-amber-400';
+                case 'in_progress':
+                  return 'text-violet-600 dark:text-violet-400';
+                case 'open':
+                  return 'text-sky-600 dark:text-sky-400';
+                case 'resolved':
+                  return 'text-teal-600 dark:text-teal-400';
+                case 'closed':
+                  return 'text-emerald-600 dark:text-emerald-400';
+                default:
+                  return 'text-fuchsia-600 dark:text-fuchsia-400';
+              }
+            };
+
             return (
               <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
                 <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -2789,35 +2876,70 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     <Timer className="w-4 h-4 text-teal-500 shrink-0" />
                     <span className={`font-bold ${textPrimary}`}>
                       {isEn
-                        ? 'Technician Referrals, Spent Time & On-Hold Duration Breakdown'
-                        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}
+                        ? 'Technician Referrals, Spent Time, On-Hold & Per-Status Duration Breakdown'
+                        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold، میانگین زمانی و مدت زمان هر وضعیت کارشناسان'}
                     </span>
                     <FieldInfoTooltip
                       title={
                         isEn
-                          ? 'Technician Time, Hold & Weighted Closure'
-                          : 'محاسبه زمان صرف‌شده، Hold و میانگین وزنی بستن درخواست'
+                          ? 'Technician Time, Hold, Close Average & Status Durations'
+                          : 'محاسبه زمان صرف‌شده، Hold، بستن درخواست و زمان ماندگاری در هر وضعیت'
                       }
                       whatIsIt={
                         isEn
-                          ? 'Displays per-technician unique-ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, per-ticket averages (min/hr/day), "Avg Technician Time (min)" = (Total Spent Minutes + Total Hold Minutes) ÷ Unique Activity Tickets, and each technician’s weighted contribution to closed-request duration in hours strictly from ManageEngine ServiceDesk Plus ticket data.'
-                          : 'تعداد ارجاعات (بر اساس تیکت‌های منحصربه‌فردی که کارشناس روی آن‌ها فعالیت داشته)، مجموع و میانگین دقایق صرف‌شده، دقایق Hold، «میانگین زمان کارشناسان (دقیقه)» = (مجموع دقایق صرف‌شده + مجموع دقایق Hold) ÷ تعداد ارجاعات (محاسبه‌شده به‌صورت مستقل برای هر کارشناس)، میانگین ساعات/روز کل و «میانگین وزنی بستن درخواست (ساعت)» را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
+                          ? 'Displays per-technician unique-ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, per-ticket averages (min/hr/day), Avg Close Time (hr), Weighted Avg Close (hr), "Avg Technician Time (min)" = (Total Spent + Total Hold) ÷ Referrals, plus dynamic columns for every existing SDP status showing the exact cumulative time (minutes & hours) each technician’s tickets spent in that status from chronological ticket history.'
+                          : 'تعداد ارجاعات (بر اساس تیکت‌های منحصربه‌فرد)، مجموع و میانگین دقایق صرف‌شده، دقایق Hold، «میانگین زمان بستن درخواست (ساعت)»، «میانگین وزنی بستن درخواست (ساعت)»، «میانگین زمان کارشناسان (دقیقه)» = (مجموع دقایق صرف‌شده + مجموع دقایق Hold) ÷ تعداد ارجاعات، و همچنین ستون‌های پویا به ازای تمام وضعیت‌های موجود در SDP برای نمایش مجموع زمان (دقیقه و ساعت) که تیکت‌های هر کارشناس روی هر وضعیت قرار داشته‌اند را از تاریخچه واقعی تغییرات وضعیت محاسبه و نمایش می‌دهد.'
                       }
                       whyNeeded={
                         isEn
-                          ? 'Distinguishes active working time from on-hold waiting time, prevents double-counting tickets with multiple worklogs or evaluations, and ensures technicians with higher closed volume carry accurate weight in the overall closing-time average.'
-                          : 'زمان واقعی کار را از زمان انتظار (Hold) تفکیک کرده، از شمارش تکراری تیکت‌ها بر اساس تعداد ثبت زمان یا ارزیابی جلوگیری می‌کند و عملکرد زمانی هر کارشناس را به‌صورت مستقل و دقیق نشان می‌دهد.'
+                          ? 'Distinguishes active working time from on-hold waiting time, pinpoints which exact ticket statuses accumulate bottlenecks for each technician, and prevents double-counting tickets.'
+                          : 'زمان واقعی کار را از زمان توقف تفکیک می‌کند و به‌دقت مشخص می‌سازد تیکت‌های هر کارشناس بیشترین زمان را در کدام وضعیت‌ها (مانند در انتظار کاربر، تعلیق، در حال بررسی و...) سپری کرده‌اند.'
                       }
                       example={
                         isEn
-                          ? 'Example: Tech A had activity on 10 unique tickets with 180 min spent and 60 min hold => Avg Technician Time = (180 + 60) ÷ 10 = 24.00 min.'
-                          : 'مثال: کارشناس A روی ۱۰ تیکت منحصربه‌فرد فعالیت داشته و ۱۸۰ دقیقه صرف‌شده و ۶۰ دقیقه Hold ثبت شده است ← میانگین زمان کارشناسان = (۱۸۰ + ۶۰) ÷ ۱۰ = ۲۴٫۰۰ دقیقه.'
+                          ? 'Example: Tech A’s tickets stayed 120 min in Open, 95 min in In Progress, and 240 min in On Hold => each status column displays its exact cumulative minutes & hours.'
+                          : 'مثال: اگر تیکت‌های کارشناس A مجموعاً ۱۲۰ دقیقه در وضعیت Open، ۹۵ دقیقه در In Progress و ۲۴۰ دقیقه در On Hold بوده باشند، هر ستون وضعیت دقیقاً زمان همان وضعیت را به دقیقه و ساعت نمایش می‌دهد.'
                       }
                       isEn={isEn}
                       isLightMode={isLightMode}
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {allStatusCols.length > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded border font-medium ${
+                          isLightMode
+                            ? 'bg-violet-50 border-violet-200 text-violet-700'
+                            : 'bg-violet-500/15 border-violet-500/35 text-violet-300'
+                        }`}
+                      >
+                        {fmt(visibleStatusCols.length)}{' '}
+                        {isEn
+                          ? visibleStatusCols.length === 1
+                            ? 'status column'
+                            : 'status columns'
+                          : 'ستون وضعیت'}
+                      </span>
+                    )}
+                    {zeroStatusColCount > 0 && nonZeroStatusColCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowZeroStatusCols((prev) => !prev)}
+                        className={`px-2 py-0.5 rounded border font-medium transition-colors ${
+                          isLightMode
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {showZeroStatusCols
+                          ? isEn
+                            ? `Hide ${fmt(zeroStatusColCount)} zero-time statuses`
+                            : `مخفی‌کردن ${fmt(zeroStatusColCount)} وضعیت بدون زمان`
+                          : isEn
+                          ? `Show all ${fmt(allStatusCols.length)} statuses`
+                          : `نمایش همه ${fmt(allStatusCols.length)} وضعیت`}
+                      </button>
+                    )}
                     <span
                       className={`px-2 py-0.5 rounded border font-medium ${
                         report.selectedTechnicians.length > 0
@@ -2892,6 +3014,34 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono text-cyan-600 dark:text-cyan-400">
                           {isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}
                         </th>
+                        {visibleStatusCols.map((st, stIdx) => (
+                          <th
+                            key={`th-st-${st.name}`}
+                            className={`py-2.5 px-3 text-end whitespace-nowrap font-sans ${
+                              stIdx === 0
+                                ? isLightMode
+                                  ? 'border-s-2 border-slate-300'
+                                  : 'border-s-2 border-slate-700'
+                                : ''
+                            } ${statusBucketTextCls(st.bucket)}`}
+                            title={
+                              isEn
+                                ? `Total time technician's tickets stayed in "${st.name}" (minutes)`
+                                : `مجموع زمانی که تیکت‌های کارشناس در وضعیت «${st.name}» قرار داشته‌اند (دقیقه)`
+                            }
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBucketDotCls(
+                                  st.bucket
+                                )}`}
+                              />
+                              <span>
+                                {isEn ? `${st.name} (min)` : `زمان «${st.name}» (دقیقه)`}
+                              </span>
+                            </span>
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
@@ -2992,12 +3142,57 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                             >
                               {refCount > 0 ? fmt(avgTechMin, 2) : '—'}
                             </td>
+                            {visibleStatusCols.map((st, stIdx) => {
+                              const stMs =
+                                t.statusDurationsMs?.[st.name] ??
+                                Math.round((t.statusDurationsMinutes?.[st.name] ?? 0) * 60_000);
+                              const stMin =
+                                typeof t.statusDurationsMinutes?.[st.name] === 'number'
+                                  ? t.statusDurationsMinutes[st.name]
+                                  : r2(stMs / 60_000);
+                              const stHr = r2(stMs / 3_600_000);
+                              return (
+                                <td
+                                  key={`td-st-${t.technicianId}-${st.name}`}
+                                  className={`py-2.5 px-3 text-end whitespace-nowrap ${
+                                    stIdx === 0
+                                      ? isLightMode
+                                        ? 'border-s-2 border-slate-200'
+                                        : 'border-s-2 border-slate-800'
+                                      : ''
+                                  }`}
+                                  title={
+                                    stMs > 0
+                                      ? isEn
+                                        ? `${st.name}: ${fmt(stMin, 2)} min (${fmt(stHr, 2)} hr)`
+                                        : `وضعیت «${st.name}»: ${fmt(stMin, 2)} دقیقه (${fmt(stHr, 2)} ساعت)`
+                                      : undefined
+                                  }
+                                >
+                                  {stMs > 0 ? (
+                                    <>
+                                      <div className={`font-semibold ${statusBucketTextCls(st.bucket)}`}>
+                                        {fmt(stMin, 2)}
+                                      </div>
+                                      <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                        {fmt(stHr, 2)} {isEn ? 'hr' : 'س'}
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <span className={textMuted}>—</span>
+                                  )}
+                                </td>
+                              );
+                            })}
                           </tr>
                         );
                       })}
                       {breakdownRows.length === 0 && (
                         <tr>
-                          <td colSpan={14} className={`py-8 text-center font-sans ${textMuted}`}>
+                          <td
+                            colSpan={14 + visibleStatusCols.length}
+                            className={`py-8 text-center font-sans ${textMuted}`}
+                          >
                             {isEn
                               ? 'No technicians matched the active filter criteria.'
                               : 'کارشناسی برای نمایش در این فیلتر یافت نشد.'}
@@ -3054,6 +3249,36 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                           <td className="py-2.5 px-3 text-end text-cyan-600 dark:text-cyan-400">
                             {sumReferrals > 0 ? fmt(avgTotalMin, 2) : '—'}
                           </td>
+                          {visibleStatusCols.map((st, stIdx) => {
+                            const totStMs = sumStatusMsByName[st.name] || 0;
+                            const totStMin = r2(totStMs / 60_000);
+                            const totStHr = r2(totStMs / 3_600_000);
+                            return (
+                              <td
+                                key={`tf-st-${st.name}`}
+                                className={`py-2.5 px-3 text-end whitespace-nowrap ${
+                                  stIdx === 0
+                                    ? isLightMode
+                                      ? 'border-s-2 border-slate-300'
+                                      : 'border-s-2 border-slate-700'
+                                    : ''
+                                }`}
+                              >
+                                {totStMs > 0 ? (
+                                  <>
+                                    <div className={statusBucketTextCls(st.bucket)}>
+                                      {fmt(totStMin, 2)}
+                                    </div>
+                                    <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                      {fmt(totStHr, 2)} {isEn ? 'hr' : 'س'}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <span className={textMuted}>—</span>
+                                )}
+                              </td>
+                            );
+                          })}
                         </tr>
                       </tfoot>
                     )}

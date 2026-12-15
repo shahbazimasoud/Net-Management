@@ -11148,6 +11148,7 @@ export interface SdpReportTicketMetric {
   effectiveTimeSpentMs: number;
   spentTimeMs: number;
   totalCombinedTimeMs: number;
+  statusDurationsMs?: Record<string, number>;
   isReopened: boolean;
   reopenedCount: number;
   tags: string[];
@@ -11223,6 +11224,8 @@ export interface SdpReportTechnicianMetric {
   closedWithResolutionCount: number;
   totalResolutionMs: number;
   avgCloseHours: number;
+  statusDurationsMs?: Record<string, number>;
+  statusDurationsMinutes?: Record<string, number>;
   ticketsWithWorklogCount: number;
   selfLoggedDistinctTicketsCount?: number;
   worklogCoveragePct: number;
@@ -11247,6 +11250,14 @@ export interface SdpReportTagMetric {
   resolvedCount: number;
   ticketIds: string[];
   topTechnicians: Array<{ technicianName: string; count: number }>;
+}
+
+export interface SdpReportStatusColumn {
+  name: string;
+  bucket: SdpStatusBucket;
+  totalDurationMs: number;
+  totalDurationMinutes: number;
+  ticketCount: number;
 }
 
 export interface SdpReportDraftConfig {
@@ -11372,6 +11383,7 @@ export interface SdpTicketsReportPayload {
   monthlySeries: SdpReportMonthBucket[];
   technicianMetrics: SdpReportTechnicianMetric[];
   selectedTechnicianMetrics: SdpReportTechnicianMetric[];
+  statusColumns?: SdpReportStatusColumn[];
   tagMetrics: SdpReportTagMetric[];
   topTimeConsumingTickets: SdpReportTicketMetric[];
   reopenedTickets: SdpReportTicketMetric[];

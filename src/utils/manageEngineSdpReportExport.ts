@@ -1,5 +1,6 @@
 import {
   ManageEngineSdpDateRangePreset,
+  SdpReportStatusColumn,
   SdpReportTechnicianMetric,
   SdpReportTicketMetric,
   SdpTicketsReportPayload,
@@ -322,6 +323,36 @@ export function buildSdpTicketsReportHtml(
         : 0;
     return { closedCnt, totalResMs, avgCloseHr };
   };
+  const exportStatusCols: SdpReportStatusColumn[] = (() => {
+    if (Array.isArray(report.statusColumns) && report.statusColumns.length > 0) {
+      return report.statusColumns;
+    }
+    const seen = new Map<string, SdpReportStatusColumn>();
+    for (const row of timeHoldRows) {
+      for (const [stName, durMs] of Object.entries(row.statusDurationsMs || {})) {
+        const ms = Math.max(0, Number(durMs) || 0);
+        const prev = seen.get(stName);
+        if (prev) {
+          prev.totalDurationMs += ms;
+          prev.totalDurationMinutes = Math.round((prev.totalDurationMs / 60_000) * 100) / 100;
+        } else {
+          seen.set(stName, {
+            name: stName,
+            bucket: 'other',
+            totalDurationMs: ms,
+            totalDurationMinutes: Math.round((ms / 60_000) * 100) / 100,
+            ticketCount: 0,
+          });
+        }
+      }
+    }
+    return Array.from(seen.values()).sort(
+      (a, b) => b.totalDurationMs - a.totalDurationMs || a.name.localeCompare(b.name)
+    );
+  })();
+  const thStatusSumMs: Record<string, number> = {};
+  for (const st of exportStatusCols) thStatusSumMs[st.name] = 0;
+
   const thSum = timeHoldRows.reduce(
     (acc, t) => {
       const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
@@ -335,6 +366,12 @@ export function buildSdpTicketsReportHtml(
       acc.totalMs += totMs;
       acc.closedCnt += closedCnt;
       acc.totalResMs += totalResMs;
+      for (const st of exportStatusCols) {
+        const stMs =
+          t.statusDurationsMs?.[st.name] ??
+          Math.round((t.statusDurationsMinutes?.[st.name] ?? 0) * 60_000);
+        if (stMs > 0) thStatusSumMs[st.name] = (thStatusSumMs[st.name] || 0) + stMs;
+      }
       return acc;
     },
     { refs: 0, spentMs: 0, holdMs: 0, totalMs: 0, closedCnt: 0, totalResMs: 0 }
@@ -347,6 +384,20 @@ export function buildSdpTicketsReportHtml(
     const avgTechMin = getAvgTechMinVal(t);
     const { closedCnt, totalResMs, avgCloseHr } = getClosedResStats(t);
     const weightedCloseHr = thSum.closedCnt > 0 ? totalResMs / thSum.closedCnt / 3_600_000 : 0;
+    const statusCellsHtml = exportStatusCols
+      .map((st) => {
+        const stMs =
+          t.statusDurationsMs?.[st.name] ??
+          Math.round((t.statusDurationsMinutes?.[st.name] ?? 0) * 60_000);
+        if (stMs <= 0) return '<td class="num muted">—</td>';
+        const stMin =
+          typeof t.statusDurationsMinutes?.[st.name] === 'number'
+            ? t.statusDurationsMinutes[st.name]
+            : Math.round((stMs / 60_000) * 100) / 100;
+        const stHr = Math.round((stMs / 3_600_000) * 100) / 100;
+        return `<td class="num"><strong>${fmtNum(stMin, isEn, 2)}</strong><span class="sub-muted">${fmtNum(stHr, isEn, 2)}${isEn ? 'h' : ' س'}</span></td>`;
+      })
+      .join('');
     return `
       <tr>
         <td class="name-cell"><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
@@ -363,6 +414,7 @@ export function buildSdpTicketsReportHtml(
         <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(avgCloseHr, isEn, 2)}</strong>` : '—'}</td>
         <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong><span class="sub-muted">${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)}</span>` : '—'}</td>
         <td class="num"><strong>${avgTechMin !== null ? fmtNum(avgTechMin, isEn, 2) : '—'}</strong></td>
+        ${statusCellsHtml}
       </tr>
     `;
   };
@@ -824,7 +876,7 @@ export function buildSdpTicketsReportHtml(
     ${
       includeSection('time_hold')
         ? `<div class="section">
-      <h2>${isEn ? 'Technician Referrals, Spent Time & On-Hold Breakdown' : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان'}</h2>
+      <h2>${isEn ? 'Technician Referrals, Spent Time, On-Hold & Per-Status Duration Breakdown' : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold، میانگین زمانی و مدت زمان هر وضعیت کارشناسان'}</h2>
       <div class="table-wrap">
         <table class="compact-table">
           <thead>
@@ -843,6 +895,14 @@ export function buildSdpTicketsReportHtml(
               <th class="num">${isEn ? 'Avg Close Time (hr)' : 'میانگین زمان بستن درخواست (ساعت)'}</th>
               <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
               <th class="num">${isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}</th>
+              ${exportStatusCols
+                .map(
+                  (st) =>
+                    `<th class="num">${escapeHtml(
+                      isEn ? `${st.name} (min)` : `زمان «${st.name}» (دقیقه)`
+                    )}</th>`
+                )
+                .join('')}
             </tr>
           </thead>
           <tbody>
@@ -866,6 +926,13 @@ export function buildSdpTicketsReportHtml(
                     <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 2) : '—'}</td>
                     <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
                     <td class="num">${thSum.refs > 0 ? fmtNum(thSum.totalMs / thSum.refs / 60000, isEn, 2) : '—'}</td>
+                    ${exportStatusCols
+                      .map((st) => {
+                        const totStMs = thStatusSumMs[st.name] || 0;
+                        if (totStMs <= 0) return '<td class="num muted">—</td>';
+                        return `<td class="num">${fmtNum(totStMs / 60000, isEn, 2)}<span class="sub-muted">${fmtNum(totStMs / 3600000, isEn, 2)}${isEn ? 'h' : ' س'}</span></td>`;
+                      })
+                      .join('')}
                   </tr>
                 </tfoot>`
               : ''
@@ -1305,11 +1372,41 @@ export function downloadSdpTicketsReportCsv(
     const totalClosedSum = csvTimeHoldRows.reduce((s, t) => s + csvClosedCnt(t), 0);
     const totalResMsSum = csvTimeHoldRows.reduce((s, t) => s + csvTotalResMs(t), 0);
 
+    const csvStatusCols: SdpReportStatusColumn[] = (() => {
+      if (Array.isArray(report.statusColumns) && report.statusColumns.length > 0) {
+        return report.statusColumns;
+      }
+      const seen = new Map<string, SdpReportStatusColumn>();
+      for (const row of csvTimeHoldRows) {
+        for (const [stName, durMs] of Object.entries(row.statusDurationsMs || {})) {
+          const ms = Math.max(0, Number(durMs) || 0);
+          const prev = seen.get(stName);
+          if (prev) {
+            prev.totalDurationMs += ms;
+            prev.totalDurationMinutes = Math.round((prev.totalDurationMs / 60_000) * 100) / 100;
+          } else {
+            seen.set(stName, {
+              name: stName,
+              bucket: 'other',
+              totalDurationMs: ms,
+              totalDurationMinutes: Math.round((ms / 60_000) * 100) / 100,
+              ticketCount: 0,
+            });
+          }
+        }
+      }
+      return Array.from(seen.values()).sort(
+        (a, b) => b.totalDurationMs - a.totalDurationMs || a.name.localeCompare(b.name)
+      );
+    })();
+    const csvStatusSumMs: Record<string, number> = {};
+    for (const st of csvStatusCols) csvStatusSumMs[st.name] = 0;
+
     rows.push([]);
     rows.push([
       isEn
-        ? 'Technician Referrals, Spent Time & On-Hold Duration Breakdown'
-        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان',
+        ? 'Technician Referrals, Spent Time, On-Hold & Per-Status Duration Breakdown'
+        : 'جدول ارجاعات، دقایق صرف‌شده، دقایق Hold، میانگین زمانی و مدت زمان هر وضعیت کارشناسان',
     ]);
     rows.push([
       isEn ? 'Technician Name' : 'اسم کارشناس',
@@ -1326,6 +1423,9 @@ export function downloadSdpTicketsReportCsv(
       isEn ? 'Avg Close Time (hr)' : 'میانگین زمان بستن درخواست (ساعت)',
       isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)',
       isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)',
+      ...csvStatusCols.map((st) =>
+        isEn ? `${st.name} (min)` : `زمان «${st.name}» (دقیقه)`
+      ),
     ]);
     for (const t of csvTimeHoldRows) {
       const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
@@ -1356,6 +1456,17 @@ export function downloadSdpTicketsReportCsv(
         totalClosedSum > 0
           ? Math.round((csvTotalResMs(t) / totalClosedSum / 3_600_000) * 1000) / 1000
           : 0;
+      const statusMinVals = csvStatusCols.map((st) => {
+        const stMs =
+          t.statusDurationsMs?.[st.name] ??
+          Math.round((t.statusDurationsMinutes?.[st.name] ?? 0) * 60_000);
+        if (stMs > 0) csvStatusSumMs[st.name] = (csvStatusSumMs[st.name] || 0) + stMs;
+        const stMin =
+          typeof t.statusDurationsMinutes?.[st.name] === 'number'
+            ? t.statusDurationsMinutes[st.name]
+            : Math.round((stMs / 60_000) * 100) / 100;
+        return String(stMs > 0 ? stMin : 0);
+      });
       rows.push([
         t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName,
         t.department && t.department !== '-' ? t.department : '—',
@@ -1371,6 +1482,7 @@ export function downloadSdpTicketsReportCsv(
         String(closedCntRow > 0 ? avgCloseHrRow : 0),
         String(weightedCloseHr),
         String(refCnt > 0 ? avgTechMin : 0),
+        ...statusMinVals,
       ]);
     }
     const sumRefsCsv = csvTimeHoldRows.reduce(
@@ -1403,6 +1515,7 @@ export function downloadSdpTicketsReportCsv(
       String(totalClosedSum > 0 ? r2(totalResMsSum / totalClosedSum / 3_600_000) : 0),
       String(totalClosedSum > 0 ? r3(totalResMsSum / totalClosedSum / 3_600_000) : 0),
       String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 60_000) : 0),
+      ...csvStatusCols.map((st) => String(r2((csvStatusSumMs[st.name] || 0) / 60_000))),
     ]);
   }
 

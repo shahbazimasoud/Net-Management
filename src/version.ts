@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.624.0';
+export const APP_VERSION = '1.625.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.625.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'افزودن ستون‌های پویای مدت زمان هر وضعیت برای کارشناسان در گزارشات ManageEngine SDP',
+    title_en: 'Added Dynamic Per-Status Duration Columns per Technician in ManageEngine SDP Reports',
+    changes: [
+      'محاسبه دقیق مدت زمان ماندگاری تیکت‌های هر کارشناس در تک‌تک وضعیت‌های موجود در ManageEngine ServiceDesk Plus از تاریخچه زمانی تغییرات وضعیت (به دقیقه و ساعت) و ارسال فهرست وضعیت‌های موجود (`statusColumns`) همراه با جزئیات هر کارشناس.',
+      'افزودن ستون‌های پویای هر وضعیت همراه با نشانگر رنگی، ردیف جمع کل، دکمه اختیاری مخفی/نمایش وضعیت‌های بدون زمان، و پشتیبانی کامل در خروجی‌های HTML/PDF و CSV.',
+    ],
+    changes_en: [
+      'Computed exact cumulative time spent by each technician’s tickets across every existing ManageEngine ServiceDesk Plus status from chronological status-change history (in minutes and hours) and exposed `statusColumns` plus per-technician status durations.',
+      'Added dynamic color-coded per-status duration columns with footer totals, an optional toggle to hide/show zero-time statuses, and full HTML/PDF and CSV export parity.',
+    ],
+  },
   {
     version: '1.624.0',
     releaseDate: '2026-12-15',

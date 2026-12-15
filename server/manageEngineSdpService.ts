@@ -39,6 +39,7 @@ import type {
   SdpReportDateFacetsPayload,
   SdpReportHourBucket,
   SdpReportMonthBucket,
+  SdpReportStatusColumn,
   SdpReportTagMetric,
   SdpReportTechnicianMetric,
   SdpReportTicketMetric,
@@ -408,6 +409,7 @@ const reportTicketEnrichCache = new Map<
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
     onHoldTimeMs?: number | null;
+    statusDurationsMs?: Record<string, number>;
     worklogEntriesCount: number;
     worklogTimeMs: number;
     worklogsByTech: Array<{ techName: string; techId: string; entries: number; durationMs: number }>;
@@ -11054,6 +11056,167 @@ export function computeOnHoldDurationFromHistory(
   return { holdMs, sawHoldTransition };
 }
 
+function normalizeStatusIdentityKey(name: string): string {
+  return String(name || '')
+    .trim()
+    .replace(/[\u064A\u0649]/g, '\u06CC')
+    .replace(/\u0643/g, '\u06A9')
+    .replace(/\u200C/g, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isSentinelStatusValue(label: string): boolean {
+  const clean = String(label || '').trim().toLowerCase();
+  return (
+    !clean ||
+    clean === '-' ||
+    clean === '—' ||
+    clean === 'none' ||
+    clean === 'null' ||
+    clean === 'undefined' ||
+    clean === 'n/a'
+  );
+}
+
+function isTicketStatusHistoryField(field: string): boolean {
+  const f = String(field || '').trim().toLowerCase();
+  if (!f) return false;
+  if (/(approval|sla|task|worklog|survey|notification|email|mail|تایید|تأیید|نظرسنجی)/i.test(f)) {
+    return false;
+  }
+  return (
+    /^(request[\s._-]*)?(status|state)(\.name)?$|^status[\s._-]*name$|^وضعیت(\s*درخواست|\s*تیکت)?$/i.test(
+      f
+    ) ||
+    (/(status|state|وضعیت)/i.test(f) &&
+      !/(sub|child|parent|asset|ci|service|problem|change)/i.test(f))
+  );
+}
+
+export function computeStatusDurationsFromHistory(
+  parsedHist: Array<{
+    ms: number | null;
+    operation: string;
+    textSummary?: string;
+    changes: Array<{ field: string; oldValue: string; newValue: string }>;
+  }>,
+  ticketCreatedAtMs: number | null,
+  currentStatusName: string,
+  isCurrentClosed: boolean,
+  resolvedAtMs: number | null,
+  completedAtMs: number | null,
+  fallbackEndMs: number | null,
+  nowMs = Date.now()
+): { durationsMs: Record<string, number>; sawStatusTransition: boolean } {
+  const durationsByKey = new Map<string, { label: string; ms: number }>();
+  const addDuration = (rawLabel: string, deltaMs: number) => {
+    const label = String(rawLabel || '').trim();
+    if (isSentinelStatusValue(label) || !Number.isFinite(deltaMs) || deltaMs <= 0) return;
+    const key = normalizeStatusIdentityKey(label);
+    if (!key) return;
+    const prev = durationsByKey.get(key);
+    if (prev) {
+      prev.ms += deltaMs;
+    } else {
+      durationsByKey.set(key, { label, ms: deltaMs });
+    }
+  };
+
+  let activeStatus = '';
+  let activeStartMs: number | null = null;
+  let sawStatusTransition = false;
+
+  for (const entry of parsedHist) {
+    const opUp = String(entry.operation || '').trim().toUpperCase();
+    let statusChanges = (entry.changes || []).filter((ch) => isTicketStatusHistoryField(ch.field));
+
+    if (statusChanges.length === 0 && entry.textSummary) {
+      const m = entry.textSummary.match(
+        /(?:request\s+)?status\s+(?:changed|updated|modified)\s+from\s+["']?([^"'\n.]{1,60}?)["']?\s+to\s+["']?([^"'\n.]{1,60}?)["']?(?:[.,;\n]|$)/i
+      );
+      if (m && m[1] && m[2]) {
+        statusChanges = [{ field: 'Status', oldValue: m[1].trim(), newValue: m[2].trim() }];
+      }
+    }
+
+    if (statusChanges.length === 0) continue;
+
+    for (const ch of statusChanges) {
+      const oldVal = isSentinelStatusValue(ch.oldValue) ? '' : String(ch.oldValue).trim();
+      const newVal = isSentinelStatusValue(ch.newValue) ? '' : String(ch.newValue).trim();
+      if (!oldVal && !newVal) continue;
+
+      const evMs = entry.ms;
+      if (evMs === null) {
+        if (newVal) activeStatus = newVal;
+        continue;
+      }
+
+      if (opUp === 'CREATE' || opUp === 'ADD') {
+        const initStatus = newVal || oldVal;
+        if (initStatus) {
+          activeStatus = initStatus;
+          activeStartMs = ticketCreatedAtMs && ticketCreatedAtMs <= evMs ? ticketCreatedAtMs : evMs;
+          sawStatusTransition = true;
+        }
+        continue;
+      }
+
+      sawStatusTransition = true;
+
+      if (!activeStatus) {
+        if (oldVal && ticketCreatedAtMs && evMs >= ticketCreatedAtMs) {
+          addDuration(oldVal, evMs - ticketCreatedAtMs);
+        }
+      } else if (activeStartMs !== null && evMs >= activeStartMs) {
+        addDuration(activeStatus, evMs - activeStartMs);
+      }
+
+      if (newVal) {
+        activeStatus = newVal;
+        activeStartMs = evMs;
+      }
+    }
+  }
+
+  if (activeStatus && activeStartMs !== null) {
+    const activeBucket = classifyStatusBucket(activeStatus, false);
+    const isActiveTerminal = activeBucket === 'closed' || activeBucket === 'resolved';
+    if (isActiveTerminal) {
+      if (activeBucket === 'resolved' && completedAtMs && completedAtMs > activeStartMs) {
+        addDuration(activeStatus, completedAtMs - activeStartMs);
+      }
+    } else if (isCurrentClosed) {
+      const closeEnd =
+        (resolvedAtMs && resolvedAtMs >= activeStartMs ? resolvedAtMs : null) ??
+        (completedAtMs && completedAtMs >= activeStartMs ? completedAtMs : null) ??
+        (fallbackEndMs && fallbackEndMs >= activeStartMs ? fallbackEndMs : null);
+      if (closeEnd && closeEnd > activeStartMs) {
+        addDuration(activeStatus, closeEnd - activeStartMs);
+      }
+    } else if (nowMs > activeStartMs) {
+      addDuration(activeStatus, nowMs - activeStartMs);
+    }
+  } else if (
+    !sawStatusTransition &&
+    !isCurrentClosed &&
+    ticketCreatedAtMs &&
+    nowMs > ticketCreatedAtMs &&
+    !isSentinelStatusValue(currentStatusName)
+  ) {
+    addDuration(currentStatusName, nowMs - ticketCreatedAtMs);
+  }
+
+  const durationsMs: Record<string, number> = {};
+  for (const { label, ms } of durationsByKey.values()) {
+    if (ms > 0) {
+      durationsMs[label] = Math.round(ms);
+    }
+  }
+  return { durationsMs, sawStatusTransition };
+}
+
 function classifySurveySentimentValue(
   rawRating: unknown,
   rawMaxRating: unknown,
@@ -11841,6 +12004,39 @@ export async function fetchSdpTicketsReport(params: {
     registerTechMetadata(tId, tName, tEmail, department, supportGroups);
   }
 
+  // Canonical status registry seeded from official ManageEngine SDP status catalog
+  const canonicalStatusLabelMap = new Map<string, string>();
+  const canonicalStatusBucketMap = new Map<string, SdpStatusBucket>();
+  const catalogStatusOrder: string[] = [];
+  const registerCanonicalStatus = (
+    rawName: string,
+    stopTimer?: boolean,
+    fromCatalog = false
+  ): string => {
+    const clean = String(rawName || '').trim();
+    if (isSentinelStatusValue(clean)) return '';
+    const key = normalizeStatusIdentityKey(clean);
+    if (!key) return '';
+    let canonical = canonicalStatusLabelMap.get(key);
+    if (!canonical) {
+      canonical = clean;
+      canonicalStatusLabelMap.set(key, canonical);
+      canonicalStatusBucketMap.set(key, classifyStatusBucket(canonical, stopTimer));
+      if (fromCatalog) {
+        catalogStatusOrder.push(canonical);
+      }
+    } else if (stopTimer && canonicalStatusBucketMap.get(key) === 'other') {
+      canonicalStatusBucketMap.set(key, 'on_hold');
+    }
+    return canonical;
+  };
+
+  for (const rs of catalogs.statuses || []) {
+    const sName = String(rs?.name ?? rs?.status_name ?? '').trim();
+    const stopTimer = Boolean(rs?.stop_timer);
+    if (sName) registerCanonicalStatus(sName, stopTimer, true);
+  }
+
   const rawById = new Map<string, any>();
   const normalizedAll: SdpTicketItem[] = [];
   const tagColorMap = new Map<string, string>();
@@ -11953,6 +12149,7 @@ export async function fetchSdpTicketsReport(params: {
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
     onHoldTimeMs: number | null;
+    statusDurationsMs: Record<string, number>;
     worklogEntriesCount: number;
     worklogTimeMs: number;
     worklogsByTech: Array<{ techName: string; techId: string; techEmail?: string; entries: number; durationMs: number }>;
@@ -12076,6 +12273,7 @@ export async function fetchSdpTicketsReport(params: {
       firstStatusChangeAtMs: null,
       timeElapsedMs,
       onHoldTimeMs,
+      statusDurationsMs: {},
       worklogEntriesCount: parsedWl.entriesCount,
       worklogTimeMs: parsedWl.totalMs,
       worklogsByTech: parsedWl.byTech,
@@ -12109,7 +12307,8 @@ export async function fetchSdpTicketsReport(params: {
       cached &&
       cached.expiresAt > cacheCheckNow &&
       cached.onHoldTimeMs !== undefined &&
-      cached.completedAtMs !== undefined
+      cached.completedAtMs !== undefined &&
+      cached.statusDurationsMs !== undefined
     ) {
       enrichByTicketId.set(tk.id, {
         resolvedAtMs: cached.resolvedAtMs,
@@ -12118,6 +12317,7 @@ export async function fetchSdpTicketsReport(params: {
         firstStatusChangeAtMs: cached.firstStatusChangeAtMs,
         timeElapsedMs: cached.timeElapsedMs,
         onHoldTimeMs: cached.onHoldTimeMs ?? null,
+        statusDurationsMs: { ...cached.statusDurationsMs },
         worklogEntriesCount: cached.worklogEntriesCount,
         worklogTimeMs: cached.worklogTimeMs,
         worklogsByTech: cached.worklogsByTech,
@@ -12769,6 +12969,25 @@ export async function fetchSdpTicketsReport(params: {
                 } else if (histHold.sawHoldTransition && current.onHoldTimeMs === null) {
                   current.onHoldTimeMs = 0;
                 }
+
+                // Per-status duration calculation from chronological status intervals
+                const histStatusDur = computeStatusDurationsFromHistory(
+                  parsedHist,
+                  tk.createdAtMs,
+                  tk.status.name,
+                  tk.status.isClosed,
+                  current.resolvedAtMs,
+                  current.completedAtMs,
+                  tk.lastUpdatedAtMs ?? tk.lastResponseAtMs
+                );
+                const canonicalDur: Record<string, number> = {};
+                for (const [rawSt, durMs] of Object.entries(histStatusDur.durationsMs)) {
+                  const canonicalName = registerCanonicalStatus(rawSt);
+                  if (canonicalName && durMs > 0) {
+                    canonicalDur[canonicalName] = (canonicalDur[canonicalName] || 0) + durMs;
+                  }
+                }
+                current.statusDurationsMs = canonicalDur;
               }
             })(),
 
@@ -12870,6 +13089,7 @@ export async function fetchSdpTicketsReport(params: {
             firstStatusChangeAtMs: current.firstStatusChangeAtMs,
             timeElapsedMs: current.timeElapsedMs,
             onHoldTimeMs: current.onHoldTimeMs,
+            statusDurationsMs: current.statusDurationsMs,
             worklogEntriesCount: current.worklogEntriesCount,
             worklogTimeMs: current.worklogTimeMs,
             worklogsByTech: current.worklogsByTech,
@@ -13097,6 +13317,48 @@ export async function fetchSdpTicketsReport(params: {
         : 0;
     const totalCombinedTimeMs = spentTimeMs + holdMs;
 
+    // Canonicalize ticket's current status and finalize per-status durations
+    const canonicalCurStatus = registerCanonicalStatus(
+      tk.status.name,
+      tk.status.bucket === 'on_hold'
+    );
+    const ticketStatusDurationsMs: Record<string, number> = {};
+    for (const [rawSt, durMs] of Object.entries(enr.statusDurationsMs || {})) {
+      const cname = registerCanonicalStatus(rawSt);
+      if (cname && Number.isFinite(durMs) && durMs > 0) {
+        ticketStatusDurationsMs[cname] = (ticketStatusDurationsMs[cname] || 0) + Math.round(durMs);
+      }
+    }
+    if (Object.keys(ticketStatusDurationsMs).length === 0) {
+      const findCanonicalHoldStatus = (): string => {
+        for (const [k, b] of canonicalStatusBucketMap.entries()) {
+          if (b === 'on_hold') return canonicalStatusLabelMap.get(k) || 'On Hold';
+        }
+        return registerCanonicalStatus('On Hold', true) || 'On Hold';
+      };
+      if (!tk.status.isClosed && tk.createdAtMs && nowReportMs > tk.createdAtMs) {
+        const elapsed = Math.round(nowReportMs - tk.createdAtMs);
+        if (holdMs > 0 && !isOnHoldStatusLabel(canonicalCurStatus)) {
+          const holdLabel = findCanonicalHoldStatus();
+          const hClamped = Math.min(Math.round(holdMs), elapsed);
+          if (hClamped > 0) ticketStatusDurationsMs[holdLabel] = hClamped;
+          const rem = elapsed - hClamped;
+          if (rem > 0 && canonicalCurStatus) ticketStatusDurationsMs[canonicalCurStatus] = rem;
+        } else if (canonicalCurStatus && elapsed > 0) {
+          ticketStatusDurationsMs[canonicalCurStatus] = elapsed;
+        }
+      } else if (tk.status.isClosed) {
+        if (holdMs > 0) {
+          const holdLabel = findCanonicalHoldStatus();
+          ticketStatusDurationsMs[holdLabel] = Math.round(holdMs);
+        }
+        if (spentTimeMs > 0 && canonicalCurStatus) {
+          ticketStatusDurationsMs[canonicalCurStatus] =
+            (ticketStatusDurationsMs[canonicalCurStatus] || 0) + Math.round(spentTimeMs);
+        }
+      }
+    }
+
     return {
       id: tk.id,
       displayId: tk.displayId,
@@ -13128,6 +13390,7 @@ export async function fetchSdpTicketsReport(params: {
       effectiveTimeSpentMs,
       spentTimeMs,
       totalCombinedTimeMs,
+      statusDurationsMs: ticketStatusDurationsMs,
       isReopened: enr.isReopened,
       reopenedCount: enr.reopenedCount,
       tags: enr.tags,
@@ -13294,6 +13557,7 @@ export async function fetchSdpTicketsReport(params: {
     totalSpentMs: number;
     totalHoldMs: number;
     totalCombinedMs: number;
+    statusDurationsMs: Map<string, number>;
     ticketGroupCounts: Map<string, number>;
     activeTicketIds: Set<string>;
     selfLoggedAssignedTicketIds: Set<string>;
@@ -13389,6 +13653,7 @@ export async function fetchSdpTicketsReport(params: {
         totalSpentMs: 0,
         totalHoldMs: 0,
         totalCombinedMs: 0,
+        statusDurationsMs: new Map<string, number>(),
         ticketGroupCounts: new Map<string, number>(),
         activeTicketIds: new Set<string>(),
         selfLoggedAssignedTicketIds: new Set<string>(),
@@ -13449,6 +13714,13 @@ export async function fetchSdpTicketsReport(params: {
     agg.totalSpentMs += tm.spentTimeMs;
     agg.totalHoldMs += Math.max(0, tm.onHoldTimeMs ?? 0);
     agg.totalCombinedMs += tm.totalCombinedTimeMs;
+    if (tm.statusDurationsMs) {
+      for (const [stName, durMs] of Object.entries(tm.statusDurationsMs)) {
+        if (stName && Number.isFinite(durMs) && durMs > 0) {
+          agg.statusDurationsMs.set(stName, (agg.statusDurationsMs.get(stName) || 0) + durMs);
+        }
+      }
+    }
     if (tm.groupName && tm.groupName !== '-') {
       agg.ticketGroupCounts.set(tm.groupName, (agg.ticketGroupCounts.get(tm.groupName) || 0) + 1);
     }
@@ -13637,6 +13909,14 @@ export async function fetchSdpTicketsReport(params: {
         closedWithResolutionCount > 0
           ? round2(totalResolutionMs / 3_600_000 / closedWithResolutionCount)
           : 0;
+      const statusDurationsMsObj: Record<string, number> = {};
+      const statusDurationsMinutesObj: Record<string, number> = {};
+      for (const [stName, durMs] of agg.statusDurationsMs.entries()) {
+        if (durMs > 0) {
+          statusDurationsMsObj[stName] = Math.round(durMs);
+          statusDurationsMinutesObj[stName] = round2(durMs / 60_000);
+        }
+      }
 
       return {
         technicianId: agg.technicianId,
@@ -13676,6 +13956,8 @@ export async function fetchSdpTicketsReport(params: {
         closedWithResolutionCount,
         totalResolutionMs,
         avgCloseHours,
+        statusDurationsMs: statusDurationsMsObj,
+        statusDurationsMinutes: statusDurationsMinutesObj,
         ticketsWithWorklogCount: agg.selfLoggedAssignedTicketIds.size,
         selfLoggedDistinctTicketsCount: agg.selfLoggedAnyTicketIds.size,
         worklogCoveragePct: pct(agg.selfLoggedAssignedTicketIds.size, agg.totalTickets),
@@ -13695,6 +13977,52 @@ export async function fetchSdpTicketsReport(params: {
       if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
       if (b.totalTickets !== a.totalTickets) return b.totalTickets - a.totalTickets;
       return b.resolvedCount - a.resolvedCount;
+    });
+
+  // Build ordered list of ALL existing statuses (SDP catalog + observed tickets + historical status transitions)
+  const statusTotalMsMap = new Map<string, number>();
+  const statusTicketCountMap = new Map<string, number>();
+  for (const tm of ticketMetricsAll) {
+    const cname = registerCanonicalStatus(tm.statusName, tm.statusBucket === 'on_hold');
+    if (cname) {
+      statusTicketCountMap.set(cname, (statusTicketCountMap.get(cname) || 0) + 1);
+    }
+    if (tm.statusDurationsMs) {
+      for (const [stName, durMs] of Object.entries(tm.statusDurationsMs)) {
+        if (stName && durMs > 0) {
+          statusTotalMsMap.set(stName, (statusTotalMsMap.get(stName) || 0) + durMs);
+        }
+      }
+    }
+  }
+  const catalogOrderIndex = new Map<string, number>();
+  catalogStatusOrder.forEach((name, idx) => catalogOrderIndex.set(name, idx));
+
+  const statusColumns: SdpReportStatusColumn[] = Array.from(canonicalStatusLabelMap.entries())
+    .map(([key, name]) => {
+      const totalDurationMs = Math.round(statusTotalMsMap.get(name) || 0);
+      return {
+        name,
+        bucket: canonicalStatusBucketMap.get(key) || classifyStatusBucket(name, false),
+        totalDurationMs,
+        totalDurationMinutes: round2(totalDurationMs / 60_000),
+        ticketCount: statusTicketCountMap.get(name) || 0,
+      };
+    })
+    .sort((a, b) => {
+      if ((b.totalDurationMs > 0) !== (a.totalDurationMs > 0)) {
+        return b.totalDurationMs > 0 ? 1 : -1;
+      }
+      if (b.totalDurationMs !== a.totalDurationMs) {
+        return b.totalDurationMs - a.totalDurationMs;
+      }
+      if (b.ticketCount !== a.ticketCount) {
+        return b.ticketCount - a.ticketCount;
+      }
+      const ai = catalogOrderIndex.has(a.name) ? catalogOrderIndex.get(a.name)! : 9999;
+      const bi = catalogOrderIndex.has(b.name) ? catalogOrderIndex.get(b.name)! : 9999;
+      if (ai !== bi) return ai - bi;
+      return a.name.localeCompare(b.name);
     });
 
   const selectedTechnicianMetrics =
@@ -13974,6 +14302,7 @@ export async function fetchSdpTicketsReport(params: {
     monthlySeries,
     technicianMetrics,
     selectedTechnicianMetrics,
+    statusColumns,
     tagMetrics,
     topTimeConsumingTickets,
     reopenedTickets,
