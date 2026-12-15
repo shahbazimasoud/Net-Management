@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.625.0';
+export const APP_VERSION = '1.626.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.626.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'بازطراحی حرفه‌ای مرکز گزارش‌گیری اکتیو دایرکتوری (به سبک ADManager Plus)، انتقال به منوی Active Directory و استاندارد دکمه یکپارچه خروجی',
+    title_en: 'ADManager Plus–Style Redesign of Active Directory Report Center, Sidebar Relocation & Unified Export Menu Standard',
+    changes: [
+      'انتقال صفحه «گزارش‌ساز سفارشی اکتیو دایرکتوری» به زیرمنوی Active Directory دقیقاً پس از «گزارش کامپیوترها».',
+      'بازطراحی کامل صفحه به ساختار دوپانلی منظم و حرفه‌ای مشابه ManageEngine ADManager Plus شامل بیش از ۳۰ گزارش آماده دسته‌بندی‌شده (کاربران، رمز عبور، ورود و فعالیت، امنیت و دسترسی ویژه، دفترچه تلفن و کیفیت داده) با شمارش زنده روی داده‌های LDAP، نوار KPI یکپارچه، پنل‌های کشویی فیلتر/OU/قوانین و انتخاب ستون، و جداول مرتب‌شدنی کاربران، واحدها و ساختار OU.',
+      'ساخت کامپوننت استاندارد و یکپارچه خروجی (`ReportExportMenuButton`) به سبک صفحه VOIP Imagicle با منوی انتخاب محدوده (فیلترشده/همه) و فرمت (HTML تعاملی، اکسل CSV، چاپ/PDF با فریم مخفی و JSON) و ثبت آن به‌عنوان قانون اجباری پروژه (قانون ۲۴).',
+    ],
+    changes_en: [
+      'Moved the Active Directory Report Builder menu item into the Active Directory sidebar group immediately after Computers Report.',
+      'Redesigned the page into a structured 2-pane ManageEngine ADManager Plus–style reporting console featuring 30+ categorized built-in AD reports (Users, Passwords, Logon & Activity, Security & Privilege, Directory Hygiene) with live LDAP match counts, a hairline KPI bar, on-demand Filter/OU/Rules and Column drawers, and sortable Users, Departments, and OU Breakdown tables.',
+      'Introduced the reusable unified Imagicle-style Export dropdown component (`ReportExportMenuButton`) with Filtered/All scope selection and HTML, Excel CSV, hidden-frame Print/PDF, and JSON formats, and codified this pattern as Mandatory Rule #24 across project guidelines.',
+    ],
+  },
   {
     version: '1.625.0',
     releaseDate: '2026-12-15',

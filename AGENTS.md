@@ -487,4 +487,31 @@
 > 1. **Full-Width Header Always Stacks On Top**: The title block, status/scope badges, and descriptive subtitle MUST occupy full width on top (`flex-col`), never squeezed horizontally side-by-side (`lg:flex-row`/`xl:flex-row`) alongside a multi-control toolbar.
 > 2. **Dedicated Action/Controls Row Underneath**: All action buttons, mode switchers, and toolbar controls MUST sit cleanly BELOW the header + description block in their own `flex-wrap` strip separated by a subtle divider (`pt-3 border-t`), preserving clean visual hierarchy in both Dark/Light themes and RTL/LTR layouts.
 
+---
+
+## 24. قانون قطعی دکمه یکپارچه خروجی گزارش با منوی انتخاب فرمت (Mandatory Unified Single-Button Report Export Dropdown Standard)
+
+> [!CRITICAL]
+> **الزام استفاده از یک دکمه یکپارچه «خروجی» با منوی بازشونده انتخاب فرمت (MANDATORY UNIFIED EXPORT MENU BUTTON — IMAGICLE PATTERN)**
+> در تمام صفحات، داشبوردها، جداول، مودال‌های جزئیات و بخش‌های گزارش‌گیری سامانه که کاربر درخواست یا نیاز به دریافت خروجی گزارش دارد، رعایت اصول زیر **اجباری و دائمی** است:
+>
+> 1. **ممنوعیت پراکندگی دکمه‌های خروجی متعدد در نوار ابزار**:
+>    - قرار دادن دکمه‌های جداگانه و پراکنده مانند «خروجی HTML»، «خروجی CSV»، «خروجی PDF/چاپ»، «خروجی JSON» در کنار هم در نوار ابزار **اکیداً ممنوع** است.
+> 2. **الزام استفاده از کامپوننت استاندارد `ReportExportMenuButton`**:
+>    - باید همواره از **یک دکمه واحد و تمیز** (`src/components/common/ReportExportMenuButton.tsx` به سبک صفحه **VOIP Imagicle** با عنوان `خروجی` / `Export`، آیکون `Download`، فلش چرخان `ChevronDown` و رنگ سبز `bg-emerald-600 text-white`) استفاده شود.
+>    - با کلیک روی این دکمه، یک منوی دراپ‌داون استاندارد (`z-50`، بسته شدن خودکار با کلیک بیرون یا `Escape`) باز می‌شود که کاربر می‌تواند از داخل آن:
+>      - در صورت نیاز، **محدوده خروجی (`Scope`)** مانند «ردیف‌های فیلترشده» یا «همه رکوردها» را انتخاب کند، و
+>      - **فرمت دلخواه خروجی** (مانند `گزارش تعاملی HTML`، `فایل اکسل / CSV`، `چاپ / ذخیره PDF` با `printHtmlViaHiddenFrame` و `داده کامل JSON`) را همراه با آیکون و توضیح کوتاه هر فرمت انتخاب نماید.
+> 3. **کیفیت چاپ و PDF بدون `window.print()` خام**:
+>    - گزینه چاپ/PDF در منوی خروجی باید سند HTML استاندارد و استایل‌شده را از طریق فریم مخفی (`printHtmlViaHiddenFrame`) چاپ کند و از `window.print()` مستقیم روی کل صفحه پرهیز شود.
+>
+> ---
+>
+> **English Directive:**
+> Across ALL pages, dashboards, tables, drill-down modals, and reporting modules that provide report export capabilities:
+> 1. **No Scattered Format Buttons**: NEVER place multiple separate export buttons (`Export HTML`, `Export CSV`, `Print/PDF`, `Export JSON`) side-by-side in a toolbar.
+> 2. **Mandatory Single Unified Export Dropdown (`ReportExportMenuButton`)**: Always use a single standardized emerald Export button (`src/components/common/ReportExportMenuButton.tsx`, modeled after the VoIP Imagicle pattern with `Download` + `Export`/`خروجی` + rotating `ChevronDown`). Clicking opens a structured dropdown menu (`z-50`, click-outside and `Escape` dismissal) letting the user pick an optional export scope (e.g., Filtered vs All) and the desired output format (`Interactive HTML`, `Excel / CSV`, `Print / Save as PDF`, `JSON`, etc.) with icon tiles and concise descriptions.
+> 3. **Clean PDF/Print Pipeline**: Print/PDF menu actions MUST render the styled standalone HTML report through `printHtmlViaHiddenFrame` instead of calling raw `window.print()` on the main app viewport.
+
+
 

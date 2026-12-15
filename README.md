@@ -169,6 +169,11 @@ A Comprehensive Network Topology, Cisco Switch/Router Management & Visual Config
 - **پنجره جزئیات تماس شماره‌های بیرون سازمان:** با کلیک روی هر شماره در بخش «پرتکرارترین شماره‌های بیرون سازمان»، پنجره تخصصی شامل تمام کاربران سازمانی مرتبط، تفکیک تماس‌های ورودی/خروجی/پاسخ/بی‌پاسخ، مجموع و میانگین زمان مکالمه، تاریخچه کامل تماس‌ها با زمان دقیق، سوئیچر سریع بین شماره‌ها و خروجی CSV/HTML/PDF باز می‌شود.
 - **مرتب‌سازی هوشمند روی سرستون تمام جداول:** امکان سورت صعودی و نزولی با کلیک روی عنوان هر ستون در جداول «نفرات و جزئیات تماس‌ها»، «رتبه‌بندی عملکرد کاربران»، «رتبه‌بندی عملکرد واحدهای سازمانی»، «گزارش تماس‌ها بر اساس واحد سازمانی»، «فهرست کامل کاربران و داخلی‌ها»، «پرتکرارترین شماره‌های بیرون سازمان» و «ریز مکالمات اخیر».
 
+### ۲۱. مرکز گزارش‌گیری سازمانی اکتیو دایرکتوری (به سبک ADManager Plus) و استاندارد یکپارچه دکمه خروجی
+- **انتقال به منوی اختصاصی Active Directory:** آیتم «گزارش‌ساز سفارشی اکتیو دایرکتوری» به زیرمنوی **Active Directory** و دقیقاً پس از «گزارش کامپیوترها» منتقل شد.
+- **طراحی دوپانلی حرفه‌ای به سبک ManageEngine ADManager Plus:** شامل فهرست درختی دسته‌بندی‌شده بیش از ۳۰ گزارش آماده کاربری، رمز عبور، فعالیت لاگین، امنیت و دسترسی ویژه (AdminCount، ریسک‌های Kerberos/Delegation، حساب‌های دارای SPN) و کیفیت اطلاعات تماس (دفترچه تلفن، کاربران بدون ایمیل/تلفن/واحد) با شمارش زنده روی داده‌های اسکن LDAP، به‌علاوه نوار شاخص‌های کلیدی (KPI)، جدول پرتراکم قابل مرتب‌سازی، تفکیک واحدها و ساختار OU، و پنل‌های کشویی فیلتر و انتخاب ستون.
+- **دکمه یکپارچه خروجی (`ReportExportMenuButton`):** جایگزینی دکمه‌های پراکنده خروجی با یک دکمه واحد به سبک VOIP Imagicle همراه با منوی انتخاب محدوده (فیلترشده/همه کاربران) و فرمت (HTML تعاملی، اکسل CSV، چاپ/PDF با فریم مخفی و JSON کامل) و ثبت این الگو به‌عنوان قانون دائمی پروژه.
+
 ---
 
 ## ساختار معماری و تکنولوژی‌ها
@@ -529,6 +534,11 @@ npm start
 ### 20. Imagicle VoIP Call Analytics, External Number Drill-Down & Full Table Column Sorting
 - **External Number Call Details Modal:** Clicking any row in "Most Contacted External Numbers" opens a dedicated drill-down view listing every internal user who called or received calls from that number, their extensions and department, outbound/inbound/answered/missed counts, total and average talk durations, full timestamped call logs, quick number switching, and CSV/HTML/PDF export.
 - **Universal Column-Header Sorting:** Click any column header to toggle ascending/descending sorting with directional indicators across Duration Bucket Personnel & Call Details, User Performance Leaderboards, Department Performance Leaderboards, Department Analytics, Top External Numbers, Organization Users & Extensions Directory, and Detailed Call Records.
+
+### 21. Enterprise Active Directory Report Center (ADManager Plus Style) & Unified Export Menu Standard
+- **Active Directory Menu Placement:** Relocated the Active Directory Report Center directly under the **Active Directory** sidebar group immediately after **Computers Report**.
+- **2-Pane ADManager Plus–Style Console:** Features a categorized collapsible report tree with 30+ built-in User, Password, Logon/Activity, Security/Privilege (AdminCount, Kerberos/Delegation risks, SPN accounts), and Directory Hygiene/Phonebook reports with live LDAP match counts, a 5-metric tabular KPI strip, sortable Users / Departments / OU Breakdown grids, and compact on-demand Filter, OU, Rule, and Column drawers.
+- **Unified Export Menu Button (`ReportExportMenuButton`):** Standardized report exporting into a single Imagicle-style dropdown button supporting Scope switching (Filtered vs All) and multi-format export (Interactive HTML, Excel CSV, hidden-frame Print/PDF, and full JSON), codified as a mandatory project rule.
 
 ---
 

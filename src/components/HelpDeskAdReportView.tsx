@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FileSpreadsheet,
   Search,
   RefreshCw,
-  Download,
   Printer,
   Server,
   Eye,
@@ -27,25 +26,32 @@ import {
   Lock,
   KeyRound,
   Phone,
-  Mail,
   Briefcase,
   ShieldAlert,
   Loader2,
   Copy,
   Check,
-  Sparkles,
   FileJson,
   FileCode2,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
   SlidersHorizontal,
-  UserCheck,
-  Layers,
-  Ban,
+  Users,
+  Activity,
+  Shield,
+  X,
+  PanelLeft,
+  RotateCcw,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
 import { ModalHeaderControls } from './common/ModalHeaderControls';
+import {
+  ReportExportMenuButton,
+  ReportExportMenuOption,
+} from './common/ReportExportMenuButton';
 import { useModalDock } from '../context/ModalDockContext';
 import { isTabAllowed, loadActiveDirectoryConfig } from '../services/settingsStorage';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
@@ -53,6 +59,7 @@ import {
   AdReportAttributeCategory,
   AdReportAttributeMeta,
   AdReportFilterRule,
+  AdReportQuerySpec,
   AdReportRuleOperator,
   AdReportSavedPreset,
   AdReportUserRecord,
@@ -71,6 +78,7 @@ import {
   wipeHelpdeskAdReportRamSession,
 } from '../services/helpdeskAdReportRamSession';
 import { buildAdCustomUserHtmlReport } from '../utils/adReportsHtmlExport';
+import { printHtmlViaHiddenFrame } from '../utils/manageEngineAssetsReportExport';
 
 interface HelpDeskAdReportViewProps {
   isLightMode: boolean;
@@ -79,8 +87,6 @@ interface HelpDeskAdReportViewProps {
   currentUser?: AuthUser | null;
   onNavigateToUserHelpdesk?: (username?: string) => void;
 }
-
-const PAGE_SIZE = 25;
 
 const CATEGORY_ORDER: AdReportAttributeCategory[] = [
   'identity',
@@ -96,14 +102,14 @@ const CATEGORY_ORDER: AdReportAttributeCategory[] = [
 
 const CATEGORY_LABELS: Record<AdReportAttributeCategory, { en: string; fa: string }> = {
   identity: { en: 'Identity & Names', fa: 'هویت و نام‌گذاری' },
-  organization: { en: 'Department & HR', fa: 'دپارتمان و ساختار سازمانی' },
+  organization: { en: 'Department & HR', fa: 'واحد و ساختار سازمانی' },
   contact: { en: 'Phone, Ext & Email', fa: 'تلفن، داخلی و ایمیل' },
   security: { en: 'Security & UAC Flags', fa: 'امنیت و پرچم‌های حساب' },
   lifecycle: { en: 'Dates & Activity', fa: 'تاریخ‌ها و فعالیت لاگین' },
   location: { en: 'Address & Location', fa: 'آدرس و موقعیت مکانی' },
   profile: { en: 'Profile, Script & Logon', fa: 'پروفایل، اسکریپت و سیستم' },
   extensions: { en: 'Exchange & Custom Attrs', fa: 'اکسچنج و ویژگی‌های سفارشی' },
-  custom: { en: 'Schema / Discovered Attrs', fa: 'ویژگی‌های کشف‌شده از اسکیما' },
+  custom: { en: 'Discovered Schema Attrs', fa: 'ویژگی‌های کشف‌شده اسکیما' },
 };
 
 const OPERATORS_META: Array<{
@@ -112,41 +118,63 @@ const OPERATORS_META: Array<{
   fa: string;
   needsValue: boolean;
 }> = [
-  { value: 'exists', en: 'Has Value (Exists / True)', fa: 'مقدار دارد (Exists / True)', needsValue: false },
-  { value: 'missing', en: 'Is Empty / Missing / False', fa: 'خالی است / ندارد (Missing)', needsValue: false },
-  { value: 'is_true', en: 'Is True (Enabled / Set)', fa: 'فعال / بله (True)', needsValue: false },
-  { value: 'is_false', en: 'Is False (Disabled / Unset)', fa: 'غیرفعال / خیر (False)', needsValue: false },
+  { value: 'exists', en: 'Has Value (Exists)', fa: 'مقدار دارد (Exists)', needsValue: false },
+  { value: 'missing', en: 'Is Empty / Missing', fa: 'خالی / ناموجود (Missing)', needsValue: false },
+  { value: 'is_true', en: 'Is True / Enabled', fa: 'فعال / بله (True)', needsValue: false },
+  { value: 'is_false', en: 'Is False / Disabled', fa: 'غیرفعال / خیر (False)', needsValue: false },
   { value: 'equals', en: 'Equals (=)', fa: 'برابر است با (=)', needsValue: true },
   { value: 'not_equals', en: 'Not Equals (!=)', fa: 'مخالف است با (!=)', needsValue: true },
-  { value: 'contains', en: 'Contains', fa: 'شامل باشد (Contains)', needsValue: true },
-  { value: 'not_contains', en: 'Does Not Contain', fa: 'شامل نباشد', needsValue: true },
-  { value: 'starts_with', en: 'Starts With', fa: 'شروع شود با', needsValue: true },
+  { value: 'contains', en: 'Contains', fa: 'شامل است (Contains)', needsValue: true },
+  { value: 'not_contains', en: 'Does Not Contain', fa: 'شامل نیست', needsValue: true },
+  { value: 'starts_with', en: 'Starts With', fa: 'شروع می‌شود با', needsValue: true },
   { value: 'gt', en: 'Greater Than (>)', fa: 'بزرگ‌تر از (>)', needsValue: true },
   { value: 'lt', en: 'Less Than (<)', fa: 'کوچک‌تر از (<)', needsValue: true },
 ];
 
-interface BuiltinTemplate {
+type CatalogCategoryId = 'users' | 'passwords' | 'logon' | 'security' | 'hygiene';
+
+interface AdReportCatalogTemplate {
   id: string;
+  category: CatalogCategoryId;
   titleEn: string;
   titleFa: string;
   descEn: string;
   descFa: string;
   accountStatus: 'all' | 'enabled' | 'disabled' | 'locked';
   filterLogic: 'AND' | 'OR';
-  rules: AdReportFilterRule[];
+  buildRules: () => AdReportFilterRule[];
   columns: string[];
 }
 
-const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
+function isoDaysAgo(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString();
+}
+
+const CATALOG_CATEGORIES: Array<{
+  id: CatalogCategoryId;
+  labelEn: string;
+  labelFa: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'users', labelEn: 'User Reports', labelFa: 'گزارش‌های کاربری', icon: Users },
+  { id: 'passwords', labelEn: 'Password Reports', labelFa: 'گزارش‌های رمز عبور', icon: KeyRound },
+  { id: 'logon', labelEn: 'Logon & Activity', labelFa: 'ورود و فعالیت', icon: Activity },
+  { id: 'security', labelEn: 'Security & Privilege', labelFa: 'امنیت و دسترسی ویژه', icon: Shield },
+  { id: 'hygiene', labelEn: 'Directory Hygiene & HR', labelFa: 'دفترچه تلفن و کیفیت داده', icon: Phone },
+];
+
+const AD_REPORT_CATALOG: AdReportCatalogTemplate[] = [
+  // 1. User Reports
   {
-    id: 'all_directory',
-    titleEn: 'Full Staff Contact Directory',
-    titleFa: 'دفترچه کامل سازمان (نام، دپارتمان، تلفن، داخلی، ایمیل)',
-    descEn: 'Shows all users with core HR, contact, and extension fields.',
-    descFa: 'نمایش کل کاربران همراه با سمت، دپارتمان، شماره تلفن، داخلی و ایمیل.',
+    id: 'tpl-all-users',
+    category: 'users',
+    titleEn: 'All Domain Users',
+    titleFa: 'همه کاربران دامین',
+    descEn: 'Complete directory listing of all scanned Active Directory user objects.',
+    descFa: 'فهرست کامل تمامی کاربران اسکن‌شده در اکتیو دایرکتوری بدون محدودیت وضعیت.',
     accountStatus: 'all',
     filterLogic: 'AND',
-    rules: [],
+    buildRules: () => [],
     columns: [
       'displayName',
       'samAccountName',
@@ -155,20 +183,186 @@ const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
       'mail',
       'telephoneNumber',
       'ipPhone',
-      'mobile',
-      'office',
       'accountEnabled',
+      'lastLogon',
+      'ouPath',
     ],
   },
   {
-    id: 'password_never_expires',
-    titleEn: 'Password Never Expires Audit',
-    titleFa: 'کاربران دارای رمز بدون انقضا (Never Expires)',
-    descEn: 'Finds accounts with DONT_EXPIRE_PASSWORD enabled and inspects password age.',
-    descFa: 'یافتن کاربرانی که پرچم Password Never Expires برای آن‌ها فعال است به همراه عمر رمز عبور.',
+    id: 'tpl-enabled-users',
+    category: 'users',
+    titleEn: 'Enabled Users',
+    titleFa: 'کاربران فعال',
+    descEn: 'All currently active and enabled Active Directory user accounts.',
+    descFa: 'تمامی حساب‌های کاربری فعال (Enabled) در سطح دامین.',
     accountStatus: 'enabled',
     filterLogic: 'AND',
-    rules: [{ id: 'tpl-pne-1', attribute: 'passwordNeverExpires', operator: 'is_true', value: '' }],
+    buildRules: () => [],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'mail',
+      'telephoneNumber',
+      'ipPhone',
+      'lastLogon',
+      'whenCreated',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-disabled-users',
+    category: 'users',
+    titleEn: 'Disabled Users',
+    titleFa: 'کاربران غیرفعال',
+    descEn: 'Disabled accounts suitable for offboarding verification and cleanup.',
+    descFa: 'حساب‌های غیرفعال‌شده جهت بررسی قطع همکاری و پاک‌سازی ساختار AD.',
+    accountStatus: 'disabled',
+    filterLogic: 'AND',
+    buildRules: () => [],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'whenChanged',
+      'lastLogon',
+      'daysSinceLastLogon',
+      'memberOfCount',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-recently-created-30d',
+    category: 'users',
+    titleEn: 'Recently Created (30d)',
+    titleFa: 'ایجادشده در ۳۰ روز اخیر',
+    descEn: 'New user accounts provisioned within the last 30 days.',
+    descFa: 'حساب‌های کاربری جدیدی که طی ۳۰ روز گذشته در دامین ساخته شده‌اند.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-created-30', attribute: 'whenCreated', operator: 'gt', value: isoDaysAgo(30) },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'accountEnabled',
+      'whenCreated',
+      'lastLogon',
+      'managerDisplay',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-recently-modified-30d',
+    category: 'users',
+    titleEn: 'Recently Modified (30d)',
+    titleFa: 'ویرایش‌شده در ۳۰ روز اخیر',
+    descEn: 'User objects whose attributes were modified within the past 30 days.',
+    descFa: 'آبجکت‌های کاربری که ویژگی‌های آن‌ها در ۳۰ روز اخیر تغییر کرده است.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-changed-30', attribute: 'whenChanged', operator: 'gt', value: isoDaysAgo(30) },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'accountEnabled',
+      'whenChanged',
+      'pwdLastSet',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-managers',
+    category: 'users',
+    titleEn: 'Managers with Direct Reports',
+    titleFa: 'مدیران دارای زیرمجموعه',
+    descEn: 'Accounts that have one or more direct reports assigned in AD.',
+    descFa: 'حساب‌هایی که حداقل یک کارمند زیرمجموعه (Direct Reports) در اکتیو دایرکتوری دارند.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-mgr-cnt', attribute: 'directReportsCount', operator: 'gt', value: '0' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'directReportsCount',
+      'mail',
+      'telephoneNumber',
+      'ipPhone',
+    ],
+  },
+  {
+    id: 'tpl-without-manager',
+    category: 'users',
+    titleEn: 'Users Without Manager',
+    titleFa: 'کاربران بدون مدیر مستقیم',
+    descEn: 'Enabled accounts missing a configured Manager attribute.',
+    descFa: 'کاربران فعالی که فیلد مدیر مستقیم (Manager) برای آن‌ها ثبت نشده است.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-no-mgr', attribute: 'managerDisplay', operator: 'missing', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'office',
+      'mail',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-service-accounts',
+    category: 'users',
+    titleEn: 'Service Accounts',
+    titleFa: 'حساب‌های سرویسی',
+    descEn: 'Detected service accounts (SPN, svc naming, or dedicated service flags).',
+    descFa: 'حساب‌های سرویسی شناسایی‌شده برای ممیزی دسترسی و چرخش رمز عبور.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-svc', attribute: 'isServiceAccount', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
+      'passwordNeverExpires',
+      'passwordAgeDays',
+      'servicePrincipalNameCount',
+      'adminCount',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+
+  // 2. Password Reports
+  {
+    id: 'tpl-pwd-never-expires',
+    category: 'passwords',
+    titleEn: 'Password Never Expires',
+    titleFa: 'رمزهای بدون انقضا',
+    descEn: 'Enabled accounts configured with DONT_EXPIRE_PASSWORD.',
+    descFa: 'کاربران فعالی که تیک عدم انقضای رمز عبور (Password Never Expires) برای آن‌ها فعال است.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-pne', attribute: 'passwordNeverExpires', operator: 'is_true', value: '' },
+    ],
     columns: [
       'displayName',
       'samAccountName',
@@ -177,250 +371,601 @@ const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
       'passwordNeverExpires',
       'pwdLastSet',
       'passwordAgeDays',
-      'lastLogon',
+      'isServiceAccount',
       'adminCount',
+      'ouPath',
     ],
   },
   {
-    id: 'missing_phone_or_ext',
-    titleEn: 'Missing Phone & Internal Ext',
-    titleFa: 'کاربران فاقد شماره تلفن و داخلی (Phone / ipPhone)',
-    descEn: 'Active accounts where both Telephone and IP Phone (extension) are empty.',
-    descFa: 'حساب‌های فعالی که هم فیلد تلفن (telephoneNumber) و هم داخلی (ipPhone) در آن‌ها خالی است.',
+    id: 'tpl-pwd-expired',
+    category: 'passwords',
+    titleEn: 'Expired Passwords',
+    titleFa: 'رمزهای منقضی‌شده',
+    descEn: 'Accounts currently flagged with an expired password.',
+    descFa: 'حساب‌هایی که رمز عبور آن‌ها منقضی شده و نیاز به بازنشانی دارند.',
     accountStatus: 'enabled',
     filterLogic: 'AND',
-    rules: [
-      { id: 'tpl-ph-1', attribute: 'telephoneNumber', operator: 'missing', value: '' },
-      { id: 'tpl-ph-2', attribute: 'ipPhone', operator: 'missing', value: '' },
+    buildRules: () => [
+      { id: 'r-pexp', attribute: 'passwordExpired', operator: 'is_true', value: '' },
     ],
     columns: [
       'displayName',
       'samAccountName',
       'department',
-      'title',
+      'pwdLastSet',
+      'passwordAgeDays',
+      'lastLogon',
       'mail',
-      'telephoneNumber',
-      'ipPhone',
-      'mobile',
-      'managerDisplay',
+      'ouPath',
     ],
   },
   {
-    id: 'missing_hr_or_email',
-    titleEn: 'Missing Email, Title or Department',
-    titleFa: 'نقص اطلاعات پروفایل (بدون ایمیل، سمت یا دپارتمان)',
-    descEn: 'Finds enabled users missing Mail, Job Title, or Department.',
-    descFa: 'یافتن کاربران فعالی که حداقل یکی از فیلدهای ایمیل، سمت سازمانی یا دپارتمان در آن‌ها ثبت نشده است.',
+    id: 'tpl-pwd-must-change',
+    category: 'passwords',
+    titleEn: 'Must Change at Next Logon',
+    titleFa: 'الزام تغییر رمز در ورود بعدی',
+    descEn: 'Users forced to change their password upon next domain sign-in.',
+    descFa: 'کاربرانی که ملزم به تغییر رمز عبور در اولین لاگین بعدی هستند.',
     accountStatus: 'enabled',
-    filterLogic: 'OR',
-    rules: [
-      { id: 'tpl-hr-1', attribute: 'mail', operator: 'missing', value: '' },
-      { id: 'tpl-hr-2', attribute: 'title', operator: 'missing', value: '' },
-      { id: 'tpl-hr-3', attribute: 'department', operator: 'missing', value: '' },
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-pmc', attribute: 'mustChangePasswordNextLogon', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'whenCreated',
+      'lastLogon',
+      'mail',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-pwd-older-90d',
+    category: 'passwords',
+    titleEn: 'Password Older Than 90 Days',
+    titleFa: 'رمزهای قدیمی‌تر از ۹۰ روز',
+    descEn: 'Active users whose password has not been rotated for over 90 days.',
+    descFa: 'کاربران فعالی که بیش از ۹۰ روز از آخرین تغییر رمز عبور آن‌ها گذشته است.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-p90', attribute: 'passwordAgeDays', operator: 'gt', value: '90' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'pwdLastSet',
+      'passwordAgeDays',
+      'passwordNeverExpires',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-pwd-not-required',
+    category: 'passwords',
+    titleEn: 'Password Not Required',
+    titleFa: 'حساب‌های بدون الزام رمز',
+    descEn: 'High-risk accounts with PASSWD_NOTREQD flag enabled in UAC.',
+    descFa: 'حساب‌های پرریسک با پرچم PASSWD_NOTREQD که امکان ثبت رمز خالی دارند.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-pnr', attribute: 'passwordNotRequired', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
+      'passwordNotRequired',
+      'pwdLastSet',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-pwd-cannot-change',
+    category: 'passwords',
+    titleEn: 'Cannot Change Password',
+    titleFa: 'محدودیت تغییر رمز توسط کاربر',
+    descEn: 'Accounts marked with User Cannot Change Password.',
+    descFa: 'کاربرانی که مجوز تغییر رمز عبور توسط خودشان غیرفعال شده است.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-pcc', attribute: 'userCannotChangePassword', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'accountEnabled',
+      'userCannotChangePassword',
+      'passwordNeverExpires',
+      'pwdLastSet',
+      'ouPath',
+    ],
+  },
+
+  // 3. Logon & Activity Reports
+  {
+    id: 'tpl-inactive-30d',
+    category: 'logon',
+    titleEn: 'Inactive Users (> 30 Days)',
+    titleFa: 'غیرفعال بیش از ۳۰ روز',
+    descEn: 'Enabled accounts with no recorded domain logon for over 30 days.',
+    descFa: 'کاربران فعالی که بیش از ۳۰ روز است هیچ لاگینی در دامین ثبت نکرده‌اند.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-in30', attribute: 'daysSinceLastLogon', operator: 'gt', value: '30' },
     ],
     columns: [
       'displayName',
       'samAccountName',
       'department',
       'title',
-      'mail',
-      'employeeID',
+      'lastLogon',
+      'daysSinceLastLogon',
+      'pwdLastSet',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-inactive-60d',
+    category: 'logon',
+    titleEn: 'Inactive Users (> 60 Days)',
+    titleFa: 'غیرفعال بیش از ۶۰ روز',
+    descEn: 'Enabled accounts inactive for more than 60 consecutive days.',
+    descFa: 'کاربران فعالی که بیش از ۶۰ روز بدون فعالیت لاگین بوده‌اند.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-in60', attribute: 'daysSinceLastLogon', operator: 'gt', value: '60' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'lastLogon',
+      'daysSinceLastLogon',
       'managerDisplay',
       'ouPath',
     ],
   },
   {
-    id: 'inactive_or_locked',
-    titleEn: 'Inactive (>60d), Never Logged On & Locked',
-    titleFa: 'حساب‌های غیرفعال طولانی (>۶۰ روز)، بدون لاگین یا قفل‌شده',
-    descEn: 'Audits stale, locked, or never-used accounts for hygiene cleanup.',
-    descFa: 'گزارش کاربران بدون لاگین، غیرفعال بالای ۶۰ روز یا قفل‌شده جهت پاک‌سازی امنیتی.',
-    accountStatus: 'all',
-    filterLogic: 'OR',
-    rules: [
-      { id: 'tpl-in-1', attribute: 'neverLoggedOn', operator: 'is_true', value: '' },
-      { id: 'tpl-in-2', attribute: 'daysSinceLastLogon', operator: 'gt', value: '60' },
-      { id: 'tpl-in-3', attribute: 'accountLocked', operator: 'is_true', value: '' },
+    id: 'tpl-inactive-90d',
+    category: 'logon',
+    titleEn: 'Stale Accounts (> 90 Days)',
+    titleFa: 'حساب‌های راکد (بیش از ۹۰ روز)',
+    descEn: 'Stale enabled accounts dormant for over 90 days — prime cleanup targets.',
+    descFa: 'حساب‌های فعال و راکد با بیش از ۹۰ روز عدم ورود جهت بررسی و غیرفعال‌سازی.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-in90', attribute: 'daysSinceLastLogon', operator: 'gt', value: '90' },
     ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'lastLogon',
+      'daysSinceLastLogon',
+      'passwordNeverExpires',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-never-logged-on',
+    category: 'logon',
+    titleEn: 'Never Logged On',
+    titleFa: 'کاربران بدون هیچ لاگین',
+    descEn: 'Enabled accounts that have never authenticated against the domain.',
+    descFa: 'حساب‌های فعالی که از زمان ایجاد تاکنون هیچ ورودی به شبکه نداشته‌اند.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-nlo', attribute: 'neverLoggedOn', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'whenCreated',
+      'pwdLastSet',
+      'mail',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-locked-out',
+    category: 'logon',
+    titleEn: 'Locked-Out Accounts',
+    titleFa: 'حساب‌های قفل‌شده',
+    descEn: 'Accounts currently locked out due to bad password attempts.',
+    descFa: 'کاربرانی که حساب آن‌ها در حال حاضر قفل (Locked Out) است.',
+    accountStatus: 'locked',
+    filterLogic: 'AND',
+    buildRules: () => [],
     columns: [
       'displayName',
       'samAccountName',
       'department',
       'accountEnabled',
       'accountLocked',
-      'neverLoggedOn',
-      'lastLogon',
-      'daysSinceLastLogon',
-      'whenCreated',
+      'lockoutTime',
+      'badPwdCount',
+      'lastBadPasswordAttempt',
+      'telephoneNumber',
     ],
   },
   {
-    id: 'high_privilege_flags',
-    titleEn: 'Privileged & Risky Security Flags',
-    titleFa: 'شاخص‌های امنیتی حساس (AdminCount / PreAuth / Delegation)',
-    descEn: 'Users with AdminCount>0, Pre-Auth disabled, Delegation, or Password Not Required.',
-    descFa: 'کاربران دارای AdminCount یا پرچم‌های پرخطر امنیتی مانند عدم نیاز به Pre-Auth یا Delegation.',
+    id: 'tpl-expired-accounts',
+    category: 'logon',
+    titleEn: 'Expired Accounts',
+    titleFa: 'حساب‌های منقضی‌شده',
+    descEn: 'User accounts whose accountExpires date has passed.',
+    descFa: 'حساب‌های کاربری که تاریخ انقضای حساب (Account Expires) آن‌ها سررسید شده است.',
     accountStatus: 'all',
-    filterLogic: 'OR',
-    rules: [
-      { id: 'tpl-sec-1', attribute: 'adminCount', operator: 'gt', value: '0' },
-      { id: 'tpl-sec-2', attribute: 'dontRequirePreauth', operator: 'is_true', value: '' },
-      { id: 'tpl-sec-3', attribute: 'trustedForDelegation', operator: 'is_true', value: '' },
-      { id: 'tpl-sec-4', attribute: 'passwordNotRequired', operator: 'is_true', value: '' },
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-aexp', attribute: 'accountIsExpired', operator: 'is_true', value: '' },
     ],
     columns: [
       'displayName',
       'samAccountName',
       'department',
       'accountEnabled',
+      'accountExpires',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+
+  // 4. Security & Privilege Reports
+  {
+    id: 'tpl-admincount',
+    category: 'security',
+    titleEn: 'Privileged Accounts (AdminCount)',
+    titleFa: 'حساب‌های ویژه (AdminCount)',
+    descEn: 'Protected accounts with adminCount > 0 (Domain Admins / SDProp protected).',
+    descFa: 'حساب‌های دارای دسترسی بالا و محافظت‌شده توسط AdminSDHolder (AdminCount > 0).',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [{ id: 'r-adm', attribute: 'adminCount', operator: 'gt', value: '0' }],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
       'adminCount',
       'passwordNeverExpires',
+      'passwordAgeDays',
+      'lastLogon',
+      'memberOfCount',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-kerberos-risks',
+    category: 'security',
+    titleEn: 'Kerberos & Delegation Risks',
+    titleFa: 'ریسک‌های Kerberos و Delegation',
+    descEn: 'Accounts with AS-REP Roastable (No PreAuth), Unconstrained Delegation, or DES.',
+    descFa: 'حساب‌های آسیب‌پذیر با Pre-Auth غیرفعال، Delegation نامحدود یا کلید ضعیف DES.',
+    accountStatus: 'all',
+    filterLogic: 'OR',
+    buildRules: () => [
+      { id: 'r-preauth', attribute: 'dontRequirePreauth', operator: 'is_true', value: '' },
+      { id: 'r-deleg', attribute: 'trustedForDelegation', operator: 'is_true', value: '' },
+      { id: 'r-des', attribute: 'desKeyOnly', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
       'dontRequirePreauth',
       'trustedForDelegation',
-      'passwordNotRequired',
-      'memberOfCount',
+      'desKeyOnly',
+      'adminCount',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-high-bad-pwd',
+    category: 'security',
+    titleEn: 'High Bad Password Count (> 3)',
+    titleFa: 'تلاش ناموفق رمز عبور (> ۳)',
+    descEn: 'Users recording more than 3 failed password attempts.',
+    descFa: 'کاربرانی که بیش از ۳ تلاش ناموفق ورود رمز برای آن‌ها ثبت شده است.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [{ id: 'r-badpwd', attribute: 'badPwdCount', operator: 'gt', value: '3' }],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'accountLocked',
+      'badPwdCount',
+      'lastBadPasswordAttempt',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-spn-accounts',
+    category: 'security',
+    titleEn: 'Accounts with SPN (Kerberoastable)',
+    titleFa: 'حساب‌های دارای SPN',
+    descEn: 'User accounts with registered Service Principal Names.',
+    descFa: 'حساب‌های کاربری دارای Service Principal Name (هدف بالقوه Kerberoasting).',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-spn', attribute: 'servicePrincipalNameCount', operator: 'gt', value: '0' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
+      'servicePrincipalNameCount',
+      'passwordNeverExpires',
+      'passwordAgeDays',
+      'adminCount',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-smartcard',
+    category: 'security',
+    titleEn: 'Smartcard Required Users',
+    titleFa: 'کاربران نیازمند Smartcard',
+    descEn: 'Accounts enforcing smartcard authentication.',
+    descFa: 'حساب‌هایی که ورود با کارت هوشمند (Smartcard) برای آن‌ها اجباری است.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-sc', attribute: 'smartcardRequired', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'accountEnabled',
+      'smartcardRequired',
+      'lastLogon',
+      'ouPath',
+    ],
+  },
+
+  // 5. Directory Hygiene & HR
+  {
+    id: 'tpl-phone-directory',
+    category: 'hygiene',
+    titleEn: 'Staff Phone & Extension Directory',
+    titleFa: 'دفترچه تلفن و داخلی پرسنل',
+    descEn: 'Clean organization phonebook with landline, IP extension, mobile, and email.',
+    descFa: 'دفترچه جامع اطلاعات تماس پرسنل شامل تلفن ثابت، داخلی IP، موبایل، ایمیل و واحد.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [],
+    columns: [
+      'displayName',
+      'department',
+      'title',
+      'telephoneNumber',
+      'ipPhone',
+      'mobile',
+      'mail',
+      'office',
+    ],
+  },
+  {
+    id: 'tpl-missing-contact',
+    category: 'hygiene',
+    titleEn: 'Missing Phone & Extension',
+    titleFa: 'فاقد تلفن و داخلی',
+    descEn: 'Enabled users missing telephone, IP extension, and mobile numbers.',
+    descFa: 'کاربران فعالی که هیچ شماره تلفن ثابت، داخلی IP یا موبایلی برای آن‌ها ثبت نشده است.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-ntel', attribute: 'telephoneNumber', operator: 'missing', value: '' },
+      { id: 'r-nip', attribute: 'ipPhone', operator: 'missing', value: '' },
+      { id: 'r-nmob', attribute: 'mobile', operator: 'missing', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'mail',
+      'office',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-missing-email',
+    category: 'hygiene',
+    titleEn: 'Missing Email Address',
+    titleFa: 'فاقد ایمیل سازمانی',
+    descEn: 'Enabled accounts without a populated mail attribute.',
+    descFa: 'کاربران فعالی که آدرس ایمیل سازمانی (mail) در پروفایل آن‌ها خالی است.',
+    accountStatus: 'enabled',
+    filterLogic: 'AND',
+    buildRules: () => [{ id: 'r-nmail', attribute: 'mail', operator: 'missing', value: '' }],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'userPrincipalName',
+      'department',
+      'title',
+      'telephoneNumber',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-missing-dept-title',
+    category: 'hygiene',
+    titleEn: 'Missing Department or Job Title',
+    titleFa: 'فاقد واحد سازمانی یا سمت',
+    descEn: 'Enabled users with an empty department or title field.',
+    descFa: 'کاربران فعالی که واحد سازمانی (Department) یا سمت شغلی (Title) آن‌ها تکمیل نشده است.',
+    accountStatus: 'enabled',
+    filterLogic: 'OR',
+    buildRules: () => [
+      { id: 'r-ndept', attribute: 'department', operator: 'missing', value: '' },
+      { id: 'r-ntitle', attribute: 'title', operator: 'missing', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'managerDisplay',
+      'office',
+      'ouPath',
+    ],
+  },
+  {
+    id: 'tpl-exchange-mailbox',
+    category: 'hygiene',
+    titleEn: 'Exchange Mailbox Users',
+    titleFa: 'کاربران دارای صندوق Exchange',
+    descEn: 'Users with configured Exchange mailbox / proxy address attributes.',
+    descFa: 'کاربرانی که دارای صندوق پستی Exchange یا ویژگی‌های میل‌باس در AD هستند.',
+    accountStatus: 'all',
+    filterLogic: 'AND',
+    buildRules: () => [
+      { id: 'r-exch', attribute: 'hasExchangeMailbox', operator: 'is_true', value: '' },
+    ],
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'mail',
+      'mailNickname',
+      'accountEnabled',
+      'lastLogon',
+      'ouPath',
     ],
   },
 ];
 
-function formatDateDisplay(iso: string | null | undefined, isEn: boolean): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  try {
-    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    return d.toISOString().replace('T', ' ').slice(0, 16);
-  }
-}
+const COLUMN_PACKS: Array<{
+  id: string;
+  labelEn: string;
+  labelFa: string;
+  columns: string[];
+}> = [
+  {
+    id: 'core',
+    labelEn: 'Core Directory',
+    labelFa: 'اطلاعات پایه',
+    columns: [...DEFAULT_AD_REPORT_COLUMNS],
+  },
+  {
+    id: 'phones',
+    labelEn: 'Phones & Contact',
+    labelFa: 'تلفن و تماس',
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'title',
+      'telephoneNumber',
+      'ipPhone',
+      'mobile',
+      'mail',
+      'office',
+    ],
+  },
+  {
+    id: 'security',
+    labelEn: 'Password & Security',
+    labelFa: 'امنیت و رمز عبور',
+    columns: [
+      'displayName',
+      'samAccountName',
+      'accountEnabled',
+      'accountLocked',
+      'passwordNeverExpires',
+      'passwordExpired',
+      'pwdLastSet',
+      'passwordAgeDays',
+      'badPwdCount',
+      'adminCount',
+      'isServiceAccount',
+    ],
+  },
+  {
+    id: 'lifecycle',
+    labelEn: 'Logon & Lifecycle',
+    labelFa: 'ورود و چرخه عمر',
+    columns: [
+      'displayName',
+      'samAccountName',
+      'department',
+      'accountEnabled',
+      'lastLogon',
+      'daysSinceLastLogon',
+      'neverLoggedOn',
+      'whenCreated',
+      'whenChanged',
+      'accountExpires',
+    ],
+  },
+  {
+    id: 'org',
+    labelEn: 'Organization & HR',
+    labelFa: 'سازمان و منابع انسانی',
+    columns: [
+      'displayName',
+      'samAccountName',
+      'employeeID',
+      'department',
+      'title',
+      'company',
+      'office',
+      'managerDisplay',
+      'directReportsCount',
+      'ouPath',
+    ],
+  },
+];
 
 function escapeCsvFormulaCell(raw: unknown): string {
-  let str = Array.isArray(raw) ? raw.join(' | ') : String(raw ?? '');
+  let str = '';
+  if (raw === undefined || raw === null) str = '';
+  else if (typeof raw === 'boolean') str = raw ? 'Yes' : 'No';
+  else if (Array.isArray(raw)) str = raw.join('; ');
+  else str = String(raw);
   if (/^[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;
 }
 
-function renderCellDisplay(
-  val: unknown,
-  meta: AdReportAttributeMeta | undefined,
-  isEn: boolean,
-  isLightMode: boolean
-): React.ReactNode {
-  if (val === undefined || val === null || val === '') {
-    return <span className={isLightMode ? 'text-slate-300' : 'text-slate-600'}>—</span>;
+function formatIsoShort(iso: string | null | undefined, isEn: boolean): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return d.toLocaleString(isEn ? 'en-US' : 'fa-IR', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
   }
-  if (typeof val === 'boolean') {
-    const isPositiveGood =
-      meta?.key === 'accountEnabled' || meta?.key === 'hasExchangeMailbox';
-    const isRiskTrue =
-      meta?.key === 'passwordNeverExpires' ||
-      meta?.key === 'accountLocked' ||
-      meta?.key === 'passwordNotRequired' ||
-      meta?.key === 'dontRequirePreauth' ||
-      meta?.key === 'trustedForDelegation' ||
-      meta?.key === 'desKeyOnly' ||
-      meta?.key === 'passwordExpired' ||
-      meta?.key === 'accountIsExpired';
-
-    let badgeCls = '';
-    if (isPositiveGood) {
-      badgeCls = val
-        ? isLightMode
-          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-        : isLightMode
-          ? 'bg-rose-50 text-rose-700 border-rose-200'
-          : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
-    } else if (isRiskTrue) {
-      badgeCls = val
-        ? isLightMode
-          ? 'bg-amber-50 text-amber-800 border-amber-200'
-          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-        : isLightMode
-          ? 'bg-slate-100 text-slate-600 border-slate-200'
-          : 'bg-slate-800 text-slate-400 border-slate-700';
-    } else {
-      badgeCls = val
-        ? isLightMode
-          ? 'bg-cyan-50 text-cyan-700 border-cyan-200'
-          : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-        : isLightMode
-          ? 'bg-slate-100 text-slate-500 border-slate-200'
-          : 'bg-slate-800 text-slate-400 border-slate-700';
-    }
-    return (
-      <span
-        className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${badgeCls}`}
-      >
-        {val ? (isEn ? 'Yes' : 'بله') : isEn ? 'No' : 'خیر'}
-      </span>
-    );
-  }
-  if (meta?.valueType === 'date') {
-    return (
-      <span className="font-mono text-xs tabular-nums" dir="ltr">
-        {formatDateDisplay(String(val), isEn)}
-      </span>
-    );
-  }
-  if (Array.isArray(val)) {
-    if (val.length === 0) {
-      return <span className={isLightMode ? 'text-slate-300' : 'text-slate-600'}>—</span>;
-    }
-    return (
-      <span className="text-xs break-words line-clamp-2" title={val.join(', ')}>
-        {val.slice(0, 4).join(', ')}
-        {val.length > 4 ? ` (+${val.length - 4})` : ''}
-      </span>
-    );
-  }
-  if (typeof val === 'number') {
-    return (
-      <span className="font-mono text-xs tabular-nums" dir="ltr">
-        {val.toLocaleString(isEn ? 'en-US' : 'fa-IR')}
-      </span>
-    );
-  }
-  const str = String(val);
-  const isMonoKey =
-    meta &&
-    [
-      'samAccountName',
-      'userPrincipalName',
-      'mail',
-      'telephoneNumber',
-      'ipPhone',
-      'mobile',
-      'homePhone',
-      'pager',
-      'fax',
-      'employeeID',
-      'employeeNumber',
-      'objectSid',
-      'objectGuid',
-      'primaryGroupID',
-    ].includes(meta.key);
-  if (isMonoKey) {
-    return (
-      <span className="font-mono text-xs break-all" dir="ltr">
-        {str}
-      </span>
-    );
-  }
-  return (
-    <span className="text-xs break-words line-clamp-2" title={str}>
-      {str}
-    </span>
-  );
 }
 
 export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
@@ -437,30 +982,47 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
   );
   const { dockModal, undockModal } = useModalDock();
 
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-  const [activeSubTab, setActiveSubTab] = useState<'users' | 'departments'>('users');
+  // Workspace UI state
+  const [activeView, setActiveView] = useState<'users' | 'departments' | 'ous'>('users');
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'filters' | 'columns' | 'connection'>('none');
+  const [filterDrawerTab, setFilterDrawerTab] = useState<'scope' | 'ous' | 'rules'>('scope');
+  const [mobileCatalogOpen, setMobileCatalogOpen] = useState(false);
+
+  // Catalog state
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+
+  // Table search, sort & pagination
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<string>('displayName');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
-  const [exportScope, setExportScope] = useState<'filtered' | 'full'>('filtered');
+  const [pageSize, setPageSize] = useState<number>(50);
 
-  const [showColumnPicker, setShowColumnPicker] = useState(false);
-  const [columnSearch, setColumnSearch] = useState('');
-  const [showDeptPicker, setShowDeptPicker] = useState(false);
-  const [deptFilterSearch, setDeptFilterSearch] = useState('');
-  const [showExcludeOuPicker, setShowExcludeOuPicker] = useState(false);
-  const [excludeOuSearch, setExcludeOuSearch] = useState('');
-  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
+  // Breakdown table sorting
+  const [deptSortKey, setDeptSortKey] = useState<'department' | 'total' | 'enabled' | 'disabled' | 'locked' | 'pwdNeverExpires' | 'neverLoggedOn' | 'inactive90'>('total');
+  const [deptSortDir, setDeptSortDir] = useState<'asc' | 'desc'>('desc');
+  const [ouSortKey, setOuSortKey] = useState<'ouPath' | 'total' | 'enabled' | 'disabled' | 'locked' | 'pwdNeverExpires'>('total');
+  const [ouSortDir, setOuSortDir] = useState<'asc' | 'desc'>('desc');
+
+  // Filter / Column drawer local search
+  const [deptSearch, setDeptSearch] = useState('');
+  const [ouSearch, setOuSearch] = useState('');
+  const [colSearch, setColSearch] = useState('');
+
+  // Export & Save preset state
+  const [exportScope, setExportScope] = useState<'filtered' | 'full'>('filtered');
+  const [showSaveBar, setShowSaveBar] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [presetFeedback, setPresetFeedback] = useState<string | null>(null);
+  const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<string | null>(null);
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
 
-  // Selected User Inspector Modal State (with mandatory Minimize / Maximize / Close)
+  // User Inspector Modal state
   const [inspectedUser, setInspectedUser] = useState<AdReportUserRecord | null>(null);
-  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isInspectorMaximized, setIsInspectorMaximized] = useState(false);
-  const [inspectorAttrSearch, setInspectorAttrSearch] = useState('');
+  const [isInspectorMinimized, setIsInspectorMinimized] = useState(false);
+  const [inspectorSearch, setInspectorSearch] = useState('');
   const [inspectorShowEmpty, setInspectorShowEmpty] = useState(false);
   const [copiedAttrKey, setCopiedAttrKey] = useState<string | null>(null);
 
@@ -481,24 +1043,6 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     void loadAdReportPresetsIntoRam();
   }, [hasAccess, ram.presetsLoaded]);
 
-  useEffect(() => {
-    if (!isExportMenuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setIsExportMenuOpen(false);
-      }
-    };
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsExportMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEsc);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEsc);
-    };
-  }, [isExportMenuOpen]);
-
   const panelAdConfig = useMemo(() => {
     try {
       return loadActiveDirectoryConfig();
@@ -507,16 +1051,16 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     }
   }, []);
 
-  // Build unified attribute catalog (built-in catalog + dynamic discovered schema attributes)
+  // Unified Attribute Catalog
   const catalogList = useMemo<AdReportAttributeMeta[]>(() => {
     const base = ram.reportData?.attributeCatalog || [];
-    const seen = new Set(base.map((a) => a.key.toLowerCase()));
-    const extras: AdReportAttributeMeta[] = [];
-    for (const rawKey of ram.reportData?.discoveredAttributes || []) {
-      const low = rawKey.toLowerCase();
-      if (!seen.has(low)) {
-        seen.add(low);
-        extras.push({
+    const seen = new Set<string>(base.map((a) => a.key.toLowerCase()));
+    const merged: AdReportAttributeMeta[] = [...base];
+
+    for (const rawKey of ram.reportData?.discoveredAttributeKeys || []) {
+      if (!seen.has(rawKey.toLowerCase())) {
+        seen.add(rawKey.toLowerCase());
+        merged.push({
           key: rawKey,
           ldapName: rawKey,
           labelEn: rawKey,
@@ -526,50 +1070,48 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
         });
       }
     }
-    return [...base, ...extras];
-  }, [ram.reportData?.attributeCatalog, ram.reportData?.discoveredAttributes]);
+    return merged;
+  }, [ram.reportData]);
 
   const catalogMap = useMemo<Record<string, AdReportAttributeMeta>>(() => {
     const map: Record<string, AdReportAttributeMeta> = {};
     for (const item of catalogList) {
       map[item.key] = item;
-      map[item.key.toLowerCase()] = item;
     }
     return map;
   }, [catalogList]);
 
-  // Real-time filtered + searched + sorted rows
-  const filteredUsers = useMemo(() => {
+  // Pre-compute live match counts for every built-in ADManager Plus report
+  const templateMatchCounts = useMemo<Record<string, number>>(() => {
+    const users = ram.reportData?.users;
+    if (!users || users.length === 0) return {};
+    const counts: Record<string, number> = {};
+    for (const tpl of AD_REPORT_CATALOG) {
+      const spec: AdReportQuerySpec = {
+        departments: [],
+        ous: [],
+        excludedOus: [],
+        accountStatus: tpl.accountStatus,
+        filterLogic: tpl.filterLogic,
+        rules: tpl.buildRules(),
+      };
+      counts[tpl.id] = filterAdReportUsersClient(users, spec, '').length;
+    }
+    return counts;
+  }, [ram.reportData?.users]);
+
+  // Active filtered users
+  const filteredUsers = useMemo<AdReportUserRecord[]>(() => {
     if (!ram.reportData) return [];
-    const list = filterAdReportUsersClient(
-      ram.reportData.users,
-      {
-        departments: ram.selectedDepartments,
-        ous: ram.selectedOus,
-        excludedOus: ram.excludedOus,
-        accountStatus: ram.accountStatus,
-        filterLogic: ram.filterLogic,
-        rules: ram.rules,
-      },
-      searchQuery
-    );
-    const sorted = [...list].sort((a, b) => {
-      const va = getAdReportUserFieldValueClient(a, sortKey);
-      const vb = getAdReportUserFieldValueClient(b, sortKey);
-      let cmp = 0;
-      if (typeof va === 'number' && typeof vb === 'number') {
-        cmp = va - vb;
-      } else if (typeof va === 'boolean' && typeof vb === 'boolean') {
-        cmp = Number(va) - Number(vb);
-      } else {
-        cmp = String(va ?? '').localeCompare(String(vb ?? ''), undefined, {
-          numeric: true,
-          sensitivity: 'base',
-        });
-      }
-      return sortDir === 'asc' ? cmp : -cmp;
-    });
-    return sorted;
+    const spec: AdReportQuerySpec = {
+      departments: ram.selectedDepartments,
+      ous: ram.selectedOus,
+      excludedOus: ram.excludedOus,
+      accountStatus: ram.accountStatus,
+      filterLogic: ram.filterLogic,
+      rules: ram.rules,
+    };
+    return filterAdReportUsersClient(ram.reportData.users, spec, searchQuery);
   }, [
     ram.reportData,
     ram.selectedDepartments,
@@ -579,28 +1121,29 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     ram.filterLogic,
     ram.rules,
     searchQuery,
-    sortKey,
-    sortDir,
   ]);
 
-  // OU user counts across scanned users for selectable OU exclusion checklist
-  const ouUserCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const u of ram.reportData?.users || []) {
-      const ou = (u.ouPath || '').trim() || '-';
-      counts.set(ou, (counts.get(ou) || 0) + 1);
-    }
-    return counts;
-  }, [ram.reportData?.users]);
-
-  const selectableOus = useMemo(() => {
-    const list = [...(ram.reportData?.ous || [])];
-    if (ouUserCounts.has('-') && !list.includes('-')) {
-      list.push('-');
-    }
+  // Sorted users
+  const sortedUsers = useMemo<AdReportUserRecord[]>(() => {
+    const list = [...filteredUsers];
+    const dir = sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const va = getAdReportUserFieldValueClient(a, sortKey);
+      const vb = getAdReportUserFieldValueClient(b, sortKey);
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return (va - vb) * dir;
+      }
+      if (typeof va === 'boolean' && typeof vb === 'boolean') {
+        return (Number(va) - Number(vb)) * dir;
+      }
+      const sa = Array.isArray(va) ? va.join(', ') : String(va ?? '');
+      const sb = Array.isArray(vb) ? vb.join(', ') : String(vb ?? '');
+      return sa.localeCompare(sb, isEn ? 'en' : 'fa', { numeric: true, sensitivity: 'base' }) * dir;
+    });
     return list;
-  }, [ram.reportData?.ous, ouUserCounts]);
+  }, [filteredUsers, sortKey, sortDir, isEn]);
 
+  // Reset page when filter or pageSize changes
   useEffect(() => {
     setPage(1);
   }, [
@@ -609,148 +1152,291 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     ram.selectedOus,
     ram.excludedOus,
     ram.accountStatus,
-    ram.filterLogic,
     ram.rules,
-    sortKey,
-    sortDir,
+    ram.filterLogic,
+    pageSize,
   ]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(sortedUsers.length / pageSize));
   const safePage = Math.min(page, totalPages);
-  const pageRows = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return filteredUsers.slice(start, start + PAGE_SIZE);
-  }, [filteredUsers, safePage]);
+  const paginatedUsers = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return sortedUsers.slice(start, start + pageSize);
+  }, [sortedUsers, safePage, pageSize]);
 
-  // Dynamic metrics computed over the currently matched records
-  const liveKpis = useMemo(() => {
-    const totalScanned = ram.reportData?.summary.totalUsersScanned ?? 0;
+  // KPI metrics for currently filtered users
+  const kpiStats = useMemo(() => {
+    const totalAll = ram.reportData?.users.length ?? 0;
     const matched = filteredUsers.length;
-    const enabled = filteredUsers.filter((u) => u.accountEnabled).length;
-    const pne = filteredUsers.filter((u) => u.passwordNeverExpires).length;
-    const missingPhone = filteredUsers.filter((u) => !u.telephoneNumber && !u.ipPhone).length;
-    const missingMail = filteredUsers.filter((u) => !u.mail).length;
-    const depts = new Set(
-      filteredUsers.map((u) => u.department.trim()).filter(Boolean)
-    ).size;
-    return { totalScanned, matched, enabled, pne, missingPhone, missingMail, depts };
-  }, [ram.reportData?.summary.totalUsersScanned, filteredUsers]);
+    let enabled = 0;
+    let disabled = 0;
+    let locked = 0;
+    let pwdNeverExpires = 0;
+    let neverLoggedOn = 0;
+    const depts = new Set<string>();
+    const ous = new Set<string>();
 
-  // Department summary computed over current filtered/searched set (or full scanned if preferred)
-  const deptBreakdownRows = useMemo(() => {
-    const source = exportScope === 'full' ? ram.reportData?.users || [] : filteredUsers;
+    for (const u of filteredUsers) {
+      if (u.accountEnabled) enabled += 1;
+      else disabled += 1;
+      if (u.accountLocked) locked += 1;
+      if (u.passwordNeverExpires) pwdNeverExpires += 1;
+      if (u.neverLoggedOn) neverLoggedOn += 1;
+      if (u.department && u.department.trim()) depts.add(u.department.trim());
+      if (u.ouPath && u.ouPath.trim()) ous.add(u.ouPath.trim());
+    }
+
+    const matchPct = totalAll > 0 ? Math.round((matched / totalAll) * 100) : 0;
+    return {
+      totalAll,
+      matched,
+      matchPct,
+      enabled,
+      disabled,
+      locked,
+      pwdNeverExpires,
+      neverLoggedOn,
+      deptCount: depts.size,
+      ouCount: ous.size,
+    };
+  }, [ram.reportData?.users.length, filteredUsers]);
+
+  // Department Breakdown computed dynamically from filteredUsers
+  const departmentRows = useMemo(() => {
     const map = new Map<
       string,
       {
         department: string;
-        rawKey: string;
+        filterKey: string;
         total: number;
         enabled: number;
         disabled: number;
-        pne: number;
-        missingPhone: number;
-        missingMail: number;
-        missingTitle: number;
+        locked: number;
+        pwdNeverExpires: number;
+        neverLoggedOn: number;
+        inactive90: number;
       }
     >();
-    for (const u of source) {
-      const trimmed = u.department.trim();
-      const rawKey = trimmed || '__empty__';
-      const label = trimmed || (isEn ? '(No Department)' : '(بدون دپارتمان)');
-      const cur = map.get(rawKey) || {
-        department: label,
-        rawKey,
-        total: 0,
-        enabled: 0,
-        disabled: 0,
-        pne: 0,
-        missingPhone: 0,
-        missingMail: 0,
-        missingTitle: 0,
+    for (const u of filteredUsers) {
+      const rawDept = (u.department || '').trim();
+      const key = rawDept || '__empty__';
+      const label = rawDept || (isEn ? '(No Department)' : '(بدون واحد سازمانی)');
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          department: label,
+          filterKey: key,
+          total: 0,
+          enabled: 0,
+          disabled: 0,
+          locked: 0,
+          pwdNeverExpires: 0,
+          neverLoggedOn: 0,
+          inactive90: 0,
+        };
+        map.set(key, entry);
+      }
+      entry.total += 1;
+      if (u.accountEnabled) entry.enabled += 1;
+      else entry.disabled += 1;
+      if (u.accountLocked) entry.locked += 1;
+      if (u.passwordNeverExpires) entry.pwdNeverExpires += 1;
+      if (u.neverLoggedOn) entry.neverLoggedOn += 1;
+      if (typeof u.daysSinceLastLogon === 'number' && u.daysSinceLastLogon > 90) {
+        entry.inactive90 += 1;
+      }
+    }
+    const arr = Array.from(map.values());
+    const dir = deptSortDir === 'asc' ? 1 : -1;
+    arr.sort((a, b) => {
+      if (deptSortKey === 'department') {
+        return a.department.localeCompare(b.department, isEn ? 'en' : 'fa') * dir;
+      }
+      return ((a[deptSortKey] as number) - (b[deptSortKey] as number)) * dir;
+    });
+    return arr;
+  }, [filteredUsers, isEn, deptSortKey, deptSortDir]);
+
+  // OU Breakdown computed dynamically from filteredUsers
+  const ouRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        ouPath: string;
+        total: number;
+        enabled: number;
+        disabled: number;
+        locked: number;
+        pwdNeverExpires: number;
+      }
+    >();
+    for (const u of filteredUsers) {
+      const ou = (u.ouPath || '').trim() || '(Root)';
+      let entry = map.get(ou);
+      if (!entry) {
+        entry = { ouPath: ou, total: 0, enabled: 0, disabled: 0, locked: 0, pwdNeverExpires: 0 };
+        map.set(ou, entry);
+      }
+      entry.total += 1;
+      if (u.accountEnabled) entry.enabled += 1;
+      else entry.disabled += 1;
+      if (u.accountLocked) entry.locked += 1;
+      if (u.passwordNeverExpires) entry.pwdNeverExpires += 1;
+    }
+    const arr = Array.from(map.values());
+    const dir = ouSortDir === 'asc' ? 1 : -1;
+    arr.sort((a, b) => {
+      if (ouSortKey === 'ouPath') {
+        return a.ouPath.localeCompare(b.ouPath) * dir;
+      }
+      return ((a[ouSortKey] as number) - (b[ouSortKey] as number)) * dir;
+    });
+    return arr;
+  }, [filteredUsers, ouSortKey, ouSortDir]);
+
+  // Available facets from full scan for Filter Drawer
+  const allFacetDepts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of ram.reportData?.users || []) {
+      const key = (u.department || '').trim() || '__empty__';
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([key, count]) => ({
+        key,
+        label: key === '__empty__' ? (isEn ? '(No Department)' : '(بدون واحد)') : key,
+        count,
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [ram.reportData?.users, isEn]);
+
+  const allFacetOus = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of ram.reportData?.users || []) {
+      const ou = (u.ouPath || '').trim();
+      if (!ou) continue;
+      counts.set(ou, (counts.get(ou) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([ouPath, count]) => ({ ouPath, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [ram.reportData?.users]);
+
+  // Active report title & description
+  const activeReportMeta = useMemo(() => {
+    const presetObj = ram.savedPresets.find((p) => p.id === ram.activePresetId);
+    if (presetObj) {
+      return {
+        title: presetObj.name,
+        description: isEn
+          ? 'Saved custom Active Directory report template.'
+          : 'گزارش سفارشی ذخیره‌شده در پروفایل شما.',
+        isSaved: true,
       };
-      cur.total += 1;
-      if (u.accountEnabled) cur.enabled += 1;
-      else cur.disabled += 1;
-      if (u.passwordNeverExpires) cur.pne += 1;
-      if (!u.telephoneNumber && !u.ipPhone) cur.missingPhone += 1;
-      if (!u.mail) cur.missingMail += 1;
-      if (!u.title) cur.missingTitle += 1;
-      map.set(rawKey, cur);
     }
-    return Array.from(map.values()).sort((a, b) => b.total - a.total);
-  }, [ram.reportData?.users, filteredUsers, exportScope, isEn]);
-
-  const handleSort = (colKey: string) => {
-    if (sortKey === colKey) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(colKey);
-      setSortDir('asc');
+    const tplObj = AD_REPORT_CATALOG.find((t) => t.id === ram.activePresetId);
+    if (tplObj) {
+      return {
+        title: isEn ? tplObj.titleEn : tplObj.titleFa,
+        description: isEn ? tplObj.descEn : tplObj.descFa,
+        isSaved: false,
+      };
     }
-  };
-
-  const handleToggleDepartment = (deptValue: string) => {
-    const exists = ram.selectedDepartments.includes(deptValue);
-    const next = exists
-      ? ram.selectedDepartments.filter((d) => d !== deptValue)
-      : [...ram.selectedDepartments, deptValue];
-    patchHelpdeskAdReportRamSnapshot({ selectedDepartments: next, activePresetId: null });
-  };
-
-  const handleToggleExcludeOu = (ouValue: string) => {
-    const exists = ram.excludedOus.includes(ouValue);
-    const next = exists
-      ? ram.excludedOus.filter((o) => o !== ouValue)
-      : [...ram.excludedOus, ouValue];
-    patchHelpdeskAdReportRamSnapshot({ excludedOus: next, activePresetId: null });
-  };
-
-  const handleAddRule = () => {
-    const nextRule: AdReportFilterRule = {
-      id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      attribute: 'passwordNeverExpires',
-      operator: 'is_true',
-      value: '',
+    return {
+      title: isEn ? 'Custom Active Directory Report' : 'گزارش سفارشی اکتیو دایرکتوری',
+      description: isEn
+        ? 'Select a built-in AD report from the catalog or customize filters, OUs, rules, and columns.'
+        : 'یکی از گزارش‌های آماده را از فهرست انتخاب کنید یا فیلترها، OUها، قوانین و ستون‌ها را سفارشی نمایید.',
+      isSaved: false,
     };
-    patchHelpdeskAdReportRamSnapshot({
-      rules: [...ram.rules, nextRule],
-      activePresetId: null,
-    });
-  };
+  }, [ram.activePresetId, ram.savedPresets, isEn]);
 
-  const handleUpdateRule = (ruleId: string, patch: Partial<AdReportFilterRule>) => {
-    const next = ram.rules.map((r) => (r.id === ruleId ? { ...r, ...patch } : r));
-    patchHelpdeskAdReportRamSnapshot({ rules: next, activePresetId: null });
-  };
+  const activeFilterCount =
+    ram.selectedDepartments.length +
+    ram.selectedOus.length +
+    ram.excludedOus.length +
+    ram.rules.length +
+    (ram.accountStatus !== 'all' ? 1 : 0);
 
-  const handleRemoveRule = (ruleId: string) => {
-    patchHelpdeskAdReportRamSnapshot({
-      rules: ram.rules.filter((r) => r.id !== ruleId),
-      activePresetId: null,
-    });
-  };
+  const filterSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    if (ram.accountStatus !== 'all') {
+      parts.push(`${isEn ? 'Status' : 'وضعیت'}: ${ram.accountStatus}`);
+    }
+    if (ram.selectedDepartments.length > 0) {
+      parts.push(
+        `${isEn ? 'Departments' : 'واحدها'}: ${ram.selectedDepartments
+          .map((d) => (d === '__empty__' ? (isEn ? 'No Dept' : 'بدون واحد') : d))
+          .join(', ')}`
+      );
+    }
+    if (ram.selectedOus.length > 0) {
+      parts.push(`${isEn ? 'Included OUs' : 'OUهای انتخابی'}: ${ram.selectedOus.length}`);
+    }
+    if (ram.excludedOus.length > 0) {
+      parts.push(`${isEn ? 'Excluded OUs' : 'OUهای مستثنی'}: ${ram.excludedOus.length}`);
+    }
+    if (ram.rules.length > 0) {
+      const ruleTexts = ram.rules.map((r) => {
+        const meta = catalogMap[r.attribute];
+        const attrLabel = meta ? (isEn ? meta.labelEn : meta.labelFa) : r.attribute;
+        return `${attrLabel} ${r.operator}${r.value ? ` "${r.value}"` : ''}`;
+      });
+      parts.push(
+        `${isEn ? 'Rules' : 'قوانین'} (${ram.filterLogic}): ${ruleTexts.join(
+          ` ${ram.filterLogic} `
+        )}`
+      );
+    }
+    if (searchQuery.trim()) {
+      parts.push(`${isEn ? 'Search' : 'جستجو'}: "${searchQuery.trim()}"`);
+    }
+    return parts.length > 0
+      ? parts.join(' | ')
+      : isEn
+        ? 'No active filters (Full Domain Scope)'
+        : 'بدون فیلتر اضافی (کل کاربران دامین)';
+  }, [
+    ram.accountStatus,
+    ram.selectedDepartments,
+    ram.selectedOus,
+    ram.excludedOus,
+    ram.rules,
+    ram.filterLogic,
+    searchQuery,
+    catalogMap,
+    isEn,
+  ]);
 
-  const handleApplyTemplate = (tpl: BuiltinTemplate) => {
+  // Apply built-in ADManager Plus report
+  const applyCatalogTemplate = useCallback((tpl: AdReportCatalogTemplate) => {
+    setSearchQuery('');
+    setActiveView('users');
+    setMobileCatalogOpen(false);
     patchHelpdeskAdReportRamSnapshot({
+      selectedDepartments: [],
+      selectedOus: [],
+      excludedOus: [],
       accountStatus: tpl.accountStatus,
       filterLogic: tpl.filterLogic,
-      rules: tpl.rules.map((r, i) => ({ ...r, id: `${tpl.id}-${i}-${Date.now()}` })),
-      selectedColumns: tpl.columns,
+      rules: tpl.buildRules(),
+      selectedColumns: [...tpl.columns],
       activePresetId: tpl.id,
     });
-  };
+  }, []);
 
-  const handleApplySavedPreset = (preset: AdReportSavedPreset) => {
+  // Apply saved PostgreSQL preset
+  const applySavedPreset = useCallback((preset: AdReportSavedPreset) => {
+    setSearchQuery('');
+    setActiveView('users');
+    setMobileCatalogOpen(false);
     patchHelpdeskAdReportRamSnapshot({
-      selectedDepartments: preset.departments || [],
-      selectedOus: preset.ous || [],
-      excludedOus: preset.excludedOus || [],
+      selectedDepartments: Array.isArray(preset.departments) ? preset.departments : [],
+      selectedOus: Array.isArray(preset.ous) ? preset.ous : [],
+      excludedOus: Array.isArray(preset.excludedOus) ? preset.excludedOus : [],
       accountStatus: preset.accountStatus || 'all',
-      filterLogic: preset.filterLogic || 'AND',
-      rules: (preset.rules || []).map((r, idx) => ({
-        ...r,
-        id: r.id || `preset-rule-${idx}-${Date.now()}`,
-      })),
+      filterLogic: preset.filterLogic === 'OR' ? 'OR' : 'AND',
+      rules: Array.isArray(preset.rules) ? preset.rules : [],
       selectedColumns:
         Array.isArray(preset.columns) && preset.columns.length > 0
           ? preset.columns
@@ -758,7 +1444,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
       extraAttributesText: (preset.extraAttributes || []).join(', '),
       activePresetId: preset.id,
     });
-  };
+  }, []);
 
   const handleSavePreset = async () => {
     const trimmed = presetNameInput.trim();
@@ -783,17 +1469,14 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     const ok = await saveAdReportPresetsFromRam(nextList);
     if (ok) {
       setPresetNameInput('');
+      setShowSaveBar(false);
       patchHelpdeskAdReportRamSnapshot({ activePresetId: newPreset.id });
       setPresetFeedback(
-        isEn
-          ? 'Saved report template to your profile.'
-          : 'الگوی گزارش با موفقیت در پروفایل شما ذخیره شد.'
+        isEn ? 'Report saved to your profile.' : 'گزارش با موفقیت در پروفایل شما ذخیره شد.'
       );
       setTimeout(() => setPresetFeedback(null), 3500);
     } else {
-      setPresetFeedback(
-        isEn ? 'Failed to save report preset.' : 'خطا در ذخیره‌سازی الگوی گزارش.'
-      );
+      setPresetFeedback(isEn ? 'Failed to save report.' : 'خطا در ذخیره‌سازی گزارش.');
       setTimeout(() => setPresetFeedback(null), 3500);
     }
   };
@@ -801,6 +1484,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
   const handleDeletePreset = async (presetId: string) => {
     const nextList = ram.savedPresets.filter((p) => p.id !== presetId);
     await saveAdReportPresetsFromRam(nextList);
+    setConfirmDeletePresetId(null);
     if (ram.activePresetId === presetId) {
       patchHelpdeskAdReportRamSnapshot({ activePresetId: null });
     }
@@ -820,7 +1504,67 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     });
   };
 
-  const handleToggleColumn = (colKey: string) => {
+  // Toggle helpers
+  const toggleDepartment = (deptKey: string) => {
+    const exists = ram.selectedDepartments.includes(deptKey);
+    const next = exists
+      ? ram.selectedDepartments.filter((d) => d !== deptKey)
+      : [...ram.selectedDepartments, deptKey];
+    patchHelpdeskAdReportRamSnapshot({ selectedDepartments: next, activePresetId: null });
+  };
+
+  const toggleIncludeOu = (ouPath: string) => {
+    const exists = ram.selectedOus.includes(ouPath);
+    const nextOus = exists
+      ? ram.selectedOus.filter((o) => o !== ouPath)
+      : [...ram.selectedOus, ouPath];
+    const nextExcl = ram.excludedOus.filter((o) => o !== ouPath);
+    patchHelpdeskAdReportRamSnapshot({
+      selectedOus: nextOus,
+      excludedOus: nextExcl,
+      activePresetId: null,
+    });
+  };
+
+  const toggleExcludeOu = (ouPath: string) => {
+    const exists = ram.excludedOus.includes(ouPath);
+    const nextExcl = exists
+      ? ram.excludedOus.filter((o) => o !== ouPath)
+      : [...ram.excludedOus, ouPath];
+    const nextOus = ram.selectedOus.filter((o) => o !== ouPath);
+    patchHelpdeskAdReportRamSnapshot({
+      selectedOus: nextOus,
+      excludedOus: nextExcl,
+      activePresetId: null,
+    });
+  };
+
+  const addFilterRule = () => {
+    const nextRule: AdReportFilterRule = {
+      id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      attribute: 'department',
+      operator: 'contains',
+      value: '',
+    };
+    patchHelpdeskAdReportRamSnapshot({
+      rules: [...ram.rules, nextRule],
+      activePresetId: null,
+    });
+  };
+
+  const updateFilterRule = (ruleId: string, patch: Partial<AdReportFilterRule>) => {
+    const next = ram.rules.map((r) => (r.id === ruleId ? { ...r, ...patch } : r));
+    patchHelpdeskAdReportRamSnapshot({ rules: next, activePresetId: null });
+  };
+
+  const removeFilterRule = (ruleId: string) => {
+    patchHelpdeskAdReportRamSnapshot({
+      rules: ram.rules.filter((r) => r.id !== ruleId),
+      activePresetId: null,
+    });
+  };
+
+  const toggleColumn = (colKey: string) => {
     const exists = ram.selectedColumns.includes(colKey);
     if (exists && ram.selectedColumns.length <= 1) return;
     const next = exists
@@ -829,187 +1573,67 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     patchHelpdeskAdReportRamSnapshot({ selectedColumns: next });
   };
 
-  const handleApplyColumnPack = (pack: 'default' | 'contact' | 'security' | 'hr' | 'all_non_empty') => {
-    if (pack === 'default') {
-      patchHelpdeskAdReportRamSnapshot({ selectedColumns: [...DEFAULT_AD_REPORT_COLUMNS] });
-    } else if (pack === 'contact') {
-      patchHelpdeskAdReportRamSnapshot({
-        selectedColumns: [
-          'displayName',
-          'samAccountName',
-          'department',
-          'title',
-          'mail',
-          'telephoneNumber',
-          'ipPhone',
-          'mobile',
-          'office',
-          'managerDisplay',
-        ],
-      });
-    } else if (pack === 'security') {
-      patchHelpdeskAdReportRamSnapshot({
-        selectedColumns: [
-          'displayName',
-          'samAccountName',
-          'department',
-          'accountEnabled',
-          'accountLocked',
-          'passwordNeverExpires',
-          'mustChangePasswordNextLogon',
-          'passwordExpired',
-          'pwdLastSet',
-          'passwordAgeDays',
-          'adminCount',
-          'dontRequirePreauth',
-          'trustedForDelegation',
-          'badPwdCount',
-          'lastLogon',
-        ],
-      });
-    } else if (pack === 'hr') {
-      patchHelpdeskAdReportRamSnapshot({
-        selectedColumns: [
-          'displayName',
-          'samAccountName',
-          'employeeID',
-          'employeeNumber',
-          'employeeType',
-          'company',
-          'division',
-          'department',
-          'title',
-          'office',
-          'managerDisplay',
-          'directReportsCount',
-          'whenCreated',
-          'ouPath',
-        ],
-      });
-    } else if (pack === 'all_non_empty') {
-      const sample = filteredUsers.slice(0, 100);
-      const nonEmptyKeys = catalogList
-        .filter((meta) =>
-          sample.some((u) => {
-            const v = getAdReportUserFieldValueClient(u, meta.key);
-            if (typeof v === 'boolean') return v === true;
-            if (Array.isArray(v)) return v.length > 0;
-            return v !== undefined && v !== null && String(v).trim() !== '';
-          })
-        )
-        .map((m) => m.key)
-        .slice(0, 28);
-      if (nonEmptyKeys.length > 0) {
-        patchHelpdeskAdReportRamSnapshot({ selectedColumns: nonEmptyKeys });
-      }
-    }
-  };
-
-  // Build descriptive filter summary text for exports
-  const filterSummaryText = useMemo(() => {
-    const parts: string[] = [];
-    if (ram.selectedDepartments.length > 0) {
-      parts.push(
-        `${isEn ? 'Depts' : 'دپارتمان‌ها'}: ${ram.selectedDepartments
-          .map((d) => (d === '__empty__' ? (isEn ? '(Empty)' : '(خالی)') : d))
-          .join(', ')}`
-      );
-    }
-    if (ram.selectedOus.length > 0) {
-      parts.push(`${isEn ? 'OUs' : 'OU'}: ${ram.selectedOus.length}`);
-    }
-    if (ram.excludedOus.length > 0) {
-      parts.push(
-        `${isEn ? 'Excluded OUs' : 'OUهای حذف‌شده'}: ${ram.excludedOus.join(', ')}`
-      );
-    }
-    if (ram.accountStatus !== 'all') {
-      parts.push(`${isEn ? 'Status' : 'وضعیت'}: ${ram.accountStatus}`);
-    }
-    if (ram.rules.length > 0) {
-      const ruleTexts = ram.rules.map((r) => {
-        const meta = catalogMap[r.attribute];
-        const lbl = meta ? (isEn ? meta.labelEn : meta.labelFa) : r.attribute;
-        return `${lbl} [${r.operator}${r.value ? `: ${r.value}` : ''}]`;
-      });
-      parts.push(
-        `${isEn ? 'Rules' : 'شرط‌ها'} (${ram.filterLogic}): ${ruleTexts.join(
-          ram.filterLogic === 'OR' ? ' OR ' : ' AND '
-        )}`
-      );
-    }
-    if (searchQuery.trim()) {
-      parts.push(`${isEn ? 'Search' : 'جستجو'}: "${searchQuery.trim()}"`);
-    }
-    return parts.length > 0
-      ? parts.join(' | ')
-      : isEn
-        ? 'No custom filter rules (All users)'
-        : 'بدون شرط محدودکننده (تمام کاربران دامین)';
-  }, [
-    ram.selectedDepartments,
-    ram.selectedOus,
-    ram.excludedOus,
-    ram.accountStatus,
-    ram.rules,
-    ram.filterLogic,
-    searchQuery,
-    catalogMap,
-    isEn,
-  ]);
-
+  // Export handlers (shared by ReportExportMenuButton)
   const exportTargetUsers = useMemo(() => {
     if (!ram.reportData) return [];
-    return exportScope === 'full' ? ram.reportData.users : filteredUsers;
-  }, [ram.reportData, exportScope, filteredUsers]);
+    return exportScope === 'full' ? ram.reportData.users : sortedUsers;
+  }, [ram.reportData, exportScope, sortedUsers]);
 
-  const handleExportHtml = () => {
-    if (!ram.reportData) return;
-    const presetObj = ram.savedPresets.find((p) => p.id === ram.activePresetId);
-    const tplObj = BUILTIN_TEMPLATES.find((t) => t.id === ram.activePresetId);
-    const reportTitle = presetObj
-      ? presetObj.name
-      : tplObj
-        ? isEn
-          ? tplObj.titleEn
-          : tplObj.titleFa
-        : isEn
-          ? 'Active Directory Custom Report'
-          : 'گزارش سفارشی اکتیو دایرکتوری';
-
-    const html = buildAdCustomUserHtmlReport({
+  const buildCurrentHtmlDocument = useCallback(() => {
+    if (!ram.reportData) return '';
+    return buildAdCustomUserHtmlReport({
       data: ram.reportData,
       users: exportTargetUsers,
-      columns: ram.selectedColumns,
+      columns: ram.selectedColumns.length > 0 ? ram.selectedColumns : DEFAULT_AD_REPORT_COLUMNS,
       catalogMap,
-      reportTitle,
+      reportTitle: activeReportMeta.title,
       scope: exportScope,
       filterSummaryText,
       isEn,
       isLightMode,
     });
+  }, [
+    ram.reportData,
+    exportTargetUsers,
+    ram.selectedColumns,
+    catalogMap,
+    activeReportMeta.title,
+    exportScope,
+    filterSummaryText,
+    isEn,
+    isLightMode,
+  ]);
+
+  const handleExportHtml = useCallback(() => {
+    const html = buildCurrentHtmlDocument();
+    if (!html) return;
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ad_custom_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.html`;
+    a.download = `ad_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.html`;
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }, [buildCurrentHtmlDocument, exportScope]);
 
-  const handleExportCsv = () => {
+  const handlePrintPdf = useCallback(() => {
+    const html = buildCurrentHtmlDocument();
+    if (!html) return;
+    printHtmlViaHiddenFrame(html);
+  }, [buildCurrentHtmlDocument]);
+
+  const handleExportCsv = useCallback(() => {
     if (!ram.reportData) return;
     const cols = ram.selectedColumns.length > 0 ? ram.selectedColumns : DEFAULT_AD_REPORT_COLUMNS;
     const headers = cols.map((colKey) => {
       const meta = catalogMap[colKey];
-      return escapeCsvFormulaCell(meta ? (isEn ? meta.labelEn : `${meta.labelFa} (${colKey})`) : colKey);
+      return escapeCsvFormulaCell(
+        meta ? (isEn ? meta.labelEn : `${meta.labelFa} (${colKey})`) : colKey
+      );
     });
     const rows = exportTargetUsers.map((u) =>
       cols
-        .map((colKey) => {
-          const val = getAdReportUserFieldValueClient(u, colKey);
-          return escapeCsvFormulaCell(val);
-        })
+        .map((colKey) => escapeCsvFormulaCell(getAdReportUserFieldValueClient(u, colKey)))
         .join(',')
     );
     const csv = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
@@ -1017,22 +1641,23 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ad_custom_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `ad_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }, [ram.reportData, ram.selectedColumns, catalogMap, isEn, exportTargetUsers, exportScope]);
 
-  const handleExportJson = () => {
+  const handleExportJson = useCallback(() => {
     if (!ram.reportData) return;
     const cols = ram.selectedColumns.length > 0 ? ram.selectedColumns : DEFAULT_AD_REPORT_COLUMNS;
     const payload = {
       exportedAt: new Date().toISOString(),
+      reportTitle: activeReportMeta.title,
+      domain: ram.reportData.domainName,
+      domainController: ram.reportData.domainController,
       scope: exportScope,
-      domain: ram.reportData.connectionInfo.domainName,
-      domainController: ram.reportData.connectionInfo.domainController,
       filterSummary: filterSummaryText,
-      selectedColumns: cols,
       totalRecords: exportTargetUsers.length,
+      selectedColumns: cols,
       users: exportTargetUsers,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -1041,246 +1666,729 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ad_custom_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ad_report_${exportScope}_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  }, [
+    ram.reportData,
+    ram.selectedColumns,
+    activeReportMeta.title,
+    exportScope,
+    filterSummaryText,
+    exportTargetUsers,
+  ]);
+
+  const exportMenuOptions = useMemo<ReportExportMenuOption[]>(
+    () => [
+      {
+        id: 'html',
+        label: isEn ? 'Interactive HTML Report' : 'گزارش تعاملی HTML',
+        description: isEn
+          ? 'Standalone dark/light report with KPIs, summary & filterable table'
+          : 'فایل مستقل با شاخص‌های کلیدی، تفکیک واحدها و جدول قابل جستجو',
+        icon: <FileCode2 className="w-4 h-4" />,
+        tone: 'sky',
+        badge: 'HTML',
+        disabled: !ram.reportData || exportTargetUsers.length === 0,
+        onSelect: handleExportHtml,
+      },
+      {
+        id: 'csv',
+        label: isEn ? 'Excel / CSV Spreadsheet' : 'فایل اکسل / CSV',
+        description: isEn
+          ? 'UTF-8 spreadsheet with currently selected columns & order'
+          : 'خروجی استاندارد اکسل (UTF-8) دقیقاً مطابق ستون‌های انتخابی',
+        icon: <FileSpreadsheet className="w-4 h-4" />,
+        tone: 'emerald',
+        badge: 'CSV',
+        disabled: !ram.reportData || exportTargetUsers.length === 0,
+        onSelect: handleExportCsv,
+      },
+      {
+        id: 'pdf',
+        label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+        description: isEn
+          ? 'Clean formatted print layout via hidden print frame'
+          : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+        icon: <Printer className="w-4 h-4" />,
+        tone: 'violet',
+        badge: 'PDF',
+        disabled: !ram.reportData || exportTargetUsers.length === 0,
+        onSelect: handlePrintPdf,
+      },
+      {
+        id: 'json',
+        label: isEn ? 'Full Attributes JSON' : 'داده کامل JSON',
+        description: isEn
+          ? 'Complete LDAP user objects & raw schema attributes for automation'
+          : 'خروجی ساختاریافته JSON شامل تمام ویژگی‌های خام LDAP',
+        icon: <FileJson className="w-4 h-4" />,
+        tone: 'amber',
+        badge: 'JSON',
+        disabled: !ram.reportData || exportTargetUsers.length === 0,
+        onSelect: handleExportJson,
+      },
+    ],
+    [
+      isEn,
+      ram.reportData,
+      exportTargetUsers.length,
+      handleExportHtml,
+      handleExportCsv,
+      handlePrintPdf,
+      handleExportJson,
+    ]
+  );
+
+  // User Inspector Modal helpers
+  const inspectorModalId = inspectedUser
+    ? `ad-report-user-inspector-${inspectedUser.samAccountName}`
+    : '';
+
+  const openUserInspector = (u: AdReportUserRecord) => {
+    setInspectedUser(u);
+    setIsInspectorMinimized(false);
+    setInspectorSearch('');
   };
 
-  const openUserInspector = useCallback(
-    (u: AdReportUserRecord) => {
-      setInspectedUser(u);
-      setIsInspectorOpen(true);
-      setInspectorAttrSearch('');
-      undockModal('ad-report-user-inspector');
-    },
-    [undockModal]
-  );
+  const closeUserInspector = useCallback(() => {
+    if (inspectorModalId) undockModal(inspectorModalId);
+    setInspectedUser(null);
+    setIsInspectorMinimized(false);
+    setIsInspectorMaximized(false);
+  }, [inspectorModalId, undockModal]);
 
   const minimizeUserInspector = useCallback(() => {
     if (!inspectedUser) return;
-    setIsInspectorOpen(false);
+    setIsInspectorMinimized(true);
     dockModal({
-      id: 'ad-report-user-inspector',
-      labelEn: `AD Attrs: ${inspectedUser.samAccountName}`,
-      labelFa: `ویژگی‌های کاربر: ${inspectedUser.samAccountName}`,
-      badge: 'AD Report',
-      category: 'tools',
-      ownerTab: 'helpdesk-ad-report',
-      keepCurrentTab: false,
+      id: `ad-report-user-inspector-${inspectedUser.samAccountName}`,
+      title: `${isEn ? 'AD User' : 'کاربر AD'}: ${inspectedUser.samAccountName}`,
+      subtitle: inspectedUser.displayName,
+      accent: 'emerald',
       onRestore: () => {
-        setIsInspectorOpen(true);
+        setIsInspectorMinimized(false);
+        undockModal(`ad-report-user-inspector-${inspectedUser.samAccountName}`);
       },
       onClose: () => {
-        setIsInspectorOpen(false);
         setInspectedUser(null);
+        setIsInspectorMinimized(false);
+        setIsInspectorMaximized(false);
+        undockModal(`ad-report-user-inspector-${inspectedUser.samAccountName}`);
       },
     });
-  }, [inspectedUser, dockModal]);
-
-  const closeUserInspector = useCallback(() => {
-    setIsInspectorOpen(false);
-    setInspectedUser(null);
-    undockModal('ad-report-user-inspector');
-  }, [undockModal]);
+  }, [inspectedUser, dockModal, undockModal, isEn]);
 
   useEffect(() => {
-    if (!isInspectorOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeUserInspector();
+    return () => {
+      if (inspectorModalId) undockModal(inspectorModalId);
     };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isInspectorOpen, closeUserInspector]);
+  }, [inspectorModalId, undockModal]);
 
-  const handleCopyValue = (key: string, val: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(val);
+  const handleCopyAttr = (key: string, text: string) => {
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
       setCopiedAttrKey(key);
-      setTimeout(() => setCopiedAttrKey((cur) => (cur === key ? null : cur)), 1800);
+      setTimeout(() => setCopiedAttrKey(null), 1600);
+    });
+  };
+
+  const toggleSort = (colKey: string) => {
+    if (sortKey === colKey) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(colKey);
+      setSortDir('asc');
     }
   };
 
-  // Surface styling tokens
-  const pageBg = isLightMode ? 'bg-slate-50 text-slate-900' : 'bg-slate-950 text-slate-100';
-  const cardBg = isLightMode
-    ? 'bg-white border-slate-200 shadow-sm'
-    : 'bg-slate-900/90 border-slate-800 shadow-lg shadow-black/20';
-  const subCardBg = isLightMode
-    ? 'bg-slate-50 border-slate-200'
-    : 'bg-slate-950/75 border-slate-800';
-  const inputCls = isLightMode
-    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20'
-    : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20';
-  const textMuted = isLightMode ? 'text-slate-600' : 'text-slate-400';
+  const toggleDeptSort = (key: typeof deptSortKey) => {
+    if (deptSortKey === key) setDeptSortDir((p) => (p === 'asc' ? 'desc' : 'asc'));
+    else {
+      setDeptSortKey(key);
+      setDeptSortDir(key === 'department' ? 'asc' : 'desc');
+    }
+  };
 
+  const toggleOuSort = (key: typeof ouSortKey) => {
+    if (ouSortKey === key) setOuSortDir((p) => (p === 'asc' ? 'desc' : 'asc'));
+    else {
+      setOuSortKey(key);
+      setOuSortDir(key === 'ouPath' ? 'asc' : 'desc');
+    }
+  };
+
+  // Surface styling tokens (crisp, single-elevation enterprise aesthetic)
+  const surfaceBg = isLightMode
+    ? 'bg-white border-slate-200 text-slate-900'
+    : 'bg-slate-900/80 border-slate-800 text-slate-100';
+  const subSurfaceBg = isLightMode
+    ? 'bg-slate-50 border-slate-200 text-slate-800'
+    : 'bg-slate-950/60 border-slate-800 text-slate-200';
+  const textMuted = isLightMode ? 'text-slate-500' : 'text-slate-400';
+  const borderHairline = isLightMode ? 'border-slate-200' : 'border-slate-800';
+  const inputClass = isLightMode
+    ? 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500'
+    : 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400';
+  const neutralBtnClass = isLightMode
+    ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200';
+
+  const visibleCols =
+    ram.selectedColumns.length > 0 ? ram.selectedColumns : DEFAULT_AD_REPORT_COLUMNS;
+
+  // Render formatted table cell value
+  const renderCellValue = (user: AdReportUserRecord, colKey: string) => {
+    const val = getAdReportUserFieldValueClient(user, colKey);
+    if (val === undefined || val === null || val === '') {
+      return <span className={textMuted}>—</span>;
+    }
+
+    if (typeof val === 'boolean') {
+      if (colKey === 'accountEnabled') {
+        return val ? (
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+              isLightMode ? 'text-emerald-700' : 'text-emerald-400'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            {isEn ? 'Enabled' : 'فعال'}
+          </span>
+        ) : (
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+              isLightMode ? 'text-rose-700' : 'text-rose-400'
+            }`}
+          >
+            <XCircle className="w-3.5 h-3.5 shrink-0" />
+            {isEn ? 'Disabled' : 'غیرفعال'}
+          </span>
+        );
+      }
+
+      const isRiskFlag =
+        colKey === 'accountLocked' ||
+        colKey === 'passwordNeverExpires' ||
+        colKey === 'passwordExpired' ||
+        colKey === 'passwordNotRequired' ||
+        colKey === 'dontRequirePreauth' ||
+        colKey === 'trustedForDelegation' ||
+        colKey === 'desKeyOnly' ||
+        colKey === 'accountIsExpired';
+
+      if (val) {
+        return (
+          <span
+            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+              isRiskFlag
+                ? isLightMode
+                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                : isLightMode
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+            }`}
+          >
+            {isEn ? 'Yes' : 'بله'}
+          </span>
+        );
+      }
+      return <span className={`text-[11px] ${textMuted}`}>{isEn ? 'No' : 'خیر'}</span>;
+    }
+
+    const meta = catalogMap[colKey];
+    if (meta?.valueType === 'date' && typeof val === 'string') {
+      return (
+        <span className="font-mono tabular-nums text-[11px] whitespace-nowrap" dir="ltr">
+          {formatIsoShort(val, isEn)}
+        </span>
+      );
+    }
+
+    if (typeof val === 'number') {
+      return (
+        <span className="font-mono tabular-nums text-xs font-semibold" dir="ltr">
+          {val.toLocaleString()}
+        </span>
+      );
+    }
+
+    if (Array.isArray(val)) {
+      return (
+        <span className="text-xs truncate block max-w-[240px]" title={val.join(', ')}>
+          {val.join(', ')}
+        </span>
+      );
+    }
+
+    const strVal = String(val);
+    const isMonoCol =
+      colKey === 'samAccountName' ||
+      colKey === 'userPrincipalName' ||
+      colKey === 'mail' ||
+      colKey === 'telephoneNumber' ||
+      colKey === 'ipPhone' ||
+      colKey === 'mobile' ||
+      colKey === 'employeeID' ||
+      colKey === 'ouPath';
+
+    return (
+      <span
+        dir={isMonoCol ? 'ltr' : undefined}
+        className={`block truncate max-w-[240px] ${
+          isMonoCol ? 'font-mono text-[11.5px]' : 'text-xs'
+        } ${colKey === 'displayName' ? 'font-semibold' : ''}`}
+        title={strVal}
+      >
+        {strVal}
+      </span>
+    );
+  };
+
+  // Filtered catalog entries by search
+  const catalogQuery = catalogSearch.trim().toLowerCase();
+  const filteredCatalogByCategory = useMemo(() => {
+    const map: Record<CatalogCategoryId, AdReportCatalogTemplate[]> = {
+      users: [],
+      passwords: [],
+      logon: [],
+      security: [],
+      hygiene: [],
+    };
+    for (const tpl of AD_REPORT_CATALOG) {
+      if (catalogQuery) {
+        const hay = `${tpl.titleEn} ${tpl.titleFa} ${tpl.descEn} ${tpl.descFa}`.toLowerCase();
+        if (!hay.includes(catalogQuery)) continue;
+      }
+      map[tpl.category].push(tpl);
+    }
+    return map;
+  }, [catalogQuery]);
+
+  const filteredSavedPresets = useMemo(() => {
+    if (!catalogQuery) return ram.savedPresets;
+    return ram.savedPresets.filter((p) => p.name.toLowerCase().includes(catalogQuery));
+  }, [ram.savedPresets, catalogQuery]);
+
+  // Access denied view
   if (!hasAccess) {
     return (
-      <div
-        dir={isEn ? 'ltr' : 'rtl'}
-        className={`flex-1 flex items-center justify-center p-6 ${pageBg}`}
-      >
-        <div className={`max-w-md w-full rounded-2xl border p-6 text-center space-y-3 ${cardBg}`}>
-          <ShieldAlert className="w-12 h-12 mx-auto text-rose-500" />
-          <h2 className="text-lg font-bold">
-            {isEn ? 'Access Denied' : 'عدم دسترسی به گزارش‌ساز اکتیو دایرکتوری'}
-          </h2>
-          <p className={`text-sm ${textMuted}`}>
-            {isEn
-              ? 'Your RBAC access policy does not permit viewing Active Directory Report.'
-              : 'بر اساس سطح دسترسی (RBAC)، مجوز مشاهده بخش گزارش‌ساز اکتیو دایرکتوری برای حساب شما فعال نیست.'}
-          </p>
-        </div>
+      <div className={`rounded-2xl border p-8 text-center ${surfaceBg}`}>
+        <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+        <h2 className="text-base font-bold">
+          {isEn ? 'Access Restricted' : 'عدم دسترسی به گزارش‌ساز اکتیو دایرکتوری'}
+        </h2>
+        <p className={`text-xs mt-1.5 ${textMuted}`}>
+          {isEn
+            ? 'Your current Access Policy does not permit Active Directory Reporting.'
+            : 'پالیسی دسترسی فعلی شما مجوز مشاهده گزارش‌ساز سفارشی اکتیو دایرکتوری را ندارد.'}
+        </p>
       </div>
     );
   }
 
+  // Inspector attributes list
+  const inspectorRows = useMemo(() => {
+    if (!inspectedUser) return [];
+    const seen = new Set<string>();
+    const list: Array<{ key: string; label: string; category: string; value: string; empty: boolean }> =
+      [];
+
+    for (const meta of catalogList) {
+      seen.add(meta.key.toLowerCase());
+      const raw = getAdReportUserFieldValueClient(inspectedUser, meta.key);
+      const empty =
+        raw === undefined ||
+        raw === null ||
+        raw === '' ||
+        (Array.isArray(raw) && raw.length === 0);
+      const formatted = empty
+        ? ''
+        : typeof raw === 'boolean'
+          ? raw
+            ? isEn
+              ? 'Yes (true)'
+              : 'بله (true)'
+            : isEn
+              ? 'No (false)'
+              : 'خیر (false)'
+          : Array.isArray(raw)
+            ? raw.join(', ')
+            : meta.valueType === 'date'
+              ? formatIsoShort(String(raw), isEn)
+              : String(raw);
+      list.push({
+        key: meta.key,
+        label: isEn ? meta.labelEn : meta.labelFa,
+        category: CATEGORY_LABELS[meta.category]?.[isEn ? 'en' : 'fa'] || meta.category,
+        value: formatted,
+        empty,
+      });
+    }
+
+    for (const [k, v] of Object.entries(inspectedUser.attributes || {})) {
+      if (seen.has(k.toLowerCase())) continue;
+      const empty = !v || !String(v).trim();
+      list.push({
+        key: k,
+        label: k,
+        category: isEn ? 'Raw LDAP Schema' : 'ویژگی خام LDAP',
+        value: String(v || ''),
+        empty,
+      });
+    }
+
+    const q = inspectorSearch.trim().toLowerCase();
+    return list.filter((row) => {
+      if (!inspectorShowEmpty && row.empty) return false;
+      if (!q) return true;
+      return (
+        row.key.toLowerCase().includes(q) ||
+        row.label.toLowerCase().includes(q) ||
+        row.value.toLowerCase().includes(q) ||
+        row.category.toLowerCase().includes(q)
+      );
+    });
+  }, [inspectedUser, catalogList, inspectorSearch, inspectorShowEmpty, isEn]);
+
   return (
-    <div
-      dir={isEn ? 'ltr' : 'rtl'}
-      className={`flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4 ${pageBg}`}
-    >
-      {/* Page Header */}
-      <div className={`rounded-2xl border p-4 sm:p-5 ${cardBg}`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0">
+    <div className="space-y-4 pb-6" dir={isEn ? 'ltr' : 'rtl'}>
+      {/* ====================================================================
+          TOP WORKSPACE HEADER (Rule #23: Full-width title + metadata on top,
+          dedicated action toolbar underneath a hairline divider)
+      ==================================================================== */}
+      <div className={`rounded-2xl border p-4 sm:p-5 ${surfaceBg}`}>
+        {/* Row 1: Full-width Header & Inline Metadata */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-start gap-3">
             <div
-              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                 isLightMode
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                  : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
               }`}
             >
-              <FileSpreadsheet className="w-6 h-6" />
+              <FileSpreadsheet className="w-5 h-5" />
             </div>
-            <div className="min-w-0 space-y-1">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg sm:text-xl font-bold tracking-tight">
-                  {isEn ? 'Active Directory Report' : 'گزارش‌ساز سفارشی اکتیو دایرکتوری (Active Directory Report)'}
+                <h1 className="text-base sm:text-lg font-bold tracking-tight">
+                  {isEn
+                    ? 'Active Directory Report Center'
+                    : 'مرکز گزارش‌گیری اکتیو دایرکتوری'}
                 </h1>
                 <FieldInfoTooltip
                   isLightMode={isLightMode}
                   isEn={isEn}
-                  title={isEn ? 'Custom Active Directory User & Attribute Reporter' : 'موتور گزارش‌ساز سفارشی کاربران اکتیو دایرکتوری'}
-                  infoWhatEn="Queries live Active Directory user accounts over LDAPS/LDAP and lets you filter any combination of departments, OUs, flags, and 75+ standard or custom schema attributes."
-                  infoWhatFa="مستقیماً از طریق LDAPS/LDAP به دامین کنترلر متصل شده و اجازه می‌دهد بر اساس دپارتمان، OU و هر ترکیب از بیش از ۷۵ ویژگی کاربر (یا اتریبیوت‌های سفارشی اسکیما) گزارش دقیق بسازید."
-                  infoWhyEn="Quickly answer cross-cutting questions like which users in a department have Password Never Expires, missing IP extensions, missing emails, or custom HR attributes—then export rich HTML, CSV, or JSON."
-                  infoWhyFa="برای پاسخ سریع به نیازهای مدیریتی و ممیزی مثل یافتن کاربران فاقد داخلی یا ایمیل در یک دپارتمان، اکانت‌های Password Never Expires و خروجی گرفتن با فرمت HTML، اکسل CSV و JSON ضروری است."
-                  infoExampleEn="Filter: Department = Sales AND telephoneNumber is Empty -> Export Searchable HTML"
-                  infoExampleFa="مثال: دپارتمان فروش و فیلد تلفن یا داخلی خالی باشد -> خروجی HTML قابل جستجو"
+                  title={
+                    isEn
+                      ? 'Enterprise Active Directory Report Builder'
+                      : 'مرکز گزارش‌گیری سازمانی اکتیو دایرکتوری'
+                  }
+                  infoWhatEn="Provides 30+ ADManager-style built-in User, Password, Logon, Security, and Directory Hygiene reports plus custom AND/OR rule filtering and full LDAP schema column selection."
+                  infoWhatFa="بیش از ۳۰ گزارش آماده و تخصصی در دسته‌های کاربری، رمز عبور، فعالیت لاگین، امنیت و کیفیت اطلاعات به همراه فیلترساز پیشرفته، تفکیک OU/واحد و خروجی چندفرمته ارائه می‌دهد."
+                  infoWhyEn="Eliminates manual PowerShell scripts and lets admins audit stale accounts, password risks, locked users, and directory completeness from a single console."
+                  infoWhyFa="نیاز به اسکریپت‌های دستی PowerShell را برطرف کرده و ممیزی حساب‌های راکد، ریسک‌های امنیتی، رمزهای بدون انقضا و دفترچه تلفن پرسنل را در چند ثانیه انجام می‌دهد."
+                  infoExampleEn="Run Live AD Scan -> select 'Password Never Expires' -> Export HTML or Excel CSV."
+                  infoExampleFa="اجرای اسکن زنده AD -> انتخاب گزارش «رمزهای بدون انقضا» -> دریافت خروجی HTML، اکسل یا PDF."
                 />
               </div>
-              <p className={`text-xs sm:text-sm ${textMuted}`}>
+              <p className={`text-xs mt-0.5 leading-relaxed ${textMuted}`}>
                 {isEn
-                  ? 'Build custom queries across departments & all AD user attributes (Password Never Expires, extensions, phones, emails, titles, UAC flags & custom schema fields) with HTML / CSV / JSON exports.'
-                  : 'ساخت گزارش‌های سفارشی بر اساس دپارتمان و تمام ویژگی‌های کاربران اکتیو دایرکتوری (رمز بدون انقضا، شماره داخلی، تلفن، ایمیل، سمت، پرچم‌های امنیتی و فیلدهای دلخواه) با خروجی HTML، CSV و JSON.'}
+                  ? 'Live LDAP reporting console for user audits, password compliance, logon activity, Kerberos risks, and custom schema exports.'
+                  : 'کنسول تخصصی گزارش‌گیری زنده از Active Directory شامل گزارش‌های آماده کاربری، رمز عبور، فعالیت ورود، ممیزی امنیتی و خروجی‌های استاندارد.'}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void runAdReportScanFromRam()}
-              disabled={ram.loading}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm disabled:opacity-60 transition cursor-pointer"
-            >
-              {ram.loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
+          {/* Unboxed Inline Metadata Strip (Zero-Pill Discipline) */}
+          <div
+            className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] ps-13 ${textMuted}`}
+          >
+            {ram.reportData ? (
+              <>
+                <span>
+                  {isEn ? 'Domain' : 'دامین'}:{' '}
+                  <strong
+                    className={`font-mono ${isLightMode ? 'text-slate-800' : 'text-slate-200'}`}
+                    dir="ltr"
+                  >
+                    {ram.reportData.domainName || '—'}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  DC:{' '}
+                  <strong
+                    className={`font-mono ${isLightMode ? 'text-slate-800' : 'text-slate-200'}`}
+                    dir="ltr"
+                  >
+                    {ram.reportData.domainController || 'Auto'}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono uppercase" dir="ltr">
+                  {ram.reportData.protocolUsed || ram.ldapProtocol}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  {isEn ? 'Scanned' : 'اسکن‌شده'}:{' '}
+                  <strong className={isLightMode ? 'text-slate-800' : 'text-slate-200'}>
+                    {ram.reportData.users.length.toLocaleString()}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums" dir="ltr">
+                  {formatIsoShort(ram.reportData.generatedAt, isEn)}
+                </span>
+              </>
+            ) : (
               <span>
-                {ram.loading
-                  ? isEn
-                    ? 'Querying AD...'
-                    : 'در حال استخراج از AD...'
-                  : ram.reportData
-                    ? isEn
-                      ? 'Refresh Live AD Data'
-                      : 'به‌روزرسانی زنده از اکتیو دایرکتوری'
-                    : isEn
-                      ? 'Run Active Directory Scan'
-                      : 'دریافت زنده اطلاعات اکتیو دایرکتوری'}
+                {isEn
+                  ? `Target DC: ${ram.domainController || panelAdConfig?.serverUrl || 'Default Panel AD Config'} · Click Run Live AD Scan to load directory objects into RAM.`
+                  : `دامین کنترلر هدف: ${ram.domainController || panelAdConfig?.serverUrl || 'تنظیمات پیش‌فرض پنل'} · برای بارگذاری کاربران در حافظه روی «اجرای اسکن زنده AD» کلیک کنید.`}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                patchHelpdeskAdReportRamSnapshot({ showAdvancedConn: !ram.showAdvancedConn })
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
-                isLightMode
-                  ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-              }`}
-            >
-              <Server className="w-4 h-4 text-emerald-500" />
-              <span>{isEn ? 'AD Source & Schema' : 'تنظیمات اتصال و اسکیما'}</span>
-              {ram.showAdvancedConn ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {ram.reportData && (
-              <button
-                type="button"
-                onClick={wipeHelpdeskAdReportRamSession}
-                title={isEn ? 'Clear volatile scan results from RAM' : 'پاک‌سازی داده‌های اسکن از حافظه موقت'}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
-                  isLightMode
-                    ? 'bg-white hover:bg-rose-50 border-slate-200 text-slate-600 hover:text-rose-700'
-                    : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 text-slate-300 hover:text-rose-300'
-                }`}
-              >
-                <Eraser className="w-3.5 h-3.5" />
-                <span>{isEn ? 'Clear RAM' : 'پاک کردن حافظه'}</span>
-              </button>
             )}
           </div>
         </div>
 
-        {/* Collapsible AD Connection & Schema Options */}
-        {ram.showAdvancedConn && (
-          <div className={`mt-4 pt-4 border-t grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
-            <div>
-              <div className="flex items-center gap-1.5 mb-1">
-                <label className={`text-xs font-medium ${textMuted}`}>
-                  {isEn ? 'Domain Controller Override' : 'آدرس DC دلخواه (اختیاری)'}
-                </label>
-                <FieldInfoTooltip
-                  isLightMode={isLightMode}
-                  isEn={isEn}
-                  title={isEn ? 'Domain Controller Target' : 'آدرس دامین کنترلر هدف'}
-                  infoWhatEn="Optional hostname or IP to query instead of the default Domain Controller in Panel AD Settings."
-                  infoWhatFa="آدرس IP یا نام میزبان دامین کنترلر جایگزین در صورتی که بخواهید به DC خاصی متصل شوید."
-                  infoWhyEn="Useful when querying a regional DC or validating replication across multiple sites."
-                  infoWhyFa="برای گزارش‌گیری مستقیم از یک DC خاص یا تست اطلاعات در شعب مختلف کاربرد دارد."
-                  infoExampleEn="192.168.10.10 or dc01.corp.local"
-                  infoExampleFa="192.168.10.10 یا dc01.corp.local"
-                />
+        {/* Row 2: Dedicated Action Toolbar Underneath Divider */}
+        <div className={`mt-3.5 pt-3 border-t ${borderHairline} flex flex-wrap items-center gap-2`}>
+          <button
+            type="button"
+            disabled={ram.loading}
+            onClick={() => void runAdReportScanFromRam()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition-colors disabled:opacity-55 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {ram.loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {ram.loading
+                ? isEn
+                  ? 'Scanning AD...'
+                  : 'در حال اسکن AD...'
+                : ram.reportData
+                  ? isEn
+                    ? 'Refresh AD Scan'
+                    : 'بروزرسانی اسکن AD'
+                  : isEn
+                    ? 'Run Live AD Scan'
+                    : 'اجرای اسکن زنده AD'}
+            </span>
+          </button>
+
+          {/* Unified Imagicle-Style Export Menu Button */}
+          <ReportExportMenuButton
+            label={isEn ? 'Export' : 'خروجی'}
+            menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+            statusBadge={
+              ram.reportData
+                ? `${exportTargetUsers.length.toLocaleString()} ${isEn ? 'rows' : 'ردیف'}`
+                : undefined
+            }
+            isLightMode={isLightMode}
+            isRtl={!isEn}
+            disabled={!ram.reportData || ram.reportData.users.length === 0}
+            scopeLabel={isEn ? 'Export Scope' : 'محدوده خروجی'}
+            scopeOptions={
+              ram.reportData
+                ? [
+                    {
+                      id: 'filtered',
+                      label: isEn ? 'Filtered' : 'فیلترشده',
+                      count: sortedUsers.length,
+                    },
+                    {
+                      id: 'full',
+                      label: isEn ? 'All Users' : 'همه کاربران',
+                      count: ram.reportData.users.length,
+                    },
+                  ]
+                : undefined
+            }
+            activeScopeId={exportScope}
+            onScopeChange={(id) => setExportScope(id === 'full' ? 'full' : 'filtered')}
+            options={exportMenuOptions}
+            footerNote={
+              isEn
+                ? `Exports include ${visibleCols.length} selected columns in current sort order.`
+                : `خروجی شامل ${visibleCols.length} ستون انتخابی و مطابق مرتب‌سازی فعلی است.`
+            }
+            align="start"
+          />
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveDrawer((prev) => (prev === 'connection' ? 'none' : 'connection'))
+            }
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'connection'
+                ? isLightMode
+                  ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                  : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                : neutralBtnClass
+            }`}
+          >
+            <Server className="w-3.5 h-3.5 shrink-0" />
+            <span>{isEn ? 'Connection & Schema' : 'اتصال و اسکیما'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSaveBar((p) => !p)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              showSaveBar
+                ? isLightMode
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : neutralBtnClass
+            }`}
+          >
+            <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+            <span>{isEn ? 'Save Report' : 'ذخیره گزارش'}</span>
+          </button>
+
+          {(activeFilterCount > 0 || searchQuery.trim()) && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${neutralBtnClass}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'Reset Filters' : 'بازنشانی فیلترها'}</span>
+            </button>
+          )}
+
+          {ram.reportData && (
+            <button
+              type="button"
+              onClick={() => wipeHelpdeskAdReportRamSession()}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                isLightMode
+                  ? 'bg-white hover:bg-rose-50 border-slate-300 hover:border-rose-300 text-slate-700 hover:text-rose-700'
+                  : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-300'
+              }`}
+            >
+              <Eraser className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'Clear RAM' : 'پاک‌سازی حافظه'}</span>
+            </button>
+          )}
+
+          {/* Mobile/Tablet Catalog Toggle */}
+          <button
+            type="button"
+            onClick={() => setMobileCatalogOpen((p) => !p)}
+            className={`lg:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ms-auto ${neutralBtnClass}`}
+          >
+            <PanelLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>{isEn ? 'Report Catalog' : 'فهرست گزارش‌ها'}</span>
+          </button>
+        </div>
+
+        {/* Inline Save Report Bar (On-demand) */}
+        {showSaveBar && (
+          <div
+            className={`mt-3 p-3 rounded-xl border flex flex-wrap items-center gap-2 ${subSurfaceBg}`}
+          >
+            <BookmarkCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+            <input
+              type="text"
+              value={presetNameInput}
+              onChange={(e) => setPresetNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSavePreset();
+              }}
+              placeholder={
+                isEn
+                  ? 'Enter report name (e.g. Finance Inactive Users)...'
+                  : 'نام گزارش سفارشی را وارد کنید (مثلاً کاربران راکد مالی)...'
+              }
+              className={`flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+            />
+            <button
+              type="button"
+              disabled={ram.savingPreset || !presetNameInput.trim()}
+              onClick={() => void handleSavePreset()}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+            >
+              {ram.savingPreset
+                ? isEn
+                  ? 'Saving...'
+                  : 'در حال ذخیره...'
+                : isEn
+                  ? 'Save to Profile'
+                  : 'ذخیره در پروفایل'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSaveBar(false)}
+              className={`p-1.5 rounded-lg border ${neutralBtnClass}`}
+              aria-label={isEn ? 'Close' : 'بستن'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {presetFeedback && (
+          <div
+            className={`mt-3 px-3 py-2 rounded-xl border text-xs font-semibold ${
+              isLightMode
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            }`}
+          >
+            {presetFeedback}
+          </div>
+        )}
+
+        {/* Collapsible Connection & Schema Configuration Drawer */}
+        {activeDrawer === 'connection' && (
+          <div className={`mt-3 p-4 rounded-xl border space-y-3 ${subSurfaceBg}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Server className="w-4 h-4 text-indigo-500" />
+                <span>
+                  {isEn
+                    ? 'LDAP Connection & Schema Extraction Settings'
+                    : 'تنظیمات اتصال LDAP و استخراج ویژگی‌های اسکیما'}
+                </span>
               </div>
-              <input
-                type="text"
-                dir="ltr"
-                value={ram.domainController}
-                onChange={(e) => patchHelpdeskAdReportRamSnapshot({ domainController: e.target.value })}
-                placeholder={
-                  panelAdConfig?.server || (isEn ? 'Default from AD Settings' : 'پیش‌فرض تنظیمات AD پنل')
-                }
-                className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputCls}`}
-              />
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('none')}
+                className={`p-1 rounded-lg border ${neutralBtnClass}`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
 
-            <div>
-              <div className="flex items-center gap-1.5 mb-1">
-                <label className={`text-xs font-medium ${textMuted}`}>
-                  {isEn ? 'LDAP Protocol & Scope' : 'پروتکل LDAP و فیلتر حساب‌ها'}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                  {isEn ? 'Domain Controller (Optional Override)' : 'دامین کنترلر (اختیاری)'}
                 </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={ram.domainController}
+                  onChange={(e) =>
+                    patchHelpdeskAdReportRamSnapshot({ domainController: e.target.value })
+                  }
+                  placeholder={panelAdConfig?.serverUrl || 'dc01.corp.local'}
+                  className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputClass}`}
+                />
               </div>
-              <div className="flex items-center gap-2">
+
+              <div>
+                <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                  {isEn ? 'LDAP Protocol' : 'پروتکل LDAP'}
+                </label>
                 <select
                   value={ram.ldapProtocol}
                   onChange={(e) =>
@@ -1288,1409 +2396,1680 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                       ldapProtocol: e.target.value as 'auto' | 'ldaps' | 'ldap',
                     })
                   }
-                  className={`px-2.5 py-2 rounded-lg border text-xs ${inputCls}`}
+                  className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
                 >
-                  <option value="auto">{isEn ? 'Auto (LDAPS -> LDAP)' : 'خودکار (LDAPS سپس LDAP)'}</option>
-                  <option value="ldaps">LDAPS (636)</option>
+                  <option value="auto">
+                    {isEn ? 'Auto (LDAPS -> LDAP fallback)' : 'خودکار (ابتدا LDAPS سپس LDAP)'}
+                  </option>
+                  <option value="ldaps">LDAPS (636 / TLS)</option>
                   <option value="ldap">LDAP (389)</option>
                 </select>
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ram.excludeSystemAccounts}
-                    onChange={(e) =>
-                      patchHelpdeskAdReportRamSnapshot({ excludeSystemAccounts: e.target.checked })
-                    }
-                    className="rounded border-slate-400 text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>{isEn ? 'Hide Service/System' : 'حذف سیستمی'}</span>
-                </label>
               </div>
-            </div>
 
-            <div>
-              <div className="flex items-center gap-1.5 mb-1">
-                <label className={`text-xs font-medium ${textMuted}`}>
-                  {isEn ? 'Extra LDAP Attributes (Optional)' : 'اتریبیوت‌های LDAP اضافه (با کاما)'}
+              <div>
+                <label className={`block text-[11px] font-semibold mb-1 ${textMuted}`}>
+                  {isEn ? 'Extra Custom LDAP Attributes' : 'ویژگی‌های سفارشی اضافی LDAP'}
                 </label>
-                <FieldInfoTooltip
-                  isLightMode={isLightMode}
-                  isEn={isEn}
-                  title={isEn ? 'Custom LDAP Schema Attributes' : 'استخراج اتریبیوت‌های دلخواه اسکیما'}
-                  infoWhatEn="Specify any exact LDAP attribute names (or enable Full Schema Scan) to include custom or 3rd-party schema fields on every user."
-                  infoWhatFa="نام دقیق هر اتریبیوت دلخواه LDAP (مثلاً extensionAttribute1 یا فیلدهای HR/Exchange) را وارد کنید یا اسکن کامل اسکیما را بزنید."
-                  infoWhyEn="Organizations store custom metadata like national codes, cost centers, or ERP IDs in AD schema attributes."
-                  infoWhyFa="بسیاری از سازمان‌ها اطلاعاتی مانند کد پرسنلی، کد ملی یا مرکز هزینه را در فیلدهای extensionAttribute ذخیره می‌کنند."
-                  infoExampleEn="extensionAttribute1, extensionAttribute2, msRTCSIP-PrimaryUserAddress"
-                  infoExampleFa="extensionAttribute1, extensionAttribute2, carLicense"
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={ram.extraAttributesText}
+                  onChange={(e) =>
+                    patchHelpdeskAdReportRamSnapshot({ extraAttributesText: e.target.value })
+                  }
+                  placeholder="extensionAttribute1, employeeNumber"
+                  className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputClass}`}
                 />
               </div>
-              <input
-                type="text"
-                dir="ltr"
-                value={ram.extraAttributesText}
-                onChange={(e) => patchHelpdeskAdReportRamSnapshot({ extraAttributesText: e.target.value })}
-                placeholder="extensionAttribute1, extensionAttribute2..."
-                className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputCls}`}
-              />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer pt-1">
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ram.excludeComputerAccounts}
+                  onChange={(e) =>
+                    patchHelpdeskAdReportRamSnapshot({ excludeComputerAccounts: e.target.checked })
+                  }
+                  className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{isEn ? 'Exclude computer accounts ($)' : 'حذف حساب‌های کامپیوتر ($)'}</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ram.excludeSystemAccounts}
+                  onChange={(e) =>
+                    patchHelpdeskAdReportRamSnapshot({ excludeSystemAccounts: e.target.checked })
+                  }
+                  className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{isEn ? 'Exclude built-in system accounts' : 'حذف حساب‌های سیستمی'}</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={ram.includeAllSchemaAttributes}
                   onChange={(e) =>
-                    patchHelpdeskAdReportRamSnapshot({ includeAllSchemaAttributes: e.target.checked })
+                    patchHelpdeskAdReportRamSnapshot({
+                      includeAllSchemaAttributes: e.target.checked,
+                    })
                   }
-                  className="rounded border-slate-400 text-emerald-600 focus:ring-emerald-500"
+                  className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>
-                  {isEn
-                    ? 'Extract ALL non-empty LDAP schema attributes (*)'
-                    : 'استخراج تمام ویژگی‌های غیرخالی کاربر از اسکیما (*)'}
+                  {isEn ? 'Extract all raw schema attributes (*)' : 'استخراج کامل اسکیما (*)'}
                 </span>
               </label>
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={ram.useCustomAdminCreds}
                   onChange={(e) =>
                     patchHelpdeskAdReportRamSnapshot({ useCustomAdminCreds: e.target.checked })
                   }
-                  className="rounded border-slate-400 text-emerald-600 focus:ring-emerald-500"
+                  className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>
-                  {isEn ? 'Use temporary RAM Admin credentials' : 'احراز هویت موقت ادمین دامین (فقط در RAM)'}
-                </span>
+                <span>{isEn ? 'Use custom bind credentials' : 'استفاده از احراز هویت سفارشی'}</span>
               </label>
-              {ram.useCustomAdminCreds && (
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={ram.adminUsername}
-                    onChange={(e) => patchHelpdeskAdReportRamSnapshot({ adminUsername: e.target.value })}
-                    placeholder={isEn ? 'DOMAIN\\Admin' : 'DOMAIN\\Admin'}
-                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono ${inputCls}`}
-                  />
-                  <div className="relative">
-                    <input
-                      type={showAdminPassword ? 'text' : 'password'}
-                      dir="ltr"
-                      value={ram.adminPassword}
-                      onChange={(e) => patchHelpdeskAdReportRamSnapshot({ adminPassword: e.target.value })}
-                      placeholder={isEn ? 'Password (RAM only)' : 'رمز عبور'}
-                      className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono ${inputCls}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword((p) => !p)}
-                      className="absolute inset-y-0 right-2 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      {showAdminPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
+
+            {ram.useCustomAdminCreds && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={ram.adminUsername}
+                  onChange={(e) =>
+                    patchHelpdeskAdReportRamSnapshot({ adminUsername: e.target.value })
+                  }
+                  placeholder={isEn ? 'DOMAIN\\admin or admin@domain' : 'نام کاربری (DOMAIN\\admin)'}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputClass}`}
+                />
+                <div className="relative">
+                  <input
+                    type={showAdminPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    value={ram.adminPassword}
+                    onChange={(e) =>
+                      patchHelpdeskAdReportRamSnapshot({ adminPassword: e.target.value })
+                    }
+                    placeholder={isEn ? 'Password (RAM only)' : 'رمز عبور (فقط در RAM)'}
+                    className={`w-full px-3 py-1.5 pe-9 rounded-lg border text-xs font-mono outline-none ${inputClass}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPassword((p) => !p)}
+                    className={`absolute inset-y-0 end-2 flex items-center ${textMuted}`}
+                  >
+                    {showAdminPassword ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Active connection banner if data exists */}
-        {ram.reportData && (
+        {/* Error Alert */}
+        {(ram.error || ram.errorFa) && (
           <div
-            className={`mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
-              isLightMode ? 'border-slate-200 text-slate-600' : 'border-slate-800 text-slate-400'
+            className={`mt-3 p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+              isLightMode
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
             }`}
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-500 border border-emerald-500/25 font-medium">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {ram.reportData.connectionInfo.domainName}
-              </span>
-              <span className="font-mono" dir="ltr">
-                DC: {ram.reportData.connectionInfo.domainController} ({ram.reportData.connectionInfo.method.toUpperCase()}:{ram.reportData.connectionInfo.port})
-              </span>
-              <span>•</span>
-              <span>
-                {isEn ? 'Attributes Catalog:' : 'تعداد ویژگی‌های قابل گزارش:'}{' '}
-                <strong className="tabular-nums">{catalogList.length}</strong>
-              </span>
-            </div>
-            <div>
-              {isEn ? 'Collected:' : 'آخرین دریافت:'} {formatDateDisplay(ram.reportData.collectedAt, isEn)}
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+            <div className="min-w-0 flex-1">
+              <div className="font-bold">{isEn ? 'AD Scan Error' : 'خطا در اسکن اکتیو دایرکتوری'}</div>
+              <div className="mt-0.5 break-words">{isEn ? ram.error : ram.errorFa || ram.error}</div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Error Display */}
-      {ram.error && (
-        <div
-          className={`rounded-2xl border p-4 flex items-start gap-3 ${
-            isLightMode
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-rose-950/35 border-rose-500/40 text-rose-200'
-          }`}
+      {/* ====================================================================
+          2-PANE ADMANAGER PLUS WORKSPACE
+          Left/Start: Categorized Report Catalog Tree (284px sticky)
+          Right/End: KPI Strip + Compact Toolbar + On-Demand Drawers + Data Grid
+      ==================================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-[284px_minmax(0,1fr)] gap-4 items-start">
+        {/* LEFT/START PANE: ADManager Plus Report Catalog */}
+        <aside
+          className={`${
+            mobileCatalogOpen ? 'block' : 'hidden lg:block'
+          } rounded-2xl border lg:sticky lg:top-4 overflow-hidden ${surfaceBg}`}
         >
-          <ShieldAlert className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
-          <div className="space-y-1 text-xs sm:text-sm">
-            <div className="font-bold">
-              {isEn ? 'Active Directory Query Failed' : 'خطا در استخراج گزارش از اکتیو دایرکتوری'}
+          {/* Catalog Header & Search */}
+          <div className={`p-3 border-b ${borderHairline}`}>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold">
+                {isEn ? 'AD Report Catalog' : 'فهرست گزارش‌های AD'}
+              </span>
+              <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                {AD_REPORT_CATALOG.length + ram.savedPresets.length}
+              </span>
             </div>
-            <div>{isEn ? ram.error : ram.errorFa || ram.error}</div>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Built-in Templates + Saved Custom Presets */}
-      <div className={`rounded-2xl border p-4 space-y-3 ${cardBg}`}>
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />
-            <h2 className="text-sm font-bold">
-              {isEn ? 'Quick Audit Templates & Saved Custom Reports' : 'الگوهای آماده ممیزی و گزارش‌های ذخیره‌شده'}
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={presetNameInput}
-              onChange={(e) => setPresetNameInput(e.target.value)}
-              placeholder={isEn ? 'New report preset name...' : 'نام گزارش سفارشی جدید برای ذخیره...'}
-              className={`px-3 py-1.5 rounded-lg border text-xs w-48 sm:w-56 ${inputCls}`}
-            />
-            <button
-              type="button"
-              onClick={() => void handleSavePreset()}
-              disabled={!presetNameInput.trim() || ram.savingPreset}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition cursor-pointer"
-            >
-              {ram.savingPreset ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <BookmarkPlus className="w-3.5 h-3.5" />
+            <div className="relative">
+              <Search
+                className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 start-2.5 ${textMuted}`}
+              />
+              <input
+                type="text"
+                value={catalogSearch}
+                onChange={(e) => setCatalogSearch(e.target.value)}
+                placeholder={isEn ? 'Filter reports...' : 'جستجو در گزارش‌ها...'}
+                className={`w-full ps-8 pe-7 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+              />
+              {catalogSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCatalogSearch('')}
+                  className={`absolute top-1/2 -translate-y-1/2 end-2 ${textMuted}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
               )}
-              <span>{isEn ? 'Save Report' : 'ذخیره الگو'}</span>
-            </button>
-          </div>
-        </div>
-
-        {presetFeedback && (
-          <div className="text-xs font-medium text-emerald-500">{presetFeedback}</div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-          {BUILTIN_TEMPLATES.map((tpl) => {
-            const active = ram.activePresetId === tpl.id;
-            return (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => handleApplyTemplate(tpl)}
-                className={`text-start rounded-xl border p-3 transition cursor-pointer ${
-                  active
-                    ? isLightMode
-                      ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
-                      : 'bg-emerald-500/15 border-emerald-500/60 ring-1 ring-emerald-500/40'
-                    : isLightMode
-                      ? 'bg-slate-50 hover:bg-slate-100 border-slate-200'
-                      : 'bg-slate-950/60 hover:bg-slate-800/80 border-slate-800'
-                }`}
-              >
-                <div className="text-xs font-bold truncate">
-                  {isEn ? tpl.titleEn : tpl.titleFa}
-                </div>
-                <div className={`text-[11px] mt-0.5 line-clamp-2 ${textMuted}`}>
-                  {isEn ? tpl.descEn : tpl.descFa}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {ram.savedPresets.length > 0 && (
-          <div className={`pt-2 border-t ${isLightMode ? 'border-slate-200' : 'border-slate-800'}`}>
-            <div className={`text-[11px] font-semibold mb-2 ${textMuted}`}>
-              {isEn ? 'Saved Custom Presets (PostgreSQL)' : 'گزارش‌های ذخیره‌شده شما (دیتابیس سرور)'}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {ram.savedPresets.map((preset) => {
-                const active = ram.activePresetId === preset.id;
-                return (
-                  <div
-                    key={preset.id}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
-                      active
-                        ? isLightMode
-                          ? 'bg-cyan-50 border-cyan-400 text-cyan-800 font-semibold'
-                          : 'bg-cyan-500/15 border-cyan-500/50 text-cyan-200 font-semibold'
-                        : isLightMode
-                          ? 'bg-slate-100 border-slate-200 text-slate-700'
-                          : 'bg-slate-800 border-slate-700 text-slate-200'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleApplySavedPreset(preset)}
-                      className="inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <BookmarkCheck className="w-3.5 h-3.5 text-cyan-500" />
-                      <span>{preset.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeletePreset(preset.id)}
-                      title={isEn ? 'Delete saved preset' : 'حذف الگوی ذخیره‌شده'}
-                      className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Custom Query & Attribute Rule Builder */}
-      <div className={`rounded-2xl border p-4 space-y-4 ${cardBg}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-cyan-500" />
-            <h2 className="text-sm font-bold">
-              {isEn ? 'Custom Department & Attribute Rule Builder' : 'طراح شروط سفارشی (دپارتمان + فیلدها و ویژگی‌های کاربر)'}
-            </h2>
-            <FieldInfoTooltip
-              isLightMode={isLightMode}
-              isEn={isEn}
-              title={isEn ? 'Multi-Condition Attribute Query Engine' : 'موتور ترکیب شرط‌های دپارتمان و ویژگی‌های کاربر'}
-              infoWhatEn="Filter users by one or more Departments, Organizational Units (OU), Account State, and unlimited Attribute Rules combined with AND (Match All) or OR (Match Any)."
-              infoWhatFa="کاربران را همزمان بر اساس یک یا چند دپارتمان، مسیر OU، وضعیت اکانت و تعداد دلخواه شرط روی هر فیلد (دارد / ندارد / برابر / شامل / بزرگتر) فیلتر می‌کند."
-              infoWhyEn="Lets administrators audit attribute completeness or security posture per department without writing PowerShell or LDAP filter syntax."
-              infoWhyFa="بدون نیاز به نوشتن کد PowerShell یا کوئری LDAP می‌توانید در چند ثانیه خروجی دقیق از کمبودها یا وضعیت امنیتی هر دپارتمان بگیرید."
-              infoExampleEn="Department = Finance, IT | Rule 1: ipPhone Missing | Rule 2: passwordNeverExpires Is True"
-              infoExampleFa="مثال: دپارتمان مالی و IT | شرط ۱: شماره داخلی خالی باشد | شرط ۲: رمز بدون انقضا فعال باشد"
-            />
-          </div>
+          {/* Categorized Report Tree */}
+          <div className="max-h-[calc(100vh-220px)] overflow-y-auto p-2 space-y-1.5">
+            {CATALOG_CATEGORIES.map((cat) => {
+              const items = filteredCatalogByCategory[cat.id];
+              if (items.length === 0) return null;
+              const CatIcon = cat.icon;
+              const isCollapsed = Boolean(collapsedCategories[cat.id]) && !catalogQuery;
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowDeptPicker((p) => !p)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                ram.selectedDepartments.length > 0
-                  ? isLightMode
-                    ? 'bg-cyan-50 border-cyan-300 text-cyan-800'
-                    : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                  : isLightMode
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>
-                {isEn ? 'Departments' : 'دپارتمان‌ها'}
-                {ram.selectedDepartments.length > 0 ? ` (${ram.selectedDepartments.length})` : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowExcludeOuPicker((p) => !p)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                ram.excludedOus.length > 0
-                  ? isLightMode
-                    ? 'bg-rose-50 border-rose-300 text-rose-800'
-                    : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
-                  : isLightMode
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              <Ban className="w-3.5 h-3.5" />
-              <span>
-                {isEn ? 'Exclude OUs' : 'حذف OUها'}
-                {ram.excludedOus.length > 0 ? ` (${ram.excludedOus.length})` : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowColumnPicker((p) => !p)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                showColumnPicker
-                  ? isLightMode
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
-                  : isLightMode
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-slate-800 border-slate-700 text-slate-200'
-              }`}
-            >
-              <Columns3 className="w-3.5 h-3.5" />
-              <span>
-                {isEn ? 'Report Columns' : 'ستون‌های خروجی'} ({ram.selectedColumns.length})
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                isLightMode
-                  ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-600'
-                  : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
-              }`}
-            >
-              <span>{isEn ? 'Reset Filters' : 'بازنشانی فیلترها'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Account State + OU + Logic Mode Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-              {isEn ? 'Account State' : 'وضعیت حساب کاربری'}
-            </label>
-            <select
-              value={ram.accountStatus}
-              onChange={(e) =>
-                patchHelpdeskAdReportRamSnapshot({
-                  accountStatus: e.target.value as 'all' | 'enabled' | 'disabled' | 'locked',
-                  activePresetId: null,
-                })
-              }
-              className={`w-full px-3 py-2 rounded-lg border text-xs ${inputCls}`}
-            >
-              <option value="all">{isEn ? 'All Accounts (Enabled + Disabled)' : 'همه حساب‌ها (فعال و غیرفعال)'}</option>
-              <option value="enabled">{isEn ? 'Enabled Accounts Only' : 'فقط حساب‌های فعال'}</option>
-              <option value="disabled">{isEn ? 'Disabled Accounts Only' : 'فقط حساب‌های غیرفعال'}</option>
-              <option value="locked">{isEn ? 'Locked-Out Accounts Only' : 'فقط حساب‌های قفل‌شده (Locked)'}</option>
-            </select>
-          </div>
-
-          <div>
-            <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-              {isEn ? 'Organizational Unit (OU)' : 'مسیر واحد سازمانی (OU)'}
-            </label>
-            <select
-              value={ram.selectedOus[0] || ''}
-              onChange={(e) =>
-                patchHelpdeskAdReportRamSnapshot({
-                  selectedOus: e.target.value ? [e.target.value] : [],
-                  activePresetId: null,
-                })
-              }
-              className={`w-full px-3 py-2 rounded-lg border text-xs ${inputCls}`}
-            >
-              <option value="">{isEn ? 'All Organizational Units' : 'همه مسیرهای OU'}</option>
-              {(ram.reportData?.ous || []).map((ou) => (
-                <option key={ou} value={ou}>
-                  {ou}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
-              {isEn ? 'Multi-Rule Combination Logic' : 'منطق ترکیب شروط فیلدها'}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => patchHelpdeskAdReportRamSnapshot({ filterLogic: 'AND' })}
-                className={`py-2 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                  ram.filterLogic === 'AND'
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : isLightMode
-                      ? 'bg-slate-50 border-slate-200 text-slate-700'
-                      : 'bg-slate-950 border-slate-700 text-slate-300'
-                }`}
-              >
-                {isEn ? 'AND (Match All)' : 'AND (همه شروط برقرار)'}
-              </button>
-              <button
-                type="button"
-                onClick={() => patchHelpdeskAdReportRamSnapshot({ filterLogic: 'OR' })}
-                className={`py-2 px-3 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                  ram.filterLogic === 'OR'
-                    ? 'bg-cyan-600 border-cyan-600 text-white'
-                    : isLightMode
-                      ? 'bg-slate-50 border-slate-200 text-slate-700'
-                      : 'bg-slate-950 border-slate-700 text-slate-300'
-                }`}
-              >
-                {isEn ? 'OR (Match Any)' : 'OR (حداقل یک شرط)'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Multi-Select Department Panel */}
-        {showDeptPicker && (
-          <div className={`rounded-xl border p-3 space-y-2 ${subCardBg}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-cyan-500" />
-                <span className="text-xs font-bold">
-                  {isEn ? 'Select Departments to Filter' : 'انتخاب یک یا چند دپارتمان'}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="search"
-                  value={deptFilterSearch}
-                  onChange={(e) => setDeptFilterSearch(e.target.value)}
-                  placeholder={isEn ? 'Filter departments...' : 'جستجوی دپارتمان...'}
-                  className={`px-2.5 py-1 rounded-lg border text-xs ${inputCls}`}
-                />
-                {ram.selectedDepartments.length > 0 && (
+              return (
+                <div key={cat.id}>
                   <button
                     type="button"
-                    onClick={() => patchHelpdeskAdReportRamSnapshot({ selectedDepartments: [] })}
-                    className="text-xs text-rose-500 hover:underline cursor-pointer"
-                  >
-                    {isEn ? 'Clear All' : 'حذف همه'}
-                  </button>
-                )}
-              </div>
-            </div>
-            {!ram.reportData ? (
-              <div className={`text-xs ${textMuted}`}>
-                {isEn
-                  ? 'Run an Active Directory scan first to load real department names.'
-                  : 'ابتدا اسکن زنده اکتیو دایرکتوری را اجرا کنید تا لیست واقعی دپارتمان‌ها بارگذاری شود.'}
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleToggleDepartment('__empty__')}
-                  className={`px-2.5 py-1 rounded-lg border text-xs transition cursor-pointer ${
-                    ram.selectedDepartments.includes('__empty__')
-                      ? 'bg-amber-600 border-amber-600 text-white font-semibold'
-                      : isLightMode
-                        ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  {isEn ? '(No Department)' : '(بدون دپارتمان)'}
-                </button>
-                {ram.reportData.departments
-                  .filter((d) =>
-                    !deptFilterSearch.trim()
-                      ? true
-                      : d.toLowerCase().includes(deptFilterSearch.trim().toLowerCase())
-                  )
-                  .map((dept) => {
-                    const selected = ram.selectedDepartments.includes(dept);
-                    return (
-                      <button
-                        key={dept}
-                        type="button"
-                        onClick={() => handleToggleDepartment(dept)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs transition cursor-pointer ${
-                          selected
-                            ? 'bg-cyan-600 border-cyan-600 text-white font-semibold'
-                            : isLightMode
-                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {dept}
-                      </button>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Multi-Select Exclude OUs Panel */}
-        {showExcludeOuPicker && (
-          <div className={`rounded-xl border p-3 space-y-2.5 ${subCardBg}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Ban className="w-4 h-4 text-rose-500" />
-                <span className="text-xs font-bold">
-                  {isEn
-                    ? 'Select Organizational Units (OUs) to Exclude'
-                    : 'انتخاب واحدهای سازمانی (OU) جهت حذف و عدم نمایش در گزارش'}
-                </span>
-                <FieldInfoTooltip
-                  isLightMode={isLightMode}
-                  isEn={isEn}
-                  title={isEn ? 'Exclude Specific OUs' : 'حذف OUهای انتخابی از گزارش'}
-                  infoWhatEn="Check one or more Active Directory OUs whose users should be omitted from both the live results table and all exported reports."
-                  infoWhatFa="با تیک زدن یک یا چند OU، تمام کاربران مستقر در آن مسیرها از جدول و خروجی‌های گزارش حذف می‌شوند."
-                  infoWhyEn="Useful for ignoring Service Accounts, Disabled Users, Test Labs, or Contractors OUs when auditing regular staff."
-                  infoWhyFa="برای نادیده‌گرفتن OUهای حساب‌های سیستمی، کاربران غیرفعال قدیمی، تست یا مهمان هنگام تهیه گزارش پرسنل بسیار ضروری است."
-                  infoExampleEn="Exclude: Service Accounts, Disabled Users -> Report only active personnel OUs"
-                  infoExampleFa="مثال: حذف OUهای Disabled Users و Service Accounts از گزارش پرسنل"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="search"
-                  value={excludeOuSearch}
-                  onChange={(e) => setExcludeOuSearch(e.target.value)}
-                  placeholder={isEn ? 'Search OUs...' : 'جستجوی OU...'}
-                  className={`px-2.5 py-1 rounded-lg border text-xs ${inputCls}`}
-                />
-                {ram.excludedOus.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => patchHelpdeskAdReportRamSnapshot({ excludedOus: [] })}
-                    className="text-xs text-rose-500 hover:underline cursor-pointer"
-                  >
-                    {isEn ? 'Clear All' : 'حذف همه'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {!ram.reportData ? (
-              <div className={`text-xs ${textMuted}`}>
-                {isEn
-                  ? 'Run an Active Directory scan first to load Organizational Units (OUs).'
-                  : 'ابتدا اسکن زنده اکتیو دایرکتوری را اجرا کنید تا لیست مسیرهای OU بارگذاری شود.'}
-              </div>
-            ) : selectableOus.length === 0 ? (
-              <div className={`text-xs ${textMuted}`}>
-                {isEn ? 'No Organizational Units found.' : 'هیچ مسیر OU در اسکن یافت نشد.'}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pt-1">
-                {selectableOus
-                  .filter((ou) =>
-                    !excludeOuSearch.trim()
-                      ? true
-                      : ou.toLowerCase().includes(excludeOuSearch.trim().toLowerCase())
-                  )
-                  .map((ou) => {
-                    const isExcluded = ram.excludedOus.includes(ou);
-                    const count = ouUserCounts.get(ou) || 0;
-                    const displayOu =
-                      ou === '-' ? (isEn ? 'Users Container (No OU)' : 'کانتینر Users (بدون OU)') : ou;
-                    return (
-                      <label
-                        key={ou}
-                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
-                          isExcluded
-                            ? isLightMode
-                              ? 'bg-rose-50 border-rose-300 text-rose-900 font-medium'
-                              : 'bg-rose-500/15 border-rose-500/45 text-rose-200 font-medium'
-                            : isLightMode
-                              ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={isExcluded}
-                            onChange={() => handleToggleExcludeOu(ou)}
-                            className="rounded border-slate-400 text-rose-600 focus:ring-rose-500 shrink-0"
-                          />
-                          <span className="truncate" dir="ltr" title={displayOu}>
-                            {displayOu}
-                          </span>
-                        </span>
-                        <span className={`font-mono text-[11px] tabular-nums shrink-0 ${textMuted}`}>
-                          {count}
-                        </span>
-                      </label>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Dynamic Attribute Filter Rules List */}
-        <div className={`rounded-xl border p-3 space-y-2.5 ${subCardBg}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold">
-              {isEn ? 'Attribute Conditions (Has / Missing / Value)' : 'شرط‌های فیلدها و ویژگی‌های کاربر'} ({ram.rules.length})
-            </span>
-            <button
-              type="button"
-              onClick={handleAddRule}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{isEn ? 'Add Attribute Condition' : 'افزودن شرط جدید'}</span>
-            </button>
-          </div>
-
-          {ram.rules.length === 0 ? (
-            <div className={`text-xs py-2 ${textMuted}`}>
-              {isEn
-                ? 'No attribute conditions configured. Click "Add Attribute Condition" to check if users have or lack any AD field (e.g. Password Never Expires, Phone, Extension, Mail, Title, or custom fields).'
-                : 'هنوز شرطی تعریف نشده است. روی «افزودن شرط جدید» بزنید تا بررسی کنید چه کاربرانی ویژگی‌های خاصی مثل رمز بدون انقضا، شماره تلفن، داخلی، ایمیل یا فیلدهای دلخواه را دارند یا ندارند.'}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {ram.rules.map((rule, idx) => {
-                const opMeta = OPERATORS_META.find((o) => o.value === rule.operator);
-                const selectedAttrExists = catalogList.some((c) => c.key === rule.attribute);
-                return (
-                  <div
-                    key={rule.id}
-                    className={`flex flex-col md:flex-row items-stretch md:items-center gap-2 p-2 rounded-lg border ${
-                      isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
-                    }`}
-                  >
-                    <span className={`text-[11px] font-mono px-2 py-1 rounded text-center shrink-0 ${isLightMode ? 'bg-slate-100 text-slate-600' : 'bg-slate-800 text-slate-400'}`}>
-                      {idx === 0 ? (isEn ? 'WHERE' : 'شرط ۱') : ram.filterLogic}
-                    </span>
-
-                    <select
-                      value={rule.attribute}
-                      onChange={(e) => handleUpdateRule(rule.id, { attribute: e.target.value })}
-                      className={`flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
-                    >
-                      {!selectedAttrExists && rule.attribute && (
-                        <option value={rule.attribute}>{rule.attribute}</option>
-                      )}
-                      {CATEGORY_ORDER.map((cat) => {
-                        const items = catalogList.filter((c) => c.category === cat);
-                        if (items.length === 0) return null;
-                        return (
-                          <optgroup
-                            key={cat}
-                            label={isEn ? CATEGORY_LABELS[cat].en : CATEGORY_LABELS[cat].fa}
-                          >
-                            {items.map((attr) => (
-                              <option key={attr.key} value={attr.key}>
-                                {isEn
-                                  ? `${attr.labelEn} (${attr.ldapName || attr.key})`
-                                  : `${attr.labelFa} — ${attr.ldapName || attr.key}`}
-                              </option>
-                            ))}
-                          </optgroup>
-                        );
-                      })}
-                    </select>
-
-                    <select
-                      value={rule.operator}
-                      onChange={(e) =>
-                        handleUpdateRule(rule.id, {
-                          operator: e.target.value as AdReportRuleOperator,
-                        })
-                      }
-                      className={`md:w-56 px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
-                    >
-                      {OPERATORS_META.map((op) => (
-                        <option key={op.value} value={op.value}>
-                          {isEn ? op.en : op.fa}
-                        </option>
-                      ))}
-                    </select>
-
-                    {opMeta?.needsValue ? (
-                      <input
-                        type="text"
-                        value={rule.value || ''}
-                        onChange={(e) => handleUpdateRule(rule.id, { value: e.target.value })}
-                        placeholder={isEn ? 'Comparison value...' : 'مقدار مقایسه...'}
-                        className={`md:w-52 px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
-                      />
-                    ) : (
-                      <div
-                        className={`md:w-52 px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center ${
-                          isLightMode
-                            ? 'bg-slate-50 border-slate-200 text-slate-400'
-                            : 'bg-slate-950/50 border-slate-800 text-slate-500'
-                        }`}
-                      >
-                        {isEn ? 'No comparison value needed' : 'نیاز به وارد کردن مقدار ندارد'}
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveRule(rule.id)}
-                      title={isEn ? 'Remove condition' : 'حذف این شرط'}
-                      className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Dynamic Report Column Manager */}
-        {showColumnPicker && (
-          <div className={`rounded-xl border p-3 space-y-3 ${subCardBg}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Columns3 className="w-4 h-4 text-emerald-500" />
-                <span className="text-xs font-bold">
-                  {isEn
-                    ? 'Select Columns for Table & HTML/CSV Exports'
-                    : 'انتخاب ستون‌های جدول و فایل‌های خروجی (HTML / CSV)'}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleApplyColumnPack('default')}
-                  className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${isLightMode ? 'bg-white border-slate-200 hover:bg-slate-100' : 'bg-slate-900 border-slate-700 hover:bg-slate-800'}`}
-                >
-                  {isEn ? 'Default Pack' : 'پیش‌فرض'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleApplyColumnPack('contact')}
-                  className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${isLightMode ? 'bg-white border-slate-200 hover:bg-slate-100' : 'bg-slate-900 border-slate-700 hover:bg-slate-800'}`}
-                >
-                  {isEn ? 'Phone & Email Pack' : 'تلفن، داخلی و ایمیل'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleApplyColumnPack('security')}
-                  className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${isLightMode ? 'bg-white border-slate-200 hover:bg-slate-100' : 'bg-slate-900 border-slate-700 hover:bg-slate-800'}`}
-                >
-                  {isEn ? 'Security & Password Pack' : 'امنیت و رمز عبور'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleApplyColumnPack('hr')}
-                  className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${isLightMode ? 'bg-white border-slate-200 hover:bg-slate-100' : 'bg-slate-900 border-slate-700 hover:bg-slate-800'}`}
-                >
-                  {isEn ? 'HR & Org Pack' : 'سازمانی و پرسنلی'}
-                </button>
-                {ram.reportData && (
-                  <button
-                    type="button"
-                    onClick={() => handleApplyColumnPack('all_non_empty')}
-                    className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${isLightMode ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'}`}
-                  >
-                    {isEn ? 'Auto All Non-Empty' : 'انتخاب خودکار تمام فیلدهای پر'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <input
-              type="search"
-              value={columnSearch}
-              onChange={(e) => setColumnSearch(e.target.value)}
-              placeholder={isEn ? 'Search all AD user attributes (telephoneNumber, ipPhone, extensionAttribute, lastLogon...)' : 'جستجو در بین تمام ویژگی‌ها (تلفن، داخلی، ایمیل، extensionAttribute...)'}
-              className={`w-full px-3 py-1.5 rounded-lg border text-xs ${inputCls}`}
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 max-h-72 overflow-y-auto pr-1">
-              {CATEGORY_ORDER.map((cat) => {
-                const q = columnSearch.trim().toLowerCase();
-                const attrs = catalogList.filter(
-                  (a) =>
-                    a.category === cat &&
-                    (!q ||
-                      a.key.toLowerCase().includes(q) ||
-                      (a.ldapName || '').toLowerCase().includes(q) ||
-                      a.labelEn.toLowerCase().includes(q) ||
-                      a.labelFa.toLowerCase().includes(q))
-                );
-                if (attrs.length === 0) return null;
-                return (
-                  <div
-                    key={cat}
-                    className={`rounded-lg border p-2.5 space-y-1.5 ${
-                      isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
-                    }`}
-                  >
-                    <div className="text-[11px] font-bold text-emerald-500">
-                      {isEn ? CATEGORY_LABELS[cat].en : CATEGORY_LABELS[cat].fa}
-                    </div>
-                    <div className="space-y-1">
-                      {attrs.map((attr) => {
-                        const checked = ram.selectedColumns.includes(attr.key);
-                        return (
-                          <label
-                            key={attr.key}
-                            className="flex items-start gap-2 text-xs cursor-pointer hover:opacity-90"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => handleToggleColumn(attr.key)}
-                              className="mt-0.5 rounded border-slate-400 text-emerald-600 focus:ring-emerald-500"
-                            />
-                            <span className="leading-tight">
-                              <span className="font-medium">
-                                {isEn ? attr.labelEn : attr.labelFa}
-                              </span>
-                              <span
-                                dir="ltr"
-                                className={`block text-[10px] font-mono ${textMuted}`}
-                              >
-                                {attr.ldapName || attr.key}
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Empty State Before First Scan */}
-      {!ram.reportData ? (
-        <div className={`rounded-2xl border p-10 text-center space-y-3 ${cardBg}`}>
-          <FolderTree className="w-12 h-12 mx-auto text-emerald-500 opacity-85" />
-          <h3 className="text-base font-bold">
-            {isEn
-              ? 'Ready to Query Live Active Directory Users & Attributes'
-              : 'آماده استخراج گزارش زنده کاربران و ویژگی‌های اکتیو دایرکتوری'}
-          </h3>
-          <p className={`text-xs sm:text-sm max-w-2xl mx-auto ${textMuted}`}>
-            {isEn
-              ? 'Click "Run Active Directory Scan" above to fetch authentic, live directory records over LDAPS/LDAP, inspect every user attribute, apply department & multi-field rules, and export styled HTML/CSV/JSON reports.'
-              : 'برای دریافت اطلاعات واقعی کاربران، دپارتمان‌ها، داخلی‌ها، شماره‌های تلفن، ایمیل‌ها، سمت‌ها و پرچم‌های رمز عبور از Active Directory دکمه «دریافت زنده اطلاعات اکتیو دایرکتوری» را بزنید.'}
-          </p>
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => void runAdReportScanFromRam()}
-              disabled={ram.loading}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
-            >
-              {ram.loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
-              <span>
-                {ram.loading
-                  ? isEn
-                    ? 'Connecting to Active Directory...'
-                    : 'در حال اتصال و دریافت کاربران...'
-                  : isEn
-                    ? 'Run Active Directory Scan'
-                    : 'شروع اسکن زنده اکتیو دایرکتوری'}
-              </span>
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* Live KPI Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Matched Users' : 'کاربران مطابق فیلتر'}</span>
-                <UserCheck className="w-4 h-4 text-emerald-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums">{liveKpis.matched}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {isEn ? `of ${liveKpis.totalScanned} scanned` : `از کل ${liveKpis.totalScanned} کاربر`}
-              </div>
-            </div>
-
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Enabled / Disabled' : 'فعال / غیرفعال'}</span>
-                <CheckCircle2 className="w-4 h-4 text-cyan-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums">{liveKpis.enabled}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {liveKpis.matched - liveKpis.enabled} {isEn ? 'disabled' : 'غیرفعال'}
-              </div>
-            </div>
-
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Departments' : 'دپارتمان‌ها'}</span>
-                <Building2 className="w-4 h-4 text-indigo-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums">{liveKpis.depts}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {isEn ? 'Active departments in view' : 'دپارتمان در نتیجه'}
-              </div>
-            </div>
-
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Password Never Expires' : 'رمز بدون انقضا'}</span>
-                <KeyRound className="w-4 h-4 text-amber-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums text-amber-500">{liveKpis.pne}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {isEn ? 'DONT_EXPIRE_PASSWORD' : 'پرچم عدم انقضای رمز'}
-              </div>
-            </div>
-
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Missing Phone & Ext' : 'فاقد تلفن و داخلی'}</span>
-                <Phone className="w-4 h-4 text-violet-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums">{liveKpis.missingPhone}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {isEn ? 'No telephoneNumber / ipPhone' : 'بدون تلفن و داخلی IP'}
-              </div>
-            </div>
-
-            <div className={`rounded-2xl border p-3.5 ${cardBg}`}>
-              <div className={`text-[11px] font-medium flex items-center justify-between ${textMuted}`}>
-                <span>{isEn ? 'Missing Email' : 'فاقد ایمیل'}</span>
-                <Mail className="w-4 h-4 text-rose-500" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold tabular-nums text-rose-500">{liveKpis.missingMail}</div>
-              <div className={`text-[11px] mt-0.5 ${textMuted}`}>
-                {isEn ? 'Empty mail attribute' : 'فیلد mail خالی'}
-              </div>
-            </div>
-          </div>
-
-          {/* Search + Tabs + Export Toolbar */}
-          <div className={`rounded-2xl border p-3.5 space-y-3 ${cardBg}`}>
-            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveSubTab('users')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                    activeSubTab === 'users'
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : isLightMode
-                        ? 'bg-slate-50 border-slate-200 text-slate-700'
-                        : 'bg-slate-800 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Users Report Grid' : 'جدول کاربران و ویژگی‌ها'}</span>
-                  <span className="font-mono tabular-nums opacity-85">({filteredUsers.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveSubTab('departments')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                    activeSubTab === 'departments'
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : isLightMode
-                        ? 'bg-slate-50 border-slate-200 text-slate-700'
-                        : 'bg-slate-800 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  <Building2 className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Department Breakdown' : 'خلاصه تفکیک دپارتمان‌ها'}</span>
-                  <span className="font-mono tabular-nums opacity-85">({deptBreakdownRows.length})</span>
-                </button>
-              </div>
-
-              <div className="relative" ref={exportMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setIsExportMenuOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{isEn ? 'Export' : 'خروجی'}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                      isExportMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {isExportMenuOpen && (
-                  <div
-                    className={`absolute end-0 mt-2 w-72 rounded-xl border shadow-2xl z-40 p-2 space-y-1.5 ${
-                      isLightMode
-                        ? 'bg-white border-slate-200 text-slate-900'
-                        : 'bg-slate-900 border-slate-700 text-slate-100'
-                    }`}
-                  >
-                    <div
-                      className={`p-2 rounded-lg border space-y-1.5 ${
-                        isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'
-                      }`}
-                    >
-                      <div className={`text-[11px] font-semibold ${textMuted}`}>
-                        {isEn ? 'Export Scope' : 'محدوده خروجی'}
-                      </div>
-                      <div className="grid grid-cols-2 gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setExportScope('filtered')}
-                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer tabular-nums ${
-                            exportScope === 'filtered'
-                              ? 'bg-emerald-600 text-white'
-                              : isLightMode
-                                ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                                : 'bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          {isEn ? `Filtered (${filteredUsers.length})` : `فیلترشده (${filteredUsers.length})`}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setExportScope('full')}
-                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition cursor-pointer tabular-nums ${
-                            exportScope === 'full'
-                              ? 'bg-cyan-600 text-white'
-                              : isLightMode
-                                ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                                : 'bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          {isEn
-                            ? `All (${ram.reportData.users.length})`
-                            : `کلی (${ram.reportData.users.length})`}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className={`text-[11px] font-semibold px-2 pt-1 ${textMuted}`}>
-                      {isEn ? 'Select Export Format' : 'انتخاب نوع خروجی'}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleExportHtml();
-                        setIsExportMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
-                        isLightMode ? 'hover:bg-emerald-50' : 'hover:bg-emerald-500/15'
-                      }`}
-                    >
-                      <FileCode2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">
-                          {isEn ? 'HTML Report' : 'خروجی HTML'}
-                        </div>
-                        <div className={`text-[11px] truncate ${textMuted}`}>
-                          {isEn ? 'Interactive searchable web report (.html)' : 'فایل گزارش تعاملی قابل جستجو (.html)'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleExportCsv();
-                        setIsExportMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
-                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
-                      }`}
-                    >
-                      <Download className="w-4 h-4 text-cyan-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">
-                          {isEn ? 'CSV Spreadsheet' : 'خروجی CSV (اکسل)'}
-                        </div>
-                        <div className={`text-[11px] truncate ${textMuted}`}>
-                          {isEn ? 'UTF-8 Excel-compatible table (.csv)' : 'جدول اکسل با پشتیبانی حروف فارسی (.csv)'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleExportJson();
-                        setIsExportMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
-                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
-                      }`}
-                    >
-                      <FileJson className="w-4 h-4 text-indigo-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">
-                          {isEn ? 'JSON Data' : 'خروجی JSON'}
-                        </div>
-                        <div className={`text-[11px] truncate ${textMuted}`}>
-                          {isEn ? 'Full structured data & attributes (.json)' : 'داده کامل ساختاریافته و اتریبیوت‌ها (.json)'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsExportMenuOpen(false);
-                        setTimeout(() => window.print(), 60);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-start transition cursor-pointer ${
-                        isLightMode ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
-                      }`}
-                    >
-                      <Printer className="w-4 h-4 text-amber-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">
-                          {isEn ? 'Print / PDF' : 'چاپ / ذخیره PDF'}
-                        </div>
-                        <div className={`text-[11px] truncate ${textMuted}`}>
-                          {isEn ? 'Print report view or save as PDF' : 'چاپ گزارش یا ذخیره خروجی PDF'}
-                        </div>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {activeSubTab === 'users' && (
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={
-                    isEn
-                      ? 'Search any extracted attribute: name, username, department, phone, extension, email, title, OU...'
-                      : 'جستجو در تمام ویژگی‌های استخراج‌شده: نام، نام کاربری، دپارتمان، شماره تلفن، داخلی، ایمیل، سمت، OU...'
-                  }
-                  className={`w-full ps-9 pe-3 py-2 rounded-xl border text-xs sm:text-sm ${inputCls}`}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Main Tab Content */}
-          {activeSubTab === 'users' ? (
-            <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead
-                    className={
-                      isLightMode
-                        ? 'bg-slate-100 text-slate-700 border-b border-slate-200'
-                        : 'bg-slate-950 text-slate-300 border-b border-slate-800'
+                    onClick={() =>
+                      setCollapsedCategories((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
                     }
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wide transition-colors cursor-pointer ${
+                      isLightMode
+                        ? 'text-slate-600 hover:bg-slate-100'
+                        : 'text-slate-300 hover:bg-slate-800/70'
+                    }`}
                   >
-                    <tr>
-                      <th className="px-3 py-2.5 text-start font-semibold w-10">#</th>
-                      {ram.selectedColumns.map((colKey) => {
-                        const meta = catalogMap[colKey];
+                    <span className="flex items-center gap-1.5 min-w-0 truncate">
+                      <CatIcon className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span className="truncate">{isEn ? cat.labelEn : cat.labelFa}</span>
+                    </span>
+                    {isCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                    )}
+                  </button>
+
+                  {!isCollapsed && (
+                    <div className="mt-0.5 space-y-0.5 ps-1">
+                      {items.map((tpl) => {
+                        const active = ram.activePresetId === tpl.id;
+                        const count = templateMatchCounts[tpl.id];
                         return (
-                          <th key={colKey} className="px-3 py-2.5 text-start font-semibold whitespace-nowrap">
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => applyCatalogTemplate(tpl)}
+                            title={isEn ? tpl.descEn : tpl.descFa}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-start text-xs transition-colors cursor-pointer ${
+                              active
+                                ? isLightMode
+                                  ? 'bg-indigo-600 text-white font-semibold shadow-xs'
+                                  : 'bg-indigo-600 text-white font-semibold'
+                                : isLightMode
+                                  ? 'text-slate-700 hover:bg-slate-100'
+                                  : 'text-slate-300 hover:bg-slate-800/70'
+                            }`}
+                          >
+                            <span className="truncate">{isEn ? tpl.titleEn : tpl.titleFa}</span>
+                            {typeof count === 'number' && (
+                              <span
+                                className={`font-mono tabular-nums text-[10px] shrink-0 ${
+                                  active
+                                    ? 'text-indigo-100'
+                                    : count > 0
+                                      ? isLightMode
+                                        ? 'text-slate-500'
+                                        : 'text-slate-400'
+                                      : 'opacity-40'
+                                }`}
+                              >
+                                {count.toLocaleString()}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Saved Reports Section */}
+            <div className={`pt-2 mt-2 border-t ${borderHairline}`}>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                <span className="flex items-center gap-1.5">
+                  <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isEn ? 'My Saved Reports' : 'گزارش‌های ذخیره‌شده من'}</span>
+                </span>
+                <span className="font-mono tabular-nums text-[10px]">{ram.savedPresets.length}</span>
+              </div>
+
+              {filteredSavedPresets.length === 0 ? (
+                <p className={`px-2.5 py-2 text-[11px] ${textMuted}`}>
+                  {isEn
+                    ? 'No saved custom reports yet. Use Save Report above.'
+                    : 'هنوز گزارش سفارشی ذخیره نشده است.'}
+                </p>
+              ) : (
+                <div className="space-y-0.5 mt-0.5 ps-1">
+                  {filteredSavedPresets.map((preset) => {
+                    const active = ram.activePresetId === preset.id;
+                    const confirming = confirmDeletePresetId === preset.id;
+                    return (
+                      <div
+                        key={preset.id}
+                        className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors ${
+                          active
+                            ? 'bg-emerald-600 text-white font-semibold'
+                            : isLightMode
+                              ? 'text-slate-700 hover:bg-slate-100'
+                              : 'text-slate-300 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applySavedPreset(preset)}
+                          className="flex-1 min-w-0 text-start truncate py-0.5 cursor-pointer"
+                        >
+                          {preset.name}
+                        </button>
+                        {confirming ? (
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleSort(colKey)}
-                              className="inline-flex items-center gap-1 hover:text-emerald-500 transition cursor-pointer"
+                              onClick={() => void handleDeletePreset(preset.id)}
+                              title={isEn ? 'Confirm delete' : 'تأیید حذف'}
+                              className="p-1 rounded bg-rose-600 text-white hover:bg-rose-500 cursor-pointer"
                             >
-                              <span>{meta ? (isEn ? meta.labelEn : meta.labelFa) : colKey}</span>
-                              <ArrowUpDown className="w-3 h-3 opacity-60" />
+                              <Check className="w-3 h-3" />
                             </button>
-                          </th>
-                        );
-                      })}
-                      <th className="px-3 py-2.5 text-end font-semibold whitespace-nowrap">
-                        {isEn ? 'All Attrs' : 'تمام فیلدها'}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className={`divide-y ${isLightMode ? 'divide-slate-200' : 'divide-slate-800/80'}`}>
-                    {pageRows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={ram.selectedColumns.length + 2}
-                          className={`px-4 py-10 text-center text-sm ${textMuted}`}
-                        >
-                          {isEn
-                            ? 'No users matched your active department or attribute conditions.'
-                            : 'هیچ کاربری مطابق با دپارتمان یا شروط انتخابی یافت نشد.'}
-                        </td>
-                      </tr>
-                    ) : (
-                      pageRows.map((u, i) => (
-                        <tr
-                          key={u.dn || u.samAccountName}
-                          onClick={() => openUserInspector(u)}
-                          className={`transition cursor-pointer ${
-                            isLightMode ? 'hover:bg-emerald-50/50' : 'hover:bg-slate-800/50'
-                          }`}
-                        >
-                          <td className={`px-3 py-2.5 font-mono tabular-nums ${textMuted}`}>
-                            {(safePage - 1) * PAGE_SIZE + i + 1}
-                          </td>
-                          {ram.selectedColumns.map((colKey) => {
-                            const meta = catalogMap[colKey];
-                            const val = getAdReportUserFieldValueClient(u, colKey);
-                            return (
-                              <td key={colKey} className="px-3 py-2.5 max-w-[240px]">
-                                {renderCellDisplay(val, meta, isEn, isLightMode)}
-                              </td>
-                            );
-                          })}
-                          <td className="px-3 py-2.5 text-end whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium ${
-                                isLightMode
-                                  ? 'bg-slate-50 border-slate-200 text-slate-700'
-                                  : 'bg-slate-800 border-slate-700 text-slate-300'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePresetId(null)}
+                              title={isEn ? 'Cancel' : 'انصراف'}
+                              className="p-1 rounded bg-slate-600 text-white hover:bg-slate-500 cursor-pointer"
                             >
-                              <Layers className="w-3 h-3 text-emerald-500" />
-                              <span className="tabular-nums">
-                                {Object.keys(u.attributes || {}).length}
-                              </span>
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePresetId(preset.id)}
+                            title={isEn ? 'Delete report' : 'حذف گزارش'}
+                            className={`p-1 rounded opacity-60 hover:opacity-100 cursor-pointer ${
+                              active ? 'text-white' : 'hover:text-rose-500'
+                            }`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
 
-              {/* Pagination Footer */}
+        {/* RIGHT/END PANE: Main Report Workspace */}
+        <section className="min-w-0 space-y-3">
+          {/* Active Report Summary + 5-Column Hairline KPI Strip */}
+          <div className={`rounded-2xl border overflow-hidden ${surfaceBg}`}>
+            <div className={`px-4 py-3 border-b ${borderHairline} flex flex-col gap-1`}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-base font-bold truncate">
+                  {activeReportMeta.title}
+                </h2>
+                {ram.reportData && (
+                  <span className={`text-xs font-mono tabular-nums ${textMuted}`}>
+                    {kpiStats.matched.toLocaleString()} / {kpiStats.totalAll.toLocaleString()} (
+                    {kpiStats.matchPct}%)
+                  </span>
+                )}
+              </div>
+              <p className={`text-xs ${textMuted}`}>{activeReportMeta.description}</p>
+            </div>
+
+            {ram.reportData && (
               <div
-                className={`px-4 py-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
-                  isLightMode ? 'border-slate-200 bg-slate-50' : 'border-slate-800 bg-slate-950/60'
+                className={`grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x ${
+                  isEn ? '' : 'sm:divide-x-reverse'
+                } ${isLightMode ? 'divide-slate-200' : 'divide-slate-800'}`}
+              >
+                <div className="px-4 py-3">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Matched Users' : 'کاربران مطابق گزارش'}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-lg font-bold font-mono tabular-nums">
+                      {kpiStats.matched.toLocaleString()}
+                    </span>
+                    <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                      ({kpiStats.matchPct}%)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Enabled / Disabled' : 'فعال / غیرفعال'}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                    <span
+                      className={`text-lg font-bold ${
+                        isLightMode ? 'text-emerald-700' : 'text-emerald-400'
+                      }`}
+                    >
+                      {kpiStats.enabled.toLocaleString()}
+                    </span>
+                    <span className={`text-xs ${textMuted}`}>/</span>
+                    <span
+                      className={`text-sm font-bold ${
+                        isLightMode ? 'text-rose-700' : 'text-rose-400'
+                      }`}
+                    >
+                      {kpiStats.disabled.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Pwd Never Expires' : 'رمز بدون انقضا'}
+                  </div>
+                  <div
+                    className={`mt-1 text-lg font-bold font-mono tabular-nums ${
+                      kpiStats.pwdNeverExpires > 0
+                        ? isLightMode
+                          ? 'text-amber-700'
+                          : 'text-amber-400'
+                        : ''
+                    }`}
+                  >
+                    {kpiStats.pwdNeverExpires.toLocaleString()}
+                  </div>
+                </div>
+
+                <div className="px-4 py-3">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Locked / Never Logon' : 'قفل / بدون ورود'}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                    <span
+                      className={`text-lg font-bold ${
+                        kpiStats.locked > 0
+                          ? isLightMode
+                            ? 'text-rose-700'
+                            : 'text-rose-400'
+                          : ''
+                      }`}
+                    >
+                      {kpiStats.locked.toLocaleString()}
+                    </span>
+                    <span className={`text-xs ${textMuted}`}>/</span>
+                    <span className="text-sm font-semibold">
+                      {kpiStats.neverLoggedOn.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3 col-span-2 sm:col-span-1">
+                  <div className={`text-[11px] font-medium ${textMuted}`}>
+                    {isEn ? 'Depts / OUs' : 'واحدها / OU'}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                    <span className="text-lg font-bold">{kpiStats.deptCount.toLocaleString()}</span>
+                    <span className={`text-xs ${textMuted}`}>/</span>
+                    <span className="text-sm font-semibold">
+                      {kpiStats.ouCount.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Empty State Before First Live Scan */}
+          {!ram.reportData ? (
+            <div className={`rounded-2xl border p-8 sm:p-12 text-center ${surfaceBg}`}>
+              <div
+                className={`w-14 h-14 rounded-2xl mx-auto mb-4 flex items-center justify-center border ${
+                  isLightMode
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-600'
+                    : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
                 }`}
               >
-                <div className={textMuted}>
-                  {isEn
-                    ? `Showing ${filteredUsers.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–${Math.min(
-                        safePage * PAGE_SIZE,
-                        filteredUsers.length
-                      )} of ${filteredUsers.length} matched users · Click any row to inspect all extracted AD attributes`
-                    : `نمایش ${filteredUsers.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1} تا ${Math.min(
-                        safePage * PAGE_SIZE,
-                        filteredUsers.length
-                      )} از ${filteredUsers.length} کاربر · برای مشاهده تمام ویژگی‌های استخراج‌شده روی هر ردیف کلیک کنید`}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={safePage <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className={`p-1.5 rounded-lg border disabled:opacity-40 cursor-pointer ${
-                      isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-700'
-                    }`}
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <span className="px-2 font-mono tabular-nums">
-                    {safePage} / {totalPages}
+                <FileSpreadsheet className="w-7 h-7" />
+              </div>
+              <h3 className="text-base font-bold">
+                {isEn
+                  ? 'Ready to Scan Active Directory'
+                  : 'آماده برای اجرای اسکن زنده اکتیو دایرکتوری'}
+              </h3>
+              <p className={`text-xs mt-1.5 max-w-lg mx-auto leading-relaxed ${textMuted}`}>
+                {isEn
+                  ? 'Run a live LDAP scan to populate all 30+ ADManager-style user, password, logon, and security reports instantly in RAM with zero database overhead.'
+                  : 'با یک کلیک اسکن زنده LDAP را اجرا کنید تا بیش از ۳۰ گزارش تخصصی کاربران، رمز عبور، فعالیت ورود، امنیت و دفترچه تلفن به‌صورت آنی و دقیق آماده شوند.'}
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={ram.loading}
+                  onClick={() => void runAdReportScanFromRam()}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-55"
+                >
+                  {ram.loading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>
+                    {ram.loading
+                      ? isEn
+                        ? 'Scanning Directory...'
+                        : 'در حال اسکن اکتیو دایرکتوری...'
+                      : isEn
+                        ? 'Run Live AD Scan'
+                        : 'اجرای اسکن زنده AD'}
                   </span>
-                  <button
-                    type="button"
-                    disabled={safePage >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className={`p-1.5 rounded-lg border disabled:opacity-40 cursor-pointer ${
-                      isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-700'
-                    }`}
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('connection')}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${neutralBtnClass}`}
+                >
+                  <Server className="w-4 h-4" />
+                  <span>{isEn ? 'Configure DC / Credentials' : 'تنظیم دامین کنترلر'}</span>
+                </button>
               </div>
             </div>
           ) : (
-            /* Department Summary Breakdown Tab */
-            <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead
-                    className={
+            <>
+              {/* Compact Workspace Toolbar + On-Demand Drawers */}
+              <div className={`rounded-2xl border p-3 space-y-3 ${surfaceBg}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* View Switcher Segmented Control */}
+                  <div
+                    className={`inline-flex items-center p-1 rounded-xl border ${
                       isLightMode
-                        ? 'bg-slate-100 text-slate-700 border-b border-slate-200'
-                        : 'bg-slate-950 text-slate-300 border-b border-slate-800'
-                    }
+                        ? 'bg-slate-100 border-slate-200'
+                        : 'bg-slate-950 border-slate-800'
+                    }`}
                   >
-                    <tr>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Department' : 'دپارتمان'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Total Users' : 'کل کاربران'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Enabled' : 'فعال'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Disabled' : 'غیرفعال'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Never Expires' : 'رمز بدون انقضا'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Missing Phone/Ext' : 'فاقد تلفن/داخلی'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Missing Email' : 'فاقد ایمیل'}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{isEn ? 'Missing Title' : 'فاقد سمت'}</th>
-                      <th className="px-4 py-2.5 text-end font-semibold">{isEn ? 'Action' : 'عملیات'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className={`divide-y ${isLightMode ? 'divide-slate-200' : 'divide-slate-800/80'}`}>
-                    {deptBreakdownRows.map((row) => (
-                      <tr
-                        key={row.rawKey}
-                        className={isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'}
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('users')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                        activeView === 'users'
+                          ? isLightMode
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'bg-slate-800 text-white'
+                          : isLightMode
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Users' : 'کاربران'}</span>
+                      <span className="font-mono tabular-nums text-[10px] opacity-75">
+                        ({sortedUsers.length.toLocaleString()})
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('departments')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                        activeView === 'departments'
+                          ? isLightMode
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'bg-slate-800 text-white'
+                          : isLightMode
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Departments' : 'واحدها'}</span>
+                      <span className="font-mono tabular-nums text-[10px] opacity-75">
+                        ({departmentRows.length})
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('ous')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                        activeView === 'ous'
+                          ? isLightMode
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'bg-slate-800 text-white'
+                          : isLightMode
+                            ? 'text-slate-600 hover:text-slate-900'
+                            : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <FolderTree className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'OUs' : 'ساختار OU'}</span>
+                      <span className="font-mono tabular-nums text-[10px] opacity-75">
+                        ({ouRows.length})
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Instant Search Box */}
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search
+                      className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 start-3 ${textMuted}`}
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? 'Search name, username, email, phone, extension, OU...'
+                          : 'جستجو در نام، یوزرنیم، ایمیل، تلفن، داخلی، واحد، OU...'
+                      }
+                      className={`w-full ps-8 pe-8 py-1.5 rounded-xl border text-xs outline-none ${inputClass}`}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className={`absolute top-1/2 -translate-y-1/2 end-2.5 ${textMuted}`}
                       >
-                        <td className="px-4 py-2.5 font-semibold">{row.department}</td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">{row.total}</td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-emerald-500 font-semibold">
-                          {row.enabled}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-rose-500">
-                          {row.disabled}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-amber-500 font-semibold">
-                          {row.pne}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">{row.missingPhone}</td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">{row.missingMail}</td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">{row.missingTitle}</td>
-                        <td className="px-4 py-2.5 text-end">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* On-demand Filters & Rules Drawer Button */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveDrawer((prev) => (prev === 'filters' ? 'none' : 'filters'))
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      activeDrawer === 'filters' || activeFilterCount > 0
+                        ? isLightMode
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                          : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                        : neutralBtnClass
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Filters & Rules' : 'فیلترها و قوانین'}</span>
+                    {activeFilterCount > 0 && (
+                      <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-indigo-600 text-white">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* On-demand Columns Drawer Button */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveDrawer((prev) => (prev === 'columns' ? 'none' : 'columns'))
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      activeDrawer === 'columns'
+                        ? isLightMode
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                          : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                        : neutralBtnClass
+                    }`}
+                  >
+                    <Columns3 className="w-3.5 h-3.5" />
+                    <span>
+                      {isEn ? 'Columns' : 'ستون‌ها'} ({visibleCols.length})
+                    </span>
+                  </button>
+                </div>
+
+                {/* Active Filter Chips Strip */}
+                {activeFilterCount > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {ram.accountStatus !== 'all' && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${
+                          isLightMode
+                            ? 'bg-slate-100 border-slate-200 text-slate-800'
+                            : 'bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        <span>
+                          {isEn ? 'Status' : 'وضعیت'}: {ram.accountStatus}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchHelpdeskAdReportRamSnapshot({
+                              accountStatus: 'all',
+                              activePresetId: null,
+                            })
+                          }
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+
+                    {ram.selectedDepartments.map((d) => (
+                      <span
+                        key={`dept-${d}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${
+                          isLightMode
+                            ? 'bg-sky-50 border-sky-200 text-sky-800'
+                            : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                        }`}
+                      >
+                        <span>
+                          {isEn ? 'Dept' : 'واحد'}:{' '}
+                          {d === '__empty__' ? (isEn ? 'No Dept' : 'بدون واحد') : d}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleDepartment(d)}
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+
+                    {ram.selectedOus.map((ou) => (
+                      <span
+                        key={`ou-in-${ou}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${
+                          isLightMode
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        }`}
+                      >
+                        <span className="font-mono max-w-[180px] truncate" dir="ltr" title={ou}>
+                          + {ou}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleIncludeOu(ou)}
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+
+                    {ram.excludedOus.map((ou) => (
+                      <span
+                        key={`ou-ex-${ou}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${
+                          isLightMode
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                        }`}
+                      >
+                        <span className="font-mono max-w-[180px] truncate" dir="ltr" title={ou}>
+                          - {ou}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleExcludeOu(ou)}
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+
+                    {ram.rules.map((rule) => {
+                      const meta = catalogMap[rule.attribute];
+                      const label = meta ? (isEn ? meta.labelEn : meta.labelFa) : rule.attribute;
+                      return (
+                        <span
+                          key={rule.id}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${
+                            isLightMode
+                              ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                              : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                          }`}
+                        >
+                          <span>
+                            {label} {rule.operator}
+                            {rule.value ? ` "${rule.value}"` : ''}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              patchHelpdeskAdReportRamSnapshot({
-                                selectedDepartments: [row.rawKey],
-                              });
-                              setActiveSubTab('users');
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-medium cursor-pointer"
+                            onClick={() => removeFilterRule(rule.id)}
+                            className="hover:text-rose-500 cursor-pointer"
                           >
-                            {isEn ? 'Inspect Dept Users' : 'مشاهده کاربران دپارتمان'}
+                            <X className="w-3 h-3" />
                           </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
 
-      {/* Full AD User Attributes Inspector Modal (Portal, Footer Clearance bottom-8, 3 Header Buttons) */}
-      {isInspectorOpen &&
-        inspectedUser &&
-        typeof document !== 'undefined' &&
+                {/* SLIDE-DOWN DRAWER 1: Filters & Rules */}
+                {activeDrawer === 'filters' && (
+                  <div className={`p-3.5 rounded-xl border space-y-3 ${subSurfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(
+                          [
+                            {
+                              id: 'scope',
+                              en: `Status & Departments (${ram.selectedDepartments.length})`,
+                              fa: `وضعیت و واحدها (${ram.selectedDepartments.length})`,
+                            },
+                            {
+                              id: 'ous',
+                              en: `Include / Exclude OUs (${ram.selectedOus.length + ram.excludedOus.length})`,
+                              fa: `انتخاب / حذف OU (${ram.selectedOus.length + ram.excludedOus.length})`,
+                            },
+                            {
+                              id: 'rules',
+                              en: `Attribute Rules (${ram.rules.length})`,
+                              fa: `قوانین ویژگی‌ها (${ram.rules.length})`,
+                            },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setFilterDrawerTab(tab.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              filterDrawerTab === tab.id
+                                ? 'bg-indigo-600 text-white'
+                                : isLightMode
+                                  ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {isEn ? tab.en : tab.fa}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDrawer('none')}
+                        className={`p-1.5 rounded-lg border ${neutralBtnClass}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Tab: Status & Departments */}
+                    {filterDrawerTab === 'scope' && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`text-xs font-semibold ${textMuted}`}>
+                            {isEn ? 'Account Status:' : 'وضعیت حساب:'}
+                          </span>
+                          {(
+                            [
+                              { id: 'all', en: 'All', fa: 'همه' },
+                              { id: 'enabled', en: 'Enabled', fa: 'فعال' },
+                              { id: 'disabled', en: 'Disabled', fa: 'غیرفعال' },
+                              { id: 'locked', en: 'Locked Out', fa: 'قفل‌شده' },
+                            ] as const
+                          ).map((st) => (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() =>
+                                patchHelpdeskAdReportRamSnapshot({
+                                  accountStatus: st.id,
+                                  activePresetId: null,
+                                })
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                ram.accountStatus === st.id
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : neutralBtnClass
+                              }`}
+                            >
+                              {isEn ? st.en : st.fa}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <input
+                              type="text"
+                              value={deptSearch}
+                              onChange={(e) => setDeptSearch(e.target.value)}
+                              placeholder={
+                                isEn ? 'Search departments...' : 'جستجو در واحدهای سازمانی...'
+                              }
+                              className={`w-full max-w-xs px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                            />
+                            {ram.selectedDepartments.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  patchHelpdeskAdReportRamSnapshot({
+                                    selectedDepartments: [],
+                                    activePresetId: null,
+                                  })
+                                }
+                                className="text-xs text-rose-500 hover:underline cursor-pointer"
+                              >
+                                {isEn ? 'Clear Departments' : 'پاک کردن انتخاب‌ها'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                            {allFacetDepts
+                              .filter(
+                                (d) =>
+                                  !deptSearch.trim() ||
+                                  d.label.toLowerCase().includes(deptSearch.trim().toLowerCase())
+                              )
+                              .map((dept) => {
+                                const checked = ram.selectedDepartments.includes(dept.key);
+                                return (
+                                  <label
+                                    key={dept.key}
+                                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? isLightMode
+                                          ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                                          : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                                        : isLightMode
+                                          ? 'bg-white border-slate-200 hover:bg-slate-50'
+                                          : 'bg-slate-900 border-slate-800 hover:bg-slate-800/70'
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleDepartment(dept.key)}
+                                        className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
+                                      />
+                                      <span className="truncate">{dept.label}</span>
+                                    </span>
+                                    <span className={`font-mono tabular-nums text-[10px] ${textMuted}`}>
+                                      {dept.count}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab: Include / Exclude OUs */}
+                    {filterDrawerTab === 'ous' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={ouSearch}
+                            onChange={(e) => setOuSearch(e.target.value)}
+                            placeholder={isEn ? 'Filter OU path...' : 'جستجو در مسیر OU...'}
+                            className={`w-full max-w-sm px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputClass}`}
+                          />
+                          {(ram.selectedOus.length > 0 || ram.excludedOus.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchHelpdeskAdReportRamSnapshot({
+                                  selectedOus: [],
+                                  excludedOus: [],
+                                  activePresetId: null,
+                                })
+                              }
+                              className="text-xs text-rose-500 hover:underline cursor-pointer"
+                            >
+                              {isEn ? 'Clear OU Filters' : 'پاک کردن فیلتر OU'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="max-h-52 overflow-y-auto space-y-1">
+                          {allFacetOus
+                            .filter(
+                              (o) =>
+                                !ouSearch.trim() ||
+                                o.ouPath.toLowerCase().includes(ouSearch.trim().toLowerCase())
+                            )
+                            .map((ou) => {
+                              const isInc = ram.selectedOus.includes(ou.ouPath);
+                              const isExc = ram.excludedOus.includes(ou.ouPath);
+                              return (
+                                <div
+                                  key={ou.ouPath}
+                                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                                    isLightMode
+                                      ? 'bg-white border-slate-200'
+                                      : 'bg-slate-900 border-slate-800'
+                                  }`}
+                                >
+                                  <span
+                                    className="font-mono text-[11px] truncate flex-1 min-w-0"
+                                    dir="ltr"
+                                    title={ou.ouPath}
+                                  >
+                                    {ou.ouPath}
+                                  </span>
+                                  <span className={`font-mono tabular-nums text-[10px] ${textMuted}`}>
+                                    ({ou.count})
+                                  </span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleIncludeOu(ou.ouPath)}
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                                        isInc
+                                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                                          : neutralBtnClass
+                                      }`}
+                                    >
+                                      {isEn ? 'Include' : 'شامل'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleExcludeOu(ou.ouPath)}
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                                        isExc
+                                          ? 'bg-rose-600 border-rose-600 text-white'
+                                          : neutralBtnClass
+                                      }`}
+                                    >
+                                      {isEn ? 'Exclude' : 'حذف'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab: Attribute Rules (AND / OR) */}
+                    {filterDrawerTab === 'rules' && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className={`text-xs font-semibold ${textMuted}`}>
+                              {isEn ? 'Match Logic:' : 'منطق ترکیب:'}
+                            </span>
+                            <div className="inline-flex rounded-lg border overflow-hidden border-slate-300 dark:border-slate-700">
+                              {(['AND', 'OR'] as const).map((logic) => (
+                                <button
+                                  key={logic}
+                                  type="button"
+                                  onClick={() =>
+                                    patchHelpdeskAdReportRamSnapshot({
+                                      filterLogic: logic,
+                                      activePresetId: null,
+                                    })
+                                  }
+                                  className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                                    ram.filterLogic === logic
+                                      ? 'bg-indigo-600 text-white'
+                                      : isLightMode
+                                        ? 'bg-white text-slate-700'
+                                        : 'bg-slate-900 text-slate-300'
+                                  }`}
+                                >
+                                  {logic}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={addFilterRule}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isEn ? 'Add Rule' : 'افزودن شرط'}</span>
+                          </button>
+                        </div>
+
+                        {ram.rules.length === 0 ? (
+                          <p className={`text-xs py-2 ${textMuted}`}>
+                            {isEn
+                              ? 'No attribute rules added. Click Add Rule to filter by any LDAP attribute (e.g. passwordAgeDays > 90).'
+                              : 'هنوز شرطی تعریف نشده است. روی «افزودن شرط» کلیک کنید تا بر اساس هر فیلد AD فیلتر بسازید.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {ram.rules.map((rule) => {
+                              const opMeta = OPERATORS_META.find((o) => o.value === rule.operator);
+                              return (
+                                <div
+                                  key={rule.id}
+                                  className="grid grid-cols-1 sm:grid-cols-[1fr_190px_1fr_auto] gap-2 items-center"
+                                >
+                                  <select
+                                    value={rule.attribute}
+                                    onChange={(e) =>
+                                      updateFilterRule(rule.id, { attribute: e.target.value })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                                  >
+                                    {catalogList.map((attr) => (
+                                      <option key={attr.key} value={attr.key}>
+                                        {isEn
+                                          ? `${attr.labelEn} (${attr.key})`
+                                          : `${attr.labelFa} (${attr.key})`}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  <select
+                                    value={rule.operator}
+                                    onChange={(e) =>
+                                      updateFilterRule(rule.id, {
+                                        operator: e.target.value as AdReportRuleOperator,
+                                      })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                                  >
+                                    {OPERATORS_META.map((op) => (
+                                      <option key={op.value} value={op.value}>
+                                        {isEn ? op.en : op.fa}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  {opMeta?.needsValue ? (
+                                    <input
+                                      type="text"
+                                      value={rule.value || ''}
+                                      onChange={(e) =>
+                                        updateFilterRule(rule.id, { value: e.target.value })
+                                      }
+                                      placeholder={isEn ? 'Value...' : 'مقدار...'}
+                                      className={`px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                                    />
+                                  ) : (
+                                    <div className={`text-[11px] px-2 ${textMuted}`}>
+                                      {isEn ? '(No value needed)' : '(بدون نیاز به مقدار)'}
+                                    </div>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => removeFilterRule(rule.id)}
+                                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer justify-self-end"
+                                    aria-label={isEn ? 'Remove rule' : 'حذف شرط'}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* SLIDE-DOWN DRAWER 2: Column Picker */}
+                {activeDrawer === 'columns' && (
+                  <div className={`p-3.5 rounded-xl border space-y-3 ${subSurfaceBg}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`text-xs font-semibold me-1 ${textMuted}`}>
+                          {isEn ? 'Quick Packs:' : 'بسته‌های آماده:'}
+                        </span>
+                        {COLUMN_PACKS.map((pack) => (
+                          <button
+                            key={pack.id}
+                            type="button"
+                            onClick={() =>
+                              patchHelpdeskAdReportRamSnapshot({
+                                selectedColumns: [...pack.columns],
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${neutralBtnClass}`}
+                          >
+                            {isEn ? pack.labelEn : pack.labelFa}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDrawer('none')}
+                        className={`p-1.5 rounded-lg border ${neutralBtnClass}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={colSearch}
+                      onChange={(e) => setColSearch(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? 'Search attributes to add/remove columns...'
+                          : 'جستجو در فیلدها برای افزودن یا حذف ستون...'
+                      }
+                      className={`w-full max-w-sm px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                    />
+
+                    <div className="max-h-56 overflow-y-auto space-y-3 pe-1">
+                      {CATEGORY_ORDER.map((catKey) => {
+                        const attrs = catalogList.filter((a) => {
+                          if (a.category !== catKey) return false;
+                          if (!colSearch.trim()) return true;
+                          const q = colSearch.trim().toLowerCase();
+                          return (
+                            a.key.toLowerCase().includes(q) ||
+                            a.labelEn.toLowerCase().includes(q) ||
+                            a.labelFa.toLowerCase().includes(q)
+                          );
+                        });
+                        if (attrs.length === 0) return null;
+                        return (
+                          <div key={catKey}>
+                            <div className={`text-[11px] font-bold mb-1.5 ${textMuted}`}>
+                              {isEn ? CATEGORY_LABELS[catKey].en : CATEGORY_LABELS[catKey].fa}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                              {attrs.map((attr) => {
+                                const checked = visibleCols.includes(attr.key);
+                                return (
+                                  <label
+                                    key={attr.key}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? isLightMode
+                                          ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                                          : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                                        : isLightMode
+                                          ? 'bg-white border-slate-200 hover:bg-slate-50'
+                                          : 'bg-slate-900 border-slate-800 hover:bg-slate-800/70'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleColumn(attr.key)}
+                                      className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
+                                    />
+                                    <span className="truncate flex-1">
+                                      {isEn ? attr.labelEn : attr.labelFa}
+                                    </span>
+                                    <span
+                                      className={`font-mono text-[10px] truncate max-w-[90px] ${textMuted}`}
+                                      dir="ltr"
+                                    >
+                                      {attr.key}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ============================================================
+                  MAIN DATA VIEW 1: HIGH-DENSITY SORTABLE USERS TABLE
+              ============================================================ */}
+              {activeView === 'users' && (
+                <div className={`rounded-2xl border overflow-hidden ${surfaceBg}`}>
+                  <div className="overflow-x-auto max-h-[620px]">
+                    <table className="w-full text-xs border-collapse">
+                      <thead
+                        className={`sticky top-0 z-10 border-b ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <tr>
+                          <th className="px-3 py-2.5 text-start font-bold w-10">#</th>
+                          {visibleCols.map((colKey) => {
+                            const meta = catalogMap[colKey];
+                            const colLabel = meta
+                              ? isEn
+                                ? meta.labelEn
+                                : meta.labelFa
+                              : colKey;
+                            const isSorted = sortKey === colKey;
+                            return (
+                              <th
+                                key={colKey}
+                                onClick={() => toggleSort(colKey)}
+                                className="px-3 py-2.5 text-start font-bold whitespace-nowrap cursor-pointer select-none hover:text-indigo-500 transition-colors"
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <span>{colLabel}</span>
+                                  {isSorted ? (
+                                    sortDir === 'asc' ? (
+                                      <ArrowUp className="w-3 h-3 text-indigo-500" />
+                                    ) : (
+                                      <ArrowDown className="w-3 h-3 text-indigo-500" />
+                                    )
+                                  ) : (
+                                    <ArrowUpDown className="w-3 h-3 opacity-35" />
+                                  )}
+                                </span>
+                              </th>
+                            );
+                          })}
+                          <th className="px-3 py-2.5 text-center font-bold w-12">
+                            {isEn ? 'Inspect' : 'جزئیات'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody
+                        className={`divide-y ${
+                          isLightMode ? 'divide-slate-100' : 'divide-slate-800/80'
+                        }`}
+                      >
+                        {paginatedUsers.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={visibleCols.length + 2}
+                              className={`px-6 py-12 text-center ${textMuted}`}
+                            >
+                              {isEn
+                                ? 'No Active Directory users match the selected report and filters.'
+                                : 'هیچ کاربری با معیارهای این گزارش و فیلترهای فعلی مطابقت ندارد.'}
+                            </td>
+                          </tr>
+                        ) : (
+                          paginatedUsers.map((user, idx) => {
+                            const rowNum = (safePage - 1) * pageSize + idx + 1;
+                            return (
+                              <tr
+                                key={user.distinguishedName || user.samAccountName || rowNum}
+                                onClick={() => openUserInspector(user)}
+                                className={`cursor-pointer transition-colors ${
+                                  isLightMode
+                                    ? 'hover:bg-indigo-50/60'
+                                    : 'hover:bg-slate-800/60'
+                                }`}
+                              >
+                                <td className={`px-3 py-2 font-mono tabular-nums text-[11px] ${textMuted}`}>
+                                  {rowNum}
+                                </td>
+                                {visibleCols.map((colKey) => (
+                                  <td key={colKey} className="px-3 py-2 whitespace-nowrap">
+                                    {renderCellValue(user, colKey)}
+                                  </td>
+                                ))}
+                                <td className="px-3 py-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openUserInspector(user);
+                                    }}
+                                    title={isEn ? 'Inspect all LDAP attributes' : 'مشاهده کامل ویژگی‌ها'}
+                                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                                      isLightMode
+                                        ? 'text-slate-500 hover:bg-indigo-100 hover:text-indigo-700'
+                                        : 'text-slate-400 hover:bg-indigo-500/20 hover:text-indigo-300'
+                                    }`}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Pagination Footer */}
+                  <div
+                    className={`px-4 py-2.5 border-t ${borderHairline} flex flex-wrap items-center justify-between gap-2 text-xs`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className={`font-mono tabular-nums ${textMuted}`}>
+                        {sortedUsers.length === 0
+                          ? '0'
+                          : `${((safePage - 1) * pageSize + 1).toLocaleString()}–${Math.min(
+                              safePage * pageSize,
+                              sortedUsers.length
+                            ).toLocaleString()}`}{' '}
+                        / {sortedUsers.length.toLocaleString()}
+                      </span>
+                      <select
+                        value={pageSize}
+                        onChange={(e) => setPageSize(Number(e.target.value))}
+                        className={`px-2 py-1 rounded-lg border text-xs outline-none ${inputClass}`}
+                      >
+                        {[25, 50, 100, 250].map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz} / {isEn ? 'page' : 'صفحه'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className={`p-1.5 rounded-lg border disabled:opacity-40 cursor-pointer ${neutralBtnClass}`}
+                      >
+                        {isEn ? (
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <span className="px-2 font-mono tabular-nums font-semibold">
+                        {safePage} / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className={`p-1.5 rounded-lg border disabled:opacity-40 cursor-pointer ${neutralBtnClass}`}
+                      >
+                        {isEn ? (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ============================================================
+                  MAIN DATA VIEW 2: DEPARTMENT BREAKDOWN TABLE
+              ============================================================ */}
+              {activeView === 'departments' && (
+                <div className={`rounded-2xl border overflow-hidden ${surfaceBg}`}>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead
+                        className={`border-b ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <tr>
+                          {(
+                            [
+                              { key: 'department', en: 'Department', fa: 'واحد سازمانی' },
+                              { key: 'total', en: 'Total', fa: 'کل' },
+                              { key: 'enabled', en: 'Enabled', fa: 'فعال' },
+                              { key: 'disabled', en: 'Disabled', fa: 'غیرفعال' },
+                              { key: 'locked', en: 'Locked', fa: 'قفل' },
+                              { key: 'pwdNeverExpires', en: 'Pwd Never Exp.', fa: 'رمز بدون انقضا' },
+                              { key: 'neverLoggedOn', en: 'Never Logged On', fa: 'بدون ورود' },
+                              { key: 'inactive90', en: 'Inactive > 90d', fa: 'راکد > ۹۰ روز' },
+                            ] as const
+                          ).map((col) => (
+                            <th
+                              key={col.key}
+                              onClick={() => toggleDeptSort(col.key)}
+                              className="px-3 py-2.5 text-start font-bold whitespace-nowrap cursor-pointer select-none hover:text-indigo-500"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <span>{isEn ? col.en : col.fa}</span>
+                                {deptSortKey === col.key ? (
+                                  deptSortDir === 'asc' ? (
+                                    <ArrowUp className="w-3 h-3 text-indigo-500" />
+                                  ) : (
+                                    <ArrowDown className="w-3 h-3 text-indigo-500" />
+                                  )
+                                ) : (
+                                  <ArrowUpDown className="w-3 h-3 opacity-35" />
+                                )}
+                              </span>
+                            </th>
+                          ))}
+                          <th className="px-3 py-2.5 text-end font-bold">
+                            {isEn ? 'Drill-Down' : 'مشاهده'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody
+                        className={`divide-y ${
+                          isLightMode ? 'divide-slate-100' : 'divide-slate-800/80'
+                        }`}
+                      >
+                        {departmentRows.map((row) => (
+                          <tr
+                            key={row.filterKey}
+                            className={
+                              isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/50'
+                            }
+                          >
+                            <td className="px-3 py-2.5 font-semibold">{row.department}</td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums font-bold">
+                              {row.total.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {row.enabled.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                              {row.disabled.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums">
+                              {row.locked.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                              {row.pwdNeverExpires.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums">
+                              {row.neverLoggedOn.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums">
+                              {row.inactive90.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 text-end">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  patchHelpdeskAdReportRamSnapshot({
+                                    selectedDepartments: [row.filterKey],
+                                    activePresetId: null,
+                                  });
+                                  setActiveView('users');
+                                }}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${neutralBtnClass}`}
+                              >
+                                {isEn ? 'View Users' : 'مشاهده کاربران'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* ============================================================
+                  MAIN DATA VIEW 3: OU BREAKDOWN TABLE
+              ============================================================ */}
+              {activeView === 'ous' && (
+                <div className={`rounded-2xl border overflow-hidden ${surfaceBg}`}>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead
+                        className={`border-b ${
+                          isLightMode
+                            ? 'bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <tr>
+                          {(
+                            [
+                              { key: 'ouPath', en: 'Organizational Unit (OU)', fa: 'مسیر واحد سازمانی (OU)' },
+                              { key: 'total', en: 'Total', fa: 'کل' },
+                              { key: 'enabled', en: 'Enabled', fa: 'فعال' },
+                              { key: 'disabled', en: 'Disabled', fa: 'غیرفعال' },
+                              { key: 'locked', en: 'Locked', fa: 'قفل' },
+                              { key: 'pwdNeverExpires', en: 'Pwd Never Exp.', fa: 'رمز بدون انقضا' },
+                            ] as const
+                          ).map((col) => (
+                            <th
+                              key={col.key}
+                              onClick={() => toggleOuSort(col.key)}
+                              className="px-3 py-2.5 text-start font-bold whitespace-nowrap cursor-pointer select-none hover:text-indigo-500"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <span>{isEn ? col.en : col.fa}</span>
+                                {ouSortKey === col.key ? (
+                                  ouSortDir === 'asc' ? (
+                                    <ArrowUp className="w-3 h-3 text-indigo-500" />
+                                  ) : (
+                                    <ArrowDown className="w-3 h-3 text-indigo-500" />
+                                  )
+                                ) : (
+                                  <ArrowUpDown className="w-3 h-3 opacity-35" />
+                                )}
+                              </span>
+                            </th>
+                          ))}
+                          <th className="px-3 py-2.5 text-end font-bold">
+                            {isEn ? 'Filter OU' : 'فیلتر OU'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody
+                        className={`divide-y ${
+                          isLightMode ? 'divide-slate-100' : 'divide-slate-800/80'
+                        }`}
+                      >
+                        {ouRows.map((row) => (
+                          <tr
+                            key={row.ouPath}
+                            className={
+                              isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/50'
+                            }
+                          >
+                            <td className="px-3 py-2.5 font-mono text-[11.5px]" dir="ltr">
+                              {row.ouPath}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums font-bold">
+                              {row.total.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {row.enabled.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                              {row.disabled.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums">
+                              {row.locked.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                              {row.pwdNeverExpires.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 text-end">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    toggleIncludeOu(row.ouPath);
+                                    setActiveView('users');
+                                  }}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${neutralBtnClass}`}
+                                >
+                                  {isEn ? 'Focus' : 'فوکوس'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExcludeOu(row.ouPath)}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                    isLightMode
+                                      ? 'bg-white hover:bg-rose-50 border-slate-300 text-rose-700'
+                                      : 'bg-slate-900 hover:bg-rose-950/40 border-slate-700 text-rose-300'
+                                  }`}
+                                >
+                                  {isEn ? 'Exclude' : 'حذف'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* ====================================================================
+          FULL AD USER ATTRIBUTES INSPECTOR MODAL (Portal + ModalHeaderControls
+          + bottom-8 clearance + ModalDock integration)
+      ==================================================================== */}
+      {inspectedUser &&
+        !isInspectorMinimized &&
         createPortal(
           <div
+            data-modal-backdrop="true"
+            onClick={closeUserInspector}
+            className="modal-backdrop-blur fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-10 bg-slate-950/70"
             dir={isEn ? 'ltr' : 'rtl'}
-            className="fixed top-0 left-0 right-0 bottom-8 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-slate-950/65 backdrop-blur-sm animate-fadeIn"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) closeUserInspector();
-            }}
           >
             <div
-              className={`flex flex-col overflow-hidden border shadow-2xl transition-all duration-200 ${
-                isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
+              onClick={(e) => e.stopPropagation()}
+              className={`flex flex-col overflow-hidden border shadow-2xl transition-all ${
+                isLightMode
+                  ? 'bg-white border-slate-200 text-slate-900'
+                  : 'bg-slate-900 border-slate-700 text-slate-100'
               } ${
                 isInspectorMaximized
-                  ? 'w-full h-full rounded-lg'
-                  : 'w-full max-w-5xl max-h-full rounded-2xl'
+                  ? 'w-full h-full rounded-xl'
+                  : 'w-full max-w-5xl max-h-[calc(100vh-5rem)] rounded-2xl'
               }`}
             >
-              {/* Modal Header with Mandatory 3 Controls */}
+              {/* Modal Header */}
               <div
                 className={`flex items-center justify-between gap-3 px-4 py-3 border-b shrink-0 ${
                   isLightMode ? 'bg-slate-50 border-slate-200' : 'bg-slate-950 border-slate-800'
@@ -2700,32 +4079,19 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
                       isLightMode
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                        : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
                     }`}
                   >
                     <Briefcase className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm sm:text-base font-bold truncate">
-                        {isEn ? 'All Extracted AD Attributes:' : 'تمام ویژگی‌های استخراج‌شده کاربر:'}{' '}
-                        <span className="font-mono text-emerald-500" dir="ltr">
-                          {inspectedUser.samAccountName}
-                        </span>
-                      </h3>
-                      <FieldInfoTooltip
-                        isLightMode={isLightMode}
-                        isEn={isEn}
-                        title={isEn ? 'Complete User Schema & Computed Inspector' : 'بازرس کامل تمام فیلدها و ویژگی‌های کاربر'}
-                        infoWhatEn="Displays every extracted standard, computed security, Contact/Phone/Extension, Exchange, and raw LDAP schema attribute for the selected account."
-                        infoWhatFa="تمامی فیلدهای استاندارد، شاخص‌های امنیتی محاسبه‌شده، شماره تلفن‌ها، داخلی‌ها، ایمیل، اطلاعات اکسچنج و ویژگی‌های خام اسکیما را برای این کاربر نمایش می‌دهد."
-                        infoWhyEn="Useful when verifying non-standard attributes or copying exact LDAP values without switching to ADUC."
-                        infoWhyFa="برای بررسی کامل فیلدهای غیرمعمول، کپی سریع مقادیر یا عیب‌یابی ویژگی‌های کاربر بدون نیاز به باز کردن کنسول ADUC بسیار کاربردی است."
-                        infoExampleEn="Search 'extension' or 'phone' -> inspect ipPhone, telephoneNumber, extensionAttribute1"
-                        infoExampleFa="جستجوی کلمه phone یا extension -> مشاهده دقیق ipPhone و extensionAttribute1"
-                      />
-                    </div>
+                    <h3 className="text-sm sm:text-base font-bold truncate">
+                      {isEn ? 'AD User Attributes:' : 'ویژگی‌های کامل کاربر AD:'}{' '}
+                      <span className="font-mono text-indigo-500" dir="ltr">
+                        {inspectedUser.samAccountName}
+                      </span>
+                    </h3>
                     <p className={`text-xs truncate ${textMuted}`}>
                       {inspectedUser.displayName}
                       {inspectedUser.department ? ` · ${inspectedUser.department}` : ''}
@@ -2748,18 +4114,24 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
                 {/* Summary Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className={`rounded-xl border p-3 ${subCardBg}`}>
-                    <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Account Status' : 'وضعیت حساب'}</div>
+                  <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn ? 'Account Status' : 'وضعیت حساب'}
+                    </div>
                     <div className="mt-1 flex items-center gap-1.5 text-sm font-bold">
                       {inspectedUser.accountEnabled ? (
                         <>
                           <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                          <span className="text-emerald-500">{isEn ? 'Enabled' : 'فعال'}</span>
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {isEn ? 'Enabled' : 'فعال'}
+                          </span>
                         </>
                       ) : (
                         <>
                           <XCircle className="w-4 h-4 text-rose-500" />
-                          <span className="text-rose-500">{isEn ? 'Disabled' : 'غیرفعال'}</span>
+                          <span className="text-rose-600 dark:text-rose-400">
+                            {isEn ? 'Disabled' : 'غیرفعال'}
+                          </span>
                         </>
                       )}
                       {inspectedUser.accountLocked && (
@@ -2767,58 +4139,77 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <div className={`rounded-xl border p-3 ${subCardBg}`}>
-                    <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Password Never Expires' : 'رمز بدون انقضا'}</div>
-                    <div className={`mt-1 text-sm font-bold ${inspectedUser.passwordNeverExpires ? 'text-amber-500' : 'text-emerald-500'}`}>
+
+                  <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn ? 'Password Never Expires' : 'رمز بدون انقضا'}
+                    </div>
+                    <div
+                      className={`mt-1 text-sm font-bold ${
+                        inspectedUser.passwordNeverExpires
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
                       {inspectedUser.passwordNeverExpires
                         ? isEn
-                          ? 'YES (Never Expires)'
+                          ? 'Yes (Never Expires)'
                           : 'بله (بدون انقضا)'
                         : isEn
                           ? 'No (Policy Applied)'
                           : 'خیر (طبق پالیسی)'}
                     </div>
                   </div>
-                  <div className={`rounded-xl border p-3 ${subCardBg}`}>
-                    <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Phone / IP Extension' : 'تلفن / داخلی IP'}</div>
+
+                  <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn ? 'Phone / IP Ext' : 'تلفن / داخلی IP'}
+                    </div>
                     <div className="mt-1 text-xs font-mono" dir="ltr">
                       {inspectedUser.telephoneNumber || '—'} / {inspectedUser.ipPhone || '—'}
                     </div>
                   </div>
-                  <div className={`rounded-xl border p-3 ${subCardBg}`}>
-                    <div className={`text-[11px] ${textMuted}`}>{isEn ? 'Discovered Raw Attrs' : 'فیلدهای خام استخراج‌شده'}</div>
-                    <div className="mt-1 text-sm font-bold tabular-nums">
+
+                  <div className={`rounded-xl border p-3 ${subSurfaceBg}`}>
+                    <div className={`text-[11px] ${textMuted}`}>
+                      {isEn ? 'Raw LDAP Attributes' : 'تعداد ویژگی‌های خام'}
+                    </div>
+                    <div className="mt-1 text-sm font-bold font-mono tabular-nums">
                       {Object.keys(inspectedUser.attributes || {}).length}
                     </div>
                   </div>
                 </div>
 
-                {/* Controls inside inspector */}
+                {/* Search + Controls */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="relative flex-1 min-w-[220px]">
-                    <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                    <Search
+                      className={`w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 start-3 ${textMuted}`}
+                    />
                     <input
-                      type="search"
-                      value={inspectorAttrSearch}
-                      onChange={(e) => setInspectorAttrSearch(e.target.value)}
+                      type="text"
+                      value={inspectorSearch}
+                      onChange={(e) => setInspectorSearch(e.target.value)}
                       placeholder={
                         isEn
-                          ? 'Search any user attribute name or value...'
-                          : 'جستجوی نام یا مقدار هر فیلد کاربر...'
+                          ? 'Search attribute name or value...'
+                          : 'جستجو در نام یا مقدار ویژگی...'
                       }
-                      className={`w-full ps-9 pe-3 py-2 rounded-xl border text-xs ${inputCls}`}
+                      className={`w-full ps-8 pe-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
                     />
                   </div>
-                  <div className="flex items-center gap-2">
+
+                  <div className="flex items-center gap-3">
                     <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
                       <input
                         type="checkbox"
                         checked={inspectorShowEmpty}
                         onChange={(e) => setInspectorShowEmpty(e.target.checked)}
-                        className="rounded border-slate-400 text-emerald-600 focus:ring-emerald-500"
+                        className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500"
                       />
                       <span>{isEn ? 'Show empty fields' : 'نمایش فیلدهای خالی'}</span>
                     </label>
+
                     {onNavigateToUserHelpdesk && (
                       <button
                         type="button"
@@ -2826,7 +4217,7 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                           closeUserInspector();
                           onNavigateToUserHelpdesk(inspectedUser.samAccountName);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
                       >
                         {isEn ? 'Open in User Support' : 'باز کردن در پشتیبانی کاربر'}
                       </button>
@@ -2834,130 +4225,70 @@ export const HelpDeskAdReportView: React.FC<HelpDeskAdReportViewProps> = ({
                   </div>
                 </div>
 
-                {/* Structured Catalog Fields */}
-                <div className={`rounded-xl border overflow-hidden ${subCardBg}`}>
-                  <div
-                    className={`px-3.5 py-2 border-b text-xs font-bold ${
-                      isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
-                    }`}
-                  >
-                    {isEn ? 'Structured AD Profile & Security Fields' : 'فیلدهای ساختاریافته پروفایل، تماس و امنیت'}
-                  </div>
-                  <div className="divide-y divide-slate-800/40 max-h-80 overflow-y-auto">
-                    {catalogList
-                      .filter((meta) => {
-                        const rawVal = getAdReportUserFieldValueClient(inspectedUser, meta.key);
-                        const empty =
-                          rawVal === undefined ||
-                          rawVal === null ||
-                          rawVal === '' ||
-                          (Array.isArray(rawVal) && rawVal.length === 0);
-                        if (!inspectorShowEmpty && empty) return false;
-                        const q = inspectorAttrSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return (
-                          meta.key.toLowerCase().includes(q) ||
-                          (meta.ldapName || '').toLowerCase().includes(q) ||
-                          meta.labelEn.toLowerCase().includes(q) ||
-                          meta.labelFa.toLowerCase().includes(q) ||
-                          String(rawVal ?? '').toLowerCase().includes(q)
-                        );
-                      })
-                      .map((meta) => {
-                        const rawVal = getAdReportUserFieldValueClient(inspectedUser, meta.key);
-                        const textVal = Array.isArray(rawVal)
-                          ? rawVal.join(', ')
-                          : String(rawVal ?? '');
-                        return (
-                          <div
-                            key={meta.key}
-                            className={`px-3.5 py-2 flex items-center justify-between gap-3 text-xs ${
-                              isLightMode ? 'hover:bg-slate-100/70 border-b border-slate-200' : 'hover:bg-slate-900/70 border-b border-slate-800/60'
-                            }`}
+                {/* Attributes Table */}
+                <div className={`rounded-xl border overflow-hidden ${borderHairline}`}>
+                  <table className="w-full text-xs border-collapse">
+                    <thead
+                      className={`border-b ${
+                        isLightMode
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <tr>
+                        <th className="px-3 py-2 text-start font-bold">
+                          {isEn ? 'Attribute' : 'ویژگی'}
+                        </th>
+                        <th className="px-3 py-2 text-start font-bold">
+                          {isEn ? 'LDAP Key' : 'کلید LDAP'}
+                        </th>
+                        <th className="px-3 py-2 text-start font-bold">
+                          {isEn ? 'Value' : 'مقدار'}
+                        </th>
+                        <th className="px-3 py-2 text-center font-bold w-12">
+                          {isEn ? 'Copy' : 'کپی'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody
+                      className={`divide-y ${
+                        isLightMode ? 'divide-slate-100' : 'divide-slate-800/80'
+                      }`}
+                    >
+                      {inspectorRows.map((row) => (
+                        <tr key={row.key}>
+                          <td className="px-3 py-2 font-medium">
+                            <div>{row.label}</div>
+                            <div className={`text-[10px] ${textMuted}`}>{row.category}</div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px]" dir="ltr">
+                            {row.key}
+                          </td>
+                          <td
+                            className="px-3 py-2 font-mono text-[11px] break-all max-w-[420px]"
+                            dir="ltr"
                           >
-                            <div className="min-w-0 w-1/3">
-                              <div className="font-semibold truncate">
-                                {isEn ? meta.labelEn : meta.labelFa}
-                              </div>
-                              <div className={`text-[10px] font-mono ${textMuted}`} dir="ltr">
-                                {meta.ldapName || meta.key}
-                              </div>
-                            </div>
-                            <div className="flex-1 min-w-0 break-all">
-                              {renderCellDisplay(rawVal, meta, isEn, isLightMode)}
-                            </div>
-                            {textVal && (
+                            {row.empty ? <span className={textMuted}>—</span> : row.value}
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            {!row.empty && (
                               <button
                                 type="button"
-                                onClick={() => handleCopyValue(meta.key, textVal)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-500 cursor-pointer shrink-0"
-                                title={isEn ? 'Copy value' : 'کپی مقدار'}
+                                onClick={() => handleCopyAttr(row.key, row.value)}
+                                className={`p-1 rounded hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer ${textMuted}`}
                               >
-                                {copiedAttrKey === meta.key ? (
+                                {copiedAttrKey === row.key ? (
                                   <Check className="w-3.5 h-3.5 text-emerald-500" />
                                 ) : (
                                   <Copy className="w-3.5 h-3.5" />
                                 )}
                               </button>
                             )}
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-
-                {/* All Raw Extracted LDAP Attributes */}
-                <div className={`rounded-xl border overflow-hidden ${subCardBg}`}>
-                  <div
-                    className={`px-3.5 py-2 border-b text-xs font-bold flex items-center justify-between ${
-                      isLightMode ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
-                    }`}
-                  >
-                    <span>
-                      {isEn
-                        ? 'All Raw LDAP Dictionary Attributes Extracted from DC'
-                        : 'تمامی اتریبیوت‌های خام دریافتی از Active Directory'}
-                    </span>
-                    <span className="font-mono tabular-nums">
-                      {Object.keys(inspectedUser.attributes || {}).length}
-                    </span>
-                  </div>
-                  <div className="divide-y divide-slate-800/40 max-h-72 overflow-y-auto">
-                    {Object.entries(inspectedUser.attributes || {})
-                      .filter(([k, v]) => {
-                        const q = inspectorAttrSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return k.toLowerCase().includes(q) || v.toLowerCase().includes(q);
-                      })
-                      .sort((a, b) => a[0].localeCompare(b[0]))
-                      .map(([k, v]) => (
-                        <div
-                          key={k}
-                          className={`px-3.5 py-1.5 flex items-center justify-between gap-3 text-xs ${
-                            isLightMode ? 'border-b border-slate-200' : 'border-b border-slate-800/60'
-                          }`}
-                        >
-                          <span className="font-mono font-medium text-cyan-500 w-1/3 shrink-0 truncate" dir="ltr">
-                            {k}
-                          </span>
-                          <span className="font-mono text-[11px] flex-1 break-all" dir="ltr">
-                            {v}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyValue(`raw-${k}`, v)}
-                            className="p-1 rounded text-slate-400 hover:text-emerald-500 cursor-pointer shrink-0"
-                            title={isEn ? 'Copy value' : 'کپی'}
-                          >
-                            {copiedAttrKey === `raw-${k}` ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
+                          </td>
+                        </tr>
                       ))}
-                  </div>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>

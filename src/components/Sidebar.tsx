@@ -399,12 +399,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge: 'Group',
         },
         {
-          id: 'helpdesk-ad-report',
-          labelKey: 'tab_helpdesk_ad_report',
-          icon: FileSpreadsheet,
-          badge: 'Report',
-        },
-        {
           id: 'helpdesk-switch-locator',
           labelKey: 'tab_helpdesk_switch_locator',
           icon: Waypoints,
@@ -454,6 +448,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           labelKey: 'tab_helpdesk_ad_computers',
           icon: Monitor,
           badge: 'PC',
+        },
+        {
+          id: 'helpdesk-ad-report',
+          labelKey: 'tab_helpdesk_ad_report',
+          icon: FileSpreadsheet,
+          badge: 'Report',
         },
       ],
     },
