@@ -360,6 +360,7 @@ export function buildSdpTicketsReportHtml(
         <td class="num"><strong>${fmtNum(t.avgTotalMinutes ?? 0, isEn, 2)}</strong></td>
         <td class="num">${fmtNum(t.avgTotalHours ?? 0, isEn, 2)}</td>
         <td class="num">${fmtNum(t.avgTotalDays ?? 0, isEn, 3)}</td>
+        <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(avgCloseHr, isEn, 2)}</strong>` : '—'}</td>
         <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong><span class="sub-muted">${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)}</span>` : '—'}</td>
         <td class="num"><strong>${avgTechMin !== null ? fmtNum(avgTechMin, isEn, 2) : '—'}</strong></td>
       </tr>
@@ -839,6 +840,7 @@ export function buildSdpTicketsReportHtml(
               <th class="num">${isEn ? 'Avg Total (min)' : 'میانگین دقایق کل'}</th>
               <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
               <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
+              <th class="num">${isEn ? 'Avg Close Time (hr)' : 'میانگین زمان بستن درخواست (ساعت)'}</th>
               <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
               <th class="num">${isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}</th>
             </tr>
@@ -861,6 +863,7 @@ export function buildSdpTicketsReportHtml(
                     <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 60000 : 0, isEn, 2)}</td>
                     <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
                     <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
+                    <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 2) : '—'}</td>
                     <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
                     <td class="num">${thSum.refs > 0 ? fmtNum(thSum.totalMs / thSum.refs / 60000, isEn, 2) : '—'}</td>
                   </tr>
@@ -1320,6 +1323,7 @@ export function downloadSdpTicketsReportCsv(
       isEn ? 'Avg Total (min)' : 'میانگین دقایق کل',
       isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل',
       isEn ? 'Avg Total (day)' : 'میانگین روز های کل',
+      isEn ? 'Avg Close Time (hr)' : 'میانگین زمان بستن درخواست (ساعت)',
       isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)',
       isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)',
     ]);
@@ -1335,6 +1339,18 @@ export function downloadSdpTicketsReportCsv(
           ? t.avgTechnicianMinutes
           : refCnt > 0
           ? Math.round(((sMsRow + hMsRow) / 60_000 / refCnt) * 100) / 100
+          : 0;
+      const closedCntRow =
+        typeof t.closedWithResolutionCount === 'number'
+          ? t.closedWithResolutionCount
+          : t.avgResolutionMs !== null
+          ? t.resolvedCount ?? 0
+          : 0;
+      const avgCloseHrRow =
+        closedCntRow > 0
+          ? typeof t.avgCloseHours === 'number'
+            ? t.avgCloseHours
+            : Math.round((csvTotalResMs(t) / 3_600_000 / closedCntRow) * 100) / 100
           : 0;
       const weightedCloseHr =
         totalClosedSum > 0
@@ -1352,6 +1368,7 @@ export function downloadSdpTicketsReportCsv(
         String(t.avgTotalMinutes ?? 0),
         String(t.avgTotalHours ?? 0),
         String(t.avgTotalDays ?? 0),
+        String(closedCntRow > 0 ? avgCloseHrRow : 0),
         String(weightedCloseHr),
         String(refCnt > 0 ? avgTechMin : 0),
       ]);
@@ -1383,6 +1400,7 @@ export function downloadSdpTicketsReportCsv(
       String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 60_000) : 0),
       String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 3_600_000) : 0),
       String(sumRefsCsv > 0 ? r3(sumTotMsCsv / sumRefsCsv / 86_400_000) : 0),
+      String(totalClosedSum > 0 ? r2(totalResMsSum / totalClosedSum / 3_600_000) : 0),
       String(totalClosedSum > 0 ? r3(totalResMsSum / totalClosedSum / 3_600_000) : 0),
       String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 60_000) : 0),
     ]);

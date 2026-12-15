@@ -2883,6 +2883,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
                           {isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}
                         </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono text-emerald-600 dark:text-emerald-400">
+                          {isEn ? 'Avg Close Time (hr)' : 'میانگین زمان بستن درخواست (ساعت)'}
+                        </th>
                         <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
                           {isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}
                         </th>
@@ -2959,6 +2962,16 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                               {fmt(aTotDay, 3)}
                             </td>
                             <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                              <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                                {closedCnt > 0 ? fmt(avgCloseHr, 2) : '—'}
+                              </div>
+                              {closedCnt > 0 && (
+                                <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                  {fmt(closedCnt)} {isEn ? 'closed' : 'بسته'}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-end whitespace-nowrap">
                               <div className="font-bold text-emerald-500">
                                 {closedCnt > 0 ? fmt(weightedCloseHr, 3) : '—'}
                               </div>
@@ -2984,7 +2997,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                       })}
                       {breakdownRows.length === 0 && (
                         <tr>
-                          <td colSpan={13} className={`py-8 text-center font-sans ${textMuted}`}>
+                          <td colSpan={14} className={`py-8 text-center font-sans ${textMuted}`}>
                             {isEn
                               ? 'No technicians matched the active filter criteria.'
                               : 'کارشناسی برای نمایش در این فیلتر یافت نشد.'}
@@ -3016,6 +3029,18 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                           <td className="py-2.5 px-3 text-end">{fmt(avgTotalMin, 2)}</td>
                           <td className="py-2.5 px-3 text-end text-sky-500">{fmt(avgTotalHr, 2)}</td>
                           <td className="py-2.5 px-3 text-end text-indigo-500">{fmt(avgTotalDay, 3)}</td>
+                          <td className="py-2.5 px-3 text-end whitespace-nowrap">
+                            <div className="text-emerald-600 dark:text-emerald-400">
+                              {sumClosedResCnt > 0
+                                ? fmt(r2(sumTotalResMs / sumClosedResCnt / 3_600_000), 2)
+                                : '—'}
+                            </div>
+                            {sumClosedResCnt > 0 && (
+                              <div className={`text-[10px] font-sans font-normal ${textMuted}`}>
+                                {fmt(sumClosedResCnt)} {isEn ? 'closed' : 'بسته'}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2.5 px-3 text-end whitespace-nowrap">
                             <div className="text-emerald-500">
                               {sumClosedResCnt > 0 ? fmt(weightedAvgCloseHr, 3) : '—'}

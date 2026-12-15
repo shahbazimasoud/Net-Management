@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.623.0';
+export const APP_VERSION = '1.624.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.624.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'افزودن ستون مستقل «میانگین زمان بستن درخواست (ساعت)» به جدول ارجاعات و دقایق کارشناسان SDP',
+    title_en: 'Added Dedicated "Avg Close Time (hr)" Column to ManageEngine SDP Technician Referrals & Time Breakdown Table',
+    changes: [
+      'افزودن ستون مستقل «میانگین زمان بستن درخواست (ساعت)» به «جدول ارجاعات، دقایق صرف‌شده، دقایق Hold و میانگین زمانی کارشناسان» در صفحه ManageEngine — گزارشات همراه با نمایش تعداد درخواست‌های بسته‌شده هر کارشناس و ردیف جمع کل.',
+      'افزودن ستون «میانگین زمان بستن درخواست (ساعت)» به خروجی‌های HTML/PDF و CSV همان جدول جهت هم‌خوانی کامل گزارش‌ها.',
+    ],
+    changes_en: [
+      'Added a dedicated "Avg Close Time (hr)" column to the "Technician Referrals, Spent Time & On-Hold Duration Breakdown" table in ManageEngine — Reports, including per-technician closed ticket counts and footer summary.',
+      'Added the "Avg Close Time (hr)" column to both HTML/PDF and CSV exports for full parity.',
+    ],
+  },
   {
     version: '1.623.0',
     releaseDate: '2026-12-15',
