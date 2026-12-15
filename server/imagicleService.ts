@@ -105,6 +105,9 @@ export interface ImagicleUserSummary {
   outboundCalls: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  answeredOutboundCalls?: number;
+  missedOutboundCalls?: number;
+  outboundMissedRatePct?: number;
   selfCalls: number;
   selfDurationSec: number;
   inboundCalls: number;
@@ -133,6 +136,9 @@ export interface ImagicleDepartmentSummary {
   answeredCalls: number;
   missedCalls: number;
   missedRatePct: number;
+  inboundCalls?: number;
+  missedInboundCalls?: number;
+  inboundMissedRatePct?: number;
   totalDurationSec: number;
   avgDurationSec: number;
   totalCost: number;
@@ -152,6 +158,12 @@ export interface ImagicleWeeklyPoint {
   externalCalls: number;
   externalOutboundCalls: number;
   externalInboundCalls: number;
+  inboundCalls?: number;
+  missedInboundCalls?: number;
+  inboundMissedRatePct?: number;
+  outboundCalls?: number;
+  missedOutboundCalls?: number;
+  outboundMissedRatePct?: number;
   totalDurationSec: number;
   rank: number;
   isPeakWeek: boolean;
@@ -4246,6 +4258,8 @@ function buildAnalyticsSnapshot(params: {
       externalInboundCalls: number;
       answeredCalls: number;
       missedCalls: number;
+      inboundCalls: number;
+      missedInboundCalls: number;
       totalDurationSec: number;
       totalCost: number;
     }
@@ -4267,6 +4281,8 @@ function buildAnalyticsSnapshot(params: {
         externalInboundCalls: 0,
         answeredCalls: 0,
         missedCalls: 0,
+        inboundCalls: 0,
+        missedInboundCalls: 0,
         totalDurationSec: 0,
         totalCost: 0,
       };
@@ -4280,7 +4296,8 @@ function buildAnalyticsSnapshot(params: {
     userKey: string,
     userName: string,
     call: ImagicleCallRecord,
-    deptIncrementCount = true
+    deptIncrementCount = true,
+    isInboundToDept = false
   ) => {
     const cleanDept = deptName.trim() || 'Unassigned';
     let d = deptMap.get(cleanDept);
@@ -4295,6 +4312,8 @@ function buildAnalyticsSnapshot(params: {
         externalInboundCalls: 0,
         answeredCalls: 0,
         missedCalls: 0,
+        inboundCalls: 0,
+        missedInboundCalls: 0,
         totalDurationSec: 0,
         totalCost: 0,
       };
@@ -4315,6 +4334,12 @@ function buildAnalyticsSnapshot(params: {
       else d.missedCalls += 1;
       d.totalDurationSec += call.durationSec;
       d.totalCost += call.cost;
+    }
+    if (isInboundToDept) {
+      d.inboundCalls += 1;
+      if (call.status !== 'answered') {
+        d.missedInboundCalls += 1;
+      }
     }
   };
 
@@ -4469,6 +4494,11 @@ function buildAnalyticsSnapshot(params: {
       callerBucket.outboundCalls += 1;
       if (call.scope === 'internal') callerBucket.internalOutboundCalls += 1;
       else callerBucket.externalOutboundCalls += 1;
+      if (call.status === 'answered') {
+        callerBucket.answeredOutboundCalls = (callerBucket.answeredOutboundCalls || 0) + 1;
+      } else {
+        callerBucket.missedOutboundCalls = (callerBucket.missedOutboundCalls || 0) + 1;
+      }
       callerBucket.totalDurationSec += call.durationSec;
       callerBucket.outboundDurationSec += call.durationSec;
       if (call.durationSec > callerBucket.maxDurationSec) callerBucket.maxDurationSec = call.durationSec;
@@ -4523,15 +4553,17 @@ function buildAnalyticsSnapshot(params: {
     const dDept = calleeBucket?.department || (calleeInternal ? call.calleeDepartment : '') || '';
     if (call.scope === 'internal') {
       const primaryDept = cDept || dDept || call.ownerDepartment || 'Unassigned';
+      const sameDeptInbound = Boolean(dDept && (!cDept || dDept === cDept));
       touchDept(
         primaryDept,
         callerBucket?.key || calleeBucket?.key || '',
         callerBucket?.displayName || calleeBucket?.displayName || '',
         call,
-        true
+        true,
+        sameDeptInbound
       );
       if (dDept && cDept && dDept !== cDept) {
-        touchDept(dDept, calleeBucket?.key || '', calleeBucket?.displayName || '', call, true);
+        touchDept(dDept, calleeBucket?.key || '', calleeBucket?.displayName || '', call, true, true);
       }
     } else if (call.direction === 'outbound') {
       touchDept(
@@ -4539,7 +4571,8 @@ function buildAnalyticsSnapshot(params: {
         callerBucket?.key || '',
         callerBucket?.displayName || '',
         call,
-        true
+        true,
+        false
       );
     } else {
       touchDept(
@@ -4547,6 +4580,7 @@ function buildAnalyticsSnapshot(params: {
         calleeBucket?.key || '',
         calleeBucket?.displayName || '',
         call,
+        true,
         true
       );
     }
@@ -4556,12 +4590,19 @@ function buildAnalyticsSnapshot(params: {
   // while strictly excluding any external phone numbers from the organization users & department lists)
   const usersList = Array.from(userMap.values())
     .filter((u) => Boolean(u.username) || looksLikeInternalExtension(u.primaryExtension || u.key, knownExtSet))
-    .map((u) => ({
-      ...u,
-      missedRatePct:
-        u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
-      avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
-    }));
+    .map((u) => {
+      const missedOut = u.missedOutboundCalls || 0;
+      return {
+        ...u,
+        answeredOutboundCalls: u.answeredOutboundCalls || Math.max(0, u.outboundCalls - missedOut),
+        missedOutboundCalls: missedOut,
+        outboundMissedRatePct:
+          u.outboundCalls > 0 ? Math.round((missedOut / u.outboundCalls) * 1000) / 10 : 0,
+        missedRatePct:
+          u.inboundCalls > 0 ? Math.round((u.missedInboundCalls / u.inboundCalls) * 1000) / 10 : 0,
+        avgDurationSec: u.totalCalls > 0 ? Math.round(u.totalDurationSec / u.totalCalls) : 0,
+      };
+    });
 
   const activeUsers = usersList.filter((u) => u.totalCalls > 0);
 
@@ -4619,6 +4660,10 @@ function buildAnalyticsSnapshot(params: {
         answeredCalls: d.answeredCalls,
         missedCalls: d.missedCalls,
         missedRatePct: d.totalCalls > 0 ? Math.round((d.missedCalls / d.totalCalls) * 1000) / 10 : 0,
+        inboundCalls: d.inboundCalls,
+        missedInboundCalls: d.missedInboundCalls,
+        inboundMissedRatePct:
+          d.inboundCalls > 0 ? Math.round((d.missedInboundCalls / d.inboundCalls) * 1000) / 10 : 0,
         totalDurationSec: d.totalDurationSec,
         avgDurationSec: d.totalCalls > 0 ? Math.round(d.totalDurationSec / d.totalCalls) : 0,
         totalCost: Math.round(d.totalCost * 100) / 100,
@@ -5069,6 +5114,12 @@ function buildAnalyticsSnapshotFromSummaryRows(params: {
       answeredCalls: d.answeredCalls,
       missedCalls: d.missedCalls,
       missedRatePct: d.totalCalls > 0 ? Math.round((d.missedCalls / d.totalCalls) * 1000) / 10 : 0,
+      inboundCalls: d.externalInboundCalls,
+      missedInboundCalls: d.missedCalls,
+      inboundMissedRatePct:
+        d.externalInboundCalls > 0
+          ? Math.round((d.missedCalls / d.externalInboundCalls) * 1000) / 10
+          : 0,
       totalDurationSec: d.totalDurationSec,
       avgDurationSec: d.totalCalls > 0 ? Math.round(d.totalDurationSec / d.totalCalls) : 0,
       totalCost: Math.round(d.totalCost * 100) / 100,
@@ -6947,6 +6998,8 @@ export async function collectImagicleUserDetail(params: {
   let outboundCalls = 0;
   let internalOutboundCalls = 0;
   let externalOutboundCalls = 0;
+  let answeredOutboundCalls = 0;
+  let missedOutboundCalls = 0;
   let selfCalls = 0;
   let selfDurationSec = 0;
   let inboundCalls = 0;
@@ -6986,11 +7039,15 @@ export async function collectImagicleUserDetail(params: {
     const isCalleeSide =
       userExtSet.has(call.calleeNumber.toLowerCase()) ||
       userExtSet.has(call.calleeName.toLowerCase());
+    const isOutgoingForUser = isCallerSide || (!isCalleeSide && call.direction === 'outbound');
+    const isIncomingForUser = isCalleeSide || (!isCallerSide && call.direction === 'inbound');
 
-    if (isCallerSide || (!isCalleeSide && call.direction === 'outbound')) {
+    if (isOutgoingForUser) {
       outboundCalls += 1;
       if (call.scope === 'internal') internalOutboundCalls += 1;
       else externalOutboundCalls += 1;
+      if (call.status === 'answered') answeredOutboundCalls += 1;
+      else missedOutboundCalls += 1;
       outboundDurationSec += call.durationSec;
       totalCost += call.cost;
     }
@@ -6998,7 +7055,7 @@ export async function collectImagicleUserDetail(params: {
       selfCalls += 1;
       selfDurationSec += call.durationSec;
     }
-    if (isCalleeSide || (!isCallerSide && call.direction === 'inbound')) {
+    if (isIncomingForUser) {
       inboundCalls += 1;
       if (call.scope === 'internal') internalInboundCalls += 1;
       else externalInboundCalls += 1;
@@ -7064,6 +7121,12 @@ export async function collectImagicleUserDetail(params: {
         externalCalls: 0,
         externalOutboundCalls: 0,
         externalInboundCalls: 0,
+        inboundCalls: 0,
+        missedInboundCalls: 0,
+        inboundMissedRatePct: 0,
+        outboundCalls: 0,
+        missedOutboundCalls: 0,
+        outboundMissedRatePct: 0,
         totalDurationSec: 0,
         rank: 0,
         isPeakWeek: false,
@@ -7078,6 +7141,18 @@ export async function collectImagicleUserDetail(params: {
       wk.externalCalls += 1;
       if (call.direction === 'outbound') wk.externalOutboundCalls += 1;
       else wk.externalInboundCalls += 1;
+    }
+    if (isIncomingForUser) {
+      wk.inboundCalls = (wk.inboundCalls || 0) + 1;
+      if (call.status !== 'answered') {
+        wk.missedInboundCalls = (wk.missedInboundCalls || 0) + 1;
+      }
+    }
+    if (isOutgoingForUser) {
+      wk.outboundCalls = (wk.outboundCalls || 0) + 1;
+      if (call.status !== 'answered') {
+        wk.missedOutboundCalls = (wk.missedOutboundCalls || 0) + 1;
+      }
     }
     wk.totalDurationSec += call.durationSec;
 
@@ -7106,12 +7181,27 @@ export async function collectImagicleUserDetail(params: {
     }
   }
 
-  const weeklyChronological = Array.from(weekMap.values()).sort((a, b) => a.weekKey.localeCompare(b.weekKey));
+  const weeklyChronological = Array.from(weekMap.values())
+    .sort((a, b) => a.weekKey.localeCompare(b.weekKey))
+    .map((w) => {
+      const inTotal = w.inboundCalls || 0;
+      const inMiss = w.missedInboundCalls || 0;
+      const outTotal = w.outboundCalls || 0;
+      const outMiss = w.missedOutboundCalls || 0;
+      return {
+        ...w,
+        inboundMissedRatePct: inTotal > 0 ? Math.round((inMiss / inTotal) * 1000) / 10 : 0,
+        outboundMissedRatePct: outTotal > 0 ? Math.round((outMiss / outTotal) * 1000) / 10 : 0,
+      };
+    });
   const ranked = [...weeklyChronological].sort((a, b) => b.totalCalls - a.totalCalls);
   ranked.forEach((w, i) => {
     w.rank = i + 1;
     w.isPeakWeek = i === 0 && w.totalCalls > 0;
   });
+
+  const computedOutboundMissedRatePct =
+    outboundCalls > 0 ? Math.round((missedOutboundCalls / outboundCalls) * 1000) / 10 : 0;
 
   const userSummary: ImagicleUserSummary = matchedUser
     ? {
@@ -7120,6 +7210,9 @@ export async function collectImagicleUserDetail(params: {
         outboundCalls,
         internalOutboundCalls,
         externalOutboundCalls,
+        answeredOutboundCalls,
+        missedOutboundCalls,
+        outboundMissedRatePct: computedOutboundMissedRatePct,
         selfCalls,
         selfDurationSec,
         inboundCalls,
@@ -7149,6 +7242,9 @@ export async function collectImagicleUserDetail(params: {
         outboundCalls,
         internalOutboundCalls,
         externalOutboundCalls,
+        answeredOutboundCalls,
+        missedOutboundCalls,
+        outboundMissedRatePct: computedOutboundMissedRatePct,
         selfCalls,
         selfDurationSec,
         inboundCalls,

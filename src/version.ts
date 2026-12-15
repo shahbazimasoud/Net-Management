@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.626.0';
+export const APP_VERSION = '1.627.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.627.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'استانداردسازی دکمه خروجی در دارایی‌ها، تیکتینگ و مانیتور زنده فورتی‌گیت + تحلیل پیشرفته نرخ تماس‌های بی‌پاسخ VoIP Imagicle',
+    title_en: 'Unified Export Menu for ManageEngine Assets, Ticketing & FortiGate Live Monitor + Advanced VoIP Imagicle Missed-Call Rate Analytics',
+    changes: [
+      'استانداردسازی کامل دکمه خروجی به سبک یکپارچه پروژه (`ReportExportMenuButton`) در سه صفحه «ManageEngine — دارایی‌ها»، «ManageEngine — تیکتینگ» (همراه با انتخاب محدوده فیلترشده/کل تیکت‌ها و گزارش HTML/CSV/چاپ PDF با فریم مخفی/JSON) و «مانیتور زنده فورتی‌گیت» (با حفظ کنترل دسترسی RBAC).',
+      'افزودن فیلتر اختصاصی وضعیت پاسخ در بخش «تاریخچه تماس‌های کاربر» صفحه VOIP Imagicle شامل فیلتر تماس‌های بی‌پاسخِ کاربر (ورودی بی‌پاسخ)، تماس‌های بی‌پاسخِ مخاطب (خروجی بی‌پاسخ)، پاسخ‌داده‌شده و همه تماس‌ها همراه با شمارنده زنده.',
+      'افزودن ۲ کارت KPI جدید در مودال کاربر برای نمایش «نرخ تماس‌های بی‌پاسخ ورودی (تماس با کاربر)» و «نرخ تماس‌های بی‌پاسخ خروجی (تماس از کاربر)»، همراه با نمایش هم‌زمان این دو نرخ با دو رنگ مجزا و محور درصد در نمودار «روند هفتگی مکالمات کاربر».',
+      'ارتقای بخش «رتبه‌بندی عملکرد واحدهای سازمانی» با محاسبه دقیق نرخ بی‌پاسخ ورودی هر واحد (تماس‌های گرفته‌شده به آن واحد)، افزودن تب اختصاصی «بیشترین نرخ بی‌پاسخ ورودی»، بنر برجسته واحد با بیشترین نرخ بی‌پاسخ و ستون قابل مرتب‌سازی.',
+    ],
+    changes_en: [
+      'Standardized exporting with the unified `ReportExportMenuButton` dropdown across ManageEngine Assets, ManageEngine Ticketing (with Filtered vs. All scope and HTML, Excel CSV, hidden-frame Print/PDF, and JSON formats), and FortiGate Live Monitor (preserving RBAC gating).',
+      'Added dedicated outcome filter controls in the VoIP Imagicle User Call History table to isolate calls unanswered by the user (missed inbound), calls unanswered by the callee (missed outbound), answered calls, or all calls with live counts.',
+      'Added 2 new KPI cards in the User Detail Modal for Inbound Missed Rate (calls made to the user) and Outbound Missed Rate (calls placed by the user), and plotted both rates as distinct color-coded percentage trend lines on a secondary Y-axis in the Weekly User Activity chart.',
+      'Enhanced Department Performance Leaderboards with exact department inbound missed-call rate computation, a dedicated Highest Inbound Missed Rate tab, a top-unit highlight banner, and a sortable inbound missed-rate column.',
+    ],
+  },
   {
     version: '1.626.0',
     releaseDate: '2026-12-15',

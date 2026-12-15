@@ -11,6 +11,8 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  FileJson,
+  FileSpreadsheet,
   Globe,
   Loader2,
   Lock,
@@ -64,6 +66,7 @@ import {
   FortigateInterfaceChartModal,
   setPendingInterfaceChartRestore,
 } from './helpdesk/FortigateInterfaceChartModal';
+import { ReportExportMenuButton } from './common/ReportExportMenuButton';
 
 interface HelpDeskFortigateMonitorViewProps {
   isLightMode: boolean;
@@ -411,6 +414,88 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
     lastFetchedAtMs,
     visibilityTick,
   ]);
+
+  const handleExportCsvSnapshot = () => {
+    if (!canExportReports || !activeSnapshot) return;
+    const escCsv = (val: unknown) => {
+      let s = val === undefined || val === null ? '' : String(val);
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = activeSnapshot.topUsers || [];
+    const headers = [
+      'Username',
+      'Display Name',
+      'Primary IP',
+      'Hostname',
+      'OS',
+      'MAC Address',
+      'Auth Method',
+      'VPN Connected',
+      'VPN Type',
+      'Sessions',
+      'TX Bytes',
+      'RX Bytes',
+      'Total Bytes',
+      'Blocked Events',
+    ];
+    const body = rows.map((u) => [
+      u.username || u.key,
+      u.displayName || '',
+      u.primaryIp || '',
+      u.hostname || '',
+      u.osName || '',
+      u.macAddress || '',
+      u.authMethod || '',
+      u.isVpnConnected ? 'Yes' : 'No',
+      u.vpnType || '',
+      u.sessionCount ?? 0,
+      u.txBytes ?? 0,
+      u.rxBytes ?? 0,
+      u.totalBytes ?? 0,
+      u.blockedCount ?? 0,
+    ]);
+    const csv = '\uFEFF' + [headers, ...body].map((r) => r.map(escCsv).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fortigate-monitor-${timeRange}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportNotice({
+      type: 'success',
+      text: isEn
+        ? 'CSV traffic & users report downloaded.'
+        : 'فایل اکسل CSV کاربران و ترافیک فورتی‌گیت با موفقیت دانلود شد.',
+    });
+  };
+
+  const handleExportJsonSnapshot = () => {
+    if (!canExportReports || !activeSnapshot) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      timeRange,
+      vdom: selectedVdom || activeSnapshot.system.vdom,
+      focusUser: focusUser || null,
+      snapshot: activeSnapshot,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fortigate-monitor-${timeRange}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportNotice({
+      type: 'success',
+      text: isEn
+        ? 'JSON live monitor snapshot downloaded.'
+        : 'فایل JSON اسنپ‌شات مانیتور زنده با موفقیت دانلود شد.',
+    });
+  };
 
   // RBAC-gated HTML & PDF export runner (hidden print iframe avoids window.open blockers)
   const handleExportReport = async (format: 'html' | 'pdf') => {
@@ -1049,63 +1134,80 @@ export const HelpDeskFortigateMonitorView: React.FC<HelpDeskFortigateMonitorView
               <span>{isEn ? 'Refresh' : 'بروزرسانی'}</span>
             </button>
 
-            {/* RBAC-gated HTML & PDF Report Export Buttons */}
+            {/* RBAC-gated Unified Report Export Menu (Rule #24) */}
             {canExportReports ? (
-              <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleExportReport('html')}
-                  disabled={Boolean(exportingFormat) || !activeSnapshot}
-                  title={
-                    isEn
-                      ? 'Export standalone interactive HTML report (Global or Single-User Focus)'
-                      : 'دانلود گزارش شکیل HTML (مطابق نمای کلی یا کاربر انتخاب‌شده)'
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                    isLightMode
-                      ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
-                      : 'border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300'
-                  }`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  <span>
-                    {exportingFormat === 'html'
-                      ? isEn
-                        ? 'Exporting...'
-                        : 'در حال تولید...'
-                      : isEn
-                      ? 'Export HTML'
-                      : 'خروجی HTML'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleExportReport('pdf')}
-                  disabled={Boolean(exportingFormat) || !activeSnapshot}
-                  title={
-                    isEn
-                      ? 'Print / Save formatted A4 PDF report (Global or Single-User Focus)'
-                      : 'چاپ یا ذخیره گزارش شکیل PDF (مطابق نمای کلی یا کاربر انتخاب‌شده)'
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                    isLightMode
-                      ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800'
-                      : 'border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300'
-                  }`}
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>
-                    {exportingFormat === 'pdf'
-                      ? isEn
-                        ? 'Preparing...'
-                        : 'در حال آماده‌سازی...'
-                      : isEn
-                      ? 'Export PDF'
-                      : 'خروجی PDF'}
-                  </span>
-                </button>
-              </div>
+              <ReportExportMenuButton
+                label={isEn ? 'Export' : 'خروجی'}
+                busyLabel={
+                  exportingFormat === 'pdf'
+                    ? isEn
+                      ? 'Preparing PDF...'
+                      : 'در حال آماده‌سازی...'
+                    : isEn
+                      ? 'Exporting...'
+                      : 'در حال تولید...'
+                }
+                menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                statusBadge={
+                  focusUser
+                    ? isEn
+                      ? 'Focused User'
+                      : 'نمای کاربر انتخابی'
+                    : isEn
+                      ? `Window: ${timeRange}`
+                      : `بازه: ${timeRange}`
+                }
+                isLightMode={isLightMode}
+                isRtl={!isEn}
+                disabled={!activeSnapshot}
+                busy={Boolean(exportingFormat)}
+                options={[
+                  {
+                    id: 'html',
+                    label: isEn ? 'Interactive HTML Report' : 'گزارش تعاملی HTML',
+                    description: isEn
+                      ? 'Standalone formatted FortiGate report (Global or Focused User)'
+                      : 'گزارش شکیل و مستقل HTML مطابق نمای کلی یا کاربر انتخاب‌شده',
+                    icon: <FileCode2 className="w-4 h-4" />,
+                    tone: 'sky',
+                    badge: 'HTML',
+                    onSelect: () => handleExportReport('html'),
+                  },
+                  {
+                    id: 'pdf',
+                    label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                    description: isEn
+                      ? 'Formatted A4 print-ready report via hidden print frame'
+                      : 'نسخه استاندارد A4 آماده چاپ یا ذخیره PDF از طریق فریم مخفی',
+                    icon: <Printer className="w-4 h-4" />,
+                    tone: 'violet',
+                    badge: 'PDF',
+                    onSelect: () => handleExportReport('pdf'),
+                  },
+                  {
+                    id: 'csv',
+                    label: isEn ? 'Users & Traffic CSV' : 'فایل اکسل / CSV کاربران و ترافیک',
+                    description: isEn
+                      ? 'UTF-8 spreadsheet of active users, sessions, bandwidth & blocks'
+                      : 'خروجی اکسل کاربران فعال، سشن‌ها، مصرف ترافیک و رویدادهای مسدودشده',
+                    icon: <FileSpreadsheet className="w-4 h-4" />,
+                    tone: 'emerald',
+                    badge: 'CSV',
+                    onSelect: handleExportCsvSnapshot,
+                  },
+                  {
+                    id: 'json',
+                    label: isEn ? 'Live Snapshot JSON' : 'داده کامل JSON',
+                    description: isEn
+                      ? 'Full FortiGate telemetry, WAN links, VPN, websites & apps JSON'
+                      : 'خروجی ساختاریافته JSON شامل ترافیک، WAN، VPN، وب‌سایت‌ها و اپلیکیشن‌ها',
+                    icon: <FileJson className="w-4 h-4" />,
+                    tone: 'amber',
+                    badge: 'JSON',
+                    onSelect: handleExportJsonSnapshot,
+                  },
+                ]}
+              />
             ) : (
               <span
                 title={

@@ -16378,6 +16378,9 @@ export interface ImagicleUserSummary {
   outboundCalls: number;
   internalOutboundCalls: number;
   externalOutboundCalls: number;
+  answeredOutboundCalls?: number;
+  missedOutboundCalls?: number;
+  outboundMissedRatePct?: number;
   selfCalls?: number;
   selfDurationSec?: number;
   inboundCalls: number;
@@ -16406,6 +16409,9 @@ export interface ImagicleDepartmentSummary {
   answeredCalls: number;
   missedCalls: number;
   missedRatePct: number;
+  inboundCalls?: number;
+  missedInboundCalls?: number;
+  inboundMissedRatePct?: number;
   totalDurationSec: number;
   avgDurationSec: number;
   totalCost: number;
@@ -16425,6 +16431,12 @@ export interface ImagicleWeeklyPoint {
   externalCalls: number;
   externalOutboundCalls: number;
   externalInboundCalls: number;
+  inboundCalls?: number;
+  missedInboundCalls?: number;
+  inboundMissedRatePct?: number;
+  outboundCalls?: number;
+  missedOutboundCalls?: number;
+  outboundMissedRatePct?: number;
   totalDurationSec: number;
   rank: number;
   isPeakWeek: boolean;

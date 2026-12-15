@@ -165,14 +165,15 @@ A Comprehensive Network Topology, Cisco Switch/Router Management & Visual Config
 - **حذف تعاملی و بصری کابل‌ها روی نقشه توپولوژی:** اضافه شدن دکمه ضربدر قرمز شناور روی کابل‌ها هنگام هاور موس همراه با دیالوگ تاییدیه امن جهت پیشگیری از قطع ناخواسته لینک‌ها.
 - **بهینه‌سازی برچسب‌های اطلاعاتی لینک‌ها:** افزایش فواصل و خوانایی بج‌های پورت، ویلن و آی‌پی برای رفع کامل همپوشانی در کابل‌های متقاطع.
 
-### ۲۰. تحلیل جامع تماس‌های VoIP (Imagicle Call Analytics)، جزئیات شماره‌های بیرون سازمان و مرتب‌سازی کامل جداول
+### ۲۰. تحلیل جامع تماس‌های VoIP (Imagicle Call Analytics)، نرخ تماس‌های بی‌پاسخ و مرتب‌سازی کامل جداول
 - **پنجره جزئیات تماس شماره‌های بیرون سازمان:** با کلیک روی هر شماره در بخش «پرتکرارترین شماره‌های بیرون سازمان»، پنجره تخصصی شامل تمام کاربران سازمانی مرتبط، تفکیک تماس‌های ورودی/خروجی/پاسخ/بی‌پاسخ، مجموع و میانگین زمان مکالمه، تاریخچه کامل تماس‌ها با زمان دقیق، سوئیچر سریع بین شماره‌ها و خروجی CSV/HTML/PDF باز می‌شود.
 - **مرتب‌سازی هوشمند روی سرستون تمام جداول:** امکان سورت صعودی و نزولی با کلیک روی عنوان هر ستون در جداول «نفرات و جزئیات تماس‌ها»، «رتبه‌بندی عملکرد کاربران»، «رتبه‌بندی عملکرد واحدهای سازمانی»، «گزارش تماس‌ها بر اساس واحد سازمانی»، «فهرست کامل کاربران و داخلی‌ها»، «پرتکرارترین شماره‌های بیرون سازمان» و «ریز مکالمات اخیر».
+- **تحلیل دقیق تماس‌های بی‌پاسخ کاربر و واحدها:** در پنجره جزئیات هر کاربر، فیلتر مجزا برای نمایش صرفاً تماس‌های بی‌پاسخِ کاربر (ورودی بی‌پاسخ) یا تماس‌های بی‌پاسخِ مخاطب (خروجی بی‌پاسخ) به «تاریخچه تماس‌های کاربر» اضافه شده، دو کارت KPI برای «نرخ بی‌پاسخ ورودی» و «نرخ بی‌پاسخ خروجی» نمایش داده می‌شود و هر دو نرخ با دو رنگ مجزا روی نمودار «روند هفتگی مکالمات کاربر» رسم می‌شوند. همچنین در «رتبه‌بندی عملکرد واحدهای سازمانی»، تب و ستون اختصاصی بیشترین نرخ بی‌پاسخ ورودی واحدها همراه با بنر برجسته اضافه شده است.
 
 ### ۲۱. مرکز گزارش‌گیری سازمانی اکتیو دایرکتوری (به سبک ADManager Plus) و استاندارد یکپارچه دکمه خروجی
 - **انتقال به منوی اختصاصی Active Directory:** آیتم «گزارش‌ساز سفارشی اکتیو دایرکتوری» به زیرمنوی **Active Directory** و دقیقاً پس از «گزارش کامپیوترها» منتقل شد.
 - **طراحی دوپانلی حرفه‌ای به سبک ManageEngine ADManager Plus:** شامل فهرست درختی دسته‌بندی‌شده بیش از ۳۰ گزارش آماده کاربری، رمز عبور، فعالیت لاگین، امنیت و دسترسی ویژه (AdminCount، ریسک‌های Kerberos/Delegation، حساب‌های دارای SPN) و کیفیت اطلاعات تماس (دفترچه تلفن، کاربران بدون ایمیل/تلفن/واحد) با شمارش زنده روی داده‌های اسکن LDAP، به‌علاوه نوار شاخص‌های کلیدی (KPI)، جدول پرتراکم قابل مرتب‌سازی، تفکیک واحدها و ساختار OU، و پنل‌های کشویی فیلتر و انتخاب ستون.
-- **دکمه یکپارچه خروجی (`ReportExportMenuButton`):** جایگزینی دکمه‌های پراکنده خروجی با یک دکمه واحد به سبک VOIP Imagicle همراه با منوی انتخاب محدوده (فیلترشده/همه کاربران) و فرمت (HTML تعاملی، اکسل CSV، چاپ/PDF با فریم مخفی و JSON کامل) و ثبت این الگو به‌عنوان قانون دائمی پروژه.
+- **دکمه یکپارچه خروجی (`ReportExportMenuButton`):** استانداردسازی خروجی گزارش‌ها در قالب یک دکمه واحد به سبک VOIP Imagicle (HTML تعاملی، اکسل CSV، چاپ/PDF با فریم مخفی و JSON) در مرکز گزارش‌گیری اکتیو دایرکتوری، صفحه **ManageEngine — دارایی‌ها**، صفحه **ManageEngine — تیکتینگ** و صفحه **مانیتور زنده فورتی‌گیت**، و ثبت این الگو به‌عنوان قانون دائمی پروژه.
 
 ---
 
@@ -531,14 +532,15 @@ npm start
 - **Visual Hover-Based Cable Deletion with Confirmation Modal:** Added an interactive hover-triggered delete (X) badge on canvas cable links with a safety confirmation dialog to prevent accidental link disconnects.
 - **Overlap-Free Link Badge Typography:** Redesigned cable labels (port IDs, VLANs, and IP addresses) with enhanced padding and positioning to eliminate visual overlaps on crowded links.
 
-### 20. Imagicle VoIP Call Analytics, External Number Drill-Down & Full Table Column Sorting
+### 20. Imagicle VoIP Call Analytics, Missed-Call Rate Insights & Full Table Column Sorting
 - **External Number Call Details Modal:** Clicking any row in "Most Contacted External Numbers" opens a dedicated drill-down view listing every internal user who called or received calls from that number, their extensions and department, outbound/inbound/answered/missed counts, total and average talk durations, full timestamped call logs, quick number switching, and CSV/HTML/PDF export.
 - **Universal Column-Header Sorting:** Click any column header to toggle ascending/descending sorting with directional indicators across Duration Bucket Personnel & Call Details, User Performance Leaderboards, Department Performance Leaderboards, Department Analytics, Top External Numbers, Organization Users & Extensions Directory, and Detailed Call Records.
+- **User & Department Missed-Call Rate Analytics:** The User Detail Modal provides outcome filters in Call History to isolate calls unanswered by the user (missed inbound) or unanswered by the callee (missed outbound), two dedicated KPI cards for Inbound Missed Rate and Outbound Missed Rate, and dual color-coded percentage rate trend lines overlaid on the Weekly User Activity chart. Department Performance Leaderboards highlight the highest inbound missed-call rate unit via a dedicated tab, sortable column, and top-unit callout banner.
 
 ### 21. Enterprise Active Directory Report Center (ADManager Plus Style) & Unified Export Menu Standard
 - **Active Directory Menu Placement:** Relocated the Active Directory Report Center directly under the **Active Directory** sidebar group immediately after **Computers Report**.
 - **2-Pane ADManager Plus–Style Console:** Features a categorized collapsible report tree with 30+ built-in User, Password, Logon/Activity, Security/Privilege (AdminCount, Kerberos/Delegation risks, SPN accounts), and Directory Hygiene/Phonebook reports with live LDAP match counts, a 5-metric tabular KPI strip, sortable Users / Departments / OU Breakdown grids, and compact on-demand Filter, OU, Rule, and Column drawers.
-- **Unified Export Menu Button (`ReportExportMenuButton`):** Standardized report exporting into a single Imagicle-style dropdown button supporting Scope switching (Filtered vs All) and multi-format export (Interactive HTML, Excel CSV, hidden-frame Print/PDF, and full JSON), codified as a mandatory project rule.
+- **Unified Export Menu Button (`ReportExportMenuButton`):** Standardized report exporting into a single Imagicle-style dropdown button supporting Scope switching and multi-format export (Interactive HTML, Excel CSV, hidden-frame Print/PDF, and full JSON) across the Active Directory Report Center, **ManageEngine Assets**, **ManageEngine Ticketing**, and **FortiGate Live Monitor**, codified as a mandatory project rule.
 
 ---
 

@@ -7,6 +7,8 @@ import {
   Download,
   Printer,
   FileCode2,
+  FileSpreadsheet,
+  FileJson,
   UserCheck,
   Tag,
   Barcode,
@@ -48,6 +50,7 @@ import { AuthUser } from '../context/AuthContext';
 import { isTabAllowed } from '../services/settingsStorage';
 import { useModalDock } from '../context/ModalDockContext';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import { ReportExportMenuButton } from './common/ReportExportMenuButton';
 import {
   fetchManageEngineAssetSyncStatus,
   fetchManageEngineSdpAssetDetail,
@@ -1697,40 +1700,98 @@ export const ManageEngineAssetsView: React.FC<ManageEngineAssetsViewProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadContextualHtml}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-teal-500" />
-                  <span>{isEn ? 'HTML Report' : 'خروجی HTML'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrintContextualReport}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
-                >
-                  <Printer className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>{isEn ? 'Print / PDF' : 'چاپ / PDF'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    downloadAssetsCsv(
-                      `manageengine-assets-${new Date().toISOString().slice(0, 10)}`,
-                      filteredAssets,
-                      isEn,
-                      selectedExportColumns ?? undefined
-                    );
-                    showTimedNotice(
-                      isEn ? 'CSV inventory exported.' : 'فایل اکسل CSV با موفقیت دانلود شد.'
-                    );
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${btnSecondaryCls}`}
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>CSV</span>
-                </button>
+                <ReportExportMenuButton
+                  label={isEn ? 'Export' : 'خروجی'}
+                  menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                  statusBadge={`${filteredAssets.length.toLocaleString()} ${isEn ? 'assets' : 'دارایی'}`}
+                  isLightMode={isLightMode}
+                  isRtl={!isEn}
+                  disabled={filteredAssets.length === 0}
+                  footerNote={
+                    isEn
+                      ? `Using ${activeExportColumnKeys.length} selected export columns.`
+                      : `خروجی بر اساس ${activeExportColumnKeys.length} ستون انتخاب‌شده تولید می‌شود.`
+                  }
+                  options={[
+                    {
+                      id: 'html',
+                      label: isEn ? 'Interactive HTML Report' : 'گزارش تعاملی HTML',
+                      description: isEn
+                        ? 'Standalone formatted HTML report for current view & filters'
+                        : 'فایل گزارش مستقل و شکیل مطابق نمای فعلی و فیلترها',
+                      icon: <FileCode2 className="w-4 h-4" />,
+                      tone: 'sky',
+                      badge: 'HTML',
+                      onSelect: handleDownloadContextualHtml,
+                    },
+                    {
+                      id: 'csv',
+                      label: isEn ? 'Excel / CSV Spreadsheet' : 'فایل اکسل / CSV',
+                      description: isEn
+                        ? 'UTF-8 spreadsheet with selected asset & UDF columns'
+                        : 'خروجی استاندارد اکسل (UTF-8) شامل ستون‌های انتخاب‌شده',
+                      icon: <FileSpreadsheet className="w-4 h-4" />,
+                      tone: 'emerald',
+                      badge: 'CSV',
+                      onSelect: () => {
+                        downloadAssetsCsv(
+                          `manageengine-assets-${new Date().toISOString().slice(0, 10)}`,
+                          filteredAssets,
+                          isEn,
+                          selectedExportColumns ?? undefined
+                        );
+                        showTimedNotice(
+                          isEn
+                            ? 'CSV inventory exported.'
+                            : 'فایل اکسل CSV با موفقیت دانلود شد.'
+                        );
+                      },
+                    },
+                    {
+                      id: 'pdf',
+                      label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                      description: isEn
+                        ? 'Formatted print layout via hidden print frame'
+                        : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+                      icon: <Printer className="w-4 h-4" />,
+                      tone: 'violet',
+                      badge: 'PDF',
+                      onSelect: handlePrintContextualReport,
+                    },
+                    {
+                      id: 'json',
+                      label: isEn ? 'Inventory JSON' : 'داده کامل JSON',
+                      description: isEn
+                        ? 'Structured JSON payload of filtered assets for integration'
+                        : 'خروجی ساختاریافته JSON شامل اطلاعات کامل دارایی‌های فیلترشده',
+                      icon: <FileJson className="w-4 h-4" />,
+                      tone: 'amber',
+                      badge: 'JSON',
+                      onSelect: () => {
+                        const payload = {
+                          exportedAt: new Date().toISOString(),
+                          totalAssets: filteredAssets.length,
+                          selectedColumns: activeExportColumnKeys,
+                          assets: filteredAssets,
+                        };
+                        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                          type: 'application/json;charset=utf-8',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `manageengine-assets-${new Date().toISOString().slice(0, 10)}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        showTimedNotice(
+                          isEn
+                            ? 'JSON inventory exported.'
+                            : 'فایل JSON دارایی‌ها با موفقیت دانلود شد.'
+                        );
+                      },
+                    },
+                  ]}
+                />
               </>
             )}
 

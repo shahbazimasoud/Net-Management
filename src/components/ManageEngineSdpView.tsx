@@ -11,6 +11,9 @@ import {
   Clock,
   Database,
   Download,
+  FileCode2,
+  FileJson,
+  FileSpreadsheet,
   Filter,
   FolderKanban,
   Headphones,
@@ -62,6 +65,8 @@ import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { ManageEngineSdpMultiFilterDropdown } from './ManageEngineSdpMultiFilterDropdown';
 import { ManageEngineSdpTicketDrawer } from './ManageEngineSdpTicketDrawer';
 import { FieldInfoTooltip } from './vpn/FieldInfoTooltip';
+import { ReportExportMenuButton } from './common/ReportExportMenuButton';
+import { printHtmlViaHiddenFrame } from '../utils/manageEngineAssetsReportExport';
 import {
   ALLOWED_SDP_REFRESH_INTERVALS,
   computeClientDateBounds,
@@ -1029,6 +1034,117 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     }
   };
 
+  const [sdpExportScope, setSdpExportScope] = useState<'filtered' | 'all'>('filtered');
+
+  const sdpExportTargetTickets = useMemo(() => {
+    if (sdpExportScope === 'all' && overview?.tickets) {
+      return overview.tickets;
+    }
+    return filteredTickets;
+  }, [sdpExportScope, overview?.tickets, filteredTickets]);
+
+  const buildSdpTicketsHtmlReport = useCallback(
+    (tickets: SdpTicketItem[]) => {
+      const esc = (v: unknown) =>
+        String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      const overdueCount = tickets.filter((t) => t.isOverdue).length;
+      const openCount = tickets.filter((t) => !t.isClosed).length;
+      const closedCount = tickets.length - openCount;
+      const dirAttr = isEn ? 'ltr' : 'rtl';
+      const title = isEn
+        ? 'ManageEngine ServiceDesk Plus — Tickets Report'
+        : 'گزارش تیکت‌های ManageEngine ServiceDesk Plus';
+      const generatedAt = new Date().toLocaleString(isEn ? 'en-US' : 'fa-IR');
+
+      const rowsHtml = tickets
+        .map(
+          (tk, idx) => `<tr>
+            <td class="mono">${idx + 1}</td>
+            <td class="mono bold">#${esc(tk.displayId)}</td>
+            <td>${esc(tk.subject)}</td>
+            <td><span class="badge">${esc(tk.status.name)}</span></td>
+            <td>${esc(tk.technician.name || '—')}</td>
+            <td>${esc(tk.requester.name || '—')}</td>
+            <td>${esc(tk.priority.name || '—')}</td>
+            <td>${esc(tk.group.name || '—')}</td>
+            <td class="mono">${esc(tk.createdDisplay || tk.createdAt || '—')}</td>
+            <td class="${tk.isOverdue ? 'danger bold' : ''}">${
+              tk.isOverdue ? (isEn ? 'Overdue' : 'تاخیر دارد') : isEn ? 'On Time' : 'عادی'
+            }</td>
+          </tr>`
+        )
+        .join('');
+
+      return `<!DOCTYPE html>
+<html lang="${isEn ? 'en' : 'fa'}" dir="${dirAttr}">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(title)}</title>
+  <style>
+    body { font-family: Tahoma, Segoe UI, Arial, sans-serif; margin: 20px; background: #f8fafc; color: #0f172a; font-size: 12px; }
+    .header { background: #0f172a; color: #fff; padding: 16px 20px; border-radius: 12px; margin-bottom: 16px; }
+    .header h1 { margin: 0 0 6px; font-size: 17px; }
+    .meta { font-size: 11px; color: #cbd5e1; }
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .kpi { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+    .kpi .lbl { font-size: 11px; color: #64748b; }
+    .kpi .val { font-size: 18px; font-weight: 700; margin-top: 4px; font-family: monospace; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 7px 9px; text-align: start; }
+    th { background: #f1f5f9; font-weight: 700; font-size: 11px; color: #334155; }
+    .mono { font-family: monospace; white-space: nowrap; }
+    .bold { font-weight: 700; }
+    .danger { color: #dc2626; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 6px; background: #e2e8f0; font-size: 11px; font-weight: 600; }
+    @media print { body { margin: 8px; background: #fff; } .header { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>${esc(title)}</h1>
+    <div class="meta">${isEn ? 'Generated' : 'تاریخ تولید'}: ${esc(generatedAt)} · ${
+        sdpExportScope === 'all'
+          ? isEn
+            ? 'Scope: All Loaded Tickets'
+            : 'محدوده: همه تیکت‌های بارگذاری‌شده'
+          : isEn
+            ? 'Scope: Filtered View'
+            : 'محدوده: نمای فیلترشده فعلی'
+      }</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">${isEn ? 'Total Tickets' : 'کل تیکت‌ها'}</div><div class="val">${tickets.length.toLocaleString()}</div></div>
+    <div class="kpi"><div class="lbl">${isEn ? 'Open / Active' : 'باز / فعال'}</div><div class="val">${openCount.toLocaleString()}</div></div>
+    <div class="kpi"><div class="lbl">${isEn ? 'Closed / Resolved' : 'بسته / حل‌شده'}</div><div class="val">${closedCount.toLocaleString()}</div></div>
+    <div class="kpi"><div class="lbl">${isEn ? 'Overdue' : 'دارای تاخیر'}</div><div class="val danger">${overdueCount.toLocaleString()}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>${isEn ? 'Ticket ID' : 'شناسه'}</th>
+        <th>${isEn ? 'Subject' : 'موضوع'}</th>
+        <th>${isEn ? 'Status' : 'وضعیت'}</th>
+        <th>${isEn ? 'Technician' : 'کارشناس'}</th>
+        <th>${isEn ? 'Requester' : 'درخواست‌کننده'}</th>
+        <th>${isEn ? 'Priority' : 'اولویت'}</th>
+        <th>${isEn ? 'Group' : 'گروه'}</th>
+        <th>${isEn ? 'Created' : 'زمان ایجاد'}</th>
+        <th>${isEn ? 'SLA' : 'تاخیر'}</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+</body>
+</html>`;
+    },
+    [isEn, sdpExportScope]
+  );
+
   // Export CSV (UTF-8 BOM)
   const handleExportCsv = () => {
     const headers = [
@@ -1044,7 +1160,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       'Last Response Date',
       'Overdue',
     ];
-    const rows = filteredTickets.map((tk) => [
+    const rows = sdpExportTargetTickets.map((tk) => [
       tk.displayId,
       tk.subject,
       tk.status.name,
@@ -1062,7 +1178,44 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `servicedesk-plus-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `servicedesk-plus-tickets-${sdpExportScope}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportHtml = () => {
+    if (sdpExportTargetTickets.length === 0) return;
+    const html = buildSdpTicketsHtmlReport(sdpExportTargetTickets);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `servicedesk-plus-tickets-${sdpExportScope}-${new Date().toISOString().slice(0, 10)}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintPdf = () => {
+    if (sdpExportTargetTickets.length === 0) return;
+    const html = buildSdpTicketsHtmlReport(sdpExportTargetTickets);
+    printHtmlViaHiddenFrame(html);
+  };
+
+  const handleExportJson = () => {
+    if (sdpExportTargetTickets.length === 0) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      scope: sdpExportScope,
+      totalTickets: sdpExportTargetTickets.length,
+      tickets: sdpExportTargetTickets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `servicedesk-plus-tickets-${sdpExportScope}-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1320,34 +1473,77 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
               <span>{isEn ? 'Refresh' : 'تازه‌سازی'}</span>
             </button>
 
-            {/* Export CSV */}
-            {overview && filteredTickets.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                    isLightMode
-                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5 text-teal-500" />
-                  <span>{isEn ? 'CSV' : 'خروجی CSV'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className={`hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                    isLightMode
-                      ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{isEn ? 'Print' : 'چاپ'}</span>
-                </button>
-              </>
+            {/* Unified Report Export Menu (Rule #24) */}
+            {overview && (overview.tickets?.length || 0) > 0 && (
+              <ReportExportMenuButton
+                label={isEn ? 'Export' : 'خروجی'}
+                menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                statusBadge={`${sdpExportTargetTickets.length.toLocaleString()} ${isEn ? 'tickets' : 'تیکت'}`}
+                isLightMode={isLightMode}
+                isRtl={!isEn}
+                disabled={sdpExportTargetTickets.length === 0}
+                scopeLabel={isEn ? 'Export Scope' : 'محدوده خروجی'}
+                scopeOptions={[
+                  {
+                    id: 'filtered',
+                    label: isEn ? 'Filtered' : 'فیلترشده',
+                    count: filteredTickets.length,
+                  },
+                  {
+                    id: 'all',
+                    label: isEn ? 'All Tickets' : 'همه تیکت‌ها',
+                    count: overview.tickets?.length || filteredTickets.length,
+                  },
+                ]}
+                activeScopeId={sdpExportScope}
+                onScopeChange={(id) => setSdpExportScope(id === 'all' ? 'all' : 'filtered')}
+                options={[
+                  {
+                    id: 'html',
+                    label: isEn ? 'Interactive HTML Report' : 'گزارش تعاملی HTML',
+                    description: isEn
+                      ? 'Standalone formatted report with KPI summary & tickets table'
+                      : 'فایل گزارش مستقل همراه با خلاصه آماری و جدول تیکت‌ها',
+                    icon: <FileCode2 className="w-4 h-4" />,
+                    tone: 'sky',
+                    badge: 'HTML',
+                    onSelect: handleExportHtml,
+                  },
+                  {
+                    id: 'csv',
+                    label: isEn ? 'Excel / CSV Spreadsheet' : 'فایل اکسل / CSV',
+                    description: isEn
+                      ? 'UTF-8 spreadsheet ready for Microsoft Excel'
+                      : 'فایل استاندارد اکسل (UTF-8) برای تحلیل و بایگانی',
+                    icon: <FileSpreadsheet className="w-4 h-4" />,
+                    tone: 'emerald',
+                    badge: 'CSV',
+                    onSelect: handleExportCsv,
+                  },
+                  {
+                    id: 'pdf',
+                    label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                    description: isEn
+                      ? 'Clean print layout via hidden print frame'
+                      : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+                    icon: <Printer className="w-4 h-4" />,
+                    tone: 'violet',
+                    badge: 'PDF',
+                    onSelect: handlePrintPdf,
+                  },
+                  {
+                    id: 'json',
+                    label: isEn ? 'Tickets JSON' : 'داده کامل JSON',
+                    description: isEn
+                      ? 'Complete structured JSON payload of selected tickets'
+                      : 'خروجی ساختاریافته JSON شامل جزئیات کامل تیکت‌ها',
+                    icon: <FileJson className="w-4 h-4" />,
+                    tone: 'amber',
+                    badge: 'JSON',
+                    onSelect: handleExportJson,
+                  },
+                ]}
+              />
             )}
 
             {/* Create Ticket */}
