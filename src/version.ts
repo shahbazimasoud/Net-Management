@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.629.0';
+export const APP_VERSION = '1.630.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.630.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'ارتقای جامع گزارش تاریخچه تماس‌های کاربر (HTML/PDF/CSV) با نمودارهای چندگانه، نسبت ورودی/پاسخ‌داده‌شده، نرخ بی‌پاسخ ورودی و خروجی و برترین/بدترین کاربران سازمان',
+    title_en: 'Comprehensive VoIP User & Org Report Upgrade (HTML/PDF/CSV) with Multi-Charts, Inbound/Outbound Ratios, Missed Rates & Organization Leaders',
+    changes: [
+      'بازطراحی کامل خروجی HTML و PDF گزارش کاربر در VoIP Imagicle با ۸ کارت KPI نسبتی (از جمله «ورودی / ورودی پاسخ‌داده‌شده»، «ورودی / ورودی بی‌پاسخ»، «خروجی / خروجی داخلی»، «خروجی / خروجی بیرون» و دو کارت اختصاصی درصد تماس‌های بی‌پاسخ ورودی به کاربر و درصد تماس‌های بی‌پاسخ خروجی توسط کاربر).',
+      'افزودن مجموعه نمودارهای تحلیلی در گزارش: نمودار حلقه‌ای (Donut) تفکیک تماس‌ها، میله‌های راندمان پاسخ‌گویی و تفکیک ورودی/خروجی، نمودار روند هفتگی با دو خط رنگی نرخ بی‌پاسخ ورودی و خروجی (٪)، نمودار توزیع ۲۴ ساعته مکالمات، نمودار افقی پرتکرارترین مخاطبین و نمودار مقایسه کاربر با برترین‌های سازمان.',
+      'افزودن بخش «برترین و بدترین عملکرد کاربران در سازمان» شامل بدترین کاربر از نظر عدم پاسخ‌گویی، بهترین نفر از نظر پاسخ‌گویی، بیشترین زمان مکالمه و بیشترین تماس گرفته‌شده در هر سه خروجی HTML/PDF/CSV و همچنین به‌صورت کارت‌های قابل کلیک درون مودال کاربر و گزارش سازمانی.',
+    ],
+    changes_en: [
+      'Overhauled the VoIP Imagicle User HTML/PDF report with 8 ratio-style KPI cards (`Inbound / Answered Inbound`, `Inbound / Missed Inbound`, `Outbound / Internal Outbound`, `Outbound / External Outbound`) plus dedicated Inbound Missed Rate % (calls to user) and Outbound Missed Rate % (calls by user) highlights.',
+      'Added rich embedded SVG visualizations to the report: Call Distribution Donut Chart, Inbound/Outbound Answer & Missed Efficiency Bars, Dual-Axis Weekly Trend with Inbound/Outbound Missed-Rate lines, 24-Hour Activity Peak Chart, Top Contacts Horizontal Bar Chart, and User-vs-Leaders Comparison Bars.',
+      'Added Organization Performance Leaders & Benchmarks (Worst Unanswered Rate, Best Responder, Most Talk Time, and Most Outbound Calls Placed) across HTML/PDF/CSV user and org exports plus clickable benchmark cards inside the User Detail Modal.',
+    ],
+  },
   {
     version: '1.629.0',
     releaseDate: '2026-12-15',

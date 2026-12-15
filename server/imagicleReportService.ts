@@ -87,28 +87,51 @@ function formatDateTime(
 }
 
 function buildWeeklyBarSvg(
-  weeks: Array<{ weekLabel: string; weekKey: string; totalCalls: number; missedCalls: number; isPeakWeek: boolean }>,
+  weeks: Array<{
+    weekLabel: string;
+    weekKey: string;
+    totalCalls: number;
+    missedCalls: number;
+    isPeakWeek: boolean;
+    inboundMissedRatePct?: number;
+    outboundMissedRatePct?: number;
+  }>,
   isEn: boolean,
-  isDark = false
+  isDark = false,
+  showMissedRateLines = false
 ): string {
   if (!weeks || weeks.length === 0) {
     return `<p class="muted">${isEn ? 'No weekly trend points in selected window.' : 'داده هفتگی برای بازه انتخاب‌شده ثبت نشده است.'}</p>`;
   }
   const width = 760;
-  const height = 210;
+  const height = showMissedRateLines ? 245 : 210;
   const padL = 42;
-  const padR = 14;
-  const padT = 18;
-  const padB = 42;
+  const padR = showMissedRateLines ? 42 : 14;
+  const padT = 22;
+  const padB = showMissedRateLines ? 52 : 42;
   const chartW = width - padL - padR;
   const chartH = height - padT - padB;
-  const maxVal = Math.max(1, ...weeks.map((w) => w.totalCalls));
   const slice = weeks.slice(-16);
+  const maxVal = Math.max(1, ...slice.map((w) => w.totalCalls));
   const barSlot = chartW / slice.length;
-  const barW = Math.max(10, Math.min(34, barSlot * 0.62));
+  const barW = Math.max(10, Math.min(34, barSlot * 0.58));
   const axisColor = isDark ? '#334155' : '#cbd5e1';
+  const gridColor = isDark ? '#1e293b' : '#f1f5f9';
   const labelColor = isDark ? '#e2e8f0' : '#0f172a';
   const subLabelColor = isDark ? '#94a3b8' : '#475569';
+
+  const gridLines = [0.25, 0.5, 0.75, 1]
+    .map((ratio) => {
+      const y = padT + chartH - ratio * chartH;
+      const pctTick = Math.round(ratio * 100);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="${gridColor}" stroke-width="1" stroke-dasharray="3,3"/>
+        ${
+          showMissedRateLines
+            ? `<text x="${(width - padR + 5).toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="start" font-size="8" fill="#ec4899">${pctTick}%</text>`
+            : ''
+        }`;
+    })
+    .join('');
 
   const bars = slice
     .map((w, idx) => {
@@ -119,18 +142,64 @@ function buildWeeklyBarSvg(
       const yMissed = padT + chartH - missedH;
       const fillTotal = w.isPeakWeek ? '#0284c7' : '#38bdf8';
       return `<g>
-        <rect x="${x.toFixed(1)}" y="${yTotal.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="3" fill="${fillTotal}" />
+        <rect x="${x.toFixed(1)}" y="${yTotal.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="3" fill="${fillTotal}" opacity="0.88" />
         ${missedH > 0 ? `<rect x="${x.toFixed(1)}" y="${yMissed.toFixed(1)}" width="${barW.toFixed(1)}" height="${missedH.toFixed(1)}" rx="2" fill="#f43f5e" />` : ''}
-        <text x="${(x + barW / 2).toFixed(1)}" y="${(yTotal - 4).toFixed(1)}" text-anchor="middle" font-size="9" fill="${labelColor}" font-weight="700">${w.totalCalls}</text>
-        <text x="${(x + barW / 2).toFixed(1)}" y="${(height - 14).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="${subLabelColor}">${escapeHtml(w.weekKey)}</text>
+        <text x="${(x + barW / 2).toFixed(1)}" y="${(yTotal - 4).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="${labelColor}" font-weight="700">${w.totalCalls}</text>
+        <text x="${(x + barW / 2).toFixed(1)}" y="${(padT + chartH + 14).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="${subLabelColor}">${escapeHtml(w.weekKey)}</text>
       </g>`;
     })
     .join('');
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="100%" style="max-height:220px;display:block">
+  let rateOverlays = '';
+  if (showMissedRateLines && slice.length > 0) {
+    const inPts = slice.map((w, idx) => {
+      const cx = padL + idx * barSlot + barSlot / 2;
+      const pct = Math.max(0, Math.min(100, Number(w.inboundMissedRatePct || 0)));
+      const cy = padT + chartH - (pct / 100) * chartH;
+      return { cx, cy, pct };
+    });
+    const outPts = slice.map((w, idx) => {
+      const cx = padL + idx * barSlot + barSlot / 2;
+      const pct = Math.max(0, Math.min(100, Number(w.outboundMissedRatePct || 0)));
+      const cy = padT + chartH - (pct / 100) * chartH;
+      return { cx, cy, pct };
+    });
+    const inPoly = inPts.map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ');
+    const outPoly = outPts.map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ');
+    rateOverlays = `
+      <line x1="${width - padR}" y1="${padT}" x2="${width - padR}" y2="${padT + chartH}" stroke="${axisColor}" stroke-width="1"/>
+      ${slice.length > 1 ? `<polyline fill="none" stroke="#ec4899" stroke-width="2.2" points="${inPoly}" />` : ''}
+      ${slice.length > 1 ? `<polyline fill="none" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="5,3" points="${outPoly}" />` : ''}
+      ${inPts
+        .map(
+          (p) => `<circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="3.4" fill="#ec4899" stroke="#ffffff" stroke-width="1" />
+          ${p.pct > 0 ? `<text x="${p.cx.toFixed(1)}" y="${(p.cy - 6).toFixed(1)}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#be185d">${p.pct}%</text>` : ''}`
+        )
+        .join('')}
+      ${outPts
+        .map(
+          (p) => `<circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="3.4" fill="#f59e0b" stroke="#ffffff" stroke-width="1" />
+          ${p.pct > 0 ? `<text x="${p.cx.toFixed(1)}" y="${(p.cy + 11).toFixed(1)}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#b45309">${p.pct}%</text>` : ''}`
+        )
+        .join('')}
+    `;
+  }
+
+  const legendHtml = showMissedRateLines
+    ? `<div class="chart-legend">
+        <span><i style="background:#38bdf8"></i>${isEn ? 'Total Calls' : 'کل تماس‌ها'}</span>
+        <span><i style="background:#f43f5e"></i>${isEn ? 'Missed Calls' : 'تماس بی‌پاسخ'}</span>
+        <span><i style="background:#ec4899"></i>${isEn ? 'Inbound Missed Rate % (To User)' : 'نرخ بی‌پاسخ ورودی (تماس به کاربر ٪)'}</span>
+        <span><i style="background:#f59e0b"></i>${isEn ? 'Outbound Missed Rate % (By User)' : 'نرخ بی‌پاسخ خروجی (تماس توسط کاربر ٪)'}</span>
+      </div>`
+    : '';
+
+  return `${legendHtml}<svg viewBox="0 0 ${width} ${height}" width="100%" style="max-height:${showMissedRateLines ? 250 : 220}px;display:block">
+    ${gridLines}
     <line x1="${padL}" y1="${padT + chartH}" x2="${width - padR}" y2="${padT + chartH}" stroke="${axisColor}" stroke-width="1"/>
     <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + chartH}" stroke="${axisColor}" stroke-width="1"/>
     ${bars}
+    ${rateOverlays}
   </svg>`;
 }
 
@@ -1073,6 +1142,460 @@ function buildCustomImagicleReportDocument(
   };
 }
 
+interface ComputedOrgHighlights {
+  worstUnanswered: ImagicleUserSummary | null;
+  bestResponder: ImagicleUserSummary | null;
+  mostTalkTime: ImagicleUserSummary | null;
+  mostOutboundCalls: ImagicleUserSummary | null;
+  mostTotalCalls: ImagicleUserSummary | null;
+  minInboundThreshold: number;
+  orgInboundTotal: number;
+  orgInboundAnswered: number;
+  orgInboundMissed: number;
+  orgAnswerRatePct: number;
+  orgMissedRatePct: number;
+}
+
+function getUserOutboundTotal(u: ImagicleUserSummary): number {
+  return Math.max(u.outboundCalls || 0, (u.internalOutboundCalls || 0) + (u.externalOutboundCalls || 0));
+}
+
+function getUserInboundTotal(u: ImagicleUserSummary): number {
+  return Math.max(u.inboundCalls || 0, (u.answeredInboundCalls || 0) + (u.missedInboundCalls || 0));
+}
+
+function computeOrgUserHighlights(users: ImagicleUserSummary[]): ComputedOrgHighlights {
+  const list = Array.isArray(users) ? users : [];
+  const with3In = list.filter((u) => getUserInboundTotal(u) >= 3);
+  const with1In = list.filter((u) => getUserInboundTotal(u) >= 1);
+  const inboundPool = with3In.length >= 2 ? with3In : with1In;
+  const minInboundThreshold = with3In.length >= 2 ? 3 : 1;
+
+  const getMissedPct = (u: ImagicleUserSummary) => {
+    const inTot = getUserInboundTotal(u);
+    if (inTot <= 0) return 0;
+    return Math.round(((u.missedInboundCalls || 0) / inTot) * 1000) / 10;
+  };
+  const getAnswerPct = (u: ImagicleUserSummary) => {
+    const inTot = getUserInboundTotal(u);
+    if (inTot <= 0) return 0;
+    return Math.round(((u.answeredInboundCalls || 0) / inTot) * 1000) / 10;
+  };
+
+  const worstUnanswered =
+    [...inboundPool]
+      .filter((u) => (u.missedInboundCalls || 0) > 0)
+      .sort(
+        (a, b) =>
+          getMissedPct(b) - getMissedPct(a) ||
+          (b.missedInboundCalls || 0) - (a.missedInboundCalls || 0) ||
+          getUserInboundTotal(b) - getUserInboundTotal(a)
+      )[0] ||
+    [...inboundPool].sort(
+      (a, b) => getMissedPct(b) - getMissedPct(a) || (b.missedInboundCalls || 0) - (a.missedInboundCalls || 0)
+    )[0] ||
+    null;
+
+  const bestResponder =
+    [...inboundPool]
+      .filter((u) => (u.answeredInboundCalls || 0) > 0)
+      .sort(
+        (a, b) =>
+          getAnswerPct(b) - getAnswerPct(a) ||
+          (b.answeredInboundCalls || 0) - (a.answeredInboundCalls || 0) ||
+          (b.totalDurationSec || 0) - (a.totalDurationSec || 0)
+      )[0] ||
+    inboundPool[0] ||
+    null;
+
+  const mostTalkTime =
+    [...list]
+      .filter((u) => (u.totalDurationSec || 0) > 0)
+      .sort((a, b) => (b.totalDurationSec || 0) - (a.totalDurationSec || 0) || (b.totalCalls || 0) - (a.totalCalls || 0))[0] ||
+    null;
+
+  const mostOutboundCalls =
+    [...list]
+      .filter((u) => getUserOutboundTotal(u) > 0)
+      .sort(
+        (a, b) =>
+          getUserOutboundTotal(b) - getUserOutboundTotal(a) || (b.totalCalls || 0) - (a.totalCalls || 0)
+      )[0] || null;
+
+  const mostTotalCalls =
+    [...list]
+      .filter((u) => (u.totalCalls || 0) > 0)
+      .sort((a, b) => (b.totalCalls || 0) - (a.totalCalls || 0))[0] || null;
+
+  const orgInboundTotal = list.reduce((acc, u) => acc + getUserInboundTotal(u), 0);
+  const orgInboundAnswered = list.reduce((acc, u) => acc + (u.answeredInboundCalls || 0), 0);
+  const orgInboundMissed = list.reduce((acc, u) => acc + (u.missedInboundCalls || 0), 0);
+  const orgAnswerRatePct =
+    orgInboundTotal > 0 ? Math.round((orgInboundAnswered / orgInboundTotal) * 1000) / 10 : 0;
+  const orgMissedRatePct =
+    orgInboundTotal > 0 ? Math.round((orgInboundMissed / orgInboundTotal) * 1000) / 10 : 0;
+
+  return {
+    worstUnanswered,
+    bestResponder,
+    mostTalkTime,
+    mostOutboundCalls,
+    mostTotalCalls,
+    minInboundThreshold,
+    orgInboundTotal,
+    orgInboundAnswered,
+    orgInboundMissed,
+    orgAnswerRatePct,
+    orgMissedRatePct,
+  };
+}
+
+function renderOrgHighlightsHtml(
+  highlights: ComputedOrgHighlights,
+  isEn: boolean,
+  focusUserKey?: string | null
+): string {
+  const isSame = (u: ImagicleUserSummary | null) =>
+    Boolean(u && focusUserKey && u.key && u.key.toLowerCase() === focusUserKey.toLowerCase());
+
+  const worst = highlights.worstUnanswered;
+  const best = highlights.bestResponder;
+  const talk = highlights.mostTalkTime;
+  const out = highlights.mostOutboundCalls;
+
+  const worstIn = worst ? getUserInboundTotal(worst) : 0;
+  const worstMiss = worst ? worst.missedInboundCalls || 0 : 0;
+  const worstPct = worstIn > 0 ? Math.round((worstMiss / worstIn) * 1000) / 10 : 0;
+
+  const bestIn = best ? getUserInboundTotal(best) : 0;
+  const bestAns = best ? best.answeredInboundCalls || 0 : 0;
+  const bestPct = bestIn > 0 ? Math.round((bestAns / bestIn) * 1000) / 10 : 0;
+
+  const outTotal = out ? getUserOutboundTotal(out) : 0;
+
+  const cards = [
+    {
+      tone: 'rose',
+      badge: isEn ? 'Worst Unanswered Rate' : 'بدترین عملکرد عدم پاسخ‌گویی',
+      user: worst,
+      primary: worst ? `${worstPct}% ${isEn ? 'Missed' : 'بی‌پاسخ'}` : '—',
+      detail: worst
+        ? isEn
+          ? `Inbound: ${worstIn.toLocaleString()} / Missed: ${worstMiss.toLocaleString()}`
+          : `ورودی: ${worstIn.toLocaleString()} / بی‌پاسخ: ${worstMiss.toLocaleString()}`
+        : isEn
+          ? 'No missed inbound calls'
+          : 'تماس ورودی بی‌پاسخ ثبت نشده',
+      isCurrent: isSame(worst),
+    },
+    {
+      tone: 'emerald',
+      badge: isEn ? 'Best Responder' : 'بهترین نفر از نظر پاسخ‌گویی',
+      user: best,
+      primary: best ? `${bestPct}% ${isEn ? 'Answered' : 'پاسخ‌گویی'}` : '—',
+      detail: best
+        ? isEn
+          ? `Inbound: ${bestIn.toLocaleString()} / Answered: ${bestAns.toLocaleString()}`
+          : `ورودی: ${bestIn.toLocaleString()} / پاسخ‌داده‌شده: ${bestAns.toLocaleString()}`
+        : '—',
+      isCurrent: isSame(best),
+    },
+    {
+      tone: 'violet',
+      badge: isEn ? 'Most Talk Time' : 'بیشترین زمان مکالمه',
+      user: talk,
+      primary: talk ? formatDuration(talk.totalDurationSec, isEn) : '—',
+      detail: talk
+        ? isEn
+          ? `${talk.totalCalls.toLocaleString()} calls · Avg ${formatDuration(talk.avgDurationSec, isEn)}`
+          : `${talk.totalCalls.toLocaleString()} تماس · میانگین ${formatDuration(talk.avgDurationSec, isEn)}`
+        : '—',
+      isCurrent: isSame(talk),
+    },
+    {
+      tone: 'indigo',
+      badge: isEn ? 'Most Calls Placed (Outbound)' : 'بیشترین تماس گرفته‌شده (خروجی)',
+      user: out,
+      primary: out ? `${outTotal.toLocaleString()} ${isEn ? 'Outbound' : 'تماس خروجی'}` : '—',
+      detail: out
+        ? isEn
+          ? `Internal: ${out.internalOutboundCalls.toLocaleString()} · External: ${out.externalOutboundCalls.toLocaleString()}`
+          : `داخلی: ${out.internalOutboundCalls.toLocaleString()} · بیرون: ${out.externalOutboundCalls.toLocaleString()}`
+        : '—',
+      isCurrent: isSame(out),
+    },
+  ];
+
+  return `<div class="section">
+    <h3>${
+      isEn
+        ? `Organization Performance Leaders & Benchmarks (Min ${highlights.minInboundThreshold} Inbound for Answer/Missed Ranking)`
+        : `برترین و بدترین عملکرد کاربران در سازمان (حداقل ${highlights.minInboundThreshold} تماس ورودی برای رتبه‌بندی پاسخ‌گویی)`
+    }</h3>
+    <div class="highlights-grid">
+      ${cards
+        .map(
+          (c) => `<div class="hl-card hl-${c.tone}">
+            <div class="hl-head">
+              <span class="hl-badge">${escapeHtml(c.badge)}</span>
+              ${
+                c.isCurrent
+                  ? `<span class="hl-self">${isEn ? 'This User' : 'همین کاربر'}</span>`
+                  : ''
+              }
+            </div>
+            <div class="hl-name">${escapeHtml(c.user?.displayName || '—')}</div>
+            <div class="hl-meta">
+              ${
+                c.user
+                  ? `${isEn ? 'Ext' : 'داخلی'}: <strong class="mono">${escapeHtml(c.user.primaryExtension || '—')}</strong> · ${escapeHtml(c.user.department || '—')}`
+                  : '—'
+              }
+            </div>
+            <div class="hl-primary">${escapeHtml(c.primary)}</div>
+            <div class="hl-detail">${escapeHtml(c.detail)}</div>
+          </div>`
+        )
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function buildUserDonutAndBreakdownHtml(
+  m: {
+    inboundTotal: number;
+    inboundAnswered: number;
+    inboundMissed: number;
+    inboundAnswerRatePct: number;
+    inboundMissedRatePct: number;
+    outboundTotal: number;
+    outboundAnswered: number;
+    outboundMissed: number;
+    outboundAnswerRatePct: number;
+    outboundMissedRatePct: number;
+    internalOutbound: number;
+    externalOutbound: number;
+    internalOutboundSharePct: number;
+    externalOutboundSharePct: number;
+    totalCalls: number;
+  },
+  highlights: ComputedOrgHighlights,
+  isEn: boolean
+): string {
+  const segments = [
+    {
+      label: isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده',
+      val: m.inboundAnswered,
+      color: '#10b981',
+    },
+    {
+      label: isEn ? 'Inbound Missed (To User)' : 'ورودی بی‌پاسخ (به کاربر)',
+      val: m.inboundMissed,
+      color: '#ec4899',
+    },
+    {
+      label: isEn ? 'Outbound Answered' : 'خروجی پاسخ‌داده‌شده',
+      val: m.outboundAnswered,
+      color: '#6366f1',
+    },
+    {
+      label: isEn ? 'Outbound Missed (By User)' : 'خروجی بی‌پاسخ (توسط کاربر)',
+      val: m.outboundMissed,
+      color: '#f59e0b',
+    },
+  ];
+  const segSum = Math.max(1, segments.reduce((acc, s) => acc + s.val, 0));
+  const radius = 56;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  const circles = segments
+    .filter((s) => s.val > 0)
+    .map((s) => {
+      const len = (s.val / segSum) * circumference;
+      const el = `<circle cx="76" cy="76" r="${radius}" fill="none" stroke="${s.color}" stroke-width="18" stroke-dasharray="${len.toFixed(2)} ${(circumference - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 76 76)" />`;
+      offset += len;
+      return el;
+    })
+    .join('');
+
+  const donutSvg = `<div class="donut-wrap">
+    <svg viewBox="0 0 152 152" width="146" height="146" style="flex-shrink:0">
+      <circle cx="76" cy="76" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="18" />
+      ${circles}
+      <text x="76" y="72" text-anchor="middle" font-size="18" font-weight="800" fill="#0f172a">${m.totalCalls.toLocaleString()}</text>
+      <text x="76" y="88" text-anchor="middle" font-size="9" fill="#64748b">${isEn ? 'Total Calls' : 'کل تماس‌ها'}</text>
+    </svg>
+    <div class="donut-legend">
+      ${segments
+        .map((s) => {
+          const pct = Math.round((s.val / segSum) * 1000) / 10;
+          return `<div class="dl-row">
+            <span class="dl-label"><i style="background:${s.color}"></i>${escapeHtml(s.label)}</span>
+            <strong class="mono">${s.val.toLocaleString()} (${pct}%)</strong>
+          </div>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
+
+  const meters = `
+    <div class="meter-stack">
+      <div class="meter-box">
+        <div class="meter-head">
+          <span>${isEn ? 'Inbound Calls (To User) — Answered vs Missed' : 'تماس‌های ورودی به کاربر — پاسخ‌داده‌شده در برابر بی‌پاسخ'}</span>
+          <strong class="mono">${m.inboundTotal.toLocaleString()} ${isEn ? 'In' : 'ورودی'} / ${m.inboundAnswered.toLocaleString()} ${isEn ? 'Ans' : 'پاسخ'} / ${m.inboundMissed.toLocaleString()} ${isEn ? 'Miss' : 'بی‌پاسخ'}</strong>
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${m.inboundAnswerRatePct}%;background:#10b981"></div>
+          <div style="width:${m.inboundMissedRatePct}%;background:#ec4899"></div>
+        </div>
+        <div class="meter-foot">
+          <span style="color:#059669">${isEn ? 'Answered' : 'پاسخ‌داده‌شده'}: <strong>${m.inboundAnswerRatePct}%</strong></span>
+          <span style="color:#be185d">${isEn ? 'Unanswered (To User)' : 'بی‌پاسخِ تماس به کاربر'}: <strong>${m.inboundMissedRatePct}%</strong></span>
+        </div>
+      </div>
+
+      <div class="meter-box">
+        <div class="meter-head">
+          <span>${isEn ? 'Outbound Calls (Placed By User) — Answered vs Missed' : 'تماس‌های خروجی توسط کاربر — پاسخ‌داده‌شده در برابر بی‌پاسخ'}</span>
+          <strong class="mono">${m.outboundTotal.toLocaleString()} ${isEn ? 'Out' : 'خروجی'} / ${m.outboundAnswered.toLocaleString()} ${isEn ? 'Ans' : 'پاسخ'} / ${m.outboundMissed.toLocaleString()} ${isEn ? 'Miss' : 'بی‌پاسخ'}</strong>
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${m.outboundAnswerRatePct}%;background:#6366f1"></div>
+          <div style="width:${m.outboundMissedRatePct}%;background:#f59e0b"></div>
+        </div>
+        <div class="meter-foot">
+          <span style="color:#4338ca">${isEn ? 'Callee Answered' : 'پاسخ مخاطب'}: <strong>${m.outboundAnswerRatePct}%</strong></span>
+          <span style="color:#b45309">${isEn ? 'Unanswered (By User)' : 'بی‌پاسخِ تماس کاربر'}: <strong>${m.outboundMissedRatePct}%</strong></span>
+        </div>
+      </div>
+
+      <div class="meter-box">
+        <div class="meter-head">
+          <span>${isEn ? 'Outbound Scope — Internal vs External' : 'تفکیک تماس‌های خروجی — داخلی در برابر بیرون سازمان'}</span>
+          <strong class="mono">${m.outboundTotal.toLocaleString()} ${isEn ? 'Out' : 'خروجی'} / ${m.internalOutbound.toLocaleString()} ${isEn ? 'Int' : 'داخلی'} / ${m.externalOutbound.toLocaleString()} ${isEn ? 'Ext' : 'بیرون'}</strong>
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${m.internalOutboundSharePct}%;background:#0ea5e9"></div>
+          <div style="width:${m.externalOutboundSharePct}%;background:#8b5cf6"></div>
+        </div>
+        <div class="meter-foot">
+          <span style="color:#0369a1">${isEn ? 'Internal' : 'داخلی'}: <strong>${m.internalOutboundSharePct}%</strong></span>
+          <span style="color:#6d28d9">${isEn ? 'External' : 'بیرون سازمان'}: <strong>${m.externalOutboundSharePct}%</strong></span>
+        </div>
+      </div>
+
+      <div class="meter-box">
+        <div class="meter-head">
+          <span>${isEn ? 'User Answer Rate vs Organization Average' : 'مقایسه نرخ پاسخ‌گویی کاربر با میانگین سازمان'}</span>
+          <strong class="mono">${m.inboundAnswerRatePct}% ${isEn ? 'vs' : 'در برابر'} ${highlights.orgAnswerRatePct}%</strong>
+        </div>
+        <div class="meter-foot">
+          <span>${isEn ? 'User Missed Rate' : 'بی‌پاسخ ورودی کاربر'}: <strong style="color:#be185d">${m.inboundMissedRatePct}%</strong></span>
+          <span>${isEn ? 'Org Avg Missed Rate' : 'میانگین بی‌پاسخ سازمان'}: <strong style="color:#475569">${highlights.orgMissedRatePct}%</strong></span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return `<div class="grid2-asym">${donutSvg}${meters}</div>`;
+}
+
+function buildTopContactsBarSvg(
+  contacts: Array<{
+    partyName: string;
+    partyNumber: string;
+    scope: string;
+    totalCalls: number;
+    outboundCalls: number;
+    inboundCalls: number;
+    missedCalls: number;
+  }>,
+  isEn: boolean
+): string {
+  const top = (contacts || []).slice(0, 8);
+  if (top.length === 0) return '';
+  const maxVal = Math.max(1, ...top.map((c) => c.totalCalls));
+  return `<div class="hbars">
+    ${top
+      .map((c) => {
+        const outW = Math.round((c.outboundCalls / maxVal) * 100);
+        const inW = Math.round((c.inboundCalls / maxVal) * 100);
+        return `<div class="hbar-row">
+          <div class="hbar-label">
+            <strong>${escapeHtml(c.partyName || c.partyNumber)}</strong>
+            <span class="mono muted">${escapeHtml(c.partyNumber)}</span>
+          </div>
+          <div class="hbar-track">
+            <div class="hbar-seg" style="width:${outW}%;background:#6366f1" title="Outbound"></div>
+            <div class="hbar-seg" style="width:${inW}%;background:#10b981" title="Inbound"></div>
+          </div>
+          <div class="hbar-val mono">
+            <strong>${c.totalCalls}</strong>
+            <span class="muted">(${isEn ? 'Out' : 'خ'}:${c.outboundCalls} / ${isEn ? 'In' : 'و'}:${c.inboundCalls}${c.missedCalls > 0 ? ` · ${isEn ? 'Miss' : 'ب'}:${c.missedCalls}` : ''})</span>
+          </div>
+        </div>`;
+      })
+      .join('')}
+  </div>`;
+}
+
+function buildUserVsOrgLeadersSvg(
+  user: ImagicleUserSummary,
+  m: {
+    inboundAnswerRatePct: number;
+    inboundMissedRatePct: number;
+    outboundTotal: number;
+  },
+  highlights: ComputedOrgHighlights,
+  isEn: boolean
+): string {
+  const bestAnsPct =
+    highlights.bestResponder && getUserInboundTotal(highlights.bestResponder) > 0
+      ? Math.round(
+          ((highlights.bestResponder.answeredInboundCalls || 0) /
+            getUserInboundTotal(highlights.bestResponder)) *
+            1000
+        ) / 10
+      : 100;
+  const maxTalkSec = Math.max(1, highlights.mostTalkTime?.totalDurationSec || 1, user.totalDurationSec || 0);
+  const maxOut = Math.max(
+    1,
+    highlights.mostOutboundCalls ? getUserOutboundTotal(highlights.mostOutboundCalls) : 1,
+    m.outboundTotal
+  );
+
+  const talkPct = Math.round(((user.totalDurationSec || 0) / maxTalkSec) * 1000) / 10;
+  const outPct = Math.round((m.outboundTotal / maxOut) * 1000) / 10;
+
+  return `<div class="compare-grid">
+    <div class="cmp-item">
+      <div class="cmp-head">
+        <span>${isEn ? 'Inbound Answer Rate (User vs Best Responder)' : 'نرخ پاسخ‌گویی ورودی (این کاربر در برابر بهترین نفر)'}</span>
+        <strong class="mono">${m.inboundAnswerRatePct}% / ${bestAnsPct}%</strong>
+      </div>
+      <div class="cmp-bar"><div style="width:${Math.min(100, m.inboundAnswerRatePct)}%;background:#10b981"></div></div>
+      <div class="cmp-sub">${isEn ? 'Best' : 'بهترین نفر'}: <strong>${escapeHtml(highlights.bestResponder?.displayName || '—')}</strong> (${bestAnsPct}%)</div>
+    </div>
+    <div class="cmp-item">
+      <div class="cmp-head">
+        <span>${isEn ? 'Talk Time vs Organization #1 Talker' : 'زمان مکالمه در برابر نفر اول مکالمه سازمان'}</span>
+        <strong class="mono">${formatDuration(user.totalDurationSec, isEn)} / ${formatDuration(highlights.mostTalkTime?.totalDurationSec || 0, isEn)}</strong>
+      </div>
+      <div class="cmp-bar"><div style="width:${Math.min(100, talkPct)}%;background:#8b5cf6"></div></div>
+      <div class="cmp-sub">${isEn ? 'Most Talk Time' : 'بیشترین مکالمه'}: <strong>${escapeHtml(highlights.mostTalkTime?.displayName || '—')}</strong> (${talkPct}%)</div>
+    </div>
+    <div class="cmp-item">
+      <div class="cmp-head">
+        <span>${isEn ? 'Outbound Calls Placed vs Organization #1 Caller' : 'تماس‌های گرفته‌شده در برابر نفر اول تماس خروجی'}</span>
+        <strong class="mono">${m.outboundTotal.toLocaleString()} / ${(highlights.mostOutboundCalls ? getUserOutboundTotal(highlights.mostOutboundCalls) : 0).toLocaleString()}</strong>
+      </div>
+      <div class="cmp-bar"><div style="width:${Math.min(100, outPct)}%;background:#6366f1"></div></div>
+      <div class="cmp-sub">${isEn ? 'Most Outbound Calls' : 'بیشترین تماس گرفته‌شده'}: <strong>${escapeHtml(highlights.mostOutboundCalls?.displayName || '—')}</strong> (${outPct}%)</div>
+    </div>
+  </div>`;
+}
+
 export function buildImagicleReportDocument(input: GenerateImagicleReportInput): {
   html: string;
   filenameBase: string;
@@ -1098,45 +1621,242 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
 
   const title = userDetail
     ? isEn
-      ? `Imagicle VoIP User Report — ${userDetail.user.displayName}`
-      : `گزارش جامع تماس کاربر Imagicle — ${userDetail.user.displayName}`
+      ? `Imagicle VoIP User Comprehensive Report — ${userDetail.user.displayName}`
+      : `گزارش جامع و تحلیلی تماس‌های کاربر Imagicle — ${userDetail.user.displayName}`
     : isEn
     ? `Imagicle UCX Suite Organization Call Report — ${snapshot.connectorName}`
     : `گزارش تحلیلی تماس‌های سازمانی Imagicle — ${snapshot.connectorName}`;
 
-  const kpiCards = userDetail
-    ? [
-        [isEn ? 'Total Calls' : 'کل تماس‌ها', userDetail.user.totalCalls.toLocaleString()],
-        [isEn ? 'Inbound / Missed' : 'ورودی / بی‌پاسخ', `${userDetail.user.inboundCalls} / ${userDetail.user.missedInboundCalls} (${userDetail.user.missedRatePct}%)`],
-        [isEn ? 'Outbound (Int / Ext)' : 'خروجی (داخلی / بیرون)', `${userDetail.user.internalOutboundCalls} / ${userDetail.user.externalOutboundCalls}`],
-        [isEn ? 'Total Talk Time' : 'مجموع زمان مکالمه', formatDuration(userDetail.user.totalDurationSec, isEn)],
-        [isEn ? 'Average Duration' : 'میانگین زمان تماس', formatDuration(userDetail.user.avgDurationSec, isEn)],
-        [isEn ? 'Department' : 'واحد سازمانی', userDetail.user.department || '—'],
-      ]
-    : [
-        [isEn ? 'Total Calls' : 'کل تماس‌های سازمان', s.totalCalls.toLocaleString()],
-        [isEn ? 'Answered vs Missed' : 'پاسخ‌داده‌شده / بی‌پاسخ', `${s.answeredCalls.toLocaleString()} / ${s.missedCalls.toLocaleString()} (${s.answerRatePct}%)`],
-        [isEn ? 'Total Talk Time' : 'مجموع زمان تماس‌ها', formatDuration(s.totalDurationSec, isEn)],
-        [isEn ? 'Avg / Max Call' : 'میانگین / طولانی‌ترین', `${formatDuration(s.avgDurationSec, isEn)} / ${formatDuration(s.maxDurationSec, isEn)}`],
-        [isEn ? 'Internal / External' : 'داخلی / برون‌سازمانی', `${s.internalCalls.toLocaleString()} / ${s.externalCalls.toLocaleString()}`],
-        [
-          isEn ? 'Peak Call Week' : 'پرتماس‌ترین هفته',
-          s.peakWeek ? `${s.peakWeek.weekLabel} (${s.peakWeek.totalCalls.toLocaleString()})` : '—',
-        ],
-      ];
+  const orgHighlights = computeOrgUserHighlights(snapshot.users || []);
 
-  const mainBody = userDetail
-    ? `
-      <div class="section">
-        <h3>${isEn ? 'Weekly Call Activity' : 'روند هفتگی تماس‌های کاربر'}</h3>
-        ${buildWeeklyBarSvg(userDetail.weeklyTrend, isEn)}
+  // Build focused user analytics when userDetail is present
+  let kpiCardsHtml = '';
+  let mainBody = '';
+
+  if (userDetail) {
+    const u = userDetail.user;
+    const userIds = new Set(
+      [u.key, u.username, u.primaryExtension, ...(u.extensions || []), u.displayName]
+        .filter(Boolean)
+        .map((v) => String(v).trim().toLowerCase())
+    );
+    const classifyUserCall = (c: ImagicleCallRecord) => {
+      const isFromUser =
+        userIds.has((c.callerNumber || '').trim().toLowerCase()) ||
+        userIds.has((c.callerName || '').trim().toLowerCase());
+      const isToUser =
+        userIds.has((c.calleeNumber || '').trim().toLowerCase()) ||
+        userIds.has((c.calleeName || '').trim().toLowerCase());
+      const isIncomingToUser = (isToUser && !isFromUser) || (!isFromUser && c.direction === 'inbound');
+      const isOutgoingFromUser = (isFromUser && !isToUser) || (!isToUser && c.direction === 'outbound');
+      return { isIncomingToUser, isOutgoingFromUser };
+    };
+
+    const inboundAnswered = u.answeredInboundCalls || 0;
+    const inboundMissed = u.missedInboundCalls || 0;
+    const inboundTotal = Math.max(u.inboundCalls || 0, inboundAnswered + inboundMissed);
+    const inboundAnswerRatePct =
+      inboundTotal > 0 ? Math.round((inboundAnswered / inboundTotal) * 1000) / 10 : 0;
+    const inboundMissedRatePct =
+      inboundTotal > 0 ? Math.round((inboundMissed / inboundTotal) * 1000) / 10 : 0;
+
+    const internalOutbound = u.internalOutboundCalls || 0;
+    const externalOutbound = u.externalOutboundCalls || 0;
+    let outboundTotal = Math.max(u.outboundCalls || 0, internalOutbound + externalOutbound);
+    let outboundMissed = typeof u.missedOutboundCalls === 'number' ? u.missedOutboundCalls : -1;
+    let outboundAnswered = typeof u.answeredOutboundCalls === 'number' ? u.answeredOutboundCalls : -1;
+
+    if (outboundMissed < 0 || outboundAnswered < 0) {
+      let calcOutTot = 0;
+      let calcOutAns = 0;
+      let calcOutMiss = 0;
+      for (const c of userDetail.calls || []) {
+        const { isIncomingToUser, isOutgoingFromUser } = classifyUserCall(c);
+        if (isOutgoingFromUser || !isIncomingToUser) {
+          calcOutTot += 1;
+          if (c.status === 'answered') calcOutAns += 1;
+          else calcOutMiss += 1;
+        }
+      }
+      if (outboundTotal === 0) outboundTotal = calcOutTot;
+      if (outboundMissed < 0) outboundMissed = calcOutMiss;
+      if (outboundAnswered < 0) outboundAnswered = Math.max(0, outboundTotal - outboundMissed);
+    }
+    if (outboundTotal < outboundAnswered + outboundMissed) {
+      outboundTotal = outboundAnswered + outboundMissed;
+    }
+
+    const outboundMissedRatePct =
+      typeof u.outboundMissedRatePct === 'number'
+        ? u.outboundMissedRatePct
+        : outboundTotal > 0
+          ? Math.round((outboundMissed / outboundTotal) * 1000) / 10
+          : 0;
+    const outboundAnswerRatePct =
+      outboundTotal > 0 ? Math.round((outboundAnswered / outboundTotal) * 1000) / 10 : 0;
+    const internalOutboundSharePct =
+      outboundTotal > 0 ? Math.round((internalOutbound / outboundTotal) * 1000) / 10 : 0;
+    const externalOutboundSharePct =
+      outboundTotal > 0 ? Math.round((externalOutbound / outboundTotal) * 1000) / 10 : 0;
+
+    const userMetrics = {
+      inboundTotal,
+      inboundAnswered,
+      inboundMissed,
+      inboundAnswerRatePct,
+      inboundMissedRatePct,
+      outboundTotal,
+      outboundAnswered,
+      outboundMissed,
+      outboundAnswerRatePct,
+      outboundMissedRatePct,
+      internalOutbound,
+      externalOutbound,
+      internalOutboundSharePct,
+      externalOutboundSharePct,
+      totalCalls: u.totalCalls || inboundTotal + outboundTotal,
+    };
+
+    // Ensure weekly trend has inbound/outbound missed rates for dual-line SVG overlay
+    const hasServerWeeklyRates = (userDetail.weeklyTrend || []).some(
+      (w) => typeof w.inboundMissedRatePct === 'number' || typeof w.outboundMissedRatePct === 'number'
+    );
+    const fbWeekMap = new Map<string, { inTot: number; inMiss: number; outTot: number; outMiss: number }>();
+    if (!hasServerWeeklyRates) {
+      for (const w of userDetail.weeklyTrend || []) {
+        fbWeekMap.set(w.weekKey, { inTot: 0, inMiss: 0, outTot: 0, outMiss: 0 });
+      }
+      for (const c of userDetail.calls || []) {
+        const dKey = (c.startedAt || '').slice(0, 10);
+        const matchW = (userDetail.weeklyTrend || []).find((w) => dKey >= w.startDate && dKey <= w.endDate);
+        if (!matchW) continue;
+        const acc = fbWeekMap.get(matchW.weekKey);
+        if (!acc) continue;
+        const { isIncomingToUser, isOutgoingFromUser } = classifyUserCall(c);
+        if (isIncomingToUser) {
+          acc.inTot += 1;
+          if (c.status !== 'answered') acc.inMiss += 1;
+        }
+        if (isOutgoingFromUser || !isIncomingToUser) {
+          acc.outTot += 1;
+          if (c.status !== 'answered') acc.outMiss += 1;
+        }
+      }
+    }
+    const weeklyWithRates = (userDetail.weeklyTrend || []).map((w) => {
+      const fb = fbWeekMap.get(w.weekKey);
+      return {
+        ...w,
+        inboundMissedRatePct:
+          typeof w.inboundMissedRatePct === 'number'
+            ? w.inboundMissedRatePct
+            : fb && fb.inTot > 0
+              ? Math.round((fb.inMiss / fb.inTot) * 1000) / 10
+              : 0,
+        outboundMissedRatePct:
+          typeof w.outboundMissedRatePct === 'number'
+            ? w.outboundMissedRatePct
+            : fb && fb.outTot > 0
+              ? Math.round((fb.outMiss / fb.outTot) * 1000) / 10
+              : 0,
+      };
+    });
+
+    const userHourlyBuckets =
+      userDetail.hourlyDistribution && userDetail.hourlyDistribution.some((b) => b.totalCalls > 0)
+        ? userDetail.hourlyDistribution
+        : buildHourlyFromCalls(userDetail.calls || [], tz, tzOffset);
+
+    kpiCardsHtml = `<div class="user-banner">
+      <div>
+        <div class="ub-name">${escapeHtml(u.displayName)}</div>
+        <div class="ub-sub">
+          ${isEn ? 'Department' : 'واحد سازمانی'}: <strong>${escapeHtml(u.department || '—')}</strong> •
+          ${isEn ? 'Primary Extension' : 'داخلی اصلی'}: <strong class="mono">${escapeHtml(u.primaryExtension || '—')}</strong>
+          ${u.extensions && u.extensions.length > 1 ? ` • ${isEn ? 'All Ext' : 'سایر داخلی‌ها'}: <span class="mono">${escapeHtml(u.extensions.join(', '))}</span>` : ''}
+        </div>
       </div>
+      <div class="ub-pills">
+        <span class="pill pill-emerald">${isEn ? 'Answer Rate' : 'نرخ پاسخ‌گویی'}: <strong>${inboundAnswerRatePct}%</strong></span>
+        <span class="pill pill-pink">${isEn ? 'In-Missed' : 'بی‌پاسخ ورودی'}: <strong>${inboundMissedRatePct}%</strong></span>
+        <span class="pill pill-amber">${isEn ? 'Out-Missed' : 'بی‌پاسخ خروجی'}: <strong>${outboundMissedRatePct}%</strong></span>
+      </div>
+    </div>
+    <div class="kpis kpis-4">
+      <div class="kpi">
+        <div class="label">${isEn ? 'Total Calls' : 'کل تماس‌ها'}</div>
+        <div class="val">${userMetrics.totalCalls.toLocaleString()}</div>
+        <div class="sub">${isEn ? `Inbound: ${inboundTotal.toLocaleString()} · Outbound: ${outboundTotal.toLocaleString()}` : `ورودی: ${inboundTotal.toLocaleString()} · خروجی: ${outboundTotal.toLocaleString()}`}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">${isEn ? 'Inbound / Answered Inbound' : 'ورودی / ورودی پاسخ‌داده‌شده'}</div>
+        <div class="val ratio-val"><span class="muted">${inboundTotal.toLocaleString()}</span><span class="sep">/</span><span class="c-emerald">${inboundAnswered.toLocaleString()}</span></div>
+        <div class="sub">${isEn ? `${inboundAnswerRatePct}% answered of ${inboundTotal.toLocaleString()} inbound` : `${inboundAnswerRatePct}% پاسخ از ${inboundTotal.toLocaleString()} تماس ورودی`}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">${isEn ? 'Inbound / Missed Inbound' : 'ورودی / ورودی بی‌پاسخ'}</div>
+        <div class="val ratio-val"><span class="muted">${inboundTotal.toLocaleString()}</span><span class="sep">/</span><span class="c-rose">${inboundMissed.toLocaleString()}</span></div>
+        <div class="sub">${isEn ? `${inboundMissedRatePct}% missed of ${inboundTotal.toLocaleString()} inbound` : `${inboundMissedRatePct}% بی‌پاسخ از ${inboundTotal.toLocaleString()} تماس ورودی`}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">${isEn ? 'Outbound / Internal Outbound' : 'خروجی / خروجی داخلی'}</div>
+        <div class="val ratio-val"><span class="muted">${outboundTotal.toLocaleString()}</span><span class="sep">/</span><span class="c-indigo">${internalOutbound.toLocaleString()}</span></div>
+        <div class="sub">${isEn ? `${internalOutboundSharePct}% of ${outboundTotal.toLocaleString()} outbound` : `${internalOutboundSharePct}% از ${outboundTotal.toLocaleString()} تماس خروجی`}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">${isEn ? 'Outbound / External Outbound' : 'خروجی / خروجی بیرون'}</div>
+        <div class="val ratio-val"><span class="muted">${outboundTotal.toLocaleString()}</span><span class="sep">/</span><span class="c-violet">${externalOutbound.toLocaleString()}</span></div>
+        <div class="sub">${isEn ? `${externalOutboundSharePct}% of ${outboundTotal.toLocaleString()} outbound` : `${externalOutboundSharePct}% از ${outboundTotal.toLocaleString()} تماس خروجی`}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">${isEn ? 'Total Talk Time' : 'مجموع زمان مکالمه'}</div>
+        <div class="val">${escapeHtml(formatDuration(u.totalDurationSec, isEn))}</div>
+        <div class="sub">${isEn ? `Avg: ${formatDuration(u.avgDurationSec, isEn)} · Max: ${formatDuration(u.maxDurationSec, isEn)}` : `میانگین: ${formatDuration(u.avgDurationSec, isEn)} · بیشینه: ${formatDuration(u.maxDurationSec, isEn)}`}</div>
+      </div>
+      <div class="kpi kpi-pink">
+        <div class="label c-pink">${isEn ? 'Inbound Missed Rate (Calls To User)' : 'نرخ تماس‌های بی‌پاسخ ورودی (به کاربر)'}</div>
+        <div class="val c-pink">${inboundMissedRatePct}%</div>
+        <div class="sub">${isEn ? `${inboundTotal.toLocaleString()} inbound / ${inboundMissed.toLocaleString()} unanswered` : `${inboundTotal.toLocaleString()} ورودی / ${inboundMissed.toLocaleString()} بی‌پاسخ`}</div>
+      </div>
+      <div class="kpi kpi-amber">
+        <div class="label c-amber">${isEn ? 'Outbound Missed Rate (Calls By User)' : 'نرخ تماس‌های بی‌پاسخ خروجی (توسط کاربر)'}</div>
+        <div class="val c-amber">${outboundMissedRatePct}%</div>
+        <div class="sub">${isEn ? `${outboundTotal.toLocaleString()} outbound / ${outboundMissed.toLocaleString()} unanswered` : `${outboundTotal.toLocaleString()} خروجی / ${outboundMissed.toLocaleString()} بی‌پاسخ`}</div>
+      </div>
+    </div>`;
+
+    const shownUserCalls = (userDetail.calls || []).slice(0, 300);
+
+    mainBody = `
       <div class="section">
-        <h3>${isEn ? 'Top Contacts' : 'بیشترین مخاطبین تماس'}</h3>
-        <table>
+        <h3>${isEn ? 'Call Distribution, Answer Efficiency & Inbound/Outbound Missed Ratios' : 'نمودار تفکیک تماس‌ها، راندمان پاسخ‌گویی و نسبت بی‌پاسخ ورودی و خروجی'}</h3>
+        ${buildUserDonutAndBreakdownHtml(userMetrics, orgHighlights, isEn)}
+      </div>
+
+      ${renderOrgHighlightsHtml(orgHighlights, isEn, u.key)}
+
+      <div class="section">
+        <h3>${isEn ? 'User vs Organization Leaders Comparison' : 'مقایسه عملکرد این کاربر با برترین‌های سازمان'}</h3>
+        ${buildUserVsOrgLeadersSvg(u, userMetrics, orgHighlights, isEn)}
+      </div>
+
+      <div class="section">
+        <h3>${isEn ? 'Weekly Call Volume & Dual Missed-Call Rate Trend (%)' : 'نمودار روند هفتگی تماس‌ها همراه با نرخ بی‌پاسخ ورودی و خروجی (٪)'}</h3>
+        ${buildWeeklyBarSvg(weeklyWithRates, isEn, false, true)}
+      </div>
+
+      <div class="section">
+        <h3>${isEn ? '24-Hour User Call Activity & Peak Hours (Amber = Peak, Red = Missed)' : 'نمودار توزیع ۲۴ ساعته تماس‌های کاربر و ساعات اوج (نارنجی: ساعت اوج، قرمز: بی‌پاسخ)'}</h3>
+        ${buildHourlyBarSvg(userHourlyBuckets, isEn, false)}
+      </div>
+
+      <div class="section">
+        <h3>${isEn ? 'Top Frequent Contacts — Visual Breakdown & Table' : 'پرتکرارترین مخاطبین این کاربر — نمودار و جدول کامل'}</h3>
+        ${buildTopContactsBarSvg(userDetail.topContacts || [], isEn)}
+        <table style="margin-top:10px">
           <thead>
             <tr>
-              <th>#</th>
+              <th style="width:34px">#</th>
               <th>${isEn ? 'Number / Party' : 'شماره / طرف تماس'}</th>
               <th>${isEn ? 'Scope' : 'نوع'}</th>
               <th>${isEn ? 'Total' : 'کل'}</th>
@@ -1146,57 +1866,158 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
             </tr>
           </thead>
           <tbody>
-            ${userDetail.topContacts
-              .map(
-                (c, i) => `<tr>
-                  <td>${i + 1}</td>
-                  <td><strong>${escapeHtml(c.partyName)}</strong> <span class="mono muted">${escapeHtml(c.partyNumber)}</span></td>
-                  <td>${c.scope === 'internal' ? (isEn ? 'Internal' : 'داخلی') : (isEn ? 'External' : 'بیرون سازمان')}</td>
-                  <td><strong>${c.totalCalls}</strong></td>
-                  <td>${c.outboundCalls} / ${c.inboundCalls}</td>
-                  <td>${c.missedCalls}</td>
-                  <td>${formatDuration(c.totalDurationSec, isEn)}</td>
-                </tr>`
-              )
-              .join('')}
+            ${
+              (userDetail.topContacts || []).length === 0
+                ? `<tr><td colspan="7" class="muted center">${isEn ? 'No contacts recorded.' : 'مخاطبی ثبت نشده است.'}</td></tr>`
+                : userDetail.topContacts
+                    .map(
+                      (c, i) => `<tr>
+                        <td class="num">${i + 1}</td>
+                        <td><strong>${escapeHtml(c.partyName)}</strong> <span class="mono muted">${escapeHtml(c.partyNumber)}</span></td>
+                        <td>${c.scope === 'internal' ? (isEn ? 'Internal' : 'داخلی') : (isEn ? 'External' : 'بیرون سازمان')}</td>
+                        <td><strong>${c.totalCalls}</strong></td>
+                        <td>${c.outboundCalls} / ${c.inboundCalls}</td>
+                        <td>${c.missedCalls}</td>
+                        <td>${formatDuration(c.totalDurationSec, isEn)}</td>
+                      </tr>`
+                    )
+                    .join('')
+            }
           </tbody>
         </table>
       </div>
+
       <div class="section">
-        <h3>${isEn ? 'Recent User Call Records' : 'ریز تماس‌های اخیر کاربر'}</h3>
+        <h3>${
+          isEn
+            ? `User Call History (Showing ${shownUserCalls.length.toLocaleString()} of ${(userDetail.calls || []).length.toLocaleString()} records)`
+            : `تاریخچه کامل تماس‌های کاربر (نمایش ${shownUserCalls.length.toLocaleString()} از ${(userDetail.calls || []).length.toLocaleString()} رکورد)`
+        }</h3>
         <table>
           <thead>
             <tr>
-              <th>${isEn ? 'Date / Time' : 'زمان'}</th>
-              <th>${isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
-              <th>${isEn ? 'Callee' : 'مقصد'}</th>
+              <th style="width:34px">#</th>
+              <th>${isEn ? 'Date / Time' : 'تاریخ و زمان'}</th>
               <th>${isEn ? 'Direction' : 'جهت'}</th>
-              <th>${isEn ? 'Status' : 'وضعیت'}</th>
+              <th>${isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
+              <th>${isEn ? 'Callee' : 'مخاطب'}</th>
               <th>${isEn ? 'Duration' : 'مدت'}</th>
+              <th>${isEn ? 'Status' : 'وضعیت'}</th>
             </tr>
           </thead>
           <tbody>
-            ${userDetail.calls
-              .slice(0, 150)
-              .map(
-                (c) => `<tr>
-                  <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
-                  <td>${escapeHtml(c.callerName)} <span class="mono muted">(${escapeHtml(c.callerNumber)})</span></td>
-                  <td>${escapeHtml(c.calleeName)} <span class="mono muted">(${escapeHtml(c.calleeNumber)})</span></td>
-                  <td>${escapeHtml(c.direction)}</td>
-                  <td>${c.status === 'answered' ? (isEn ? 'Answered' : 'پاسخ') : (isEn ? 'Missed' : 'بی‌پاسخ')}</td>
-                  <td>${formatDuration(c.durationSec, isEn)}</td>
-                </tr>`
-              )
-              .join('')}
+            ${
+              shownUserCalls.length === 0
+                ? `<tr><td colspan="7" class="muted center">${isEn ? 'No call records in selected range.' : 'رکورد تماسی در بازه انتخاب‌شده ثبت نشده است.'}</td></tr>`
+                : shownUserCalls
+                    .map((c, i) => {
+                      const { isIncomingToUser } = classifyUserCall(c);
+                      const dirTxt = isIncomingToUser
+                        ? c.scope === 'external'
+                          ? isEn
+                            ? 'Inbound (External)'
+                            : 'ورودی به کاربر (بیرون)'
+                          : isEn
+                            ? 'Inbound (Internal)'
+                            : 'ورودی به کاربر (داخلی)'
+                        : c.scope === 'external'
+                          ? isEn
+                            ? 'Outbound (External)'
+                            : 'خروجی کاربر (بیرون)'
+                          : isEn
+                            ? 'Outbound (Internal)'
+                            : 'خروجی کاربر (داخلی)';
+                      const statusTag =
+                        c.status === 'answered'
+                          ? `<span class="tag tag-ok">${isEn ? 'Answered' : 'پاسخ‌داده‌شده'}</span>`
+                          : isIncomingToUser
+                            ? `<span class="tag tag-pink">${isEn ? 'Missed by User' : 'بی‌پاسخِ کاربر'}</span>`
+                            : `<span class="tag tag-amber">${isEn ? 'Missed by Callee' : 'بی‌پاسخِ مخاطب'}</span>`;
+                      return `<tr>
+                        <td class="num">${i + 1}</td>
+                        <td class="mono">${escapeHtml(formatDateTime(c.startedAt, isEn, tz, tzOffset))}</td>
+                        <td><span class="tag ${isIncomingToUser ? 'tag-in' : 'tag-out'}">${escapeHtml(dirTxt)}</span></td>
+                        <td><strong>${escapeHtml(c.callerName || '—')}</strong> <span class="mono muted">(${escapeHtml(c.callerNumber || '—')})</span></td>
+                        <td><strong>${escapeHtml(c.calleeName || '—')}</strong> <span class="mono muted">(${escapeHtml(c.calleeNumber || '—')})</span></td>
+                        <td class="mono">${formatDuration(c.durationSec, isEn)}</td>
+                        <td>${statusTag}</td>
+                      </tr>`;
+                    })
+                    .join('')
+            }
           </tbody>
         </table>
       </div>
-    `
-    : `
+    `;
+  } else {
+    const orgCards: Array<[string, string, string]> = [
+      [
+        isEn ? 'Total Calls' : 'کل تماس‌های سازمان',
+        s.totalCalls.toLocaleString(),
+        isEn ? `Users: ${(snapshot.users || []).length}` : `تعداد کاربران: ${(snapshot.users || []).length}`,
+      ],
+      [
+        isEn ? 'Total / Answered Calls' : 'کل / پاسخ‌داده‌شده',
+        `${s.totalCalls.toLocaleString()} / ${s.answeredCalls.toLocaleString()}`,
+        `${s.answerRatePct}% ${isEn ? 'Answer Rate' : 'نرخ پاسخ‌گویی'}`,
+      ],
+      [
+        isEn ? 'Total / Missed Calls' : 'کل / بی‌پاسخ',
+        `${s.totalCalls.toLocaleString()} / ${s.missedCalls.toLocaleString()}`,
+        `${(Math.round((100 - s.answerRatePct) * 10) / 10)}% ${isEn ? 'Missed Rate' : 'نرخ بی‌پاسخ'}`,
+      ],
+      [
+        isEn ? 'Total Talk Time' : 'مجموع زمان تماس‌ها',
+        formatDuration(s.totalDurationSec, isEn),
+        `${isEn ? 'Avg' : 'میانگین'}: ${formatDuration(s.avgDurationSec, isEn)} · ${isEn ? 'Max' : 'بیشینه'}: ${formatDuration(s.maxDurationSec, isEn)}`,
+      ],
+      [
+        isEn ? 'Internal / External' : 'داخلی / برون‌سازمانی',
+        `${s.internalCalls.toLocaleString()} / ${s.externalCalls.toLocaleString()}`,
+        `${isEn ? 'Out' : 'خروجی'}: ${s.externalOutboundCalls.toLocaleString()} · ${isEn ? 'In' : 'ورودی'}: ${s.externalInboundCalls.toLocaleString()}`,
+      ],
+      [
+        isEn ? 'Peak Call Week' : 'پرتماس‌ترین هفته',
+        s.peakWeek ? `${s.peakWeek.weekLabel}` : '—',
+        s.peakWeek ? `${s.peakWeek.totalCalls.toLocaleString()} ${isEn ? 'calls' : 'تماس'}` : '—',
+      ],
+    ];
+
+    kpiCardsHtml = `<div class="kpis">
+      ${orgCards
+        .map(
+          ([label, val, sub]) => `<div class="kpi">
+            <div class="label">${escapeHtml(label)}</div>
+            <div class="val">${escapeHtml(val)}</div>
+            <div class="sub">${escapeHtml(sub)}</div>
+          </div>`
+        )
+        .join('')}
+    </div>`;
+
+    mainBody = `
+      ${renderOrgHighlightsHtml(orgHighlights, isEn, null)}
+      <div class="section">
+        <h3>${isEn ? 'Traffic Composition & Answer Distribution' : 'تفکیک ترافیک تماس‌ها و پاسخ‌گویی'}</h3>
+        ${buildCallCompositionSvg(
+          {
+            internal: s.internalCalls,
+            extOut: s.externalOutboundCalls,
+            extIn: s.externalInboundCalls,
+            missed: s.missedCalls,
+            answered: s.answeredCalls,
+          },
+          isEn,
+          false
+        )}
+      </div>
       <div class="section">
         <h3>${isEn ? 'Weekly Call Volume & Peak Weeks (Blue = Total, Red = Missed)' : 'روند هفتگی تماس‌ها و هفته‌های اوج (آبی: کل، قرمز: بی‌پاسخ)'}</h3>
         ${buildWeeklyBarSvg(snapshot.weeklyTrend, isEn)}
+      </div>
+      <div class="section">
+        <h3>${isEn ? '24-Hour Call Distribution & Peak Hour' : 'توزیع ۲۴ ساعته تماس‌ها و ساعت اوج'}</h3>
+        ${buildHourlyBarSvg(snapshot.hourlyDistribution || [], isEn, false)}
       </div>
       <div class="grid2">
         ${renderUserLeaderboardTable(isEn ? 'Most Called Users (Inbound Volume)' : 'بیشترین تماس دریافتی (کی بیشترین تماس را داشته)', snapshot.topCallees, 'callee', isEn)}
@@ -1238,6 +2059,7 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
         </table>
       </div>
     `;
+  }
 
   const html = `<!doctype html>
 <html lang="${isEn ? 'en' : 'fa'}" dir="${dir}">
@@ -1260,40 +2082,127 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
     .header {
       border-bottom: 2px solid #0284c7;
       padding-bottom: 12px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
       gap: 12px;
+      flex-wrap: wrap;
     }
     .header h1 { margin: 0 0 4px 0; font-size: 18px; color: #0f172a; }
     .meta { font-size: 11px; color: #475569; }
+    .user-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid #bae6fd;
+      background: #f0f9ff;
+      margin-bottom: 14px;
+    }
+    .ub-name { font-size: 15px; font-weight: 800; color: #0c4a6e; }
+    .ub-sub { font-size: 11px; color: #475569; margin-top: 2px; }
+    .ub-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; }
+    .pill-emerald { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .pill-pink { background: #fdf2f8; color: #be185d; border-color: #fbcfe8; }
+    .pill-amber { background: #fffbeb; color: #b45309; border-color: #fde68a; }
     .kpis {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 10px;
       margin-bottom: 18px;
     }
+    .kpis-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .kpi {
       border: 1px solid #cbd5e1;
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 10px 12px;
       background: #f8fafc;
     }
-    .kpi .label { font-size: 10px; color: #64748b; font-weight: 600; }
-    .kpi .val { font-size: 15px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    .kpi-pink { background: #fdf2f8; border-color: #f9a8d4; }
+    .kpi-amber { background: #fffbeb; border-color: #fcd34d; }
+    .kpi .label { font-size: 10px; color: #64748b; font-weight: 700; }
+    .kpi .val { font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 3px; }
+    .kpi .sub { font-size: 10px; color: #64748b; margin-top: 2px; }
+    .ratio-val { display: flex; align-items: baseline; gap: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .ratio-val .sep { font-size: 12px; opacity: 0.4; font-weight: 400; }
+    .c-emerald { color: #059669; }
+    .c-rose { color: #e11d48; }
+    .c-indigo { color: #4f46e5; }
+    .c-violet { color: #7c3aed; }
+    .c-pink { color: #be185d; }
+    .c-amber { color: #b45309; }
     .section { margin-bottom: 18px; break-inside: avoid; }
-    .section h3 { margin: 0 0 8px 0; font-size: 13px; color: #0369a1; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+    .section h3 { margin: 0 0 9px 0; font-size: 13px; color: #0369a1; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
     .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .grid2-asym { display: grid; grid-template-columns: minmax(240px, 0.95fr) minmax(300px, 1.35fr); gap: 16px; align-items: center; }
+    .donut-wrap { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+    .donut-legend { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+    .dl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; }
+    .dl-label { display: inline-flex; align-items: center; gap: 6px; color: #334155; }
+    .dl-label i, .chart-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 10.5px; color: #475569; margin-bottom: 6px; }
+    .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .meter-stack { display: flex; flex-direction: column; gap: 9px; }
+    .meter-box { border: 1px solid #e2e8f0; border-radius: 9px; padding: 8px 11px; background: #ffffff; }
+    .meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 10.5px; color: #334155; margin-bottom: 5px; flex-wrap: wrap; }
+    .stacked-bar { height: 9px; border-radius: 999px; background: #e2e8f0; overflow: hidden; display: flex; }
+    .meter-foot { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: #64748b; margin-top: 4px; }
+    .highlights-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .hl-card { border-radius: 10px; padding: 10px 12px; border: 1px solid #e2e8f0; background: #f8fafc; }
+    .hl-rose { background: #fff1f2; border-color: #fecdd3; }
+    .hl-emerald { background: #ecfdf5; border-color: #a7f3d0; }
+    .hl-violet { background: #f5f3ff; border-color: #ddd6fe; }
+    .hl-indigo { background: #eef2ff; border-color: #c7d2fe; }
+    .hl-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-bottom: 5px; }
+    .hl-badge { font-size: 10px; font-weight: 800; color: #334155; }
+    .hl-rose .hl-badge { color: #be123c; }
+    .hl-emerald .hl-badge { color: #047857; }
+    .hl-violet .hl-badge { color: #6d28d9; }
+    .hl-indigo .hl-badge { color: #3730a3; }
+    .hl-self { font-size: 9px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #0284c7; color: #fff; }
+    .hl-name { font-size: 13px; font-weight: 800; color: #0f172a; }
+    .hl-meta { font-size: 10px; color: #64748b; margin-top: 1px; }
+    .hl-primary { font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .hl-detail { font-size: 10px; color: #475569; margin-top: 2px; }
+    .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .cmp-item { border: 1px solid #e2e8f0; border-radius: 9px; padding: 9px 11px; background: #f8fafc; }
+    .cmp-head { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; color: #334155; margin-bottom: 5px; }
+    .cmp-bar { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+    .cmp-bar > div { height: 100%; border-radius: 999px; }
+    .cmp-sub { font-size: 10px; color: #64748b; margin-top: 4px; }
+    .hbars { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+    .hbar-row { display: grid; grid-template-columns: minmax(140px, 1.2fr) minmax(160px, 2fr) minmax(130px, 1fr); align-items: center; gap: 10px; font-size: 10.5px; }
+    .hbar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hbar-track { height: 10px; border-radius: 999px; background: #e2e8f0; overflow: hidden; display: flex; }
+    .hbar-seg { height: 100%; }
+    .hbar-val { text-align: ${isEn ? 'right' : 'left'}; font-size: 10px; }
+    .bars-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; }
+    .bar-track { height: 8px; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
     table { width: 100%; border-collapse: collapse; font-size: 11px; }
-    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: ${align}; }
+    th, td { border: 1px solid #e2e8f0; padding: 5px 8px; text-align: ${align}; }
     th { background: #f1f5f9; font-weight: 700; color: #334155; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .muted { color: #64748b; }
     .center { text-align: center; }
+    .num { text-align: center; width: 34px; font-weight: 700; color: #64748b; }
+    .tag { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 700; }
+    .tag-ok { background: #dcfce7; color: #15803d; }
+    .tag-pink { background: #fce7f3; color: #be185d; }
+    .tag-amber { background: #fef3c7; color: #b45309; }
+    .tag-in { background: #e0f2fe; color: #0369a1; }
+    .tag-out { background: #e0e7ff; color: #4338ca; }
     @media print {
       body { padding: 10px; }
-      .grid2 { grid-template-columns: 1fr; }
+      .kpis-4, .highlights-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid2, .grid2-asym, .compare-grid { grid-template-columns: 1fr; }
+      .section { break-inside: auto; }
     }
   </style>
 </head>
@@ -1313,13 +2222,7 @@ export function buildImagicleReportDocument(input: GenerateImagicleReportInput):
       ${escapeHtml(formatDateTime(new Date().toISOString(), isEn, tz, tzOffset))}
     </div>
   </div>
-  <div class="kpis">
-    ${kpiCards
-      .map(
-        ([label, val]) => `<div class="kpi"><div class="label">${escapeHtml(label)}</div><div class="val">${escapeHtml(val)}</div></div>`
-      )
-      .join('')}
-  </div>
+  ${kpiCardsHtml}
   ${mainBody}
 </body>
 </html>`;

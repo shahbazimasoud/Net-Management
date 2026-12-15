@@ -2735,21 +2735,134 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     triggerCsvDownload(`imagicle-voip-analytics-${snapshot.range}.csv`, rows);
   };
 
+  const orgUserHighlights = useMemo(() => {
+    const list = snapshot?.users || [];
+    const getInTot = (u: ImagicleUserSummary) =>
+      Math.max(u.inboundCalls || 0, (u.answeredInboundCalls || 0) + (u.missedInboundCalls || 0));
+    const getOutTot = (u: ImagicleUserSummary) =>
+      Math.max(u.outboundCalls || 0, (u.internalOutboundCalls || 0) + (u.externalOutboundCalls || 0));
+    const getMissPct = (u: ImagicleUserSummary) => {
+      const inTot = getInTot(u);
+      return inTot > 0 ? Math.round(((u.missedInboundCalls || 0) / inTot) * 1000) / 10 : 0;
+    };
+    const getAnsPct = (u: ImagicleUserSummary) => {
+      const inTot = getInTot(u);
+      return inTot > 0 ? Math.round(((u.answeredInboundCalls || 0) / inTot) * 1000) / 10 : 0;
+    };
+    const with3In = list.filter((u) => getInTot(u) >= 3);
+    const with1In = list.filter((u) => getInTot(u) >= 1);
+    const pool = with3In.length >= 2 ? with3In : with1In;
+    const minInboundThreshold = with3In.length >= 2 ? 3 : 1;
+
+    const worstUnanswered =
+      [...pool]
+        .filter((u) => (u.missedInboundCalls || 0) > 0)
+        .sort(
+          (a, b) =>
+            getMissPct(b) - getMissPct(a) ||
+            (b.missedInboundCalls || 0) - (a.missedInboundCalls || 0) ||
+            getInTot(b) - getInTot(a)
+        )[0] ||
+      [...pool].sort((a, b) => getMissPct(b) - getMissPct(a))[0] ||
+      null;
+
+    const bestResponder =
+      [...pool]
+        .filter((u) => (u.answeredInboundCalls || 0) > 0)
+        .sort(
+          (a, b) =>
+            getAnsPct(b) - getAnsPct(a) ||
+            (b.answeredInboundCalls || 0) - (a.answeredInboundCalls || 0) ||
+            (b.totalDurationSec || 0) - (a.totalDurationSec || 0)
+        )[0] ||
+      pool[0] ||
+      null;
+
+    const mostTalkTime =
+      [...list]
+        .filter((u) => (u.totalDurationSec || 0) > 0)
+        .sort((a, b) => (b.totalDurationSec || 0) - (a.totalDurationSec || 0) || (b.totalCalls || 0) - (a.totalCalls || 0))[0] ||
+      null;
+
+    const mostOutboundCalls =
+      [...list]
+        .filter((u) => getOutTot(u) > 0)
+        .sort((a, b) => getOutTot(b) - getOutTot(a) || (b.totalCalls || 0) - (a.totalCalls || 0))[0] ||
+      null;
+
+    return {
+      worstUnanswered,
+      bestResponder,
+      mostTalkTime,
+      mostOutboundCalls,
+      minInboundThreshold,
+    };
+  }, [snapshot]);
+
   const handleUserCsvExport = () => {
     if (!userDetail || !canExport) return;
     const u = userDetail.user;
+    const m = userMissedRateMetrics;
+    const hl = orgUserHighlights;
+    const outAnswered = Math.max(0, m.outboundTotal - m.outboundMissed);
+    const worstIn = hl.worstUnanswered
+      ? Math.max(hl.worstUnanswered.inboundCalls || 0, (hl.worstUnanswered.answeredInboundCalls || 0) + (hl.worstUnanswered.missedInboundCalls || 0))
+      : 0;
+    const worstPct = worstIn > 0 && hl.worstUnanswered ? Math.round(((hl.worstUnanswered.missedInboundCalls || 0) / worstIn) * 1000) / 10 : 0;
+    const bestIn = hl.bestResponder
+      ? Math.max(hl.bestResponder.inboundCalls || 0, (hl.bestResponder.answeredInboundCalls || 0) + (hl.bestResponder.missedInboundCalls || 0))
+      : 0;
+    const bestPct = bestIn > 0 && hl.bestResponder ? Math.round(((hl.bestResponder.answeredInboundCalls || 0) / bestIn) * 1000) / 10 : 0;
+    const mostOutTotal = hl.mostOutboundCalls
+      ? Math.max(hl.mostOutboundCalls.outboundCalls || 0, (hl.mostOutboundCalls.internalOutboundCalls || 0) + (hl.mostOutboundCalls.externalOutboundCalls || 0))
+      : 0;
+
     const rows: Array<Array<unknown>> = [
       [isEn ? 'Imagicle User Call Analytics' : 'گزارش جامع تماس کاربر Imagicle', u.displayName, u.primaryExtension, u.department],
       [
         isEn ? 'Total Calls' : 'کل تماس‌ها', u.totalCalls,
-        isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده', u.answeredInboundCalls,
-        isEn ? 'Inbound Missed' : 'ورودی بی‌پاسخ', u.missedInboundCalls,
-        isEn ? 'Missed Ratio %' : 'نرخ بی‌پاسخ ٪', u.missedRatePct,
+        isEn ? 'Inbound / Answered Inbound' : 'ورودی / ورودی پاسخ‌داده‌شده', `${m.inboundTotal} / ${m.inboundAnswered} (${m.inboundAnswerRatePct}%)`,
+        isEn ? 'Inbound / Missed Inbound' : 'ورودی / ورودی بی‌پاسخ', `${m.inboundTotal} / ${m.inboundMissed} (${m.inboundMissedRatePct}%)`,
       ],
       [
-        isEn ? 'Internal Outbound' : 'خروجی داخلی', u.internalOutboundCalls,
-        isEn ? 'External Outbound' : 'خروجی بیرون سازمان', u.externalOutboundCalls,
+        isEn ? 'Outbound / Internal Outbound' : 'خروجی / خروجی داخلی', `${m.outboundTotal} / ${m.internalOutbound} (${m.internalOutboundSharePct}%)`,
+        isEn ? 'Outbound / External Outbound' : 'خروجی / خروجی بیرون', `${m.outboundTotal} / ${m.externalOutbound} (${m.externalOutboundSharePct}%)`,
         isEn ? 'Total Duration' : 'مجموع زمان مکالمه', formatDuration(u.totalDurationSec, isEn),
+      ],
+      [
+        isEn ? 'Inbound Missed Rate % (To User)' : 'نرخ بی‌پاسخ ورودی (به کاربر ٪)', `${m.inboundMissedRatePct}%`,
+        isEn ? 'Outbound Missed Rate % (By User)' : 'نرخ بی‌پاسخ خروجی (توسط کاربر ٪)', `${m.outboundMissedRatePct}%`,
+        isEn ? 'Outbound Answered / Missed' : 'خروجی پاسخ / بی‌پاسخ', `${outAnswered} / ${m.outboundMissed}`,
+      ],
+      [],
+      [isEn ? 'Organization Highlights' : 'برترین و بدترین عملکرد کاربران در سازمان', isEn ? 'User' : 'کاربر', isEn ? 'Extension' : 'داخلی', isEn ? 'Department' : 'واحد', isEn ? 'Metric' : 'شاخص'],
+      [
+        isEn ? 'Worst Unanswered Rate' : 'بدترین عدم پاسخ‌گویی',
+        hl.worstUnanswered?.displayName || '—',
+        hl.worstUnanswered?.primaryExtension || '—',
+        hl.worstUnanswered?.department || '—',
+        hl.worstUnanswered ? `${worstIn} / ${hl.worstUnanswered.missedInboundCalls} (${worstPct}%)` : '—',
+      ],
+      [
+        isEn ? 'Best Responder' : 'بهترین پاسخ‌گویی',
+        hl.bestResponder?.displayName || '—',
+        hl.bestResponder?.primaryExtension || '—',
+        hl.bestResponder?.department || '—',
+        hl.bestResponder ? `${bestIn} / ${hl.bestResponder.answeredInboundCalls} (${bestPct}%)` : '—',
+      ],
+      [
+        isEn ? 'Most Talk Time' : 'بیشترین زمان مکالمه',
+        hl.mostTalkTime?.displayName || '—',
+        hl.mostTalkTime?.primaryExtension || '—',
+        hl.mostTalkTime?.department || '—',
+        hl.mostTalkTime ? formatDuration(hl.mostTalkTime.totalDurationSec, isEn) : '—',
+      ],
+      [
+        isEn ? 'Most Outbound Calls Placed' : 'بیشترین تماس گرفته‌شده',
+        hl.mostOutboundCalls?.displayName || '—',
+        hl.mostOutboundCalls?.primaryExtension || '—',
+        hl.mostOutboundCalls?.department || '—',
+        hl.mostOutboundCalls ? `${mostOutTotal} (${hl.mostOutboundCalls.internalOutboundCalls}/${hl.mostOutboundCalls.externalOutboundCalls})` : '—',
       ],
       [],
       [
@@ -2761,7 +2874,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         isEn ? 'Duration (sec)' : 'مدت (ثانیه)',
         isEn ? 'Status' : 'وضعیت',
       ],
-      ...userDetail.calls.map((c) => [
+      ...filteredUserDetailCalls.map((c) => [
         formatImagicleYmdHmsInTimeZone(
           c.startedAtMs || c.startedAt,
           userDetail.serverTimeZone ?? panelTz,
@@ -6396,6 +6509,153 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* Organization Performance Highlights Benchmark Strip */}
+                    {snapshot && snapshot.users.length > 0 && (
+                      <div className={`rounded-xl border p-4 space-y-3 ${surfaceCard}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold">
+                            {isEn
+                              ? 'Organization Benchmarks (Click any user to inspect)'
+                              : 'برترین و بدترین عملکرد کاربران در سازمان (برای مشاهده گزارش کلیک کنید)'}
+                          </h4>
+                          <span className={`text-[11px] ${mutedCls}`}>
+                            {isEn
+                              ? `Min ${orgUserHighlights.minInboundThreshold} inbound calls for answer/missed ranking`
+                              : `حداقل ${orgUserHighlights.minInboundThreshold} تماس ورودی برای رتبه‌بندی پاسخ‌گویی`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                          {(
+                            [
+                              {
+                                id: 'worst',
+                                title: isEn ? 'Worst Unanswered Rate' : 'بدترین عدم پاسخ‌گویی',
+                                user: orgUserHighlights.worstUnanswered,
+                                cardCls: isLightMode
+                                  ? 'bg-rose-50/80 border-rose-200 hover:border-rose-400'
+                                  : 'bg-rose-500/10 border-rose-500/30 hover:border-rose-400',
+                                titleCls: 'text-rose-600 dark:text-rose-300',
+                                metric: orgUserHighlights.worstUnanswered
+                                  ? (() => {
+                                      const u0 = orgUserHighlights.worstUnanswered;
+                                      const inT = Math.max(u0.inboundCalls || 0, (u0.answeredInboundCalls || 0) + (u0.missedInboundCalls || 0));
+                                      const pct = inT > 0 ? Math.round(((u0.missedInboundCalls || 0) / inT) * 1000) / 10 : 0;
+                                      return {
+                                        primary: `${pct}% ${isEn ? 'Missed' : 'بی‌پاسخ'}`,
+                                        sub: isEn
+                                          ? `In: ${inT.toLocaleString()} / Miss: ${(u0.missedInboundCalls || 0).toLocaleString()}`
+                                          : `ورودی: ${inT.toLocaleString()} / بی‌پاسخ: ${(u0.missedInboundCalls || 0).toLocaleString()}`,
+                                      };
+                                    })()
+                                  : { primary: '—', sub: '' },
+                              },
+                              {
+                                id: 'best',
+                                title: isEn ? 'Best Responder' : 'بهترین پاسخ‌گویی',
+                                user: orgUserHighlights.bestResponder,
+                                cardCls: isLightMode
+                                  ? 'bg-emerald-50/80 border-emerald-200 hover:border-emerald-400'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 hover:border-emerald-400',
+                                titleCls: 'text-emerald-700 dark:text-emerald-300',
+                                metric: orgUserHighlights.bestResponder
+                                  ? (() => {
+                                      const u0 = orgUserHighlights.bestResponder;
+                                      const inT = Math.max(u0.inboundCalls || 0, (u0.answeredInboundCalls || 0) + (u0.missedInboundCalls || 0));
+                                      const pct = inT > 0 ? Math.round(((u0.answeredInboundCalls || 0) / inT) * 1000) / 10 : 0;
+                                      return {
+                                        primary: `${pct}% ${isEn ? 'Answered' : 'پاسخ‌گویی'}`,
+                                        sub: isEn
+                                          ? `In: ${inT.toLocaleString()} / Ans: ${(u0.answeredInboundCalls || 0).toLocaleString()}`
+                                          : `ورودی: ${inT.toLocaleString()} / پاسخ: ${(u0.answeredInboundCalls || 0).toLocaleString()}`,
+                                      };
+                                    })()
+                                  : { primary: '—', sub: '' },
+                              },
+                              {
+                                id: 'talk',
+                                title: isEn ? 'Most Talk Time' : 'بیشترین زمان مکالمه',
+                                user: orgUserHighlights.mostTalkTime,
+                                cardCls: isLightMode
+                                  ? 'bg-violet-50/80 border-violet-200 hover:border-violet-400'
+                                  : 'bg-violet-500/10 border-violet-500/30 hover:border-violet-400',
+                                titleCls: 'text-violet-700 dark:text-violet-300',
+                                metric: orgUserHighlights.mostTalkTime
+                                  ? {
+                                      primary: formatDuration(orgUserHighlights.mostTalkTime.totalDurationSec, isEn),
+                                      sub: isEn
+                                        ? `${orgUserHighlights.mostTalkTime.totalCalls.toLocaleString()} calls`
+                                        : `${orgUserHighlights.mostTalkTime.totalCalls.toLocaleString()} تماس`,
+                                    }
+                                  : { primary: '—', sub: '' },
+                              },
+                              {
+                                id: 'outbound',
+                                title: isEn ? 'Most Calls Placed' : 'بیشترین تماس گرفته‌شده',
+                                user: orgUserHighlights.mostOutboundCalls,
+                                cardCls: isLightMode
+                                  ? 'bg-indigo-50/80 border-indigo-200 hover:border-indigo-400'
+                                  : 'bg-indigo-500/10 border-indigo-500/30 hover:border-indigo-400',
+                                titleCls: 'text-indigo-700 dark:text-indigo-300',
+                                metric: orgUserHighlights.mostOutboundCalls
+                                  ? (() => {
+                                      const u0 = orgUserHighlights.mostOutboundCalls;
+                                      const outT = Math.max(u0.outboundCalls || 0, (u0.internalOutboundCalls || 0) + (u0.externalOutboundCalls || 0));
+                                      return {
+                                        primary: `${outT.toLocaleString()} ${isEn ? 'Outbound' : 'تماس خروجی'}`,
+                                        sub: isEn
+                                          ? `Int: ${u0.internalOutboundCalls.toLocaleString()} · Ext: ${u0.externalOutboundCalls.toLocaleString()}`
+                                          : `داخلی: ${u0.internalOutboundCalls.toLocaleString()} · بیرون: ${u0.externalOutboundCalls.toLocaleString()}`,
+                                      };
+                                    })()
+                                  : { primary: '—', sub: '' },
+                              },
+                            ] as const
+                          ).map((item) => {
+                            const isCurrent =
+                              Boolean(item.user && item.user.key === userDetail.user.key);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={!item.user}
+                                onClick={() => item.user && openUserInspector(item.user.key)}
+                                className={`text-start rounded-xl border p-3 transition ${item.cardCls} ${
+                                  item.user ? 'cursor-pointer' : 'opacity-60 cursor-default'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className={`text-[10.5px] font-bold ${item.titleCls}`}>
+                                    {item.title}
+                                  </span>
+                                  {isCurrent && (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
+                                      {isEn ? 'Current' : 'همین کاربر'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs font-bold mt-1 truncate">
+                                  {item.user?.displayName || '—'}
+                                </div>
+                                {item.user && (
+                                  <div className={`text-[10px] font-mono truncate ${mutedCls}`}>
+                                    {item.user.primaryExtension || '—'} · {item.user.department || '—'}
+                                  </div>
+                                )}
+                                <div className="text-xs font-bold font-mono tabular-nums mt-1.5">
+                                  {item.metric.primary}
+                                </div>
+                                {item.metric.sub && (
+                                  <div className={`text-[10px] font-mono tabular-nums ${mutedCls}`}>
+                                    {item.metric.sub}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* User Complete Call Log */}
                     <div className={`rounded-xl border p-4 space-y-3 ${surfaceCard}`}>
