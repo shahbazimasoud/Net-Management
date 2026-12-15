@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.627.0';
+export const APP_VERSION = '1.628.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.628.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'نمایش نسبتی کادرهای KPI مودال کاربر VoIP + فیلتر تماس‌های ورودی/خروجی در تاریخچه کاربر و ریز مکالمات اخیر',
+    title_en: 'Ratio-Style User Modal KPI Cards + Inbound/Outbound & Missed Filters in VoIP User History & Recent Call Records',
+    changes: [
+      'اصلاح کادرهای KPI مودال جزئیات تماس کاربر به فرمت نسبتی «کل مرتبط / مقدار» شامل «ورودی / ورودی پاسخ‌داده‌شده»، «ورودی / ورودی بی‌پاسخ»، «خروجی / خروجی داخلی» و «خروجی / خروجی بیرون» به همراه درصد تفکیکی برای درک سریع سهم هر بخش.',
+      'افزودن فیلترهای «تماس‌های ورودی» و «تماس‌های خروجی (گرفته‌شده توسط کاربر)» همراه با شمارنده زنده در کنار فیلترهای بی‌پاسخ و پاسخ‌داده‌شده در بخش «تاریخچه تماس‌های کاربر».',
+      'افزودن نوار فیلتر سریع هم‌سان در بخش «ریز مکالمات اخیر» صفحه VOIP Imagicle شامل همه تماس‌ها، ورودی، خروجی، داخلی، ورودی بی‌پاسخ، خروجی بی‌پاسخ (بی‌پاسخِ مخاطب)، داخلی بی‌پاسخ و پاسخ‌داده‌شده.',
+    ],
+    changes_en: [
+      'Updated User Detail Modal KPI cards to display clear Total / Subset ratios: Inbound / Answered Inbound, Inbound / Missed Inbound, Outbound / Internal Outbound, and Outbound / External Outbound with percentage subtitles.',
+      'Added Inbound Calls and Outbound Calls (Placed by User) filter chips with live counts alongside missed and answered filters in the User Call History table.',
+      'Added matching quick-filter chips with live counts to Detailed Call Records (All, Inbound, Outbound, Internal, Missed Inbound, Missed Outbound / Unanswered by Callee, Missed Internal, and Answered).',
+    ],
+  },
   {
     version: '1.627.0',
     releaseDate: '2026-12-15',

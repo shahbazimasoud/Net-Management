@@ -133,7 +133,22 @@ interface VoipImagicleViewProps {
 
 type LeaderboardTab = 'callees' | 'internal' | 'external' | 'missed';
 type DepartmentLeaderboardTab = 'total' | 'inbound' | 'inboundMissed' | 'internal' | 'external' | 'missed' | 'duration';
-type UserCallOutcomeFilter = 'all' | 'unanswered_by_user' | 'unanswered_by_callee' | 'answered';
+type UserCallOutcomeFilter =
+  | 'all'
+  | 'inbound'
+  | 'outbound'
+  | 'unanswered_by_user'
+  | 'unanswered_by_callee'
+  | 'answered';
+type RecentCallQuickFilter =
+  | 'all'
+  | 'inbound'
+  | 'outbound'
+  | 'internal'
+  | 'missed_inbound'
+  | 'missed_outbound'
+  | 'missed_internal'
+  | 'answered';
 type ChartVisualMode = 'bar' | 'line';
 type DirectorySortKey =
   | 'displayName'
@@ -933,6 +948,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [departmentTableSearch, setDepartmentTableSearch] = useState('');
   const [usersTableSearch, setUsersTableSearch] = useState('');
   const [recentCallsSearch, setRecentCallsSearch] = useState('');
+  const [recentCallsQuickFilter, setRecentCallsQuickFilter] = useState<RecentCallQuickFilter>('all');
   const [directorySortKey, setDirectorySortKey] = useState<DirectorySortKey>('totalCalls');
   const [directorySortAsc, setDirectorySortAsc] = useState(false);
   const [userLeaderboardSort, setUserLeaderboardSort] = useState<{
@@ -1856,6 +1872,50 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     });
   }, [snapshot, usersSearchLower, directorySortKey, directorySortAsc]);
 
+  const recentCallQuickFilterCounts = useMemo(() => {
+    if (!snapshot) {
+      return {
+        all: 0,
+        inbound: 0,
+        outbound: 0,
+        internal: 0,
+        missedInbound: 0,
+        missedOutbound: 0,
+        missedInternal: 0,
+        answered: 0,
+      };
+    }
+    let inbound = 0;
+    let outbound = 0;
+    let internal = 0;
+    let missedInbound = 0;
+    let missedOutbound = 0;
+    let missedInternal = 0;
+    let answered = 0;
+    for (const c of snapshot.recentCalls) {
+      if (c.direction === 'inbound') inbound += 1;
+      else if (c.direction === 'outbound') outbound += 1;
+      else if (c.direction === 'internal') internal += 1;
+      if (c.status === 'answered') {
+        answered += 1;
+      } else {
+        if (c.direction === 'inbound') missedInbound += 1;
+        else if (c.direction === 'outbound') missedOutbound += 1;
+        else if (c.direction === 'internal') missedInternal += 1;
+      }
+    }
+    return {
+      all: snapshot.recentCalls.length,
+      inbound,
+      outbound,
+      internal,
+      missedInbound,
+      missedOutbound,
+      missedInternal,
+      answered,
+    };
+  }, [snapshot]);
+
   const filteredCalls = useMemo(() => {
     if (!snapshot) return [];
     const matchesCallTerm = (c: ImagicleCallRecord, term: string) => {
@@ -1883,9 +1943,29 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       );
     };
 
-    const list = callsSearchLower
-      ? snapshot.recentCalls.filter((c) => matchesCallTerm(c, callsSearchLower))
-      : [...snapshot.recentCalls];
+    const matchesQuickFilter = (c: ImagicleCallRecord) => {
+      if (recentCallsQuickFilter === 'all') return true;
+      if (recentCallsQuickFilter === 'inbound') return c.direction === 'inbound';
+      if (recentCallsQuickFilter === 'outbound') return c.direction === 'outbound';
+      if (recentCallsQuickFilter === 'internal') return c.direction === 'internal';
+      if (recentCallsQuickFilter === 'missed_inbound') {
+        return c.direction === 'inbound' && c.status !== 'answered';
+      }
+      if (recentCallsQuickFilter === 'missed_outbound') {
+        return c.direction === 'outbound' && c.status !== 'answered';
+      }
+      if (recentCallsQuickFilter === 'missed_internal') {
+        return c.direction === 'internal' && c.status !== 'answered';
+      }
+      if (recentCallsQuickFilter === 'answered') return c.status === 'answered';
+      return true;
+    };
+
+    const list = snapshot.recentCalls.filter((c) => {
+      if (!matchesQuickFilter(c)) return false;
+      if (callsSearchLower && !matchesCallTerm(c, callsSearchLower)) return false;
+      return true;
+    });
     const { key, asc } = recentCallsSort;
     return list.sort((a, b) => {
       let diff = 0;
@@ -1915,7 +1995,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
       if (diff !== 0) return asc ? diff : -diff;
       return (b.startedAtMs || 0) - (a.startedAtMs || 0);
     });
-  }, [snapshot, callsSearchLower, recentCallsSort]);
+  }, [snapshot, callsSearchLower, recentCallsQuickFilter, recentCallsSort]);
 
   const sortedTopExternalNumbers = useMemo(() => {
     if (!snapshot) return [];
@@ -2272,13 +2352,24 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
   const userCallOutcomeCounts = useMemo(() => {
     if (!userDetail) {
-      return { all: 0, unansweredByUser: 0, unansweredByCallee: 0, answered: 0 };
+      return {
+        all: 0,
+        inbound: 0,
+        outbound: 0,
+        unansweredByUser: 0,
+        unansweredByCallee: 0,
+        answered: 0,
+      };
     }
+    let inbound = 0;
+    let outbound = 0;
     let unansweredByUser = 0;
     let unansweredByCallee = 0;
     let answered = 0;
     for (const c of userDetail.calls) {
       const { isIncomingToUser, isOutgoingFromUser } = classifyUserDetailCall(c);
+      if (isIncomingToUser) inbound += 1;
+      if (isOutgoingFromUser || !isIncomingToUser) outbound += 1;
       if (c.status === 'answered') {
         answered += 1;
       } else {
@@ -2288,6 +2379,8 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     }
     return {
       all: userDetail.calls.length,
+      inbound,
+      outbound,
       unansweredByUser,
       unansweredByCallee,
       answered,
@@ -2298,19 +2391,30 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     if (!userDetail) {
       return {
         inboundTotal: 0,
+        inboundAnswered: 0,
+        inboundAnswerRatePct: 0,
         inboundMissed: 0,
         inboundMissedRatePct: 0,
         outboundTotal: 0,
+        internalOutbound: 0,
+        externalOutbound: 0,
+        internalOutboundSharePct: 0,
+        externalOutboundSharePct: 0,
         outboundMissed: 0,
         outboundMissedRatePct: 0,
       };
     }
-    const inboundTotal = userDetail.user.inboundCalls || 0;
+    const inboundAnswered = userDetail.user.answeredInboundCalls || 0;
     const inboundMissed = userDetail.user.missedInboundCalls || 0;
+    const inboundTotal = Math.max(userDetail.user.inboundCalls || 0, inboundAnswered + inboundMissed);
+    const inboundAnswerRatePct =
+      inboundTotal > 0 ? Math.round((inboundAnswered / inboundTotal) * 1000) / 10 : 0;
     const inboundMissedRatePct =
       inboundTotal > 0 ? Math.round((inboundMissed / inboundTotal) * 1000) / 10 : 0;
 
-    let outboundTotal = userDetail.user.outboundCalls || 0;
+    const internalOutbound = userDetail.user.internalOutboundCalls || 0;
+    const externalOutbound = userDetail.user.externalOutboundCalls || 0;
+    let outboundTotal = Math.max(userDetail.user.outboundCalls || 0, internalOutbound + externalOutbound);
     let outboundMissed =
       typeof userDetail.user.missedOutboundCalls === 'number'
         ? userDetail.user.missedOutboundCalls
@@ -2334,12 +2438,22 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         : outboundTotal > 0
           ? Math.round((outboundMissed / outboundTotal) * 1000) / 10
           : 0;
+    const internalOutboundSharePct =
+      outboundTotal > 0 ? Math.round((internalOutbound / outboundTotal) * 1000) / 10 : 0;
+    const externalOutboundSharePct =
+      outboundTotal > 0 ? Math.round((externalOutbound / outboundTotal) * 1000) / 10 : 0;
 
     return {
       inboundTotal,
+      inboundAnswered,
+      inboundAnswerRatePct,
       inboundMissed,
       inboundMissedRatePct,
       outboundTotal,
+      internalOutbound,
+      externalOutbound,
+      internalOutboundSharePct,
+      externalOutboundSharePct,
       outboundMissed,
       outboundMissedRatePct,
     };
@@ -2418,7 +2532,11 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
     return userDetail.calls.filter((c) => {
       if (userCallOutcomeFilter !== 'all') {
         const { isIncomingToUser, isOutgoingFromUser } = classifyUserDetailCall(c);
-        if (userCallOutcomeFilter === 'unanswered_by_user') {
+        if (userCallOutcomeFilter === 'inbound') {
+          if (!isIncomingToUser) return false;
+        } else if (userCallOutcomeFilter === 'outbound') {
+          if (!(isOutgoingFromUser || !isIncomingToUser)) return false;
+        } else if (userCallOutcomeFilter === 'unanswered_by_user') {
           if (!(isIncomingToUser && c.status !== 'answered')) return false;
         } else if (userCallOutcomeFilter === 'unanswered_by_callee') {
           if (!((isOutgoingFromUser || !isIncomingToUser) && c.status !== 'answered')) {
@@ -5350,6 +5468,87 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                   </span>
                 </button>
               </div>
+
+              {/* Direction & Missed-Call Quick Filter Bar (mirrors User Call History filters) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    {
+                      id: 'all' as const,
+                      label: isEn ? 'All Calls' : 'همه تماس‌ها',
+                      count: recentCallQuickFilterCounts.all,
+                      activeCls: 'bg-sky-600 text-white border-sky-600',
+                    },
+                    {
+                      id: 'inbound' as const,
+                      label: isEn ? 'Inbound Calls' : 'تماس‌های ورودی',
+                      count: recentCallQuickFilterCounts.inbound,
+                      activeCls: 'bg-cyan-600 text-white border-cyan-600',
+                    },
+                    {
+                      id: 'outbound' as const,
+                      label: isEn ? 'Outbound Calls' : 'تماس‌های خروجی',
+                      count: recentCallQuickFilterCounts.outbound,
+                      activeCls: 'bg-indigo-600 text-white border-indigo-600',
+                    },
+                    {
+                      id: 'internal' as const,
+                      label: isEn ? 'Internal Calls' : 'تماس‌های داخلی',
+                      count: recentCallQuickFilterCounts.internal,
+                      activeCls: 'bg-violet-600 text-white border-violet-600',
+                    },
+                    {
+                      id: 'missed_inbound' as const,
+                      label: isEn ? 'Missed Inbound' : 'ورودی بی‌پاسخ',
+                      count: recentCallQuickFilterCounts.missedInbound,
+                      activeCls: 'bg-pink-600 text-white border-pink-600',
+                    },
+                    {
+                      id: 'missed_outbound' as const,
+                      label: isEn ? 'Missed Outbound (Unanswered by Callee)' : 'خروجی بی‌پاسخ (بی‌پاسخِ مخاطب)',
+                      count: recentCallQuickFilterCounts.missedOutbound,
+                      activeCls: 'bg-amber-600 text-white border-amber-600',
+                    },
+                    {
+                      id: 'missed_internal' as const,
+                      label: isEn ? 'Missed Internal' : 'داخلی بی‌پاسخ',
+                      count: recentCallQuickFilterCounts.missedInternal,
+                      activeCls: 'bg-rose-600 text-white border-rose-600',
+                    },
+                    {
+                      id: 'answered' as const,
+                      label: isEn ? 'Answered' : 'پاسخ‌داده‌شده',
+                      count: recentCallQuickFilterCounts.answered,
+                      activeCls: 'bg-emerald-600 text-white border-emerald-600',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = recentCallsQuickFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRecentCallsQuickFilter(opt.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                        active
+                          ? opt.activeCls
+                          : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      <span
+                        className={`font-mono tabular-nums text-[10px] ${
+                          active ? 'opacity-90' : mutedCls
+                        }`}
+                      >
+                        ({opt.count.toLocaleString()})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {showDiagnostics && (
@@ -5932,36 +6131,93 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
 
                 {userDetail && (
                   <>
-                    {/* User 8 KPI Strip (Including Inbound & Outbound Missed-Call Rates) */}
+                    {/* User 8 KPI Strip (Total / Subset Ratios + Inbound & Outbound Missed-Call Rates) */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
                         <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Total Calls' : 'کل تماس‌ها'}</div>
                         <div className="text-xl font-bold font-mono tabular-nums mt-1">
                           {userDetail.user.totalCalls.toLocaleString()}
                         </div>
-                      </div>
-                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
-                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Inbound Answered' : 'ورودی پاسخ‌داده‌شده'}</div>
-                        <div className="text-xl font-bold font-mono tabular-nums text-emerald-500 mt-1">
-                          {userDetail.user.answeredInboundCalls.toLocaleString()}
+                        <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
+                          {isEn
+                            ? `In: ${userMissedRateMetrics.inboundTotal.toLocaleString()} · Out: ${userMissedRateMetrics.outboundTotal.toLocaleString()}`
+                            : `ورودی: ${userMissedRateMetrics.inboundTotal.toLocaleString()} · خروجی: ${userMissedRateMetrics.outboundTotal.toLocaleString()}`}
                         </div>
                       </div>
                       <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
-                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Missed Inbound' : 'ورودی بی‌پاسخ'}</div>
-                        <div className="text-xl font-bold font-mono tabular-nums text-rose-500 mt-1">
-                          {userDetail.user.missedInboundCalls.toLocaleString()}
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          {isEn ? 'Inbound / Answered Inbound' : 'ورودی / ورودی پاسخ‌داده‌شده'}
+                        </div>
+                        <div className="text-xl font-bold font-mono tabular-nums mt-1 flex items-baseline gap-1.5">
+                          <span className={isLightMode ? 'text-slate-500' : 'text-slate-400'}>
+                            {userMissedRateMetrics.inboundTotal.toLocaleString()}
+                          </span>
+                          <span className="text-sm font-normal opacity-40">/</span>
+                          <span className="text-emerald-500">
+                            {userMissedRateMetrics.inboundAnswered.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
+                          {isEn
+                            ? `${userMissedRateMetrics.inboundAnswerRatePct}% answered of inbound`
+                            : `${userMissedRateMetrics.inboundAnswerRatePct}% پاسخ از کل ورودی`}
                         </div>
                       </div>
                       <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
-                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'Internal Outbound' : 'خروجی داخلی'}</div>
-                        <div className="text-xl font-bold font-mono tabular-nums text-indigo-500 mt-1">
-                          {userDetail.user.internalOutboundCalls.toLocaleString()}
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          {isEn ? 'Inbound / Missed Inbound' : 'ورودی / ورودی بی‌پاسخ'}
+                        </div>
+                        <div className="text-xl font-bold font-mono tabular-nums mt-1 flex items-baseline gap-1.5">
+                          <span className={isLightMode ? 'text-slate-500' : 'text-slate-400'}>
+                            {userMissedRateMetrics.inboundTotal.toLocaleString()}
+                          </span>
+                          <span className="text-sm font-normal opacity-40">/</span>
+                          <span className="text-rose-500">
+                            {userMissedRateMetrics.inboundMissed.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
+                          {isEn
+                            ? `${userMissedRateMetrics.inboundMissedRatePct}% missed of inbound`
+                            : `${userMissedRateMetrics.inboundMissedRatePct}% بی‌پاسخ از کل ورودی`}
                         </div>
                       </div>
                       <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
-                        <div className={`text-[11px] ${mutedCls}`}>{isEn ? 'External Outbound' : 'خروجی بیرون'}</div>
-                        <div className="text-xl font-bold font-mono tabular-nums text-violet-500 mt-1">
-                          {userDetail.user.externalOutboundCalls.toLocaleString()}
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          {isEn ? 'Outbound / Internal Outbound' : 'خروجی / خروجی داخلی'}
+                        </div>
+                        <div className="text-xl font-bold font-mono tabular-nums mt-1 flex items-baseline gap-1.5">
+                          <span className={isLightMode ? 'text-slate-500' : 'text-slate-400'}>
+                            {userMissedRateMetrics.outboundTotal.toLocaleString()}
+                          </span>
+                          <span className="text-sm font-normal opacity-40">/</span>
+                          <span className="text-indigo-500">
+                            {userMissedRateMetrics.internalOutbound.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
+                          {isEn
+                            ? `${userMissedRateMetrics.internalOutboundSharePct}% of total outbound`
+                            : `${userMissedRateMetrics.internalOutboundSharePct}% از کل خروجی`}
+                        </div>
+                      </div>
+                      <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          {isEn ? 'Outbound / External Outbound' : 'خروجی / خروجی بیرون'}
+                        </div>
+                        <div className="text-xl font-bold font-mono tabular-nums mt-1 flex items-baseline gap-1.5">
+                          <span className={isLightMode ? 'text-slate-500' : 'text-slate-400'}>
+                            {userMissedRateMetrics.outboundTotal.toLocaleString()}
+                          </span>
+                          <span className="text-sm font-normal opacity-40">/</span>
+                          <span className="text-violet-500">
+                            {userMissedRateMetrics.externalOutbound.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
+                          {isEn
+                            ? `${userMissedRateMetrics.externalOutboundSharePct}% of total outbound`
+                            : `${userMissedRateMetrics.externalOutboundSharePct}% از کل خروجی`}
                         </div>
                       </div>
                       <div className={`rounded-xl border p-3.5 ${surfaceCard}`}>
@@ -5987,9 +6243,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                           {userMissedRateMetrics.inboundMissedRatePct}%
                         </div>
                         <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
-                          {userMissedRateMetrics.inboundMissed.toLocaleString()} /{' '}
-                          {userMissedRateMetrics.inboundTotal.toLocaleString()}{' '}
-                          {isEn ? 'calls to user' : 'تماس به کاربر'}
+                          {isEn
+                            ? `${userMissedRateMetrics.inboundTotal.toLocaleString()} inbound / ${userMissedRateMetrics.inboundMissed.toLocaleString()} missed`
+                            : `${userMissedRateMetrics.inboundTotal.toLocaleString()} ورودی / ${userMissedRateMetrics.inboundMissed.toLocaleString()} بی‌پاسخ`}
                         </div>
                       </div>
                       <div
@@ -6006,9 +6262,9 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                           {userMissedRateMetrics.outboundMissedRatePct}%
                         </div>
                         <div className={`text-[10px] font-mono tabular-nums mt-0.5 ${mutedCls}`}>
-                          {userMissedRateMetrics.outboundMissed.toLocaleString()} /{' '}
-                          {userMissedRateMetrics.outboundTotal.toLocaleString()}{' '}
-                          {isEn ? 'calls by user' : 'تماس توسط کاربر'}
+                          {isEn
+                            ? `${userMissedRateMetrics.outboundTotal.toLocaleString()} outbound / ${userMissedRateMetrics.outboundMissed.toLocaleString()} missed`
+                            : `${userMissedRateMetrics.outboundTotal.toLocaleString()} خروجی / ${userMissedRateMetrics.outboundMissed.toLocaleString()} بی‌پاسخ`}
                         </div>
                       </div>
                     </div>
@@ -6107,7 +6363,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                           />
                         </div>
 
-                        {/* Missed-Call Outcome Filter Bar */}
+                        {/* Direction & Missed-Call Outcome Filter Bar */}
                         <div className="flex flex-wrap items-center gap-1.5">
                           {(
                             [
@@ -6116,6 +6372,18 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                                 label: isEn ? 'All Calls' : 'همه تماس‌ها',
                                 count: userCallOutcomeCounts.all,
                                 activeCls: 'bg-sky-600 text-white border-sky-600',
+                              },
+                              {
+                                id: 'inbound' as const,
+                                label: isEn ? 'Inbound Calls' : 'تماس‌های ورودی',
+                                count: userCallOutcomeCounts.inbound,
+                                activeCls: 'bg-cyan-600 text-white border-cyan-600',
+                              },
+                              {
+                                id: 'outbound' as const,
+                                label: isEn ? 'Outbound Calls (Placed by User)' : 'تماس‌های خروجی (گرفته‌شده توسط کاربر)',
+                                count: userCallOutcomeCounts.outbound,
+                                activeCls: 'bg-indigo-600 text-white border-indigo-600',
                               },
                               {
                                 id: 'unanswered_by_user' as const,
