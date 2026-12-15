@@ -12,10 +12,30 @@ export type SdpReportExportSection =
   | 'tags'
   | 'detailed_metrics'
   | 'reopened'
-  | 'top_time';
+  | 'top_time'
+  | 'tickets_detail';
 
 export interface SdpReportExportOptions {
   sections?: SdpReportExportSection[] | 'all';
+}
+
+function formatReportDateTime(ms: number | null | undefined, isEn: boolean, fallback?: string): string {
+  if (ms && Number.isFinite(ms)) {
+    try {
+      return new Intl.DateTimeFormat(isEn ? 'en-GB' : 'fa-IR', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(ms));
+    } catch {
+      return new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+    }
+  }
+  if (fallback && fallback.trim()) return fallback.trim();
+  return '—';
 }
 
 export function formatReportDuration(ms: number | null | undefined, isEn: boolean): string {
@@ -991,6 +1011,58 @@ export function buildSdpTicketsReportHtml(
     </div>`
         : ''
     }
+
+    ${
+      includeSection('tickets_detail')
+        ? `<div class="section">
+      <h2>${isEn ? `Detailed Tickets Breakdown (${report.ticketMetrics.length})` : `جدول جزئیات کامل تیکت‌ها (${fmtNum(report.ticketMetrics.length, isEn)})`}</h2>
+      ${
+        report.ticketMetrics.length === 0
+          ? `<p class="muted">${isEn ? 'No tickets matched the selected report filters.' : 'تیکتی مطابق فیلترهای گزارش یافت نشد.'}</p>`
+          : `<div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>${isEn ? 'Ticket ID' : 'شناسه تیکت'}</th>
+                    <th>${isEn ? 'Created Time' : 'زمان ایجاد'}</th>
+                    <th>${isEn ? 'Resolved Time' : 'زمان رفع'}</th>
+                    <th>${isEn ? 'Completed Time (if any)' : 'زمان تکمیل (در صورت وجود)'}</th>
+                    <th class="num">${isEn ? 'Spent Time' : 'زمان صرف‌شده'}</th>
+                    <th class="num">${isEn ? 'On-Hold Time' : 'زمان توقف'}</th>
+                    <th>${isEn ? 'Technician ID' : 'شناسه کارشناس'}</th>
+                    <th>${isEn ? 'Ticket Status' : 'وضعیت تیکت'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${report.ticketMetrics
+                    .map((tk) => {
+                      const holdMs = Math.max(0, tk.onHoldTimeMs ?? 0);
+                      const techIdLabel = tk.isUnassigned
+                        ? isEn
+                          ? 'Unassigned'
+                          : 'بدون کارشناس'
+                        : `${escapeHtml(tk.technicianId && tk.technicianId !== '__unassigned__' ? tk.technicianId : '—')}${
+                            tk.technicianName ? ` (${escapeHtml(tk.technicianName)})` : ''
+                          }`;
+                      return `<tr>
+                        <td class="mono">#${escapeHtml(tk.displayId)}</td>
+                        <td class="mono">${escapeHtml(formatReportDateTime(tk.createdAtMs, isEn, tk.createdDisplay))}</td>
+                        <td class="mono">${escapeHtml(formatReportDateTime(tk.resolvedAtMs, isEn))}</td>
+                        <td class="mono">${escapeHtml(formatReportDateTime(tk.completedAtMs, isEn))}</td>
+                        <td class="num">${escapeHtml(formatReportDuration(tk.spentTimeMs, isEn))}</td>
+                        <td class="num">${holdMs > 0 ? escapeHtml(formatReportDuration(holdMs, isEn)) : '—'}</td>
+                        <td class="mono">${techIdLabel}</td>
+                        <td>${escapeHtml(tk.statusName || '—')}</td>
+                      </tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+      }
+    </div>`
+        : ''
+    }
   </div>
 </body>
 </html>`;
@@ -1395,6 +1467,44 @@ export function downloadSdpTicketsReportCsv(
         tk.technicianName,
         tk.statusName,
         String(tk.reopenedCount),
+      ]);
+    }
+  }
+
+  if (includeSection('tickets_detail') && report.ticketMetrics.length > 0) {
+    rows.push([]);
+    rows.push([
+      isEn
+        ? 'Detailed Tickets Breakdown'
+        : 'جدول جزئیات کامل تیکت‌ها',
+    ]);
+    rows.push([
+      isEn ? 'Ticket ID' : 'شناسه تیکت',
+      isEn ? 'Created Time' : 'زمان ایجاد',
+      isEn ? 'Resolved Time' : 'زمان رفع',
+      isEn ? 'Completed Time (if any)' : 'زمان تکمیل (در صورت وجود)',
+      isEn ? 'Spent Time' : 'زمان صرف‌شده',
+      isEn ? 'Spent Minutes' : 'دقایق صرف‌شده',
+      isEn ? 'On-Hold Time' : 'زمان توقف',
+      isEn ? 'On-Hold Minutes' : 'دقایق توقف',
+      isEn ? 'Technician ID' : 'شناسه کارشناس',
+      isEn ? 'Technician Name' : 'نام کارشناس',
+      isEn ? 'Ticket Status' : 'وضعیت تیکت',
+    ]);
+    for (const tk of report.ticketMetrics) {
+      const holdMs = Math.max(0, tk.onHoldTimeMs ?? 0);
+      rows.push([
+        `#${tk.displayId}`,
+        formatReportDateTime(tk.createdAtMs, isEn, tk.createdDisplay),
+        formatReportDateTime(tk.resolvedAtMs, isEn),
+        formatReportDateTime(tk.completedAtMs, isEn),
+        formatReportDuration(tk.spentTimeMs, isEn),
+        String(Math.round(((tk.spentTimeMs ?? 0) / 60_000) * 100) / 100),
+        holdMs > 0 ? formatReportDuration(holdMs, isEn) : '—',
+        String(Math.round((holdMs / 60_000) * 100) / 100),
+        tk.isUnassigned ? '' : tk.technicianId && tk.technicianId !== '__unassigned__' ? tk.technicianId : '',
+        tk.isUnassigned ? (isEn ? 'Unassigned' : 'بدون کارشناس') : tk.technicianName,
+        tk.statusName || '—',
       ]);
     }
   }

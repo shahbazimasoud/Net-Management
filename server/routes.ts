@@ -820,6 +820,7 @@ import {
   fetchSdpOverview,
   fetchSdpTicketDetail,
   fetchSdpTicketsReport,
+  fetchSdpReportDateFacets,
   fetchSdpDepartmentInvolvementReport,
   fetchSdpRequesterDirectory,
   fetchSdpTechnicianDirectory,
@@ -33843,6 +33844,73 @@ apiRouter.post('/manageengine-sdp/reports/tickets', async (req: Request, res: Re
         err instanceof SdpApiServiceError
           ? err.errorFa
           : errMsg || 'خطا در تهیه گزارش تحلیلی تیکت‌های ManageEngine ServiceDesk Plus',
+    });
+  }
+});
+
+apiRouter.post('/manageengine-sdp/reports/facets', async (req: Request, res: Response) => {
+  try {
+    const auth = await resolveHelpdeskAuth(req, 'manageengine_sdp');
+    if (!auth.ok) {
+      return sendHelpdeskAuthFailure(res, auth);
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    let connectorId = String(body.connectorId || '').trim();
+    if (!connectorId) {
+      const list = await listAvailableSdpConnectors();
+      if (list.length === 0) {
+        const msg = 'No enabled ManageEngine ServiceDesk Plus API connector found in Settings -> API.';
+        return res.status(404).json({
+          success: false,
+          code: 'NO_SDP_CONNECTOR',
+          error: msg,
+          error_en: msg,
+          errorFa: 'هیچ کانکتور فعال ManageEngine ServiceDesk Plus در بخش تنظیمات API تعریف نشده است.',
+        });
+      }
+      connectorId = list[0].id;
+    }
+
+    const facets = await fetchSdpReportDateFacets({
+      connectorId,
+      dateField: body.dateField === 'lastResponse' ? 'lastResponse' : 'created',
+      dateRangePreset: body.dateRangePreset || '30d',
+      dateFrom: body.dateFrom ? String(body.dateFrom).slice(0, 32) : undefined,
+      dateTo: body.dateTo ? String(body.dateTo).slice(0, 32) : undefined,
+      clientRangeStartMs:
+        typeof body.clientRangeStartMs === 'number' && Number.isFinite(body.clientRangeStartMs)
+          ? body.clientRangeStartMs
+          : null,
+      clientRangeEndMs:
+        typeof body.clientRangeEndMs === 'number' && Number.isFinite(body.clientRangeEndMs)
+          ? body.clientRangeEndMs
+          : null,
+      maxScanTickets:
+        body.maxScanTickets !== undefined && body.maxScanTickets !== null
+          ? Number(body.maxScanTickets)
+          : undefined,
+      forceRefresh: Boolean(body.forceRefresh),
+    });
+
+    return res.json({
+      success: true,
+      facets,
+    });
+  } catch (err: any) {
+    const status = err instanceof SdpApiServiceError ? err.status : 500;
+    const errMsg =
+      String(err?.message || '').trim() ||
+      (err?.code
+        ? `ServiceDesk Plus connection error (${String(err.code)})`
+        : 'Failed to load date-range filter options from ServiceDesk Plus');
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      error_en: errMsg,
+      errorFa:
+        err instanceof SdpApiServiceError
+          ? err.errorFa
+          : errMsg || 'خطا در بارگذاری کارشناسان و فیلترهای بازه زمانی انتخاب‌شده',
     });
   }
 });

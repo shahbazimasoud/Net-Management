@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.622.0';
+export const APP_VERSION = '1.623.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.623.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'بارگذاری دو مرحله‌ای فیلترها بر اساس بازه زمانی و جدول جزئیات کامل تیکت‌ها در گزارشات ManageEngine SDP',
+    title_en: 'Two-Step Date-Range Filter Loading (Including Former Technicians) & Detailed Tickets Table in ManageEngine SDP Reports',
+    changes: [
+      'تفکیک بخش «تنظیم بازه زمانی، انتخاب کاربران و فیلترهای گزارش» در صفحه ManageEngine — گزارشات به دو مرحله: ابتدا انتخاب بازه زمانی و زدن دکمه «اعمال بازه زمانی و بارگذاری کارشناسان و فیلترها» (اندپوینت سبک `POST /api/manageengine-sdp/reports/facets` با کش مشترک) و سپس نمایش خودکار تمام کارشناسان (از جمله کارشناسان سابق/غیرفعال حاضر در آن تاریخ با برچسب مجزا)، درخواست‌کنندگان، وضعیت‌ها، اولویت‌ها و گروه‌های پشتیبانی واقعی همان بازه.',
+      'افزودن «جدول جزئیات کامل تیکت‌ها» با ۸ ستون اختصاصی (شناسه تیکت، زمان ایجاد، زمان رفع، زمان تکمیل در صورت وجود، زمان صرف‌شده، زمان توقف، شناسه کارشناس و وضعیت تیکت) همراه با جستجو، مرتب‌سازی روی تمام سرستون‌ها، صفحه‌بندی، تفکیک دقیق `resolved_time` از `completed_time`/`closed_time` و پشتیبانی کامل در خروجی‌های HTML/PDF و CSV.',
+    ],
+    changes_en: [
+      'Redesigned the ManageEngine — Reports parameter builder into a two-step workflow: first select the date range and click "Apply Date Range & Load Technicians / Filters" (`POST /api/manageengine-sdp/reports/facets` sharing the raw request cache), dynamically populating every technician who handled tickets in that historical window (including former/inactive technicians clearly badged) along with exact requesters, statuses, priorities, and support groups.',
+      'Added a new 8-column "Detailed Tickets Table" (Ticket ID, Created Time, Resolved Time, Completed Time if any, Spent Time, On-Hold Time, Technician ID, Ticket Status) featuring search, full column-header sorting, pagination, distinct SDP `resolved_time` vs `completed_time`/`closed_time` extraction, and HTML/PDF + CSV export support.',
+    ],
+  },
   {
     version: '1.622.0',
     releaseDate: '2026-12-15',

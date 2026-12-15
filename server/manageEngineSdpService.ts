@@ -34,6 +34,9 @@ import type {
   SdpDeptInvolvementTechRow,
   SdpDeptInvolvementTicketCompact,
   SdpDeptVolumeRow,
+  SdpNamedOption,
+  SdpReportDateFacetOption,
+  SdpReportDateFacetsPayload,
   SdpReportHourBucket,
   SdpReportMonthBucket,
   SdpReportTagMetric,
@@ -400,6 +403,7 @@ const reportTicketEnrichCache = new Map<
     expiresAt: number;
     sourceUpdatedAtMs?: number | null;
     resolvedAtMs: number | null;
+    completedAtMs?: number | null;
     firstResponseAtMs: number | null;
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
@@ -11944,6 +11948,7 @@ export async function fetchSdpTicketsReport(params: {
 
   type PerTicketEnrich = {
     resolvedAtMs: number | null;
+    completedAtMs: number | null;
     firstResponseAtMs: number | null;
     firstStatusChangeAtMs: number | null;
     timeElapsedMs: number | null;
@@ -12018,9 +12023,8 @@ export async function fetchSdpTicketsReport(params: {
   };
 
   const extractInlineEnrich = (tk: SdpTicketItem, rawReq: any): PerTicketEnrich => {
-    const resolvedTs = parseSdpTimestamp(
-      rawReq?.resolved_time ?? rawReq?.completed_time ?? rawReq?.closed_time
-    );
+    const resolvedTs = parseSdpTimestamp(rawReq?.resolved_time);
+    const completedTs = parseSdpTimestamp(rawReq?.completed_time ?? rawReq?.closed_time);
     const respondedTs = parseSdpTimestamp(
       rawReq?.responded_time ?? rawReq?.first_response_time ?? rawReq?.responded_date
     );
@@ -12067,6 +12071,7 @@ export async function fetchSdpTicketsReport(params: {
 
     return {
       resolvedAtMs: resolvedTs.ms,
+      completedAtMs: completedTs.ms,
       firstResponseAtMs: firstRespMs,
       firstStatusChangeAtMs: null,
       timeElapsedMs,
@@ -12100,9 +12105,15 @@ export async function fetchSdpTicketsReport(params: {
     const cached = !params.forceRefresh
       ? reportTicketEnrichCache.get(`${connector.id}::${tk.id}`)
       : null;
-    if (cached && cached.expiresAt > cacheCheckNow && cached.onHoldTimeMs !== undefined) {
+    if (
+      cached &&
+      cached.expiresAt > cacheCheckNow &&
+      cached.onHoldTimeMs !== undefined &&
+      cached.completedAtMs !== undefined
+    ) {
       enrichByTicketId.set(tk.id, {
         resolvedAtMs: cached.resolvedAtMs,
+        completedAtMs: cached.completedAtMs ?? null,
         firstResponseAtMs: cached.firstResponseAtMs,
         firstStatusChangeAtMs: cached.firstStatusChangeAtMs,
         timeElapsedMs: cached.timeElapsedMs,
@@ -12443,6 +12454,9 @@ export async function fetchSdpTicketsReport(params: {
               }
               if (detInline.resolvedAtMs && !current.resolvedAtMs) {
                 current.resolvedAtMs = detInline.resolvedAtMs;
+              }
+              if (detInline.completedAtMs && !current.completedAtMs) {
+                current.completedAtMs = detInline.completedAtMs;
               }
               if (detInline.firstResponseAtMs && !current.firstResponseAtMs) {
                 current.firstResponseAtMs = detInline.firstResponseAtMs;
@@ -12851,6 +12865,7 @@ export async function fetchSdpTicketsReport(params: {
           reportTicketEnrichCache.set(`${connector.id}::${tk.id}`, {
             expiresAt: Date.now() + 5 * 60_000,
             resolvedAtMs: current.resolvedAtMs,
+            completedAtMs: current.completedAtMs,
             firstResponseAtMs: current.firstResponseAtMs,
             firstStatusChangeAtMs: current.firstStatusChangeAtMs,
             timeElapsedMs: current.timeElapsedMs,
@@ -13044,9 +13059,13 @@ export async function fetchSdpTicketsReport(params: {
   const nowReportMs = Date.now();
   const ticketMetricsAll: SdpReportTicketMetric[] = inRangeAllTickets.map((tk) => {
     const enr = enrichByTicketId.get(tk.id)!;
+    const completedAtMs = enr.completedAtMs ?? null;
     const resolvedAtMs =
       enr.resolvedAtMs ??
-      (tk.status.isClosed ? tk.lastUpdatedAtMs || tk.lastResponseAtMs : null);
+      (tk.status.isClosed && !completedAtMs
+        ? tk.lastUpdatedAtMs || tk.lastResponseAtMs
+        : null);
+    const effectiveResolutionEndMs = resolvedAtMs ?? completedAtMs;
     const firstResponseLatencyMs =
       tk.createdAtMs && enr.firstResponseAtMs && enr.firstResponseAtMs >= tk.createdAtMs
         ? enr.firstResponseAtMs - tk.createdAtMs
@@ -13056,8 +13075,8 @@ export async function fetchSdpTicketsReport(params: {
         ? enr.firstStatusChangeAtMs - tk.createdAtMs
         : null;
     const resolutionDurationMs =
-      tk.createdAtMs && resolvedAtMs && resolvedAtMs >= tk.createdAtMs
-        ? resolvedAtMs - tk.createdAtMs
+      tk.createdAtMs && effectiveResolutionEndMs && effectiveResolutionEndMs >= tk.createdAtMs
+        ? effectiveResolutionEndMs - tk.createdAtMs
         : null;
     const effectiveTimeSpentMs =
       enr.worklogTimeMs > 0
@@ -13098,6 +13117,7 @@ export async function fetchSdpTicketsReport(params: {
       firstResponseAtMs: enr.firstResponseAtMs,
       firstStatusChangeAtMs: enr.firstStatusChangeAtMs,
       resolvedAtMs,
+      completedAtMs,
       firstResponseLatencyMs,
       firstStatusChangeLatencyMs,
       resolutionDurationMs,
@@ -13957,7 +13977,7 @@ export async function fetchSdpTicketsReport(params: {
     tagMetrics,
     topTimeConsumingTickets,
     reopenedTickets,
-    ticketMetrics: scopedForLists.slice(0, 250),
+    ticketMetrics: scopedForLists.slice(0, 10000),
     capabilities: {
       worklogApiSupported: worklogApiSupported || detectedAnyWorklogApi,
       historyApiSupported: detectedAnyHistoryApi,
@@ -13967,6 +13987,571 @@ export async function fetchSdpTicketsReport(params: {
       surveySourceNote,
       surveySourceNoteFa,
     },
+    warnings,
+  };
+}
+
+/**
+ * Lightweight Date-Range Facets Scanner for Report Step 1:
+ * Scans tickets in the selected date window (sharing reportRawRequestsCache with fetchSdpTicketsReport
+ * without running slow per-ticket worklog/history/survey enrichment) and returns all technicians
+ * (including former/inactive technicians who handled tickets in that historical period),
+ * requesters, statuses, priorities, and support groups present in that date range.
+ */
+export async function fetchSdpReportDateFacets(params: {
+  connectorId: string;
+  dateField?: 'created' | 'lastResponse';
+  dateRangePreset?: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+  maxScanTickets?: number;
+  forceRefresh?: boolean;
+}): Promise<SdpReportDateFacetsPayload> {
+  const startedAt = Date.now();
+  const connectors = await listAvailableSdpConnectors();
+  const connector = connectors.find((c) => c.id === params.connectorId);
+  if (!connector) {
+    throw new SdpApiServiceError(
+      'Selected ManageEngine ServiceDesk Plus API connector was not found or is disabled.',
+      404,
+      'کانکتور انتخاب‌شده ManageEngine ServiceDesk Plus یافت نشد یا غیرفعال است.'
+    );
+  }
+
+  const dateRangePreset: ManageEngineSdpDateRangePreset = params.dateRangePreset || '30d';
+  const dateField: 'created' | 'lastResponse' =
+    params.dateField === 'lastResponse' ? 'lastResponse' : 'created';
+  const { minDateMs, maxDateMs } = resolveReportDateWindow({
+    dateRangePreset,
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    clientRangeStartMs: params.clientRangeStartMs,
+    clientRangeEndMs: params.clientRangeEndMs,
+  });
+
+  const isDateBounded =
+    dateRangePreset !== 'all' && (minDateMs !== null || maxDateMs !== null);
+  const rawScanNum = Number(params.maxScanTickets);
+  const isUnlimitedScan =
+    params.maxScanTickets === -1 ||
+    String(params.maxScanTickets ?? '').trim().toLowerCase() === 'all' ||
+    rawScanNum === -1 ||
+    rawScanNum === 0;
+  const maxScanTickets = isDateBounded
+    ? 100_000
+    : isUnlimitedScan
+    ? 500_000
+    : Math.min(
+        100_000,
+        Math.max(500, Number.isFinite(rawScanNum) && rawScanNum > 0 ? Math.round(rawScanNum) : 1000)
+      );
+
+  const OVERALL_DEADLINE_MS =
+    isDateBounded || isUnlimitedScan || maxScanTickets > 5_000 ? 75_000 : 28_000;
+  const deadlineAt = startedAt + OVERALL_DEADLINE_MS;
+
+  const probeState = connectorReportProbeCache.get(connector.id) || {};
+  const warnings: string[] = [];
+  let rawRequests: any[] = [];
+  let totalAvailableInSdp = 0;
+  let truncated = false;
+
+  const rawCacheKey = `${connector.id}::${dateField}::${dateRangePreset}::${minDateMs || 0}::${maxDateMs || 0}::${isDateBounded ? 'full' : maxScanTickets}`;
+  const cachedRaw = !params.forceRefresh ? reportRawRequestsCache.get(rawCacheKey) : null;
+
+  if (cachedRaw && cachedRaw.expiresAt > Date.now()) {
+    rawRequests = cachedRaw.rawRequests;
+    totalAvailableInSdp = cachedRaw.totalAvailableInSdp;
+    truncated = cachedRaw.truncated;
+    warnings.push(...cachedRaw.warnings);
+  } else {
+    const pageSize = 100;
+    const maxPages = Math.ceil(maxScanTickets / pageSize);
+    const seenIds = new Set<string>();
+    type QueryMode = 'date_and' | 'date_between' | 'sorted' | 'minimal' | 'bare';
+
+    const buildDateCriteria = (variant: 'date_and' | 'date_between'): any => {
+      if (!isDateBounded || dateField !== 'created') return undefined;
+      if (variant === 'date_between' && minDateMs !== null && maxDateMs !== null) {
+        return {
+          field: 'created_time',
+          condition: 'between',
+          values: [String(minDateMs), String(maxDateMs)],
+        };
+      }
+      if (minDateMs !== null && maxDateMs !== null) {
+        return [
+          {
+            field: 'created_time',
+            condition: 'greater_than',
+            value: String(Math.max(0, minDateMs - 1)),
+          },
+          {
+            field: 'created_time',
+            condition: 'less_than',
+            value: String(maxDateMs + 1),
+            logical_operator: 'AND',
+          },
+        ];
+      }
+      if (minDateMs !== null) {
+        return {
+          field: 'created_time',
+          condition: 'greater_than',
+          value: String(Math.max(0, minDateMs - 1)),
+        };
+      }
+      if (maxDateMs !== null) {
+        return {
+          field: 'created_time',
+          condition: 'less_than',
+          value: String(maxDateMs + 1),
+        };
+      }
+      return undefined;
+    };
+
+    const runRequestsPage = async (mode: QueryMode, startIndex: number, timeoutMs: number) => {
+      let query: Record<string, string> | undefined;
+      if (mode === 'date_and' || mode === 'date_between') {
+        const searchCriteria = buildDateCriteria(mode);
+        query = buildSdpInputQuery({
+          row_count: pageSize,
+          start_index: startIndex,
+          sort_field: 'created_time',
+          sort_order: 'desc',
+          ...(searchCriteria ? { search_criteria: searchCriteria } : {}),
+        });
+      } else if (mode === 'sorted') {
+        query = buildSdpInputQuery({
+          row_count: pageSize,
+          start_index: startIndex,
+          sort_field: 'created_time',
+          sort_order: 'desc',
+        });
+      } else if (mode === 'minimal') {
+        query = buildSdpInputQuery({
+          row_count: pageSize,
+          start_index: startIndex,
+        });
+      }
+
+      return invokeSdpApiPaced<any>(connector.id, {
+        method: 'GET',
+        relativePath: '/api/v3/requests',
+        ...(query ? { query } : {}),
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs,
+      });
+    };
+
+    const shouldFallback = (resp: InvokeExternalApiResponse<any>): boolean => {
+      if (!resp.ok) {
+        return (
+          resp.httpCode === 400 ||
+          resp.httpCode === 404 ||
+          resp.httpCode === 406 ||
+          resp.httpCode === 412 ||
+          resp.httpCode === 415
+        );
+      }
+      const errMsg = extractSdpResponseError(resp.data, resp.httpCode, resp.rawText);
+      return Boolean(errMsg && !/auth|token|unauthorized|permission/i.test(errMsg));
+    };
+
+    const candidateModes: QueryMode[] = [];
+    if (isDateBounded && dateField === 'created' && probeState.dateCriteriaSupported !== 'unsupported') {
+      if (probeState.dateCriteriaSupported === 'between' && minDateMs !== null && maxDateMs !== null) {
+        candidateModes.push('date_between', 'date_and');
+      } else {
+        candidateModes.push('date_and');
+        if (minDateMs !== null && maxDateMs !== null) {
+          candidateModes.push('date_between');
+        }
+      }
+    }
+    candidateModes.push('sorted', 'minimal', 'bare');
+
+    let activeQueryMode: QueryMode = candidateModes[0];
+    let firstResp: InvokeExternalApiResponse<any> | null = null;
+    try {
+      for (const mode of candidateModes) {
+        const resp = await runRequestsPage(mode, 1, mode.startsWith('date_') ? 11000 : 10000);
+        firstResp = resp;
+        activeQueryMode = mode;
+        if (resp.ok && !extractSdpResponseError(resp.data, resp.httpCode, resp.rawText) && resp.data) {
+          if (mode === 'date_and') probeState.dateCriteriaSupported = 'and_array';
+          else if (mode === 'date_between') probeState.dateCriteriaSupported = 'between';
+          break;
+        }
+        if (!shouldFallback(resp)) {
+          break;
+        }
+        if (mode === 'date_between' || (mode === 'date_and' && (minDateMs === null || maxDateMs === null))) {
+          probeState.dateCriteriaSupported = 'unsupported';
+        }
+      }
+    } catch (err: any) {
+      throw classifySdpConnectionError(err, connector.baseUrl);
+    }
+
+    const firstErr = firstResp
+      ? extractSdpResponseError(firstResp.data, firstResp.httpCode, firstResp.rawText)
+      : 'Empty response';
+    if (!firstResp || !firstResp.ok || firstErr || !firstResp.data) {
+      throw buildSdpResponseFailure(
+        firstResp as InvokeExternalApiResponse<any>,
+        connector.baseUrl,
+        'Failed to load tickets for date-range filter options',
+        'خطای دریافت تیکت‌ها برای بارگذاری کارشناسان و فیلترهای بازه زمانی',
+        connector.authType
+      );
+    }
+
+    const firstList: any[] = Array.isArray(firstResp.data.requests)
+      ? firstResp.data.requests
+      : firstResp.data.request
+      ? [firstResp.data.request]
+      : [];
+    const firstInfo = firstResp.data.list_info || {};
+    totalAvailableInSdp = Number(firstInfo.total_count ?? firstList.length) || firstList.length;
+
+    let oldestCreatedOnLastPage: number | null = null;
+    for (const r of firstList) {
+      const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+      if (!rid || seenIds.has(rid)) continue;
+      seenIds.add(rid);
+      rawRequests.push(r);
+      const cMs = parseSdpTimestamp(r?.created_time).ms;
+      if (cMs && (oldestCreatedOnLastPage === null || cMs < oldestCreatedOnLastPage)) {
+        oldestCreatedOnLastPage = cMs;
+      }
+    }
+
+    let hasMore =
+      activeQueryMode !== 'bare' &&
+      (Boolean(firstInfo.has_more_rows) || (firstList.length >= pageSize && rawRequests.length < maxScanTickets));
+
+    const isSortedDescByCreated =
+      activeQueryMode === 'sorted' || activeQueryMode === 'date_and' || activeQueryMode === 'date_between';
+
+    if (
+      isSortedDescByCreated &&
+      dateField === 'created' &&
+      minDateMs !== null &&
+      oldestCreatedOnLastPage !== null &&
+      oldestCreatedOnLastPage < minDateMs - 86_400_000
+    ) {
+      hasMore = false;
+    }
+
+    const SCAN_STOP_AT = startedAt + (isDateBounded || isUnlimitedScan || maxScanTickets > 5_000 ? 64_000 : 20_000);
+    const PAGE_BATCH = isUnlimitedScan || maxScanTickets >= 5_000 ? 3 : 2;
+    let nextPage = 2;
+
+    while (nextPage <= maxPages && hasMore && rawRequests.length < maxScanTickets) {
+      if (Date.now() > SCAN_STOP_AT || deadlineAt - Date.now() < 4000) {
+        warnings.push(
+          `Scanned ${rawRequests.length} tickets within filter-loading budget (paused at page ${nextPage}).`
+        );
+        truncated = true;
+        break;
+      }
+
+      const batchPages: number[] = [];
+      for (let b = 0; b < PAGE_BATCH && nextPage <= maxPages; b++, nextPage++) {
+        batchPages.push(nextPage);
+      }
+
+      const batchResults = await Promise.all(
+        batchPages.map(async (pg) => {
+          const startIndex = (pg - 1) * pageSize + 1;
+          try {
+            const pResp = await runRequestsPage(activeQueryMode, startIndex, 7500);
+            return { pg, pResp };
+          } catch {
+            return { pg, pResp: null };
+          }
+        })
+      );
+
+      let batchStopped = false;
+      for (const { pResp } of batchResults) {
+        if (!pResp || !pResp.ok || !Array.isArray(pResp.data?.requests)) {
+          hasMore = false;
+          batchStopped = true;
+          break;
+        }
+        const rows = pResp.data.requests;
+        let added = 0;
+        let pageOldestCreated: number | null = null;
+        for (const r of rows) {
+          const rid = String(r?.id ?? r?.workorderid ?? '').trim();
+          if (!rid || seenIds.has(rid)) continue;
+          seenIds.add(rid);
+          rawRequests.push(r);
+          added++;
+          const cMs = parseSdpTimestamp(r?.created_time).ms;
+          if (cMs && (pageOldestCreated === null || cMs < pageOldestCreated)) {
+            pageOldestCreated = cMs;
+          }
+          if (rawRequests.length >= maxScanTickets) break;
+        }
+        const pInfo = pResp.data.list_info || {};
+        const pageHasMore = added > 0 && (Boolean(pInfo.has_more_rows) || rows.length >= pageSize);
+        if (!pageHasMore) {
+          hasMore = false;
+          batchStopped = true;
+          break;
+        }
+        if (
+          isSortedDescByCreated &&
+          dateField === 'created' &&
+          minDateMs !== null &&
+          pageOldestCreated !== null &&
+          pageOldestCreated < minDateMs - 86_400_000
+        ) {
+          hasMore = false;
+          batchStopped = true;
+          break;
+        }
+      }
+      if (batchStopped) break;
+    }
+
+    if (totalAvailableInSdp > rawRequests.length && hasMore) {
+      truncated = true;
+    }
+
+    reportRawRequestsCache.set(rawCacheKey, {
+      expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS,
+      rawRequests,
+      totalAvailableInSdp,
+      truncated,
+      warnings: [...warnings],
+    });
+  }
+
+  // Fetch active technician catalog purely to annotate metadata (email/department/supportGroups)
+  // and mark historical technicians who are no longer active in SDP as `isFormerOrInactive: true`.
+  const [catalogs, techDirectoryEntries] = await Promise.all([
+    fetchSdpCatalogsCached(connector.id, Math.min(deadlineAt, Date.now() + 4500)).catch(() => ({
+      techs: [] as any[],
+      statuses: [] as any[],
+      priorities: [] as any[],
+      groups: [] as any[],
+    })),
+    Date.now() < deadlineAt - 1500
+      ? fetchSdpTechnicianDirectory({ connectorId: connector.id, forceRefresh: false }).catch(
+          () => [] as SdpTechnicianDirectoryEntry[]
+        )
+      : Promise.resolve([] as SdpTechnicianDirectoryEntry[]),
+  ]);
+
+  const activeTechNormSet = new Set<string>();
+  const activeTechIdSet = new Set<string>();
+  const techMetaByNorm = new Map<
+    string,
+    { id: string; email?: string; department?: string; supportGroups?: string[] }
+  >();
+
+  const registerActiveTech = (
+    tId: string,
+    tName: string,
+    tEmail?: string,
+    tDept?: string,
+    supportGroups?: string[]
+  ) => {
+    const cleanName = String(tName || '').trim();
+    if (!cleanName || /^(unassigned|none|-|null)$/i.test(cleanName)) return;
+    const norm = normalizeTechIdentityKey(cleanName);
+    if (!norm) return;
+    activeTechNormSet.add(norm);
+    if (tId && tId !== cleanName) activeTechIdSet.add(String(tId));
+    const prev = techMetaByNorm.get(norm);
+    const mergedGroups = Array.from(
+      new Set([...(prev?.supportGroups || []), ...(supportGroups || [])].filter((g) => g && g !== '-'))
+    );
+    techMetaByNorm.set(norm, {
+      id: (prev?.id && prev.id !== cleanName ? prev.id : tId) || cleanName,
+      email: prev?.email || tEmail || undefined,
+      department: prev?.department || tDept || undefined,
+      supportGroups: mergedGroups.length > 0 ? mergedGroups : undefined,
+    });
+  };
+
+  for (const td of techDirectoryEntries) {
+    registerActiveTech(td.id, td.name, td.email, td.department, td.supportGroups);
+  }
+  for (const rt of catalogs.techs || []) {
+    const tName = String(rt?.name || '').trim();
+    const tId = String(rt?.id || tName).trim();
+    const tEmail = String(rt?.email_id || '').trim();
+    const { department, supportGroups } = extractTechnicianDepartmentAndGroups(rt);
+    registerActiveTech(tId, tName, tEmail, department, supportGroups);
+  }
+
+  const techAgg = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      email?: string;
+      department?: string;
+      supportGroups: Set<string>;
+      count: number;
+      isFormerOrInactive: boolean;
+    }
+  >();
+  const requesterAgg = new Map<
+    string,
+    { value: string; label: string; subLabel?: string; count: number }
+  >();
+  const statusAgg = new Map<string, number>();
+  const priorityAgg = new Map<string, number>();
+  const groupAgg = new Map<string, number>();
+
+  let inRangeCount = 0;
+  let unassignedCount = 0;
+  let observedMinMs: number | null = minDateMs;
+  let observedMaxMs: number | null = maxDateMs;
+
+  for (const r of rawRequests) {
+    const tk = normalizeSdpTicket(r);
+    if (!tk.id) continue;
+
+    if (minDateMs !== null || maxDateMs !== null) {
+      const targetMs = dateField === 'lastResponse' ? tk.lastResponseAtMs : tk.createdAtMs;
+      if (!targetMs) continue;
+      if (minDateMs !== null && targetMs < minDateMs) continue;
+      if (maxDateMs !== null && targetMs > maxDateMs) continue;
+    }
+
+    inRangeCount++;
+    if (tk.createdAtMs) {
+      if (observedMinMs === null || tk.createdAtMs < observedMinMs) observedMinMs = tk.createdAtMs;
+      if (observedMaxMs === null || tk.createdAtMs > observedMaxMs) observedMaxMs = tk.createdAtMs;
+    }
+
+    // Technician facet (includes historical / former / deactivated technicians!)
+    if (tk.technician.isUnassigned || !tk.technician.name || tk.technician.name === '-') {
+      unassignedCount++;
+    } else {
+      const techName = tk.technician.name.trim();
+      const norm = normalizeTechIdentityKey(techName);
+      if (norm) {
+        const meta = techMetaByNorm.get(norm);
+        const techId =
+          tk.technician.id && tk.technician.id !== '__unassigned__'
+            ? tk.technician.id
+            : meta?.id || techName;
+        const isActive =
+          activeTechNormSet.size === 0 ||
+          activeTechNormSet.has(norm) ||
+          (techId && activeTechIdSet.has(techId));
+        const existing = techAgg.get(norm);
+        if (existing) {
+          existing.count++;
+          if (existing.id === existing.name && techId && techId !== techName) {
+            existing.id = techId;
+          }
+          if (!existing.email && (tk.technician.email || meta?.email)) {
+            existing.email = tk.technician.email || meta?.email;
+          }
+          if (tk.group.name && tk.group.name !== '-') {
+            existing.supportGroups.add(tk.group.name);
+          }
+        } else {
+          const sgSet = new Set<string>(meta?.supportGroups || []);
+          if (tk.group.name && tk.group.name !== '-') sgSet.add(tk.group.name);
+          techAgg.set(norm, {
+            id: techId,
+            name: techName,
+            email: tk.technician.email || meta?.email,
+            department: meta?.department,
+            supportGroups: sgSet,
+            count: 1,
+            isFormerOrInactive: !isActive,
+          });
+        }
+      }
+    }
+
+    // Requester facet
+    const reqName = String(tk.requester?.name || '').trim();
+    if (reqName && reqName !== '-') {
+      const rKey = reqName.toLowerCase();
+      const prevReq = requesterAgg.get(rKey);
+      if (prevReq) {
+        prevReq.count++;
+        if (!prevReq.subLabel && (tk.requester.department || tk.requester.email)) {
+          prevReq.subLabel = tk.requester.department || tk.requester.email;
+        }
+      } else {
+        requesterAgg.set(rKey, {
+          value: reqName,
+          label: reqName,
+          subLabel: tk.requester.department || tk.requester.email || undefined,
+          count: 1,
+        });
+      }
+    }
+
+    // Status, Priority, Group facets
+    if (tk.status?.name && tk.status.name !== '-') {
+      statusAgg.set(tk.status.name, (statusAgg.get(tk.status.name) || 0) + 1);
+    }
+    if (tk.priority?.name && tk.priority.name !== '-') {
+      priorityAgg.set(tk.priority.name, (priorityAgg.get(tk.priority.name) || 0) + 1);
+    }
+    if (tk.group?.name && tk.group.name !== '-') {
+      groupAgg.set(tk.group.name, (groupAgg.get(tk.group.name) || 0) + 1);
+    }
+  }
+
+  const technicians: SdpNamedOption[] = Array.from(techAgg.values())
+    .map((t) => ({
+      id: t.id,
+      name: t.name,
+      email: t.email,
+      department: t.department,
+      supportGroups: t.supportGroups.size > 0 ? Array.from(t.supportGroups) : undefined,
+      count: t.count,
+      isFormerOrInactive: t.isFormerOrInactive,
+    }))
+    .sort((a, b) => (b.count || 0) - (a.count || 0) || a.name.localeCompare(b.name));
+
+  const requesters: SdpReportDateFacetOption[] = Array.from(requesterAgg.values()).sort(
+    (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+  );
+  const statuses: SdpReportDateFacetOption[] = Array.from(statusAgg.entries())
+    .map(([name, count]) => ({ value: name, label: name, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const priorities: SdpReportDateFacetOption[] = Array.from(priorityAgg.entries())
+    .map(([name, count]) => ({ value: name, label: name, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const groups: SdpReportDateFacetOption[] = Array.from(groupAgg.entries())
+    .map(([name, count]) => ({ value: name, label: name, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  return {
+    connectorId: connector.id,
+    dateField,
+    dateRangePreset,
+    rangeStartIso: observedMinMs ? new Date(observedMinMs).toISOString() : null,
+    rangeEndIso: observedMaxMs ? new Date(observedMaxMs).toISOString() : null,
+    scannedCount: rawRequests.length,
+    inRangeCount,
+    unassignedCount,
+    truncated,
+    latencyMs: Date.now() - startedAt,
+    technicians,
+    requesters,
+    statuses,
+    priorities,
+    groups,
     warnings,
   };
 }

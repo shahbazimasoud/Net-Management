@@ -4,6 +4,7 @@ import {
   SdpConnectorSummary,
   SdpDepartmentInvolvementReportPayload,
   SdpOverviewPayload,
+  SdpReportDateFacetsPayload,
   SdpReportDraftConfig,
   SdpTechnicianDirectoryEntry,
   SdpTicketsReportPayload,
@@ -72,6 +73,8 @@ export interface ManageEngineSdpSessionBucket {
   loadedOverviewKey: string | null;
   reportData: SdpTicketsReportPayload | null;
   loadedReportKey: string | null;
+  reportDateFacets: SdpReportDateFacetsPayload | null;
+  loadedDateFacetsKey: string | null;
   reportDraftConfig: SdpReportDraftConfig | null;
   ictHeadcountOverride: number | null;
   deptInvData: SdpDepartmentInvolvementReportPayload | null;
@@ -116,6 +119,8 @@ export function getManageEngineSdpSessionBucket(userKey: string): ManageEngineSd
     loadedOverviewKey: null,
     reportData: null,
     loadedReportKey: null,
+    reportDateFacets: null,
+    loadedDateFacetsKey: null,
     reportDraftConfig: null,
     ictHeadcountOverride: null,
     deptInvData: null,

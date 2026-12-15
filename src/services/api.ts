@@ -27,6 +27,7 @@ import {
   SdpAssetDetailPayload,
   ManageEngineSdpUserPreferences,
   ManageEngineSdpDateRangePreset,
+  SdpReportDateFacetsPayload,
   SdpTicketsReportPayload,
   SdpDepartmentInvolvementReportPayload,
   SdpUserDirectoryEntry,
@@ -16065,6 +16066,36 @@ export async function fetchManageEngineSdpTicketsReport(payload: {
   );
   if (!res.ok) {
     await parseErrorAndThrow(res, 'Failed to load ServiceDesk Plus ticketing report');
+  }
+  return res.json();
+}
+
+export async function fetchManageEngineSdpReportDateFacets(payload: {
+  connectorId: string;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  dateFrom?: string;
+  dateTo?: string;
+  clientRangeStartMs?: number | null;
+  clientRangeEndMs?: number | null;
+  maxScanTickets?: number;
+  forceRefresh?: boolean;
+}): Promise<{ success: boolean; facets: SdpReportDateFacetsPayload }> {
+  const res = await fetchWithRetry(
+    `${API_BASE}/manageengine-sdp/reports/facets`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
+  if (!res.ok) {
+    await parseErrorAndThrow(
+      res,
+      'Failed to load date-range technicians and filters from ServiceDesk Plus'
+    );
   }
   return res.json();
 }

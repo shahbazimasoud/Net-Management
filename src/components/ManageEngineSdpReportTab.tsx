@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Award,
   BarChart3,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -22,6 +26,7 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Table2,
   Tag,
   Timer,
   TrendingUp,
@@ -32,8 +37,10 @@ import {
 import {
   ManageEngineSdpDateRangePreset,
   SdpNamedOption,
+  SdpReportDateFacetsPayload,
   SdpReportDraftConfig,
   SdpReportTechnicianMetric,
+  SdpReportTicketMetric,
   SdpTicketsReportPayload,
 } from '../types';
 import {
@@ -63,6 +70,12 @@ interface ManageEngineSdpReportTabProps {
   onResetReportFilters: () => void;
   onSyncFromQueueFilters: () => void;
   hasUnappliedChanges: boolean;
+  dateFacets?: SdpReportDateFacetsPayload | null;
+  dateFacetsLoading?: boolean;
+  dateFacetsError?: string | null;
+  isDateRangeFacetsApplied?: boolean;
+  isDateRangeDirtySinceFacets?: boolean;
+  onApplyDateRange?: (force?: boolean) => void;
   technicianOptions: SdpNamedOption[];
   techniciansLoading?: boolean;
   statusOptions: SdpMultiFilterOption[];
@@ -454,6 +467,12 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   onResetReportFilters,
   onSyncFromQueueFilters,
   hasUnappliedChanges,
+  dateFacets = null,
+  dateFacetsLoading = false,
+  dateFacetsError = null,
+  isDateRangeFacetsApplied = false,
+  isDateRangeDirtySinceFacets = false,
+  onApplyDateRange,
   technicianOptions,
   techniciansLoading = false,
   statusOptions,
@@ -480,9 +499,29 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
   );
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Detailed Tickets Breakdown Table state (search, sorting on all 8 columns, pagination)
+  type TicketDetailSortKey =
+    | 'displayId'
+    | 'createdAtMs'
+    | 'resolvedAtMs'
+    | 'completedAtMs'
+    | 'spentTimeMs'
+    | 'onHoldTimeMs'
+    | 'technicianId'
+    | 'statusName';
+  const [ticketsTableSearch, setTicketsTableSearch] = useState('');
+  const [ticketsSortKey, setTicketsSortKey] = useState<TicketDetailSortKey>('createdAtMs');
+  const [ticketsSortDir, setTicketsSortDir] = useState<'asc' | 'desc'>('desc');
+  const [ticketsPageSize, setTicketsPageSize] = useState<number>(50);
+  const [ticketsPage, setTicketsPage] = useState<number>(1);
+
   useEffect(() => {
     setSurveyReportIdDraft(surveyQueryReportId);
   }, [surveyQueryReportId]);
+
+  useEffect(() => {
+    setTicketsPage(1);
+  }, [report?.generatedAt, ticketsTableSearch, ticketsSortKey, ticketsSortDir, ticketsPageSize]);
 
   useEffect(() => {
     if (!isExportMenuOpen) return;
@@ -532,20 +571,125 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
       {
         value: '__unassigned__',
         label: isEn ? 'Unassigned' : 'بدون کارشناس (Unassigned)',
+        count: dateFacets ? dateFacets.unassignedCount : undefined,
         muted: true,
       },
-      ...nonUnassignedTechs.map((t) => ({
-        value: t.name,
-        label: t.name,
-        subLabel:
-          t.department ||
-          t.supportGroups?.[0] ||
-          t.email ||
-          undefined,
-      })),
+      ...nonUnassignedTechs.map((t) => {
+        const unitPart = t.department || t.supportGroups?.[0] || t.email || '';
+        const formerTag = t.isFormerOrInactive
+          ? isEn
+            ? 'Former / Inactive'
+            : 'سابق / غیرفعال'
+          : '';
+        const subLabel = [formerTag, unitPart].filter(Boolean).join(' · ') || undefined;
+        return {
+          value: t.name,
+          label: t.name,
+          subLabel,
+          count: typeof t.count === 'number' ? t.count : undefined,
+        };
+      }),
     ];
     return opts;
-  }, [nonUnassignedTechs, isEn]);
+  }, [nonUnassignedTechs, isEn, dateFacets]);
+
+  const formerTechsCountInDateRange = useMemo(
+    () => nonUnassignedTechs.filter((t) => t.isFormerOrInactive).length,
+    [nonUnassignedTechs]
+  );
+
+  const formatDateTimeCell = (ms: number | null | undefined, fallbackDisplay?: string): string => {
+    if (ms && Number.isFinite(ms)) {
+      try {
+        return new Intl.DateTimeFormat(isEn ? 'en-GB' : 'fa-IR', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date(ms));
+      } catch {
+        return new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+      }
+    }
+    if (fallbackDisplay && fallbackDisplay.trim()) return fallbackDisplay.trim();
+    return '—';
+  };
+
+  const toggleTicketsSort = (key: TicketDetailSortKey) => {
+    if (ticketsSortKey === key) {
+      setTicketsSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setTicketsSortKey(key);
+      setTicketsSortDir(
+        key === 'technicianId' || key === 'statusName' ? 'asc' : 'desc'
+      );
+    }
+  };
+
+  const filteredAndSortedTicketRows: SdpReportTicketMetric[] = useMemo(() => {
+    const base = report?.ticketMetrics || [];
+    const q = ticketsTableSearch.trim().toLowerCase();
+    const filtered = q
+      ? base.filter((tk) => {
+          const hay = [
+            tk.displayId,
+            tk.id,
+            tk.subject,
+            tk.technicianId,
+            tk.technicianName,
+            tk.statusName,
+            tk.requesterName,
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
+      : base;
+
+    const dir = ticketsSortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      switch (ticketsSortKey) {
+        case 'displayId': {
+          const na = Number(a.displayId);
+          const nb = Number(b.displayId);
+          if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return (na - nb) * dir;
+          return a.displayId.localeCompare(b.displayId) * dir;
+        }
+        case 'createdAtMs':
+          return ((a.createdAtMs ?? -1) - (b.createdAtMs ?? -1)) * dir;
+        case 'resolvedAtMs':
+          return ((a.resolvedAtMs ?? -1) - (b.resolvedAtMs ?? -1)) * dir;
+        case 'completedAtMs':
+          return ((a.completedAtMs ?? -1) - (b.completedAtMs ?? -1)) * dir;
+        case 'spentTimeMs':
+          return ((a.spentTimeMs ?? 0) - (b.spentTimeMs ?? 0)) * dir;
+        case 'onHoldTimeMs':
+          return ((a.onHoldTimeMs ?? 0) - (b.onHoldTimeMs ?? 0)) * dir;
+        case 'technicianId': {
+          const ta = a.isUnassigned ? '' : a.technicianId || a.technicianName || '';
+          const tb = b.isUnassigned ? '' : b.technicianId || b.technicianName || '';
+          return ta.localeCompare(tb) * dir;
+        }
+        case 'statusName':
+          return (a.statusName || '').localeCompare(b.statusName || '') * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [report?.ticketMetrics, ticketsTableSearch, ticketsSortKey, ticketsSortDir]);
+
+  const totalTicketPages =
+    ticketsPageSize === -1
+      ? 1
+      : Math.max(1, Math.ceil(filteredAndSortedTicketRows.length / ticketsPageSize));
+  const safeTicketsPage = Math.min(ticketsPage, totalTicketPages);
+  const pagedTicketRows = useMemo(() => {
+    if (ticketsPageSize === -1) return filteredAndSortedTicketRows;
+    const start = (safeTicketsPage - 1) * ticketsPageSize;
+    return filteredAndSortedTicketRows.slice(start, start + ticketsPageSize);
+  }, [filteredAndSortedTicketRows, ticketsPageSize, safeTicketsPage]);
 
   const filteredQuickTechs = useMemo(() => {
     const q = techQuickSearch.trim().toLowerCase();
@@ -964,6 +1108,12 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                       labelEn: 'Top Time-Consuming Tickets',
                       count: report.topTimeConsumingTickets.length,
                     },
+                    {
+                      id: 'tickets_detail',
+                      labelFa: 'جدول جزئیات کامل تیکت‌ها (زمان ایجاد، رفع، تکمیل، صرف‌شده، توقف و کارشناس)',
+                      labelEn: 'Detailed Tickets Table (Created, Resolved, Completed, Spent, Hold, Tech ID & Status)',
+                      count: report.ticketMetrics.length,
+                    },
                   ];
 
                   const toggleExportSection = (sectionId: SdpReportExportSection) => {
@@ -1268,546 +1418,811 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
 
           {!isFiltersCollapsed && (
             <>
-
-          {/* Row 1: Time Range Controls, Scan Limit & ICT Headcount */}
-          <div className="flex flex-wrap items-end gap-3">
-            {/* Date Field Selector */}
-            <div className="space-y-1">
-              <div className="flex items-center gap-1 text-[11px] font-medium">
-                <span className={textMuted}>{isEn ? 'Date Basis' : 'مبنای تاریخ'}</span>
-                <FieldInfoTooltip
-                  title={isEn ? 'Date Basis' : 'مبنای محاسبه تاریخ'}
-                  whatIsIt={
-                    isEn
-                      ? 'Determines whether the time range filters tickets by Creation Time or Last Response Time.'
-                      : 'مشخص می‌کند بازه زمانی روی «تاریخ ایجاد تیکت» اعمال شود یا «تاریخ آخرین پاسخ».'
-                  }
-                  whyNeeded={
-                    isEn
-                      ? 'Important for measuring incoming demand (Created) vs recent activity (Last Response).'
-                      : 'برای تفکیک آمار تیکت‌های ورودی جدید از تیکت‌های فعال در یک بازه کاربرد دارد.'
-                  }
-                  example={isEn ? 'Created Time for monthly volume reports.' : 'تاریخ ایجاد برای گزارش حجم ماهانه.'}
-                  isEn={isEn}
-                  isLightMode={isLightMode}
-                />
-              </div>
-              <select
-                value={draftConfig.dateField}
-                onChange={(e) =>
-                  onChangeDraftConfig({
-                    dateField: e.target.value === 'lastResponse' ? 'lastResponse' : 'created',
-                  })
-                }
-                className={`px-2.5 py-2 rounded-lg text-xs font-medium ${inputCls}`}
-              >
-                <option value="created">{isEn ? 'Created Date' : 'تاریخ ایجاد تیکت'}</option>
-                <option value="lastResponse">{isEn ? 'Last Response Date' : 'تاریخ آخرین پاسخ'}</option>
-              </select>
-            </div>
-
-            {/* Date Range Preset Selector */}
-            <div className="space-y-1">
-              <div className="flex items-center gap-1 text-[11px] font-medium">
-                <span className={textMuted}>{isEn ? 'Time Range' : 'بازه زمانی گزارش'}</span>
-              </div>
+              {/* STEP 1: Date Range Selection + Explicit Apply Button to Load Historical Technicians & Filters */}
               <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
-                  draftConfig.dateRangePreset !== 'all'
-                    ? isLightMode
-                      ? 'bg-teal-50/70 border-teal-400'
-                      : 'bg-teal-950/30 border-teal-500/45'
-                    : isLightMode
-                    ? 'bg-white border-slate-300'
-                    : 'bg-slate-950 border-slate-700'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                <select
-                  value={draftConfig.dateRangePreset}
-                  onChange={(e) =>
-                    onChangeDraftConfig({
-                      dateRangePreset: e.target.value as ManageEngineSdpDateRangePreset,
-                    })
-                  }
-                  className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
-                    isLightMode ? 'text-slate-900' : 'text-slate-100'
-                  }`}
-                >
-                  <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'All Dates (Recent Window)' : 'همه تاریخ‌ها (پنجره اخیر)'}
-                  </option>
-                  <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Today' : 'امروز'}
-                  </option>
-                  <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Yesterday' : 'دیروز'}
-                  </option>
-                  <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
-                  </option>
-                  <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
-                  </option>
-                  <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
-                  </option>
-                  <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
-                  </option>
-                  <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
-                  </option>
-                  <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
-                  </option>
-                  <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
-                  </option>
-                  <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
-                  </option>
-                  <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
-                  </option>
-                  <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
-                    {isEn ? 'Custom Date Range' : 'بازه تاریخ دلخواه'}
-                  </option>
-                </select>
-              </div>
-            </div>
-
-            {draftConfig.dateRangePreset === 'custom' && (
-              <>
-                <div className="space-y-1">
-                  <div className={`text-[11px] font-medium ${textMuted}`}>
-                    {isEn ? 'From Date' : 'از تاریخ'}
-                  </div>
-                  <input
-                    type="date"
-                    value={draftConfig.dateFrom}
-                    onChange={(e) => onChangeDraftConfig({ dateFrom: e.target.value })}
-                    className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className={`text-[11px] font-medium ${textMuted}`}>
-                    {isEn ? 'To Date' : 'تا تاریخ'}
-                  </div>
-                  <input
-                    type="date"
-                    value={draftConfig.dateTo}
-                    onChange={(e) => onChangeDraftConfig({ dateTo: e.target.value })}
-                    className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
-                  />
-                </div>
-              </>
-            )}
-
-            {/* Scan Limit (shown when all dates) */}
-            {draftConfig.dateRangePreset === 'all' ? (
-              <div className="space-y-1">
-                <div className={`text-[11px] font-medium ${textMuted}`}>
-                  {isEn ? 'Scan Scope (All Dates)' : 'تعداد بررسی (بدون بازه تاریخ)'}
-                </div>
-                <select
-                  value={draftConfig.maxScanTickets}
-                  onChange={(e) =>
-                    onChangeDraftConfig({ maxScanTickets: Number(e.target.value) })
-                  }
-                  className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
-                >
-                  <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
-                  <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
-                  <option value={-1}>{isEn ? 'All Tickets (Full DB)' : 'همه تیکت‌ها (کامل)'}</option>
-                </select>
-              </div>
-            ) : (
-              <div
-                className={`px-3 py-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
+                className={`rounded-xl border p-3 sm:p-3.5 space-y-3 ${
                   isLightMode
-                    ? 'bg-teal-50 border-teal-200 text-teal-800'
-                    : 'bg-teal-950/35 border-teal-500/35 text-teal-300'
+                    ? 'bg-white border-slate-200/90'
+                    : 'bg-slate-900/70 border-slate-800'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {isEn
-                    ? 'Full Date Window (All matching tickets)'
-                    : 'کل بازه انتخابی (بدون محدودیت تعداد اخیر)'}
-                </span>
-              </div>
-            )}
-
-            {/* ICT Staff Headcount Per-Capita */}
-            <div className="space-y-1">
-              <div className="flex items-center gap-1 text-[11px] font-medium">
-                <label className={textMuted} htmlFor="sdp-ict-headcount">
-                  {isEn ? 'ICT Staff Count' : 'نفرات ICT (سرانه)'}
-                </label>
-                <FieldInfoTooltip
-                  title={isEn ? 'ICT Staff Count Override' : 'تعداد نفرات ICT برای سرانه'}
-                  whatIsIt={
-                    isEn
-                      ? 'Overrides the denominator used to calculate Per-Capita tickets per technician.'
-                      : 'تعداد نفرات تیم فناوری اطلاعات جهت محاسبه سرانه تیکت به ازای هر کارشناس.'
-                  }
-                  whyNeeded={
-                    isEn
-                      ? 'If some accounts in SDP are inactive or bot accounts, enter active team headcount.'
-                      : 'در صورت وجود اکانت‌های سیستمی یا غیرفعال، می‌توانید تعداد واقعی کارشناسان را وارد کنید.'
-                  }
-                  example={isEn ? 'Leave empty for automatic headcount.' : 'خالی بگذارید تا خودکار محاسبه شود.'}
-                  isEn={isEn}
-                  isLightMode={isLightMode}
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="sdp-ict-headcount"
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={draftConfig.ictHeadcountOverride ?? ''}
-                  placeholder={String(report?.ictStaffHeadcount ?? 1)}
-                  onChange={(e) => {
-                    const raw = e.target.value.trim();
-                    if (!raw) {
-                      onChangeDraftConfig({ ictHeadcountOverride: null });
-                      return;
-                    }
-                    const n = Number(raw);
-                    if (Number.isFinite(n) && n >= 1) {
-                      onChangeDraftConfig({ ictHeadcountOverride: Math.round(n) });
-                    }
-                  }}
-                  className={`w-20 px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
-                />
-                {draftConfig.ictHeadcountOverride !== null && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeDraftConfig({ ictHeadcountOverride: null })}
-                    className={`text-[11px] hover:underline cursor-pointer ${textMuted}`}
-                  >
-                    {isEn ? 'Auto' : 'خودکار'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {isCustomDatesMissing && (
-            <div className="flex items-center gap-2 text-[11px] text-amber-500 font-medium">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isEn
-                  ? 'Please select at least From Date or To Date for a custom date range.'
-                  : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از فیلدهای «از تاریخ» یا «تا تاریخ» را مشخص کنید.'}
-              </span>
-            </div>
-          )}
-
-          {/* Row 2: Search + Multi-Users (Technicians & Requesters) + Ticket Attribute Dropdowns */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search
-                className={`w-3.5 h-3.5 text-slate-400 absolute top-2.5 ${
-                  isEn ? 'left-3' : 'right-3'
-                }`}
-              />
-              <input
-                type="text"
-                value={draftConfig.search}
-                onChange={(e) => onChangeDraftConfig({ search: e.target.value })}
-                placeholder={
-                  isEn
-                    ? 'Search ticket #, subject, requester, technician...'
-                    : 'جستجوی شماره تیکت، موضوع، درخواست‌کننده یا کارشناس...'
-                }
-                className={`w-full py-2 rounded-lg text-xs ${
-                  isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'
-                } ${inputCls}`}
-              />
-            </div>
-
-            <ManageEngineSdpMultiFilterDropdown
-              label={isEn ? 'Technicians (ICT)' : 'کارشناسان ICT'}
-              selectedValues={draftConfig.technicians}
-              options={reportTechDropdownOptions}
-              onChange={(next) => onChangeDraftConfig({ technicians: next })}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              searchable
-              loading={techniciansLoading && nonUnassignedTechs.length === 0}
-            />
-
-            <ManageEngineSdpMultiFilterDropdown
-              label={isEn ? 'Requesters (Users)' : 'درخواست‌کنندگان (کاربران)'}
-              selectedValues={draftConfig.requesters}
-              options={requesterOptions}
-              onChange={(next) => onChangeDraftConfig({ requesters: next })}
-              isLightMode={isLightMode}
-              isEn={isEn}
-              searchable
-              loading={requestersLoading}
-            />
-
-            <ManageEngineSdpMultiFilterDropdown
-              label={isEn ? 'Status' : 'وضعیت'}
-              selectedValues={draftConfig.statuses}
-              options={statusOptions}
-              onChange={(next) => onChangeDraftConfig({ statuses: next })}
-              isLightMode={isLightMode}
-              isEn={isEn}
-            />
-
-            <ManageEngineSdpMultiFilterDropdown
-              label={isEn ? 'Priority' : 'اولویت'}
-              selectedValues={draftConfig.priorities}
-              options={priorityOptions}
-              onChange={(next) => onChangeDraftConfig({ priorities: next })}
-              isLightMode={isLightMode}
-              isEn={isEn}
-            />
-
-            {groupOptions.length > 0 && (
-              <ManageEngineSdpMultiFilterDropdown
-                label={isEn ? 'Support Group' : 'گروه پشتیبانی'}
-                selectedValues={draftConfig.groups}
-                options={groupOptions}
-                onChange={(next) => onChangeDraftConfig({ groups: next })}
-                isLightMode={isLightMode}
-                isEn={isEn}
-                searchable
-              />
-            )}
-          </div>
-
-          {/* Row 3: Quick Boolean Filters */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onChangeDraftConfig({ hideClosed: !draftConfig.hideClosed })}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                draftConfig.hideClosed
-                  ? 'bg-teal-600 text-white border-teal-600'
-                  : isLightMode
-                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {isEn ? 'Hide Closed / Resolved' : 'مخفی کردن بسته‌شده‌ها'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeDraftConfig({ overdueOnly: !draftConfig.overdueOnly })}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                draftConfig.overdueOnly
-                  ? 'bg-rose-600 text-white border-rose-600'
-                  : isLightMode
-                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {isEn ? 'SLA Overdue Only' : 'فقط دارای تاخیر SLA'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeDraftConfig({ unassignedOnly: !draftConfig.unassignedOnly })}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                draftConfig.unassignedOnly
-                  ? 'bg-amber-600 text-white border-amber-600'
-                  : isLightMode
-                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {isEn ? 'Unassigned Only' : 'فقط بدون کارشناس'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeDraftConfig({ unansweredOnly: !draftConfig.unansweredOnly })}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                draftConfig.unansweredOnly
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : isLightMode
-                  ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {isEn ? 'Awaiting First Reply' : 'در انتظار اولین پاسخ'}
-            </button>
-          </div>
-
-          {/* Row 4: Clean Symmetrical Multi-Technician Checklist Grid */}
-          {(nonUnassignedTechs.length > 0 || techniciansLoading) && (
-            <div
-              className={`rounded-xl border p-3 sm:p-3.5 space-y-3 ${
-                isLightMode
-                  ? 'bg-white border-slate-200/90'
-                  : 'bg-slate-900/70 border-slate-800'
-              }`}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
-                  <div className="flex items-center gap-2">
-                    <Users className="w-4 h-4 text-teal-500 shrink-0" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-600 text-white text-[11px] font-bold shrink-0">
+                      {isEn ? '1' : '۱'}
+                    </span>
                     <span className={`font-bold ${textPrimary}`}>
                       {isEn
-                        ? 'ICT Technicians Directory (Select 1 or more)'
-                        : 'انتخاب کارشناسان ICT با تیک (یک یا چند کارشناس را تیک بزنید)'}
+                        ? 'Step 1: Select Date Range & Load Available Technicians / Filters'
+                        : 'مرحله ۱: تعیین بازه زمانی و بارگذاری کارشناسان و فیلترهای همان بازه'}
                     </span>
                   </div>
-                  <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
-                    {isEn ? 'Selected:' : 'منتخب:'}{' '}
-                    <strong className={textPrimary}>
-                      {fmt(draftConfig.technicians.filter((x) => x !== '__unassigned__').length)}
-                    </strong>{' '}
-                    / {fmt(nonUnassignedTechs.length)}
-                  </span>
-                  {techniciansLoading && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-teal-500">
-                      <Loader2 className="w-3 h-3 animate-spin" />
+                  {isDateRangeFacetsApplied && dateFacets && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                        isLightMode
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        {isEn ? 'Syncing all SDP technicians...' : 'در حال دریافت لیست کامل کارشناسان...'}
+                        {isEn
+                          ? `${fmt(dateFacets.inRangeCount)} tickets · ${fmt(dateFacets.technicians.length)} technicians${
+                              formerTechsCountInDateRange > 0
+                                ? ` (${fmt(formerTechsCountInDateRange)} former/inactive)`
+                                : ''
+                            }`
+                          : `${fmt(dateFacets.inRangeCount)} تیکت · ${fmt(dateFacets.technicians.length)} کارشناس${
+                              formerTechsCountInDateRange > 0
+                                ? ` (شامل ${fmt(formerTechsCountInDateRange)} کارشناس سابق/غیرفعال)`
+                                : ''
+                            }`}
                       </span>
                     </span>
                   )}
-                  <div className="flex items-center gap-2.5">
-                    {nonUnassignedTechs.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const visibleNames = filteredQuickTechs.map((t) => t.name);
-                          const merged = Array.from(
-                            new Set([...draftConfig.technicians, ...visibleNames])
-                          );
-                          onChangeDraftConfig({ technicians: merged });
-                        }}
-                        className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
-                      >
-                        {techQuickSearch.trim()
-                          ? isEn
-                            ? `Select Filtered (${filteredQuickTechs.length})`
-                            : `انتخاب همه فیلترشده‌ها (${fmt(filteredQuickTechs.length)})`
-                          : isEn
-                          ? 'Select All'
-                          : 'انتخاب همه'}
-                      </button>
-                    )}
-                    {draftConfig.technicians.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onChangeDraftConfig({ technicians: [] })}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{isEn ? 'Clear Selection' : 'حذف تیک‌ها'}</span>
-                      </button>
-                    )}
-                  </div>
                 </div>
 
-                <div className="relative w-full sm:w-64 shrink-0">
-                  <Search
-                    className={`w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 ${
-                      isEn ? 'left-2.5' : 'right-2.5'
-                    }`}
-                  />
-                  <input
-                    type="text"
-                    value={techQuickSearch}
-                    onChange={(e) => setTechQuickSearch(e.target.value)}
-                    placeholder={
-                      isEn ? 'Search technician or unit...' : 'جستجوی نام یا واحد کارشناس...'
-                    }
-                    className={`w-full py-1.5 rounded-lg text-xs ${
-                      isEn ? 'pl-8 pr-7' : 'pr-8 pl-7'
-                    } ${inputCls}`}
-                  />
-                  {techQuickSearch && (
+                {/* Row 1: Time Range Controls + Apply Date Range Button */}
+                <div className="flex flex-wrap items-end gap-3">
+                  {/* Date Field Selector */}
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1 text-[11px] font-medium">
+                      <span className={textMuted}>{isEn ? 'Date Basis' : 'مبنای تاریخ'}</span>
+                      <FieldInfoTooltip
+                        title={isEn ? 'Date Basis' : 'مبنای محاسبه تاریخ'}
+                        whatIsIt={
+                          isEn
+                            ? 'Determines whether the time range filters tickets by Creation Time or Last Response Time.'
+                            : 'مشخص می‌کند بازه زمانی روی «تاریخ ایجاد تیکت» اعمال شود یا «تاریخ آخرین پاسخ».'
+                        }
+                        whyNeeded={
+                          isEn
+                            ? 'Important for measuring incoming demand (Created) vs recent activity (Last Response).'
+                            : 'برای تفکیک آمار تیکت‌های ورودی جدید از تیکت‌های فعال در یک بازه کاربرد دارد.'
+                        }
+                        example={isEn ? 'Created Time for monthly volume reports.' : 'تاریخ ایجاد برای گزارش حجم ماهانه.'}
+                        isEn={isEn}
+                        isLightMode={isLightMode}
+                      />
+                    </div>
+                    <select
+                      value={draftConfig.dateField}
+                      onChange={(e) =>
+                        onChangeDraftConfig({
+                          dateField: e.target.value === 'lastResponse' ? 'lastResponse' : 'created',
+                        })
+                      }
+                      className={`px-2.5 py-2 rounded-lg text-xs font-medium ${inputCls}`}
+                    >
+                      <option value="created">{isEn ? 'Created Date' : 'تاریخ ایجاد تیکت'}</option>
+                      <option value="lastResponse">{isEn ? 'Last Response Date' : 'تاریخ آخرین پاسخ'}</option>
+                    </select>
+                  </div>
+
+                  {/* Date Range Preset Selector */}
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1 text-[11px] font-medium">
+                      <span className={textMuted}>{isEn ? 'Time Range' : 'بازه زمانی گزارش'}</span>
+                    </div>
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                        draftConfig.dateRangePreset !== 'all'
+                          ? isLightMode
+                            ? 'bg-teal-50/70 border-teal-400'
+                            : 'bg-teal-950/30 border-teal-500/45'
+                          : isLightMode
+                          ? 'bg-white border-slate-300'
+                          : 'bg-slate-950 border-slate-700'
+                      }`}
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                      <select
+                        value={draftConfig.dateRangePreset}
+                        onChange={(e) =>
+                          onChangeDraftConfig({
+                            dateRangePreset: e.target.value as ManageEngineSdpDateRangePreset,
+                          })
+                        }
+                        className={`bg-transparent text-xs font-medium outline-none cursor-pointer ${
+                          isLightMode ? 'text-slate-900' : 'text-slate-100'
+                        }`}
+                      >
+                        <option value="all" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'All Dates (Recent Window)' : 'همه تاریخ‌ها (پنجره اخیر)'}
+                        </option>
+                        <option value="today" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Today' : 'امروز'}
+                        </option>
+                        <option value="yesterday" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Yesterday' : 'دیروز'}
+                        </option>
+                        <option value="7d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 7 Days' : '۷ روز گذشته'}
+                        </option>
+                        <option value="14d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 14 Days' : '۱۴ روز گذشته'}
+                        </option>
+                        <option value="30d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 1 Month (30d)' : '۱ ماه گذشته'}
+                        </option>
+                        <option value="60d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 2 Months (60d)' : '۲ ماه گذشته'}
+                        </option>
+                        <option value="90d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 3 Months (90d)' : '۳ ماه گذشته'}
+                        </option>
+                        <option value="180d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 6 Months (180d)' : '۶ ماه گذشته'}
+                        </option>
+                        <option value="270d" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 9 Months (270d)' : '۹ ماه گذشته'}
+                        </option>
+                        <option value="1y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 1 Year' : '۱ سال گذشته'}
+                        </option>
+                        <option value="2y" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Last 2 Years' : '۲ سال گذشته'}
+                        </option>
+                        <option value="custom" className={isLightMode ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'}>
+                          {isEn ? 'Custom Date Range' : 'بازه تاریخ دلخواه'}
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {draftConfig.dateRangePreset === 'custom' && (
+                    <>
+                      <div className="space-y-1">
+                        <div className={`text-[11px] font-medium ${textMuted}`}>
+                          {isEn ? 'From Date' : 'از تاریخ'}
+                        </div>
+                        <input
+                          type="date"
+                          value={draftConfig.dateFrom}
+                          onChange={(e) => onChangeDraftConfig({ dateFrom: e.target.value })}
+                          className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className={`text-[11px] font-medium ${textMuted}`}>
+                          {isEn ? 'To Date' : 'تا تاریخ'}
+                        </div>
+                        <input
+                          type="date"
+                          value={draftConfig.dateTo}
+                          onChange={(e) => onChangeDraftConfig({ dateTo: e.target.value })}
+                          className={`px-2.5 py-2 rounded-lg text-xs font-mono ${inputCls}`}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {/* Scan Limit (shown when all dates) */}
+                  {draftConfig.dateRangePreset === 'all' ? (
+                    <div className="space-y-1">
+                      <div className={`text-[11px] font-medium ${textMuted}`}>
+                        {isEn ? 'Scan Scope (All Dates)' : 'تعداد بررسی (بدون بازه تاریخ)'}
+                      </div>
+                      <select
+                        value={draftConfig.maxScanTickets}
+                        onChange={(e) =>
+                          onChangeDraftConfig({ maxScanTickets: Number(e.target.value) })
+                        }
+                        className={`px-2.5 py-2 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                      >
+                        <option value={500}>{isEn ? 'Latest 500' : '۵۰۰ تیکت اخیر'}</option>
+                        <option value={1000}>{isEn ? 'Latest 1,000' : '۱٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={2000}>{isEn ? 'Latest 2,000' : '۲٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={5000}>{isEn ? 'Latest 5,000' : '۵٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={10000}>{isEn ? 'Latest 10,000' : '۱۰٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={20000}>{isEn ? 'Latest 20,000' : '۲۰٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={100000}>{isEn ? 'Latest 100,000' : '۱۰۰٬۰۰۰ تیکت اخیر'}</option>
+                        <option value={-1}>{isEn ? 'All Tickets (Full DB)' : 'همه تیکت‌ها (کامل)'}</option>
+                      </select>
+                    </div>
+                  ) : (
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
+                        isLightMode
+                          ? 'bg-teal-50 border-teal-200 text-teal-800'
+                          : 'bg-teal-950/35 border-teal-500/35 text-teal-300'
+                      }`}
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'Full Date Window (All matching tickets)'
+                          : 'کل بازه انتخابی (بدون محدودیت تعداد اخیر)'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Apply Date Range & Load Technicians/Filters Button */}
+                  {onApplyDateRange && (
                     <button
                       type="button"
-                      onClick={() => setTechQuickSearch('')}
-                      aria-label={isEn ? 'Clear search' : 'پاک کردن'}
-                      className={`absolute top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/15 cursor-pointer ${
-                        isEn ? 'right-2' : 'left-2'
-                      } ${textMuted}`}
+                      onClick={() => onApplyDateRange(false)}
+                      disabled={dateFacetsLoading || isCustomDatesMissing}
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                        isDateRangeDirtySinceFacets
+                          ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                          : isDateRangeFacetsApplied
+                          ? isLightMode
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          : 'bg-teal-600 hover:bg-teal-500 text-white'
+                      }`}
                     >
-                      <X className="w-3 h-3" />
+                      {dateFacetsLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : isDateRangeFacetsApplied ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Filter className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {dateFacetsLoading
+                          ? isEn
+                            ? 'Loading Technicians & Filters...'
+                            : 'در حال بارگذاری کارشناسان و فیلترهای بازه...'
+                          : isDateRangeDirtySinceFacets
+                          ? isEn
+                            ? 'Apply New Date Range & Reload Filters'
+                            : 'اعمال بازه جدید و بروزرسانی کارشناسان و فیلترها'
+                          : isDateRangeFacetsApplied
+                          ? isEn
+                            ? 'Date Range Applied (Reload Filters)'
+                            : 'بازه زمانی اعمال شد (بارگذاری مجدد)'
+                          : isEn
+                          ? 'Apply Date Range & Load Technicians / Filters'
+                          : 'اعمال بازه زمانی و بارگذاری کارشناسان و فیلترها'}
+                      </span>
                     </button>
                   )}
                 </div>
+
+                {isCustomDatesMissing && (
+                  <div className="flex items-center gap-2 text-[11px] text-amber-500 font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Please select at least From Date or To Date for a custom date range.'
+                        : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از فیلدهای «از تاریخ» یا «تا تاریخ» را مشخص کنید.'}
+                    </span>
+                  </div>
+                )}
+
+                {dateFacetsError && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 flex items-center gap-2 text-xs ${
+                      isLightMode
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    <span>{dateFacetsError}</span>
+                  </div>
+                )}
               </div>
 
-              {filteredQuickTechs.length === 0 && !techniciansLoading ? (
-                <div className={`text-xs py-4 text-center ${textMuted}`}>
-                  {isEn ? 'No technician matches your search.' : 'کارشناسی با این عبارت یافت نشد.'}
+              {/* STEP 2: Technicians & Remaining Filters Populated From Applied Date Range */}
+              <div
+                className={`rounded-xl border p-3 sm:p-3.5 space-y-3 ${
+                  isLightMode
+                    ? 'bg-white border-slate-200/90'
+                    : 'bg-slate-900/70 border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span
+                      className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[11px] font-bold shrink-0 ${
+                        isDateRangeFacetsApplied
+                          ? 'bg-teal-600 text-white'
+                          : isLightMode
+                          ? 'bg-slate-200 text-slate-600'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {isEn ? '2' : '۲'}
+                    </span>
+                    <span className={`font-bold ${textPrimary}`}>
+                      {isEn
+                        ? 'Step 2: Select Technicians & Remaining Report Filters'
+                        : 'مرحله ۲: انتخاب کارشناسان و سایر فیلترهای گزارش'}
+                    </span>
+                  </div>
+                  {dateFacets && (
+                    <span className={`text-[11px] ${textMuted}`}>
+                      {isEn
+                        ? 'Options below reflect every technician (including former/inactive staff) and attribute found in the applied date range.'
+                        : 'لیست کارشناسان (شامل کارشناسان سابق/غیرفعال) و فیلترهای زیر دقیقاً بر اساس تیکت‌های موجود در بازه اعمال‌شده هستند.'}
+                    </span>
+                  )}
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 max-h-60 overflow-y-auto pe-1 custom-scrollbar">
-                  {filteredQuickTechs.map((t) => {
-                    const active = draftConfig.technicians.includes(t.name);
-                    const subUnit = t.department || t.supportGroups?.[0] || '';
-                    return (
+
+                {/* Prompt user to apply Step 1 date range first before choosing historical technicians/filters */}
+                {!dateFacets ? (
+                  <div
+                    className={`rounded-xl border border-dashed px-4 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                      isLightMode
+                        ? 'bg-slate-50/90 border-slate-300 text-slate-700'
+                        : 'bg-slate-950/50 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                      <Calendar className="w-4 h-4 text-teal-500 shrink-0 mt-0.5" />
+                      <div>
+                        <div className={`font-bold ${textPrimary}`}>
+                          {isEn
+                            ? 'Apply a date range in Step 1 first to load historical technicians & filters'
+                            : 'ابتدا بازه زمانی مرحله ۱ را اعمال کنید تا کارشناسان و فیلترهای همان تاریخ بارگذاری شوند'}
+                        </div>
+                        <p className={`text-[11px] mt-0.5 ${textMuted}`}>
+                          {isEn
+                            ? 'Historical windows may include former or inactive technicians who are no longer in the current active directory. Applying the date range scans tickets in that window and populates all matching technicians, requesters, statuses, priorities, and groups.'
+                            : 'ممکن است در بازه تاریخ انتخابی شما، کارشناسانی فعالیت داشته باشند که اکنون دیگر در سیستم فعال نباشند. با زدن دکمه اعمال بازه زمانی، تمام کارشناسان و فیلترهای واقعی موجود در آن بازه به‌صورت دقیق نمایش داده می‌شوند.'}
+                        </p>
+                      </div>
+                    </div>
+                    {onApplyDateRange && (
                       <button
-                        key={t.id || t.name}
                         type="button"
-                        onClick={() => toggleDraftTechnician(t.name)}
-                        aria-pressed={active}
-                        title={[t.name, subUnit, t.email].filter(Boolean).join(' · ')}
-                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-start transition cursor-pointer min-w-0 ${
-                          active
-                            ? isLightMode
-                              ? 'bg-teal-50/90 text-teal-900 border-teal-500 shadow-2xs'
-                              : 'bg-teal-500/15 text-teal-100 border-teal-500/80'
-                            : isLightMode
-                            ? 'bg-slate-50/60 border-slate-200 text-slate-700 hover:bg-white hover:border-teal-400'
-                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-teal-500/50'
+                        onClick={() => onApplyDateRange(false)}
+                        disabled={dateFacetsLoading || isCustomDatesMissing}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {dateFacetsLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Filter className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {dateFacetsLoading
+                            ? isEn
+                              ? 'Loading...'
+                              : 'در حال بارگذاری...'
+                            : isEn
+                            ? 'Apply Selected Date Range Now'
+                            : 'اعمال بازه انتخابی و نمایش فیلترها'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {isDateRangeDirtySinceFacets && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          isLightMode
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
                         }`}
                       >
-                        <span
-                          className={`w-4 h-4 rounded-sm border flex items-center justify-center shrink-0 transition ${
-                            active
-                              ? 'bg-teal-600 border-teal-600 text-white'
-                              : isLightMode
-                              ? 'border-slate-300 bg-white'
-                              : 'border-slate-600 bg-slate-900'
-                          }`}
-                        >
-                          {active && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold truncate">{t.name}</div>
-                          {subUnit && (
-                            <div
-                              className={`text-[10.5px] truncate mt-0.5 ${
-                                active
-                                  ? isLightMode
-                                    ? 'text-teal-700'
-                                    : 'text-teal-300/85'
-                                  : textMuted
-                              }`}
-                            >
-                              {subUnit}
-                            </div>
-                          )}
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>
+                            {isEn
+                              ? 'You changed the date range in Step 1. Click "Apply New Date Range" to refresh the list of technicians and filters for the new period.'
+                              : 'بازه زمانی در مرحله ۱ تغییر کرده است؛ برای بارگذاری کارشناسان و فیلترهای بازه جدید، دکمه اعمال بازه جدید را بزنید.'}
+                          </span>
                         </div>
+                        {onApplyDateRange && (
+                          <button
+                            type="button"
+                            onClick={() => onApplyDateRange(false)}
+                            disabled={dateFacetsLoading || isCustomDatesMissing}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {dateFacetsLoading ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Filter className="w-3 h-3" />
+                            )}
+                            <span>{isEn ? 'Apply New Range' : 'اعمال بازه جدید'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Row 2: Search + Multi-Users (Technicians & Requesters) + Ticket Attribute Dropdowns + ICT Staff Count */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="relative flex-1 min-w-[220px]">
+                        <Search
+                          className={`w-3.5 h-3.5 text-slate-400 absolute top-2.5 ${
+                            isEn ? 'left-3' : 'right-3'
+                          }`}
+                        />
+                        <input
+                          type="text"
+                          value={draftConfig.search}
+                          onChange={(e) => onChangeDraftConfig({ search: e.target.value })}
+                          placeholder={
+                            isEn
+                              ? 'Search ticket #, subject, requester, technician...'
+                              : 'جستجوی شماره تیکت، موضوع، درخواست‌کننده یا کارشناس...'
+                          }
+                          className={`w-full py-2 rounded-lg text-xs ${
+                            isEn ? 'pl-8 pr-3' : 'pr-8 pl-3'
+                          } ${inputCls}`}
+                        />
+                      </div>
+
+                      <ManageEngineSdpMultiFilterDropdown
+                        label={isEn ? 'Technicians (ICT)' : 'کارشناسان ICT'}
+                        selectedValues={draftConfig.technicians}
+                        options={reportTechDropdownOptions}
+                        onChange={(next) => onChangeDraftConfig({ technicians: next })}
+                        isLightMode={isLightMode}
+                        isEn={isEn}
+                        searchable
+                        loading={dateFacetsLoading}
+                      />
+
+                      <ManageEngineSdpMultiFilterDropdown
+                        label={isEn ? 'Requesters (Users)' : 'درخواست‌کنندگان (کاربران)'}
+                        selectedValues={draftConfig.requesters}
+                        options={requesterOptions}
+                        onChange={(next) => onChangeDraftConfig({ requesters: next })}
+                        isLightMode={isLightMode}
+                        isEn={isEn}
+                        searchable
+                        loading={dateFacetsLoading}
+                      />
+
+                      <ManageEngineSdpMultiFilterDropdown
+                        label={isEn ? 'Status' : 'وضعیت'}
+                        selectedValues={draftConfig.statuses}
+                        options={statusOptions}
+                        onChange={(next) => onChangeDraftConfig({ statuses: next })}
+                        isLightMode={isLightMode}
+                        isEn={isEn}
+                      />
+
+                      <ManageEngineSdpMultiFilterDropdown
+                        label={isEn ? 'Priority' : 'اولویت'}
+                        selectedValues={draftConfig.priorities}
+                        options={priorityOptions}
+                        onChange={(next) => onChangeDraftConfig({ priorities: next })}
+                        isLightMode={isLightMode}
+                        isEn={isEn}
+                      />
+
+                      {groupOptions.length > 0 && (
+                        <ManageEngineSdpMultiFilterDropdown
+                          label={isEn ? 'Support Group' : 'گروه پشتیبانی'}
+                          selectedValues={draftConfig.groups}
+                          options={groupOptions}
+                          onChange={(next) => onChangeDraftConfig({ groups: next })}
+                          isLightMode={isLightMode}
+                          isEn={isEn}
+                          searchable
+                        />
+                      )}
+
+                      {/* ICT Staff Headcount Per-Capita */}
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          className={`text-[11px] font-medium whitespace-nowrap ${textMuted}`}
+                          htmlFor="sdp-ict-headcount"
+                        >
+                          {isEn ? 'ICT Staff:' : 'نفرات ICT:'}
+                        </label>
+                        <input
+                          id="sdp-ict-headcount"
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={draftConfig.ictHeadcountOverride ?? ''}
+                          placeholder={String(
+                            report?.ictStaffHeadcount ?? Math.max(1, nonUnassignedTechs.length)
+                          )}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            if (!raw) {
+                              onChangeDraftConfig({ ictHeadcountOverride: null });
+                              return;
+                            }
+                            const n = Number(raw);
+                            if (Number.isFinite(n) && n >= 1) {
+                              onChangeDraftConfig({ ictHeadcountOverride: Math.round(n) });
+                            }
+                          }}
+                          className={`w-18 px-2 py-1.5 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                        />
+                        {draftConfig.ictHeadcountOverride !== null && (
+                          <button
+                            type="button"
+                            onClick={() => onChangeDraftConfig({ ictHeadcountOverride: null })}
+                            className={`text-[11px] hover:underline cursor-pointer ${textMuted}`}
+                          >
+                            {isEn ? 'Auto' : 'خودکار'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Row 3: Quick Boolean Filters */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onChangeDraftConfig({ hideClosed: !draftConfig.hideClosed })}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          draftConfig.hideClosed
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {isEn ? 'Hide Closed / Resolved' : 'مخفی کردن بسته‌شده‌ها'}
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+
+                      <button
+                        type="button"
+                        onClick={() => onChangeDraftConfig({ overdueOnly: !draftConfig.overdueOnly })}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          draftConfig.overdueOnly
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {isEn ? 'SLA Overdue Only' : 'فقط دارای تاخیر SLA'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeDraftConfig({ unassignedOnly: !draftConfig.unassignedOnly })
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          draftConfig.unassignedOnly
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {isEn ? 'Unassigned Only' : 'فقط بدون کارشناس'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeDraftConfig({ unansweredOnly: !draftConfig.unansweredOnly })
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          draftConfig.unansweredOnly
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : isLightMode
+                            ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {isEn ? 'Awaiting First Reply' : 'در انتظار اولین پاسخ'}
+                      </button>
+                    </div>
+
+                    {/* Row 4: Clean Symmetrical Multi-Technician Checklist Grid (Date-Range Aware) */}
+                    {(nonUnassignedTechs.length > 0 || dateFacetsLoading) && (
+                      <div
+                        className={`rounded-xl border p-3 sm:p-3.5 space-y-3 ${
+                          isLightMode
+                            ? 'bg-slate-50/70 border-slate-200/90'
+                            : 'bg-slate-950/60 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Users className="w-4 h-4 text-teal-500 shrink-0" />
+                              <span className={`font-bold ${textPrimary}`}>
+                                {isEn
+                                  ? 'Technicians Active in Selected Date Range (Select 1 or more)'
+                                  : 'کارشناسان حاضر در بازه انتخابی (یک یا چند کارشناس را تیک بزنید)'}
+                              </span>
+                            </div>
+                            <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                              {isEn ? 'Selected:' : 'منتخب:'}{' '}
+                              <strong className={textPrimary}>
+                                {fmt(
+                                  draftConfig.technicians.filter((x) => x !== '__unassigned__')
+                                    .length
+                                )}
+                              </strong>{' '}
+                              / {fmt(nonUnassignedTechs.length)}
+                            </span>
+                            {dateFacetsLoading && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-teal-500">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>
+                                  {isEn
+                                    ? 'Scanning date-range technicians...'
+                                    : 'در حال بارگذاری کارشناسان بازه...'}
+                                </span>
+                              </span>
+                            )}
+                            <div className="flex items-center gap-2.5">
+                              {nonUnassignedTechs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const visibleNames = filteredQuickTechs.map((t) => t.name);
+                                    const merged = Array.from(
+                                      new Set([...draftConfig.technicians, ...visibleNames])
+                                    );
+                                    onChangeDraftConfig({ technicians: merged });
+                                  }}
+                                  className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                                >
+                                  {techQuickSearch.trim()
+                                    ? isEn
+                                      ? `Select Filtered (${filteredQuickTechs.length})`
+                                      : `انتخاب همه فیلترشده‌ها (${fmt(filteredQuickTechs.length)})`
+                                    : isEn
+                                    ? 'Select All'
+                                    : 'انتخاب همه'}
+                                </button>
+                              )}
+                              {draftConfig.technicians.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeDraftConfig({ technicians: [] })}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{isEn ? 'Clear Selection' : 'حذف تیک‌ها'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="relative w-full sm:w-64 shrink-0">
+                            <Search
+                              className={`w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 ${
+                                isEn ? 'left-2.5' : 'right-2.5'
+                              }`}
+                            />
+                            <input
+                              type="text"
+                              value={techQuickSearch}
+                              onChange={(e) => setTechQuickSearch(e.target.value)}
+                              placeholder={
+                                isEn
+                                  ? 'Search technician or unit...'
+                                  : 'جستجوی نام یا واحد کارشناس...'
+                              }
+                              className={`w-full py-1.5 rounded-lg text-xs ${
+                                isEn ? 'pl-8 pr-7' : 'pr-8 pl-7'
+                              } ${inputCls}`}
+                            />
+                            {techQuickSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setTechQuickSearch('')}
+                                aria-label={isEn ? 'Clear search' : 'پاک کردن'}
+                                className={`absolute top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/15 cursor-pointer ${
+                                  isEn ? 'right-2' : 'left-2'
+                                } ${textMuted}`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {filteredQuickTechs.length === 0 && !dateFacetsLoading ? (
+                          <div className={`text-xs py-4 text-center ${textMuted}`}>
+                            {isEn
+                              ? 'No technician matches your search in this date range.'
+                              : 'کارشناسی با این عبارت در بازه زمانی انتخابی یافت نشد.'}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 max-h-60 overflow-y-auto pe-1 custom-scrollbar">
+                            {filteredQuickTechs.map((t) => {
+                              const active = draftConfig.technicians.includes(t.name);
+                              const subUnit = t.department || t.supportGroups?.[0] || '';
+                              return (
+                                <button
+                                  key={t.id || t.name}
+                                  type="button"
+                                  onClick={() => toggleDraftTechnician(t.name)}
+                                  aria-pressed={active}
+                                  title={[
+                                    t.name,
+                                    t.isFormerOrInactive
+                                      ? isEn
+                                        ? 'Former / Inactive technician'
+                                        : 'کارشناس سابق / غیرفعال'
+                                      : '',
+                                    subUnit,
+                                    t.email,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-start transition cursor-pointer min-w-0 ${
+                                    active
+                                      ? isLightMode
+                                        ? 'bg-teal-50/90 text-teal-900 border-teal-500 shadow-2xs'
+                                        : 'bg-teal-500/15 text-teal-100 border-teal-500/80'
+                                      : isLightMode
+                                      ? 'bg-white border-slate-200 text-slate-700 hover:border-teal-400'
+                                      : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-teal-500/50'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-4 h-4 rounded-sm border flex items-center justify-center shrink-0 transition ${
+                                      active
+                                        ? 'bg-teal-600 border-teal-600 text-white'
+                                        : isLightMode
+                                        ? 'border-slate-300 bg-white'
+                                        : 'border-slate-600 bg-slate-900'
+                                    }`}
+                                  >
+                                    {active && <Check className="w-3 h-3 stroke-[3]" />}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-xs font-semibold truncate">
+                                        {t.name}
+                                      </span>
+                                      {typeof t.count === 'number' && (
+                                        <span
+                                          className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded shrink-0 ${
+                                            active
+                                              ? isLightMode
+                                                ? 'bg-teal-100 text-teal-800'
+                                                : 'bg-teal-500/25 text-teal-200'
+                                              : isLightMode
+                                              ? 'bg-slate-100 text-slate-600'
+                                              : 'bg-slate-800 text-slate-400'
+                                          }`}
+                                        >
+                                          {fmt(t.count)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                                      {t.isFormerOrInactive && (
+                                        <span
+                                          className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded shrink-0 ${
+                                            isLightMode
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-amber-500/20 text-amber-300'
+                                          }`}
+                                        >
+                                          {isEn ? 'Former' : 'سابق / غیرفعال'}
+                                        </span>
+                                      )}
+                                      {subUnit && (
+                                        <span
+                                          className={`text-[10.5px] truncate ${
+                                            active
+                                              ? isLightMode
+                                                ? 'text-teal-700'
+                                                : 'text-teal-300/85'
+                                              : textMuted
+                                          }`}
+                                        >
+                                          {subUnit}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </>
           )}
         </div>
@@ -3316,6 +3731,309 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Detailed Tickets Breakdown Table (8 Requested Columns) */}
+          <div className={`rounded-xl border overflow-hidden ${surfaceBg}`}>
+            <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Table2 className="w-4 h-4 text-teal-500 shrink-0" />
+                <span className={`font-bold ${textPrimary}`}>
+                  {isEn
+                    ? 'Detailed Tickets Table (Timeline, Spent, On-Hold, Technician ID & Status)'
+                    : 'جدول جزئیات کامل تیکت‌ها (زمان ایجاد، رفع، تکمیل، صرف‌شده، توقف، شناسه کارشناس و وضعیت)'}
+                </span>
+                <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>
+                  ({fmt(filteredAndSortedTicketRows.length)} / {fmt(report.ticketMetrics.length)})
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-full sm:w-64">
+                  <Search
+                    className={`w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 ${
+                      isEn ? 'left-2.5' : 'right-2.5'
+                    }`}
+                  />
+                  <input
+                    type="text"
+                    value={ticketsTableSearch}
+                    onChange={(e) => setTicketsTableSearch(e.target.value)}
+                    placeholder={
+                      isEn
+                        ? 'Filter ticket #, tech ID, status...'
+                        : 'جستجو در شناسه تیکت، کارشناس، وضعیت...'
+                    }
+                    className={`w-full py-1.5 rounded-lg text-xs ${
+                      isEn ? 'pl-8 pr-7' : 'pr-8 pl-7'
+                    } ${inputCls}`}
+                  />
+                  {ticketsTableSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setTicketsTableSearch('')}
+                      aria-label={isEn ? 'Clear search' : 'پاک کردن'}
+                      className={`absolute top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-500/15 cursor-pointer ${
+                        isEn ? 'right-2' : 'left-2'
+                      } ${textMuted}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={ticketsPageSize}
+                  onChange={(e) => setTicketsPageSize(Number(e.target.value))}
+                  aria-label={isEn ? 'Rows per page' : 'تعداد ردیف در هر صفحه'}
+                  className={`px-2 py-1.5 rounded-lg text-xs font-mono tabular-nums ${inputCls}`}
+                >
+                  <option value={25}>{isEn ? '25 / page' : '۲۵ ردیف'}</option>
+                  <option value={50}>{isEn ? '50 / page' : '۵۰ ردیف'}</option>
+                  <option value={100}>{isEn ? '100 / page' : '۱۰۰ ردیف'}</option>
+                  <option value={-1}>{isEn ? 'Show All' : 'نمایش همه'}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[540px] overflow-y-auto custom-scrollbar">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 z-10">
+                  <tr
+                    className={`border-b text-[11px] font-semibold ${
+                      isLightMode
+                        ? 'bg-slate-50 border-slate-200 text-slate-600'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {(
+                      [
+                        {
+                          key: 'displayId' as TicketDetailSortKey,
+                          label: isEn ? 'Ticket ID' : 'شناسه تیکت',
+                          align: 'text-start',
+                        },
+                        {
+                          key: 'createdAtMs' as TicketDetailSortKey,
+                          label: isEn ? 'Created Time' : 'زمان ایجاد',
+                          align: 'text-start',
+                        },
+                        {
+                          key: 'resolvedAtMs' as TicketDetailSortKey,
+                          label: isEn ? 'Resolved Time' : 'زمان رفع',
+                          align: 'text-start',
+                        },
+                        {
+                          key: 'completedAtMs' as TicketDetailSortKey,
+                          label: isEn ? 'Completed Time (if any)' : 'زمان تکمیل (در صورت وجود)',
+                          align: 'text-start',
+                        },
+                        {
+                          key: 'spentTimeMs' as TicketDetailSortKey,
+                          label: isEn ? 'Spent Time' : 'زمان صرف‌شده',
+                          align: 'text-end',
+                        },
+                        {
+                          key: 'onHoldTimeMs' as TicketDetailSortKey,
+                          label: isEn ? 'On-Hold Time' : 'زمان توقف',
+                          align: 'text-end',
+                        },
+                        {
+                          key: 'technicianId' as TicketDetailSortKey,
+                          label: isEn ? 'Technician ID' : 'شناسه کارشناس',
+                          align: 'text-start',
+                        },
+                        {
+                          key: 'statusName' as TicketDetailSortKey,
+                          label: isEn ? 'Ticket Status' : 'وضعیت تیکت',
+                          align: 'text-start',
+                        },
+                      ] as const
+                    ).map((col) => {
+                      const activeSort = ticketsSortKey === col.key;
+                      return (
+                        <th key={col.key} className={`py-2.5 px-3 whitespace-nowrap ${col.align}`}>
+                          <button
+                            type="button"
+                            onClick={() => toggleTicketsSort(col.key)}
+                            className={`inline-flex items-center gap-1 cursor-pointer hover:text-teal-500 transition ${
+                              col.align === 'text-end' ? 'flex-row-reverse' : ''
+                            } ${activeSort ? 'text-teal-600 dark:text-teal-400 font-bold' : ''}`}
+                          >
+                            <span>{col.label}</span>
+                            {activeSort ? (
+                              ticketsSortDir === 'asc' ? (
+                                <ArrowUp className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3 h-3 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 opacity-40 shrink-0" />
+                            )}
+                          </button>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+                  {pagedTicketRows.map((tk) => {
+                    const spentMin = Math.round(((tk.spentTimeMs ?? 0) / 60_000) * 10) / 10;
+                    const holdMs = Math.max(0, tk.onHoldTimeMs ?? 0);
+                    const holdMin = Math.round((holdMs / 60_000) * 10) / 10;
+                    const statusBadgeCls =
+                      tk.isClosed || tk.statusBucket === 'closed' || tk.statusBucket === 'resolved'
+                        ? isLightMode
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : tk.statusBucket === 'on_hold'
+                        ? isLightMode
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : tk.statusBucket === 'in_progress'
+                        ? isLightMode
+                          ? 'bg-sky-50 text-sky-800 border-sky-200'
+                          : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        : isLightMode
+                        ? 'bg-slate-100 text-slate-700 border-slate-200'
+                        : 'bg-slate-800 text-slate-300 border-slate-700';
+
+                    return (
+                      <tr
+                        key={tk.id}
+                        onClick={() => onOpenTicketById(tk.id)}
+                        className={`cursor-pointer transition ${
+                          isLightMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                            #{tk.displayId}
+                          </div>
+                          {tk.subject && (
+                            <div
+                              title={tk.subject}
+                              className={`text-[10.5px] max-w-[200px] truncate mt-0.5 ${textMuted}`}
+                            >
+                              {tk.subject}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`py-2.5 px-3 font-mono tabular-nums whitespace-nowrap ${textPrimary}`}>
+                          {formatDateTimeCell(tk.createdAtMs, tk.createdDisplay)}
+                        </td>
+                        <td className={`py-2.5 px-3 font-mono tabular-nums whitespace-nowrap ${textPrimary}`}>
+                          {formatDateTimeCell(tk.resolvedAtMs)}
+                        </td>
+                        <td className={`py-2.5 px-3 font-mono tabular-nums whitespace-nowrap ${textMuted}`}>
+                          {formatDateTimeCell(tk.completedAtMs)}
+                        </td>
+                        <td className="py-2.5 px-3 text-end font-mono tabular-nums whitespace-nowrap">
+                          <div className={`font-semibold ${textPrimary}`}>
+                            {formatReportDuration(tk.spentTimeMs, isEn)}
+                          </div>
+                          <div className={`text-[10.5px] ${textMuted}`}>
+                            {fmt(spentMin, 1)} {isEn ? 'min' : 'دقیقه'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end font-mono tabular-nums whitespace-nowrap">
+                          <div
+                            className={
+                              holdMs > 0
+                                ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                : textMuted
+                            }
+                          >
+                            {holdMs > 0 ? formatReportDuration(holdMs, isEn) : '—'}
+                          </div>
+                          {holdMs > 0 && (
+                            <div className={`text-[10.5px] ${textMuted}`}>
+                              {fmt(holdMin, 1)} {isEn ? 'min' : 'دقیقه'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {tk.isUnassigned ? (
+                            <span className={`text-[11px] italic ${textMuted}`}>
+                              {isEn ? 'Unassigned' : 'بدون کارشناس'}
+                            </span>
+                          ) : (
+                            <div>
+                              <div className={`font-mono font-semibold ${textPrimary}`}>
+                                {tk.technicianId && tk.technicianId !== '__unassigned__'
+                                  ? tk.technicianId
+                                  : '—'}
+                              </div>
+                              <div className={`text-[10.5px] truncate max-w-[160px] ${textMuted}`}>
+                                {tk.technicianName}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${statusBadgeCls}`}
+                          >
+                            {tk.statusName || '—'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {pagedTicketRows.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className={`py-8 text-center ${textMuted}`}>
+                        {isEn
+                          ? 'No tickets match your current filter or search.'
+                          : 'تیکتی مطابق فیلتر یا جستجوی فعلی یافت نشد.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {ticketsPageSize !== -1 && filteredAndSortedTicketRows.length > ticketsPageSize && (
+              <div
+                className={`px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  isLightMode
+                    ? 'bg-slate-50/70 border-slate-200 text-slate-600'
+                    : 'bg-slate-950/50 border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="font-mono tabular-nums">
+                  {isEn
+                    ? `Page ${safeTicketsPage} of ${totalTicketPages} (${fmt(filteredAndSortedTicketRows.length)} tickets)`
+                    : `صفحه ${fmt(safeTicketsPage)} از ${fmt(totalTicketPages)} (${fmt(filteredAndSortedTicketRows.length)} تیکت)`}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeTicketsPage <= 1}
+                    onClick={() => setTicketsPage((p) => Math.max(1, p - 1))}
+                    className={`px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer disabled:opacity-40 ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isEn ? 'Previous' : 'قبلی'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeTicketsPage >= totalTicketPages}
+                    onClick={() => setTicketsPage((p) => Math.min(totalTicketPages, p + 1))}
+                    className={`px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer disabled:opacity-40 ${
+                      isLightMode
+                        ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isEn ? 'Next' : 'بعدی'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Top Time-Consuming Tickets + Reopened Tickets */}

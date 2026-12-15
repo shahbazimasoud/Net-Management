@@ -10775,6 +10775,8 @@ export interface SdpNamedOption {
   supportGroups?: string[];
   isClosed?: boolean;
   bucket?: SdpStatusBucket;
+  count?: number;
+  isFormerOrInactive?: boolean;
 }
 
 export interface SdpTechnicianDirectoryEntry {
@@ -11135,6 +11137,7 @@ export interface SdpReportTicketMetric {
   firstResponseAtMs: number | null;
   firstStatusChangeAtMs: number | null;
   resolvedAtMs: number | null;
+  completedAtMs?: number | null;
   firstResponseLatencyMs: number | null;
   firstStatusChangeLatencyMs: number | null;
   resolutionDurationMs: number | null;
@@ -11263,6 +11266,32 @@ export interface SdpReportDraftConfig {
   unansweredOnly: boolean;
   maxScanTickets: number;
   ictHeadcountOverride: number | null;
+}
+
+export interface SdpReportDateFacetOption {
+  value: string;
+  label: string;
+  subLabel?: string;
+  count: number;
+}
+
+export interface SdpReportDateFacetsPayload {
+  connectorId: string;
+  dateField: 'created' | 'lastResponse';
+  dateRangePreset: ManageEngineSdpDateRangePreset;
+  rangeStartIso: string | null;
+  rangeEndIso: string | null;
+  scannedCount: number;
+  inRangeCount: number;
+  unassignedCount: number;
+  truncated: boolean;
+  latencyMs: number;
+  technicians: SdpNamedOption[];
+  requesters: SdpReportDateFacetOption[];
+  statuses: SdpReportDateFacetOption[];
+  priorities: SdpReportDateFacetOption[];
+  groups: SdpReportDateFacetOption[];
+  warnings: string[];
 }
 
 export interface SdpTicketsReportPayload {

@@ -16,6 +16,7 @@ import {
   fetchManageEngineSdpDepartmentInvolvement,
   fetchManageEngineSdpOverview,
   fetchManageEngineSdpPreferences,
+  fetchManageEngineSdpReportDateFacets,
   fetchManageEngineSdpRequesterDirectory,
   fetchManageEngineSdpTechnicianDirectory,
   fetchManageEngineSdpTicketsReport,
@@ -29,6 +30,7 @@ import {
   SdpDepartmentInvolvementReportPayload,
   SdpNamedOption,
   SdpOverviewPayload,
+  SdpReportDateFacetsPayload,
   SdpReportDraftConfig,
   SdpTechnicianDirectoryEntry,
   SdpTicketItem,
@@ -156,6 +158,15 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
   const [loadedReportKey, setLoadedReportKey] = useState<string | null>(
     () => sessionBucket.loadedReportKey
   );
+  const [reportDateFacets, setReportDateFacets] = useState<SdpReportDateFacetsPayload | null>(
+    () => sessionBucket.reportDateFacets
+  );
+  const [loadedDateFacetsKey, setLoadedDateFacetsKey] = useState<string | null>(
+    () => sessionBucket.loadedDateFacetsKey
+  );
+  const [dateFacetsLoading, setDateFacetsLoading] = useState(false);
+  const [dateFacetsError, setDateFacetsError] = useState<string | null>(null);
+  const dateFacetsRequestSeqRef = useRef(0);
   const [requesterDirectory, setRequesterDirectory] = useState<SdpUserDirectoryEntry[]>([]);
   const [requesterDirLoading, setRequesterDirLoading] = useState(false);
   const [technicianDirectory, setTechnicianDirectory] = useState<SdpTechnicianDirectoryEntry[]>([]);
@@ -194,6 +205,8 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
     sessionBucket.reportData = reportData;
     sessionBucket.reportDraftConfig = reportDraftConfig;
     sessionBucket.loadedReportKey = loadedReportKey;
+    sessionBucket.reportDateFacets = reportDateFacets;
+    sessionBucket.loadedDateFacetsKey = loadedDateFacetsKey;
     sessionBucket.ictHeadcountOverride = reportDraftConfig.ictHeadcountOverride;
     sessionBucket.deptInvData = deptInvData;
     sessionBucket.loadedDeptInvKey = loadedDeptInvKeyRef.current;
@@ -211,6 +224,8 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
     reportData,
     reportDraftConfig,
     loadedReportKey,
+    reportDateFacets,
+    loadedDateFacetsKey,
     deptInvData,
     deptInvDateRangePreset,
     deptInvDateField,
@@ -485,6 +500,113 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
     ]);
   }, [activeConnectorId, reportDraftConfig, prefs.surveyQueryReportId]);
 
+  const currentDateWindowKey = useMemo(
+    () =>
+      JSON.stringify([
+        activeConnectorId,
+        reportDraftConfig.dateField,
+        reportDraftConfig.dateRangePreset,
+        reportDraftConfig.dateFrom,
+        reportDraftConfig.dateTo,
+        reportDraftConfig.dateRangePreset !== 'all'
+          ? 'bounded'
+          : reportDraftConfig.maxScanTickets,
+      ]),
+    [
+      activeConnectorId,
+      reportDraftConfig.dateField,
+      reportDraftConfig.dateRangePreset,
+      reportDraftConfig.dateFrom,
+      reportDraftConfig.dateTo,
+      reportDraftConfig.maxScanTickets,
+    ]
+  );
+
+  const isDateRangeFacetsApplied = Boolean(
+    reportDateFacets && loadedDateFacetsKey === currentDateWindowKey
+  );
+  const isDateRangeDirtySinceFacets = Boolean(
+    reportDateFacets &&
+      loadedDateFacetsKey !== null &&
+      loadedDateFacetsKey !== currentDateWindowKey
+  );
+
+  const loadReportDateFacets = useCallback(
+    async (force?: boolean) => {
+      if (!activeConnectorId) return;
+      const cfg = reportDraftConfig;
+      if (cfg.dateRangePreset === 'custom' && !cfg.dateFrom.trim() && !cfg.dateTo.trim()) {
+        setDateFacetsError(
+          isEnRef.current
+            ? 'Please specify at least a From Date or To Date for Custom Range.'
+            : 'برای بازه تاریخ دلخواه، لطفاً حداقل یکی از تاریخ‌های شروع یا پایان را مشخص کنید.'
+        );
+        return;
+      }
+      const keySnapshot = currentDateWindowKey;
+      const reqSeq = ++dateFacetsRequestSeqRef.current;
+      setDateFacetsLoading(true);
+      setDateFacetsError(null);
+      try {
+        const { minDateMs, maxDateMs } = computeClientDateBounds(cfg);
+        const isDateBoundedReport = cfg.dateRangePreset !== 'all';
+        const res = await fetchManageEngineSdpReportDateFacets({
+          connectorId: activeConnectorId,
+          dateField: cfg.dateField,
+          dateRangePreset: cfg.dateRangePreset,
+          dateFrom: cfg.dateFrom || undefined,
+          dateTo: cfg.dateTo || undefined,
+          clientRangeStartMs: minDateMs,
+          clientRangeEndMs: maxDateMs,
+          ...(isDateBoundedReport
+            ? {}
+            : {
+                maxScanTickets:
+                  cfg.maxScanTickets === -1 ? -1 : Math.max(cfg.maxScanTickets, 500),
+              }),
+          forceRefresh: Boolean(force),
+        });
+        if (reqSeq !== dateFacetsRequestSeqRef.current) return;
+        const loadedFacets = res.facets;
+        setReportDateFacets(loadedFacets);
+        setLoadedDateFacetsKey(keySnapshot);
+        sessionBucket.reportDateFacets = loadedFacets;
+        sessionBucket.loadedDateFacetsKey = keySnapshot;
+
+        // Keep only selected filter values that actually exist in the newly applied date window
+        const validTechNames = new Set(loadedFacets.technicians.map((t) => t.name));
+        const validRequesters = new Set(loadedFacets.requesters.map((r) => r.value));
+        const validStatuses = new Set(loadedFacets.statuses.map((s) => s.value));
+        const validPriorities = new Set(loadedFacets.priorities.map((p) => p.value));
+        const validGroups = new Set(loadedFacets.groups.map((g) => g.value));
+        setReportDraftConfig((prev) => ({
+          ...prev,
+          technicians: prev.technicians.filter(
+            (t) => t === '__unassigned__' || validTechNames.has(t)
+          ),
+          requesters: prev.requesters.filter((r) => validRequesters.has(r)),
+          statuses: prev.statuses.filter((s) => validStatuses.has(s)),
+          priorities: prev.priorities.filter((p) => validPriorities.has(p)),
+          groups: prev.groups.filter((g) => validGroups.has(g)),
+        }));
+      } catch (err: any) {
+        if (reqSeq !== dateFacetsRequestSeqRef.current) return;
+        setDateFacetsError(
+          isEnRef.current
+            ? err?.message || 'Failed to load technicians and filters for the selected date range.'
+            : err?.errorFa ||
+                err?.message ||
+                'خطا در بارگذاری کارشناسان و فیلترهای بازه زمانی انتخاب‌شده.'
+        );
+      } finally {
+        if (reqSeq === dateFacetsRequestSeqRef.current) {
+          setDateFacetsLoading(false);
+        }
+      }
+    },
+    [activeConnectorId, reportDraftConfig, currentDateWindowKey, sessionBucket]
+  );
+
   const hasUnappliedReportChanges = Boolean(
     reportData && loadedReportKey !== null && loadedReportKey !== reportQueryKey
   );
@@ -671,8 +793,15 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
     loadDeptInvolvement,
   ]);
 
-  // Build facet option lists for Report filters
+  // Build facet option lists for Report filters — strictly driven by applied date-range facets when loaded
   const statusFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
+    if (reportDateFacets) {
+      return reportDateFacets.statuses.map((s) => ({
+        value: s.value,
+        label: s.label,
+        count: s.count,
+      }));
+    }
     const counts = new Map<string, number>();
     for (const tk of overview?.tickets || []) {
       counts.set(tk.status.name, (counts.get(tk.status.name) || 0) + 1);
@@ -685,9 +814,16 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       if (!opts.has(name)) opts.set(name, { value: name, label: name, count: cnt });
     }
     return Array.from(opts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  }, [overview]);
+  }, [reportDateFacets, overview]);
 
   const priorityFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
+    if (reportDateFacets) {
+      return reportDateFacets.priorities.map((p) => ({
+        value: p.value,
+        label: p.label,
+        count: p.count,
+      }));
+    }
     const counts = new Map<string, number>();
     for (const tk of overview?.tickets || []) {
       if (tk.priority.name && tk.priority.name !== '-') {
@@ -702,9 +838,16 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       if (!opts.has(name)) opts.set(name, { value: name, label: name, count: cnt });
     }
     return Array.from(opts.values());
-  }, [overview]);
+  }, [reportDateFacets, overview]);
 
   const groupFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
+    if (reportDateFacets) {
+      return reportDateFacets.groups.map((g) => ({
+        value: g.value,
+        label: g.label,
+        count: g.count,
+      }));
+    }
     const counts = new Map<string, number>();
     for (const tk of overview?.tickets || []) {
       if (tk.group.name && tk.group.name !== '-') {
@@ -719,9 +862,17 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       if (!opts.has(name)) opts.set(name, { value: name, label: name, count: cnt });
     }
     return Array.from(opts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-  }, [overview]);
+  }, [reportDateFacets, overview]);
 
   const requesterFilterOptions: SdpMultiFilterOption[] = useMemo(() => {
+    if (reportDateFacets) {
+      return reportDateFacets.requesters.map((r) => ({
+        value: r.value,
+        label: r.label,
+        subLabel: r.subLabel,
+        count: r.count,
+      }));
+    }
     const counts = new Map<string, number>();
     for (const tk of overview?.tickets || []) {
       const rName = String(tk.requester?.name || '').trim();
@@ -759,10 +910,37 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
       if (cDiff !== 0) return cDiff;
       return a.label.localeCompare(b.label);
     });
-  }, [overview, requesterDirectory]);
+  }, [reportDateFacets, overview, requesterDirectory]);
 
-  // Merge FULL SDP technician directory + overview facets + report metrics + draft selections
+  // When date-range facets have been applied, return the exact technicians present in that date range
+  // (including former/inactive technicians who handled tickets in that period!).
   const reportTechnicianOptions: SdpNamedOption[] = useMemo(() => {
+    if (reportDateFacets) {
+      const byKey = new Map<string, SdpNamedOption>();
+      const canon = (raw: string) =>
+        String(raw || '')
+          .normalize('NFKC')
+          .replace(/[\u200c\u200f\u200e\u00a0]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+      for (const t of reportDateFacets.technicians) {
+        const key = canon(t.name);
+        if (key) byKey.set(key, t);
+      }
+      for (const sel of reportDraftConfig.technicians || []) {
+        if (sel && sel !== '__unassigned__') {
+          const key = canon(sel);
+          if (key && !byKey.has(key)) {
+            byKey.set(key, { id: sel, name: sel, count: 0 });
+          }
+        }
+      }
+      return Array.from(byKey.values()).sort(
+        (a, b) => (b.count ?? 0) - (a.count ?? 0) || a.name.localeCompare(b.name)
+      );
+    }
+
     const byKey = new Map<string, SdpNamedOption>();
     const canon = (raw: string) =>
       String(raw || '')
@@ -831,6 +1009,7 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
 
     return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [
+    reportDateFacets,
     technicianDirectory,
     overview?.facets.technicians,
     reportData?.technicianMetrics,
@@ -1160,11 +1339,16 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
                 setReportDraftConfig((prev) => ({ ...prev, ...patch }))
               }
               onRunReport={(force, overrides) => void loadReport(force, overrides)}
-              onResetReportFilters={() =>
+              onResetReportFilters={() => {
                 setReportDraftConfig(
                   createDefaultReportDraftConfig(DEFAULT_SDP_FILTERS, prefs.maxTickets, null)
-                )
-              }
+                );
+                setReportDateFacets(null);
+                setLoadedDateFacetsKey(null);
+                setDateFacetsError(null);
+                sessionBucket.reportDateFacets = null;
+                sessionBucket.loadedDateFacetsKey = null;
+              }}
               onSyncFromQueueFilters={() =>
                 setReportDraftConfig((prev) => ({
                   ...createDefaultReportDraftConfig(
@@ -1176,13 +1360,19 @@ export const ManageEngineSdpReportsView: React.FC<ManageEngineSdpReportsViewProp
                 }))
               }
               hasUnappliedChanges={hasUnappliedReportChanges}
+              dateFacets={reportDateFacets}
+              dateFacetsLoading={dateFacetsLoading}
+              dateFacetsError={dateFacetsError}
+              isDateRangeFacetsApplied={isDateRangeFacetsApplied}
+              isDateRangeDirtySinceFacets={isDateRangeDirtySinceFacets}
+              onApplyDateRange={(force) => void loadReportDateFacets(force)}
               technicianOptions={reportTechnicianOptions}
-              techniciansLoading={technicianDirLoading}
+              techniciansLoading={dateFacetsLoading || technicianDirLoading}
               statusOptions={statusFilterOptions}
               priorityOptions={priorityFilterOptions}
               groupOptions={groupFilterOptions}
               requesterOptions={requesterFilterOptions}
-              requestersLoading={requesterDirLoading}
+              requestersLoading={dateFacetsLoading || requesterDirLoading}
               surveyQueryReportId={prefs.surveyQueryReportId || ''}
               onChangeSurveyQueryReportId={(id) =>
                 updatePrefs((prev) => ({ ...prev, surveyQueryReportId: id }))
