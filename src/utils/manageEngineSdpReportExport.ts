@@ -249,7 +249,18 @@ export function buildSdpTicketsReportHtml(
       })
     : '';
 
-  const renderTechRow = (t: SdpReportTechnicianMetric) => `
+  const getAvgTechMinVal = (t: SdpReportTechnicianMetric): number | null => {
+    const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
+    if (refCnt <= 0) return null;
+    if (typeof t.avgTechnicianMinutes === 'number') return t.avgTechnicianMinutes;
+    const sMs = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
+    const hMs = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
+    return Math.round(((sMs + hMs) / 60_000 / refCnt) * 100) / 100;
+  };
+
+  const renderTechRow = (t: SdpReportTechnicianMetric) => {
+    const avgTechMin = getAvgTechMinVal(t);
+    return `
     <tr>
       <td><strong>${escapeHtml(t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName)}</strong></td>
       <td class="num">${fmtNum(t.totalTickets, isEn)} <span class="muted">(${fmtNum(t.sharePct, isEn, 1)}%)</span></td>
@@ -257,12 +268,14 @@ export function buildSdpTicketsReportHtml(
       <td class="num">${escapeHtml(formatReportDuration(t.avgResolutionMs, isEn))}</td>
       <td class="num">${escapeHtml(formatReportDuration(t.avgFirstResponseLatencyMs, isEn))}</td>
       <td class="num">${escapeHtml(formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn))}</td>
+      <td class="num"><strong>${avgTechMin !== null ? fmtNum(avgTechMin, isEn, 2) : '—'}</strong></td>
       <td class="num">${fmtNum(t.totalWorklogEntries, isEn)} (${escapeHtml(formatReportDuration(t.totalWorklogTimeMs, isEn))})</td>
       <td class="num">${fmtNum(t.worklogCoveragePct, isEn, 1)}% <span class="muted">(${t.ticketsWithWorklogCount}/${t.totalTickets})</span></td>
       <td class="num">${fmtNum(t.reopenedCount, isEn)}</td>
       <td class="num">${t.surveyCount > 0 ? `${fmtNum(t.satisfiedPct, isEn, 1)}% / ${fmtNum(t.dissatisfiedPct, isEn, 1)}% (${t.surveyCount})` : '0 (—)'}</td>
     </tr>
   `;
+  };
 
   const timeHoldRows =
     report.selectedTechnicians.length > 0
@@ -291,7 +304,7 @@ export function buildSdpTicketsReportHtml(
   };
   const thSum = timeHoldRows.reduce(
     (acc, t) => {
-      const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+      const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
       const sMs = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
       const hMs = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
       const totMs = t.totalCombinedMs ?? sMs + hMs;
@@ -307,10 +320,11 @@ export function buildSdpTicketsReportHtml(
     { refs: 0, spentMs: 0, holdMs: 0, totalMs: 0, closedCnt: 0, totalResMs: 0 }
   );
   const renderTimeHoldRow = (t: SdpReportTechnicianMetric) => {
-    const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+    const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
     const spentMin = t.totalSpentMinutes ?? 0;
     const holdMin = t.totalHoldMinutes ?? 0;
     const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+    const avgTechMin = getAvgTechMinVal(t);
     const { closedCnt, totalResMs, avgCloseHr } = getClosedResStats(t);
     const weightedCloseHr = thSum.closedCnt > 0 ? totalResMs / thSum.closedCnt / 3_600_000 : 0;
     return `
@@ -327,6 +341,7 @@ export function buildSdpTicketsReportHtml(
         <td class="num">${fmtNum(t.avgTotalHours ?? 0, isEn, 2)}</td>
         <td class="num">${fmtNum(t.avgTotalDays ?? 0, isEn, 3)}</td>
         <td class="num">${closedCnt > 0 ? `<strong>${fmtNum(weightedCloseHr, isEn, 3)}</strong><span class="sub-muted">${fmtNum(avgCloseHr, isEn, 2)}h / ${fmtNum(closedCnt, isEn)}</span>` : '—'}</td>
+        <td class="num"><strong>${avgTechMin !== null ? fmtNum(avgTechMin, isEn, 2) : '—'}</strong></td>
       </tr>
     `;
   };
@@ -769,6 +784,7 @@ export function buildSdpTicketsReportHtml(
               <th class="num">${isEn ? 'Avg Resolution' : 'میانگین حل'}</th>
               <th class="num">${isEn ? '1st Response' : 'اولین پاسخ'}</th>
               <th class="num">${isEn ? '1st Status Chg' : 'تغییر وضعیت'}</th>
+              <th class="num">${isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}</th>
               <th class="num">${isEn ? 'Self Worklogs' : 'تایم‌لاگ (خود فرد)'}</th>
               <th class="num">${isEn ? 'Self WL Coverage' : 'پوشش تایم‌لاگ'}</th>
               <th class="num">${isEn ? 'Reopened' : 'بازگشایی'}</th>
@@ -804,6 +820,7 @@ export function buildSdpTicketsReportHtml(
               <th class="num">${isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل'}</th>
               <th class="num">${isEn ? 'Avg Total (day)' : 'میانگین روز های کل'}</th>
               <th class="num">${isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}</th>
+              <th class="num">${isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}</th>
             </tr>
           </thead>
           <tbody>
@@ -825,6 +842,7 @@ export function buildSdpTicketsReportHtml(
                     <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 3600000 : 0, isEn, 2)}</td>
                     <td class="num">${fmtNum(thSum.refs > 0 ? thSum.totalMs / thSum.refs / 86400000 : 0, isEn, 3)}</td>
                     <td class="num">${thSum.closedCnt > 0 ? fmtNum(thSum.totalResMs / thSum.closedCnt / 3600000, isEn, 3) : '—'}</td>
+                    <td class="num">${thSum.refs > 0 ? fmtNum(thSum.totalMs / thSum.refs / 60000, isEn, 2) : '—'}</td>
                   </tr>
                 </tfoot>`
               : ''
@@ -1144,6 +1162,7 @@ export function downloadSdpTicketsReportCsv(
       isEn ? 'Avg Resolution Time' : 'میانگین زمان حل',
       isEn ? 'Avg First Response Latency' : 'میانگین اولین پاسخ',
       isEn ? 'Avg First Status Change Latency' : 'میانگین تغییر وضعیت',
+      isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)',
       isEn ? 'Worklog Entries' : 'تعداد تایم‌لاگ',
       isEn ? 'Worklog Duration' : 'مدت تایم‌لاگ',
       isEn ? 'Worklog Coverage %' : 'درصد پوشش تایم‌لاگ',
@@ -1157,6 +1176,15 @@ export function downloadSdpTicketsReportCsv(
     ]);
 
     for (const t of isFullReport ? report.technicianMetrics : techRows) {
+      const refCntCsv = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
+      const sMsCsv = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
+      const hMsCsv = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
+      const avgTechMinCsv =
+        typeof t.avgTechnicianMinutes === 'number'
+          ? t.avgTechnicianMinutes
+          : refCntCsv > 0
+          ? Math.round(((sMsCsv + hMsCsv) / 60_000 / refCntCsv) * 100) / 100
+          : 0;
       rows.push([
         t.technicianName,
         String(t.totalTickets),
@@ -1165,6 +1193,7 @@ export function downloadSdpTicketsReportCsv(
         formatReportDuration(t.avgResolutionMs, isEn),
         formatReportDuration(t.avgFirstResponseLatencyMs, isEn),
         formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn),
+        refCntCsv > 0 ? String(avgTechMinCsv) : '0',
         String(t.totalWorklogEntries),
         formatReportDuration(t.totalWorklogTimeMs, isEn),
         `${t.worklogCoveragePct}%`,
@@ -1220,12 +1249,21 @@ export function downloadSdpTicketsReportCsv(
       isEn ? 'Avg Total (hr)' : 'میانگین ساعات کل',
       isEn ? 'Avg Total (day)' : 'میانگین روز های کل',
       isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)',
+      isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)',
     ]);
     for (const t of csvTimeHoldRows) {
-      const refCnt = t.referralCount ?? t.totalTickets ?? 0;
+      const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
       const spentMin = t.totalSpentMinutes ?? 0;
       const holdMin = t.totalHoldMinutes ?? 0;
       const totMin = t.totalMinutes ?? Math.round((spentMin + holdMin) * 100) / 100;
+      const sMsRow = t.totalSpentMs ?? Math.round(spentMin * 60_000);
+      const hMsRow = t.totalHoldMs ?? Math.round(holdMin * 60_000);
+      const avgTechMin =
+        typeof t.avgTechnicianMinutes === 'number'
+          ? t.avgTechnicianMinutes
+          : refCnt > 0
+          ? Math.round(((sMsRow + hMsRow) / 60_000 / refCnt) * 100) / 100
+          : 0;
       const weightedCloseHr =
         totalClosedSum > 0
           ? Math.round((csvTotalResMs(t) / totalClosedSum / 3_600_000) * 1000) / 1000
@@ -1243,9 +1281,13 @@ export function downloadSdpTicketsReportCsv(
         String(t.avgTotalHours ?? 0),
         String(t.avgTotalDays ?? 0),
         String(weightedCloseHr),
+        String(refCnt > 0 ? avgTechMin : 0),
       ]);
     }
-    const sumRefsCsv = csvTimeHoldRows.reduce((s, t) => s + (t.referralCount ?? t.totalTickets ?? 0), 0);
+    const sumRefsCsv = csvTimeHoldRows.reduce(
+      (s, t) => s + (t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0),
+      0
+    );
     const sumSpentMsCsv = csvTimeHoldRows.reduce(
       (s, t) => s + (t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000)),
       0
@@ -1270,6 +1312,7 @@ export function downloadSdpTicketsReportCsv(
       String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 3_600_000) : 0),
       String(sumRefsCsv > 0 ? r3(sumTotMsCsv / sumRefsCsv / 86_400_000) : 0),
       String(totalClosedSum > 0 ? r3(totalResMsSum / totalClosedSum / 3_600_000) : 0),
+      String(sumRefsCsv > 0 ? r2(sumTotMsCsv / sumRefsCsv / 60_000) : 0),
     ]);
   }
 

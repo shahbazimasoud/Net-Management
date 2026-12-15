@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.621.0';
+export const APP_VERSION = '1.622.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.622.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'افزودن ستون «میانگین زمان کارشناسان (دقیقه)» با شمارش تیکت‌های منحصربه‌فرد در گزارش عملکرد کارشناسان SDP',
+    title_en: 'Added "Avg Technician Time (min)" Column Using Unique Active Tickets in ManageEngine SDP Technician Performance Reports',
+    changes: [
+      'افزودن ستون جدید «میانگین زمان کارشناسان (دقیقه)» به جداول گزارش عملکرد کارشناسان در ManageEngine ServiceDesk Plus و خروجی‌های HTML/PDF و CSV با فرمول `(مجموع دقایق صرف‌شده + مجموع دقایق Hold) ÷ تعداد ارجاعات` به‌صورت مستقل برای هر کارشناس.',
+      'محاسبه دقیق تعداد ارجاعات هر کارشناس صرفاً بر اساس مجموعه تیکت‌های منحصربه‌فردی که کارشناس روی آن‌ها فعالیت داشته (تیکت‌های ارجاع‌شده و تیکت‌های دارای ثبت کارکرد توسط کارشناس بدون شمارش تکراری رکوردهای ثبت زمان یا ارزیابی/نظرسنجی).',
+    ],
+    changes_en: [
+      'Added the new "Avg Technician Time (min)" column to ManageEngine ServiceDesk Plus technician performance tables (as well as HTML/PDF and CSV exports), calculated independently per technician as `(Total Spent Minutes + Total Hold Minutes) ÷ Unique Ticket Referrals`.',
+      'Ensured each technician’s referral count strictly reflects unique tickets the technician had activity on (deduplicated by ticket ID across assigned and worklog-touched tickets), never counting duplicate worklog entries or survey/evaluation records.',
+    ],
+  },
   {
     version: '1.621.0',
     releaseDate: '2026-12-14',

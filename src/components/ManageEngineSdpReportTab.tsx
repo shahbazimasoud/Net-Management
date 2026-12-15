@@ -2218,6 +2218,30 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     </tr>
                     <tr>
                       <td className={`py-2 px-3 font-sans font-semibold ${textPrimary}`}>
+                        {isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}
+                      </td>
+                      {report.selectedTechnicianMetrics.map((t) => {
+                        const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
+                        const sMs = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
+                        const hMs = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
+                        const avgTechMin =
+                          typeof t.avgTechnicianMinutes === 'number'
+                            ? t.avgTechnicianMinutes
+                            : refCnt > 0
+                            ? Math.round(((sMs + hMs) / 60_000 / refCnt) * 100) / 100
+                            : 0;
+                        return (
+                          <td
+                            key={t.technicianId}
+                            className="py-2 px-3 text-end font-semibold text-cyan-600 dark:text-cyan-400"
+                          >
+                            {refCnt > 0 ? fmt(avgTechMin, 2) : '—'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    <tr>
+                      <td className={`py-2 px-3 font-sans font-semibold ${textPrimary}`}>
                         {isEn ? 'Arrival -> 1st Response' : 'زمان رسیدن تا اولین پاسخ'}
                       </td>
                       {report.selectedTechnicianMetrics.map((t) => (
@@ -2318,7 +2342,7 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
               return { closedCnt, totalResMs, avgCloseHr };
             };
             for (const row of breakdownRows) {
-              const refCnt = row.referralCount ?? row.totalTickets ?? 0;
+              const refCnt = row.uniqueActiveTicketsCount ?? row.referralCount ?? row.totalTickets ?? 0;
               const sMs = row.totalSpentMs ?? Math.round((row.totalSpentMinutes ?? 0) * 60_000);
               const hMs = row.totalHoldMs ?? Math.round((row.totalHoldMinutes ?? 0) * 60_000);
               const tMs = row.totalCombinedMs ?? sMs + hMs;
@@ -2361,18 +2385,18 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                       }
                       whatIsIt={
                         isEn
-                          ? 'Displays per-technician ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, per-ticket averages (min/hr/day), and each technician’s weighted contribution to closed-request duration in hours strictly from ManageEngine ServiceDesk Plus ticket data.'
-                          : 'تعداد ارجاع، مجموع و میانگین دقایق صرف‌شده، دقایق Hold، میانگین ساعات/روز کل و همچنین «میانگین وزنی بستن درخواست (ساعت)» = (تعداد درخواست بسته‌شده کارشناس ÷ کل درخواست‌های بسته‌شده جدول) × میانگین ساعت بستن کارشناس را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
+                          ? 'Displays per-technician unique-ticket referrals, spent working minutes, on-hold waiting minutes, combined total minutes, per-ticket averages (min/hr/day), "Avg Technician Time (min)" = (Total Spent Minutes + Total Hold Minutes) ÷ Unique Activity Tickets, and each technician’s weighted contribution to closed-request duration in hours strictly from ManageEngine ServiceDesk Plus ticket data.'
+                          : 'تعداد ارجاعات (بر اساس تیکت‌های منحصربه‌فردی که کارشناس روی آن‌ها فعالیت داشته)، مجموع و میانگین دقایق صرف‌شده، دقایق Hold، «میانگین زمان کارشناسان (دقیقه)» = (مجموع دقایق صرف‌شده + مجموع دقایق Hold) ÷ تعداد ارجاعات (محاسبه‌شده به‌صورت مستقل برای هر کارشناس)، میانگین ساعات/روز کل و «میانگین وزنی بستن درخواست (ساعت)» را مستقیماً از داده‌های واقعی ServiceDesk Plus نمایش می‌دهد.'
                       }
                       whyNeeded={
                         isEn
-                          ? 'Distinguishes active working time from on-hold waiting time and ensures technicians with higher closed volume carry accurate weight in the overall closing-time average.'
-                          : 'زمان واقعی کار را از زمان انتظار (Hold) جدا کرده و سهم واقعی هر کارشناس را در میانگین وزنی زمان بستن درخواست‌های تیم متناسب با تعداد تیکت‌های بسته‌شده مشخص می‌کند.'
+                          ? 'Distinguishes active working time from on-hold waiting time, prevents double-counting tickets with multiple worklogs or evaluations, and ensures technicians with higher closed volume carry accurate weight in the overall closing-time average.'
+                          : 'زمان واقعی کار را از زمان انتظار (Hold) تفکیک کرده، از شمارش تکراری تیکت‌ها بر اساس تعداد ثبت زمان یا ارزیابی جلوگیری می‌کند و عملکرد زمانی هر کارشناس را به‌صورت مستقل و دقیق نشان می‌دهد.'
                       }
                       example={
                         isEn
-                          ? 'Example: Tech A closed 30 of 100 closed requests with 4.00h avg close => Weighted Avg Close = (30/100)×4.00 = 1.200h; column sum equals the overall weighted average.'
-                          : 'مثال: کارشناس A از ۱۰۰ تیکت بسته‌شده جدول ۳۰ تیکت را با میانگین ۴ ساعت بسته است ← میانگین وزنی = (۳۰÷۱۰۰)×۴ = ۱٫۲۰۰ ساعت؛ جمع کل این ستون برابر میانگین وزنی تیم است.'
+                          ? 'Example: Tech A had activity on 10 unique tickets with 180 min spent and 60 min hold => Avg Technician Time = (180 + 60) ÷ 10 = 24.00 min.'
+                          : 'مثال: کارشناس A روی ۱۰ تیکت منحصربه‌فرد فعالیت داشته و ۱۸۰ دقیقه صرف‌شده و ۶۰ دقیقه Hold ثبت شده است ← میانگین زمان کارشناسان = (۱۸۰ + ۶۰) ÷ ۱۰ = ۲۴٫۰۰ دقیقه.'
                       }
                       isEn={isEn}
                       isLightMode={isLightMode}
@@ -2447,17 +2471,29 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                         <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono">
                           {isEn ? 'Weighted Avg Close (hr)' : 'میانگین وزنی بستن درخواست (ساعت)'}
                         </th>
+                        <th className="py-2.5 px-3 text-end whitespace-nowrap font-mono text-cyan-600 dark:text-cyan-400">
+                          {isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
                       {breakdownRows.map((t) => {
-                        const refCount = t.referralCount ?? t.totalTickets ?? 0;
+                        const refCount =
+                          t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
                         const spentMin = t.totalSpentMinutes ?? 0;
                         const holdMin = t.totalHoldMinutes ?? 0;
                         const totMin = t.totalMinutes ?? r2(spentMin + holdMin);
                         const aSpentMin = t.avgSpentMinutes ?? 0;
                         const aHoldMin = t.avgHoldMinutes ?? 0;
                         const aTotMin = t.avgTotalMinutes ?? 0;
+                        const sMsRow = t.totalSpentMs ?? Math.round(spentMin * 60_000);
+                        const hMsRow = t.totalHoldMs ?? Math.round(holdMin * 60_000);
+                        const avgTechMin =
+                          typeof t.avgTechnicianMinutes === 'number'
+                            ? t.avgTechnicianMinutes
+                            : refCount > 0
+                            ? r2((sMsRow + hMsRow) / 60_000 / refCount)
+                            : 0;
                         const aTotHr = t.avgTotalHours ?? 0;
                         const aTotDay = t.avgTotalDays ?? 0;
                         const { closedCnt, totalResMs, avgCloseHr } = getClosedResStats(t);
@@ -2518,12 +2554,22 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                                 </div>
                               )}
                             </td>
+                            <td
+                              className="py-2.5 px-3 text-end font-bold text-cyan-600 dark:text-cyan-400 whitespace-nowrap"
+                              title={
+                                refCount > 0
+                                  ? `(${fmt(spentMin, 2)} + ${fmt(holdMin, 2)}) ÷ ${fmt(refCount)}`
+                                  : undefined
+                              }
+                            >
+                              {refCount > 0 ? fmt(avgTechMin, 2) : '—'}
+                            </td>
                           </tr>
                         );
                       })}
                       {breakdownRows.length === 0 && (
                         <tr>
-                          <td colSpan={12} className={`py-8 text-center font-sans ${textMuted}`}>
+                          <td colSpan={13} className={`py-8 text-center font-sans ${textMuted}`}>
                             {isEn
                               ? 'No technicians matched the active filter criteria.'
                               : 'کارشناسی برای نمایش در این فیلتر یافت نشد.'}
@@ -2564,6 +2610,9 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                                 {fmt(sumClosedResCnt)} {isEn ? 'closed' : 'بسته'}
                               </div>
                             )}
+                          </td>
+                          <td className="py-2.5 px-3 text-end text-cyan-600 dark:text-cyan-400">
+                            {sumReferrals > 0 ? fmt(avgTotalMin, 2) : '—'}
                           </td>
                         </tr>
                       </tfoot>
@@ -3212,41 +3261,58 @@ export const ManageEngineSdpReportTab: React.FC<ManageEngineSdpReportTabProps> =
                     <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'Avg Resolve' : 'میانگین حل'}</th>
                     <th className="py-2.5 px-3 text-end font-mono">{isEn ? '1st Response' : 'تا اولین پاسخ'}</th>
                     <th className="py-2.5 px-3 text-end font-mono">{isEn ? '1st Status Chg' : 'تا تغییر وضعیت'}</th>
+                    <th className="py-2.5 px-3 text-end font-mono text-cyan-600 dark:text-cyan-400 whitespace-nowrap">
+                      {isEn ? 'Avg Technician Time (min)' : 'میانگین زمان کارشناسان (دقیقه)'}
+                    </th>
                     <th className="py-2.5 px-3 text-end font-mono">{isEn ? 'Reopened' : 'بازگشایی'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 font-mono tabular-nums">
-                  {displayedTechnicians.map((t) => (
-                    <tr key={t.technicianId}>
-                      <td className={`py-2.5 px-3 font-sans font-semibold ${textPrimary}`}>
-                        {t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName}
-                      </td>
-                      <td className={`py-2.5 px-3 text-end font-bold ${textPrimary}`}>
-                        {fmt(t.totalTickets)} <span className={`font-normal ${textMuted}`}>({fmt(t.sharePct, 1)}%)</span>
-                      </td>
-                      <td className="py-2.5 px-3 text-end text-emerald-500 font-semibold">
-                        {fmt(t.resolvedCount)} ({fmt(t.resolutionRatePct, 1)}%)
-                      </td>
-                      <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
-                        {formatReportDuration(t.avgResolutionMs, isEn)}
-                      </td>
-                      <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
-                        {formatReportDuration(t.avgFirstResponseLatencyMs, isEn)}
-                      </td>
-                      <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
-                        {formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn)}
-                      </td>
-                      <td className="py-2.5 px-3 text-end">
-                        {t.reopenedCount > 0 ? (
-                          <span className="text-rose-500 font-semibold">
-                            {fmt(t.reopenedCount)} ({fmt(t.reopenedRatePct, 1)}%)
-                          </span>
-                        ) : (
-                          <span className={textMuted}>0</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {displayedTechnicians.map((t) => {
+                    const refCnt = t.uniqueActiveTicketsCount ?? t.referralCount ?? t.totalTickets ?? 0;
+                    const sMsRow = t.totalSpentMs ?? Math.round((t.totalSpentMinutes ?? 0) * 60_000);
+                    const hMsRow = t.totalHoldMs ?? Math.round((t.totalHoldMinutes ?? 0) * 60_000);
+                    const avgTechMin =
+                      typeof t.avgTechnicianMinutes === 'number'
+                        ? t.avgTechnicianMinutes
+                        : refCnt > 0
+                        ? Math.round(((sMsRow + hMsRow) / 60_000 / refCnt) * 100) / 100
+                        : 0;
+                    return (
+                      <tr key={t.technicianId}>
+                        <td className={`py-2.5 px-3 font-sans font-semibold ${textPrimary}`}>
+                          {t.isUnassigned && !isEn ? 'بدون کارشناس' : t.technicianName}
+                        </td>
+                        <td className={`py-2.5 px-3 text-end font-bold ${textPrimary}`}>
+                          {fmt(t.totalTickets)} <span className={`font-normal ${textMuted}`}>({fmt(t.sharePct, 1)}%)</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-end text-emerald-500 font-semibold">
+                          {fmt(t.resolvedCount)} ({fmt(t.resolutionRatePct, 1)}%)
+                        </td>
+                        <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
+                          {formatReportDuration(t.avgResolutionMs, isEn)}
+                        </td>
+                        <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
+                          {formatReportDuration(t.avgFirstResponseLatencyMs, isEn)}
+                        </td>
+                        <td className={`py-2.5 px-3 text-end ${textPrimary}`}>
+                          {formatReportDuration(t.avgFirstStatusChangeLatencyMs, isEn)}
+                        </td>
+                        <td className="py-2.5 px-3 text-end font-bold text-cyan-600 dark:text-cyan-400">
+                          {refCnt > 0 ? fmt(avgTechMin, 2) : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          {t.reopenedCount > 0 ? (
+                            <span className="text-rose-500 font-semibold">
+                              {fmt(t.reopenedCount)} ({fmt(t.reopenedRatePct, 1)}%)
+                            </span>
+                          ) : (
+                            <span className={textMuted}>0</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -11190,6 +11190,7 @@ export interface SdpReportTechnicianMetric {
   isUnassigned: boolean;
   totalTickets: number;
   referralCount: number;
+  uniqueActiveTicketsCount?: number;
   sharePct: number;
   resolvedCount: number;
   resolutionRatePct: number;
@@ -11213,6 +11214,7 @@ export interface SdpReportTechnicianMetric {
   avgSpentMinutes: number;
   avgHoldMinutes: number;
   avgTotalMinutes: number;
+  avgTechnicianMinutes?: number;
   avgTotalHours: number;
   avgTotalDays: number;
   closedWithResolutionCount: number;

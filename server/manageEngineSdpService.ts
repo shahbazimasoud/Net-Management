@@ -13275,6 +13275,7 @@ export async function fetchSdpTicketsReport(params: {
     totalHoldMs: number;
     totalCombinedMs: number;
     ticketGroupCounts: Map<string, number>;
+    activeTicketIds: Set<string>;
     selfLoggedAssignedTicketIds: Set<string>;
     selfLoggedAnyTicketIds: Set<string>;
     surveyCount: number;
@@ -13369,6 +13370,7 @@ export async function fetchSdpTicketsReport(params: {
         totalHoldMs: 0,
         totalCombinedMs: 0,
         ticketGroupCounts: new Map<string, number>(),
+        activeTicketIds: new Set<string>(),
         selfLoggedAssignedTicketIds: new Set<string>(),
         selfLoggedAnyTicketIds: new Set<string>(),
         surveyCount: 0,
@@ -13408,6 +13410,7 @@ export async function fetchSdpTicketsReport(params: {
     );
 
     agg.totalTickets++;
+    agg.activeTicketIds.add(tk.id);
     if (tm.isClosed) agg.resolvedCount++;
     else agg.activeCount++;
     if (tk.isOverdue && !tm.isClosed) agg.overdueCount++;
@@ -13441,6 +13444,7 @@ export async function fetchSdpTicketsReport(params: {
       const wAgg = ensureTechAgg(wKey, wlt.techName, wlt.techId, false, wlt.techEmail || '');
       wAgg.loggedWorklogEntries += wlt.entries;
       wAgg.loggedWorklogDurationMs += wlt.durationMs;
+      wAgg.activeTicketIds.add(tk.id);
       wAgg.selfLoggedAnyTicketIds.add(tk.id);
       if (wKey === key) {
         wAgg.selfLoggedAssignedTicketIds.add(tk.id);
@@ -13596,13 +13600,17 @@ export async function fetchSdpTicketsReport(params: {
 
   const technicianMetrics: SdpReportTechnicianMetric[] = Array.from(techAggMap.values())
     .map((agg) => {
-      const refCount = agg.totalTickets;
+      // Unique tickets the technician had activity on (assigned tickets ∪ worklog tickets),
+      // strictly deduplicated by ticket ID (never worklog entry count or survey count).
+      const refCount = agg.activeTicketIds.size;
       const totalSpentMs = agg.totalSpentMs;
       const totalHoldMs = agg.totalHoldMs;
       const totalCombinedMs = totalSpentMs + totalHoldMs;
       const totalSpentMinutes = round2(totalSpentMs / 60_000);
       const totalHoldMinutes = round2(totalHoldMs / 60_000);
       const totalMinutes = round2(totalCombinedMs / 60_000);
+      const avgTechnicianMinutes =
+        refCount > 0 ? round2((totalSpentMs + totalHoldMs) / 60_000 / refCount) : 0;
       const closedWithResolutionCount = agg.resDurations.length;
       const totalResolutionMs = agg.resDurations.reduce((sum, v) => sum + v, 0);
       const avgCloseHours =
@@ -13618,6 +13626,7 @@ export async function fetchSdpTicketsReport(params: {
         isUnassigned: agg.isUnassigned,
         totalTickets: agg.totalTickets,
         referralCount: refCount,
+        uniqueActiveTicketsCount: refCount,
         sharePct: pct(agg.totalTickets, ticketMetricsAll.length),
         resolvedCount: agg.resolvedCount,
         resolutionRatePct: pct(agg.resolvedCount, agg.totalTickets),
@@ -13641,6 +13650,7 @@ export async function fetchSdpTicketsReport(params: {
         avgSpentMinutes: refCount > 0 ? round2(totalSpentMs / 60_000 / refCount) : 0,
         avgHoldMinutes: refCount > 0 ? round2(totalHoldMs / 60_000 / refCount) : 0,
         avgTotalMinutes: refCount > 0 ? round2(totalCombinedMs / 60_000 / refCount) : 0,
+        avgTechnicianMinutes,
         avgTotalHours: refCount > 0 ? round2(totalCombinedMs / 3_600_000 / refCount) : 0,
         avgTotalDays: refCount > 0 ? round3(totalCombinedMs / 86_400_000 / refCount) : 0,
         closedWithResolutionCount,
