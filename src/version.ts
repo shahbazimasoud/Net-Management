@@ -10,9 +10,22 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.628.0';
+export const APP_VERSION = '1.629.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.629.0',
+    releaseDate: '2026-12-15',
+    type: 'minor',
+    title: 'افزودن مرتب‌سازی روی سرستون‌های جدول «تاریخچه تماس‌های کاربر» در VoIP Imagicle',
+    title_en: 'Added Column-Header Sorting to User Call History Table in VoIP Imagicle',
+    changes: [
+      'امکان مرتب‌سازی صعودی و نزولی با کلیک روی تمام سرستون‌های جدول «تاریخچه تماس‌های کاربر» در مودال جزئیات کاربر شامل تاریخ و زمان، جهت، تماس‌گیرنده، مخاطب، مدت مکالمه و وضعیت.',
+    ],
+    changes_en: [
+      'Added interactive ascending/descending column-header sorting to all columns of the User Call History table inside the User Detail Modal (Date/Time, Direction, Caller, Callee, Duration, and Status).',
+    ],
+  },
   {
     version: '1.628.0',
     releaseDate: '2026-12-15',

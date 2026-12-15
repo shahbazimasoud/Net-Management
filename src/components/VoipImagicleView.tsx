@@ -149,6 +149,13 @@ type RecentCallQuickFilter =
   | 'missed_outbound'
   | 'missed_internal'
   | 'answered';
+type UserDetailCallsSortKey =
+  | 'startedAtMs'
+  | 'direction'
+  | 'caller'
+  | 'callee'
+  | 'durationSec'
+  | 'status';
 type ChartVisualMode = 'bar' | 'line';
 type DirectorySortKey =
   | 'displayName'
@@ -1044,10 +1051,26 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const [userDetailChartMode, setUserDetailChartMode] = useState<ChartVisualMode>('bar');
   const [userCallFilter, setUserCallFilter] = useState('');
   const [userCallOutcomeFilter, setUserCallOutcomeFilter] = useState<UserCallOutcomeFilter>('all');
+  const [userDetailCallsSort, setUserDetailCallsSort] = useState<{
+    key: UserDetailCallsSortKey;
+    asc: boolean;
+  }>({ key: 'startedAtMs', asc: false });
+
+  const toggleUserDetailCallsSort = useCallback((key: UserDetailCallsSortKey) => {
+    setUserDetailCallsSort((prev) =>
+      prev.key === key
+        ? { key, asc: !prev.asc }
+        : {
+            key,
+            asc: key === 'direction' || key === 'caller' || key === 'callee' || key === 'status',
+          }
+    );
+  }, []);
 
   useEffect(() => {
     setUserCallOutcomeFilter('all');
     setUserCallFilter('');
+    setUserDetailCallsSort({ key: 'startedAtMs', asc: false });
   }, [cacheState.selectedUserKey]);
 
   // 24h Hourly + Duration Distribution tooltip & click drill-down modal state
@@ -2529,7 +2552,7 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
   const filteredUserDetailCalls = useMemo(() => {
     if (!userDetail) return [];
     const uq = userCallFilter.trim().toLowerCase();
-    return userDetail.calls.filter((c) => {
+    const filtered = userDetail.calls.filter((c) => {
       if (userCallOutcomeFilter !== 'all') {
         const { isIncomingToUser, isOutgoingFromUser } = classifyUserDetailCall(c);
         if (userCallOutcomeFilter === 'inbound') {
@@ -2556,7 +2579,36 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
         c.status.toLowerCase().includes(uq)
       );
     });
-  }, [userDetail, userCallFilter, userCallOutcomeFilter, classifyUserDetailCall]);
+    const { key, asc } = userDetailCallsSort;
+    return filtered.sort((a, b) => {
+      let diff = 0;
+      if (key === 'startedAtMs') {
+        diff = (a.startedAtMs || 0) - (b.startedAtMs || 0);
+      } else if (key === 'durationSec') {
+        diff = (a.durationSec || 0) - (b.durationSec || 0);
+      } else if (key === 'direction') {
+        const aDir = `${classifyUserDetailCall(a).isIncomingToUser ? '0_in' : '1_out'}:${a.direction}:${a.scope}`;
+        const bDir = `${classifyUserDetailCall(b).isIncomingToUser ? '0_in' : '1_out'}:${b.direction}:${b.scope}`;
+        diff = aDir.localeCompare(bDir);
+      } else if (key === 'caller') {
+        diff = (a.callerName || a.callerNumber || '').localeCompare(
+          b.callerName || b.callerNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (key === 'callee') {
+        diff = (a.calleeName || a.calleeNumber || '').localeCompare(
+          b.calleeName || b.calleeNumber || '',
+          undefined,
+          { numeric: true, sensitivity: 'base' }
+        );
+      } else if (key === 'status') {
+        diff = (a.status || '').localeCompare(b.status || '');
+      }
+      if (diff !== 0) return asc ? diff : -diff;
+      return (b.startedAtMs || 0) - (a.startedAtMs || 0);
+    });
+  }, [userDetail, userCallFilter, userCallOutcomeFilter, userDetailCallsSort, classifyUserDetailCall]);
 
   // Exports
   const handleOrgCsvExport = () => {
@@ -6440,12 +6492,66 @@ export const VoipImagicleView: React.FC<VoipImagicleViewProps> = ({
                         <table className="w-full text-xs">
                           <thead>
                             <tr className={`border-b ${isLightMode ? 'border-slate-200 text-slate-500' : 'border-white/10 text-slate-400'}`}>
-                              <th className="py-1.5 text-start">{isEn ? 'Date/Time' : 'تاریخ و زمان'}</th>
-                              <th className="py-1.5 text-start">{isEn ? 'Direction' : 'جهت'}</th>
-                              <th className="py-1.5 text-start">{isEn ? 'Caller' : 'تماس‌گیرنده'}</th>
-                              <th className="py-1.5 text-start">{isEn ? 'Callee' : 'مخاطب'}</th>
-                              <th className="py-1.5 text-end">{isEn ? 'Duration' : 'مدت'}</th>
-                              <th className="py-1.5 text-end">{isEn ? 'Status' : 'وضعیت'}</th>
+                              <th className="py-1.5 text-start font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('startedAtMs')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Date/Time' : 'تاریخ و زمان'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'startedAtMs', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
+                              <th className="py-1.5 text-start font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('direction')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Direction' : 'جهت'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'direction', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
+                              <th className="py-1.5 text-start font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('caller')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Caller' : 'تماس‌گیرنده'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'caller', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
+                              <th className="py-1.5 text-start font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('callee')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Callee' : 'مخاطب'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'callee', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
+                              <th className="py-1.5 text-end font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('durationSec')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Duration' : 'مدت'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'durationSec', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
+                              <th className="py-1.5 text-end font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserDetailCallsSort('status')}
+                                  className="cursor-pointer hover:text-sky-500 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Status' : 'وضعیت'}
+                                  {renderSortChevron(userDetailCallsSort.key === 'status', userDetailCallsSort.asc)}
+                                </button>
+                              </th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200/20">
