@@ -175,6 +175,7 @@ A Comprehensive Network Topology, Cisco Switch/Router Management & Visual Config
 - **انتقال به منوی اختصاصی Active Directory:** آیتم «گزارش‌ساز سفارشی اکتیو دایرکتوری» به زیرمنوی **Active Directory** و دقیقاً پس از «گزارش کامپیوترها» منتقل شد.
 - **طراحی دوپانلی حرفه‌ای به سبک ManageEngine ADManager Plus:** شامل فهرست درختی دسته‌بندی‌شده بیش از ۳۰ گزارش آماده کاربری، رمز عبور، فعالیت لاگین، امنیت و دسترسی ویژه (AdminCount، ریسک‌های Kerberos/Delegation، حساب‌های دارای SPN) و کیفیت اطلاعات تماس (دفترچه تلفن، کاربران بدون ایمیل/تلفن/واحد) با شمارش زنده روی داده‌های اسکن LDAP، به‌علاوه نوار شاخص‌های کلیدی (KPI)، جدول پرتراکم قابل مرتب‌سازی، تفکیک واحدها و ساختار OU، و پنل‌های کشویی فیلتر و انتخاب ستون.
 - **دکمه یکپارچه خروجی (`ReportExportMenuButton`):** استانداردسازی خروجی گزارش‌ها در قالب یک دکمه واحد به سبک VOIP Imagicle (HTML تعاملی، اکسل CSV، چاپ/PDF با فریم مخفی و JSON) در مرکز گزارش‌گیری اکتیو دایرکتوری، صفحه **ManageEngine — دارایی‌ها**، صفحه **ManageEngine — تیکتینگ** و صفحه **مانیتور زنده فورتی‌گیت**، و ثبت این الگو به‌عنوان قانون دائمی پروژه.
+- **لینک مستقیم تیکت در ManageEngine:** در هدر پنجره مشاهده جزئیات تیکت، شماره تیکت به‌صورت لینک مستقیم (با پشتیبانی از نسخه‌های On-Premises و Cloud) جهت بازکردن همان تیکت در تب جدید داخل ManageEngine ServiceDesk Plus نمایش داده می‌شود.
 
 ---
 
@@ -543,6 +544,7 @@ npm start
 - **Active Directory Menu Placement:** Relocated the Active Directory Report Center directly under the **Active Directory** sidebar group immediately after **Computers Report**.
 - **2-Pane ADManager Plus–Style Console:** Features a categorized collapsible report tree with 30+ built-in User, Password, Logon/Activity, Security/Privilege (AdminCount, Kerberos/Delegation risks, SPN accounts), and Directory Hygiene/Phonebook reports with live LDAP match counts, a 5-metric tabular KPI strip, sortable Users / Departments / OU Breakdown grids, and compact on-demand Filter, OU, Rule, and Column drawers.
 - **Unified Export Menu Button (`ReportExportMenuButton`):** Standardized report exporting into a single Imagicle-style dropdown button supporting Scope switching and multi-format export (Interactive HTML, Excel CSV, hidden-frame Print/PDF, and full JSON) across the Active Directory Report Center, **ManageEngine Assets**, **ManageEngine Ticketing**, and **FortiGate Live Monitor**, codified as a mandatory project rule.
+- **Direct ManageEngine Ticket Link:** The ticket number in the ManageEngine ticket detail drawer header is now a clickable link that opens the exact ticket in ManageEngine ServiceDesk Plus in a new browser tab (supporting both On-Premises and Cloud URL formats).
 
 ---
 

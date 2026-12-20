@@ -10,9 +10,24 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.630.0';
+export const APP_VERSION = '1.630.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.630.1',
+    releaseDate: '2026-12-20',
+    type: 'patch',
+    title: 'لینک مستقیم شماره تیکت به صفحه اصلی ManageEngine ServiceDesk Plus در تب جدید',
+    title_en: 'Direct External Link on Ticket Number to Open Ticket in ManageEngine ServiceDesk Plus',
+    changes: [
+      'در پنجره جزئیات تیکت صفحه ManageEngine — تیکتینگ (و گزارشات)، شماره تیکت در هدر بالا به لینک قابل کلیک همراه با آیکون بازکردن در تب جدید تبدیل شد تا با کلیک روی آن، همان تیکت مستقیماً در آدرس اصلی ManageEngine ServiceDesk Plus باز شود.',
+      'ساخت آدرس امن تیکت با پشتیبانی از هر دو نسخه On-Premises (`WorkOrder.do?woMode=viewWO&woID=`) و Cloud/On-Demand (`/ui/requests/{id}/details`) و اعتبارسنجی پروتکل `http`/`https`.',
+    ],
+    changes_en: [
+      'Converted the ticket number badge in the ManageEngine ticket detail drawer header into a clickable link with an external-link icon that opens the exact ticket directly inside ManageEngine ServiceDesk Plus in a new tab.',
+      'Added a safe URL builder supporting both On-Premises (`WorkOrder.do?woMode=viewWO&woID=`) and Cloud/On-Demand (`/ui/requests/{id}/details`) formats with strict `http`/`https` protocol validation.',
+    ],
+  },
   {
     version: '1.630.0',
     releaseDate: '2026-12-15',

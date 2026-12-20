@@ -471,3 +471,44 @@ export function buildFallbackSdpTicketItem(
     hasUnrepliedResponse: Boolean(partial.hasUnrepliedResponse),
   };
 }
+
+export function buildSdpTicketWebUrl(
+  baseUrl: string | null | undefined,
+  ticketId: string | null | undefined,
+  displayId?: string | null | undefined
+): string | null {
+  const rawBase = String(baseUrl || '').trim();
+  const rawId = String(ticketId || displayId || '').trim();
+  if (!rawBase || !rawId) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBase);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const cleanPath = parsed.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/api(?:\/v\d+)?(?:\/requests)?$/i, '')
+    .replace(/\/+$/, '');
+
+  const encodedId = encodeURIComponent(rawId);
+
+  if (
+    /sdpondemand\.manageengine\./i.test(parsed.hostname) ||
+    /\/app\//i.test(`${cleanPath}/`)
+  ) {
+    const appPath = /\/app\//i.test(`${cleanPath}/`)
+      ? cleanPath
+      : `${cleanPath}/app/itdesk`;
+    return `${parsed.origin}${appPath}/ui/requests/${encodedId}/details`;
+  }
+
+  return `${parsed.origin}${cleanPath}/WorkOrder.do?woMode=viewWO&woID=${encodedId}`;
+}
+

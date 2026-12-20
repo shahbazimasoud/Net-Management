@@ -32,6 +32,7 @@ import {
   SdpTicketItem,
 } from '../types';
 import {
+  buildSdpTicketWebUrl,
   formatSdpDateTime,
   formatSdpHistoryOperation,
   getApprovalVisualMeta,
@@ -42,6 +43,7 @@ import { formatReportDuration } from '../utils/manageEngineSdpReportExport';
 export interface ManageEngineSdpTicketDrawerProps {
   ticket: SdpTicketItem | null;
   activeConnectorId: string;
+  connectorBaseUrl?: string;
   overview: SdpOverviewPayload | null;
   effectiveCanManage: boolean;
   isLightMode: boolean;
@@ -56,6 +58,7 @@ export interface ManageEngineSdpTicketDrawerProps {
 export const ManageEngineSdpTicketDrawer: React.FC<ManageEngineSdpTicketDrawerProps> = ({
   ticket,
   activeConnectorId,
+  connectorBaseUrl,
   overview,
   effectiveCanManage,
   isLightMode,
@@ -168,6 +171,11 @@ export const ManageEngineSdpTicketDrawer: React.FC<ManageEngineSdpTicketDrawerPr
     isEn
   );
   const activeTicket = ticketDetail?.ticket ?? selectedTicketSummary;
+  const ticketWebUrl = buildSdpTicketWebUrl(
+    connectorBaseUrl || overview?.connector?.baseUrl,
+    activeTicket.id,
+    activeTicket.displayId
+  );
 
   const handleSaveTicketChanges = async () => {
     if (!selectedTicketSummary || !activeConnectorId || !effectiveCanManage) return;
@@ -286,9 +294,30 @@ export const ManageEngineSdpTicketDrawer: React.FC<ManageEngineSdpTicketDrawerPr
         >
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-xs font-bold text-teal-500">
-                #{activeTicket.displayId}
-              </span>
+              {ticketWebUrl ? (
+                <a
+                  href={ticketWebUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    isEn
+                      ? `Open ticket #${activeTicket.displayId} in ManageEngine ServiceDesk Plus (new tab)`
+                      : `باز کردن تیکت #${activeTicket.displayId} در ManageEngine ServiceDesk Plus (تب جدید)`
+                  }
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-xs font-bold transition hover:underline ${
+                    isLightMode
+                      ? 'text-teal-700 bg-teal-50/80 border-teal-200 hover:bg-teal-100 hover:border-teal-300'
+                      : 'text-teal-400 bg-teal-500/10 border-teal-500/30 hover:bg-teal-500/20 hover:border-teal-400/50'
+                  }`}
+                >
+                  <span>#{activeTicket.displayId}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="font-mono text-xs font-bold text-teal-500">
+                  #{activeTicket.displayId}
+                </span>
+              )}
               <span
                 className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${getStatusBadgeClasses(
                   activeTicket.status.bucket,

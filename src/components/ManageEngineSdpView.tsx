@@ -3390,6 +3390,10 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       <ManageEngineSdpTicketDrawer
         ticket={selectedTicketSummary}
         activeConnectorId={activeConnectorId}
+        connectorBaseUrl={
+          connectors.find((c) => c.id === activeConnectorId)?.baseUrl ||
+          overview?.connector?.baseUrl
+        }
         overview={overview}
         effectiveCanManage={effectiveCanManage}
         isLightMode={isLightMode}
