@@ -22954,6 +22954,73 @@ export async function getManageEngineSdpTicketsCacheFromDb(
   };
 }
 
+function hasApprovalPeople(a: any): boolean {
+  if (!a || typeof a !== 'object') return false;
+  return Boolean(
+    (Array.isArray(a.pendingApprovers) && a.pendingApprovers.length > 0) ||
+      (Array.isArray(a.approvedBy) && a.approvedBy.length > 0) ||
+      (Array.isArray(a.rejectedBy) && a.rejectedBy.length > 0) ||
+      (Array.isArray(a.approvers) && a.approvers.length > 0)
+  );
+}
+
+function mergePreservedSdpTicketFields(prev: any, next: any): any {
+  if (!prev || typeof prev !== 'object') return next;
+  if (!next || typeof next !== 'object') return prev;
+  const merged = { ...next };
+
+  const prevRespMs =
+    typeof prev.lastResponseAtMs === 'number' && Number.isFinite(prev.lastResponseAtMs)
+      ? prev.lastResponseAtMs
+      : 0;
+  const nextRespMs =
+    typeof next.lastResponseAtMs === 'number' && Number.isFinite(next.lastResponseAtMs)
+      ? next.lastResponseAtMs
+      : 0;
+  const prevHasResp = Boolean(prevRespMs > 0 || prev.lastResponseAt || prev.lastResponseDisplay);
+  const nextHasResp = Boolean(nextRespMs > 0 || next.lastResponseAt || next.lastResponseDisplay);
+
+  if (prevHasResp && (!nextHasResp || (prevRespMs > 0 && prevRespMs > nextRespMs))) {
+    merged.lastResponseAt = prev.lastResponseAt ?? merged.lastResponseAt ?? null;
+    merged.lastResponseAtMs = prev.lastResponseAtMs ?? merged.lastResponseAtMs ?? null;
+    merged.lastResponseDisplay = prev.lastResponseDisplay || merged.lastResponseDisplay || '';
+    merged.lastResponseSource = prev.lastResponseSource || merged.lastResponseSource || 'none';
+    merged.hasUnrepliedResponse = false;
+  }
+
+  if (prev.hasConversation) merged.hasConversation = true;
+  if (prev.hasNotes) merged.hasNotes = true;
+  if (merged.hasConversation) merged.hasUnrepliedResponse = false;
+
+  const prevApp = prev.approvalStatus;
+  const nextApp = next.approvalStatus;
+  if (prevApp && !nextApp) {
+    merged.approvalStatus = prevApp;
+  } else if (prevApp && nextApp) {
+    const sameOrUnknown =
+      prevApp.state === nextApp.state || !nextApp.state || nextApp.state === 'unknown';
+    if (sameOrUnknown && hasApprovalPeople(prevApp) && !hasApprovalPeople(nextApp)) {
+      merged.approvalStatus = {
+        ...prevApp,
+        ...nextApp,
+        state: nextApp.state && nextApp.state !== 'unknown' ? nextApp.state : prevApp.state,
+        label: nextApp.label || prevApp.label,
+        pendingApprovers: prevApp.pendingApprovers,
+        approvedBy: prevApp.approvedBy,
+        rejectedBy: prevApp.rejectedBy,
+        approvers: prevApp.approvers,
+        stageName: nextApp.stageName || prevApp.stageName,
+        totalCount: nextApp.totalCount ?? prevApp.totalCount,
+        approvedCount: nextApp.approvedCount ?? prevApp.approvedCount,
+        pendingCount: nextApp.pendingCount ?? prevApp.pendingCount,
+        rejectedCount: nextApp.rejectedCount ?? prevApp.rejectedCount,
+      };
+    }
+  }
+
+  return merged;
+}
+
 export async function upsertManageEngineSdpTicketsCacheInDb(
   connectorId: string,
   tickets: any[]
@@ -22994,9 +23061,31 @@ export async function upsertManageEngineSdpTicketsCacheInDb(
         const CHUNK = 200;
         for (let i = 0; i < uniqueTickets.length; i += CHUNK) {
           const chunk = uniqueTickets.slice(i, i + CHUNK);
+          const rowIds = chunk.map((tk) => `${cleanId}::${String(tk.id).slice(0, 128)}`);
+          const existingPayloadByRowId = new Map<string, any>();
+          try {
+            const existRes = await client.query(
+              `SELECT id, payload FROM manageengine_sdp_tickets_cache WHERE id = ANY($1::text[])`,
+              [rowIds]
+            );
+            for (const row of existRes.rows) {
+              const parsed =
+                typeof row.payload === 'string'
+                  ? JSON.parse(row.payload)
+                  : row.payload && typeof row.payload === 'object'
+                  ? row.payload
+                  : null;
+              if (parsed) existingPayloadByRowId.set(String(row.id), parsed);
+            }
+          } catch {
+            // Non-fatal: proceed with incoming payloads if read-before-merge fails
+          }
+
           const params: any[] = [nowIso];
           const placeholders: string[] = [];
-          for (const tk of chunk) {
+          for (const tkRaw of chunk) {
+            const rowId = `${cleanId}::${String(tkRaw.id).slice(0, 128)}`;
+            const tk = mergePreservedSdpTicketFields(existingPayloadByRowId.get(rowId), tkRaw);
             const base = params.length;
             const createdMs =
               typeof tk.createdAtMs === 'number' && Number.isFinite(tk.createdAtMs)
@@ -23011,7 +23100,7 @@ export async function upsertManageEngineSdpTicketsCacheInDb(
                 ? Math.round(tk.lastResponseAtMs)
                 : null;
             params.push(
-              `${cleanId}::${tk.id}`,
+              rowId,
               cleanId,
               String(tk.id).slice(0, 128),
               createdMs,
@@ -23071,12 +23160,14 @@ export async function upsertManageEngineSdpTicketsCacheInDb(
           if (tid) byId.set(tid, row);
         }
         for (const tk of uniqueTickets) {
+          const prevRow = byId.get(String(tk.id));
+          const mergedPayload = mergePreservedSdpTicketFields(prevRow?.payload, tk);
           byId.set(String(tk.id), {
             id: `${cleanId}::${tk.id}`,
             connectorId: cleanId,
             ticketId: String(tk.id),
             lastSyncedAt: nowIso,
-            payload: tk,
+            payload: mergedPayload,
           });
         }
         const mergedList = Array.from(byId.values()).sort(

@@ -74,6 +74,7 @@ import {
   DEFAULT_SDP_PREFS,
   formatRelativeAge,
   formatSdpDateTime,
+  getApprovalVisualMeta,
   getSdpPrefsLocalStorageKey,
   getStatusBadgeClasses,
   sanitizeAlertThresholdUnit,
@@ -96,6 +97,146 @@ interface ManageEngineSdpViewProps {
   onNavigateToReports?: () => void;
   onNavigateToHelpdeskUsers?: () => void;
   onInvestigateAdUser?: (username: string) => void;
+}
+
+function hasClientApprovalPeople(a?: SdpTicketItem['approvalStatus']): boolean {
+  if (!a) return false;
+  return Boolean(
+    (a.pendingApprovers && a.pendingApprovers.length > 0) ||
+      (a.approvedBy && a.approvedBy.length > 0) ||
+      (a.rejectedBy && a.rejectedBy.length > 0) ||
+      (a.approvers && a.approvers.length > 0)
+  );
+}
+
+function mergeOverviewTicketsPreservingEnriched(
+  prevOverview: SdpOverviewPayload | null,
+  nextOverview: SdpOverviewPayload
+): SdpOverviewPayload {
+  if (!prevOverview || prevOverview.connector.id !== nextOverview.connector.id) {
+    return nextOverview;
+  }
+  const prevById = new Map<string, SdpTicketItem>();
+  for (const row of prevOverview.tickets) {
+    if (row?.id) prevById.set(row.id, row);
+  }
+  let changedAny = false;
+  const mergedTickets = nextOverview.tickets.map((nextTk) => {
+    const prevTk = prevById.get(nextTk.id);
+    if (!prevTk) return nextTk;
+    let out = nextTk;
+    const prevRespMs = prevTk.lastResponseAtMs || 0;
+    const nextRespMs = nextTk.lastResponseAtMs || 0;
+    const prevHasResp = Boolean(
+      prevRespMs > 0 || prevTk.lastResponseAt || prevTk.lastResponseDisplay
+    );
+    const nextHasResp = Boolean(
+      nextRespMs > 0 || nextTk.lastResponseAt || nextTk.lastResponseDisplay
+    );
+    if (prevHasResp && (!nextHasResp || (prevRespMs > 0 && prevRespMs > nextRespMs))) {
+      out = {
+        ...out,
+        lastResponseAt: prevTk.lastResponseAt,
+        lastResponseAtMs: prevTk.lastResponseAtMs,
+        lastResponseDisplay: prevTk.lastResponseDisplay,
+        lastResponseSource: prevTk.lastResponseSource,
+        hasUnrepliedResponse: false,
+      };
+      changedAny = true;
+    }
+    if ((prevTk.hasConversation && !out.hasConversation) || (prevTk.hasNotes && !out.hasNotes)) {
+      out = {
+        ...out,
+        hasConversation: Boolean(out.hasConversation || prevTk.hasConversation),
+        hasNotes: Boolean(out.hasNotes || prevTk.hasNotes),
+        hasUnrepliedResponse:
+          out.hasConversation || prevTk.hasConversation ? false : out.hasUnrepliedResponse,
+      };
+      changedAny = true;
+    }
+    const prevApp = prevTk.approvalStatus;
+    const nextApp = out.approvalStatus;
+    if (prevApp && !nextApp) {
+      out = { ...out, approvalStatus: prevApp };
+      changedAny = true;
+    } else if (
+      prevApp &&
+      nextApp &&
+      (prevApp.state === nextApp.state || !nextApp.state || nextApp.state === 'unknown') &&
+      hasClientApprovalPeople(prevApp) &&
+      !hasClientApprovalPeople(nextApp)
+    ) {
+      out = {
+        ...out,
+        approvalStatus: {
+          ...prevApp,
+          ...nextApp,
+          state: nextApp.state && nextApp.state !== 'unknown' ? nextApp.state : prevApp.state,
+          label: nextApp.label || prevApp.label,
+          pendingApprovers: prevApp.pendingApprovers,
+          approvedBy: prevApp.approvedBy,
+          rejectedBy: prevApp.rejectedBy,
+          approvers: prevApp.approvers,
+          stageName: nextApp.stageName || prevApp.stageName,
+          totalCount: nextApp.totalCount ?? prevApp.totalCount,
+          approvedCount: nextApp.approvedCount ?? prevApp.approvedCount,
+          pendingCount: nextApp.pendingCount ?? prevApp.pendingCount,
+          rejectedCount: nextApp.rejectedCount ?? prevApp.rejectedCount,
+        },
+      };
+      changedAny = true;
+    }
+    return out;
+  });
+  return changedAny ? { ...nextOverview, tickets: mergedTickets } : nextOverview;
+}
+
+function getTicketApprovalActors(
+  approvalStatus: SdpTicketItem['approvalStatus'],
+  isEn: boolean
+): { prefix: string; names: string[]; tone: 'amber' | 'emerald' | 'rose' | 'slate' } | null {
+  if (!approvalStatus) return null;
+  if (approvalStatus.state === 'pending' && approvalStatus.pendingApprovers?.length) {
+    return {
+      prefix: isEn ? 'Waiting for:' : 'در انتظار:',
+      names: approvalStatus.pendingApprovers,
+      tone: 'amber',
+    };
+  }
+  if (approvalStatus.state === 'rejected' && approvalStatus.rejectedBy?.length) {
+    return {
+      prefix: isEn ? 'Rejected by:' : 'رد شده توسط:',
+      names: approvalStatus.rejectedBy,
+      tone: 'rose',
+    };
+  }
+  if (approvalStatus.state === 'approved' && approvalStatus.approvedBy?.length) {
+    return {
+      prefix: isEn ? 'Approved by:' : 'تایید توسط:',
+      names: approvalStatus.approvedBy,
+      tone: 'emerald',
+    };
+  }
+  if (approvalStatus.approvers?.length) {
+    return {
+      prefix: isEn ? 'Approver:' : 'تاییدکننده:',
+      names: approvalStatus.approvers,
+      tone: 'slate',
+    };
+  }
+  return null;
+}
+
+function formatApprovalLabelStrict(
+  approvalStatus: SdpTicketItem['approvalStatus'],
+  isLightMode: boolean,
+  isEn: boolean
+) {
+  if (!approvalStatus) return null;
+  const rawLbl = String(approvalStatus.label || '').trim();
+  const hasPersian = /[\u0600-\u06FF]/.test(rawLbl);
+  const safeLabel = isEn && hasPersian ? undefined : rawLbl || undefined;
+  return getApprovalVisualMeta(approvalStatus.state, safeLabel, isLightMode, isEn);
 }
 
 function thresholdToMs(
@@ -506,7 +647,7 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           clientRangeStartMs: minDateMs,
           clientRangeEndMs: maxDateMs,
         });
-        setOverview(res.overview);
+        setOverview((prev) => mergeOverviewTicketsPreservingEnriched(prev, res.overview));
         loadedOverviewKeyRef.current = targetKey;
         sessionBucket.loadedOverviewKey = targetKey;
         setServerCanManage(Boolean(res.canManageTickets));
@@ -858,6 +999,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
           tk.priority.name,
           tk.group.name,
           tk.category,
+          tk.approvalStatus?.label || '',
+          ...(tk.approvalStatus?.pendingApprovers || []),
+          ...(tk.approvalStatus?.approvers || []),
         ]
           .join(' ')
           .toLowerCase();
@@ -1067,11 +1211,28 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
             <td class="mono bold">#${esc(tk.displayId)}</td>
             <td>${esc(tk.subject)}</td>
             <td><span class="badge">${esc(tk.status.name)}</span></td>
+            <td>${esc(
+              tk.approvalStatus
+                ? [
+                    tk.approvalStatus.label,
+                    tk.approvalStatus.pendingApprovers?.length
+                      ? `(${isEn ? 'Waiting for' : 'در انتظار'}: ${tk.approvalStatus.pendingApprovers.join(', ')})`
+                      : tk.approvalStatus.rejectedBy?.length
+                      ? `(${isEn ? 'Rejected by' : 'رد توسط'}: ${tk.approvalStatus.rejectedBy.join(', ')})`
+                      : tk.approvalStatus.approvedBy?.length
+                      ? `(${isEn ? 'Approved by' : 'تایید توسط'}: ${tk.approvalStatus.approvedBy.join(', ')})`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                : '—'
+            )}</td>
             <td>${esc(tk.technician.name || '—')}</td>
             <td>${esc(tk.requester.name || '—')}</td>
             <td>${esc(tk.priority.name || '—')}</td>
             <td>${esc(tk.group.name || '—')}</td>
             <td class="mono">${esc(tk.createdDisplay || tk.createdAt || '—')}</td>
+            <td class="mono">${esc(tk.lastResponseDisplay || tk.lastResponseAt || '—')}</td>
             <td class="${tk.isOverdue ? 'danger bold' : ''}">${
               tk.isOverdue ? (isEn ? 'Overdue' : 'تاخیر دارد') : isEn ? 'On Time' : 'عادی'
             }</td>
@@ -1129,11 +1290,13 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
         <th>${isEn ? 'Ticket ID' : 'شناسه'}</th>
         <th>${isEn ? 'Subject' : 'موضوع'}</th>
         <th>${isEn ? 'Status' : 'وضعیت'}</th>
+        <th>${isEn ? 'Approval Status' : 'وضعیت تایید'}</th>
         <th>${isEn ? 'Technician' : 'کارشناس'}</th>
         <th>${isEn ? 'Requester' : 'درخواست‌کننده'}</th>
         <th>${isEn ? 'Priority' : 'اولویت'}</th>
         <th>${isEn ? 'Group' : 'گروه'}</th>
         <th>${isEn ? 'Created' : 'زمان ایجاد'}</th>
+        <th>${isEn ? 'Last Response' : 'آخرین پاسخ'}</th>
         <th>${isEn ? 'SLA' : 'تاخیر'}</th>
       </tr>
     </thead>
@@ -1151,6 +1314,8 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       'Ticket ID',
       'Subject',
       'Status',
+      'Approval Status',
+      'Pending / Approvers',
       'Technician',
       'Requester',
       'Priority',
@@ -1164,6 +1329,14 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
       tk.displayId,
       tk.subject,
       tk.status.name,
+      tk.approvalStatus?.label || '',
+      (
+        tk.approvalStatus?.pendingApprovers ||
+        tk.approvalStatus?.rejectedBy ||
+        tk.approvalStatus?.approvedBy ||
+        tk.approvalStatus?.approvers ||
+        []
+      ).join(' | '),
       tk.technician.name,
       tk.requester.name,
       tk.priority.name,
@@ -3109,6 +3282,9 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                       <th className="py-2.5 px-3 text-start min-w-[130px]">
                         {isEn ? 'Status' : 'وضعیت'}
                       </th>
+                      <th className="py-2.5 px-3 text-start min-w-[175px]">
+                        {isEn ? 'Approval Status' : 'وضعیت تایید'}
+                      </th>
                       <th className="py-2.5 px-3 text-start min-w-[100px]">
                         {isEn ? 'Priority' : 'اولویت'}
                       </th>
@@ -3227,6 +3403,68 @@ export const ManageEngineSdpView: React.FC<ManageEngineSdpViewProps> = ({
                               >
                                 {tk.status.name}
                               </span>
+                            </td>
+
+                            <td className="py-3 px-3 align-top max-w-[230px]">
+                              {(() => {
+                                const approvalMeta = formatApprovalLabelStrict(
+                                  tk.approvalStatus,
+                                  isLightMode,
+                                  isEn
+                                );
+                                if (!approvalMeta || !tk.approvalStatus) {
+                                  return (
+                                    <span className={`text-[11px] ${textMuted}`}>—</span>
+                                  );
+                                }
+                                const actors = getTicketApprovalActors(tk.approvalStatus, isEn);
+                                const actorNamesText = actors ? actors.names.join(isEn ? ', ' : '، ') : '';
+                                const actorToneCls =
+                                  actors?.tone === 'amber'
+                                    ? isLightMode
+                                      ? 'text-amber-700'
+                                      : 'text-amber-300'
+                                    : actors?.tone === 'rose'
+                                    ? isLightMode
+                                      ? 'text-rose-700'
+                                      : 'text-rose-300'
+                                    : actors?.tone === 'emerald'
+                                    ? isLightMode
+                                      ? 'text-emerald-700'
+                                      : 'text-emerald-300'
+                                    : textMuted;
+                                return (
+                                  <div className="space-y-1">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium whitespace-nowrap ${approvalMeta.pillCls}`}
+                                    >
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${approvalMeta.dotColor}`}
+                                      />
+                                      <span className="truncate max-w-[165px]">{approvalMeta.label}</span>
+                                    </span>
+                                    {actors && actorNamesText ? (
+                                      <div
+                                        title={`${actors.prefix} ${actorNamesText}${
+                                          tk.approvalStatus.stageName
+                                            ? ` (${tk.approvalStatus.stageName})`
+                                            : ''
+                                        }`}
+                                        className={`text-[10px] leading-snug line-clamp-2 font-medium ${actorToneCls}`}
+                                      >
+                                        <span>{actors.prefix} </span>
+                                        <span>{actorNamesText}</span>
+                                      </div>
+                                    ) : tk.approvalStatus.state === 'pending' ? (
+                                      <div className={`text-[10px] leading-snug ${textMuted}`}>
+                                        {isEn
+                                          ? 'Open ticket to load approver'
+                                          : 'برای مشاهده تاییدکننده باز کنید'}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             <td className="py-3 px-3 align-top whitespace-nowrap">

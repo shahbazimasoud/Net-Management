@@ -10898,6 +10898,15 @@ export interface SdpTicketItem {
   approvalStatus?: {
     state: SdpApprovalState;
     label: string;
+    pendingApprovers?: string[];
+    approvedBy?: string[];
+    rejectedBy?: string[];
+    approvers?: string[];
+    stageName?: string;
+    totalCount?: number;
+    approvedCount?: number;
+    pendingCount?: number;
+    rejectedCount?: number;
   };
 }
 

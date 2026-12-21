@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.630.1';
+export const APP_VERSION = '1.631.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.631.0',
+    releaseDate: '2026-12-21',
+    type: 'minor',
+    title: 'رفع ریشه‌ای پریدن زمان آخرین پاسخ در تازه‌سازی و افزودن ستون وضعیت تایید و تاییدکننده در لیست تیکت‌های ManageEngine',
+    title_en: 'Fix Last Response Disappearing on Refresh & Add Approval Status / Pending Approver Column in ManageEngine Ticket List',
+    changes: [
+      'رفع ریشه‌ای مشکل ناپدید شدن ستون آخرین پاسخ در هر بار تازه‌سازی لیست تیکت‌های ManageEngine — تیکتینگ: ادغام هوشمند فیلدهای غنی‌شده (آخرین پاسخ، مکاتبات، یادداشت‌ها و اطلاعات تایید) هنگام ذخیره و به‌روزرسانی کش PostgreSQL و Fallback محلی به‌جای بازنویسی کامل payload، حفظ کش غنی‌سازی موقت هنگام همگام‌سازی پس‌زمینه، غنی‌سازی محدود و ذخیره دائمی در Refresh و ادغام ایمن ردیف‌ها در رابط کاربری بدون تولید داده مصنوعی.',
+      'افزودن ستون جدید «وضعیت تایید» در جدول لیست تیکت‌ها با نمایش نشان رنگی وضعیت (تایید شده، در انتظار تایید، رد شده، ارسال نشده و بدون نیاز به تایید) همراه با نام دقیق افرادی که تیکت در انتظار تایید آن‌هاست یا تیکت را تایید/رد کرده‌اند بر اساس داده‌های واقعی ManageEngine SDP.',
+      'پشتیبانی کامل وضعیت تایید و نام تاییدکننده‌ها در جستجوی سریع لیست تیکت‌ها، خروجی CSV و گزارش HTML/PDF (به‌همراه ستون آخرین پاسخ در گزارش HTML/PDF).',
+      'همگام‌سازی خودکار کش سرور با باز کردن جزئیات هر تیکت تا زمان آخرین پاسخ و نام تاییدکننده‌های واقعی بلافاصله در ردیف جدول و تازه‌سازی‌های بعدی باقی بماند.',
+    ],
+    changes_en: [
+      'Fixed the root cause of Last Response disappearing on every refresh in ManageEngine — Ticketing: merged preserved enriched fields (last response timestamps/source, conversation/note flags, and approval approvers) inside both PostgreSQL and JSON fallback cache upserts instead of overwriting the full payload, retained in-memory enrichment cache across background sync invalidations, ran bounded enrichment with DB persistence on refresh, and safely merged incoming UI rows without fabricating data.',
+      'Added a new Approval Status column in the ticket list table showing color-coded approval badges alongside the real pending approvers (or approvers who approved/rejected the ticket) fetched from ManageEngine SDP.',
+      'Included approval status and approver names in ticket quick search, CSV export, and HTML/PDF report exports (alongside Last Response in HTML/PDF reports).',
+      'Persisted authoritative detail metadata when viewing a ticket so Last Response and approver details stay synchronized across subsequent refreshes.',
+    ],
+  },
   {
     version: '1.630.1',
     releaseDate: '2026-12-20',

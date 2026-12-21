@@ -207,6 +207,15 @@ export interface SdpTicketItem {
   approvalStatus?: {
     state: SdpApprovalState;
     label: string;
+    pendingApprovers?: string[];
+    approvedBy?: string[];
+    rejectedBy?: string[];
+    approvers?: string[];
+    stageName?: string;
+    totalCount?: number;
+    approvedCount?: number;
+    pendingCount?: number;
+    rejectedCount?: number;
   };
 }
 
@@ -584,10 +593,13 @@ function extractWorklogDurationMs(wl: any): number {
   return 0;
 }
 
-export function invalidateSdpOverviewCache(connectorId?: string): void {
+export function invalidateSdpOverviewCache(
+  connectorId?: string,
+  preserveTicketEnrich = false
+): void {
   if (!connectorId) {
     overviewCache.clear();
-    ticketEnrichCache.clear();
+    if (!preserveTicketEnrich) ticketEnrichCache.clear();
     assetsOverviewCache.clear();
     catalogCache.clear();
     technicianDirectoryCache.clear();
@@ -602,9 +614,11 @@ export function invalidateSdpOverviewCache(connectorId?: string): void {
       overviewCache.delete(key);
     }
   }
-  for (const key of ticketEnrichCache.keys()) {
-    if (key.startsWith(`${connectorId}::`)) {
-      ticketEnrichCache.delete(key);
+  if (!preserveTicketEnrich) {
+    for (const key of ticketEnrichCache.keys()) {
+      if (key.startsWith(`${connectorId}::`)) {
+        ticketEnrichCache.delete(key);
+      }
     }
   }
   for (const key of reportRawRequestsCache.keys()) {
@@ -809,6 +823,201 @@ function classifyApprovalState(rawStatus: any, pendingFlag?: unknown): SdpApprov
     return 'approved';
   }
   return 'unknown';
+}
+
+function hasSdpApprovalPeople(a?: SdpTicketItem['approvalStatus']): boolean {
+  if (!a || typeof a !== 'object') return false;
+  return Boolean(
+    (Array.isArray(a.pendingApprovers) && a.pendingApprovers.length > 0) ||
+      (Array.isArray(a.approvedBy) && a.approvedBy.length > 0) ||
+      (Array.isArray(a.rejectedBy) && a.rejectedBy.length > 0) ||
+      (Array.isArray(a.approvers) && a.approvers.length > 0)
+  );
+}
+
+function extractApproverNameFromRaw(entry: any): string {
+  if (!entry) return '';
+  if (typeof entry === 'string') return entry.trim();
+  const obj =
+    (entry.approver && typeof entry.approver === 'object' ? entry.approver : null) ||
+    (entry.user && typeof entry.user === 'object' ? entry.user : null);
+  const val = String(
+    obj?.name ??
+      entry.approver_name ??
+      entry.user_name ??
+      entry.name ??
+      (typeof entry.approver === 'string' ? entry.approver : '') ??
+      obj?.email_id ??
+      entry.approver_email ??
+      entry.email_id ??
+      ''
+  ).trim();
+  return val && val !== '-' ? val : '';
+}
+
+function extractInlineTicketApprovalMeta(raw: any): SdpTicketItem['approvalStatus'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rawApprovalLabel = String(
+    typeof raw?.approval_status === 'object' && raw?.approval_status !== null
+      ? raw.approval_status.name ?? raw.approval_status.status ?? ''
+      : raw?.approval_status ?? ''
+  ).trim();
+  let state = classifyApprovalState(raw?.approval_status, raw?.is_approval_pending);
+
+  const pendingSet = new Set<string>();
+  const approvedSet = new Set<string>();
+  const rejectedSet = new Set<string>();
+  const allSet = new Set<string>();
+  let stageName = '';
+
+  const ingestApproverEntry = (entry: any, fallbackState?: SdpApprovalState) => {
+    if (!entry) return;
+    const name = extractApproverNameFromRaw(entry);
+    if (!name) return;
+    allSet.add(name);
+    if (!stageName && typeof entry === 'object') {
+      const stg = String(entry?.stage?.name ?? entry?.stage_name ?? '').trim();
+      if (stg) stageName = stg;
+    }
+    const entryState =
+      typeof entry === 'object'
+        ? classifyApprovalState(entry?.status ?? entry?.approval_status)
+        : 'unknown';
+    const effective = entryState !== 'unknown' ? entryState : fallbackState || state;
+    if (effective === 'pending') pendingSet.add(name);
+    else if (effective === 'approved') approvedSet.add(name);
+    else if (effective === 'rejected') rejectedSet.add(name);
+  };
+
+  if (Array.isArray(raw.pending_approvers)) {
+    for (const item of raw.pending_approvers) ingestApproverEntry(item, 'pending');
+  }
+  if (raw.current_approver) {
+    ingestApproverEntry(raw.current_approver, state === 'unknown' ? 'pending' : state);
+  }
+  if (Array.isArray(raw.approvers)) {
+    for (const item of raw.approvers) ingestApproverEntry(item);
+  }
+  if (Array.isArray(raw.approvals)) {
+    for (const item of raw.approvals) ingestApproverEntry(item);
+  }
+  if (Array.isArray(raw.approval_details)) {
+    for (const item of raw.approval_details) ingestApproverEntry(item);
+  }
+  if (Array.isArray(raw.approval_levels)) {
+    for (const lvl of raw.approval_levels) {
+      if (!stageName) {
+        const lvlLabel = [lvl?.level ? `Level ${lvl.level}` : '', String(lvl?.rule?.name ?? lvl?.name ?? '').trim()]
+          .filter(Boolean)
+          .join(' · ');
+        if (lvlLabel) stageName = lvlLabel;
+      }
+      const lvlState = classifyApprovalState(lvl?.status);
+      if (Array.isArray(lvl?.approvals)) {
+        for (const sub of lvl.approvals) ingestApproverEntry(sub, lvlState);
+      } else if (lvl?.approver) {
+        ingestApproverEntry({ approver: lvl.approver, status: lvl?.status }, lvlState);
+      }
+    }
+  }
+
+  if (state === 'unknown' || state === 'none') {
+    if (rejectedSet.size > 0) state = 'rejected';
+    else if (pendingSet.size > 0) state = 'pending';
+    else if (approvedSet.size > 0) state = 'approved';
+  }
+
+  if (state === 'unknown' && !rawApprovalLabel && allSet.size === 0) {
+    return undefined;
+  }
+
+  const label =
+    rawApprovalLabel ||
+    (state === 'pending'
+      ? 'Pending Approval'
+      : state === 'approved'
+      ? 'Approved'
+      : state === 'rejected'
+      ? 'Rejected'
+      : state === 'not_sent'
+      ? 'Yet to be sent for Approval'
+      : state === 'none'
+      ? 'Not Required'
+      : '');
+
+  return {
+    state,
+    label,
+    ...(pendingSet.size > 0 ? { pendingApprovers: Array.from(pendingSet) } : {}),
+    ...(approvedSet.size > 0 ? { approvedBy: Array.from(approvedSet) } : {}),
+    ...(rejectedSet.size > 0 ? { rejectedBy: Array.from(rejectedSet) } : {}),
+    ...(allSet.size > 0 ? { approvers: Array.from(allSet) } : {}),
+    ...(stageName ? { stageName } : {}),
+  };
+}
+
+function mergeSdpApprovalStatus(
+  prev?: SdpTicketItem['approvalStatus'],
+  next?: SdpTicketItem['approvalStatus']
+): SdpTicketItem['approvalStatus'] | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const sameOrUnknown =
+    prev.state === next.state || !next.state || next.state === 'unknown';
+  if (hasSdpApprovalPeople(next)) {
+    return {
+      ...(sameOrUnknown ? prev : {}),
+      ...next,
+      state: next.state && next.state !== 'unknown' ? next.state : prev.state,
+      label: next.label || prev.label,
+    };
+  }
+  if (sameOrUnknown && hasSdpApprovalPeople(prev)) {
+    return {
+      ...prev,
+      ...next,
+      state: next.state && next.state !== 'unknown' ? next.state : prev.state,
+      label: next.label || prev.label,
+      pendingApprovers: prev.pendingApprovers,
+      approvedBy: prev.approvedBy,
+      rejectedBy: prev.rejectedBy,
+      approvers: prev.approvers,
+      stageName: next.stageName || prev.stageName,
+      totalCount: next.totalCount ?? prev.totalCount,
+      approvedCount: next.approvedCount ?? prev.approvedCount,
+      pendingCount: next.pendingCount ?? prev.pendingCount,
+      rejectedCount: next.rejectedCount ?? prev.rejectedCount,
+    };
+  }
+  return next;
+}
+
+function mergeSdpTicketPreservingRichFields(
+  prev: SdpTicketItem,
+  next: SdpTicketItem
+): SdpTicketItem {
+  const merged: SdpTicketItem = { ...next };
+  const prevRespMs = prev.lastResponseAtMs || 0;
+  const nextRespMs = next.lastResponseAtMs || 0;
+  const prevHasResp = Boolean(prevRespMs > 0 || prev.lastResponseAt || prev.lastResponseDisplay);
+  const nextHasResp = Boolean(nextRespMs > 0 || next.lastResponseAt || next.lastResponseDisplay);
+
+  if (prevHasResp && (!nextHasResp || (prevRespMs > 0 && prevRespMs > nextRespMs))) {
+    merged.lastResponseAt = prev.lastResponseAt;
+    merged.lastResponseAtMs = prev.lastResponseAtMs;
+    merged.lastResponseDisplay = prev.lastResponseDisplay;
+    merged.lastResponseSource = prev.lastResponseSource;
+    merged.hasUnrepliedResponse = false;
+  }
+
+  if (prev.hasConversation) merged.hasConversation = true;
+  if (prev.hasNotes) merged.hasNotes = true;
+  if (merged.hasConversation) merged.hasUnrepliedResponse = false;
+
+  const mergedApproval = mergeSdpApprovalStatus(prev.approvalStatus, next.approvalStatus);
+  if (mergedApproval) merged.approvalStatus = mergedApproval;
+
+  return merged;
 }
 
 function extractConversationRawText(c: any): string {
@@ -1143,29 +1352,7 @@ function normalizeSdpTicket(raw: any): SdpTicketItem {
   );
   const hasUnrepliedResponse = !hasAnyResponseEvidence && !isClosed;
 
-  const rawApprovalLabel = String(
-    typeof raw?.approval_status === 'object' && raw?.approval_status !== null
-      ? raw.approval_status.name ?? raw.approval_status.status ?? ''
-      : raw?.approval_status ?? ''
-  ).trim();
-  const rawApprovalState = classifyApprovalState(raw?.approval_status, raw?.is_approval_pending);
-  const approvalStatus =
-    rawApprovalState !== 'unknown' || rawApprovalLabel
-      ? {
-          state: rawApprovalState,
-          label:
-            rawApprovalLabel ||
-            (rawApprovalState === 'pending'
-              ? 'Pending Approval'
-              : rawApprovalState === 'approved'
-              ? 'Approved'
-              : rawApprovalState === 'rejected'
-              ? 'Rejected'
-              : rawApprovalState === 'none'
-              ? 'Not Required'
-              : ''),
-        }
-      : undefined;
+  const approvalStatus = extractInlineTicketApprovalMeta(raw);
 
   return {
     id,
@@ -2766,17 +2953,27 @@ function buildSdpOverviewPayloadFromTickets(params: {
     const tk = tickets[i];
     const cachedEnrich = ticketEnrichCache.get(`${connector.id}::${tk.id}`);
     if (cachedEnrich && cachedEnrich.expiresAt > nowMs) {
-      if (!tk.lastResponseAtMs && (cachedEnrich.lastResponseAtMs || cachedEnrich.lastResponseDisplay)) {
+      const cachedRespMs = cachedEnrich.lastResponseAtMs || 0;
+      const curRespMs = tk.lastResponseAtMs || 0;
+      const cachedHasResp = Boolean(
+        cachedRespMs > 0 || cachedEnrich.lastResponseAt || cachedEnrich.lastResponseDisplay
+      );
+      const curHasResp = Boolean(curRespMs > 0 || tk.lastResponseAt || tk.lastResponseDisplay);
+      if (cachedHasResp && (!curHasResp || (cachedRespMs > 0 && cachedRespMs > curRespMs))) {
         tk.lastResponseAt = cachedEnrich.lastResponseAt;
         tk.lastResponseAtMs = cachedEnrich.lastResponseAtMs;
         tk.lastResponseDisplay = cachedEnrich.lastResponseDisplay;
         tk.lastResponseSource = cachedEnrich.lastResponseSource;
-        tk.hasUnrepliedResponse = cachedEnrich.hasUnrepliedResponse;
+        tk.hasUnrepliedResponse = false;
       }
-      if (cachedEnrich.hasConversation) tk.hasConversation = true;
+      if (cachedEnrich.hasConversation) {
+        tk.hasConversation = true;
+        tk.hasUnrepliedResponse = false;
+      }
       if (cachedEnrich.hasNotes) tk.hasNotes = true;
-      if (cachedEnrich.approvalStatus && !tk.approvalStatus) {
-        tk.approvalStatus = cachedEnrich.approvalStatus;
+      const mergedApproval = mergeSdpApprovalStatus(cachedEnrich.approvalStatus, tk.approvalStatus);
+      if (mergedApproval) {
+        tk.approvalStatus = mergedApproval;
       }
     }
   }
@@ -3167,7 +3364,7 @@ function launchSdpBackgroundTicketSync(params: {
             cooldownUntilMs: null,
             rateLimitPerMin: sdpConnectorRateLimiter.getStats(params.connector.id).effectiveLimitPerMin,
           });
-          invalidateSdpOverviewCache(params.connector.id);
+          invalidateSdpOverviewCache(params.connector.id, true);
         },
       });
 
@@ -3204,7 +3401,7 @@ function launchSdpBackgroundTicketSync(params: {
           completedAt: job.completedAtMs ? new Date(job.completedAtMs).toISOString() : null,
         });
       }
-      invalidateSdpOverviewCache(params.connector.id);
+      invalidateSdpOverviewCache(params.connector.id, true);
     } catch (err: any) {
       const msg = sanitizeSyncErrorMessage(err?.message || 'Background ticket sync failed');
       job.status = 'error';
@@ -3221,6 +3418,387 @@ function launchSdpBackgroundTicketSync(params: {
 
   job.promise = runWorker();
   return job;
+}
+
+async function fetchSdpTicketApprovalMetaLite(
+  connectorId: string,
+  ticketId: string,
+  timeoutMs: number
+): Promise<SdpTicketItem['approvalStatus'] | undefined> {
+  if (timeoutMs < 1200) return undefined;
+  const encodedId = encodeURIComponent(ticketId);
+  const perTimeout = Math.min(3000, Math.max(1200, timeoutMs));
+
+  const levelsResp = await invokeSdpApiPaced<any>(
+    connectorId,
+    {
+      method: 'GET',
+      relativePath: `/api/v3/requests/${encodedId}/approval_levels`,
+      headers: { Accept: SDP_ACCEPT_HEADER },
+      timeoutMs: perTimeout,
+    },
+    { maxRetries: 1 }
+  ).catch(() => null);
+
+  const pendingSet = new Set<string>();
+  const approvedSet = new Set<string>();
+  const rejectedSet = new Set<string>();
+  const allSet = new Set<string>();
+  let stageName = '';
+  let approvedCount = 0;
+  let pendingCount = 0;
+  let rejectedCount = 0;
+  let totalCount = 0;
+
+  const ingestRow = (row: any, fallbackStage: string, fallbackState: SdpApprovalState) => {
+    totalCount++;
+    const name = extractApproverNameFromRaw(row);
+    if (name) allSet.add(name);
+    const st = classifyApprovalState(row?.status ?? row?.approval_status);
+    const eff = st !== 'unknown' ? st : fallbackState;
+    if (eff === 'pending') {
+      pendingCount++;
+      if (name) pendingSet.add(name);
+      if (!stageName && fallbackStage) stageName = fallbackStage;
+    } else if (eff === 'approved') {
+      approvedCount++;
+      if (name) approvedSet.add(name);
+    } else if (eff === 'rejected') {
+      rejectedCount++;
+      if (name) rejectedSet.add(name);
+    }
+  };
+
+  if (levelsResp && levelsResp.ok && !extractSdpResponseError(levelsResp.data, levelsResp.httpCode, levelsResp.rawText)) {
+    const levels: any[] =
+      (Array.isArray(levelsResp.data?.approval_levels) ? levelsResp.data.approval_levels : null) ??
+      (Array.isArray(levelsResp.data?.levels) ? levelsResp.data.levels : null) ??
+      [];
+    for (const lvl of levels.slice(0, 6)) {
+      const lvlLabel = [
+        lvl?.level ? `Level ${lvl.level}` : '',
+        String(lvl?.rule?.name ?? lvl?.name ?? lvl?.stage?.name ?? '').trim(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const lvlState = classifyApprovalState(lvl?.status);
+      if (Array.isArray(lvl?.approvals) && lvl.approvals.length > 0) {
+        for (const sub of lvl.approvals) ingestRow(sub, lvlLabel, lvlState);
+        continue;
+      }
+      if (!lvl?.id) continue;
+      if (lvlState === 'approved' || lvlState === 'rejected') {
+        if (lvl?.approver) ingestRow({ approver: lvl.approver, status: lvl?.status }, lvlLabel, lvlState);
+        continue;
+      }
+      const subResp = await invokeSdpApiPaced<any>(
+        connectorId,
+        {
+          method: 'GET',
+          relativePath: `/api/v3/requests/${encodedId}/approval_levels/${encodeURIComponent(String(lvl.id))}/approvals`,
+          headers: { Accept: SDP_ACCEPT_HEADER },
+          timeoutMs: Math.min(2500, perTimeout),
+        },
+        { maxRetries: 1 }
+      ).catch(() => null);
+      const rows: any[] =
+        subResp?.ok && Array.isArray(subResp.data?.approvals)
+          ? subResp.data.approvals
+          : subResp?.ok && Array.isArray(subResp.data?.approval_details)
+          ? subResp.data.approval_details
+          : [];
+      if (rows.length > 0) {
+        for (const sub of rows) ingestRow(sub, lvlLabel, lvlState);
+      } else if (lvl?.approver) {
+        ingestRow({ approver: lvl.approver, status: lvl?.status }, lvlLabel, lvlState);
+      }
+    }
+  } else {
+    const altResp = await invokeSdpApiPaced<any>(
+      connectorId,
+      {
+        method: 'GET',
+        relativePath: `/api/v3/requests/${encodedId}/approvals`,
+        headers: { Accept: SDP_ACCEPT_HEADER },
+        timeoutMs: Math.min(2500, perTimeout),
+      },
+      { maxRetries: 1 }
+    ).catch(() => null);
+    const rows: any[] =
+      altResp?.ok && Array.isArray(altResp.data?.approvals)
+        ? altResp.data.approvals
+        : altResp?.ok && Array.isArray(altResp.data?.approval_stages)
+        ? altResp.data.approval_stages
+        : [];
+    for (const entry of rows) {
+      if (Array.isArray(entry?.approvals)) {
+        const stg = String(entry?.name ?? entry?.stage?.name ?? entry?.stage_name ?? '').trim();
+        for (const sub of entry.approvals) ingestRow(sub, stg, classifyApprovalState(entry?.status));
+      } else {
+        ingestRow(
+          entry,
+          String(entry?.stage?.name ?? entry?.stage_name ?? '').trim(),
+          classifyApprovalState(entry?.status ?? entry?.approval_status)
+        );
+      }
+    }
+  }
+
+  if (totalCount === 0 && allSet.size === 0) return undefined;
+  let state: SdpApprovalState = 'none';
+  if (rejectedCount > 0) state = 'rejected';
+  else if (pendingCount > 0) state = 'pending';
+  else if (approvedCount > 0) state = 'approved';
+
+  const label =
+    state === 'pending'
+      ? 'Pending Approval'
+      : state === 'approved'
+      ? 'Approved'
+      : state === 'rejected'
+      ? 'Rejected'
+      : 'Not Required';
+
+  return {
+    state,
+    label,
+    ...(pendingSet.size > 0 ? { pendingApprovers: Array.from(pendingSet) } : {}),
+    ...(approvedSet.size > 0 ? { approvedBy: Array.from(approvedSet) } : {}),
+    ...(rejectedSet.size > 0 ? { rejectedBy: Array.from(rejectedSet) } : {}),
+    ...(allSet.size > 0 ? { approvers: Array.from(allSet) } : {}),
+    ...(stageName ? { stageName } : {}),
+    totalCount,
+    approvedCount,
+    pendingCount,
+    rejectedCount,
+  };
+}
+
+async function enrichSdpTicketsBounded(params: {
+  connectorId: string;
+  tickets: SdpTicketItem[];
+  maxToEnrich: number;
+  budgetMs: number;
+  maxScanCount?: number;
+}): Promise<void> {
+  const { connectorId, tickets, maxToEnrich, budgetMs, maxScanCount } = params;
+  if (tickets.length === 0 || maxToEnrich <= 0 || budgetMs < 1500) return;
+
+  const scanLimit =
+    typeof maxScanCount === 'number' && maxScanCount > 0
+      ? Math.min(tickets.length, maxScanCount)
+      : tickets.length;
+
+  // Hydrate from ticketEnrichCache first so we never waste enrichment budget on cached tickets
+  const nowMs = Date.now();
+  for (let i = 0; i < scanLimit; i++) {
+    const tk = tickets[i];
+    const cachedEnrich = ticketEnrichCache.get(`${connectorId}::${tk.id}`);
+    if (cachedEnrich && cachedEnrich.expiresAt > nowMs) {
+      const cachedRespMs = cachedEnrich.lastResponseAtMs || 0;
+      const curRespMs = tk.lastResponseAtMs || 0;
+      const cachedHasResp = Boolean(
+        cachedRespMs > 0 || cachedEnrich.lastResponseAt || cachedEnrich.lastResponseDisplay
+      );
+      const curHasResp = Boolean(curRespMs > 0 || tk.lastResponseAt || tk.lastResponseDisplay);
+      if (cachedHasResp && (!curHasResp || (cachedRespMs > 0 && cachedRespMs > curRespMs))) {
+        tk.lastResponseAt = cachedEnrich.lastResponseAt;
+        tk.lastResponseAtMs = cachedEnrich.lastResponseAtMs;
+        tk.lastResponseDisplay = cachedEnrich.lastResponseDisplay;
+        tk.lastResponseSource = cachedEnrich.lastResponseSource;
+        tk.hasUnrepliedResponse = false;
+      }
+      if (cachedEnrich.hasConversation) {
+        tk.hasConversation = true;
+        tk.hasUnrepliedResponse = false;
+      }
+      if (cachedEnrich.hasNotes) tk.hasNotes = true;
+      const mergedApproval = mergeSdpApprovalStatus(cachedEnrich.approvalStatus, tk.approvalStatus);
+      if (mergedApproval) tk.approvalStatus = mergedApproval;
+    }
+  }
+
+  const candidatesToEnrich = tickets
+    .slice(0, scanLimit)
+    .map((tk, idx) => ({ tk, idx }))
+    .filter(({ tk }) => {
+      const missingResp = !tk.lastResponseAtMs && !tk.lastResponseDisplay;
+      const needsPendingApprover =
+        tk.approvalStatus?.state === 'pending' &&
+        !(Array.isArray(tk.approvalStatus.pendingApprovers) && tk.approvalStatus.pendingApprovers.length > 0);
+      const missingApprovalOnOpen = !tk.approvalStatus && !tk.status.isClosed;
+      return needsPendingApprover || (missingResp && (tk.hasConversation || tk.hasNotes || !tk.status.isClosed)) || missingApprovalOnOpen;
+    })
+    .sort((a, b) => {
+      const pendA =
+        a.tk.approvalStatus?.state === 'pending' && !a.tk.approvalStatus.pendingApprovers?.length ? 8 : 0;
+      const pendB =
+        b.tk.approvalStatus?.state === 'pending' && !b.tk.approvalStatus.pendingApprovers?.length ? 8 : 0;
+      const scoreA =
+        pendA +
+        (!a.tk.lastResponseAtMs && !a.tk.lastResponseDisplay ? 3 : 0) +
+        (a.tk.hasConversation ? 4 : 0) +
+        (a.tk.hasNotes ? 2 : 0) +
+        (!a.tk.status.isClosed ? 1 : 0);
+      const scoreB =
+        pendB +
+        (!b.tk.lastResponseAtMs && !b.tk.lastResponseDisplay ? 3 : 0) +
+        (b.tk.hasConversation ? 4 : 0) +
+        (b.tk.hasNotes ? 2 : 0) +
+        (!b.tk.status.isClosed ? 1 : 0);
+      return scoreB - scoreA;
+    })
+    .slice(0, maxToEnrich);
+
+  if (candidatesToEnrich.length === 0) return;
+
+  const enrichDeadline = Date.now() + budgetMs;
+  const CONCURRENCY = 3;
+  const enrichedToPersist: SdpTicketItem[] = [];
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < candidatesToEnrich.length && Date.now() < enrichDeadline) {
+      const item = candidatesToEnrich[cursor++];
+      if (!item) break;
+      const tk = item.tk;
+      try {
+        const perCallTimeout = Math.min(3500, Math.max(1500, enrichDeadline - Date.now()));
+        if (perCallTimeout < 1200) break;
+
+        let enriched = tk;
+        const missingRespBefore = !tk.lastResponseAtMs && !tk.lastResponseDisplay;
+        const missingApprovalBefore = !tk.approvalStatus;
+
+        if (missingRespBefore || missingApprovalBefore) {
+          const detResp = await invokeSdpApiPaced<any>(
+            connectorId,
+            {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}`,
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: perCallTimeout,
+            },
+            { maxRetries: 1 }
+          ).catch(() => null);
+
+          if (detResp?.ok && detResp.data?.request) {
+            enriched = mergeSdpTicketPreservingRichFields(tk, normalizeSdpTicket(detResp.data.request));
+          }
+        }
+
+        if (
+          !enriched.lastResponseAtMs &&
+          !enriched.lastResponseDisplay &&
+          (enriched.hasConversation || tk.hasConversation || !tk.status.isClosed) &&
+          Date.now() + 1200 < enrichDeadline
+        ) {
+          let convListResp = await invokeSdpApiPaced<any>(
+            connectorId,
+            {
+              method: 'GET',
+              relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+              query: buildSdpInputQuery({ row_count: 25, start_index: 1 }),
+              headers: { Accept: SDP_ACCEPT_HEADER },
+              timeoutMs: Math.min(3000, Math.max(1200, enrichDeadline - Date.now())),
+            },
+            { maxRetries: 1 }
+          ).catch(() => null);
+
+          if (
+            convListResp &&
+            (!convListResp.ok || !Array.isArray(convListResp.data?.conversations)) &&
+            (convListResp.httpCode === 400 || convListResp.httpCode === 404 || convListResp.httpCode === 406 || convListResp.httpCode === 412)
+          ) {
+            convListResp = await invokeSdpApiPaced<any>(
+              connectorId,
+              {
+                method: 'GET',
+                relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
+                headers: { Accept: SDP_ACCEPT_HEADER },
+                timeoutMs: Math.min(2500, Math.max(1200, enrichDeadline - Date.now())),
+              },
+              { maxRetries: 1 }
+            ).catch(() => null);
+          }
+
+          const convArr: any[] = Array.isArray(convListResp?.data?.conversations)
+            ? convListResp.data.conversations
+            : [];
+          let bestTs = { iso: null as string | null, ms: null as number | null, display: '' };
+          for (const c of convArr) {
+            const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
+            if (cts.ms && (!bestTs.ms || cts.ms > bestTs.ms)) {
+              bestTs = cts;
+            } else if (!bestTs.ms && !bestTs.display && cts.display) {
+              bestTs = cts;
+            }
+          }
+          if (bestTs.ms || bestTs.display) {
+            enriched = {
+              ...enriched,
+              lastResponseAt: bestTs.iso,
+              lastResponseAtMs: bestTs.ms,
+              lastResponseDisplay: bestTs.display,
+              lastResponseSource: 'conversations',
+              hasConversation: true,
+              hasUnrepliedResponse: false,
+            };
+          }
+        }
+
+        if (
+          enriched.approvalStatus?.state === 'pending' &&
+          !(Array.isArray(enriched.approvalStatus.pendingApprovers) && enriched.approvalStatus.pendingApprovers.length > 0) &&
+          Date.now() + 1200 < enrichDeadline
+        ) {
+          const liteApproval = await fetchSdpTicketApprovalMetaLite(
+            connectorId,
+            tk.id,
+            enrichDeadline - Date.now()
+          ).catch(() => undefined);
+          if (liteApproval) {
+            const mergedApproval = mergeSdpApprovalStatus(enriched.approvalStatus, liteApproval);
+            if (mergedApproval) {
+              enriched = { ...enriched, approvalStatus: mergedApproval };
+            }
+          }
+        }
+
+        tickets[item.idx] = enriched;
+        ticketEnrichCache.set(`${connectorId}::${tk.id}`, {
+          expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
+          lastResponseAt: enriched.lastResponseAt,
+          lastResponseAtMs: enriched.lastResponseAtMs,
+          lastResponseDisplay: enriched.lastResponseDisplay,
+          lastResponseSource: enriched.lastResponseSource,
+          hasConversation: enriched.hasConversation,
+          hasNotes: enriched.hasNotes,
+          hasUnrepliedResponse: enriched.hasUnrepliedResponse,
+          approvalStatus: enriched.approvalStatus,
+        });
+
+        if (
+          enriched.lastResponseAtMs !== tk.lastResponseAtMs ||
+          enriched.lastResponseDisplay !== tk.lastResponseDisplay ||
+          hasSdpApprovalPeople(enriched.approvalStatus) ||
+          (enriched.approvalStatus && !tk.approvalStatus)
+        ) {
+          enrichedToPersist.push(enriched);
+        }
+      } catch {
+        // Non-fatal per-ticket enrichment failure
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, candidatesToEnrich.length) }, () => worker())
+  );
+
+  if (enrichedToPersist.length > 0) {
+    void upsertManageEngineSdpTicketsCacheInDb(connectorId, enrichedToPersist).catch(() => {});
+  }
 }
 
 export async function fetchSdpOverview(params: {
@@ -3450,6 +4028,14 @@ export async function fetchSdpOverview(params: {
         dbSnapshot.totalCached
       );
       const updatedDb = await getManageEngineSdpTicketsCacheFromDb(connector.id);
+      const updatedTickets = updatedDb.tickets as SdpTicketItem[];
+      await enrichSdpTicketsBounded({
+        connectorId: connector.id,
+        tickets: updatedTickets,
+        maxToEnrich: 12,
+        budgetMs: 3_500,
+        maxScanCount: 150,
+      });
       const nextState = await upsertManageEngineSdpTicketSyncStateInDb(connector.id, {
         loadedCount: updatedDb.totalCached,
         totalAvailableInSdp: updatedTotalAvail,
@@ -3460,7 +4046,7 @@ export async function fetchSdpOverview(params: {
       const syncProgress = buildSdpSyncProgressSnapshot(connector.id, nextState, 'incremental_sync');
       const payload = buildSdpOverviewPayloadFromTickets({
         connector,
-        ticketsInput: updatedDb.tickets as SdpTicketItem[],
+        ticketsInput: updatedTickets,
         catalogs,
         maxTickets,
         isAllTickets,
@@ -3720,126 +4306,15 @@ export async function fetchSdpOverview(params: {
   const catalogs = await fetchSdpCatalogsCached(connector.id, deadlineAt);
   const tickets = res.tickets.slice(0, maxTickets);
 
-  // Bounded live enrichment for tickets lacking responded_time / last_updated_time on small fast views
+  // Bounded live enrichment for tickets lacking lastResponse or pending approver details
   const remainingForEnrich = deadlineAt - Date.now();
   if (remainingForEnrich > 3200) {
-    const candidatesToEnrich = tickets
-      .map((tk, idx) => ({ tk, idx }))
-      .filter(({ tk }) => !tk.lastResponseAtMs && !tk.lastResponseDisplay && (tk.hasConversation || tk.hasNotes || !tk.status.isClosed))
-      .sort((a, b) => {
-        const scoreA = (a.tk.hasConversation ? 4 : 0) + (a.tk.hasNotes ? 2 : 0) + (!a.tk.status.isClosed ? 1 : 0);
-        const scoreB = (b.tk.hasConversation ? 4 : 0) + (b.tk.hasNotes ? 2 : 0) + (!b.tk.status.isClosed ? 1 : 0);
-        return scoreB - scoreA;
-      })
-      .slice(0, 20);
-
-    if (candidatesToEnrich.length > 0) {
-      const enrichDeadline = Math.min(deadlineAt - 1200, Date.now() + 4200);
-      const CONCURRENCY = 3;
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < candidatesToEnrich.length && Date.now() < enrichDeadline) {
-          const item = candidatesToEnrich[cursor++];
-          if (!item) break;
-          const tk = item.tk;
-          try {
-            const perCallTimeout = Math.min(3500, Math.max(1500, enrichDeadline - Date.now()));
-            if (perCallTimeout < 1200) break;
-
-            const detResp = await invokeSdpApiPaced<any>(
-              connector.id,
-              {
-                method: 'GET',
-                relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}`,
-                headers: { Accept: SDP_ACCEPT_HEADER },
-                timeoutMs: perCallTimeout,
-              },
-              { maxRetries: 1 }
-            ).catch(() => null);
-
-            let enriched = detResp?.ok && detResp.data?.request ? normalizeSdpTicket(detResp.data.request) : tk;
-
-            if (
-              !enriched.lastResponseAtMs &&
-              !enriched.lastResponseDisplay &&
-              (enriched.hasConversation || tk.hasConversation) &&
-              Date.now() + 1200 < enrichDeadline
-            ) {
-              let convListResp = await invokeSdpApiPaced<any>(
-                connector.id,
-                {
-                  method: 'GET',
-                  relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
-                  query: buildSdpInputQuery({ row_count: 25, start_index: 1 }),
-                  headers: { Accept: SDP_ACCEPT_HEADER },
-                  timeoutMs: Math.min(3000, Math.max(1200, enrichDeadline - Date.now())),
-                },
-                { maxRetries: 1 }
-              ).catch(() => null);
-
-              if (
-                convListResp &&
-                (!convListResp.ok || !Array.isArray(convListResp.data?.conversations)) &&
-                (convListResp.httpCode === 400 || convListResp.httpCode === 404 || convListResp.httpCode === 406 || convListResp.httpCode === 412)
-              ) {
-                convListResp = await invokeSdpApiPaced<any>(
-                  connector.id,
-                  {
-                    method: 'GET',
-                    relativePath: `/api/v3/requests/${encodeURIComponent(tk.id)}/conversations`,
-                    headers: { Accept: SDP_ACCEPT_HEADER },
-                    timeoutMs: Math.min(2500, Math.max(1200, enrichDeadline - Date.now())),
-                  },
-                  { maxRetries: 1 }
-                ).catch(() => null);
-              }
-
-              const convArr: any[] = Array.isArray(convListResp?.data?.conversations)
-                ? convListResp.data.conversations
-                : [];
-              let bestTs = { iso: null as string | null, ms: null as number | null, display: '' };
-              for (const c of convArr) {
-                const cts = parseSdpTimestamp(c?.created_time ?? c?.sent_time);
-                if (cts.ms && (!bestTs.ms || cts.ms > bestTs.ms)) {
-                  bestTs = cts;
-                } else if (!bestTs.ms && !bestTs.display && cts.display) {
-                  bestTs = cts;
-                }
-              }
-              if (bestTs.ms || bestTs.display) {
-                enriched = {
-                  ...enriched,
-                  lastResponseAt: bestTs.iso,
-                  lastResponseAtMs: bestTs.ms,
-                  lastResponseDisplay: bestTs.display,
-                  lastResponseSource: 'conversations',
-                  hasConversation: true,
-                  hasUnrepliedResponse: false,
-                };
-              }
-            }
-
-            tickets[item.idx] = enriched;
-            ticketEnrichCache.set(`${connector.id}::${tk.id}`, {
-              expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
-              lastResponseAt: enriched.lastResponseAt,
-              lastResponseAtMs: enriched.lastResponseAtMs,
-              lastResponseDisplay: enriched.lastResponseDisplay,
-              lastResponseSource: enriched.lastResponseSource,
-              hasConversation: enriched.hasConversation,
-              hasNotes: enriched.hasNotes,
-              hasUnrepliedResponse: enriched.hasUnrepliedResponse,
-              approvalStatus: enriched.approvalStatus,
-            });
-          } catch {
-            // Non-fatal per-ticket enrichment failure
-          }
-        }
-      };
-
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidatesToEnrich.length) }, () => worker()));
-    }
+    await enrichSdpTicketsBounded({
+      connectorId: connector.id,
+      tickets,
+      maxToEnrich: 20,
+      budgetMs: Math.min(remainingForEnrich - 1200, 4800),
+    });
   }
 
   const totalAvail = res.meta.totalAvailableInSdp;
@@ -4899,9 +5374,35 @@ export async function fetchSdpTicketDetail(params: {
     pendingCount,
     rejectedCount,
   };
+  const pendingApproversSet = new Set<string>();
+  const approvedBySet = new Set<string>();
+  const rejectedBySet = new Set<string>();
+  const allApproversSet = new Set<string>();
+  let firstPendingStage = '';
+  for (const ap of approvals) {
+    const nm = ap.approverName && ap.approverName !== '-' ? ap.approverName : '';
+    if (nm) allApproversSet.add(nm);
+    if (ap.state === 'pending') {
+      if (nm) pendingApproversSet.add(nm);
+      if (!firstPendingStage && ap.stageName) firstPendingStage = ap.stageName;
+    } else if (ap.state === 'approved') {
+      if (nm) approvedBySet.add(nm);
+    } else if (ap.state === 'rejected') {
+      if (nm) rejectedBySet.add(nm);
+    }
+  }
   ticket.approvalStatus = {
     state: approvalSummary.state,
     label: approvalSummary.statusName,
+    ...(pendingApproversSet.size > 0 ? { pendingApprovers: Array.from(pendingApproversSet) } : {}),
+    ...(approvedBySet.size > 0 ? { approvedBy: Array.from(approvedBySet) } : {}),
+    ...(rejectedBySet.size > 0 ? { rejectedBy: Array.from(rejectedBySet) } : {}),
+    ...(allApproversSet.size > 0 ? { approvers: Array.from(allApproversSet) } : {}),
+    ...(firstPendingStage ? { stageName: firstPendingStage } : {}),
+    totalCount: approvalSummary.totalCount,
+    approvedCount: approvalSummary.approvedCount,
+    pendingCount: approvalSummary.pendingCount,
+    rejectedCount: approvalSummary.rejectedCount,
   };
 
   // Normalize History (try /_history, /histories, and /audit_history fallbacks if /history 404/400'd)
@@ -5048,7 +5549,7 @@ export async function fetchSdpTicketDetail(params: {
     ticket.hasNotes = true;
   }
 
-  // Keep ticket enrichment cache + cached overviews synchronized with authoritative detail metadata
+  // Keep ticket enrichment cache + DB cache synchronized with authoritative detail metadata
   ticketEnrichCache.set(`${params.connectorId}::${ticket.id}`, {
     expiresAt: Date.now() + TICKET_ENRICH_CACHE_TTL_MS,
     lastResponseAt: ticket.lastResponseAt,
@@ -5060,6 +5561,7 @@ export async function fetchSdpTicketDetail(params: {
     hasUnrepliedResponse: ticket.hasUnrepliedResponse,
     approvalStatus: ticket.approvalStatus,
   });
+  void upsertManageEngineSdpTicketsCacheInDb(params.connectorId, [ticket]).catch(() => {});
 
   conversations.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
   notes.sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
