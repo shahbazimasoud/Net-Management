@@ -10,9 +10,30 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.632.0';
+export const APP_VERSION = '1.632.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.632.1',
+    releaseDate: '2026-12-22',
+    type: 'patch',
+    title: 'رفع ریشه‌ای عدم حذف واقعی فایل‌های Temp و سطل زباله (Recycle Bin) در HelpDesk بدون‌ایجنت',
+    title_en: 'Fix HelpDesk Agentless Temp & Recycle Bin Cleanup Not Deleting Items and Falsely Reporting Success',
+    changes: [
+      'رفع ریشه‌ای مشکل گزارش کاذب «انجام شد» هنگام باقی ماندن فایل‌ها: اسکریپت‌های پاک‌سازی Temp و سطل زباله دیگر به‌صورت پیش‌فرض `ok = true` برنمی‌گردانند و وضعیت واقعی (`cleaned`، `partial`، `empty`، `failed`) را بر اساس مقایسه دقیق قبل و بعد از حذف محاسبه و گزارش می‌کنند.',
+      'بازنویسی الگوریتم شناسایی مسیر `AppData\\Local\\Temp` کاربر فعال از طریق مالک `explorer.exe` و `Win32_UserProfile` (سازگار با نشست‌های Console و RDP و پروفایل‌های دامین) همراه با استفاده یکسان از همان منطق در اسکن و پاک‌سازی و مستثنی‌کردن فایل‌های انتقالی `nt_hd_*` در `Windows\\Temp`.',
+      'حذف چندمرحله‌ای ایمن فایل‌های سرسخت با پاک‌کردن ویژگی‌های `ReadOnly/Hidden/System`، پشتیبانی از مسیرهای طولانی (`\\\\?\\`)، ردکردن ایمن `ReparsePoint`/لینک‌های نمادین، و بازیابی مجوز دسترسی (با `takeown` و `icacls` صرفاً روی محتویات `$Recycle.Bin\\<SID>`) و حذف انتخابی فایل‌های متادیتای `$I*` فقط در صورت حذف موفق `$R*`.',
+      'بروزرسانی بنر نتیجه در `HelpDeskView` با رنگ‌بندی و آیکون متناسب با وضعیت واقعی (سبز فقط در حذف کامل، کهربایی در حذف جزئی، قرمز در عدم حذف)، نمایش حجم قبل و بعد، تعداد فایل‌های قفل‌شده/بدون مجوز، نام کاربر اجراکننده و نمونه خطاهای واقعی سیستم هدف، و عدم مخفی‌کردن خطای اسکن مجدد.',
+      'ثبت وضعیت واقعی، تعداد موارد بدون مجوز، سطح دسترسی (Elevation) و نمونه خطاها در لاگ ممیزی مسیر `/helpdesk/temp/clean` (همچنین هماهنگ‌سازی منطق پاک‌سازی لینوکس با همان معیارهای واقعی).',
+    ],
+    changes_en: [
+      'Fixed the root cause of false "success" messages when Temp or Recycle Bin items remained on the endpoint: cleanup now computes and returns authoritative status (`cleaned`, `partial`, `empty`, `failed`) from real before/after disk measurements instead of unconditionally returning `ok = true`.',
+      'Unified active-user `AppData\\Local\\Temp` resolution across scan and cleanup via `explorer.exe` owner SID and `Win32_UserProfile` (covering Console, RDP, and non-standard domain profile paths), and excluded active SMB/RPC transport files (`nt_hd_*`) when scanning/cleaning `Windows\\Temp`.',
+      'Added multi-stage safe deletion handling `ReadOnly/Hidden/System` attributes, long paths (`\\\\?\\`), `ReparsePoint` skipping, per-file bottom-up directory removal, and Recycle Bin-only `takeown`/`icacls` recovery (removing `$I*` metadata only when the matching `$R*` payload is deleted), while keeping WinRM command-line length safely under Windows limits.',
+      'Updated `HelpDeskView` banners to display honest status colors/icons (rose for failed, amber for partial, sky for already empty, emerald only when fully cleaned), before→after sizes, locked vs access-denied counts, executor/active-user elevation diagnostics, real endpoint error samples, and visible rescan error warnings.',
+      'Updated `/helpdesk/temp/clean` audit logging and Linux cleanup output with the same truthful status and diagnostic fields.',
+    ],
+  },
   {
     version: '1.632.0',
     releaseDate: '2026-12-22',

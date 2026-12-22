@@ -664,10 +664,21 @@ export interface HelpdeskTempCleanResult {
   hostname: string;
   scope: HelpdeskTempCleanScope;
   success: boolean;
+  status?: 'cleaned' | 'partial' | 'empty' | 'failed';
   deletedFiles: number;
   skippedLockedFiles: number;
+  accessDeniedFiles?: number;
   freedMb: number;
   remainingMb: number;
+  preItems?: number;
+  preMb?: number;
+  postItems?: number;
+  postMb?: number;
+  isElevated?: boolean;
+  currentUser?: string;
+  activeUser?: string;
+  resolvedPaths?: string[];
+  errorSamples?: string[];
   message: string;
   messageFa: string;
   executedAt: string;
@@ -7381,105 +7392,67 @@ PY
 // 13. MODULE 6: SAFE CONFINED TEMP FOLDER SCAN & CLEANUP (ZERO CUSTOM PATHS)
 // ============================================================================
 
+const PS_TEMP_CTX_COMPACT = `
+$sr=if($env:SystemRoot){$env:SystemRoot}else{'C:\\Windows'}
+$sd=Split-Path -Qualifier $sr;if(-not $sd){$sd='C:'}
+$wt=Join-Path $sr 'Temp';$ut='';$au='';$cu='';$el=$false
+try{$id=[Security.Principal.WindowsIdentity]::GetCurrent();$cu=[string]$id.Name;$el=([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{}
+try{
+ $ex=Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue|Sort CreationDate -Desc|Select -First 1
+ if($ex){
+  $o=Invoke-CimMethod -InputObject $ex -MethodName GetOwner -EA SilentlyContinue
+  if($o -and $o.User){$au=if($o.Domain){"$($o.Domain)\\$($o.User)"}else{[string]$o.User}}
+  $s=Invoke-CimMethod -InputObject $ex -MethodName GetOwnerSid -EA SilentlyContinue
+  if($s -and $s.Sid){$pf=Get-CimInstance Win32_UserProfile -Filter "SID='$($s.Sid)'" -EA SilentlyContinue|Select -First 1;if($pf -and $pf.LocalPath){$c=Join-Path $pf.LocalPath 'AppData\\Local\\Temp';if(Test-Path -LiteralPath $c){$ut=$c}}}
+ }
+}catch{}
+if(-not $ut){try{$cs=Get-CimInstance Win32_ComputerSystem -EA SilentlyContinue;if($cs -and $cs.UserName){if(-not $au){$au=[string]$cs.UserName};try{$sid=(New-Object Security.Principal.NTAccount([string]$cs.UserName)).Translate([Security.Principal.SecurityIdentifier]).Value;$pf=Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -EA SilentlyContinue|Select -First 1;if($pf -and $pf.LocalPath){$c=Join-Path $pf.LocalPath 'AppData\\Local\\Temp';if(Test-Path -LiteralPath $c){$ut=$c}}}catch{};if(-not $ut){$c=Join-Path "$sd\\Users\\$(($cs.UserName -split '\\\\')[-1])" 'AppData\\Local\\Temp';if(Test-Path -LiteralPath $c){$ut=$c}}}}catch{}}
+if(-not $ut){try{foreach($p in @(Get-CimInstance Win32_UserProfile -EA SilentlyContinue|Where{$_.Loaded -and -not $_.Special -and $_.LocalPath}|Sort LastUseTime -Desc)){$c=Join-Path $p.LocalPath 'AppData\\Local\\Temp';if(Test-Path -LiteralPath $c){$ut=$c;break}}}catch{}}
+if(-not $ut){if($env:LOCALAPPDATA -and (Test-Path -LiteralPath "$env:LOCALAPPDATA\\Temp")){$ut="$env:LOCALAPPDATA\\Temp"}elseif($env:TEMP){$ut=$env:TEMP}}
+function LP([string]$p){if($p.Length -ge 240 -and -not $p.StartsWith('\\\\?\\')){'\\\\?\\'+$p}else{$p}}
+function FxDrv{$d=@();try{$d=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -EA SilentlyContinue|%{"$($_.DeviceID)"})}catch{};if(!$d){try{$d=@([IO.DriveInfo]::GetDrives()|Where{$_.DriveType -eq 'Fixed' -and $_.IsReady}|%{$_.Name.TrimEnd('\\')})}catch{}};@($d|Where{$_ -match '^[A-Za-z]:$'}|Select -Unique)}
+function Wlk([string]$r,[bool]$sk){
+ $fs=New-Object Collections.Generic.List[object];$ds=New-Object Collections.Generic.List[string]
+ if(!$r -or -not (Test-Path -LiteralPath $r)){return @{f=$fs;d=$ds}}
+ $st=New-Object Collections.Generic.Stack[string];$st.Push($r)
+ while($st.Count -gt 0){
+  $cur=$st.Pop();$lc=LP $cur
+  $subs=@();try{$subs=[IO.Directory]::EnumerateDirectories($lc)}catch{try{$subs=[IO.Directory]::EnumerateDirectories($cur)}catch{}}
+  foreach($x in $subs){$cx=if($x.StartsWith('\\\\?\\')){$x.Substring(4)}else{$x};try{if([IO.File]::GetAttributes((LP $cx)) -band 1024){continue}}catch{};$ds.Add($cx);$st.Push($cx)}
+  $fls=@();try{$fls=[IO.Directory]::EnumerateFiles($lc)}catch{try{$fls=[IO.Directory]::EnumerateFiles($cur)}catch{}}
+  foreach($x in $fls){$cx=if($x.StartsWith('\\\\?\\')){$x.Substring(4)}else{$x};$nm=[IO.Path]::GetFileName($cx);if($sk -and $nm -like 'nt_hd_*'){continue};try{$fi=New-Object IO.FileInfo((LP $cx));if($fi.Attributes -band 1024){continue};$fs.Add([PSCustomObject]@{p=$cx;n=$nm;l=[int64]$fi.Length;t=$fi.LastWriteTime})}catch{}}
+ }
+ @{f=$fs;d=$ds}
+}
+function MRb($drvList){
+ $tb=[int64]0;$ti=0;$per=@()
+ foreach($drv in $drvList){
+  $rr=Join-Path "$drv\\" '$Recycle.Bin';if(-not (Test-Path -LiteralPath $rr)){continue}
+  $db=[int64]0;$di=0
+  foreach($s in @(Get-ChildItem -LiteralPath $rr -Directory -Force -EA SilentlyContinue)){
+   if($s.Attributes -band 1024){continue}
+   $top=@(Get-ChildItem -LiteralPath $s.FullName -Force -EA SilentlyContinue|Where{$_.Name -ne 'desktop.ini' -and $_.Name -notlike '$I*'})
+   $di+=$top.Count
+   foreach($e in $top){if($e.Attributes -band 1024){continue};if($e.PSIsContainer){foreach($f in (Wlk $e.FullName $false).f){$db+=[int64]$f.l}}else{$db+=[int64]$e.Length}}
+  }
+  $tb+=$db;$ti+=$di;$per+=[PSCustomObject]@{drive="$drv";sizeBytes=$db;sizeMb=[math]::Round($db/1MB,2);itemCount=[int]$di}
+ }
+ @{b=$tb;m=[math]::Round($tb/1MB,2);i=[int]$ti;p=@($per)}
+}
+`;
+
 const PS_TEMP_SCAN = `
-$ErrorActionPreference = 'SilentlyContinue'
-$winTemp = Join-Path $env:SystemRoot 'Temp'
-$userTemp = $env:TEMP
-try {
-  $cs = Get-CimInstance Win32_ComputerSystem
-  if ($cs -and $cs.UserName) {
-    $uShort = ($cs.UserName -split '\\\\')[-1]
-    $candidate = Join-Path "C:\\Users\\$uShort" 'AppData\\Local\\Temp'
-    if (Test-Path $candidate) { $userTemp = $candidate }
-  }
-} catch {}
-
-function Inspect-TempDir($key, $path) {
-  if (-not $path -or -not (Test-Path $path)) {
-    return @{
-      summary = [PSCustomObject]@{ key = $key; path = [string]$path; exists = $false; fileCount = 0; folderCount = 0; sizeMb = 0.0 }
-      files = @()
-    }
-  }
-  $allFiles = @(Get-ChildItem -Path $path -Recurse -File -Force -ErrorAction SilentlyContinue)
-  $allDirs = @(Get-ChildItem -Path $path -Recurse -Directory -Force -ErrorAction SilentlyContinue)
-  $bytes = ($allFiles | Measure-Object -Property Length -Sum).Sum
-  if ($null -eq $bytes) { $bytes = 0 }
-  $top = @($allFiles | Sort-Object Length -Descending | Select-Object -First 8 | ForEach-Object {
-    [PSCustomObject]@{
-      name = [string]$_.Name
-      folderKey = $key
-      sizeMb = [math]::Round(($_.Length / 1MB), 2)
-      lastModified = if ($_.LastWriteTime) { $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '' }
-    }
-  })
-  return @{
-    summary = [PSCustomObject]@{
-      key = $key
-      path = [string]$path
-      exists = $true
-      fileCount = [int]$allFiles.Count
-      folderCount = [int]$allDirs.Count
-      sizeMb = [math]::Round(($bytes / 1MB), 2)
-    }
-    files = $top
-  }
+$ErrorActionPreference='SilentlyContinue'
+${PS_TEMP_CTX_COMPACT}
+function ScanD($k,$p,$sk){
+ if(!$p -or -not (Test-Path -LiteralPath $p)){return @{s=[PSCustomObject]@{key=$k;path="$p";exists=$false;fileCount=0;folderCount=0;sizeMb=0.0};f=@()}}
+ $w=Wlk $p $sk;$b=[int64]0;foreach($x in $w.f){$b+=[int64]$x.l}
+ $top=@($w.f|Sort l -Desc|Select -First 8|%{[PSCustomObject]@{name="$($_.n)";folderKey=$k;sizeMb=[math]::Round($_.l/1MB,2);lastModified=if($_.t){$_.t.ToString('yyyy-MM-dd HH:mm')}else{''}}})
+ @{s=[PSCustomObject]@{key=$k;path="$p";exists=$true;fileCount=[int]$w.f.Count;folderCount=[int]$w.d.Count;sizeMb=[math]::Round($b/1MB,2)};f=$top}
 }
-
-$w = Inspect-TempDir 'windows_temp' $winTemp
-$u = Inspect-TempDir 'user_temp' $userTemp
-$largest = @($w.files + $u.files | Sort-Object sizeMb -Descending | Select-Object -First 12)
-
-$rbTotalBytes = [int64]0
-$rbTotalItems = 0
-$rbPerDrive = @()
-$fixedDrives = @()
-try {
-  $fixedDrives = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DeviceID)
-} catch {}
-if ($fixedDrives.Count -eq 0) {
-  try {
-    $fixedDrives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } | ForEach-Object { $_.Name.TrimEnd('\\') })
-  } catch {}
-}
-foreach ($drv in ($fixedDrives | Where-Object { $_ } | Select-Object -Unique)) {
-  $rbRoot = Join-Path ($drv + '\\') '$Recycle.Bin'
-  if (-not (Test-Path -LiteralPath $rbRoot)) { continue }
-  $dBytes = [int64]0
-  $dItems = 0
-  try {
-    $sidDirs = @(Get-ChildItem -LiteralPath $rbRoot -Directory -Force -ErrorAction SilentlyContinue)
-    foreach ($sd in $sidDirs) {
-      $topEntries = @(Get-ChildItem -LiteralPath $sd.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '$I*' -and $_.Name -ne 'desktop.ini' })
-      $dItems += $topEntries.Count
-    }
-    $rbFiles = @(Get-ChildItem -LiteralPath $rbRoot -File -Force -Recurse -ErrorAction SilentlyContinue)
-    foreach ($rf in $rbFiles) {
-      if ($rf.Name -like '$I*' -or $rf.Name -eq 'desktop.ini') { continue }
-      $dBytes += [int64]$rf.Length
-    }
-  } catch {}
-  $rbTotalBytes += $dBytes
-  $rbTotalItems += $dItems
-  $rbPerDrive += [PSCustomObject]@{
-    drive = [string]$drv
-    sizeBytes = $dBytes
-    sizeMb = [math]::Round(($dBytes / 1MB), 2)
-    itemCount = [int]$dItems
-  }
-}
-
-[PSCustomObject]@{
-  hostname = [string]$env:COMPUTERNAME
-  folders = @($u.summary, $w.summary)
-  largestFiles = $largest
-  recycleBin = [PSCustomObject]@{
-    sizeBytes = $rbTotalBytes
-    sizeMb = [math]::Round(($rbTotalBytes / 1MB), 2)
-    itemCount = [int]$rbTotalItems
-    perDrive = @($rbPerDrive)
-  }
-} | ConvertTo-Json -Depth 6 -Compress
+$w=ScanD 'windows_temp' $wt $true;$u=ScanD 'user_temp' $ut $false
+$rb=MRb (FxDrv)
+[PSCustomObject]@{hostname="$env:COMPUTERNAME";folders=@($u.s,$w.s);largestFiles=@($w.f+$u.f|Sort sizeMb -Desc|Select -First 12);recycleBin=[PSCustomObject]@{sizeBytes=[int64]$rb.b;sizeMb=[double]$rb.m;itemCount=[int]$rb.i;perDrive=@($rb.p)}}|ConvertTo-Json -Depth 6 -Compress
 `;
 
 const LINUX_TEMP_SCAN = `
@@ -7634,124 +7607,71 @@ export async function cleanEndpointTempFolders(
 
   // Hardcoded paths ONLY — client can NEVER specify arbitrary paths!
   const psClean = `
-$ErrorActionPreference = 'SilentlyContinue'
-$scope = '${safeScope}'
-$targets = @()
-$winTemp = Join-Path $env:SystemRoot 'Temp'
-$userTemp = $env:TEMP
-try {
-  $cs = Get-CimInstance Win32_ComputerSystem
-  if ($cs -and $cs.UserName) {
-    $uShort = ($cs.UserName -split '\\\\')[-1]
-    $candidate = Join-Path "C:\\Users\\$uShort" 'AppData\\Local\\Temp'
-    if (Test-Path $candidate) { $userTemp = $candidate }
-  }
-} catch {}
-
-if (($scope -eq 'user_temp' -or $scope -eq 'both' -or $scope -eq 'all') -and $userTemp -and (Test-Path $userTemp)) { $targets += $userTemp }
-if (($scope -eq 'windows_temp' -or $scope -eq 'both' -or $scope -eq 'all') -and $winTemp -and (Test-Path $winTemp)) { $targets += $winTemp }
-
-$deleted = 0; $skipped = 0; $freedBytes = [int64]0; $remBytes = [int64]0
-foreach ($dir in ($targets | Select-Object -Unique)) {
-  $items = @(Get-ChildItem -Path $dir -Recurse -File -Force -ErrorAction SilentlyContinue)
-  foreach ($f in $items) {
-    $sz = [int64]$f.Length
-    try {
-      Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
-      $deleted++
-      $freedBytes += $sz
-    } catch {
-      $skipped++
-      $remBytes += $sz
-    }
-  }
-  # Clean empty subdirectories inside Temp only
-  Get-ChildItem -Path $dir -Recurse -Directory -Force -ErrorAction SilentlyContinue |
-    Sort-Object { $_.FullName.Length } -Descending |
-    ForEach-Object {
-      try {
-        if ((Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0) {
-          Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
-        }
-      } catch {}
-    }
+$ErrorActionPreference='SilentlyContinue'
+$scope='${safeScope}'
+${PS_TEMP_CTX_COMPACT}
+$errs=New-Object Collections.Generic.List[string]
+function AddE([string]$m){if($m -and $errs.Count -lt 6 -and -not $errs.Contains($m)){$errs.Add($m)}}
+function RmF([string]$p,[bool]$acl){
+ $lp=LP $p
+ function _del([string]$pv,[string]$lv){
+  try{$a=[IO.File]::GetAttributes($lv);if($a -band 1024){return @{ok=$false;k='l';m='reparse'}};if($a -band 7){[IO.File]::SetAttributes($lv,'Normal')}}catch{}
+  $em='';try{[IO.File]::Delete($lv);if(-not [IO.File]::Exists($lv)){return @{ok=$true;k='';m=''}}}catch{$em="$($_.Exception.Message)"}
+  try{Remove-Item -LiteralPath $pv -Force -EA Stop;if(-not [IO.File]::Exists($lv)){return @{ok=$true;k='';m=''}}}catch{$em="$($_.Exception.Message)"}
+  @{ok=$false;k=$(if($em -match 'denied|unauthorized|privilege|permission'){'d'}else{'l'});m=$em}
+ }
+ $r=_del $p $lp;if($r.ok){return $r}
+ if($acl -and $r.k -eq 'd'){try{& takeown.exe /F $p /A 2>$null|Out-Null;& icacls.exe $p /grant '*S-1-5-32-544:F' /Q 2>$null|Out-Null}catch{};$r=_del $p $lp}
+ $r
 }
-
-if ($scope -eq 'recycle_bin' -or $scope -eq 'all') {
-  $fixedDrives = @()
-  try {
-    $fixedDrives = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DeviceID)
-  } catch {}
-  if ($fixedDrives.Count -eq 0) {
-    try {
-      $fixedDrives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } | ForEach-Object { $_.Name.TrimEnd('\\') })
-    } catch {}
-  }
-
-  $preRbBytes = [int64]0
-  $preRbItems = 0
-  foreach ($drv in ($fixedDrives | Where-Object { $_ } | Select-Object -Unique)) {
-    $rbRoot = Join-Path ($drv + '\\') '$Recycle.Bin'
-    if (-not (Test-Path -LiteralPath $rbRoot)) { continue }
-    $sidDirs = @(Get-ChildItem -LiteralPath $rbRoot -Directory -Force -ErrorAction SilentlyContinue)
-    foreach ($sd in $sidDirs) {
-      $preRbItems += @(Get-ChildItem -LiteralPath $sd.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '$I*' -and $_.Name -ne 'desktop.ini' }).Count
-    }
-    foreach ($rf in @(Get-ChildItem -LiteralPath $rbRoot -File -Force -Recurse -ErrorAction SilentlyContinue)) {
-      if ($rf.Name -like '$I*' -or $rf.Name -eq 'desktop.ini') { continue }
-      $preRbBytes += [int64]$rf.Length
-    }
-  }
-
-  try {
-    if (Get-Command Clear-RecycleBin -ErrorAction SilentlyContinue) {
-      Clear-RecycleBin -Force -ErrorAction SilentlyContinue | Out-Null
-    }
-  } catch {}
-
-  foreach ($drv in ($fixedDrives | Where-Object { $_ } | Select-Object -Unique)) {
-    $rbRoot = Join-Path ($drv + '\\') '$Recycle.Bin'
-    if (-not (Test-Path -LiteralPath $rbRoot)) { continue }
-    $sidDirs = @(Get-ChildItem -LiteralPath $rbRoot -Directory -Force -ErrorAction SilentlyContinue)
-    foreach ($sd in $sidDirs) {
-      $entries = @(Get-ChildItem -LiteralPath $sd.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })
-      foreach ($ent in $entries) {
-        try {
-          Remove-Item -LiteralPath $ent.FullName -Recurse -Force -ErrorAction Stop
-        } catch {}
-      }
-    }
-  }
-
-  $postRbBytes = [int64]0
-  $postRbItems = 0
-  foreach ($drv in ($fixedDrives | Where-Object { $_ } | Select-Object -Unique)) {
-    $rbRoot = Join-Path ($drv + '\\') '$Recycle.Bin'
-    if (-not (Test-Path -LiteralPath $rbRoot)) { continue }
-    $sidDirs = @(Get-ChildItem -LiteralPath $rbRoot -Directory -Force -ErrorAction SilentlyContinue)
-    foreach ($sd in $sidDirs) {
-      $postRbItems += @(Get-ChildItem -LiteralPath $sd.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '$I*' -and $_.Name -ne 'desktop.ini' }).Count
-    }
-    foreach ($rf in @(Get-ChildItem -LiteralPath $rbRoot -File -Force -Recurse -ErrorAction SilentlyContinue)) {
-      if ($rf.Name -like '$I*' -or $rf.Name -eq 'desktop.ini') { continue }
-      $postRbBytes += [int64]$rf.Length
-    }
-  }
-
-  $deleted += [math]::Max(0, ($preRbItems - $postRbItems))
-  $freedBytes += [math]::Max([int64]0, ($preRbBytes - $postRbBytes))
-  $skipped += $postRbItems
-  $remBytes += $postRbBytes
+function RmD([string]$d,[bool]$acl){
+ $lp=LP $d
+ try{$a=[IO.File]::GetAttributes($lp);if($a -band 1024){return $false};if($a -band 7){[IO.File]::SetAttributes($lp,'Normal')}}catch{}
+ try{[IO.Directory]::Delete($lp,$false);return (-not [IO.Directory]::Exists($lp))}catch{}
+ try{Remove-Item -LiteralPath $d -Force -EA Stop;return (-not [IO.Directory]::Exists($lp))}catch{
+  if($acl -and "$($_.Exception.Message)" -match 'denied|unauthorized|privilege|permission'){try{& takeown.exe /F $d /A 2>$null|Out-Null;& icacls.exe $d /grant '*S-1-5-32-544:F' /Q 2>$null|Out-Null;[IO.Directory]::Delete($lp,$false);return (-not [IO.Directory]::Exists($lp))}catch{}}
+ }
+ $false
 }
-
-[PSCustomObject]@{
-  ok = $true
-  hostname = [string]$env:COMPUTERNAME
-  deletedFiles = [int]$deleted
-  skippedLockedFiles = [int]$skipped
-  freedMb = [math]::Round(($freedBytes / 1MB), 2)
-  remainingMb = [math]::Round(($remBytes / 1MB), 2)
-} | ConvertTo-Json -Compress
+$tg=@();$seen=@{}
+if($scope -in 'user_temp','both','all' -and $ut -and (Test-Path -LiteralPath $ut)){$k=$ut.TrimEnd('\\').ToLowerInvariant();$seen[$k]=$true;$tg+=@{p=$ut;s=$false}}
+if($scope -in 'windows_temp','both','all' -and $wt -and (Test-Path -LiteralPath $wt)){$k=$wt.TrimEnd('\\').ToLowerInvariant();if(!$seen[$k]){$seen[$k]=$true;$tg+=@{p=$wt;s=$true}}else{foreach($t in $tg){if($t.p.TrimEnd('\\').ToLowerInvariant() -eq $k){$t.s=$true}}}}
+$rp=@();$del=0;$lck=0;$den=0;$pi=0;$qi=0;$pb=[int64]0;$qb=[int64]0
+foreach($t in $tg){
+ $rp+="$($t.p)";$pw=Wlk $t.p ([bool]$t.s);$pi+=$pw.f.Count
+ foreach($f in $pw.f){$pb+=[int64]$f.l;$r=RmF $f.p $false;if($r.ok){$del++}elseif($r.k -eq 'd'){$den++;AddE "$($f.n): $($r.m)"}else{$lck++;AddE "$($f.n): $($r.m)"}}
+ foreach($x in @($pw.d|Sort Length -Desc)){$lx=LP $x;$any=$false;try{foreach($e in [IO.Directory]::EnumerateFileSystemEntries($lx)){$any=$true;break}}catch{};if(!$any){[void](RmD $x $false)}}
+ $qw=Wlk $t.p ([bool]$t.s);$qi+=$qw.f.Count;foreach($f in $qw.f){$qb+=[int64]$f.l}
+}
+if($scope -in 'recycle_bin','all'){
+ $drvs=FxDrv;$pr=MRb $drvs;$pi+=[int]$pr.i;$pb+=[int64]$pr.b
+ foreach($drv in $drvs){
+  $rr=Join-Path "$drv\\" '$Recycle.Bin';$rp+=$rr
+  try{if(Get-Command Clear-RecycleBin -EA SilentlyContinue){Clear-RecycleBin -DriveLetter $drv.TrimEnd(':') -Force -Confirm:$false -EA SilentlyContinue|Out-Null}}catch{}
+  if(-not (Test-Path -LiteralPath $rr)){continue}
+  foreach($s in @(Get-ChildItem -LiteralPath $rr -Directory -Force -EA SilentlyContinue)){
+   if($s.Attributes -band 1024){continue};$bad=@{}
+   foreach($e in @(Get-ChildItem -LiteralPath $s.FullName -Force -EA SilentlyContinue|Where{$_.Name -ne 'desktop.ini' -and $_.Name -notlike '$I*'})){
+    if($e.Attributes -band 1024){continue};$rid=if($e.Name -like '$R*'){$e.Name.Substring(2)}else{''}
+    if($e.PSIsContainer){
+     $w=Wlk $e.FullName $false;$ef=$false
+     foreach($f in $w.f){$r=RmF $f.p $true;if(!$r.ok){$ef=$true;if($r.k -eq 'd'){$den++}else{$lck++};AddE "RB\\$($f.n): $($r.m)"}}
+     foreach($z in ($w.d|Sort Length -Desc)){if(-not (RmD $z $true)){$ef=$true}}
+     if(-not (RmD $e.FullName $true)){try{& takeown.exe /F $e.FullName /A /R /D Y 2>$null|Out-Null;& icacls.exe $e.FullName /grant '*S-1-5-32-544:F' /T /C /Q 2>$null|Out-Null}catch{};$w2=Wlk $e.FullName $false;foreach($f2 in $w2.f){[void](RmF $f2.p $false)};foreach($z2 in ($w2.d|Sort Length -Desc)){[void](RmD $z2 $false)};if(-not (RmD $e.FullName $false)){$ef=$true}}
+     if($ef -and $rid){$bad[$rid]=$true}
+    }else{
+     $r=RmF $e.FullName $true;if(!$r.ok){if($rid){$bad[$rid]=$true};if($r.k -eq 'd'){$den++}else{$lck++};AddE "RB\\$($e.Name): $($r.m)"}
+    }
+   }
+   foreach($ie in @(Get-ChildItem -LiteralPath $s.FullName -File -Force -EA SilentlyContinue|Where{$_.Name -like '$I*'})){if(!$bad[$ie.Name.Substring(2)]){[void](RmF $ie.FullName $true)}}
+  }
+ }
+ $qr=MRb $drvs;$qi+=[int]$qr.i;$qb+=[int64]$qr.b;$del+=[math]::Max(0,[int]$pr.i-[int]$qr.i)
+ if($lck -eq 0 -and $den -eq 0 -and $qr.i -gt 0){$lck=[int]$qr.i}
+}
+$fb=[math]::Max([int64]0,$pb-$qb);$empty=($pi -eq 0 -and $qi -eq 0 -and $pb -eq 0 -and $qb -eq 0)
+$fail=(-not $empty -and $del -eq 0 -and ($qi -gt 0 -or $qb -gt 0 -or $den -gt 0 -or $lck -gt 0))
+[PSCustomObject]@{ok=(-not $fail);hostname="$env:COMPUTERNAME";deletedFiles=[int]$del;skippedLockedFiles=[int]$lck;accessDeniedFiles=[int]$den;preItems=[int]$pi;preMb=[math]::Round($pb/1MB,2);postItems=[int]$qi;postMb=[math]::Round($qb/1MB,2);freedMb=[math]::Round($fb/1MB,2);remainingMb=[math]::Round($qb/1MB,2);isElevated=[bool]$el;currentUser="$cu";activeUser="$au";resolvedPaths=@($rp);errorSamples=@($errs)}|ConvertTo-Json -Depth 4 -Compress
 `;
 
   const lxClean = `
@@ -7761,46 +7681,70 @@ scope = "${safeScope}"
 dirs = []
 if scope in ("user_temp", "both", "all"): dirs.append(os.path.expanduser("~/.cache"))
 if scope in ("windows_temp", "both", "all"): dirs.append("/tmp")
-deleted, skipped, freed, rem = 0, 0, 0, 0
+deleted, locked, denied, pre_items, pre_bytes, post_items, post_bytes = 0, 0, 0, 0, 0, 0, 0
+err_samples = []
+resolved_paths = []
+def add_err(msg):
+    if msg and len(err_samples) < 6 and msg not in err_samples:
+        err_samples.append(msg)
 for d in dirs:
     if not os.path.isdir(d): continue
+    resolved_paths.append(d)
     for root, _, fnames in os.walk(d, followlinks=False):
         for fn in fnames:
             fp = os.path.join(root, fn)
             try:
                 if os.path.islink(fp): continue
                 sz = os.path.getsize(fp)
-                os.remove(fp)
-                deleted += 1
-                freed += sz
+                pre_items += 1
+                pre_bytes += sz
+                try:
+                    os.remove(fp)
+                    deleted += 1
+                except PermissionError as pe:
+                    denied += 1
+                    post_items += 1
+                    post_bytes += sz
+                    add_err(f"{fn}: {pe}")
+                except Exception as ex:
+                    locked += 1
+                    post_items += 1
+                    post_bytes += sz
+                    add_err(f"{fn}: {ex}")
             except Exception:
-                skipped += 1
-                try: rem += os.path.getsize(fp)
-                except Exception: pass
+                continue
 if scope in ("recycle_bin", "all"):
     trash_files = os.path.expanduser("~/.local/share/Trash/files")
     trash_info = os.path.expanduser("~/.local/share/Trash/info")
     if os.path.isdir(trash_files):
+        resolved_paths.append(trash_files)
         for entry in os.listdir(trash_files):
             ep = os.path.join(trash_files, entry)
             esize = 0
+            pre_items += 1
             try:
                 if os.path.islink(ep) or os.path.isfile(ep):
                     esize = os.path.getsize(ep) if not os.path.islink(ep) else 0
+                    pre_bytes += esize
                     os.unlink(ep)
                 elif os.path.isdir(ep):
                     for r2, _, f2s in os.walk(ep, followlinks=False):
                         for f2 in f2s:
-                            try:
-                                esize += os.path.getsize(os.path.join(r2, f2))
-                            except Exception:
-                                pass
+                            try: esize += os.path.getsize(os.path.join(r2, f2))
+                            except Exception: pass
+                    pre_bytes += esize
                     shutil.rmtree(ep)
                 deleted += 1
-                freed += esize
-            except Exception:
-                skipped += 1
-                rem += esize
+            except PermissionError as pe:
+                denied += 1
+                post_items += 1
+                post_bytes += esize
+                add_err(f"{entry}: {pe}")
+            except Exception as ex:
+                locked += 1
+                post_items += 1
+                post_bytes += esize
+                add_err(f"{entry}: {ex}")
     if os.path.isdir(trash_info):
         for entry in os.listdir(trash_info):
             ip = os.path.join(trash_info, entry)
@@ -7809,13 +7753,24 @@ if scope in ("recycle_bin", "all"):
                     os.unlink(ip)
             except Exception:
                 pass
+freed = max(0, pre_bytes - post_bytes)
+nothing = (pre_items == 0 and post_items == 0 and pre_bytes == 0 and post_bytes == 0)
+all_failed = (not nothing and deleted == 0 and (post_items > 0 or post_bytes > 0 or denied > 0 or locked > 0))
 print(json.dumps({
-    "ok": True,
+    "ok": not all_failed,
     "hostname": socket.gethostname(),
     "deletedFiles": deleted,
-    "skippedLockedFiles": skipped,
+    "skippedLockedFiles": locked,
+    "accessDeniedFiles": denied,
+    "preItems": pre_items,
+    "preMb": round(pre_bytes / 1048576.0, 2),
+    "postItems": post_items,
+    "postMb": round(post_bytes / 1048576.0, 2),
     "freedMb": round(freed / 1048576.0, 2),
-    "remainingMb": round(rem / 1048576.0, 2)
+    "remainingMb": round(post_bytes / 1048576.0, 2),
+    "isElevated": os.geteuid() == 0 if hasattr(os, "geteuid") else False,
+    "resolvedPaths": resolved_paths,
+    "errorSamples": err_samples
 }))
 PY
 `;
@@ -7824,26 +7779,94 @@ PY
   const parsed = parseJsonFromStdout<any>(execRes.stdout, 'temp/recycle-bin cleanup');
   const deletedFiles = Number(parsed.deletedFiles) || 0;
   const skippedLockedFiles = Number(parsed.skippedLockedFiles) || 0;
+  const accessDeniedFiles = Number(parsed.accessDeniedFiles) || 0;
+  const preItems = Number(parsed.preItems) || 0;
+  const preMb = Number(parsed.preMb) || 0;
+  const postItems = Number(parsed.postItems) || 0;
+  const postMb = Number(parsed.postMb ?? parsed.remainingMb) || 0;
   const freedMb = Number(parsed.freedMb) || 0;
-  const remainingMb = Number(parsed.remainingMb) || 0;
+  const remainingMb = Number(parsed.remainingMb ?? postMb) || 0;
+  const isElevated = parsed.isElevated !== undefined ? Boolean(parsed.isElevated) : undefined;
+  const currentUser = parsed.currentUser ? String(parsed.currentUser) : undefined;
+  const activeUser = parsed.activeUser ? String(parsed.activeUser) : undefined;
+  const resolvedPaths: string[] = Array.isArray(parsed.resolvedPaths)
+    ? parsed.resolvedPaths.map((x: any) => String(x)).filter(Boolean)
+    : [];
+  const errorSamples: string[] = Array.isArray(parsed.errorSamples)
+    ? parsed.errorSamples.map((x: any) => String(x)).filter(Boolean)
+    : [];
 
-  const message =
-    safeScope === 'recycle_bin'
-      ? `Emptied Recycle Bin: permanently removed ${deletedFiles} item(s) and freed ${freedMb} MB on ${execRes.host}${
-          skippedLockedFiles > 0 ? ` (${skippedLockedFiles} locked item(s) skipped)` : ''
-        }.`
-      : safeScope === 'all'
-      ? `Cleaned Temp folders and emptied Recycle Bin: removed ${deletedFiles} item(s) and freed ${freedMb} MB on ${execRes.host} (${skippedLockedFiles} locked item(s) skipped).`
-      : `Safely cleaned ${deletedFiles} temp file(s) and freed ${freedMb} MB on ${execRes.host} (${skippedLockedFiles} in-use locked file(s) safely skipped).`;
+  const totalRemainingSkipped = skippedLockedFiles + accessDeniedFiles;
+  const nothingToClean = preItems === 0 && postItems === 0 && preMb === 0 && postMb === 0;
+  const status: 'cleaned' | 'partial' | 'empty' | 'failed' = nothingToClean
+    ? 'empty'
+    : !parsed.ok || (deletedFiles === 0 && (postItems > 0 || remainingMb > 0 || totalRemainingSkipped > 0))
+    ? 'failed'
+    : postItems > 0 || totalRemainingSkipped > 0
+    ? 'partial'
+    : 'cleaned';
 
-  const messageFa =
-    safeScope === 'recycle_bin'
-      ? `سطل زباله (Recycle Bin) با موفقیت خالی شد: ${deletedFiles} مورد حذف و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد${
-          skippedLockedFiles > 0 ? ` (${skippedLockedFiles} مورد در حال استفاده رد شد)` : ''
-        }.`
-      : safeScope === 'all'
-      ? `پوشه‌های Temp و سطل زباله با موفقیت پاک‌سازی شدند: ${deletedFiles} مورد حذف و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد (${skippedLockedFiles} مورد قفل‌شده رد شد).`
-      : `${deletedFiles} فایل موقت با موفقیت پاک و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد (${skippedLockedFiles} فایل در حال استفاده به‌صورت ایمن رد شد).`;
+  const success = status !== 'failed';
+  const topErr = errorSamples[0] ? ` (${errorSamples[0]})` : '';
+  const elevHintEn = isElevated === false ? ' [non-elevated remote token]' : '';
+  const elevHintFa = isElevated === false ? ' [توکن غیرمدیر / بدون Elevation]' : '';
+
+  let message: string;
+  let messageFa: string;
+
+  if (status === 'empty') {
+    message =
+      safeScope === 'recycle_bin'
+        ? `Recycle Bin is already empty on ${execRes.host}.`
+        : safeScope === 'all'
+        ? `Temp folders and Recycle Bin are already empty on ${execRes.host}.`
+        : `Selected Temp folder(s) are already empty on ${execRes.host}.`;
+    messageFa =
+      safeScope === 'recycle_bin'
+        ? `سطل زباله (Recycle Bin) روی سیستم ${execRes.host} از قبل خالی بود.`
+        : safeScope === 'all'
+        ? `پوشه‌های Temp و سطل زباله روی سیستم ${execRes.host} از قبل خالی بودند.`
+        : `پوشه(های) Temp انتخاب‌شده روی سیستم ${execRes.host} از قبل خالی بودند.`;
+  } else if (status === 'failed') {
+    message =
+      safeScope === 'recycle_bin'
+        ? `Recycle Bin was NOT emptied on ${execRes.host}: 0 item(s) removed, ${postItems} item(s) (${remainingMb} MB) still remain${elevHintEn}.${topErr}`
+        : safeScope === 'all'
+        ? `Cleanup failed on ${execRes.host}: 0 item(s) removed, ${postItems} item(s) (${remainingMb} MB) still remain${elevHintEn}.${topErr}`
+        : `Temp folders were NOT cleaned on ${execRes.host}: 0 file(s) deleted, ${postItems} file(s) (${remainingMb} MB) still remain${elevHintEn}.${topErr}`;
+    messageFa =
+      safeScope === 'recycle_bin'
+        ? `سطل زباله روی سیستم ${execRes.host} تخلیه نشد: ۰ مورد حذف شد و ${postItems} مورد (${remainingMb} MB) همچنان باقی مانده است${elevHintFa}.${topErr}`
+        : safeScope === 'all'
+        ? `پاک‌سازی روی سیستم ${execRes.host} انجام نشد: ۰ مورد حذف شد و ${postItems} مورد (${remainingMb} MB) باقی مانده است${elevHintFa}.${topErr}`
+        : `پوشه(های) Temp روی سیستم ${execRes.host} پاک نشد: ۰ فایل حذف شد و ${postItems} فایل (${remainingMb} MB) همچنان باقی مانده است${elevHintFa}.${topErr}`;
+  } else if (status === 'partial') {
+    message =
+      safeScope === 'recycle_bin'
+        ? `Partially emptied Recycle Bin on ${execRes.host}: removed ${deletedFiles} item(s), freed ${freedMb} MB; ${postItems} item(s) (${remainingMb} MB) could not be removed (${skippedLockedFiles} locked, ${accessDeniedFiles} access denied).`
+        : safeScope === 'all'
+        ? `Partially cleaned Temp & Recycle Bin on ${execRes.host}: removed ${deletedFiles} item(s), freed ${freedMb} MB; ${postItems} item(s) (${remainingMb} MB) remain (${skippedLockedFiles} locked, ${accessDeniedFiles} access denied).`
+        : `Partially cleaned Temp on ${execRes.host}: deleted ${deletedFiles} file(s), freed ${freedMb} MB; ${postItems} file(s) (${remainingMb} MB) remain (${skippedLockedFiles} locked, ${accessDeniedFiles} access denied).`;
+    messageFa =
+      safeScope === 'recycle_bin'
+        ? `سطل زباله روی ${execRes.host} به‌صورت جزئی خالی شد: ${deletedFiles} مورد حذف (${freedMb} MB آزاد شد)، ${postItems} مورد (${remainingMb} MB) باقی ماند (${skippedLockedFiles} قفل‌شده، ${accessDeniedFiles} بدون مجوز).`
+        : safeScope === 'all'
+        ? `پاک‌سازی Temp و سطل زباله روی ${execRes.host} به‌صورت جزئی انجام شد: ${deletedFiles} مورد حذف (${freedMb} MB آزاد شد)، ${postItems} مورد (${remainingMb} MB) باقی ماند (${skippedLockedFiles} قفل‌شده، ${accessDeniedFiles} بدون مجوز).`
+        : `پاک‌سازی Temp روی ${execRes.host} به‌صورت جزئی انجام شد: ${deletedFiles} فایل حذف (${freedMb} MB آزاد شد)، ${postItems} فایل (${remainingMb} MB) باقی ماند (${skippedLockedFiles} در حال استفاده، ${accessDeniedFiles} بدون مجوز).`;
+  } else {
+    message =
+      safeScope === 'recycle_bin'
+        ? `Emptied Recycle Bin: permanently removed ${deletedFiles} item(s) and freed ${freedMb} MB on ${execRes.host}.`
+        : safeScope === 'all'
+        ? `Cleaned Temp folders and emptied Recycle Bin: removed ${deletedFiles} item(s) and freed ${freedMb} MB on ${execRes.host}.`
+        : `Safely cleaned ${deletedFiles} temp file(s) and freed ${freedMb} MB on ${execRes.host}.`;
+    messageFa =
+      safeScope === 'recycle_bin'
+        ? `سطل زباله (Recycle Bin) با موفقیت خالی شد: ${deletedFiles} مورد حذف و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد.`
+        : safeScope === 'all'
+        ? `پوشه‌های Temp و سطل زباله با موفقیت پاک‌سازی شدند: ${deletedFiles} مورد حذف و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد.`
+        : `${deletedFiles} فایل موقت با موفقیت پاک و ${freedMb} مگابایت فضا روی سیستم ${execRes.host} آزاد شد.`;
+  }
 
   return {
     targetIp: execRes.host,
@@ -7851,11 +7874,22 @@ PY
     osFamily: execRes.osFamily,
     hostname: String(parsed.hostname || execRes.host),
     scope: safeScope,
-    success: Boolean(parsed.ok),
+    success,
+    status,
     deletedFiles,
     skippedLockedFiles,
+    accessDeniedFiles,
     freedMb,
     remainingMb,
+    preItems,
+    preMb,
+    postItems,
+    postMb,
+    isElevated,
+    currentUser,
+    activeUser,
+    resolvedPaths,
+    errorSamples,
     message,
     messageFa,
     executedAt: new Date().toISOString(),

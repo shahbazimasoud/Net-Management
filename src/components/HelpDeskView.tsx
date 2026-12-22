@@ -2518,7 +2518,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       try {
         const rescanned = await scanHelpdeskTemp(payload);
         setTempScanData(rescanned.data);
-      } catch {}
+      } catch (rescanErr: any) {
+        setTempError(
+          rescanErr?.message ||
+            (isEn
+              ? 'Cleanup finished, but refreshing Temp sizes failed.'
+              : 'عملیات انجام شد اما بروزرسانی حجم پوشه‌های Temp ناموفق بود.')
+        );
+      }
     } catch (err: any) {
       setTempError(
         err?.message || (isEn ? 'Safe Temp cleanup failed.' : 'پاک‌سازی ایمن پوشه Temp ناموفق بود.')
@@ -2542,7 +2549,14 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
       try {
         const rescanned = await scanHelpdeskTemp(payload);
         setTempScanData(rescanned.data);
-      } catch {}
+      } catch (rescanErr: any) {
+        setRecycleBinError(
+          rescanErr?.message ||
+            (isEn
+              ? 'Recycle Bin request finished, but refreshing sizes failed.'
+              : 'درخواست تخلیه سطل زباله ارسال شد اما بروزرسانی حجم ناموفق بود.')
+        );
+      }
       if (healthData) {
         try {
           const refreshed = await fetchHelpdeskEndpointHealth({ ...payload, skipHistory: true });
@@ -9018,41 +9032,89 @@ export const HelpDeskView: React.FC<HelpDeskViewProps> = ({
               </div>
             )}
 
-            {tempCleanResult && (
-              <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs space-y-1">
-                <div className="font-bold text-emerald-500 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{isEn ? tempCleanResult.message : tempCleanResult.messageFa}</span>
-                </div>
-                <div className={`font-mono tabular-nums ${textMuted}`}>
-                  {isEn
-                    ? `Deleted: ${tempCleanResult.deletedFiles} files · Freed: ${tempCleanResult.freedMb} MB · Locked & Skipped: ${tempCleanResult.skippedLockedFiles} files`
-                    : `حذف‌شده: ${tempCleanResult.deletedFiles} فایل · آزادسازی: ${tempCleanResult.freedMb} MB · فایل‌های باز ردشده: ${tempCleanResult.skippedLockedFiles}`}
-                </div>
-              </div>
-            )}
+            {[
+              { key: 'temp', result: tempCleanResult, isRecycle: false },
+              { key: 'rb', result: recycleBinCleanResult, isRecycle: true },
+            ].map(({ key, result, isRecycle }) => {
+              if (!result) return null;
+              const derivedStatus: 'cleaned' | 'partial' | 'empty' | 'failed' =
+                result.status ||
+                (!result.success
+                  ? 'failed'
+                  : (Number(result.skippedLockedFiles) || 0) + (Number(result.accessDeniedFiles) || 0) > 0
+                  ? 'partial'
+                  : 'cleaned');
+              const boxCls =
+                derivedStatus === 'failed'
+                  ? 'border-rose-500/40 bg-rose-500/10'
+                  : derivedStatus === 'partial'
+                  ? 'border-amber-500/40 bg-amber-500/10'
+                  : derivedStatus === 'empty'
+                  ? 'border-sky-500/35 bg-sky-500/10'
+                  : 'border-emerald-500/40 bg-emerald-500/10';
+              const titleCls =
+                derivedStatus === 'failed'
+                  ? 'text-rose-500'
+                  : derivedStatus === 'partial'
+                  ? 'text-amber-500'
+                  : derivedStatus === 'empty'
+                  ? 'text-sky-500'
+                  : 'text-emerald-500';
+              const errList: string[] = Array.isArray(result.errorSamples)
+                ? result.errorSamples.filter(Boolean).slice(0, 6)
+                : [];
+              const accessDeniedCount = Number(result.accessDeniedFiles) || 0;
+              const lockedCount = Number(result.skippedLockedFiles) || 0;
+              const hasPrePost = result.preMb !== undefined && result.postMb !== undefined;
 
-            {recycleBinCleanResult && (
-              <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs space-y-1">
-                <div className="font-bold text-emerald-500 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{isEn ? recycleBinCleanResult.message : recycleBinCleanResult.messageFa}</span>
+              return (
+                <div key={key} className={`p-4 rounded-xl border text-xs space-y-1.5 ${boxCls}`}>
+                  <div className={`font-bold flex items-start gap-2 ${titleCls}`}>
+                    {derivedStatus === 'failed' ? (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : derivedStatus === 'partial' ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span className="min-w-0 break-words">{isEn ? result.message : result.messageFa}</span>
+                  </div>
+                  <div className={`font-mono tabular-nums ${textMuted}`}>
+                    {isEn
+                      ? `${isRecycle ? 'Removed Items' : 'Deleted'}: ${result.deletedFiles} · Freed: ${result.freedMb} MB${
+                          hasPrePost ? ` (${result.preMb} → ${result.postMb} MB)` : ''
+                        }${lockedCount > 0 ? ` · Locked: ${lockedCount}` : ''}${
+                          accessDeniedCount > 0 ? ` · Access Denied: ${accessDeniedCount}` : ''
+                        }`
+                      : `${isRecycle ? 'موارد حذف‌شده' : 'حذف‌شده'}: ${result.deletedFiles} · آزادسازی: ${result.freedMb} MB${
+                          hasPrePost ? ` (${result.preMb} ← ${result.postMb} MB)` : ''
+                        }${lockedCount > 0 ? ` · قفل‌شده/در حال استفاده: ${lockedCount}` : ''}${
+                          accessDeniedCount > 0 ? ` · بدون مجوز دسترسی: ${accessDeniedCount}` : ''
+                        }`}
+                  </div>
+                  {(result.currentUser || result.activeUser || result.isElevated === false) &&
+                    (derivedStatus === 'failed' || derivedStatus === 'partial') && (
+                      <div className={`text-[11px] font-mono ${textMuted}`} dir="ltr">
+                        {result.currentUser ? `Executor: ${result.currentUser}` : ''}
+                        {result.activeUser ? ` · Active User: ${result.activeUser}` : ''}
+                        {result.isElevated === false ? ' · Elevated: NO' : ''}
+                      </div>
+                    )}
+                  {errList.length > 0 && (
+                    <ul
+                      dir="ltr"
+                      className={`mt-1.5 pt-1.5 border-t border-current/15 space-y-0.5 text-[11px] font-mono list-disc list-inside ${textMuted}`}
+                    >
+                      {errList.map((errItem, idx) => (
+                        <li key={idx} className="truncate" title={errItem}>
+                          {errItem}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                <div className={`font-mono tabular-nums ${textMuted}`}>
-                  {isEn
-                    ? `Removed Items: ${recycleBinCleanResult.deletedFiles} · Freed Space: ${recycleBinCleanResult.freedMb} MB${
-                        recycleBinCleanResult.skippedLockedFiles > 0
-                          ? ` · Remaining Locked: ${recycleBinCleanResult.skippedLockedFiles}`
-                          : ''
-                      }`
-                    : `موارد حذف‌شده: ${recycleBinCleanResult.deletedFiles} · فضای آزادشده: ${recycleBinCleanResult.freedMb} MB${
-                        recycleBinCleanResult.skippedLockedFiles > 0
-                          ? ` · موارد قفل‌شده باقی‌مانده: ${recycleBinCleanResult.skippedLockedFiles}`
-                          : ''
-                      }`}
-                </div>
-              </div>
-            )}
+              );
+            })}
 
             {tempScanData ? (
               <div className="space-y-4">

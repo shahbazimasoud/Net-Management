@@ -13837,11 +13837,27 @@ apiRouter.post('/helpdesk/temp/clean', async (req: Request, res: Response) => {
       category: 'system',
       action: scope === 'recycle_bin' ? 'helpdesk_recycle_bin_empty' : 'helpdesk_temp_clean',
       title:
-        scope === 'recycle_bin'
+        !data.success
+          ? scope === 'recycle_bin'
+            ? `ناموفق در تخلیه سطل زباله روی ${data.targetIp} (${data.remainingMb} MB باقی ماند)`
+            : `ناموفق در پاک‌سازی Temp روی ${data.targetIp} (${data.remainingMb} MB باقی ماند)`
+          : data.status === 'partial'
+          ? scope === 'recycle_bin'
+            ? `تخلیه جزئی سطل زباله روی ${data.targetIp} (${data.freedMb} MB آزاد شد، ${data.remainingMb} MB باقی ماند)`
+            : `پاک‌سازی جزئی Temp روی ${data.targetIp} (${data.freedMb} MB آزاد شد، ${data.remainingMb} MB باقی ماند)`
+          : scope === 'recycle_bin'
           ? `تخلیه سطل زباله (Recycle Bin) روی ${data.targetIp} (${data.freedMb} MB آزاد شد)`
           : `پاک‌سازی ایمن Temp روی ${data.targetIp} (${data.freedMb} MB آزاد شد)`,
       title_en:
-        scope === 'recycle_bin'
+        !data.success
+          ? scope === 'recycle_bin'
+            ? `HelpDesk Empty Recycle Bin Failed on ${data.targetIp} (${data.remainingMb} MB remaining)`
+            : `HelpDesk Temp Cleanup Failed on ${data.targetIp} (${data.remainingMb} MB remaining)`
+          : data.status === 'partial'
+          ? scope === 'recycle_bin'
+            ? `HelpDesk Partial Recycle Bin Cleanup on ${data.targetIp} (${data.freedMb} MB freed, ${data.remainingMb} MB remaining)`
+            : `HelpDesk Partial Temp Cleanup on ${data.targetIp} (${data.freedMb} MB freed, ${data.remainingMb} MB remaining)`
+          : scope === 'recycle_bin'
           ? `HelpDesk Empty Recycle Bin on ${data.targetIp} (${data.freedMb} MB freed)`
           : `HelpDesk Confined Temp Cleanup on ${data.targetIp} (${data.freedMb} MB freed)`,
       description: data.messageFa,
@@ -13849,15 +13865,22 @@ apiRouter.post('/helpdesk/temp/clean', async (req: Request, res: Response) => {
       userName: auth.actorName,
       userRole: auth.actorRole,
       status: data.success ? 'success' : 'failed',
-      severity: 'info',
+      severity: !data.success || data.status === 'partial' ? 'warning' : 'info',
       targetName: data.hostname || data.targetIp,
       clientIp: auth.clientIp,
       metadata: {
         targetIp: data.targetIp,
         scope,
+        cleanupStatus: data.status,
         deletedFiles: data.deletedFiles,
         skippedLockedFiles: data.skippedLockedFiles,
+        accessDeniedFiles: data.accessDeniedFiles,
         freedMb: data.freedMb,
+        remainingMb: data.remainingMb,
+        isElevated: data.isElevated,
+        currentUser: data.currentUser,
+        activeUser: data.activeUser,
+        errorSamples: data.errorSamples,
       },
     }).catch(() => {});
     return res.json({ success: true, data, rateLimit: getHelpdeskRateLimitStatus(auth.actorName) });
