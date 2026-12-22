@@ -2395,6 +2395,7 @@ export default function App() {
                 onRefreshAll={handleRefreshAll}
                 onPingDevice={handlePingDevice}
                 isRefreshing={isRefreshing}
+                isLightMode={isLightMode}
               />
             </div>
           )}

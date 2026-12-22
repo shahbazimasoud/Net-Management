@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.631.1';
+export const APP_VERSION = '1.632.0';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.632.0',
+    releaseDate: '2026-12-22',
+    type: 'minor',
+    title: 'بازطراحی بخش پایش لحظه‌ای تجهیزات و وضعیت پینگ با ۴ حالت نمایش متنوع',
+    title_en: 'Redesign Real-Time Ping & Telemetry Console with 4 Sleek View Modes',
+    changes: [
+      'بازطراحی کامل بخش «پایش لحظه‌ای تجهیزات و وضعیت پینگ» در صفحه مرکز کنترل و مانیتورینگ شبکه با ۴ حالت نمایش انتخابی (ذخیره‌شونده در مرورگر): نمای کارتی ارتقایافته، نمای کاشی متراکم (Wallboard)، نمای فهرستی افقی و نمای جدولی مرتب‌شونده.',
+      'افزودن نوار ابزار کنترل شامل خلاصه زنده تعداد آنلاین/آفلاین و میانگین تاخیر (بر اساس داده‌های واقعی تجهیزات)، جستجوی فوری، فیلتر وضعیت (همه/آنلاین/آفلاین)، فیلتر نوع تجهیز (سوییچ/روتر/AP) و دکمه بازنشانی فیلترها.',
+      'نمایش میله نسبی تاخیر (Latency Bar) با کدگذاری رنگی، وضعیت پکت‌لاس واقعی، مرتب‌سازی روی سرستون‌های جدول، وضعیت‌های خالی و بدون نتیجه، پشتیبانی کامل از تم روشن و تیره و دوزبانگی کامل فارسی و انگلیسی.',
+      'ارسال ویژگی `isLightMode` از کامپوننت اصلی به `DashboardView` برای هماهنگی کامل کنتراست در هر دو تم روشن و تیره بدون نمایش داده مصنوعی.',
+    ],
+    changes_en: [
+      'Redesigned the Real-Time Ping & Equipment Telemetry section in the main dashboard with 4 persisted layout modes: Refined Cards Grid, Compact NOC Wallboard Tiles, Horizontal Telemetry Rows, and Sortable Operations Table.',
+      'Added a unified telemetry toolbar featuring live unboxed summary stats (online, offline, and average latency derived strictly from real online devices), instant search, status and device-type segmented filters, and filter reset.',
+      'Added relative color-coded latency bars, authentic packet loss display, sortable table columns, empty/no-match states, keyboard focus states, full light/dark theme parity, and strict bilingual localization.',
+      'Passed `isLightMode` from the app shell into `DashboardView` to ensure crisp contrast across light and dark themes with zero simulated data.',
+    ],
+  },
   {
     version: '1.631.1',
     releaseDate: '2026-12-22',
