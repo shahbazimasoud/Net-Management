@@ -42,12 +42,16 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
+  FileJson,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { isTabAllowed } from '../services/settingsStorage';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import { ReportExportMenuButton } from './common/ReportExportMenuButton';
+import { printHtmlViaHiddenFrame } from '../utils/manageEngineAssetsReportExport';
 import { TimeoutAntivirusHint } from './helpdesk/TimeoutAntivirusHint';
 import {
   HelpdeskGroupSubTab,
@@ -593,8 +597,8 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadHtmlReport = () => {
-    if (!data) return;
+  const buildGroupHtmlReport = (): string | null => {
+    if (!data) return null;
     const dir = isEn ? 'ltr' : 'rtl';
     const lang = isEn ? 'en' : 'fa';
     const title = isEn
@@ -684,6 +688,12 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
 </body>
 </html>`;
 
+    return html;
+  };
+
+  const handleDownloadHtmlReport = () => {
+    const html = buildGroupHtmlReport();
+    if (!html || !data) return;
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -691,6 +701,12 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
     a.download = `ad_group_dossier_${data.identity.samAccountName || 'group'}.html`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handlePrintGroupPdfReport = () => {
+    const html = buildGroupHtmlReport();
+    if (!html) return;
+    printHtmlViaHiddenFrame(html);
   };
 
   // Theme tokens matching HelpDeskUsersView identically
@@ -2668,42 +2684,82 @@ export const HelpDeskGroupsView: React.FC<HelpDeskGroupsViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleCopy('ticket_summary', buildTicketSummaryText())}
-                className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedKey === 'ticket_summary' ? (
+              {copiedKey === 'ticket_summary' && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                    isLightMode
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  }`}
+                >
                   <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <ClipboardCopy className="w-3.5 h-3.5" />
-                )}
-                <span>{isEn ? 'Copy Summary' : 'کپی خلاصه گزارش'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadHtmlReport}
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>HTML / Print</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadCsvReport}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${subCardBg} ${textPrimary}`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadJsonReport}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${subCardBg} ${textPrimary}`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>JSON</span>
-              </button>
+                  <span>{isEn ? 'Copied to clipboard' : 'در کلیپ‌بورد کپی شد'}</span>
+                </span>
+              )}
+              <ReportExportMenuButton
+                label={isEn ? 'Export' : 'خروجی'}
+                menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                statusBadge={`${data.membershipSummary.totalDirectMembers.toLocaleString()} ${isEn ? 'members' : 'عضو'}`}
+                isLightMode={isLightMode}
+                isRtl={!isEn}
+                options={[
+                  {
+                    id: 'html',
+                    label: isEn ? 'Interactive HTML Dossier' : 'گزارش تعاملی HTML',
+                    description: isEn
+                      ? 'Standalone formatted dossier with ownership, permissions & members'
+                      : 'فایل گزارش مستقل شامل مالکیت، پرمیژن‌ها و فهرست اعضا',
+                    icon: <FileCode2 className="w-4 h-4" />,
+                    tone: 'sky',
+                    badge: 'HTML',
+                    onSelect: handleDownloadHtmlReport,
+                  },
+                  {
+                    id: 'pdf',
+                    label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                    description: isEn
+                      ? 'Clean print layout via hidden print frame'
+                      : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+                    icon: <Printer className="w-4 h-4" />,
+                    tone: 'violet',
+                    badge: 'PDF',
+                    onSelect: handlePrintGroupPdfReport,
+                  },
+                  {
+                    id: 'csv',
+                    label: isEn ? 'Excel / CSV Spreadsheet' : 'فایل اکسل / CSV',
+                    description: isEn
+                      ? 'UTF-8 spreadsheet of group metadata, permissions & members'
+                      : 'فایل استاندارد اکسل (UTF-8) شامل اطلاعات گروه و اعضا',
+                    icon: <FileSpreadsheet className="w-4 h-4" />,
+                    tone: 'emerald',
+                    badge: 'CSV',
+                    onSelect: handleDownloadCsvReport,
+                  },
+                  {
+                    id: 'json',
+                    label: isEn ? 'Structured JSON Dossier' : 'داده کامل JSON',
+                    description: isEn
+                      ? 'Complete structured JSON payload for archival or automation'
+                      : 'خروجی ساختاریافته JSON جهت بایگانی یا پردازش سیستمی',
+                    icon: <FileJson className="w-4 h-4" />,
+                    tone: 'amber',
+                    badge: 'JSON',
+                    onSelect: handleDownloadJsonReport,
+                  },
+                  {
+                    id: 'copy_summary',
+                    label: isEn ? 'Copy Summary' : 'کپی خلاصه گزارش',
+                    description: isEn
+                      ? 'Copy formatted summary ready to paste into support tickets'
+                      : 'کپی سریع متن خلاصه آماده درج در تیکت پشتیبانی',
+                    icon: <ClipboardCopy className="w-4 h-4" />,
+                    tone: 'slate',
+                    badge: 'COPY',
+                    onSelect: () => handleCopy('ticket_summary', buildTicketSummaryText()),
+                  },
+                ]}
+              />
             </div>
           </div>
 

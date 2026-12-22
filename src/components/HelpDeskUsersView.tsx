@@ -53,12 +53,17 @@ import {
   Network,
   Globe,
   X,
+  FileCode2,
+  FileJson,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { AccessPolicy } from '../types';
 import { AuthUser } from '../context/AuthContext';
 import { isUserDomainAdmin, isUserSuperAdmin } from '../utils/rbac';
 import { isTabAllowed } from '../services/settingsStorage';
 import { FieldInfoTooltip } from './common/FieldInfoTooltip';
+import { ReportExportMenuButton } from './common/ReportExportMenuButton';
+import { printHtmlViaHiddenFrame } from '../utils/manageEngineAssetsReportExport';
 import { TimeoutAntivirusHint } from './helpdesk/TimeoutAntivirusHint';
 import {
   HelpdeskUserSubTab,
@@ -1097,8 +1102,8 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadUserHtmlReport = () => {
-    if (!data || !reportSummary) return;
+  const buildUserHtmlReport = (): string | null => {
+    if (!data || !reportSummary) return null;
     const dir = isEn ? 'ltr' : 'rtl';
     const lang = isEn ? 'en' : 'fa';
     const title = isEn
@@ -1270,6 +1275,12 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
 </body>
 </html>`;
 
+    return html;
+  };
+
+  const handleDownloadUserHtmlReport = () => {
+    const html = buildUserHtmlReport();
+    if (!html || !data) return;
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1277,6 +1288,12 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
     a.download = `ad_user_dossier_${data.profile.samAccountName || 'user'}.html`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handlePrintUserPdfReport = () => {
+    const html = buildUserHtmlReport();
+    if (!html) return;
+    printHtmlViaHiddenFrame(html);
   };
 
   const subTabs: Array<{
@@ -5093,94 +5110,96 @@ export const HelpDeskUsersView: React.FC<HelpDeskUsersViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Multi-Format Export Action Buttons */}
+                  {/* Unified Report Export Menu (Rule #24) */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadUserHtmlReport()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition cursor-pointer"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'HTML Dossier' : 'دانلود گزارش HTML'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadUserCsvReport()}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      <Download className="w-3.5 h-3.5 text-sky-500" />
-                      <span>{isEn ? 'Export Full CSV' : 'خروجی CSV کامل'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={data.groups.length === 0}
-                      onClick={() => handleDownloadUserGroupsCsv()}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
-                        isLightMode
-                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      <FolderTree className="w-3.5 h-3.5 text-teal-500" />
-                      <span>{isEn ? 'Export Groups CSV' : 'خروجی CSV گروه‌ها'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadUserJsonReport()}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      <Download className="w-3.5 h-3.5 text-indigo-500" />
-                      <span>{isEn ? 'JSON' : 'JSON'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(buildTicketSummaryText(), 'ticket-summary')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      {copiedKey === 'ticket-summary' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <ClipboardCopy className="w-3.5 h-3.5 text-amber-500" />
-                      )}
-                      <span>
-                        {copiedKey === 'ticket-summary'
-                          ? isEn
-                            ? 'Copied Brief'
-                            : 'کپی شد'
-                          : isEn
-                          ? 'Copy Ticket Note'
-                          : 'کپی خلاصه برای تیکت'}
+                    {copiedKey === 'ticket-summary' && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                          isLightMode
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isEn ? 'Copied to clipboard' : 'در کلیپ‌بورد کپی شد'}</span>
                       </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                        isLightMode
-                          ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                          : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
-                      }`}
-                    >
-                      <Printer className="w-3.5 h-3.5 text-slate-500" />
-                      <span>{isEn ? 'Print' : 'چاپ'}</span>
-                    </button>
+                    )}
+                    <ReportExportMenuButton
+                      label={isEn ? 'Export' : 'خروجی'}
+                      menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                      statusBadge={`${data.groups.length.toLocaleString()} ${isEn ? 'groups' : 'گروه'}`}
+                      isLightMode={isLightMode}
+                      isRtl={!isEn}
+                      options={[
+                        {
+                          id: 'html',
+                          label: isEn ? 'Interactive HTML Dossier' : 'گزارش تعاملی HTML',
+                          description: isEn
+                            ? 'Standalone formatted management dossier with all sections & groups'
+                            : 'فایل مستقل و استاندارد شامل پروفایل، امنیت، میل‌باکس و کل گروه‌ها',
+                          icon: <FileCode2 className="w-4 h-4" />,
+                          tone: 'sky',
+                          badge: 'HTML',
+                          onSelect: handleDownloadUserHtmlReport,
+                        },
+                        {
+                          id: 'pdf',
+                          label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                          description: isEn
+                            ? 'Clean print layout via hidden print frame'
+                            : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+                          icon: <Printer className="w-4 h-4" />,
+                          tone: 'violet',
+                          badge: 'PDF',
+                          onSelect: handlePrintUserPdfReport,
+                        },
+                        {
+                          id: 'csv_full',
+                          label: isEn ? 'Full Management CSV' : 'اکسل / CSV جامع کاربر',
+                          description: isEn
+                            ? 'All identity, security, logon policy, mailbox & group fields (UTF-8)'
+                            : 'خروجی کامل مشخصات، امنیت، لاگان، میل‌باکس و گروه‌ها با پشتیبانی اکسل',
+                          icon: <FileSpreadsheet className="w-4 h-4" />,
+                          tone: 'emerald',
+                          badge: 'CSV',
+                          onSelect: handleDownloadUserCsvReport,
+                        },
+                        {
+                          id: 'csv_groups',
+                          label: isEn ? 'AD Groups CSV' : 'اکسل / CSV گروه‌های AD',
+                          description: isEn
+                            ? 'All group memberships with OU path, type & privilege tag'
+                            : 'فهرست کامل گروه‌های عضو همراه با مسیر OU و سطح دسترسی',
+                          icon: <FolderTree className="w-4 h-4" />,
+                          tone: 'indigo',
+                          badge: 'CSV',
+                          disabled: data.groups.length === 0,
+                          onSelect: handleDownloadUserGroupsCsv,
+                        },
+                        {
+                          id: 'json',
+                          label: isEn ? 'Structured JSON Dossier' : 'داده کامل JSON',
+                          description: isEn
+                            ? 'Complete machine-readable dossier for archival or automation'
+                            : 'خروجی ساختاریافته JSON جهت بایگانی یا پردازش سیستمی',
+                          icon: <FileJson className="w-4 h-4" />,
+                          tone: 'amber',
+                          badge: 'JSON',
+                          onSelect: handleDownloadUserJsonReport,
+                        },
+                        {
+                          id: 'copy_summary',
+                          label: isEn ? 'Copy Ticket Note' : 'کپی خلاصه برای تیکت',
+                          description: isEn
+                            ? 'Copy formatted plain-text summary ready to paste into tickets'
+                            : 'کپی سریع متن خلاصه و استاندارد آماده درج در تیکت پشتیبانی',
+                          icon: <ClipboardCopy className="w-4 h-4" />,
+                          tone: 'slate',
+                          badge: 'COPY',
+                          onSelect: () => handleCopy(buildTicketSummaryText(), 'ticket-summary'),
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
               </div>

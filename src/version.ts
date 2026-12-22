@@ -10,9 +10,26 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.631.0';
+export const APP_VERSION = '1.631.1';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.631.1',
+    releaseDate: '2026-12-22',
+    type: 'patch',
+    title: 'استانداردسازی دکمه خروجی یکپارچه در بخش گزارش‌های مدیریتی User Support و Group Support',
+    title_en: 'Standardize Unified Report Export Menu in HelpDesk User Support & Group Support',
+    changes: [
+      'یکپارچه‌سازی دکمه‌های خروجی بخش «گزارش‌های مدیریتی» در صفحه هلپ‌دسک پشتیبانی کاربران و اکانت‌های دامین (User Support) در قالب منوی استاندارد `ReportExportMenuButton` (شامل گزارش تعاملی HTML، چاپ/ذخیره PDF از طریق فریم مخفی، اکسل/CSV جامع کاربر، اکسل/CSV گروه‌های AD، داده کامل JSON و کپی خلاصه برای تیکت پشتیبانی).',
+      'یکپارچه‌سازی دکمه‌های خروجی بخش «گزارش جامع و خروجی آماده برای تیکت پشتیبانی» در صفحه هلپ‌دسک پشتیبانی گروه‌های اکتیو دایرکتوری (Group Support) در قالب منوی استاندارد `ReportExportMenuButton` (شامل گزارش تعاملی HTML، چاپ/ذخیره PDF از طریق فریم مخفی، اکسل/CSV، JSON و کپی خلاصه گزارش).',
+      'نمایش اعلان کپی شدن در کلیپ‌بورد پس از انتخاب گزینه کپی خلاصه در هر دو صفحه و رعایت کامل دوزبانگی و تطبیق تم روشن/تیره.',
+    ],
+    changes_en: [
+      'Standardized the Management Reports export toolbar in Active Directory & User Support HelpDesk into a single `ReportExportMenuButton` dropdown (Interactive HTML Dossier, hidden-frame Print/PDF, Full Management CSV, AD Groups CSV, Structured JSON Dossier, and Copy Ticket Note).',
+      'Standardized the Group Audit & Ticket-Ready Dossier export toolbar in Active Directory Group Support HelpDesk into a single `ReportExportMenuButton` dropdown (Interactive HTML Dossier, hidden-frame Print/PDF, Excel/CSV Spreadsheet, Structured JSON Dossier, and Copy Summary).',
+      'Added inline clipboard-copied confirmation badges with strict bilingual copy and light/dark theme parity across both pages.',
+    ],
+  },
   {
     version: '1.631.0',
     releaseDate: '2026-12-21',
