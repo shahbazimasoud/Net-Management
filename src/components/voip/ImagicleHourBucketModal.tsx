@@ -3,11 +3,13 @@ import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Download,
   ExternalLink,
+  FileCode2,
+  FileJson,
   FileSpreadsheet,
   Loader2,
   Maximize2,
@@ -27,6 +29,7 @@ import type {
 } from '../../services/api';
 import { formatImagicleDateTimeInTimeZone } from '../../utils/imagicleTimeZone';
 import { FieldInfoTooltip } from '../common/FieldInfoTooltip';
+import { ReportExportMenuButton } from '../common/ReportExportMenuButton';
 
 export interface ImagicleHourBucketModalProps {
   isOpen: boolean;
@@ -49,13 +52,34 @@ export interface ImagicleHourBucketModalProps {
   onInspectUser: (userKey: string) => void;
 }
 
+type CallSortColumn =
+  | 'date'
+  | 'caller'
+  | 'callee'
+  | 'department'
+  | 'direction'
+  | 'duration'
+  | 'status';
+
 type UserSortColumn =
+  | 'displayName'
+  | 'department'
   | 'totalCalls'
   | 'outboundCalls'
   | 'inboundCalls'
   | 'missedCalls'
   | 'totalDurationSec'
   | 'avgDurationSec';
+
+function getCallTimestampMs(iso: string | number | null | undefined, ms: number | null | undefined): number {
+  if (typeof ms === 'number' && Number.isFinite(ms)) return ms;
+  if (typeof iso === 'number' && Number.isFinite(iso)) return iso;
+  if (typeof iso === 'string') {
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
 
 export function formatHourWindowLabel(hour: number): string {
   const hr = Math.max(0, Math.min(23, Math.floor(Number(hour || 0))));
@@ -116,6 +140,18 @@ function triggerCsvDownload(filename: string, rows: Array<Array<unknown>>): void
 
 function triggerHtmlDownload(filename: string, html: string): void {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function triggerJsonDownload(filename: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -382,26 +418,68 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
 }) => {
   const [activeTab, setActiveTab] = useState<'calls' | 'users'>('calls');
   const [searchTerm, setSearchTerm] = useState('');
+  const [exportScope, setExportScope] = useState<'filtered' | 'all'>('filtered');
+  const [callSortColumn, setCallSortColumn] = useState<CallSortColumn>('date');
+  const [callSortAsc, setCallSortAsc] = useState(false);
   const [sortColumn, setSortColumn] = useState<UserSortColumn>('totalCalls');
   const [sortAsc, setSortAsc] = useState(false);
 
   const filteredCalls = useMemo(() => {
     const base = detail?.calls || [];
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (c) =>
-        c.callerName.toLowerCase().includes(q) ||
-        c.callerNumber.toLowerCase().includes(q) ||
-        c.calleeName.toLowerCase().includes(q) ||
-        c.calleeNumber.toLowerCase().includes(q) ||
-        c.ownerDepartment.toLowerCase().includes(q) ||
-        c.callerDepartment.toLowerCase().includes(q) ||
-        c.calleeDepartment.toLowerCase().includes(q) ||
-        c.direction.toLowerCase().includes(q) ||
-        c.status.toLowerCase().includes(q)
-    );
-  }, [detail?.calls, searchTerm]);
+    const list = q
+      ? base.filter(
+          (c) =>
+            c.callerName.toLowerCase().includes(q) ||
+            c.callerNumber.toLowerCase().includes(q) ||
+            c.calleeName.toLowerCase().includes(q) ||
+            c.calleeNumber.toLowerCase().includes(q) ||
+            c.ownerDepartment.toLowerCase().includes(q) ||
+            c.callerDepartment.toLowerCase().includes(q) ||
+            c.calleeDepartment.toLowerCase().includes(q) ||
+            c.direction.toLowerCase().includes(q) ||
+            c.status.toLowerCase().includes(q)
+        )
+      : [...base];
+
+    list.sort((a, b) => {
+      let cmp = 0;
+      switch (callSortColumn) {
+        case 'date':
+          cmp = getCallTimestampMs(a.startedAt, a.startedAtMs) - getCallTimestampMs(b.startedAt, b.startedAtMs);
+          break;
+        case 'caller':
+          cmp = String(a.callerName || a.callerNumber || '').localeCompare(
+            String(b.callerName || b.callerNumber || '')
+          );
+          if (cmp === 0) cmp = String(a.callerNumber || '').localeCompare(String(b.callerNumber || ''));
+          break;
+        case 'callee':
+          cmp = String(a.calleeName || a.calleeNumber || '').localeCompare(
+            String(b.calleeName || b.calleeNumber || '')
+          );
+          if (cmp === 0) cmp = String(a.calleeNumber || '').localeCompare(String(b.calleeNumber || ''));
+          break;
+        case 'department':
+          cmp = String(a.ownerDepartment || a.callerDepartment || a.calleeDepartment || '').localeCompare(
+            String(b.ownerDepartment || b.callerDepartment || b.calleeDepartment || '')
+          );
+          break;
+        case 'direction':
+          cmp = `${a.direction || ''}_${a.scope || ''}`.localeCompare(`${b.direction || ''}_${b.scope || ''}`);
+          break;
+        case 'duration':
+          cmp = (Number(a.durationSec) || 0) - (Number(b.durationSec) || 0);
+          break;
+        case 'status':
+          cmp = String(a.status || '').localeCompare(String(b.status || ''));
+          break;
+      }
+      if (cmp !== 0) return callSortAsc ? cmp : -cmp;
+      return getCallTimestampMs(b.startedAt, b.startedAtMs) - getCallTimestampMs(a.startedAt, a.startedAtMs);
+    });
+    return list;
+  }, [detail?.calls, searchTerm, callSortColumn, callSortAsc]);
 
   const filteredUsers = useMemo(() => {
     const base = detail?.users || [];
@@ -417,10 +495,17 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
         )
       : [...base];
     list.sort((a, b) => {
-      const av = Number(a[sortColumn] || 0);
-      const bv = Number(b[sortColumn] || 0);
-      const diff = sortAsc ? av - bv : bv - av;
-      if (diff !== 0) return diff;
+      let diff = 0;
+      if (sortColumn === 'displayName') {
+        diff = String(a.displayName || '').localeCompare(String(b.displayName || ''));
+      } else if (sortColumn === 'department') {
+        diff = String(a.department || '').localeCompare(String(b.department || ''));
+      } else {
+        const av = Number(a[sortColumn] || 0);
+        const bv = Number(b[sortColumn] || 0);
+        diff = av - bv;
+      }
+      if (diff !== 0) return sortAsc ? diff : -diff;
       return b.totalCalls - a.totalCalls || a.displayName.localeCompare(b.displayName);
     });
     return list;
@@ -430,17 +515,39 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
 
   const hourTitle = formatHourWindowLabel(hour);
 
+  const toggleCallSort = (col: CallSortColumn) => {
+    if (callSortColumn === col) {
+      setCallSortAsc((p) => !p);
+    } else {
+      setCallSortColumn(col);
+      setCallSortAsc(col === 'caller' || col === 'callee' || col === 'department' || col === 'direction' || col === 'status');
+    }
+  };
+
+  const renderCallSortIcon = (col: CallSortColumn) => {
+    if (callSortColumn !== col) {
+      return <ArrowUpDown className="w-3 h-3 inline ms-1 opacity-40" />;
+    }
+    return callSortAsc ? (
+      <ArrowUp className="w-3 h-3 inline ms-1 text-sky-500" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ms-1 text-sky-500" />
+    );
+  };
+
   const toggleSort = (col: UserSortColumn) => {
     if (sortColumn === col) {
       setSortAsc((p) => !p);
     } else {
       setSortColumn(col);
-      setSortAsc(false);
+      setSortAsc(col === 'displayName' || col === 'department');
     }
   };
 
   const renderSortIcon = (col: UserSortColumn) => {
-    if (sortColumn !== col) return null;
+    if (sortColumn !== col) {
+      return <ArrowUpDown className="w-3 h-3 inline ms-1 opacity-40" />;
+    }
     return sortAsc ? (
       <ArrowUp className="w-3 h-3 inline ms-1 text-sky-500" />
     ) : (
@@ -448,8 +555,65 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
     );
   };
 
+  const targetCalls = exportScope === 'all' ? detail?.calls || [] : filteredCalls;
+  const targetUsers = exportScope === 'all' ? detail?.users || [] : filteredUsers;
+  const activeExportCount = activeTab === 'users' ? targetUsers.length : targetCalls.length;
+  const allActiveTabCount = activeTab === 'users' ? detail?.users?.length || 0 : detail?.calls?.length || 0;
+  const filteredActiveTabCount = activeTab === 'users' ? filteredUsers.length : filteredCalls.length;
+  const fileBase = `imagicle-hour-${String(hour).padStart(2, '0')}h${exportScope === 'all' ? '-all' : ''}`;
+
   const handleExportCsv = () => {
     if (!detail || !canExport) return;
+    if (activeTab === 'users') {
+      const rows: Array<Array<unknown>> = [
+        [
+          isEn ? 'Imagicle Hourly Personnel Report' : 'گزارش نفرات بازه ساعتی Imagicle',
+          hourTitle,
+          connectorName || '',
+          rangeLabel || '',
+        ],
+        [
+          isEn ? 'Total Calls' : 'کل تماس‌ها',
+          detail.totalMatchingCalls,
+          isEn ? 'Active Personnel' : 'نفرات فعال',
+          targetUsers.length,
+          isEn ? 'Total Duration' : 'مدت کل',
+          formatDuration(detail.totalDurationSec, isEn),
+        ],
+        [],
+        [
+          '#',
+          isEn ? 'User' : 'نام کاربر',
+          isEn ? 'Username' : 'نام کاربری',
+          isEn ? 'Extension' : 'داخلی',
+          isEn ? 'Department' : 'واحد سازمانی',
+          isEn ? 'Hour Calls' : 'تماس‌های این ساعت',
+          isEn ? 'Outbound' : 'خروجی',
+          isEn ? 'Inbound' : 'ورودی',
+          isEn ? 'Answered' : 'پاسخ‌داده‌شده',
+          isEn ? 'Missed' : 'بی‌پاسخ',
+          isEn ? 'Total Duration (sec)' : 'مجموع مدت (ثانیه)',
+          isEn ? 'Avg Duration (sec)' : 'میانگین مدت (ثانیه)',
+        ],
+        ...targetUsers.map((u, idx) => [
+          idx + 1,
+          u.displayName,
+          u.username || '',
+          u.primaryExtension || '',
+          u.department || '',
+          u.totalCalls,
+          u.outboundCalls,
+          u.inboundCalls,
+          u.answeredCalls,
+          u.missedCalls,
+          u.totalDurationSec,
+          u.avgDurationSec,
+        ]),
+      ];
+      triggerCsvDownload(`${fileBase}-personnel.csv`, rows);
+      return;
+    }
+
     const rows: Array<Array<unknown>> = [
       [
         isEn ? 'Imagicle Hourly Call Report' : 'گزارش تماس‌های بازه ساعتی Imagicle',
@@ -481,7 +645,7 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
         isEn ? 'Duration (sec)' : 'مدت (ثانیه)',
         isEn ? 'Status' : 'وضعیت',
       ],
-      ...filteredCalls.map((c, idx) => [
+      ...targetCalls.map((c, idx) => [
         idx + 1,
         formatDateTime(c.startedAtMs || c.startedAt, isEn, detail.serverTimeZone, detail.serverUtcOffsetMinutes),
         c.callerName || c.callerNumber,
@@ -495,31 +659,60 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
         c.status,
       ]),
     ];
-    triggerCsvDownload(`imagicle-hour-${String(hour).padStart(2, '0')}h.csv`, rows);
+    triggerCsvDownload(`${fileBase}.csv`, rows);
   };
 
   const handleExportHtml = () => {
     if (!detail || !canExport) return;
     const html = buildHourBucketHtmlReport({
-      detail: { ...detail, calls: filteredCalls, users: filteredUsers },
+      detail: { ...detail, calls: targetCalls, users: targetUsers },
       isEn,
       connectorName,
       rangeLabel,
       activeFiltersSummary,
     });
-    triggerHtmlDownload(`imagicle-hour-${String(hour).padStart(2, '0')}h.html`, html);
+    triggerHtmlDownload(`${fileBase}.html`, html);
   };
 
   const handlePrintPdf = () => {
     if (!detail || !canExport) return;
     const html = buildHourBucketHtmlReport({
-      detail: { ...detail, calls: filteredCalls, users: filteredUsers },
+      detail: { ...detail, calls: targetCalls, users: targetUsers },
       isEn,
       connectorName,
       rangeLabel,
       activeFiltersSummary,
     });
     triggerHiddenIframePrint(html);
+  };
+
+  const handleExportJson = () => {
+    if (!detail || !canExport) return;
+    triggerJsonDownload(`${fileBase}.json`, {
+      exportedAt: new Date().toISOString(),
+      scope: exportScope,
+      connectorName: connectorName || null,
+      rangeLabel: rangeLabel || null,
+      activeFiltersSummary: activeFiltersSummary || null,
+      hour,
+      hourLabel: detail.hourLabel || hourTitle,
+      serverTimeZone: detail.serverTimeZone || null,
+      serverTimeZoneLabel: detail.serverTimeZoneLabel || null,
+      kpis: {
+        totalMatchingCalls: detail.totalMatchingCalls,
+        pctOfCalls: detail.pctOfCalls,
+        answeredCalls: detail.answeredCalls,
+        missedCalls: detail.missedCalls,
+        internalCalls: detail.internalCalls,
+        externalCalls: detail.externalCalls,
+        uniqueUsersCount: detail.uniqueUsersCount,
+        totalDurationSec: detail.totalDurationSec,
+        avgDurationSec: detail.avgDurationSec,
+        maxDurationSec: detail.maxDurationSec,
+      },
+      calls: targetCalls,
+      users: targetUsers,
+    });
   };
 
   const mutedCls = isLightMode ? 'text-slate-500' : 'text-slate-400';
@@ -554,7 +747,7 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
       >
         {/* Header */}
         <div
-          className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+          className={`relative z-20 px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0 ${
             isLightMode ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800'
           }`}
         >
@@ -575,10 +768,10 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
                   }
                   infoWhatEn="Displays every recorded call and active participant within the selected 1-hour slot (e.g. 08:00 – 09:00), respecting all active top filters."
                   infoWhatFa="تمامی تماس‌های ثبت‌شده و کاربران فعال در بازه یک‌ساعته انتخاب‌شده (مثلاً ۰۸:۰۰ تا ۰۹:۰۰) را بر اساس فیلترهای فعال بالای صفحه نمایش می‌دهد."
-                  infoWhyEn="Helps supervisors inspect exact call traffic during busy peak hours or quiet off-hours and export standalone CSV/HTML/PDF reports."
+                  infoWhyEn="Helps supervisors inspect exact call traffic during busy peak hours or quiet off-hours and export standalone HTML/CSV/PDF/JSON reports."
                   infoWhyFa="به مدیران کمک می‌کند جزئیات تماس‌های ساعت اوج ترافیک یا ساعات خلوت را دقیقاً بررسی کرده و گزارش خروجی بگیرند."
-                  infoExampleEn="Use the hour arrows to step through hours, switch to Personnel to see top users, or click CSV / HTML / PDF to export."
-                  infoExampleFa="با دکمه‌های ساعت قبلی/بعدی بین ساعات جابه‌جا شوید یا از دکمه‌های CSV / HTML / PDF خروجی بگیرید."
+                  infoExampleEn="Click any column header to sort, step through hours with the arrows, or open the Export menu to choose scope and format."
+                  infoExampleFa="برای مرتب‌سازی روی هر سرستون کلیک کنید، با پیکان‌ها بین ساعات جابه‌جا شوید یا از منوی «خروجی» محدوده و فرمت گزارش را انتخاب کنید."
                 />
               </div>
               <div className={`text-xs truncate ${mutedCls}`}>
@@ -597,32 +790,95 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
 
           <div className="flex items-center gap-2 flex-wrap">
             {canExport && detail && !detail.isSummaryOnly && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportHtml}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-500" />
-                  <span>HTML</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrintPdf}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subSurface}`}
-                >
-                  <Printer className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>PDF</span>
-                </button>
-              </>
+              <ReportExportMenuButton
+                label={isEn ? 'Export' : 'خروجی'}
+                menuTitle={isEn ? 'Select Export Format' : 'انتخاب نوع خروجی گزارش'}
+                statusBadge={`${activeExportCount.toLocaleString()} ${
+                  activeTab === 'users'
+                    ? isEn
+                      ? 'users'
+                      : 'نفر'
+                    : isEn
+                    ? 'calls'
+                    : 'تماس'
+                }`}
+                isLightMode={isLightMode}
+                isRtl={!isEn}
+                size="sm"
+                align="end"
+                disabled={activeExportCount === 0}
+                scopeLabel={isEn ? 'Export Scope' : 'محدوده خروجی'}
+                scopeOptions={[
+                  {
+                    id: 'filtered',
+                    label: isEn ? 'Filtered' : 'فیلترشده',
+                    count: filteredActiveTabCount,
+                  },
+                  {
+                    id: 'all',
+                    label: isEn ? 'All in Hour' : 'کل بازه',
+                    count: allActiveTabCount,
+                  },
+                ]}
+                activeScopeId={exportScope}
+                onScopeChange={(id) => setExportScope(id === 'all' ? 'all' : 'filtered')}
+                options={[
+                  {
+                    id: 'html',
+                    label: isEn ? 'Interactive HTML Report' : 'گزارش تعاملی HTML',
+                    description: isEn
+                      ? 'Standalone formatted report with KPIs, call log & personnel chart'
+                      : 'فایل گزارش مستقل شامل خلاصه آماری، لیست تماس‌ها و نمودار کاربران',
+                    icon: <FileCode2 className="w-4 h-4" />,
+                    tone: 'sky',
+                    badge: 'HTML',
+                    onSelect: handleExportHtml,
+                  },
+                  {
+                    id: 'csv',
+                    label: isEn ? 'Excel / CSV Spreadsheet' : 'فایل اکسل / CSV',
+                    description:
+                      activeTab === 'users'
+                        ? isEn
+                          ? 'UTF-8 spreadsheet of active personnel in this hour'
+                          : 'فایل استاندارد اکسل (UTF-8) برای لیست نفرات فعال این بازه'
+                        : isEn
+                        ? 'UTF-8 spreadsheet of call records in this hour'
+                        : 'فایل استاندارد اکسل (UTF-8) برای لیست تماس‌های این بازه',
+                    icon: <FileSpreadsheet className="w-4 h-4" />,
+                    tone: 'emerald',
+                    badge: 'CSV',
+                    onSelect: handleExportCsv,
+                  },
+                  {
+                    id: 'pdf',
+                    label: isEn ? 'Print / Save as PDF' : 'چاپ / ذخیره PDF',
+                    description: isEn
+                      ? 'Clean print layout via hidden print frame'
+                      : 'صفحه‌بندی تمیز و استاندارد آماده چاپ یا ذخیره PDF',
+                    icon: <Printer className="w-4 h-4" />,
+                    tone: 'violet',
+                    badge: 'PDF',
+                    onSelect: handlePrintPdf,
+                  },
+                  {
+                    id: 'json',
+                    label: isEn ? 'Structured JSON Data' : 'داده کامل JSON',
+                    description: isEn
+                      ? 'Machine-readable KPIs, calls & personnel payload'
+                      : 'خروجی ساختاریافته JSON شامل آمار، تماس‌ها و نفرات بازه',
+                    icon: <FileJson className="w-4 h-4" />,
+                    tone: 'amber',
+                    badge: 'JSON',
+                    onSelect: handleExportJson,
+                  },
+                ]}
+                footerNote={
+                  isEn
+                    ? `Current sort order is preserved (${hourTitle}).`
+                    : `ترتیب مرتب‌سازی فعلی جدول در خروجی حفظ می‌شود (${hourTitle}).`
+                }
+              />
             )}
 
             <div className="flex items-center gap-1 ps-1">
@@ -898,25 +1154,74 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
                         <tr>
                           <th className="py-2.5 px-3 text-start font-semibold">#</th>
                           <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
-                            {isEn ? 'Date / Time' : 'تاریخ و زمان'}
-                          </th>
-                          <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Caller' : 'تماس‌گیرنده'}
-                          </th>
-                          <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Callee' : 'مخاطب'}
-                          </th>
-                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
-                            {isEn ? 'Department' : 'واحد سازمانی'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('date')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Date / Time' : 'تاریخ و زمان'}</span>
+                              {renderCallSortIcon('date')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
-                            {isEn ? 'Direction & Scope' : 'جهت و نوع'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('caller')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Caller' : 'تماس‌گیرنده'}</span>
+                              {renderCallSortIcon('caller')}
+                            </button>
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('callee')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Callee' : 'مخاطب'}</span>
+                              {renderCallSortIcon('callee')}
+                            </button>
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('department')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Department' : 'واحد سازمانی'}</span>
+                              {renderCallSortIcon('department')}
+                            </button>
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-semibold whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('direction')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Direction & Scope' : 'جهت و نوع'}</span>
+                              {renderCallSortIcon('direction')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold whitespace-nowrap">
-                            {isEn ? 'Duration' : 'مدت مکالمه'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('duration')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Duration' : 'مدت مکالمه'}</span>
+                              {renderCallSortIcon('duration')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold whitespace-nowrap">
-                            {isEn ? 'Status' : 'وضعیت'}
+                            <button
+                              type="button"
+                              onClick={() => toggleCallSort('status')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Status' : 'وضعیت'}</span>
+                              {renderCallSortIcon('status')}
+                            </button>
                           </th>
                         </tr>
                       </thead>
@@ -1028,10 +1333,24 @@ export const ImagicleHourBucketModal: React.FC<ImagicleHourBucketModalProps> = (
                         <tr>
                           <th className="py-2.5 px-3 text-start font-semibold">#</th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'User & Extension' : 'نام کاربر و داخلی'}
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('displayName')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'User & Extension' : 'نام کاربر و داخلی'}</span>
+                              {renderSortIcon('displayName')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-start font-semibold">
-                            {isEn ? 'Department' : 'واحد سازمانی'}
+                            <button
+                              type="button"
+                              onClick={() => toggleSort('department')}
+                              className="inline-flex items-center cursor-pointer hover:text-sky-500 transition whitespace-nowrap"
+                            >
+                              <span>{isEn ? 'Department' : 'واحد سازمانی'}</span>
+                              {renderSortIcon('department')}
+                            </button>
                           </th>
                           <th className="py-2.5 px-3 text-end font-semibold">
                             <button

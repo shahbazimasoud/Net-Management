@@ -10,9 +10,28 @@ export interface ReleaseNote {
   changes_en?: string[];
 }
 
-export const APP_VERSION = '1.632.1';
+export const APP_VERSION = '1.632.2';
 
 export const RELEASE_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.632.2',
+    releaseDate: '2026-12-22',
+    type: 'patch',
+    title: 'افزودن مرتب‌سازی سرستون‌ها و یکپارچه‌سازی منوی خروجی در مودال گزارش تماس‌های بازه ساعتی',
+    title_en: 'Add Sortable Table Headers and Unified Export Menu to Hourly Call Report Modal',
+    changes: [
+      'افزودن قابلیت مرتب‌سازی (صعودی/نزولی با آیکون‌های وضعیت) برای تمام سرستون‌های جدول لیست تماس‌ها در مودال گزارش بازه ساعتی Imagicle (تاریخ و زمان، تماس‌گیرنده، مخاطب، واحد سازمانی، جهت/نوع، مدت و وضعیت).',
+      'تکمیل مرتب‌سازی جدول نفرات فعال در همان مودال با افزودن قابلیت سورت برای ستون‌های متنی «کاربر» و «واحد سازمانی» در کنار ستون‌های عددی.',
+      'تبدیل دکمه‌های مجزای خروجی بالای مودال به منوی یکپارچه و استاندارد `ReportExportMenuButton` همراه با انتخابگر محدوده خروجی (فیلترشده / کل بازه) و چهار فرمت تعاملی HTML، اکسل/CSV (با پشتیبانی از هر دو تب تماس‌ها و نفرات)، چاپ/PDF و داده ساختاریافته JSON.',
+      'حفظ ترتیب مرتب‌سازی فعلی جدول در تمام خروجی‌ها و اصلاح لایه `z-index` هدر مودال تا منوی بازشونده خروجی بدون هم‌پوشانی روی جدول قرار گیرد.',
+    ],
+    changes_en: [
+      'Added ascending/descending sorting with clear header indicators to every data column in the Call Log table of the Imagicle Hourly Call Report modal (Date/Time, Caller, Callee, Department, Direction/Scope, Duration, and Status).',
+      'Completed sorting in the Active Personnel table of the same modal by adding sort support for the User and Department text columns alongside the existing numeric columns.',
+      'Replaced the separate top export buttons with the unified `ReportExportMenuButton` dropdown featuring a scope selector (Filtered vs. All in Hour) and four export formats: interactive HTML, UTF-8 CSV/Excel (adapting to the active Calls or Personnel tab), Print/PDF via hidden iframe, and structured JSON.',
+      'Preserved the active sort order across all exported outputs and raised the modal header stacking context (`relative z-20`) so the export dropdown floats cleanly above the toolbar and tables.',
+    ],
+  },
   {
     version: '1.632.1',
     releaseDate: '2026-12-22',
